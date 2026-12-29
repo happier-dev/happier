@@ -13,7 +13,13 @@ import { installAutomationComponentCommonModuleMocks } from '../automationCompon
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
+const routerPush = vi.hoisted(() => vi.fn());
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: routerPush } }).module);
+
 installAutomationComponentCommonModuleMocks({
+    text: async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({
+        translate: (key, options) => key.endsWith('.existingTasks') ? String(options?.count) : key,
+    }),
     reactNative: async () => {
         const { createReactNativeNativeMock } = await import('@/dev/testkit/mocks/reactNative');
         return createReactNativeNativeMock({ platformOS: 'ios' });
@@ -144,6 +150,29 @@ function composerModel(): PluginEventAutomationComposerModel {
 }
 
 describe('PluginEventAutomationComposerContent accessibility', () => {
+    it('shows matching Tasks, opens their list, and leaves working them off until chosen', async () => {
+        const { PluginEventAutomationComposerContent } = await import('./PluginEventAutomationComposerContent');
+        const base = { ...composerModel(), sourceStatus: 'configured' } as const;
+        const href = '/plugin/happier.triage/tasks/example';
+        const setIncludeExisting = vi.fn();
+        const screen = await renderScreen(<PluginEventAutomationComposerContent model={{
+            ...base, labelledTaskQueue: { matches: { count: 3, href }, includeExisting: false, setIncludeExisting },
+        }} />);
+        const link = screen.findByProps({ testID: 'automation-event-open-matching-tasks', accessibilityRole: 'link' });
+        expect(link).toBeDefined();
+        expect(screen.findAll(node => String(node.type) === 'Text' && node.props.children === '3')).not.toHaveLength(0);
+        const { Switch } = await import('@/components/ui/forms/Switch');
+        const toggle = screen.findByType(Switch);
+        expect(toggle.props.value).toBe(false);
+        await screen.pressByTestIdAsync('automation-event-open-matching-tasks');
+        expect(routerPush).toHaveBeenLastCalledWith(href);
+        toggle.props.onValueChange(true);
+        expect(setIncludeExisting).toHaveBeenCalledWith(true);
+
+        await screen.update(<PluginEventAutomationComposerContent model={base} />);
+        expect(screen.findAllByProps({ testID: 'automation-event-include-existing-tasks' })).toHaveLength(0);
+    });
+
     it('offers this Home’s GitHub app beside the other deliveries and keeps its approval on the page', async () => {
         const { PluginEventAutomationComposerContent } = await import('./PluginEventAutomationComposerContent');
         const model = composerModel();

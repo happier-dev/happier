@@ -490,7 +490,13 @@ Hunt workflow. Choose a repository, reviewers, and checks before starting it.
 **Work a labelled queue** starts from the native Task label event and matches the
 exact label `agent-ok`. Choose a Home in Event setup, a project, a base branch,
 and a reviewer. Enable the Workflow when you are ready for it to claim matching
-Tasks, subject to your Action approval settings. Each Run uses a new worktree
+Tasks, subject to your Action approval settings. The trigger shows how many of
+your existing Tasks are unstarted and ready with that label. Select **Open in
+Tasks** to see them. Turn on **Also work on these** to include Tasks already
+labelled, including ones that become ready later.
+After the watcher restarts, an open, unstarted Task whose label is more than 30 days old can run again if its previous Run has aged out of History.
+
+Each Run uses a new worktree
 and reviews the committed fix before pushing the branch and opening a pull request.
 
 Save **Fix an incident** from the Workflow starters, then open the incident Task

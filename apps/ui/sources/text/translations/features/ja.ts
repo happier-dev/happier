@@ -7045,6 +7045,9 @@ const english = Shared_eventAutomationComposerTranslations.english;
 
 const ja = {
     eventAutomationComposer: {
+        existingTasks: ({ count }: { count: number }) => `既存のタスク ${count} 件`,
+        openMatchingTasks: 'タスクで開く',
+        alsoWorkOnThese: 'これらのタスクも処理する',
         payloadSample: 'サンプルペイロード',
         technicalDetails: '技術的な詳細',
         addFilterClause: 'フィルター',

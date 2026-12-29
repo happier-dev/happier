@@ -20,6 +20,11 @@ import { PLUGIN_EVENT_AUTOMATION_SECTIONS } from '@/sync/domains/plugins/ui/proj
 import type { DaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import type { DaemonMergedProjectionInputsState, DaemonMergedProjectionPhase } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { INTERNAL_TASK_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
+import { LABELLED_TASK_EVENT_SEED_V1 } from '@happier-dev/protocol/workflows/builtins/taskWorkExamples';
+import { buildTriageLabelledTaskQueuePageV1 } from '@happier-dev/triage-protocol/v1';
+import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
+import { executeInternalTaskHostAction } from '@/sync/ops/actions/internalTaskAction';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -169,6 +174,11 @@ export type PluginEventAutomationComposerModel = Readonly<{
     ) => EligibleEventPresentation;
     sourceStatus: PluginEventAutomationComposerSourceStatus;
     sourceFailure: PluginEventAutomationSetupFailure | null;
+    labelledTaskQueue?: Readonly<{
+        matches: Readonly<{ count: number; href: string }> | null;
+        includeExisting: boolean;
+        setIncludeExisting: (enabled: boolean) => void;
+    }>;
     sourceDisplayLabel: string | null;
     sourceInstanceId: string | null;
     configureSource: () => void;
@@ -696,6 +706,62 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         setFilterClauseField, setFilterClauseOperator, setFilterClauseValueText } = useAutomationEventFilterDraft({
         payloadSchema: selectedEvent?.event.payloadSchema, onEdit: advanceRevision,
     });
+    const taskSource = configuredSetup?.draft.source;
+    const taskSourceConfig = taskSource?.sourceConfig;
+    const labelledTaskSourceConfig = currentSetupEvent
+        && sourceStatus === 'configured' && !setupAvailabilityFailure
+        && arePluginContributionIdentitiesEqual(currentSetupEvent.event.identity, LABELLED_TASK_EVENT_SEED_V1.eventRef)
+        && taskSourceConfig && typeof taskSourceConfig === 'object' && !Array.isArray(taskSourceConfig)
+        ? taskSourceConfig : null;
+    const clause = filter.valid && filter.value?.all.length === 1 ? filter.value.all[0] : undefined;
+    const queueLabel = labelledTaskSourceConfig && clause?.op === 'contains' && clause.field === '/labels'
+        && typeof clause.value === 'string' && clause.value.length > 0 ? clause.value : null;
+    const [queueRead, setQueueRead] = React.useState<{
+        label: string; lifetime: ActiveServerAccountScopeLifetime; count: number;
+    } | null>(null);
+    React.useEffect(() => {
+        if (queueLabel === null || !accountLifetime?.isCurrent()) return;
+        const controller = new AbortController();
+        const retirement = accountLifetime.onRetire(() => controller.abort());
+        setQueueRead(null);
+        void executeInternalTaskHostAction({
+            actionId: INTERNAL_TASK_LIST_ACTION_ID_V1,
+            input: { label: queueLabel, state: 'unstarted', ready: true },
+            signal: controller.signal,
+        }).then((result) => {
+            if (controller.signal.aborted || !accountLifetime.isCurrent()
+                || result.status !== 'ok' || !('undoneOrder' in result)
+                || result.scope.accountId !== accountLifetime.scope.accountId || result.scope.serverId !== accountLifetime.scope.serverId
+                || result.unavailableTasks?.some(task => task.ownerAccountId === accountLifetime.scope.accountId)) return;
+            setQueueRead({ label: queueLabel, lifetime: accountLifetime, count: result.undoneOrder.length });
+        }, () => {});
+        return () => {
+            retirement.dispose();
+            controller.abort();
+        };
+    }, [accountLifetime, queueLabel]);
+    const queueCount = queueRead && queueRead.label === queueLabel && queueRead.lifetime === accountLifetime ? queueRead.count : 0;
+    const includeExisting = labelledTaskSourceConfig?.includeExisting === true;
+    const setIncludeExisting = React.useCallback((enabled: boolean) => {
+        if (!labelledTaskSourceConfig) return;
+        const { includeExisting: _current, ...config } = labelledTaskSourceConfig;
+        setConfiguredSetup((current) => current && current.draft.source === taskSource ? {
+            ...current,
+            draft: {
+                ...current.draft,
+                source: { ...current.draft.source, sourceConfig: enabled ? { ...config, includeExisting: true } : config },
+            },
+        } : current);
+        advanceRevision();
+    }, [labelledTaskSourceConfig, taskSource]);
+    const labelledTaskQueue = React.useMemo(() => {
+        const matches = queueLabel !== null && queueCount > 0 ? {
+            count: queueCount,
+            href: buildPluginAppPageRoutePath(buildTriageLabelledTaskQueuePageV1(queueLabel)),
+        } : null;
+        return matches || includeExisting ? { matches, includeExisting, setIncludeExisting } : undefined;
+    }, [includeExisting, queueCount, queueLabel, setIncludeExisting]);
+
     const maximumObservationAgeMs = React.useMemo(
         () => readMaximumObservationAgeMs(maximumObservationAgeMsText),
         [maximumObservationAgeMsText],
@@ -1436,6 +1502,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         sourceStatus: setupAvailabilityFailure ? 'unavailable' : sourceStatus,
         sourceFailure: setupAvailabilityFailure ?? sourceFailure,
         setupSheetOpen,
+        labelledTaskQueue,
         sourceDisplayLabel,
         sourceInstanceId,
         configureSource,
@@ -1522,6 +1589,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         movingSavedSource,
         canChooseSavedWatcher,
         selectedWatcherOrigin,
+        labelledTaskQueue,
         sourceDisplayLabel,
         sourceInstanceId,
         sourceStatus,

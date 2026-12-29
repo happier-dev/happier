@@ -6985,6 +6985,9 @@ const english = Shared_eventAutomationComposerTranslations.english;
 
 const zhHans = {
     eventAutomationComposer: {
+        existingTasks: ({ count }: { count: number }) => `${count} 项已有任务`,
+        openMatchingTasks: '在任务中打开',
+        alsoWorkOnThese: '也处理这些任务',
         payloadSample: '示例有效负载',
         technicalDetails: '技术细节',
         addFilterClause: '筛选',

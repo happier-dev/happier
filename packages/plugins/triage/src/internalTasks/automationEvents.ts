@@ -3,6 +3,7 @@ import {
   runCheckpointedPluginEventObserverV1,
   type BackgroundServiceContext,
   type PluginCheckpointedEventSourceAdapterV1,
+  type PluginCheckpointedEventSourceDefinitionV1,
 } from '@happier-dev/plugin-sdk/background-services';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
@@ -20,6 +21,7 @@ import {
   defineProtocolNumber,
   defineProtocolObject,
   defineProtocolString,
+  defineProtocolUnion,
 } from '@happier-dev/plugin-sdk/protocol';
 import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
 import { readOwnedTaskAutomationInventory, TASK_SUBJECT_KIND, TaskSubjectIdentityV1Schema } from './automationSubject.js';
@@ -29,9 +31,13 @@ const pluginId = TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1;
 const closed = { policy: 'closed' } as const;
 const serverId = defineProtocolString({ minLength: 1 });
 const timestamp = defineProtocolNumber({ integer: true, minimum: 0 });
-const setupSchema = defineProtocolObject({ v: defineProtocolLiteral(1), serverId }, closed);
-const configSchema = defineProtocolObject({ v: defineProtocolLiteral(1), serverId, observingSince: timestamp }, closed);
-type SourceConfig = ReturnType<typeof configSchema.parse>;
+const setupFields = { v: defineProtocolLiteral(1), serverId };
+const configFields = { ...setupFields, observingSince: timestamp };
+const setupSchema = defineProtocolObject(setupFields, closed);
+const configSchema = defineProtocolObject(configFields, closed);
+const includeExisting = defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]).optional();
+const labelledConfigSchema = defineProtocolObject({ ...configFields, includeExisting }, closed);
+type SourceConfig = ReturnType<typeof labelledConfigSchema.parse>;
 const taskCreated = 'task-created';
 const taskLabeled = 'task-labeled';
 const taskReady = 'task-ready';
@@ -56,6 +62,7 @@ const facts = {
 type TaskEvent = keyof typeof facts;
 const isTaskEvent = (id: string): id is TaskEvent => Object.hasOwn(facts, id);
 const eventIds = (Object.keys(facts) as TaskEvent[]);
+const sourceConfigSchema = (event: TaskEvent) => event === taskLabeled ? labelledConfigSchema : configSchema;
 const sourceId = (event: TaskEvent, config: SourceConfig) =>
   `tasks:${computeCanonicalDomainSeparatedDigest('happier.triage.task-event-source.v1', [event, config.serverId, String(config.observingSince)])}`;
 
@@ -72,7 +79,7 @@ const taskEvent = (event: TaskEvent) => ({
       source: {
         sourceContractVersion: 1,
         supportedObservationTransports: ['checkpointedPull' as const],
-        sourceConfigSchema: configSchema.jsonSchema,
+        sourceConfigSchema: sourceConfigSchema(event).jsonSchema,
         setupActionRef: { pluginId, localId: `${event}/setup` },
       },
     },
@@ -93,9 +100,9 @@ const setupAction = (event: TaskEvent) => ({
       inputType: { hostType: 'homeId' as const }, required: true },
   ] },
   inputSchema: setupSchema,
-  resultSchema: createPluginEventAutomationSetupResultV1JsonSchema(1, configSchema.jsonSchema),
+  resultSchema: createPluginEventAutomationSetupResultV1JsonSchema(1, sourceConfigSchema(event).jsonSchema),
   run(input: unknown, context: PluginInvocationContext) {
-    const sourceConfig = configSchema.parse({ ...setupSchema.parse(input), observingSince: context.invokedAtMs });
+    const sourceConfig = sourceConfigSchema(event).parse({ ...setupSchema.parse(input), observingSince: context.invokedAtMs });
     return { v: 1 as const, sourceInstanceId: sourceId(event, sourceConfig), sourceContractVersion: 1,
       sourceConfig, displayLabel: 'Tasks I own' };
   },
@@ -108,7 +115,15 @@ type Checkpoint = {
   missing: string[];
   incomplete: boolean;
 };
+// The SDK groups observations by source identity and configuration. Keep each
+// mode's readiness and acknowledgments with that group, including shared sources.
+function stateKey(definition: PluginCheckpointedEventSourceDefinitionV1): string {
+  const config = labelledConfigSchema.safeParse(definition.sourceConfig);
+  return JSON.stringify([definition.sourceInstanceId, config.success ? config.data.includeExisting : undefined]);
+}
+
 type SourceState = {
+  sourceInstanceId: string;
   accountId?: string;
   full: boolean;
   pending: Set<string>;
@@ -180,7 +195,7 @@ export function createTaskEventSourceAdapter(
       });
       if (!full && local.size === 0 && addressed.length === 0) return;
       const woken: Promise<void>[] = [];
-      for (const [id, state] of active) {
+      for (const state of active.values()) {
         const qualified = addressed.filter(task => state.accountId === undefined || task.ownerAccountId === state.accountId);
         const dependents = state.readiness?.dependents;
         const dependentIds = new Set<string>();
@@ -198,7 +213,7 @@ export function createTaskEventSourceAdapter(
         for (const taskId of local) state.pending.add(taskId);
         for (const { taskId } of qualified) state.pending.add(taskId);
         for (const taskId of dependentIds) state.pending.add(taskId);
-        if (wake) woken.push(wake(id));
+        if (wake) woken.push(wake(state.sourceInstanceId));
       }
       await Promise.all(woken);
     });
@@ -219,16 +234,18 @@ export function createTaskEventSourceAdapter(
       if (definition.eventRef.pluginId !== pluginId || definition.sourceContractVersion !== 1) return null;
       const event = definition.eventRef.localId;
       if (!isTaskEvent(event)) return null;
-      const config = configSchema.safeParse(definition.sourceConfig);
+      const config = sourceConfigSchema(event).safeParse(definition.sourceConfig);
       return config.success && definition.sourceInstanceId === sourceId(event, config.data) ? { event, config: config.data } : null;
     },
     async observe({ context, definition, source: { event, config } }) {
       const id = definition.sourceInstanceId;
-      let state = active.get(id);
+      const key = stateKey(definition);
+      const workExisting = event === taskLabeled && config.includeExisting === true;
+      let state = active.get(key);
       if (state === undefined) {
-        state = { full: true, pending: new Set(), settled: new Map(),
-          ...(event === taskReady ? { readiness: { tasks: new Map(), dependents: new Map() } } : {}) };
-        active.set(id, state);
+        state = { sourceInstanceId: id, full: true, pending: new Set(), settled: new Map(),
+          ...(event === taskReady || workExisting ? { readiness: { tasks: new Map(), dependents: new Map() } } : {}) };
+        active.set(key, state);
         syncSubscriptions();
       }
       const resultFor = (checkpoint: Checkpoint) => ({
@@ -263,11 +280,13 @@ export function createTaskEventSourceAdapter(
       const ownerAccountId = list.scope.accountId;
       for (const item of list.todos) {
         present.add(item.id);
+        const previous = state.readiness === undefined ? undefined
+          : updateReadinessIndex(state.readiness, item.id, { task: item, ownerAccountId });
         let fact: { occurredAt: number; version: number } | undefined;
         if (event === taskCreated) fact = { occurredAt: item.createdAt, version: 0 };
-        else if (event === taskLabeled) fact = item.labelChange;
-        else if (state.readiness !== undefined) {
-          const previous = updateReadinessIndex(state.readiness, item.id, { task: item, ownerAccountId });
+        else if (event === taskLabeled) {
+          if (!workExisting || (item.state === 'unstarted' && item.readiness?.ready === true)) fact = item.labelChange;
+        } else {
           if (item.readiness?.ready) {
             if (previous === false) fact = { occurredAt: receivedAt, version: item.version ?? 0 };
             else if (accountId !== undefined && previous === undefined && item.createdAt > config.observingSince) {
@@ -275,7 +294,7 @@ export function createTaskEventSourceAdapter(
             }
           }
         }
-        if (!fact || fact.occurredAt <= config.observingSince) continue;
+        if (!fact || (!workExisting && fact.occurredAt <= config.observingSince)) continue;
         const occurrenceId = computeCanonicalDomainSeparatedDigest('happier.triage.task-event.v1',
           [config.serverId, ownerAccountId, item.id, event, String(fact.version), String(fact.occurredAt)]);
         if (state.settled.get(item.id) === occurrenceId) continue;
@@ -295,7 +314,7 @@ export function createTaskEventSourceAdapter(
       return resultFor(state.attempt);
     },
     async save({ definition, checkpoint }) {
-      const state = active.get(definition.sourceInstanceId);
+      const state = active.get(stateKey(definition));
       if (!state || state.attempt !== checkpoint) return;
       for (const id of checkpoint.missing) state.settled.delete(id);
       for (const [id, occurrence] of checkpoint.markers) state.settled.set(id, occurrence);
@@ -307,7 +326,7 @@ export function createTaskEventSourceAdapter(
       const current = new Set(definitions.flatMap(definition =>
         materialization !== undefined && definition.observationTransport.kind === 'checkpointedPull'
           && arePluginMachineMaterializationRefsEqual(materialization, definition.observationTransport.watcherMaterializationRef)
-          ? [definition.sourceInstanceId] : []));
+          ? [stateKey(definition)] : []));
       for (const id of active.keys()) if (!current.has(id)) active.delete(id);
       syncSubscriptions();
       return { complete: true };

@@ -7120,6 +7120,9 @@ const english = Shared_eventAutomationComposerTranslations.english;
 
 const ru = {
     eventAutomationComposer: {
+        existingTasks: ({ count }: { count: number }) => count % 10 === 1 && count % 100 !== 11 ? `${count} существующая задача` : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? `${count} существующие задачи` : `${count} существующих задач`,
+        openMatchingTasks: 'Открыть в Задачах',
+        alsoWorkOnThese: 'Выполнять и эти задачи',
         payloadSample: 'Пример полезной нагрузки',
         technicalDetails: 'Технические сведения',
         addFilterClause: 'Фильтр',

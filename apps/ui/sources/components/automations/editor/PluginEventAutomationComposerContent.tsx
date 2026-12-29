@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { HappierFieldBoxTrigger, HappierPressable, resolveHappierFieldBoxLabel } from '@happier-dev/plugin-ui/presentation';
 import { useRouter } from 'expo-router';
+import { Switch } from '@/components/ui/forms/Switch';
 import { useUnistyles } from 'react-native-unistyles';
 import { arePluginMachineExecutionOriginsEqual, getPluginMachineExecutionOriginRef, type PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
@@ -759,6 +760,39 @@ export function PluginEventAutomationComposerContent(props: Props) {
                                         setFilterFieldPickerOpenFor, setFilterOperatorPickerOpenFor,
                                         pickerTriggerRef, notePickerCollapsed, notePickerTriggerPressed,
                                     }} />
+
+                                    {props.model.labelledTaskQueue ? (
+                                        <View style={styles.labelledTaskQueueRow}>
+                                            {props.model.labelledTaskQueue.matches ? (
+                                                <View style={styles.labelledTaskQueueGroup}>
+                                                    <Text style={styles.fieldLabel}>{t('settingsPlugins.eventAutomationComposer.existingTasks', {
+                                                        count: props.model.labelledTaskQueue.matches.count,
+                                                    })}</Text>
+                                                    <Text style={styles.fieldLabel} aria-hidden>·</Text>
+                                                    <HappierPressable
+                                                        testID="automation-event-open-matching-tasks"
+                                                        accessibilityRole="link"
+                                                        style={styles.labelledTaskQueueLink}
+                                                        onPress={() => {
+                                                            const href = props.model.labelledTaskQueue?.matches?.href;
+                                                            if (href) router.push(href as never);
+                                                        }}
+                                                    >
+                                                        <Text style={styles.labelledTaskQueueLinkText}>{t('settingsPlugins.eventAutomationComposer.openMatchingTasks')}</Text>
+                                                    </HappierPressable>
+                                                </View>
+                                            ) : null}
+                                            <View style={styles.labelledTaskQueueGroup}>
+                                                <Text style={styles.fieldLabel}>{t('settingsPlugins.eventAutomationComposer.alsoWorkOnThese')}</Text>
+                                                <Switch
+                                                    testID="automation-event-include-existing-tasks"
+                                                    accessibilityLabel={t('settingsPlugins.eventAutomationComposer.alsoWorkOnThese')}
+                                                    value={props.model.labelledTaskQueue.includeExisting}
+                                                    onValueChange={props.model.labelledTaskQueue.setIncludeExisting}
+                                                />
+                                            </View>
+                                        </View>
+                                    ) : null}
 
                                     {/* What the person chose stays above; raw identities, payload pointers, the sample and the
                                         observation age are support's words, on request only (MF-4). */}

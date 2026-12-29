@@ -73,9 +73,10 @@ async function fixture(eventId: string) {
   return { execute, reads, create, setup, dispose: () => kit.dispose(), actions };
 }
 
-async function observeFixture(eventId: string) {
+async function observeFixture(eventId: string, beforeSetup?: (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>) {
   const f = await fixture(eventId);
   try {
+    await beforeSetup?.(f);
     const setup = await f.setup();
     const materialization = { pluginId, machineId: 'machine', materializationId: 'installation' };
     const definition: PluginCheckpointedEventSourceDefinitionV1 = {
@@ -97,16 +98,20 @@ async function observeFixture(eventId: string) {
     const context = { services: { actions: f.actions }, signal: new AbortController().signal, materialization } as BackgroundServiceContext;
     const adapter = createTaskEventSourceAdapter(host, () => Date.now() + 1);
     const subscription = adapter.subscribeWake!(async () => {});
-    const source = adapter.decode(definition);
-    if (!source) throw new Error('Task source setup did not decode');
-    const input = { context, definition, definitions: [definition], source, isCurrent: async () => true };
     const observe = async () => {
+      const source = adapter.decode(definition);
+      if (!source) throw new Error('Task source setup did not decode');
+      const input = { context, definition, definitions: [definition], source, isCurrent: async () => true };
       const result = await adapter.observe(input);
       if (result.checkpoint !== undefined) await adapter.save({ ...input, checkpoint: result.checkpoint });
       return result.observations;
     };
     return {
       ...f, observe,
+      setIncludeExisting: (includeExisting: boolean) => {
+        definition.triggerRevision += 1;
+        definition.sourceConfig = { ...setup.sourceConfig, includeExisting };
+      },
       notify: (...keys: string[]) => changed?.({ payload: { entityIds: [], accountKvChanges: [{ keys }] } }),
       full: () => changed?.({ payload: { entityIds: [], accountKvChanges: [{ full: true }] } }),
       reconnect: () => reconnected?.({ payload: { reason: 'reconnect' } }),
@@ -130,6 +135,41 @@ describe('Task event source', () => {
       expect(await f.observe()).toEqual([]);
       expect(f.reads).toEqual([null, ['new-task'], ['new-task']]);
     } finally { await f.dispose(); }
+  });
+
+  it('works existing ready Tasks once after opting in on the saved trigger', async () => {
+    const f = await observeFixture('task-labeled', async ({ create, execute }) => {
+      vi.setSystemTime(10_000);
+      for (const taskId of ['free', 'finished']) await create(taskId, { title: taskId });
+      for (const taskId of ['free', 'task', 'finished']) {
+        await expect(execute('tasks.internal.edit', { taskId, fields: { labels: ['agent-ok'] } }))
+          .resolves.toMatchObject({ status: 'applied' });
+      }
+      await expect(execute('tasks.internal.transition', { taskId: 'finished', state: 'completed' }))
+        .resolves.toMatchObject({ status: 'applied' });
+      vi.setSystemTime(20_000);
+    });
+    try {
+      expect(await f.observe()).toEqual([]);
+      f.setIncludeExisting(true);
+      expect((await f.observe()).map(event => event.payload)).toEqual([
+        { task: { ownerAccountId: scope.accountId, taskId: 'free' }, labels: ['agent-ok'] },
+      ]);
+      await f.reconnect();
+      expect(await f.observe()).toEqual([]);
+
+      await expect(f.execute('tasks.internal.transition', { taskId: 'blocker', state: 'completed' }))
+        .resolves.toMatchObject({ status: 'applied' });
+      await f.notify('todo.blocker');
+      expect((await f.observe()).map(event => event.payload)).toEqual([
+        { task: { ownerAccountId: scope.accountId, taskId: 'task' }, labels: ['agent-ok'] },
+      ]);
+      await f.notify('todo.task');
+      expect(await f.observe()).toEqual([]);
+
+      f.setIncludeExisting(false);
+      expect(await f.observe()).toEqual([]);
+    } finally { vi.useRealTimers(); await f.dispose(); }
   });
 
   it('reports a direct label edit once and reads only the invalidated Task', async () => {

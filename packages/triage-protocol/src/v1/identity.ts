@@ -18,6 +18,8 @@ import {
 } from './bounds.js';
 import { defineTriageStringUnionV1, defineTriageSingleLineStringV1 } from './strings.js';
 
+export const INTERNAL_TASK_OWNERSHIP_SCOPE_V1 = { mine: 'mine', shared: 'shared' } as const;
+
 // Preserve the feature ABI while Protocol consumers use the dependency-safe
 // owner directly. The SDK facade publishes these exact parser instances.
 export {

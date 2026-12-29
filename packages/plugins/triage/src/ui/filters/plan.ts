@@ -205,7 +205,7 @@ function selectedIn(
   filters: SurfaceFilterSelectionV1,
   selection: TriageFilterFacetValueV1,
 ): boolean {
-  if (selection.facet === 'ready') return filters.ready === true;
+  if (selection.facet === 'ready') return filters.ready === true || filters.ready === 'unstarted';
   const current = (filters[selection.facet] ?? []) as readonly TriageFilterFacetValueV1['value'][];
   return current.some((candidate) => sameTriageFilterValueV1(
     { facet: selection.facet, value: candidate } as TriageFilterFacetValueV1,

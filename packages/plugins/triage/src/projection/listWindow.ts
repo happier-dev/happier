@@ -264,7 +264,7 @@ export type SurfaceFilterSelectionV1 = Readonly<{
     states: readonly CorpusStateFilterValueV1[];
     attention: readonly CorpusAttentionFilterValueV1[];
     labels?: readonly string[];
-    ready?: boolean;
+    ready?: boolean | 'unstarted';
 }>;
 
 export const TRIAGE_LIST_NO_FILTERS_V1: SurfaceFilterSelectionV1 = Object.freeze({
@@ -607,6 +607,9 @@ export function createTriageListLensMatcherV1(
         if (!('presence' in entry) || entry.presence.kind !== 'present') return false;
         const snapshot = entry.content?.outcome.snapshot;
         const readiness = snapshot?.taskReadiness;
+        if (lens.filters.ready === 'unstarted') {
+            return snapshot?.state.presentation === 'active' && snapshot.state.stage === 'unstarted' && readiness?.ready === true;
+        }
         if (notReadyReasonCounts && readiness?.ready === false
             && (readiness.reason === 'blocker_not_terminal' || readiness.reason === 'blocker_unreadable')) {
             notReadyReasonCounts[readiness.reason] += 1;

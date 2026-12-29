@@ -6983,6 +6983,9 @@ const english = Shared_eventAutomationComposerTranslations.english;
 
 const es = {
     eventAutomationComposer: {
+        existingTasks: ({ count }: { count: number }) => count === 1 ? `1 tarea existente` : `${count} tareas existentes`,
+        openMatchingTasks: 'Abrir en Tareas',
+        alsoWorkOnThese: 'Trabajar también en estas tareas',
         payloadSample: 'Carga útil de muestra',
         technicalDetails: 'Detalles técnicos',
         addFilterClause: 'Filtro',

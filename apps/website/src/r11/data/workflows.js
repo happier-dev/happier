@@ -620,7 +620,7 @@ export default {
         { icon: 'machines', href: '/features/teams', title: 'Run on a teammate’s Machine', text: 'With Can use, Runs execute on a shared Machine with your own account; the owner can stop them.' },
         { icon: 'cloud', href: '/features/servers', title: 'Environment jobs and deploy on push', text: 'Run a job on a schedule, or deploy on push or merge, automatically or after you ask.' },
         { icon: 'database', href: '/features/servers', title: 'Backups, restore drills and updates', text: 'Nightly backups, restore drills and Machine updates run as Workflows you can watch.' },
-        { icon: 'factory', href: '/features/software-factory', title: 'Work a labelled queue', text: 'Label an issue agent-ok and a Workflow turns it into a reviewed pull request.' },
+        { icon: 'factory', href: '/features/software-factory', title: 'Work a labelled queue', text: 'Label an issue agent-ok and a Workflow turns it into a reviewed pull request. Turn on Also work on these to include Tasks already labelled agent-ok.' },
         { icon: 'review', href: '/features/reviews', title: 'PR review rules', text: 'Repository review and Review a pull request follow .happier/review-rules.json.' },
         { icon: 'check', href: '/features/app-testing', title: 'App tests as a step', text: 'Run a suite that uses your app before a deploy, on a pull request or every night.' },
         { icon: 'search', href: '#sentence', title: 'Test this trigger', text: 'Check whether a recent event would have matched, without replaying it.' },
