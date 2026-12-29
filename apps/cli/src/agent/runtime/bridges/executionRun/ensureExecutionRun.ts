@@ -384,7 +384,7 @@ export async function ensureExecutionRun(args: Readonly<{
     controllers: args.controllers,
     budgetRegistry: args.budgetRegistry,
     finishRun: args.finishRun,
-    createRuntime: ({ controllerOccurrenceId, backendId, backendTarget, permissionMode, causalPermissionAuthority, accountSettings, onConnectedServicesSelection, onConnectedServicesRegistration }) =>
+    createRuntime: ({ controllerOccurrenceId, backendId, backendTarget, permissionMode, causalPermissionAuthority, accountSettings, onConnectedServicesSelection, onConnectedServicesRegistration, start }) =>
       args.createRuntime({
         runId: args.runId,
         controllerOccurrenceId,
@@ -396,6 +396,7 @@ export async function ensureExecutionRun(args: Readonly<{
         accountSettings,
         onConnectedServicesSelection,
         onConnectedServicesRegistration,
+        ...(start ? { start } : {}),
       }),
     sendAcp: args.sendAcp,
     parentProvider: args.parentProvider,

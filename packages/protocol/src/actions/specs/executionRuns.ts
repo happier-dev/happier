@@ -21,7 +21,7 @@ import { BackendTargetKeySchema } from '../../backends/targets/backendTargetRef.
 import { BackendTargetKeyV2Schema } from '../../backends/targets/backendTargetRefV2.js';
 import { ConnectedServiceBindingsV2IngressSchema } from '../../connect/connectedServiceBindings.js';
 import { normalizeConnectedServiceSelectionInput } from '../../connect/normalizeConnectedServiceSelectionInput.js';
-import { ExecutionRunGetResponseSchema } from '../../execution/runs/responseSchemas.js';
+import { ExecutionRunGetResponseSchema, ExecutionRunTranscriptCursorSchema } from '../../execution/runs/responseSchemas.js';
 import { ExecutionRunTurnStreamReadRequestSchema } from '../../execution/runs/runPrimitives.js';
 import { EXECUTION_RUN_KIND_BY_INTENT, ExecutionRunStartAdmissionRequestSchema, ExecutionRunStartRequestBaseSchema, ExecutionRunTeamCredentialSessionBindingConsentV1Schema, readExecutionRunBackgroundTaskIdV1, joinProviderToModelSelection, refineExecutionRunStartRequest, refuseUnjoinedProvider } from '../../execution/runs/startRequest.js';
 import { readNonEmptyString, readRecord } from '../../inputs/inputRecords.js';
@@ -255,6 +255,7 @@ export const ExecutionRunStartInputSchema = lazyZodSchema(() => (<I extends z.co
 export const ExecutionRunGetInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(z.extend(ExecutionRunIdInputSchema, {
   includeStructured: z.optional(z.boolean()),
   includeLatestToolResult: z.optional(z.boolean()),
+  transcript: z.optional(ExecutionRunTranscriptCursorSchema),
   waitForInputId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   waitForOutput: z.optional(ExecutionRunOutputObservationSchema),
 })));

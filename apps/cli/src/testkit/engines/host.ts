@@ -801,10 +801,12 @@ export async function startRun(
     review?: true;
     /** The Home of the person who started it, which keeps their usage. */
     homeUrl?: string;
+    provedStarter?: true;
     accountId?: string;
     requesterAccountId?: string;
     machineId?: string;
     sessionTitle?: true;
+    voice?: true;
     resultContract?: Parameters<ExecutionRunHostBridge['start']>[0]['resultContract'];
     notifyParentOnCompletion?: boolean;
     delegatedByParent?: true;
@@ -860,7 +862,7 @@ export async function startRun(
     permissionToolCallRawInputByProviderAndId: new Map(),
     toolCallInputByProviderAndId: new Map(),
   };
-  const openHost = (written: unknown[]) => new ExecutionRunHostBridge({ ...signIn, parentProvider: agent.id as never, cwd: engine.cwd, runtimeAccountId: accountId,
+  const openHost = (written: unknown[], runtimeAccountId = accountId) => new ExecutionRunHostBridge({ ...signIn, parentProvider: agent.id as never, cwd: engine.cwd, runtimeAccountId,
     sendAcp: async (provider, body, options) => {
       const { normalizedBody } = prepareAcpTranscriptDispatch({
         ...toolMaps, provider, body, source: options?.toolNormalizationSource, meta: options?.meta, localId: options?.localId,
@@ -915,7 +917,8 @@ export async function startRun(
         resolvedRole: resolveExecutionRunRoleV1({ roleId: 'reviewer', accountRoleOverrides: {
           status: 'ready', overrides: { reviewer: { roleId: 'reviewer', workspaceWrites: 'allow' } },
         } }),
-      } as const : { intent: 'agent' } as const),
+      } as const : runOptions?.voice ? { intent: 'voice_agent', chatModelId: engine.model, commitModelId: engine.model } as const
+        : { intent: 'agent' } as const),
     modelSelection: null, modelId: engine.model,
     ...(engine.workspaceWrites ? { roleId: 'reviewer', resolvedRole: resolveExecutionRunRoleV1({
       roleId: 'reviewer', accountRoleOverrides: { status: 'ready', overrides: {} },
@@ -931,14 +934,17 @@ export async function startRun(
     notifyParentOnCompletion: runOptions?.notifyParentOnCompletion,
     ...(runOptions?.delegatedByParent && session ? { intent: 'delegate' as const, launchOrigin: { kind: 'session' as const, sessionId: session.sessionId } } : {}),
     ioMode: runOptions?.ioMode ?? 'request_response',
-    ...(homeUrl ? { requesterWorkAttributionV1: attribution } : {}),
+    ...(homeUrl || runOptions?.provedStarter ? { requesterWorkAttributionV1: attribution } : {}),
     // The guest explicitly starts with no Connected Account defaults.
     ...(authorization ? { requesterExecutionAuthorization: authorization, connectedServices: null } : {}),
     ...(runOptions?.workflowRunId ? { workflowRunId: runOptions.workflowRunId } : {}),
     ...(launchSecret ? { secretReferenceOverlay: { v: 1, bindings: {
       [launchSecret.name]: { ref: `happier:shared-secret:v1:${secretId}`, revision },
     } } } : {}),
-    getPermissionRequestStore: readAskStore });
+    getPermissionRequestStore: readAskStore }).catch(async error => {
+    await host.dispose();
+    throw error;
+  });
   if (startsWithPendingInput) {
     // This send comes from the person who started the Run and carries its admitted mode.
     const admittedMode = executionRunPermissionIntentV1(runOptions?.permissionMode ?? 'default');
@@ -952,16 +958,33 @@ export async function startRun(
     }
   }
   const conversation = converse(host, written);
-  const app = createExecutionRunRpcActionDeps({
-    manager: host, context: { sessionId: session?.sessionId ?? null, cwd: engine.cwd },
+  const createApp = (manager: ExecutionRunHostBridge) => createExecutionRunRpcActionDeps({
+    manager, context: { sessionId: session?.sessionId ?? null, cwd: engine.cwd },
     isExecutionRunsEnabled: () => true,
     policy: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null,
       allowIoModes: new Set(['streaming', 'request_response']) },
   });
   const appScope = session?.sessionId ?? null;
   const appOptions = { requesterWorkAttributionV1: attribution };
+  const app = createApp(host);
+  type TranscriptReaderOptions = { accountId?: string; beforeSeq?: number; omitRequester?: true };
+  const readAppTranscript = (options?: TranscriptReaderOptions, action = app) => (
+    action.executionRunGet(appScope, { runId, transcript: { beforeSeq: options?.beforeSeq } }, options?.omitRequester
+      ? {} : { requesterWorkAttributionV1: { ...attribution, accountId: options?.accountId ?? requesterAccountId } })
+  );
   return Object.assign(conversation, { readRun: () => host.getPublic(runId),
     readAppRun: () => app.executionRunGet(appScope, { runId }, appOptions),
+    readAppTranscript,
+    readAppTranscriptAfterHostExit: async (options?: TranscriptReaderOptions, installedAccount?: string) => {
+      await host.dispose();
+      const next = openHost([], installedAccount);
+      try {
+        return await readAppTranscript(options, createApp(next));
+      } finally {
+        await next.dispose();
+      }
+    },
+    deleteAppRun: () => host.deleteForRequest(runId, attribution),
     takeParentWorkerUpdate: () => session ? host.takeWorkerUpdate(session.sessionId, new AbortController().signal) : null,
     sendAppRun: (message: string, resume?: true, busy?: Pick<ExecutionRunSendRequest, 'delivery' | 'structuredInput'>) =>
       app.detachedExecutionRunSend!(appScope, { runId, message, ...(busy ?? { localInputId: nextInput() }), ...(resume ? { resume } : {}) }, appOptions),
@@ -993,7 +1016,10 @@ export async function startRun(
       const reopened = converse(next, rows);
       try {
         await reopened.send(message);
-        return Object.assign(reopened, { readRun: () => next.getPublic(runId) });
+        return Object.assign(reopened, {
+          readRun: () => next.getPublic(runId),
+          readAppTranscript: () => readAppTranscript(undefined, createApp(next)),
+        });
       } catch (error) {
         await reopened.dispose();
         throw error;

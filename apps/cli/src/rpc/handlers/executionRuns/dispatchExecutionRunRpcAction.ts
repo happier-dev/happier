@@ -100,6 +100,7 @@ import type { ExecutionRunPermissionRequestStore } from '@/agent/runtime/bridges
 import {
   readExecutionRunWorkflowObservationSink,
 } from '@/agent/runtime/bridges/executionRun/executionRunWorkflowObservation';
+import { logger } from '@/ui/logger';
 import { readExecutionRunErrorCode, readExecutionRunErrorMessage, readTeamCredentialRefusal } from '@/agent/runtime/bridges/executionRun/errors';
 import { CONNECTED_SERVICE_BINDING_UNSUPPORTED } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { createRequesterSettingsUnavailableError } from '@/settings/secrets/savedSecretOperationContext';
@@ -1158,9 +1159,17 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           : readSessionObservationAccountId(sessionId, caller);
       const usageLimitRecoveryTarget = projected.run.usageLimitRecovery && requesterAccountId
         ? params.manager.readUsageLimitRecoveryTarget(run.runId, requesterAccountId) : undefined;
+      const transcript = parsed.transcript
+        ? await params.manager.readAdmittedDetachedTranscript(run, opts?.requesterWorkAttributionV1, parsed.transcript.beforeSeq)
+          .catch((error: unknown) => {
+            logger.warn('[ExecutionRun] Could not read detached transcript', { code: readExecutionRunErrorCode(error) ?? 'unknown' });
+            return undefined;
+          })
+        : undefined;
       const response = {
         ...projected,
         ...offers,
+        ...(transcript ? { transcript } : {}),
         ...(usageLimitRecoveryTarget ? { usageLimitRecoveryTarget } : {}),
       };
       if (!observedInputTurn) return response;

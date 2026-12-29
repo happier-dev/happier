@@ -6,6 +6,7 @@ import { convertBackendTargetRefV2ToV1, readBackendTargetRefV2 } from '@happier-
 import type { BackendTargetRefV1, ExecutionRunConnectedServicesLaunchV1, SessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol';
 
 import type { AttachRetainedRunSessionInput, ExecutionRunState } from './executionRunTypes';
+import type { ExecutionRunBackendStartContext } from '@/agent/executionRuns/registry/executionRunBackendTypes';
 import type { ExecutionRunBackendController, ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import { failureSignal } from '@/agent/executionRuns/controllers/failureSignal';
 import { areExecutionRunBackendTargetsEqual } from './backendTargets';
@@ -18,7 +19,7 @@ import {
 } from '@/agent/executionRuns/profiles/intentRegistry';
 import { createExecutionRunSidechainStreamText, resolveExecutionRunPageOutput } from './sidechainStreamText';
 import { createStreamedTranscriptWriter, type StreamedTranscriptWriterSession } from '@/api/session/streamedTranscriptWriter';
-import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
+import { createDetachedExecutionRunTranscriptPublisher, type ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import type { ExecutionRunHostRuntime } from './executionRunHostRuntime';
 import type { ExecutionRunPermissionRequestStoreProvider } from './executionRunPermissionResponseTarget';
 import { isExecutionRunControllerCurrent, settleExecutionRunController } from './settleExecutionRunController';
@@ -133,6 +134,7 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
     causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
     actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1;
     accountSettings?: Readonly<Record<string, unknown>> | null;
+    start?: ExecutionRunBackendStartContext;
   }) => ExecutionRunHostRuntime;
   sendAcp: ExecutionRunTranscriptPublisher;
   parentProvider: ACPProvider;
@@ -228,6 +230,8 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
     return resumeFailure(error, projectResumeFailure(error));
   }
   const pageOutput = resolveExecutionRunPageOutput(profile, args.run);
+  const publishDetachedRunTranscript = pageOutput.journalsDetached
+    ? createDetachedExecutionRunTranscriptPublisher(args.runId, args.run.sidechainId) : undefined;
   args.budgetRegistry?.tryAcquireExecutionRun(args.runId, args.run.intent, args.run.requesterWorkAttributionV1);
 
   let backend: ExecutionRunHostRuntime;
@@ -243,6 +247,7 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
         : {}),
       ...(args.actionRequestAttributionV1 ? { actionRequestAttributionV1: args.actionRequestAttributionV1 } : {}),
       accountSettings: args.run.runtimeSettings?.accountSettings ?? null,
+      ...(publishDetachedRunTranscript ? { start: { publishDetachedRunTranscript } } : {}),
       ...materialization.hooks,
     });
   } catch (error: unknown) {
@@ -347,9 +352,7 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
     resumeCtrl.backendSupportsResume = true;
 
     const { writesSteps } = pageOutput;
-    const sendAcp: ExecutionRunTranscriptPublisher = writesSteps
-      ? args.sendAcp
-      : async () => {};
+    const sendAcp: ExecutionRunTranscriptPublisher = publishDetachedRunTranscript ?? (writesSteps ? args.sendAcp : async () => {});
     const computeSidechainStreamText = createExecutionRunSidechainStreamText(profile);
 
     const loaded = await backend.provisionRuntime({

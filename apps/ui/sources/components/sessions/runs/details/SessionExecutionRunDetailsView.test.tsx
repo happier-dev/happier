@@ -1224,6 +1224,45 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(screen.getTextContent()).toContain('session.usageLimitRecovery.banner.retryAt');
     });
 
+    it('renders and pages detached Run rows in the shared transcript beside its separate answer', async () => {
+        runState = liveRun();
+        latestToolResult = 'The Run answer';
+        const row = (seq: number, messageRole: string, data: Record<string, unknown>) => ({
+            id: `row-${seq}`, seq, localId: `row-${seq}`, messageRole, createdAt: seq * 100,
+            content: { t: 'plain', v: {
+                role: 'agent', content: { type: 'acp', agentId: 'codex', data }, meta: { source: 'cli' },
+            } },
+        });
+        getReply = async input => ({
+            ...wireResult(),
+            ...(input.transcript ? { transcript: input.transcript.beforeSeq === 2 ? {
+                messages: [row(1, 'event', { type: 'tool-call', callId: 'fixture-call', name: 'Bash', input: { command: 'pwd' } })],
+                hasMore: false, nextBeforeSeq: null,
+            } : {
+                messages: [row(2, 'event', { type: 'tool-result', callId: 'fixture-call', output: '/fixture' }),
+                    row(3, 'event', { type: 'event', id: 'notice-1',
+                        data: { type: 'message', message: 'Guardian notice fixture' } })],
+                hasMore: true, nextBeforeSeq: 2,
+            } } : {}),
+        });
+        await mount({ sessionId: null, workspace: { machineId: 'm1' } });
+        await loaded();
+        const transcript = screen.findByType(ChainTranscriptList);
+        expect(transcript.props.messages).toEqual([
+            expect.objectContaining({ kind: 'agent-event', event: { type: 'message', message: 'Guardian notice fixture' } }),
+        ]);
+        await act(async () => {
+            expect(await transcript.props.loadOlder()).toMatchObject({ loaded: 1, hasMore: false });
+        });
+        expect(screen.findByType(ChainTranscriptList).props.messages).toEqual([
+            expect.objectContaining({ kind: 'tool-call', tool: expect.objectContaining({ result: '/fixture' }) }),
+            expect.objectContaining({ kind: 'agent-event', event: { type: 'message', message: 'Guardian notice fixture' } }),
+        ]);
+        await screen.pressByTestIdAsync('session-run-details-latest-tool-result-raw-toggle');
+        expect(screen.findByTestId('session-run-details-latest-tool-result-raw')?.props.children)
+            .toBe(JSON.stringify('The Run answer'));
+    });
+
     it('shows a newly settled detached reply in the open inspector after the exact Machine Socket.IO hint', async () => {
         const previousReply = 'The previous reply';
         const newReply = 'The new reply from the settled input';
@@ -1266,7 +1305,7 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         await vi.waitFor(() => expect(displayedResult(), 'the reply displayed in the open Run Details')
             .toBe(JSON.stringify(newReply)), { timeout: 5_000 });
         expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_GET).slice(getCount)).toEqual([
-            [SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId: 'run_1', includeStructured: true }],
+            [SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId: 'run_1', includeStructured: true, transcript: {} }],
         ]);
     });
 

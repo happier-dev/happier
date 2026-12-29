@@ -252,6 +252,7 @@ export type ClaudeAgentSdkSessionContext = ClaudeAgentSdkContextBase & Readonly<
 export type ClaudeAgentSdkExecutionRunContext = ClaudeAgentSdkContextBase & Readonly<{
     agentRuntime: ClaudeAgentSdkContextBase['agentRuntime'] & Readonly<{
         fileFollow: ClaudeUnifiedTerminalContext['agentRuntime']['transcripts']['fileFollow'];
+        publishRunNotice?: ClaudeUnifiedTerminalContext['agentRuntime']['transcripts']['publishSessionEvent'];
     }>;
     sessions?: never;
 }>;
@@ -2715,8 +2716,7 @@ export function createClaudeAgentSdkTurnOperations(
                 const isSessionNotice = (systemSubtype === 'informational' || systemSubtype === 'session_writes_lost'
                     || systemSubtype === 'model_refusal_fallback')
                     && isSdkSystemMessage(message);
-                if (isSessionNotice && !isReplayClaudeAgentSdkMessage(message)
-                    && 'transcripts' in params.ctx.agentRuntime) {
+                if (isSessionNotice && !isReplayClaudeAgentSdkMessage(message)) {
                     let warning: string | null = null;
                     // The result carries a blocked prompt's explanation on both surfaces.
                     const blockedPrompt = isRecord(message.prompt_submit_outcome)
@@ -3297,14 +3297,16 @@ export function createClaudeAgentSdkTurnOperations(
         return uuid;
     }
     async function publishSdkSessionNotice(message: string, subtype: string, capabilityNotice?: SessionCapabilityNoticeV1): Promise<void> {
-        if ('transcripts' in params.ctx.agentRuntime) {
-            await params.ctx.agentRuntime.transcripts.publishSessionEvent({
-                type: 'message',
-                message,
-                ...(capabilityNotice ? { [SESSION_CAPABILITY_NOTICE_SIDECAR_KEY]: capabilityNotice } : {}),
-            })
-                .catch(() => params.ctx.logger.warn('Claude SDK Session notice publication failed', { subtype }));
-        }
+        const runtime = params.ctx.agentRuntime;
+        const event = {
+            type: 'message' as const,
+            message,
+            ...(capabilityNotice ? { [SESSION_CAPABILITY_NOTICE_SIDECAR_KEY]: capabilityNotice } : {}),
+        };
+        const publication = 'transcripts' in runtime
+            ? runtime.transcripts.publishSessionEvent(event)
+            : runtime.publishRunNotice?.(event);
+        await publication?.catch(() => params.ctx.logger.warn('Claude SDK notice publication failed', { subtype }));
     }
 
     const compactionListeners = new Set<(event: AgentSessionRuntimeEvent) => void>();

@@ -1,4 +1,5 @@
 export type ExecutionRunBackendStartContext = Readonly<{
+  publishDetachedRunTranscript?: import('@/agent/runtime/bridges/executionRun/executionRunTranscriptPublisher').ExecutionRunTranscriptPublisher;
   /** The Run was previously admitted. A fresh Run with a provider session handle does not set this. */
   reopeningRetainedRun?: true;
   /** Requester material opened by the admitted installation and held by this runtime. */

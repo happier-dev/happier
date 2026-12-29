@@ -245,6 +245,10 @@ export function createCodexNativeAppServerRuntimeHost(params: Readonly<{
     ...(auth ? { refreshRuntimeAuth: createNativeRuntimeAuthRefresh({ auth, signal: context.signal }) } : {}),
     dispose: async () => { await params.sharedAppServer?.dispose(); },
   };
+  if ('executionRun' in context) {
+    const { publishRunNotice } = context.executionRun.services;
+    return publishRunNotice ? { ...common, transcripts: { publishSessionEvent: publishRunNotice } } : common;
+  }
   if (!session) return common;
 
   const accountUsage: CodexAccountUsageService = {

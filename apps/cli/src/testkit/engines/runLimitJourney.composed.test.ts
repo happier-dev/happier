@@ -12,6 +12,8 @@ import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerE
 import type { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import { claudeModelPoolBindings, startClaudeModelPoolDaemon } from '@/agent/runtime/bridges/executionRun/testkit/claudeQuotaPool.testkit';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
+import { createEncryptedRpcTestClient } from '@/rpc/handlers/encryptedRpc.testkit';
 import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { listExecutionRunEntries, listExecutionRunMarkersForRehydration } from '@/daemon/executionRunRegistry';
@@ -101,7 +103,7 @@ afterEach(() => {
 });
 
 /** The computer as other devices reach it: the Run requests of its daemon, each with the person Home admitted. */
-async function withComputer(engine: SimulatedEngine, act: (computer: Computer) => Promise<void>, signedGuest?: { custody: 'current' | 'retired' | 'briefly_unavailable' }, sessionId: string | null = null, useSetupTokens = false, afterRecoveryMaterialize?: (activationId: string) => Promise<void>) {
+async function withComputer(engine: SimulatedEngine, act: (computer: Computer) => Promise<void>, signedGuest?: { custody: 'current' | 'retired' | 'briefly_unavailable' }, sessionId: string | null = null, useSetupTokens = false, afterRecoveryMaterialize?: (activationId: string) => Promise<void>, encryptionMode: 'plain' | 'e2ee' = 'plain') {
   // The login each vendor process was started with.
   const logins: (string | undefined)[] = [];
   const exec = engine.services.exec as ExecService;
@@ -136,9 +138,25 @@ async function withComputer(engine: SimulatedEngine, act: (computer: Computer) =
   let daemon = await bootDaemon();
   let rpc!: RpcHandlerManager;
   let registration: ReturnType<typeof registerExecutionRunRpcHandlers> | undefined;
+  const encryptionKey = new Uint8Array(32).fill(7);
+  const admitAtHome = (accountId: string) => ({
+    actorAccountId: accountId, custodianAccountId: OWNER, machineId: MACHINE,
+    installationId: 'installation', role: accountId === OWNER ? 'manage' as const : 'use' as const,
+    encryptionMode,
+  });
   const boot = () => {
     const session = sessionId ? createMutableApiSessionClientFixture({ sessionId }) : undefined;
-    rpc = new RpcHandlerManager({ scopePrefix: sessionId ?? MACHINE, encryptionMode: 'plain' });
+    rpc = new RpcHandlerManager({
+      scopePrefix: sessionId ?? MACHINE,
+      ...(encryptionMode === 'e2ee' ? { encryptionMode, encryptionKey, encryptionVariant: 'legacy' } as const : { encryptionMode }),
+      ...(encryptionMode === 'plain' ? {} : { authorizeRequest: (request, source) => authorizeMachineRpcRequest(request, {
+        machineId: MACHINE,
+        resolveCustodianAccountId: async () => OWNER,
+        resolveInstallationId: () => 'installation',
+        resolveHomeServerIdentityId: async () => HOME_ID,
+        verifyMachineAdmission: async () => true,
+      }, source) }),
+    });
     registration = registerExecutionRunRpcHandlers(rpc, {
       sessionId, machineId: MACHINE, serverId: SERVER, parentProvider: 'daemon.executionRuns', cwd: engine.cwd,
       runtimeAccountId: OWNER, sendAcp: async () => {},
@@ -180,6 +198,13 @@ async function withComputer(engine: SimulatedEngine, act: (computer: Computer) =
         // The visibility control below begins after the requester's sign-in is prepared.
         ...(accountId === OWNER ? {} : { requesterSessionBootstrap: { credentials: { token: accountId, encryption: null }, allowNativeAccountCredentials: false,
           attribution: { serverId: SERVER, accountId, machineId: MACHINE, installationId: 'installation' }, isCurrent: async () => true } }) } }),
+      readEncryptedAs: accountId => {
+        const client = createEncryptedRpcTestClient({
+          scopePrefix: MACHINE, manager: rpc, encryptionKey, source: 'authenticated_home_socket',
+          callerAuthority: 'present_user', machineAdmission: admitAtHome(accountId), registerHandlers: () => {},
+        });
+        return client.call;
+      },
       startAsGuest: async (method, input) => {
         if (method !== EXECUTION_RUN_START_ACTION_ID_V1) {
           return rpc.invokeLocal(method, input, { rpcContext: { signal: new AbortController().signal,
@@ -210,6 +235,7 @@ async function withComputer(engine: SimulatedEngine, act: (computer: Computer) =
 type Ask = (method: string, input: Record<string, unknown>) => Promise<unknown>;
 type Computer = Readonly<{
   as(accountId: string): Ask;
+  readEncryptedAs(accountId: string): Ask;
   startAsGuest: Ask;
   restart(): Promise<void>;
   replaceDaemon(): Promise<void>;
@@ -534,14 +560,26 @@ it('stops the turn and sends the message after the login changed when the person
     expect(computer.logins.at(-1)).toBe(computer.daemon.loginDirectory(OWNER, 'backup'));
   })), 60_000);
 
-it("gives a guest's result to the guest, not to the computer's owner", () =>
+it.each(['plain', 'e2ee'] as const)("gives a guest's result and transcript to the guest on a %s computer", mode =>
   withClaudeEngine(engine => withComputer(engine, async computer => {
     const ask = computer.as(GUEST);
     const runId = await startRun(ask, engine);
     await prompted(ask, engine, runId, 1);
+    await engine.vendor.replay!([{ type: 'system', subtype: 'informational', level: 'warning',
+      session_id: '$conversation', uuid: '$id', content: 'Guest-only hook warning' }]);
     await finishWith(ask, engine, runId, 'The build is repaired');
-    expect(await computer.as(OWNER)('execution.run.get', { runId })).toMatchObject({ errorCode: 'execution_run_not_found' });
-  })), 60_000);
+    const readAs = mode === 'e2ee' ? computer.readEncryptedAs : computer.as;
+    expect(await readAs(OWNER)('execution.run.get', { runId, transcript: {} }))
+      .toMatchObject({ errorCode: 'execution_run_not_found' });
+    expect(await readAs(GUEST)('execution.run.get', { runId })).not.toHaveProperty('transcript');
+    const read = await readAs(GUEST)('execution.run.get', { runId, transcript: {} });
+    expect(JSON.stringify(ExecutionRunGetResponseSchema.parse(read).transcript)).toContain('Guest-only hook warning');
+    await computer.restart();
+    expect(await readAs(OWNER)('execution.run.get', { runId, transcript: {} }))
+      .toMatchObject({ errorCode: 'execution_run_not_found' });
+    const reopened = await readAs(GUEST)('execution.run.get', { runId, transcript: {} });
+    expect(JSON.stringify(ExecutionRunGetResponseSchema.parse(reopened).transcript)).toContain('Guest-only hook warning');
+  }, undefined, null, false, undefined, mode)), 60_000);
 
 it("refuses a guest's Run on their own logins without a signed requester and never spends the owner's", () =>
   withClaudeEngine(engine => withComputer(engine, async computer => {

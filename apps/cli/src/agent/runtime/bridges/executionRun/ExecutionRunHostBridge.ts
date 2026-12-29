@@ -180,6 +180,7 @@ import {
   retainExecutionRunState,
   subscribeToRetainedExecutionRunExpiry,
   type RetainedExecutionRunWorkerUpdate,
+  readRetainedExecutionRunTranscript,
 } from '@/daemon/executionRunRegistry';
 import type {
   HostContextOnlySourceInput,
@@ -2994,6 +2995,17 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const accountId = options?.protectedObservationAccountId;
     if (accountId !== undefined && !isExecutionRunInRequesterAccountScope(run, accountId ?? undefined)) return null;
     return run;
+  }
+
+  readAdmittedDetachedTranscript(
+    run: ExecutionRunState,
+    requester: ExecutionRunState['requesterWorkAttributionV1'],
+    beforeSeq?: number,
+  ) {
+    if (run.sessionId !== null || !isExecutionRunInRequesterAccountScope(run, requester?.accountId)) {
+      return Promise.resolve(undefined);
+    }
+    return readRetainedExecutionRunTranscript(run.runId, beforeSeq);
   }
 
   async deleteForRequest(runId: string, requester: ExecutionRunState['requesterWorkAttributionV1']): Promise<ExecutionRunHistoryDeleteResult> {

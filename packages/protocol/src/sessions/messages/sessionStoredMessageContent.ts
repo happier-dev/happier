@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { SessionMessageRoleSchema } from './sessionMessageRole.js';
 
 export const SessionStoredMessageContentEnvelopeSchema = lazyZodSchema(() => z.discriminatedUnion('t', [
   z.object({
@@ -46,6 +47,26 @@ export const SessionStoredMessageContentSchema = lazyZodSchema(() => z.codec(
     encode: (value) => value,
   },
 ));
+
+export const SessionStoredTranscriptRowV1Schema = lazyZodSchema(() => z.object({
+  id: z.string().check(z.minLength(1)),
+  seq: z.number().check(z.int(), z.minimum(0), z.maximum(Number.MAX_SAFE_INTEGER)),
+  localId: z.nullish(z.string()),
+  sidechainId: z.optional(z.nullable(z.string())),
+  messageRole: z.nullish(SessionMessageRoleSchema),
+  content: SessionStoredMessageContentSchema,
+  createdAt: z.number(),
+  updatedAt: z.optional(z.number()),
+}));
+export type SessionStoredTranscriptRowV1 = z.infer<typeof SessionStoredTranscriptRowV1Schema>;
+
+export const SessionTranscriptPageCursorV1Schema = lazyZodSchema(() => z.object({
+  hasMore: z.optional(z.boolean()),
+  nextBeforeSeq: z.optional(z.nullable(z.number().check(z.int(), z.minimum(0), z.maximum(Number.MAX_SAFE_INTEGER)))),
+}));
+
+/** The standard loaded transcript window shared by Session roster readers. */
+export const SESSION_MESSAGES_PAGE_SIZE = 150;
 
 const INVALID_KEY = Symbol("invalid-json-key");
 

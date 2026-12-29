@@ -19,12 +19,16 @@ export function createExecutionRunSidechainStreamText(profile: ExecutionRunInten
  * and writes its steps only when its profile does.
  */
 export function resolveExecutionRunPageOutput(profile: ExecutionRunIntentProfile,
-  run: Pick<ExecutionRunState, 'sessionId' | 'runClass' | 'ioMode'>): Readonly<{ streamsAnswer: boolean; writesSteps: boolean }> {
-  const shown = run.sessionId !== null && profile.transcriptMaterialization !== 'none';
+  run: Pick<ExecutionRunState, 'sessionId' | 'runClass' | 'ioMode'>): Readonly<{
+    streamsAnswer: boolean; writesSteps: boolean; journalsDetached: boolean;
+  }> {
+  const shown = profile.transcriptMaterialization !== 'none';
+  const attached = run.sessionId !== null;
   const kept = run.runClass === 'long_lived';
   return {
-    streamsAnswer: shown && (kept || run.ioMode === 'streaming'),
-    writesSteps: shown && (kept || profile.transcriptMaterialization === 'full'),
+    streamsAnswer: attached && shown && (kept || run.ioMode === 'streaming'),
+    writesSteps: attached && shown && (kept || profile.transcriptMaterialization === 'full'),
+    journalsDetached: !attached && shown,
   };
 }
 

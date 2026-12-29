@@ -1,3 +1,6 @@
+import {
+  SessionStoredTranscriptRowV1Schema, SessionTranscriptPageCursorV1Schema,
+} from '../../sessions/messages/sessionStoredMessageContent.js';
 import { ExecutionRunReviewProgressV1Schema } from '../../runtime/agentExecutionRunV1.js';
 import { RunStartContentOmissionsV1Schema } from '../../sessions/messages/sessionCapabilityNoticeV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -517,9 +520,14 @@ export const ExecutionRunListResponseSchema: z.ZodMiniObject<{
 }));
 export type ExecutionRunListResponse = z.infer<typeof ExecutionRunListResponseSchema>;
 
+export const ExecutionRunTranscriptCursorSchema = lazyZodSchema(() => z.object({
+  beforeSeq: z.optional(z.number().check(z.int(), z.minimum(0), z.maximum(Number.MAX_SAFE_INTEGER))),
+}));
+
 export const ExecutionRunGetRequestSchema = lazyZodSchema(() => z.looseObject({
   runId: z.string().check(z.minLength(1)),
   includeStructured: z.optional(z.boolean()),
+  transcript: z.optional(ExecutionRunTranscriptCursorSchema),
   /** Content-free callers explicitly omit the result body; legacy reads retain it by default. */
   includeLatestToolResult: z.optional(z.boolean()),
   /** Await this exact current/last input turn before returning the Run snapshot. */
@@ -542,8 +550,13 @@ export const ExecutionRunPermissionOfferSchema = lazyZodSchema(() => z.strictObj
   mcpTool: z.optional(ResolvedMcpToolIdentityV1Schema),
 }));
 
+const ExecutionRunTranscriptPageSchema = lazyZodSchema(() => z.extend(SessionTranscriptPageCursorV1Schema, {
+  messages: z.array(SessionStoredTranscriptRowV1Schema),
+}));
+
 export const ExecutionRunGetResponseSchema: z.ZodMiniObject<{
     run: typeof ExecutionRunPublicStateSchema;
+    transcript: z.ZodMiniOptional<typeof ExecutionRunTranscriptPageSchema>;
     usageLimitRecoveryTarget: z.ZodMiniOptional<typeof SessionUsageLimitRecoveryAuthSelectionV1Schema>;
     startEnvironmentReceipt: z.ZodMiniOptional<ReturnType<typeof z.base64>>;
     latestToolResult: z.ZodMiniOptional<z.ZodMiniUnknown>;
@@ -557,6 +570,7 @@ export const ExecutionRunGetResponseSchema: z.ZodMiniObject<{
     usage: z.ZodMiniOptional<typeof ExecutionRunUsageV1Schema>;
 }, z.core.$loose> = lazyZodSchema(() => z.looseObject({
   run: ExecutionRunPublicStateSchema,
+  transcript: z.optional(ExecutionRunTranscriptPageSchema),
   /** The waiting Run's target, supplied only on exact Get to its admitted Account. */
   usageLimitRecoveryTarget: z.optional(SessionUsageLimitRecoveryAuthSelectionV1Schema),
   startEnvironmentReceipt: z.optional(z.base64()),

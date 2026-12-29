@@ -18,7 +18,11 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { readRetryableSavedReviewWorkCwd } from '@/agent/runtime/bridges/executionRun/reviewSavedWork';
 import { z } from 'zod/mini';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { readOrCreateDeviceLocalSecretStorage, type DeviceLocalSecretStorage } from './deviceLocalSecretStorage';
+import { readExistingDeviceLocalSecretStorage, readOrCreateDeviceLocalSecretStorage, type DeviceLocalSecretStorage } from './deviceLocalSecretStorage';
+import {
+  SESSION_MESSAGES_PAGE_SIZE, SessionStoredTranscriptRowV1Schema, type SessionStoredTranscriptRowV1,
+} from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
+import { appendProtectedJsonl, readProtectedJsonl } from './persistence/protectedJsonl';
 import { resolveReleaseRingScopedBasename } from '../cli/runtime/publicReleaseChannel';
 import {
   ensureProtectedLocalStateDirectory,
@@ -406,6 +410,58 @@ async function readRetainedExecutionRunRecordWithStorage(
   }));
   if (record.state.runId !== runId) throw new Error('Retained execution state identity mismatch');
   return record;
+}
+
+function retainedTranscriptPath(runId: string): string {
+  return join(resolveExecutionRunMarkerDir(), `transcript-${digestEntryIdentity([runId])}.sealed.jsonl`);
+}
+
+export function createRetainedExecutionRunTranscriptAppender(runId: string) {
+  const statePath = retainedStatePath(runId);
+  const transcriptPath = retainedTranscriptPath(runId);
+  let storage: DeviceLocalSecretStorage | undefined;
+  return async (row: Omit<SessionStoredTranscriptRowV1, 'seq'>): Promise<void> => {
+    await serializeRetainedStateWrite(runId, async () => {
+      // Deletion and GC serialize here too. A late observation must not recreate the journal.
+      try {
+        if (!(await lstat(statePath)).isFile()) return;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return;
+        throw error;
+      }
+      storage ??= await readExistingDeviceLocalSecretStorage(configuration.deviceLocalSecretKeyFile);
+      const ciphertext = storage.sealJson({ purpose: 'execution_run_transcript', value: { runId, row } });
+      await appendProtectedJsonl(transcriptPath, [ciphertext], 'cache');
+    });
+  };
+}
+
+export async function readRetainedExecutionRunTranscript(runId: string, beforeSeq?: number) {
+  const records = await serializeRetainedStateWrite(runId, () => readProtectedJsonl(retainedTranscriptPath(runId)));
+  if (!records?.length) return;
+  const storage = await readExistingDeviceLocalSecretStorage(configuration.deviceLocalSecretKeyFile);
+  const byId = new Map<string, SessionStoredTranscriptRowV1>();
+  for (const ciphertext of records) {
+    if (typeof ciphertext !== 'string') continue;
+    const { runId: sealedRunId, row } = readRecord(storage.openJson({ purpose: 'execution_run_transcript', ciphertext }));
+    if (sealedRunId !== runId) continue;
+    const parsed = SessionStoredTranscriptRowV1Schema.safeParse({ ...readRecord(row), seq: byId.size + 1 });
+    if (!parsed.success) continue;
+    const existing = byId.get(parsed.data.id);
+    byId.set(parsed.data.id, existing ? { ...parsed.data, seq: existing.seq, createdAt: existing.createdAt } : parsed.data);
+  }
+  if (byId.size === 0) return;
+  const eligible = Array.from(byId.values()).filter(row => beforeSeq === undefined || row.seq < beforeSeq);
+  const messages = eligible.slice(-SESSION_MESSAGES_PAGE_SIZE);
+  const hasMore = eligible.length > messages.length;
+  return { messages, hasMore, nextBeforeSeq: hasMore ? messages[0]!.seq : null };
+}
+
+async function removeRetainedRunStateFiles(runId: string): Promise<void> {
+  for (const path of [retainedTranscriptPath(runId), retainedStatePath(runId)]) {
+    try { await removeProtectedLocalStateFile(path); }
+    catch (error) { if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error; }
+  }
 }
 
 export async function readRetainedExecutionRunRecord(runId: string): Promise<RetainedExecutionRunRecord | null> {
@@ -1283,8 +1339,7 @@ export async function deleteRetainedExecutionRunHistory(runId: string): Promise<
   await serializeRetainedStateWrite(runId, async () => {
     await rm(finiteReviewWorkRoot(runId), { recursive: true, force: true });
     await removeExecutionRunMarkerFiles(runId);
-    try { await removeProtectedLocalStateFile(retainedStatePath(runId)); }
-    catch (error) { if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error; }
+    await removeRetainedRunStateFiles(runId);
     notifyExecutionRunLiveWorkChanged();
   });
 }
@@ -1749,7 +1804,7 @@ export async function gcExecutionRunMarkers(params: Readonly<{
             return; // Keep the record so the next sweep can retry the cleanup.
           }
         }
-        await removeProtectedLocalStateFile(retainedStatePath(run.runId));
+        await removeRetainedRunStateFiles(run.runId);
         for (const listener of retainedRunExpiryListeners) {
           try { listener(current.state); } catch { /* An observer cannot interrupt retention. */ }
         }

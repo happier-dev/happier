@@ -284,6 +284,7 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
             runId: data.runId,
             includeStructured: data.includeStructured === true,
             ...(typeof data.includeLatestToolResult === 'boolean' ? { includeLatestToolResult: data.includeLatestToolResult } : {}),
+            ...(data.transcript ? { transcript: data.transcript } : {}),
             ...(data.waitForInputId ? { waitForInputId: data.waitForInputId } : {}),
             ...(data.waitForOutput ? { waitForOutput: data.waitForOutput } : {}),
           }, opts);

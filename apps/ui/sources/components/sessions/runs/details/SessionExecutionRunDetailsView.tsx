@@ -1,6 +1,6 @@
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { EXECUTION_RUN_KIND_BY_INTENT } from '@happier-dev/protocol/execution/runs/startRequest';
-import type { ExecutionRunGetResponse, ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import type { ExecutionRunGetRequest, ExecutionRunGetResponse, ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ExecutionRunGetResponseSchema, isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
@@ -150,6 +150,49 @@ import { confirmSessionDelete } from '@/components/sessions/actions/confirmSessi
 import { Modal } from '@/modal';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { findLast } from '@/utils/findLast';
+import { normalizeRawMessages } from '@happier-dev/session-core/raw';
+import { createReducer, reducer } from '@happier-dev/session-core/reducer';
+import type { TranscriptOlderPageLoadResult } from '@happier-dev/session-core/messages';
+import { createReadOnlySessionTranscriptSource } from '@/components/sessions/transcript/source/readOnlySessionTranscriptSource';
+import type { SessionTranscriptSource } from '@/components/sessions/transcript/source/types';
+
+type RunTranscriptPage = NonNullable<ExecutionRunGetResponse['transcript']>;
+
+function mergeRunTranscript(
+    previous: RunTranscriptPage | undefined,
+    page: RunTranscriptPage | undefined,
+    direction: 'latest' | 'older',
+): RunTranscriptPage | undefined {
+    if (!previous || !page) return page;
+    const newest = previous.messages.at(-1)?.seq;
+    const incomingOldest = page.messages[0]?.seq;
+    if (direction === 'latest' && newest != null && incomingOldest != null && incomingOldest > newest + 1) return page;
+    const [older, newer] = direction === 'older' ? [page, previous] : [previous, page];
+    const byId = new Map(older.messages.map(row => [row.id, row]));
+    for (const row of newer.messages) byId.set(row.id, row);
+    return retainDeep(previous, { ...older, messages: [...byId.values()].sort((a, b) => a.seq - b.seq) });
+}
+
+function DetachedRunTranscriptSource(props: Readonly<{
+    runId: string;
+    serverId: string | null;
+    loadOlder: NonNullable<SessionTranscriptSource['history']['loadOlder']>;
+    children: React.ReactNode;
+}>) {
+    const loadOlder = useEventCallback(props.loadOlder);
+    const [source] = React.useState(() => createReadOnlySessionTranscriptSource({
+        sessionId: props.runId,
+        serverId: props.serverId,
+        messages: NO_TRANSCRIPT_MESSAGES,
+        metadata: null,
+        agentState: null,
+        reducerState: null,
+        loadOlder,
+        sessionRestart: 'unavailable',
+    }));
+    return <SessionTranscriptSourceProvider source={source}>{props.children}</SessionTranscriptSourceProvider>;
+}
+
 
 type LoadState =
     | { status: 'loading' }
@@ -162,7 +205,7 @@ type LoadState =
         latestToolResult?: unknown;
         structuredMeta?: unknown;
         source: 'session_rpc' | 'transcript_fallback' | 'daemon_fallback';
-    } & Pick<ExecutionRunGetResponse, 'permissionOffers' | 'questionOffers' | 'usageLimitRecoveryTarget'>;
+    } & Pick<ExecutionRunGetResponse, 'permissionOffers' | 'questionOffers' | 'usageLimitRecoveryTarget' | 'transcript'>;
 
 const NO_PENDING_RUN_RESPONSES: ReadonlySet<string> = new Set();
 const NO_DISCUSSION_IDS: readonly string[] = Object.freeze([]);
@@ -374,6 +417,20 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         });
     }, [explicitServerId, hasQualifiedSession, props.runId, props.sessionId]);
 
+    const readWorkspaceRun = React.useCallback(async (request: ExecutionRunGetRequest, signal?: AbortSignal) => {
+        try {
+            if (!workspaceRunExecuteAction) throw new Error(t('runs.runDetails.failedToLoad'));
+            const result = await workspaceRunExecuteAction('execution.run.get', { sessionId: null, ...request }, { ...runOperation, signal });
+            if (!result.ok) return result;
+            const parsed = ExecutionRunGetResponseSchema.safeParse(result.result);
+            return parsed.success ? { ok: true as const, ...parsed.data }
+                : { ok: false as const, error: t('runs.runDetails.failedToLoad'), errorCode: 'execution_run_invalid_response' };
+        } catch (error) {
+            return { ok: false as const, error: error instanceof Error ? error.message : t('runs.runDetails.failedToLoad'),
+                errorCode: 'execution_run_target_unavailable' };
+        }
+    }, [workspaceRunExecuteAction, runOperation]);
+
     const load = React.useCallback(async (reason?: 'prompt' | 'settled_turn') => {
         loadControllerRef.current?.abort();
         // Presence changes re-enter this same loader when the computer returns.
@@ -395,20 +452,9 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             return;
         }
         const rpcOptions = { ...(explicitServerId ? { serverId: explicitServerId } : {}), signal: controller.signal };
-        const getRun = async (request: Readonly<{ runId: string; includeStructured: true }>) => {
-            if (props.sessionId !== null) return sessionExecutionRunGet(props.sessionId, request, rpcOptions);
-            try {
-                if (!workspaceRunExecuteAction) throw new Error(t('runs.runDetails.failedToLoad'));
-                const result = await workspaceRunExecuteAction('execution.run.get', { sessionId: null, ...request }, { ...runOperation, signal: controller.signal });
-                if (!result.ok) return result;
-                const parsed = ExecutionRunGetResponseSchema.safeParse(result.result);
-                return parsed.success ? { ok: true as const, ...parsed.data }
-                    : { ok: false as const, error: t('runs.runDetails.failedToLoad'), errorCode: 'execution_run_invalid_response' };
-            } catch (error) {
-                return { ok: false as const, error: error instanceof Error ? error.message : t('runs.runDetails.failedToLoad'),
-                    errorCode: 'execution_run_target_unavailable' };
-            }
-        };
+        const getRun = () => props.sessionId !== null
+            ? sessionExecutionRunGet(props.sessionId, { runId: props.runId, includeStructured: true }, rpcOptions)
+            : readWorkspaceRun({ runId: props.runId, includeStructured: true, transcript: {} }, controller.signal);
         if (loadedRunAddressRef.current !== runAddressKey) {
             retainedDraftAddressRef.current = null;
             loadedRunAddressRef.current = null;
@@ -424,11 +470,11 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             setState({ status: 'loaded', ...openingTranscript, source: 'transcript_fallback' });
             return;
         }
-        const first = await getRun({ runId: props.runId, includeStructured: true });
+        const first = await getRun();
         if (!isCurrentRequest()) return;
         const result =
             first.ok === false && isSessionEncryptionNotFoundError(first)
-                ? await getRun({ runId: props.runId, includeStructured: true })
+                ? await getRun()
                 : first;
         if (!isCurrentRequest()) return;
         if (result.ok === false) {
@@ -494,6 +540,12 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             setState({ status: 'error', error: t('runs.runDetails.failedToLoad') });
             return;
         }
+        const previous = latestState.current;
+        const transcript = props.sessionId === null ? mergeRunTranscript(
+            loadedRunAddressRef.current === runAddressKey && previous.status === 'loaded' ? previous.transcript : undefined,
+            result.transcript,
+            'latest',
+        ) : undefined;
         loadedRunAddressRef.current = runAddressKey;
         setDaemonProcessLine(null);
         setState({
@@ -502,11 +554,31 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             latestToolResult: result.latestToolResult,
             structuredMeta: result.structuredMeta,
             usageLimitRecoveryTarget: result.usageLimitRecoveryTarget,
+            transcript,
             ...(props.sessionId === null ? { permissionOffers: result.permissionOffers, questionOffers: result.questionOffers } : {}),
             source: 'session_rpc',
         });
         return result;
-    }, [workspaceRunExecuteAction, runOperation, explicitServerId, hasQualifiedSession, detachedMachineOffline, props.runId, props.sessionId, props.workspace?.machineId, props.workspace?.cwd, runAddressKey, session?.active, readTranscript, setState]);
+    }, [readWorkspaceRun, explicitServerId, hasQualifiedSession, detachedMachineOffline, props.runId, props.sessionId, props.workspace?.machineId, props.workspace?.cwd, runAddressKey, session?.active, readTranscript, setState]);
+
+    const readOlderDetachedRun = useEventCallback(async (): Promise<TranscriptOlderPageLoadResult> => {
+        const current = latestState.current;
+        if (loadedRunAddressRef.current !== runAddressKey || current.status !== 'loaded') {
+            return { loaded: 0, hasMore: false, status: 'not_ready' };
+        }
+        const beforeSeq = current.transcript?.nextBeforeSeq;
+        if (beforeSeq == null) return { loaded: 0, hasMore: false, status: 'no_more' };
+        const result = await readWorkspaceRun({ runId: props.runId, includeLatestToolResult: false, transcript: { beforeSeq } });
+        const latest = latestState.current;
+        if (loadedRunAddressRef.current !== runAddressKey || latest.status !== 'loaded'
+            || latest.transcript?.nextBeforeSeq !== beforeSeq) {
+            return { loaded: 0, hasMore: true, status: 'not_ready' };
+        }
+        if (!result.ok || !result.transcript) return { loaded: 0, hasMore: true, status: 'retryable_error' };
+        setState({ ...latest, transcript: mergeRunTranscript(latest.transcript, result.transcript, 'older') });
+        return { loaded: result.transcript.messages.length, hasMore: result.transcript.hasMore === true,
+            status: result.transcript.messages.length > 0 ? 'loaded' : 'no_more' };
+    });
 
     const readRunPromptOutcome = React.useCallback(async (requestId: string) => {
         const result = await load('prompt');
@@ -676,9 +748,20 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     // projection and renders them through the same shared list, including the
     // pending-to-committed crossover for this exact target.
     const runSidechainMessages = useSessionSidechainMessages(props.sessionId ?? '', props.sessionId === null ? null : transcriptToolId);
-    const runTranscriptMessages = React.useMemo(() => [...resolveExecutionRunVisibleMessages({
-        runId: props.runId, messages: sessionMessages, focusedMessages: runSidechainMessages,
-    })], [props.runId, sessionMessages, runSidechainMessages]);
+    const detachedTranscript = state.status === 'loaded' ? state.transcript : undefined;
+    const detachedTranscriptRows = detachedTranscript?.messages;
+    const hasDetachedTranscript = Boolean(detachedTranscriptRows?.length || detachedTranscript?.hasMore);
+    const runTranscriptMessages = React.useMemo(() => {
+        if (props.sessionId !== null) return [...resolveExecutionRunVisibleMessages({
+            runId: props.runId, messages: sessionMessages, focusedMessages: runSidechainMessages,
+        })];
+        if (!detachedTranscriptRows?.length) return NO_TRANSCRIPT_MESSAGES;
+        const normalized = normalizeRawMessages(detachedTranscriptRows.flatMap(row => row.content.t === 'plain' ? [{
+            id: row.id, localId: row.localId, seq: row.seq, createdAt: row.createdAt,
+            messageRole: row.messageRole, sidechainId: row.sidechainId, raw: row.content.v,
+        }] : []));
+        return reducer(createReducer(), normalized).messages;
+    }, [props.runId, props.sessionId, sessionMessages, runSidechainMessages, detachedTranscriptRows]);
     // The Run can be admitted before its transcript marker is materialized. Keep
     // this brief state visible until the canonical sidechain/pending projections
     // provide content; do not infer a timer, queue, or producer-owned lifecycle.
@@ -1183,8 +1266,9 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         || (turnIssue !== undefined || runError?.refusedTool !== undefined) && typeof state.latestToolResult === 'string'
             && (state.latestToolResult === turnIssue?.sanitizedPreview || state.latestToolResult === state.run.error?.message)
     );
-    const showsConversation = props.sessionId !== null && Boolean(session) && transcriptToolId !== null && !structuredCard
-        && !renderMarker && (!failedBeforeReply || runTranscriptMessages.length > 0 || isRunSidechainHydrating);
+    const showsConversation = props.sessionId === null ? hasDetachedTranscript
+        : Boolean(session) && transcriptToolId !== null && !structuredCard
+            && !renderMarker && (!failedBeforeReply || runTranscriptMessages.length > 0 || isRunSidechainHydrating);
     const showsMarkerConversation = props.sessionId !== null && Boolean(session) && !structuredCard && renderMarker;
     const accountRecovery = turnFailure?.recovery ? <RoundButton
         testID="session-run-details-turn-failure-action" size="small" display="default" title={turnFailure.recovery}
@@ -1311,6 +1395,25 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             ) : null}
         </View>
     );
+    const chainTranscript = showsConversation ? (
+        <ChainTranscriptList
+            key={props.sessionId === null ? runAddressKey : runTranscriptDatasetKey}
+            sessionId={props.sessionId ?? props.runId}
+            serverId={pendingScopeServerId ?? null}
+            datasetKey={props.sessionId === null ? runAddressKey : runTranscriptDatasetKey}
+            messages={runTranscriptMessages}
+            metadata={session?.metadata ?? null}
+            interaction={interaction}
+            isInitialLoadInFlight={isRunSidechainHydrating}
+            loadOlder={props.sessionId === null ? readOlderDetachedRun : loadOlderRunSidechain}
+            header={notifyScrolls && notifyChoice ? <View style={{ paddingBottom: theme.space.s12 }}>{notifyChoice}</View> : null}
+            pendingMessages={targetPending.messages}
+            discardedMessages={targetPending.discarded}
+            pendingRecipient={executionRunRecipient}
+            pendingRunTurnInFlight={targetRunTurnInFlight}
+            messageWrapperTestIdPrefix="session-run-details-transcript-message"
+        />
+    ) : null;
     const hasLoadedRun = state.status === 'loaded' && loadedRunAddressRef.current === runAddressKey;
     const content = detachedMachineOffline && !hasLoadedRun && state.status !== 'gone' ? (
         <SurfaceStateCard
@@ -1628,27 +1731,14 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                     pendingRunTurnInFlight={targetRunTurnInFlight}
                 />
             ) : null}
-            {showsConversation && props.sessionId !== null && session ? (
-                // Bounded like the marker branch's transcript, so the shared list is measured
-                // identically on both paths.
+            {chainTranscript ? (
                 <View style={{ flex: 1, minHeight: 0 }}>
-                    <ChainTranscriptList
-                        key={runTranscriptDatasetKey}
-                        sessionId={props.sessionId}
-                        serverId={pendingScopeServerId ?? null}
-                        datasetKey={runTranscriptDatasetKey}
-                        messages={runTranscriptMessages}
-                        metadata={session.metadata ?? null}
-                        interaction={interaction}
-                        isInitialLoadInFlight={isRunSidechainHydrating}
-                        loadOlder={loadOlderRunSidechain}
-                        header={notifyScrolls && notifyChoice ? <View style={{ paddingBottom: theme.space.s12 }}>{notifyChoice}</View> : null}
-                        pendingMessages={targetPending.messages}
-                        discardedMessages={targetPending.discarded}
-                        pendingRecipient={executionRunRecipient}
-                        pendingRunTurnInFlight={targetRunTurnInFlight}
-                        messageWrapperTestIdPrefix="session-run-details-transcript-message"
-                    />
+                    {props.sessionId === null ? (
+                        <DetachedRunTranscriptSource key={runAddressKey} runId={props.runId}
+                            serverId={pendingScopeServerId ?? null} loadOlder={readOlderDetachedRun}>
+                            {chainTranscript}
+                        </DetachedRunTranscriptSource>
+                    ) : chainTranscript}
                 </View>
             ) : props.sessionId !== null && hasTargetPending && (structuredCard || !renderMarker) ? (
                 // Before the Run resolves (no sidechain id yet), and beside a finished result: the

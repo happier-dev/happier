@@ -797,6 +797,8 @@ export type AgentSessionHostServices = Readonly<{
  */
 export type AgentExecutionRunHostServicesV1 = Readonly<{
   nativeLaunch?: AgentNativeLaunchQualifier;
+  /** Publishes a typed event to this Run's own transcript. */
+  publishRunNotice?: AgentTranscriptSessionEventPublisher['publishSessionEvent'];
   /** Bound to this Run's existing interaction owner without projecting a Session. */
   permissions?: SessionPermissionsService;
   /** Verifies selected files in the Run's admitted directory without Session authority. */

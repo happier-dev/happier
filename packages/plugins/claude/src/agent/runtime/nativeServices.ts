@@ -322,6 +322,7 @@ export function createClaudeNativeExecutionRunAgentSdkContext(
     agentRuntime: {
       exec: createClaudeNativeSdkQueryContext(context.services.exec, (message) => context.services.logger.warn(message), services.nativeLaunch, context.services.logger),
       fileFollow: services.fileFollow,
+      ...(services.publishRunNotice ? { publishRunNotice: services.publishRunNotice } : {}),
       hooks: services.hooks,
       toolExecution: services.toolExecution,
       ...(services.inputFiles ? { inputFiles: services.inputFiles } : {}),

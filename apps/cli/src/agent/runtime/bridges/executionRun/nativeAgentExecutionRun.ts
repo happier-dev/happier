@@ -1,3 +1,4 @@
+import { TranscriptRawAgentEventV1Schema, type TranscriptRawAgentEventV1 } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { hasOwn, isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { readExecutionRunOwnTaskIdV1 } from '@happier-dev/protocol/execution/runs/startRequest';
@@ -725,6 +726,7 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                 signal.throwIfAborted();
             }
             if (happierBridge) mcpServers = { ...mcpServers, happier: happierBridge.mcpServer };
+            const publishRunTranscript = params.start.publishDetachedRunTranscript;
             const created = createNativeAgentInvocationContext({
                 lease: params.lease,
                 onToolNormalizationSource: params.onToolNormalizationSource,
@@ -733,7 +735,18 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                 services: bound.services,
                 invokedAtMs: Date.now(),
                 currentSession: bound.currentSession,
-                executionRunServices,
+                executionRunServices: {
+                    ...executionRunServices,
+                    ...(publishRunTranscript ? {
+                        async publishRunNotice(event: TranscriptRawAgentEventV1) {
+                            signal.throwIfAborted();
+                            await publishRunTranscript(params.lease.agentId, {
+                                type: 'event', id: randomUUID(), data: TranscriptRawAgentEventV1Schema.parse(event),
+                            });
+                            return { status: 'custodied' as const };
+                        },
+                    } : {}),
+                },
                 ...(happierBridge ? { readSessionMcpContext: happierBridge.readContext } : {}),
                 ...(placement ? { nativeAdmission: placement.nativeAdmission } : {}),
                 ...(readActiveTurnAdmissionWitness ? { readActiveTurnAdmissionWitness } : {}),

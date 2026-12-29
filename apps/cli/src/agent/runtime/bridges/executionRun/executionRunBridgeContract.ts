@@ -85,6 +85,11 @@ export interface ExecutionRunHostBridgeContract {
     /** A protected attached observation needs the Run's own Account. Null has no requester proof. */
     protectedObservationAccountId?: string | null;
   }>): Promise<ExecutionRunState | null>;
+  readAdmittedDetachedTranscript(
+    run: ExecutionRunState,
+    requester: RequesterWorkAttributionV1 | undefined,
+    beforeSeq?: number,
+  ): Promise<ExecutionRunGetResponse['transcript']>;
   deleteForRequest(runId: string, requester: RequesterWorkAttributionV1 | undefined): Promise<ExecutionRunHistoryDeleteResult>;
   hasAttachedRun(runId: string): boolean;
   projectPublicState(run: ExecutionRunState): ExecutionRunPublicState;
