@@ -1,4 +1,4 @@
-import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ManagedServiceHttpHealthAlternative, ManagedServiceHttpHealthResponse } from '@happier-dev/plugin-sdk/managed-services';
 
 import { readWorkspacePathSpellingV1 } from '@happier-dev/plugin-sdk/fs';
@@ -309,7 +309,7 @@ async function probeOpenCodeHealth(
 async function probeOpenCodeServerDialect(read: ReadOpenCodeHealth, releasedFirst: boolean): Promise<Readonly<{
   dialect: OpenCodeServerDialect | null;
   probe: OpenCodeHealthProbe['probe'];
-  previewOutage?: Error | null;
+  outage?: Error | null;
   error?: unknown;
 }>> {
   const readInfo = async () => {
@@ -324,8 +324,17 @@ async function probeOpenCodeServerDialect(read: ReadOpenCodeHealth, releasedFirs
   if (readsOpenCodeHealthyMarker(legacy.body)) return { dialect: 'v1', probe: legacy.probe };
 
   const legacyAbsent = isOpenCodeRouteAbsent(legacy.probe.status);
-  if (releasedFirst && !legacyAbsent) {
-    return { dialect: null, probe: legacy.probe, error: released?.probe.error ?? legacy.probe.error };
+  if (released && !legacyAbsent) {
+    const error = released.probe.error ?? legacy.probe.error;
+    // Neither generation answered HTTP. Keep actual HTTP refusals on their own path.
+    const unavailable = isOpenCodeHealthRequestUnavailable(released.probe)
+      && isOpenCodeHealthRequestUnavailable(legacy.probe);
+    return {
+      dialect: null,
+      probe: legacy.probe,
+      outage: unavailable ? createOpenCodeServerOutage(error) : null,
+      error,
+    };
   }
 
   const preview = await probeOpenCodeHealth(read, OPEN_CODE_V2_HEALTH_PATH);
@@ -340,7 +349,7 @@ async function probeOpenCodeServerDialect(read: ReadOpenCodeHealth, releasedFirs
     dialect: null,
     probe: preview.probe,
     // A V1 server serves HTML for unknown routes, so only an absent legacy route makes this an outage.
-    previewOutage: legacyAbsent ? readOpenCodePreviewOutage(preview.probe) : null,
+    outage: legacyAbsent ? readOpenCodePreviewOutage(preview.probe) : null,
     error: released?.probe.error ?? legacy.probe.error ?? preview.probe.error,
   };
 }
@@ -348,18 +357,29 @@ async function probeOpenCodeServerDialect(read: ReadOpenCodeHealth, releasedFirs
 function readOpenCodePreviewOutage(probe: OpenCodeHealthProbe['probe']): Error | null {
   if (probe.status === null) return null;
   if (probe.status < 500 && probe.error === undefined) return null;
+  return createOpenCodeServerOutage(probe.error ?? new Error(`OpenCode preview health returned HTTP ${probe.status}`));
+}
+
+function isOpenCodeHealthRequestUnavailable(probe: OpenCodeHealthProbe['probe']): boolean {
+  const { status, error } = probe;
+  return status === null && isPluginError(error)
+    && error.code === 'plugin_managed_service_unavailable'
+    && error.data.failureCause?.phase === 'managed_service.request';
+}
+
+function createOpenCodeServerOutage(cause: unknown): PluginError {
   return new PluginError({
     code: 'opencode_managed_server_unhealthy',
     message: 'OpenCode managed endpoint did not identify a healthy server dialect',
     retryable: true,
-  }, { cause: probe.error ?? new Error(`OpenCode preview health returned HTTP ${probe.status}`) });
+  }, { cause });
 }
 
 /** External reads require a shaped answer before choosing session routes. */
 export async function requireOpenCodeServerDialect(read: ReadOpenCodeHealth): Promise<OpenCodeServerDialect> {
   const result = await probeOpenCodeServerDialect(read, true);
   if (result.dialect) return result.dialect;
-  throw result.previewOutage
+  throw result.outage
     ?? result.error ?? new Error('OpenCode managed endpoint did not identify a healthy server dialect');
 }
 
@@ -410,7 +430,7 @@ export async function detectOpenCodeServerDialect(params: Readonly<{
     headers: { 'content-type': 'application/json' },
     timeoutMs: OPEN_CODE_DIALECT_PROBE_TIMEOUT_MS,
   }), false);
-  if (result.previewOutage) throw result.previewOutage;
+  if (result.outage) throw result.outage;
   return { dialect: result.dialect ?? 'v1', requested: params.requested, probe: result.probe };
 }
 

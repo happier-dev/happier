@@ -30,7 +30,7 @@ vi.mock('@/session/transport/http/sessionsHttp', async (original) => ({
     lookupSessionsByTags: async ({ tags }: { tags: readonly string[] }) => ({ state: 'available', tags, sessions: [] }),
 }));
 
-it('reports an attached OpenCode outage through Browse history and lists the conversation on Retry', async () => {
+it.each(['HTTP 503', 'connection closed before HTTP'] as const)('reports an attached OpenCode outage (%s) through Browse history and lists the conversation on Retry', async (outage) => {
     let healthy = false;
     const paths: string[] = [];
     const directory = '/repo';
@@ -38,7 +38,9 @@ it('reports an attached OpenCode outage through Browse history and lists the con
         const path = new URL(request.url ?? '/', 'http://127.0.0.1').pathname;
         paths.push(path);
         response.setHeader('content-type', 'application/json');
-        if (!healthy && (path === '/api/info' || path === '/api/health')) {
+        if (!healthy && outage === 'connection closed before HTTP') {
+            request.socket.destroy();
+        } else if (!healthy && (path === '/api/info' || path === '/api/health')) {
             response.writeHead(503).end('private proxy diagnostics');
         } else if (healthy && path === '/api/info') {
             response.end(JSON.stringify({ version: '2.6.7', pid: 123, urls: [], paths: {} }));
@@ -83,7 +85,9 @@ it('reports an attached OpenCode outage through Browse history and lists the con
         }));
 
         const refusal = await browse();
-        expect(paths).toEqual(expect.arrayContaining(['/api/info', '/global/health', '/api/health']));
+        expect(paths).toEqual(outage === 'HTTP 503'
+            ? ['/api/info', '/global/health', '/api/health']
+            : ['/api/info', '/global/health']);
         expect(refusal).toEqual({
             ok: false, errorCode: 'agent_error', error: 'opencode_managed_server_unhealthy', retryable: true,
         });
