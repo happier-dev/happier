@@ -99,7 +99,7 @@ export function createMachineConnectionActionDeps(options: Readonly<{ runner?: S
         if (outcome.kind === 'identity_mismatch') return {
             ok: false, errorCode: 'home_identity_mismatch', error: 'The address answered as a different Home.',
         };
-        if (outcome.kind === 'unreachable') return { kind: 'unreachable' };
+        if (outcome.kind === 'unreachable' || outcome.kind === 'invalid_address') return { kind: outcome.kind };
         return outcome;
     };
     return {

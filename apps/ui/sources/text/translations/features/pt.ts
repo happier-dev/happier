@@ -8040,6 +8040,7 @@ const en = Shared_homeAddTranslations.en;
 const homeAddTranslations = { pt: {
         addressIsSignInService: 'Este endereço pertence a um serviço de início de sessão. Inicie sessão através dele para encontrar os seus Homes.',
         mixedContent: 'Este navegador não pode ligar-se a um Home HTTP a partir de uma página HTTPS. Abra o Happier através de HTTP ou utilize um endereço HTTPS para o Home.',
+        publicHttp: 'Este endereço precisa de HTTPS. Só um endereço na sua própria rede pode usar http://.',
         connectedToHome: ({ home }) => `${home} está ligado a este dispositivo.`,
         keptAddressNote: ({ address }) => `Os outros dispositivos usam este endereço. Este dispositivo liga-se através de ${address}.`,
         sharedAddressLabel: 'Endereço para outros dispositivos',

@@ -8003,6 +8003,7 @@ const en = Shared_homeAddTranslations.en;
 const homeAddTranslations = { ja: {
         addressIsSignInService: 'このアドレスはサインインサービスです。このサービスにサインインして、あなたのHomeを見つけてください。',
         mixedContent: 'このブラウザーでは、HTTPSページからHTTPのHomeに接続できません。HappierをHTTPで開くか、HomeのHTTPSアドレスを使用してください。',
+        publicHttp: 'このアドレスには HTTPS が必要です。http:// を使えるのは、自分のネットワーク内のアドレスだけです。',
         connectedToHome: ({ home }) => `${home}がこのデバイスに接続されました。`,
         keptAddressNote: ({ address }) => `他のデバイスはこのアドレスを使います。このデバイスは${address}経由で接続します。`,
         sharedAddressLabel: '他のデバイス用のアドレス',

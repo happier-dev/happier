@@ -432,9 +432,13 @@ export function WebServerOverrideGate({ children, serverUrlOverride }: Readonly<
                         import('@/modal'),
                     ]);
                     if (cancelled) return;
-                    const shouldRetry = await Modal.confirm(
+                    const message = (refusal && homeConnectFailureMessage(refusal)) || t('errors.operationFailed');
+                    // The same address can't work a second time.
+                    const settled = refusal?.kind === 'invalid_address' || refusal?.kind === 'mixed_content';
+                    if (settled) await Modal.alertAsync(t('common.error'), message);
+                    const shouldRetry = !settled && await Modal.confirm(
                         t('common.error'),
-                        (refusal && homeConnectFailureMessage(refusal)) || t('errors.operationFailed'),
+                        message,
                         { cancelText: t('common.cancel'), confirmText: t('common.retry') },
                     );
                     if (cancelled) return;

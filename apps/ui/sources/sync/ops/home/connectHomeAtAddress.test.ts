@@ -379,14 +379,6 @@ describe('connectHomeAtAddress', () => {
         expect(profileFacts()).toEqual(before);
     });
 
-    it('refuses public HTTP before prompting or saving an address', async () => {
-        const { operation, before, profileFacts } = await owner();
-        const attempt = input({ serverUrl: 'http://home.example.test' });
-        expect(await operation.connectHomeAtAddress(attempt)).toEqual({ kind: 'invalid_address' });
-        expect(boundary.fetch).not.toHaveBeenCalled();
-        expect(profileFacts()).toEqual(before);
-    });
-
     it('keeps a private address entered during first setup after its HTTPS endpoint is learned', async () => {
         vi.stubGlobal('location', { protocol: 'http:' });
         const { operation, profiles } = await owner();
@@ -522,6 +514,27 @@ describe('connectHomeAtAddress', () => {
         expect(await operation.connectHomeAtAddress(input({ serverUrl: 'http://localhost:3005', source })))
             .toMatchObject({ kind: 'invalid_address', secureAddress: canonicalUrl });
         expect(profileFacts()).toEqual(saved);
+    });
+
+    it.each([
+        ['http://home.example.test', { kind: 'invalid_address', needsHttps: true }],
+        ['http://203.0.113.7:3005', { kind: 'invalid_address', needsHttps: true }],
+        ['not an address', { kind: 'invalid_address' }],
+        ['http://user:password@home.example.test', { kind: 'invalid_address' }],
+    ])('tells an address that only lacks HTTPS from one that is wrong (%s)', async (serverUrl, expected) => {
+        const { operation, before, profileFacts } = await owner();
+        expect(await operation.connectHomeAtAddress(input({ serverUrl }))).toEqual(expected);
+        // Signed in, the same connection runs as an Action, whose published answer holds only the kind.
+        const { createMachineConnectionActionDeps } = await import('@/sync/ops/actions/machineConnectionActionDeps');
+        const delivered = vi.fn();
+        const answer = await createMachineConnectionActionDeps({ homeAddressDelivery: {
+            onResult: delivered, confirmCanonicalUrl: async () => false,
+        } }).homeConnect?.({ address: serverUrl, acceptCanonicalUrl: false }, { surface: 'ui' });
+        const { HomeConnectOutputSchema } = await import('@happier-dev/protocol');
+        expect(HomeConnectOutputSchema.safeParse(answer).success).toBe(true);
+        expect(delivered).toHaveBeenCalledWith(expected);
+        expect(boundary.fetch).not.toHaveBeenCalled();
+        expect(profileFacts()).toEqual(before);
     });
 
     it('retains the Home readiness cause without saving an unreachable address', async () => {

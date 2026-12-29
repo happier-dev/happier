@@ -8070,6 +8070,7 @@ const en = Shared_homeAddTranslations.en;
 const homeAddTranslations = { pl: {
         addressIsSignInService: 'Ten adres należy do usługi logowania. Zaloguj się przez nią, aby znaleźć swoje Home.',
         mixedContent: 'Ta przeglądarka nie może połączyć się z Home przez HTTP ze strony HTTPS. Otwórz Happier przez HTTP lub użyj adresu HTTPS dla Home.',
+        publicHttp: 'Ten adres wymaga HTTPS. Tylko adres w Twojej własnej sieci może używać http://.',
         connectedToHome: ({ home }) => `${home} jest połączony z tym urządzeniem.`,
         keptAddressNote: ({ address }) => `Inne urządzenia używają tego adresu. To urządzenie łączy się przez ${address}.`,
         sharedAddressLabel: 'Adres dla innych urządzeń',

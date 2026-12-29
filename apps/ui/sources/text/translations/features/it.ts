@@ -8054,6 +8054,7 @@ const en = Shared_homeAddTranslations.en;
 const homeAddTranslations = { it: {
         addressIsSignInService: 'Questo indirizzo appartiene a un servizio di accesso. Accedi tramite questo servizio per trovare i tuoi Home.',
         mixedContent: 'Questo browser non può connettersi a un Home HTTP da una pagina HTTPS. Apri Happier tramite HTTP oppure usa un indirizzo HTTPS per il Home.',
+        publicHttp: 'Questo indirizzo richiede HTTPS. Solo un indirizzo nella tua rete può usare http://.',
         connectedToHome: ({ home }) => `${home} è connesso a questo dispositivo.`,
         keptAddressNote: ({ address }) => `Gli altri dispositivi usano questo indirizzo. Questo dispositivo si connette tramite ${address}.`,
         sharedAddressLabel: 'Indirizzo per gli altri dispositivi',

@@ -8055,6 +8055,7 @@ const en = Shared_homeAddTranslations.en;
 const homeAddTranslations = { de: {
         addressIsSignInService: 'Diese Adresse gehört zu einem Anmeldedienst. Melde dich dort an, um deine Homes zu finden.',
         mixedContent: 'Dieser Browser kann von einer HTTPS-Seite aus keine Verbindung zu einem HTTP-Home herstellen. Öffne Happier über HTTP oder verwende eine HTTPS-Adresse für das Home.',
+        publicHttp: 'Diese Adresse braucht HTTPS. Nur eine Adresse in deinem eigenen Netzwerk kann http:// verwenden.',
         connectedToHome: ({ home }) => `${home} ist mit diesem Gerät verbunden.`,
         keptAddressNote: ({ address }) => `Andere Geräte verwenden diese Adresse. Dieses Gerät verbindet sich über ${address}.`,
         sharedAddressLabel: 'Adresse für andere Geräte',

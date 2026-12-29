@@ -158,6 +158,21 @@ describe('supplied Home admission before shell mount', () => {
         }
     });
 
+    it('says that a public address needs HTTPS instead of offering a Retry that cannot help', async () => {
+        const mountedHomes: string[] = [];
+        const { screen } = await mountFor('http://home.example.test', (serverUrl) => { mountedHomes.push(serverUrl); });
+        try {
+            const { Modal } = await import('@/modal');
+            const { t } = await import('@/text');
+            await vi.waitFor(() => expect(Modal.alertAsync).toHaveBeenCalledWith(t('common.error'), t('homeAdd.publicHttp')));
+            expect(Modal.confirm).not.toHaveBeenCalled();
+            expect(runtimeFetch).not.toHaveBeenCalled();
+            await vi.waitFor(() => expect(mountedHomes).toEqual(['https://retained.example.test']));
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('opens the supplied path on a shared gateway in its own tab and retains the signed-in Home', async () => {
         await import('@/sync/syncEngine');
         const profiles = await import('@/sync/domains/server/serverProfiles');
@@ -631,12 +646,12 @@ describe('supplied Home admission before shell mount', () => {
         navigation.params = { id: 'session-cancel' };
         const { Modal } = await import('@/modal');
         let dismiss!: () => void;
-        const choice = new Promise<boolean>((resolve) => { dismiss = () => resolve(false); });
-        // Declining the plain-HTTP address keeps the supplied Home as an unsaved draft.
-        const confirm = vi.spyOn(Modal, 'confirm').mockReturnValue(choice);
+        const choice = new Promise<void>((resolve) => { dismiss = resolve; });
+        // Closing the refusal of the plain-HTTP address keeps the supplied Home as an unsaved draft.
+        const alert = vi.spyOn(Modal, 'alertAsync').mockReturnValue(choice);
         const { screen, profiles } = await mountFor('http://failed-session-home.example.test', () => {}, true);
         try {
-            await vi.waitFor(() => expect(confirm).toHaveBeenCalled());
+            await vi.waitFor(() => expect(alert).toHaveBeenCalled());
             const { storage } = await import('@/sync/domains/state/storage');
             await act(async () => {
                 storage.getState().setSyncError({ kind: 'auth', message: 'Authentication required', retryable: false, at: 1, serverId: profiles.getActiveServerSnapshot().serverId });

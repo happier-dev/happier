@@ -58,7 +58,8 @@ export type ConnectHomeAtAddressInput = Readonly<{
 export type HomeAddressQuestions = Readonly<Pick<ConnectHomeAtAddressInput, 'confirmCanonicalUrl'>>;
 
 export type ConnectHomeAtAddressResult =
-    | Readonly<{ kind: 'invalid_address'; secureAddress?: string }>
+    /** `needsHttps`: a correct public address that lacks only HTTPS. */
+    | Readonly<{ kind: 'invalid_address'; secureAddress?: string; needsHttps?: true }>
     | Readonly<{ kind: 'declined' | 'mixed_content' }>
     | Readonly<{ kind: 'identity_mismatch'; home: string }>
     | Readonly<{
@@ -103,7 +104,11 @@ export async function connectHomeAtAddress(input: ConnectHomeAtAddressInput): Pr
 export async function prepareHomeAtAddress(input: ConnectHomeAtAddressInput): Promise<PreparedHomeConnection> {
     throwIfAborted(input.signal);
     const enteredUrl = canonicalizeServerUrl(input.serverUrl);
-    if (!enteredUrl || !HomeApplicationOriginV1Schema.safeParse(input.serverUrl).success) return { kind: 'invalid_address' };
+    if (!enteredUrl || !HomeApplicationOriginV1Schema.safeParse(input.serverUrl).success) {
+        const needsHttps = /^http:/iu.test(input.serverUrl)
+            && HomeApplicationOriginV1Schema.safeParse(input.serverUrl.replace(/^http:/iu, 'https:')).success;
+        return { kind: 'invalid_address', ...(needsHttps ? { needsHttps } : {}) };
+    }
 
     let certificateEndpoint: PreparedHomeCertificateEndpoint | null = null;
     try {

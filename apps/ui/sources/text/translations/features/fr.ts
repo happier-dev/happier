@@ -8079,6 +8079,7 @@ const en = Shared_homeAddTranslations.en;
 const homeAddTranslations = { fr: {
         addressIsSignInService: 'Cette adresse correspond à un service de connexion. Connecte-toi à ce service pour retrouver tes Homes.',
         mixedContent: 'Ce navigateur ne peut pas se connecter à un Home HTTP depuis une page HTTPS. Ouvre Happier en HTTP ou utilise une adresse HTTPS pour le Home.',
+        publicHttp: 'Cette adresse nécessite HTTPS. Seule une adresse de ton propre réseau peut utiliser http://.',
         connectedToHome: ({ home }) => `${home} est connecté à cet appareil.`,
         keptAddressNote: ({ address }) => `Les autres appareils utilisent cette adresse. Cet appareil se connecte via ${address}.`,
         sharedAddressLabel: 'Adresse pour les autres appareils',

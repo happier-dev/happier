@@ -7964,6 +7964,7 @@ const en = Shared_homeAddTranslations.en;
 const homeAddTranslations = { 'zh-Hant': {
         addressIsSignInService: '此位址是登入服務。請透過該服務登入，以尋找你的 Home。',
         mixedContent: '此瀏覽器無法從 HTTPS 頁面連線至 HTTP Home。請透過 HTTP 開啟 Happier，或使用 Home 的 HTTPS 位址。',
+        publicHttp: '此位址需要 HTTPS。只有您自己網路中的位址才能使用 http://。',
         connectedToHome: ({ home }) => `${home} 已連線至此裝置。`,
         keptAddressNote: ({ address }) => `其他裝置使用此位址。此裝置透過 ${address} 連線。`,
         sharedAddressLabel: '其他裝置使用的位址',

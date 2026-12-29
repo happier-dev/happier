@@ -59,7 +59,7 @@ export function homeConnectFailureMessage(result: ConnectHomeAtAddressResult): s
         case 'invalid_address':
             return result.secureAddress
                 ? t('errors.homeUseSavedHttpsAddress', { address: result.secureAddress })
-                : t('errors.invalidFormat');
+                : t(result.needsHttps ? 'homeAdd.publicHttp' : 'errors.invalidFormat');
         case 'mixed_content':
             return t('homeAdd.mixedContent');
         case 'identity_mismatch':

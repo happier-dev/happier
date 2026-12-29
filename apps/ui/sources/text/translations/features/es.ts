@@ -7941,6 +7941,7 @@ const en = Shared_homeAddTranslations.en;
 const homeAddTranslations = { es: {
         addressIsSignInService: 'Esta dirección corresponde a un servicio de inicio de sesión. Inicia sesión allí para encontrar tus Homes.',
         mixedContent: 'Este navegador no puede conectarse a un Home HTTP desde una página HTTPS. Abre Happier mediante HTTP o utiliza una dirección HTTPS para el Home.',
+        publicHttp: 'Esta dirección necesita HTTPS. Solo una dirección de tu propia red puede usar http://.',
         connectedToHome: ({ home }) => `${home} está conectado a este dispositivo.`,
         keptAddressNote: ({ address }) => `Los demás dispositivos usan esta dirección. Este dispositivo se conecta a través de ${address}.`,
         sharedAddressLabel: 'Dirección para otros dispositivos',

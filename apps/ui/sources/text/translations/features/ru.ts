@@ -8078,6 +8078,7 @@ const en = Shared_homeAddTranslations.en;
 const homeAddTranslations = { ru: {
         addressIsSignInService: 'Этот адрес принадлежит сервису входа. Войдите через него, чтобы найти свои Home.',
         mixedContent: 'Этот браузер не может подключиться к Home по HTTP со страницы HTTPS. Откройте Happier по HTTP или используйте HTTPS-адрес Home.',
+        publicHttp: 'Для этого адреса нужен HTTPS. Только адрес в вашей собственной сети может использовать http://.',
         connectedToHome: ({ home }) => `${home} подключён к этому устройству.`,
         keptAddressNote: ({ address }) => `Другие устройства используют этот адрес. Это устройство подключается через ${address}.`,
         sharedAddressLabel: 'Адрес для других устройств',

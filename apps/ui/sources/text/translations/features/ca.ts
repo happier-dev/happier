@@ -8046,6 +8046,7 @@ const en = Shared_homeAddTranslations.en;
 const homeAddTranslations = { ca: {
         addressIsSignInService: 'Aquesta adreça és un servei d’inici de sessió. Inicia-hi la sessió per trobar els teus Homes.',
         mixedContent: 'Aquest navegador no pot connectar-se a un Home HTTP des d’una pàgina HTTPS. Obre Happier amb HTTP o fes servir una adreça HTTPS per al Home.',
+        publicHttp: 'Aquesta adreça necessita HTTPS. Només una adreça de la teva pròpia xarxa pot fer servir http://.',
         connectedToHome: ({ home }) => `${home} està connectat a aquest dispositiu.`,
         keptAddressNote: ({ address }) => `Els altres dispositius fan servir aquesta adreça. Aquest dispositiu es connecta mitjançant ${address}.`,
         sharedAddressLabel: 'Adreça per a altres dispositius',

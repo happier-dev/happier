@@ -7943,6 +7943,7 @@ const en = Shared_homeAddTranslations.en;
 const homeAddTranslations = { 'zh-Hans': {
         addressIsSignInService: '此地址是登录服务。请通过该服务登录，以查找你的 Home。',
         mixedContent: '此浏览器无法从 HTTPS 页面连接到 HTTP Home。请通过 HTTP 打开 Happier，或使用 Home 的 HTTPS 地址。',
+        publicHttp: '此地址需要 HTTPS。只有您自己网络中的地址才能使用 http://。',
         connectedToHome: ({ home }) => `${home} 已连接到此设备。`,
         keptAddressNote: ({ address }) => `其他设备使用此地址。此设备通过 ${address} 连接。`,
         sharedAddressLabel: '其他设备使用的地址',
