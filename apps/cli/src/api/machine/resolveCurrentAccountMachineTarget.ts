@@ -2,6 +2,7 @@ import axios from '@/api/client/credentialAxios';
 import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
 import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { createHttpStatusError, readHttpStatus } from '@/api/client/httpStatusError';
+import { SavedHttpHomeUnavailableError } from '@/api/client/savedHttpHomeAnswer';
 import { projectUnsignedHomeAuthorizationHttpFailure, SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { z } from 'zod/mini';
 import { ExternalActionMachineBootstrapV1Schema, type ExternalActionMachineBootstrapV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -161,6 +162,7 @@ export async function listCurrentAccountMachines(params: Readonly<{
   } catch (error) {
     params.signal?.throwIfAborted();
     if (error instanceof SignedHomeAuthorizationHttpError
+      || error instanceof SavedHttpHomeUnavailableError
       || params.requestHeaders && parseActionExecuteFailure(error instanceof Error ? error.cause : error)) throw error;
     if (!params.authorization && readHttpStatus(error) === 401) {
       const failure = projectUnsignedHomeAuthorizationHttpFailure(401);

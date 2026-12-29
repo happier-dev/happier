@@ -339,6 +339,29 @@ it('reads no stored sign-in to tell entries apart when they all expect the same 
   });
 });
 
+it('preserves the saved Home refusal through machines list JSON', async () => {
+  await withTempDir('happier-saved-http-home-machines-', async homeDir => {
+    const home = await listen(SAVED, []);
+    await saveHome(homeDir, home.serverUrl);
+    await home.stop();
+    const { dispatchCli } = await import('@/cli/dispatch');
+    const { captureStdout } = await import('@/testkit/logger/captureOutput');
+    const stdout = captureStdout();
+    const exitCode = process.exitCode;
+    try {
+      const args = ['machines', 'list', '--json'];
+      await dispatchCli({ args, rawArgv: ['happier', ...args], terminalRuntime: null });
+      expect(process.exitCode).toBe(1);
+      expect(JSON.parse(stdout.text())).toMatchObject({
+        ok: false, kind: 'machines_list', error: { code: 'server_unreachable' },
+      });
+    } finally {
+      process.exitCode = exitCode;
+      stdout.restore();
+    }
+  });
+});
+
 it('says that a silent Home is unreachable, without a second wait or an open connection afterwards', async () => {
   await withTempDir('happier-saved-http-home-gate-silent-', async homeDir => {
     const connections = new Set<Socket>();
