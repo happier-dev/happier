@@ -350,12 +350,7 @@ export function createSavedSecretMaterializerV1(input: Readonly<{
         })
         : null);
     if (!content) return { status: 'corrupt' };
-    // The Home projects display metadata separately so an encrypted resource
-    // remains identifiable while access is preparing. Once opened, the
-    // authenticated payload must agree with that projection; otherwise a
-    // stale or tampered snapshot must never be materialized. An absent
-    // projected name states nothing to contradict, so it is not a mismatch.
-    if ((resource.displayName !== null && content.name !== resource.displayName)
+    if ((resource.encryptionMode === 'plain' && resource.displayName !== null && content.name !== resource.displayName)
       || content.kind !== resource.kind) {
       return { status: 'corrupt' };
     }
@@ -408,9 +403,9 @@ export function createSavedSecretMaterializerV1(input: Readonly<{
       const resolved = resolveContent(ref);
       if (resolved.status !== 'ready') return resolved;
       const parsed = parseSavedSecretCatalogReferenceV1(ref);
-      const displayName = resolved.source === 'personal'
-        ? personal.get(ref)?.name ?? null
-        : parsed?.kind === 'shared_resource' ? resources.get(parsed.id)?.displayName ?? null : null;
+      const resource = parsed?.kind === 'shared_resource' ? resources.get(parsed.id) : undefined;
+      const displayName = resource?.encryptionMode === 'e2ee' ? resolved.content.name
+        : resource ? resource.displayName : personal.get(ref)?.name ?? null;
       return { status: 'ready', source: resolved.source, displayName };
     },
     matchesSharedResourceRevision,

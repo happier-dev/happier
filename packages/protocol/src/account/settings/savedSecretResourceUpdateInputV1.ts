@@ -10,10 +10,12 @@ export const SavedSecretResourceRecipientEnvelopeInputV1Schema = lazyZodSchema((
   ...SavedSecretResourceRecipientEnvelopeV1Schema.shape,
 }));
 
+export const SavedSecretDisplayNameV1Schema = lazyZodSchema(() => z.string().check(z.minLength(1), z.maxLength(100)));
+
 export const SharedSavedSecretUpdateInputV1Schema = lazyZodSchema(() => z.strictObject({
   resourceId: ResourceIdSchema,
   expectedRevision: z.number().check(z.int(), z.nonnegative()),
-  displayName: z.string().check(z.minLength(1), z.maxLength(100)),
+  displayName: z.optional(SavedSecretDisplayNameV1Schema),
   kind: z.enum(['apiKey', 'token', 'password', 'other']),
   storedContent: SavedSecretResourceStoredContentV1Schema,
   /**
@@ -25,5 +27,8 @@ export const SharedSavedSecretUpdateInputV1Schema = lazyZodSchema(() => z.strict
   /** Owner and current-recipient envelopes for a Plain to E2EE conversion. */
   keyEnvelopes: z.optional(z.array(SavedSecretResourceRecipientEnvelopeInputV1Schema)),
   termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
-}));
+}).check(z.refine(input => input.storedContent.t === 'encrypted' || input.displayName !== undefined, {
+  path: ['displayName'],
+  message: 'A plain Saved Secret requires a display name',
+})));
 export type SharedSavedSecretUpdateInputV1 = z.infer<typeof SharedSavedSecretUpdateInputV1Schema>;

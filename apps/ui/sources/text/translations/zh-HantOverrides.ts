@@ -2100,7 +2100,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     // inheriting the Simplified base for a destructive disclosure.
     secrets: {
         catalog: {
-            unavailableName: '共用機密',
+            unavailableName: '已儲存的密鑰',
             goneTitle: '找不到機密',
             goneReason: '它可能已被刪除，或未與您共用。',
             operationFailed: '這個共用機密已變更或暫時無法使用。請重新整理後再試一次。',

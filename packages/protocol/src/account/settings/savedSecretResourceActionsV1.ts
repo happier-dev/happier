@@ -24,6 +24,7 @@ import { parseSavedSecretRefV1, SavedSecretResourceIdV1Schema as ResourceIdSchem
 import { SavedSecretResourceRecipientEnvelopeInputV1Schema, SharedSavedSecretUpdateInputV1Schema } from './savedSecretResourceUpdateInputV1.js';
 
 export { SavedSecretResourceRecipientEnvelopeInputV1Schema, SharedSavedSecretUpdateInputV1Schema };
+export { SavedSecretDisplayNameV1Schema } from './savedSecretResourceUpdateInputV1.js';
 export type { SharedSavedSecretUpdateInputV1 } from './savedSecretResourceUpdateInputV1.js';
 import { RemoteHostCatalogRowMutationV1Schema } from '../../remoteHosts/remoteHostSchemasV1.js';
 import { NotificationChannelCatalogMutationV1Schema } from './notificationChannelSchemasV1.js';
@@ -406,7 +407,7 @@ export const SavedSecretPersonalPromotionsV1Schema = lazyZodSchema(() => z.array
 })));
 export type SavedSecretPersonalPromotionsV1 = z.infer<typeof SavedSecretPersonalPromotionsV1Schema>;
 
-export const SharedSavedSecretPromoteInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(SharedSavedSecretCreateInputV1Schema, {
+export const SharedSavedSecretPromoteInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.safeExtend(SharedSavedSecretCreateInputV1Schema, {
   expectedSettingsVersion: z.optional(z.number().check(z.int(), z.nonnegative())),
   nextSettings: z.nullable(AccountSettingsStoredContentEnvelopeSchema),
   referenceCensus: SavedSecretPromoteReferenceCensusV1Schema,

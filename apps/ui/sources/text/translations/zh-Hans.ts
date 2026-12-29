@@ -20831,7 +20831,7 @@ settingsSession: {
 
   secrets: {
     catalog: {
-      unavailableName: "共享机密",
+      unavailableName: "已保存的密钥",
       goneTitle: "未找到机密",
       goneReason: "它可能已被删除，或未与您共享。",
       operationFailed: "该共享机密已更改或暂时不可用。请刷新后重试。",

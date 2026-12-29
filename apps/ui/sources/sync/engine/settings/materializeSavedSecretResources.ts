@@ -19,6 +19,7 @@ function isHealthySavedSecretResourceMaterialV1(
 export async function materializeSavedSecretResources(params: Readonly<{
     resources: readonly SavedSecretResourceMaterialV1[];
     decryptDataKeyEnvelope: (encryptedDataKey: string, purpose: 'saved-secret') => Promise<Uint8Array | null>;
+    labelsOnly?: boolean;
     /** Optional mounted-consumer lifetime; never an authorization decision. */
     isCurrent?: () => boolean;
 }>): Promise<Readonly<{
@@ -44,8 +45,9 @@ export async function materializeSavedSecretResources(params: Readonly<{
         if (!isHealthySavedSecretResourceMaterialV1(resource)) {
             return { kind: 'corrupt', entry: resource.entry };
         }
+        const unavailableEntry = resource.encryptionMode === 'e2ee' ? { ...resource.entry, name: null } : resource.entry;
         if (resource.entry.materialStatus !== 'ready') {
-            return { kind: 'passthrough', entry: resource.entry };
+            return { kind: 'passthrough', entry: unavailableEntry };
         }
 
         try {
@@ -77,13 +79,14 @@ export async function materializeSavedSecretResources(params: Readonly<{
             // The catalog row and the opened material must describe the same
             // secret. They are read as two snapshots, so a stale pair would
             // otherwise hand a picker a row labelled as one secret carrying the
-            // value of another. The entry's own name/kind are null until the
-            // catalog publishes them, and only a published contradiction fails.
-            if ((resource.entry.name !== null && resource.entry.name !== content.name)
+            // value of another. For encrypted resources, the opened content owns the name.
+            if ((resource.encryptionMode === 'plain' && resource.entry.name !== null && resource.entry.name !== content.name)
                 || (resource.entry.kind !== null && resource.entry.kind !== content.kind)) {
                 throw Object.assign(new Error('Saved Secret catalog entry contradicts its opened material'), { code: 'saved_secret_material_identity_mismatch' });
             }
 
+            const entry = { ...resource.entry, name: content.name };
+            if (params.labelsOnly) return { kind: 'passthrough', entry };
             const secret = content.v === 1 ? Object.freeze({
                 id: resource.entry.ref,
                 name: content.name,
@@ -92,7 +95,7 @@ export async function materializeSavedSecretResources(params: Readonly<{
                 createdAt: 0,
                 updatedAt: resource.entry.revision ?? 0,
             }) satisfies SavedSecret : null;
-            return { kind: 'opened', entry: resource.entry, content, secret };
+            return { kind: 'opened', entry, content, secret };
         } catch (error) {
             return {
                 kind: 'error',
@@ -101,7 +104,7 @@ export async function materializeSavedSecretResources(params: Readonly<{
                     code: error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
                         ? error.code : 'saved_secret_material_invalid' }),
                 entry: Object.freeze({
-                    ...resource.entry,
+                    ...unavailableEntry,
                     materialStatus: 'temporarily_unavailable',
                     capabilities: Object.freeze({ ...resource.entry.capabilities, use: false }),
                 }),

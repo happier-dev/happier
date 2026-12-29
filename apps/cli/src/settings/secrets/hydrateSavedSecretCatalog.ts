@@ -582,7 +582,7 @@ export async function prepareSavedSecretResourceCreateForOperation(input: Readon
     }
     input.signal?.throwIfAborted();
     return SharedSavedSecretCreateInputV1Schema.parse({
-      resourceId: input.resourceId, displayName: input.displayName, kind: input.kind, encryptionMode: 'e2ee',
+      resourceId: input.resourceId, kind: input.kind, encryptionMode: 'e2ee',
       storedContent, keyEnvelopes, accountGrants: [], teamGrants: [], groupGrants: [],
     });
   } finally { resourceDataKey.fill(0); }

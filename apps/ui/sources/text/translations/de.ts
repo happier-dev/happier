@@ -21008,7 +21008,7 @@ settingsSession: {
 
     secrets: {
         catalog: {
-            unavailableName: 'Geteiltes Secret',
+            unavailableName: 'Gespeichertes Secret',
             goneTitle: 'Secret nicht gefunden',
             goneReason: 'Es wurde womöglich gelöscht oder ist nicht mit dir geteilt.',
             operationFailed: 'Dieses geteilte Secret hat sich geändert oder ist vorübergehend nicht verfügbar. Aktualisiere und versuche es noch mal.',

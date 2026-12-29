@@ -270,6 +270,17 @@ describe('personal Saved Secret key rotation', () => {
             expect(fixture.started.has(CONNECTED_PRESENTATION_ROWS_ROUTE_V1)).toBe(true);
         } finally { fixture.releaseSource(); await pending; }
     });
+    it('lists the name of an encrypted Saved Secret without a catalog name', async () => {
+        const fixture = await finiteFixture('e2ee', false);
+        const resource = fixture.resources[1]!;
+        if (!('resourceId' in resource)) throw new Error('Expected resource');
+        Object.assign(resource, { entry: { ...resource.entry, name: null, encryptionMode: 'e2ee' } });
+        const execute = createCliPersonalSavedSecretActionExecute({ credentials: fixture.credentials, operationContext: fixture.operationContext,
+            home: async () => { throw new Error('Unexpected mutation'); } });
+        await expect(execute({ actionId: 'secrets.list', input: {}, context: { surface: 'cli' } }))
+            .resolves.toMatchObject({ secrets: expect.arrayContaining([expect.objectContaining({ secretId: 'item-1', name: 'Fixture' })]) });
+    });
+
     it('lists an exact Saved Secret after Profile deletion advances the retained Settings revision', async () => {
         const fixture = await finiteFixture();
         fixture.observeDeletedProfile();
@@ -735,7 +746,12 @@ describe('personal Saved Secret key rotation', () => {
         const opened = mode === 'plain' ? openSavedSecretResourceStoredContentV1({ resourceId: request.resourceId, mode, storedContent: request.storedContent })
             : openSavedSecretResourceStoredContentV1({ resourceId: request.resourceId, mode, storedContent: request.storedContent, resourceDataKey: resourceDataKey! });
         expect(opened).toEqual({ v: 2, name: 'Vault token', kind, source });
-        if (mode === 'e2ee') expect(JSON.stringify(request)).not.toContain(sourceKind === 'passkey' ? 'BwgJ' : 'op://vault/item/token');
+        if (mode === 'e2ee') {
+            expect(request).not.toHaveProperty('displayName');
+            expect(JSON.stringify(request)).not.toContain(sourceKind === 'passkey' ? 'BwgJ' : 'op://vault/item/token');
+        } else {
+            expect(request.displayName).toBe('Vault token');
+        }
         expect(request.accountGrants).toEqual([]); expect(request.teamGrants).toEqual([]); expect(request.groupGrants).toEqual([]);
         const ownerEnvelope = request.keyEnvelopes?.[0];
         retainedResource = { resourceId: request.resourceId, encryptionMode: mode, storedContent: request.storedContent,
@@ -748,7 +764,14 @@ describe('personal Saved Secret key rotation', () => {
                 capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } }) };
         await expect(updateOwnedSavedSecretResourceForOperation({ credentials, operationContext, resourceId: request.resourceId,
             expectedRevision: 1, nextName: 'Renamed credential', executeMutation: async input => {
-                expect(input).toMatchObject({ resourceId: request.resourceId, expectedRevision: 1, displayName: 'Renamed credential' });
+                expect(input).toMatchObject({ resourceId: request.resourceId, expectedRevision: 1 });
+                if (mode === 'e2ee') {
+                    expect(input).not.toHaveProperty('displayName');
+                    expect(openSavedSecretResourceStoredContentV1({ resourceId: request.resourceId, mode,
+                        storedContent: input.storedContent, resourceDataKey: resourceDataKey! })?.name).toBe('Renamed credential');
+                } else {
+                    expect(input.displayName).toBe('Renamed credential');
+                }
                 return { resourceId: request.resourceId, revision: 2 };
             } })).resolves.toEqual({ resourceId: request.resourceId, revision: 2 });
         resourceDataKey?.fill(0);
@@ -846,6 +869,7 @@ describe('personal Saved Secret key rotation', () => {
         expect(submitted).toHaveLength(1);
         const update = submitted[0]!;
         expect(update).toMatchObject({ resourceId, expectedRevision: 7, toMode: 'e2ee' });
+        expect(update).not.toHaveProperty('displayName');
         expect(update).not.toHaveProperty('accountGrants');
         expect(update).not.toHaveProperty('teamGrants');
         expect(update).not.toHaveProperty('groupGrants');

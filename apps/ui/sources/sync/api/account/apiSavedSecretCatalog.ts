@@ -61,6 +61,50 @@ export async function readSavedSecretCatalogMetadataInContext(
         : { ok: false, failure: result.failure };
 }
 
+/** Resolves encrypted labels for presentation in the Account that owns the catalog read. */
+export async function readSavedSecretCatalogLabelsInContext(
+    context: Pick<LazyActionAccountContext, 'serverId' | 'accountId' | 'request' | 'assertCurrent' | 'resolveAccountEncryption'>,
+    signal?: AbortSignal,
+    selection?: Parameters<typeof readSavedSecretCatalogMetadataInContext>[2],
+): ReturnType<typeof readSavedSecretCatalogMetadataInContext> {
+    const read = await readSavedSecretCatalogMetadataInContext(context, signal, selection);
+    if (!read.ok) return read;
+    const projectable = read.resources.filter((entry): entry is SavedSecretCatalogEntryV1 =>
+        'ref' in entry && entry.encryptionMode === 'e2ee');
+    if (projectable.length === 0) return read;
+
+    const readableIds = projectable.flatMap(entry => {
+        if (entry.materialStatus !== 'ready' || !entry.capabilities.use) return [];
+        const ref = parseSavedSecretRefV1(entry.ref);
+        return ref.kind === 'shared_resource' ? [ref.resourceId] : [];
+    });
+    let names = new Map<string, SavedSecretCatalogEntryV1>();
+    if (readableIds.length > 0) {
+        const encryption = (await context.resolveAccountEncryption(signal).catch(() => null))?.encryption;
+        if (encryption) {
+            const material = await readSavedSecretCatalogInContext(context, signal, { resourceIds: readableIds });
+            if (material.ok) {
+                const opened = await materializeSavedSecretResources({
+                    resources: material.resources,
+                    labelsOnly: true,
+                    isCurrent: () => { try { context.assertCurrent(); return !signal?.aborted; } catch { return false; } },
+                    decryptDataKeyEnvelope: (encryptedDataKey, dataKeyPurpose) => encryption.decryptEncryptionKey(encryptedDataKey, {
+                        serverId: context.serverId, accountId: context.accountId, dataKeyPurpose, workClass: 'interactive', signal,
+                    }),
+                });
+                names = new Map(opened.entries.map(entry => [entry.ref, entry]));
+            }
+        }
+        signal?.throwIfAborted();
+        context.assertCurrent();
+    }
+    return { ok: true, resources: read.resources.map(entry => {
+        if (!('ref' in entry) || entry.encryptionMode !== 'e2ee') return entry;
+        const opened = names.get(entry.ref);
+        return { ...entry, name: opened?.revision === entry.revision ? opened?.name ?? null : null };
+    }) };
+}
+
 /** One saved secret the Home may use for a consented purpose, pinned to the revision that consent was read at. */
 export type HostedWorkerSecretChoice = Readonly<{ resourceId: string; revision: number; name: string }>;
 
@@ -76,7 +120,7 @@ export async function readHostedWorkerSecretChoices(
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const context = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
     try {
-        const read = await readSavedSecretCatalogMetadataInContext(context, signal, { includeHostedWorkerConsents: true });
+        const read = await readSavedSecretCatalogLabelsInContext(context, signal, { includeHostedWorkerConsents: true });
         if (!read.ok) return read;
         return { ok: true, choices: read.resources.flatMap(entry => {
             if (entry.relationship !== 'owner' || entry.materialStatus !== 'ready' || entry.revision === null || entry.name === null

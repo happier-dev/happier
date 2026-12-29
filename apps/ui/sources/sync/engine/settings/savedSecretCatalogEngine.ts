@@ -1,6 +1,6 @@
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
-import { readSavedSecretCatalogInContext, readSavedSecretCatalogMetadataInContext } from '@/sync/api/account/apiSavedSecretCatalog';
+import { readSavedSecretCatalogInContext, readSavedSecretCatalogLabelsInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { classifyAccountStorageReadFailure } from '@/sync/encryption/accountStorageContext';
 import { createScopedSnapshotLoader, type ScopedLoadTarget } from '@/sync/engine/scope/scopedSnapshotLoader';
 import { materializeSavedSecretResources } from '@/sync/engine/settings/materializeSavedSecretResources';
@@ -79,7 +79,7 @@ const loader = createScopedSnapshotLoader<Target>({
                     };
                     const project = async (): Promise<CatalogProjection> => {
                         if (!includeMaterial) {
-                            const outcome = await readSavedSecretCatalogMetadataInContext(captured, context.signal);
+                            const outcome = await readSavedSecretCatalogLabelsInContext(captured, context.signal);
                             captured.assertCurrent();
                             if (!outcome.ok) return { ok: false, error: {
                                 kind: outcome.failure.kind === 'conflict' || outcome.failure.kind === 'outcome_unknown'

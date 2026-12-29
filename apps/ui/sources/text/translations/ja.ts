@@ -21117,7 +21117,7 @@ settingsSession: {
 
   secrets: {
     catalog: {
-      unavailableName: "共有シークレット",
+      unavailableName: "保存済みシークレット",
       goneTitle: "シークレットが見つかりません",
       goneReason: "削除されたか、あなたに共有されていない可能性があります。",
       operationFailed: "この共有シークレットは変更されたか、一時的に利用できません。更新してもう一度お試しください。",

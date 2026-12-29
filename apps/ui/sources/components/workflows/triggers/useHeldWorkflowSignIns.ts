@@ -37,8 +37,8 @@ export function readHeldWorkflowSteps(definition: Pick<WorkflowDefinitionV1, 'bl
 
 async function readProviderKeys(account: LazyActionAccountContext, refs: readonly string[], signal: AbortSignal): Promise<ProviderKey[]> {
   if (refs.length === 0) return [];
-  const { readSavedSecretCatalogMetadataInContext } = await import('@/sync/api/account/apiSavedSecretCatalog');
-  const catalog = await readSavedSecretCatalogMetadataInContext(account, signal);
+  const { readSavedSecretCatalogLabelsInContext } = await import('@/sync/api/account/apiSavedSecretCatalog');
+  const catalog = await readSavedSecretCatalogLabelsInContext(account, signal);
   return await Promise.all(refs.flatMap(ref => {
     const entry = catalog.ok ? catalog.resources.find(resource => 'ref' in resource && resource.ref === ref) : undefined;
     const parsed = parseSavedSecretRefV1(ref);

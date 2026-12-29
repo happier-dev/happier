@@ -23,6 +23,7 @@ import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDoma
 import { hashPasswordMaterial } from "@/app/auth/password/passwordMaterialVerifier";
 import {
     createSavedSecretResourceInTx,
+    migrateSavedSecretResourcesForAccountModeInTx,
     promoteSavedSecretResourceInTx,
     readOwnedHostedCredentialPinInTx,
     setSavedSecretResourceGrantsInTx,
@@ -58,12 +59,12 @@ async function importCliTestModule<T>(specifier: string): Promise<T> {
     return import(specifier) as Promise<T>;
 }
 
-function sealTestResource(resourceId: string) {
+function sealTestResource(resourceId: string, name = "Shared token") {
     return sealSavedSecretResourceStoredContentV1({
         resourceId,
         mode: "e2ee",
         resourceDataKey: SAVED_SECRET_FIXTURE_DATA_KEY,
-        content: { v: 1, name: "Shared token", kind: "token", value: "secret-value" },
+        content: { v: 1, name, kind: "token", value: "secret-value" },
         randomBytes: (length) => new Uint8Array(length).fill(8),
     });
 }
@@ -1220,6 +1221,74 @@ describe("Saved Secret material route (SQLite integration)", () => {
         } finally {
             await app.close();
         }
+    });
+
+    it('keeps the catalog name empty after encrypted creation, rename and sharing', async () => {
+        const owner = await createSavedSecretWriteRecipient(124);
+        const colleague = await createSavedSecretWriteRecipient(123);
+        const plain = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.userRelationship.create({ data: { fromUserId: owner.id, toUserId: colleague.id, status: 'friend' } });
+        const keyEnvelopes = await Promise.all([owner.seal(), colleague.seal()]).then(envelopes =>
+            envelopes.map(envelope => ({ ...envelope, encryptedDataKey: envelope.encryptedDataKey.toString('base64') })));
+        const resourceId = 'catalog-display-name';
+        const app = createAuthenticatedTestApp();
+        registerSavedSecretResourceRoutes(app);
+        const create = (accountId: string, payload: object) => app.inject({ method: 'POST',
+            url: homeDomainActionPathForMethod('secrets.shared.create', 'POST'),
+            headers: { 'x-test-user-id': accountId }, payload });
+        const base = { resourceId, kind: 'token', encryptionMode: 'e2ee',
+            storedContent: sealTestResource(resourceId), accountGrants: [colleague.id], keyEnvelopes };
+        try {
+            expect((await create(owner.id, base)).statusCode).toBe(200);
+            const sharedId = 'catalog-display-name-shared';
+            expect((await create(owner.id, { ...base, resourceId: sharedId, displayName: 'Shared token', accountGrants: [],
+                keyEnvelopes: keyEnvelopes.slice(0, 1), storedContent: sealTestResource(sharedId) })).statusCode).toBe(200);
+            expect(await db.savedSecretResource.findUnique({ where: { id: sharedId }, select: { displayName: true } }))
+                .toEqual({ displayName: '' });
+            const retainedId = 'catalog-display-name-retained';
+            expect((await create(owner.id, { ...base, resourceId: retainedId, storedContent: sealTestResource(retainedId) })).statusCode).toBe(200);
+            await db.savedSecretResource.update({ where: { id: retainedId }, data: { displayName: 'Shared token' } });
+            await db.savedSecretResource.update({ where: { id: sharedId }, data: { displayName: 'Shared token' } });
+            const shared = await app.inject({ method: 'POST',
+                url: homeDomainActionPathForMethod('secrets.shared.grants.set', 'POST'),
+                headers: { 'x-test-user-id': owner.id },
+                payload: { resourceId: sharedId, expectedRevision: 1, accountGrants: [colleague.id],
+                    teamGrants: [], groupGrants: [], keyEnvelopes } });
+            expect(shared.statusCode).toBe(200);
+            for (const id of [resourceId, retainedId]) {
+                const renamed = await app.inject({ method: 'POST',
+                    url: homeDomainActionPathForMethod('secrets.shared.update', 'POST'),
+                    headers: { 'x-test-user-id': owner.id },
+                    payload: { resourceId: id, expectedRevision: 1, kind: 'token', storedContent: sealTestResource(id, 'Renamed token') } });
+                expect(renamed.statusCode).toBe(200);
+            }
+            const list = await app.inject({ method: 'GET', url: homeDomainActionPathForMethod('secrets.shared.list', 'GET'),
+                headers: { 'x-test-user-id': colleague.id } });
+            expect(list.statusCode).toBe(200);
+            const { resources } = SharedSavedSecretListOutputV1Schema.parse(list.json());
+            expect(resources).toEqual(expect.arrayContaining([resourceId, retainedId, sharedId].map(id => expect.objectContaining({
+                ref: formatSharedSavedSecretRefV1(id), relationship: 'recipient', ownerAccountId: owner.id,
+                name: null, revision: 2, materialStatus: 'ready',
+            }))));
+            const material = await app.inject({ method: 'GET',
+                url: `/v1/account/saved-secrets/resources/materials?resourceId=${resourceId}&expectedRevision=2`,
+                headers: { 'x-test-user-id': colleague.id } });
+            expect(material.statusCode).toBe(200);
+            expect(material.json().resources[0]).toMatchObject({
+                storedContent: sealTestResource(resourceId, 'Renamed token'), recipientEnvelope: expect.any(Object),
+            });
+            await db.savedSecretResource.update({ where: { id: sharedId }, data: { displayName: 'Shared token' } });
+            expect(await inTx(tx => migrateSavedSecretResourcesForAccountModeInTx(tx, {
+                accountId: owner.id, fromMode: 'e2ee', toMode: 'plain', ownerContentPublicKeyFingerprint: null, directive: undefined,
+            }))).toEqual({ status: 'applied' });
+            expect(await db.savedSecretResource.findUnique({ where: { id: sharedId },
+                select: { displayName: true, encryptionMode: true, revision: true } }))
+                .toEqual({ displayName: '', encryptionMode: 'e2ee', revision: 2 });
+            const plainBody = { resourceId: 'plain-display-name', kind: 'token', encryptionMode: 'plain',
+                storedContent: { t: 'plain', v: { v: 1, name: 'Plain token', kind: 'token', value: 'sample' } } };
+            expect((await create(plain.id, plainBody)).statusCode).toBe(400);
+            expect((await create(plain.id, { ...plainBody, displayName: 'Plain token' })).statusCode).toBe(200);
+        } finally { await app.close(); }
     });
 
     it("carries an explicit mode conversion through the strict update route in both directions", async () => {

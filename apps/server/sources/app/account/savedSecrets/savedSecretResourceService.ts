@@ -1444,7 +1444,7 @@ export async function readSavedSecretResourcesForPrincipalInTx(tx: Tx,
             const metadata = readSavedSecretMetadata(row);
             if (!metadata) continue;
             result.push(SavedSecretCatalogEntryV1Schema.parse({ ref: formatSharedSavedSecretRefV1(row.id), source: 'shared_resource',
-                relationship: 'recipient', name: row.displayName, kind: metadata.kind, encryptionMode: metadata.encryptionMode,
+                relationship: 'recipient', name: row.displayName || null, kind: metadata.kind, encryptionMode: metadata.encryptionMode,
                 ...(metadata.storage ? { storage: metadata.storage } : {}),
                 ownerAccountId: row.ownerAccountId, revision: row.revision, materialStatus: 'ready',
                 capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } }));
@@ -2179,7 +2179,7 @@ export type CreateSavedSecretResourceInput = Readonly<{
     /** Present person on the App's explicit Cloud Session consent write. */
     homeCloudCredentialConsentByOwner?: true;
     resourceId: string;
-    displayName: string;
+    displayName?: string;
     kind: "apiKey" | "token" | "password" | "other";
     encryptionMode: "plain" | "e2ee";
     storedContent: SavedSecretResourceStoredContentV1;
@@ -2244,29 +2244,35 @@ async function admitHostedWorkerConsentWriteInTx(tx: Tx, input: Readonly<{
     }
 }
 
+function isSavedSecretDisplayNameValid(input: Pick<CreateSavedSecretResourceInput, 'displayName' | 'kind' | 'storedContent'>): boolean {
+    const name = input.displayName?.trim();
+    if (name !== undefined && (name.length === 0 || name.length > 100)) return false;
+    return input.storedContent.t === 'encrypted'
+        || (input.storedContent.v.name === name && input.storedContent.v.kind === input.kind);
+}
+
 function isSavedSecretCreateInputValid(input: CreateSavedSecretResourceInput): boolean {
     try {
         formatSharedSavedSecretRefV1(input.resourceId);
     } catch {
         return false;
     }
-    if (!input.resourceId.trim() || !input.displayName.trim()) return false;
-    if (input.resourceId.length > 256 || input.displayName.trim().length > 100) return false;
+    if (!input.resourceId.trim() || input.resourceId.length > 256) return false;
     if (!["apiKey", "token", "password", "other"].includes(input.kind)) return false;
     if (input.encryptionMode === "plain" && input.storedContent.t !== "plain") return false;
     if (input.encryptionMode === "e2ee" && input.storedContent.t !== "encrypted") return false;
-    if (input.storedContent.t === "plain"
-        && (input.storedContent.v.name !== input.displayName.trim() || input.storedContent.v.kind !== input.kind)) {
-        return false;
-    }
-    return true;
+    return isSavedSecretDisplayNameValid(input);
+}
+
+function savedSecretResourceDisplayName(content: SavedSecretResourceStoredContentV1): string {
+    return content.t === 'plain' ? content.v.name : '';
 }
 
 function savedSecretResourceCreateData(input: CreateSavedSecretResourceInput) {
     return {
         id: input.resourceId,
         ownerAccountId: input.accountId,
-        displayName: input.displayName.trim(),
+        displayName: savedSecretResourceDisplayName(input.storedContent),
         kind: input.kind,
         encryptionMode: input.encryptionMode,
         storedContent: storeContent(input.resourceId, input.storedContent),
@@ -2303,7 +2309,7 @@ function matchesSavedSecretCreateReceipt(input: CreateSavedSecretResourceInput, 
         envelope,
     ]));
     return existing.ownerAccountId === input.accountId
-        && existing.displayName === input.displayName.trim()
+        && (input.storedContent.t === 'encrypted' || existing.displayName === savedSecretResourceDisplayName(input.storedContent))
         && existing.kind === input.kind
         && existing.encryptionMode === input.encryptionMode
         && isDeepStrictEqual(readStoredContentWithHomeCopy(input.resourceId, existing.storedContent), input.storedContent)
@@ -2559,7 +2565,7 @@ export async function setSavedSecretResourceGrantsInTx(
             ownerAccountId: input.accountId,
             revision: input.expectedRevision,
         },
-        data: { revision: { increment: 1 } },
+        data: { revision: { increment: 1 }, ...(existing.encryptionMode === 'e2ee' ? { displayName: '' } : {}) },
     });
     if (updated.count !== 1) return { ok: false, error: "resource_changed" };
     await recheckAudience();
@@ -2712,7 +2718,7 @@ export type UpdateSavedSecretResourceInput = Readonly<{
     homeCloudCredentialConsentByOwner?: true;
     resourceId: string;
     expectedRevision: number;
-    displayName: string;
+    displayName?: string;
     kind: "apiKey" | "token" | "password" | "other";
     storedContent: SavedSecretResourceStoredContentV1;
     /**
@@ -2804,10 +2810,7 @@ export async function updateSavedSecretResourceInTx(
         || (nextMode === "e2ee" && input.storedContent.t !== "encrypted")) {
         return { ok: false, error: "invalid_resource" };
     }
-    if (input.storedContent.t === "plain"
-        && (input.storedContent.v.name !== input.displayName.trim() || input.storedContent.v.kind !== input.kind)) {
-        return { ok: false, error: "invalid_resource" };
-    }
+    if (!isSavedSecretDisplayNameValid(input)) return { ok: false, error: "invalid_resource" };
     const converting = input.toMode !== undefined && input.toMode !== resource.encryptionMode;
     const transition = input.accountModeTransition;
     // The person allows a key by itself, never along with an Account's change of mode.
@@ -2911,7 +2914,7 @@ export async function updateSavedSecretResourceInTx(
         ? { count: 1 } : await tx.savedSecretResource.updateMany({
         where: { id: input.resourceId, ownerAccountId: input.accountId, revision: input.expectedRevision },
         data: {
-            displayName: input.displayName.trim(),
+            displayName: savedSecretResourceDisplayName(storedContent),
             kind: input.kind,
             storedContent: storeContent(input.resourceId, storedContent),
             ...(converting ? { encryptionMode: nextMode } : {}),
@@ -2972,7 +2975,7 @@ export async function migrateSavedSecretResourcesForAccountModeInTx(tx: Tx, inpu
             teamGrants: { none: {} },
             groupGrants: { none: {} },
         },
-        select: { id: true, displayName: true, kind: true },
+        select: { id: true, kind: true },
     });
     const items = input.directive?.items ?? [];
     const ownedById = new Map(owned.map((row) => [row.id, row]));
@@ -2997,7 +3000,7 @@ export async function migrateSavedSecretResourcesForAccountModeInTx(tx: Tx, inpu
             accountId: input.accountId,
             resourceId: item.resourceId,
             expectedRevision: item.expectedRevision,
-            displayName: row.displayName,
+            ...(item.storedContent.t === 'plain' ? { displayName: item.storedContent.v.name } : {}),
             kind: row.kind,
             storedContent: item.storedContent,
             toMode: input.toMode,
@@ -3010,6 +3013,10 @@ export async function migrateSavedSecretResourcesForAccountModeInTx(tx: Tx, inpu
         });
         if (!result.ok) return { status: result.error === "resource_changed" ? "migration_incomplete" : "invalid_content" };
     }
+    await tx.savedSecretResource.updateMany({
+        where: { ownerAccountId: input.accountId, encryptionMode: 'e2ee', displayName: { not: '' } },
+        data: { displayName: '' },
+    });
     if (input.fromMode === 'e2ee' && input.toMode === 'plain') {
         await withdrawHomeCloudCredentialCopiesInTx(tx, { ownerAccountId: input.accountId });
     }

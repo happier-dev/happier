@@ -20080,7 +20080,7 @@ La meva pregunta: `,
 
     secrets: {
         catalog: {
-            unavailableName: 'Secret compartit',
+            unavailableName: 'Secret desat',
             goneTitle: 'No s’ha trobat el secret',
             goneReason: 'Potser s’ha suprimit o no es comparteix amb tu.',
             operationFailed: 'Aquest secret compartit ha canviat o no està disponible ara mateix. Actualitza-ho i torna-ho a provar.',

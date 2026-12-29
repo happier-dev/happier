@@ -60,8 +60,18 @@ vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/ico
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
     router: { canGoBack: vi.fn(() => false) },
 }).module);
-vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: (key, params) =>
-    params && typeof params === 'object' && 'presets' in params ? `${key}:${String(params.presets)}` : key }));
+vi.mock('@/text', async () => {
+    const { en } = await import('@/text/translations/en');
+    return (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: (key, params) => {
+        if (key === 'secrets.catalog.unavailableName') return en.secrets.catalog.unavailableName;
+        if (params && typeof params === 'object') {
+            if (key === 'secretsSettings.deleteConfirmTitle' && 'name' in params) return `${key}:${String(params.name)}`;
+            if (key === 'secrets.catalog.provenance.sharedBy' && 'owner' in params) return en.secrets.catalog.provenance.sharedBy({ owner: String(params.owner) });
+            if ('presets' in params) return `${key}:${String(params.presets)}`;
+        }
+        return key;
+    } });
+});
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 await loadSyncSingletonForTests();
@@ -791,6 +801,61 @@ describe('Saved Secrets request budget (G1)', () => {
 });
 
 describe('Saved Secrets editor continuity through the settings screen', () => {
+    it('shows a colleague the opened name and uses the generic label for a shared secret without a key', async () => {
+        const { default: nacl } = await import('tweetnacl');
+        const { encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+        const { sealSavedSecretResourceStoredContentV1 } = await import('@happier-dev/protocol/account/settings/savedSecretResourceContentV1');
+        const { sealAccountRecipientDataKey } = await import('@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1');
+        const { makeSignedAccountResourceRecipient } = await import('@/dev/testkit/harness/accountResourceRecipient');
+        const { createAccountEncryptionCurrentnessFixtureForCredentials } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+        const { SecretsSettingsScreen } = await import('./SecretsSettingsScreen');
+        const accountId = 'account-colleague';
+        const serverUrl = 'https://secret-colleague.test';
+        const serverIdentityId = 'srv_secret_colleague';
+        const recoverySecret = new Uint8Array(32).fill(17);
+        const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }),
+            secret: encodeBase64(recoverySecret, 'base64url') };
+        const colleague = await makeSignedAccountResourceRecipient({ homeId: serverIdentityId, accountId, recoverySecret });
+        const serverId = await harness.addHome({ name: 'Secrets Home', serverUrl, serverIdentityId, accountId,
+            teamsEnabled: true, accountEncryptionMode: 'e2ee', currentAccount: true, credentials });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: {
+            ...createAccountEncryptionCurrentnessFixtureForCredentials(credentials), ...colleague.projection,
+        } });
+        const owner = { kind: 'account' as const, accountId: 'account-owner', name: 'Owner', firstName: 'Owner',
+            lastName: null, username: null, avatarUrl: null };
+        const readable: SavedSecretCatalogEntryV1 = { ...entry('secret-a'), name: null, owner, audience: null,
+            relationship: 'recipient', encryptionMode: 'e2ee',
+            capabilities: { use: true, reveal: false, rename: false, rotate: false, manageAccess: false, delete: false } };
+        const waiting: SavedSecretCatalogEntryV1 = { ...readable, ref: entry('secret-b').ref,
+            materialStatus: 'preparing_encrypted_access', capabilities: { ...readable.capabilities, use: false } };
+        const resourceDataKey = new Uint8Array(32).fill(19);
+        const storedContent = sealSavedSecretResourceStoredContentV1({ resourceId: 'secret-a', mode: 'e2ee', resourceDataKey,
+            content: { v: 1, name: 'Colleague credential', kind: 'apiKey', value: 'synthetic-test-value' }, randomBytes: nacl.randomBytes });
+        const { encryptedDataKey, recipientContentPublicKeyFingerprint } = await sealAccountRecipientDataKey({
+            recipient: { kind: 'other', recipient: colleague.verified },
+            purpose: 'saved-secret', dataKey: resourceDataKey, randomBytes: nacl.randomBytes });
+        const path = '/v1/account/saved-secrets/resources';
+        harness.answer(serverId, path, { body: { resources: [readable, waiting] } });
+        harness.answer(serverId, `${path}/materials`, { body: { resources: [{
+            resourceId: 'secret-a', encryptionMode: 'e2ee', entry: readable, storedContent,
+            recipientEnvelope: { encryptedDataKey, recipientContentPublicKeyFingerprint },
+        }] } });
+        await harness.selectHomes([serverId]);
+        connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId, accountId, credentials,
+            request: (input, init) => harness.request(input, init) });
+        const screen = await renderScreen(<SecretsSettingsScreen />);
+        try {
+            await vi.waitFor(() => {
+                expect(screen.findByTestId(`saved-secret:${readable.ref}`)?.props.accessibilityLabel).toContain('Colleague credential');
+                const waitingLabel = screen.findByTestId(`saved-secret:${waiting.ref}`)?.props.accessibilityLabel;
+                expect(waitingLabel).toContain('Saved secret');
+                expect(waitingLabel).toContain('Owner');
+            });
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('shows the qualified Team admin consent on the exact shared secret page', async () => {
         const { router } = await import('expo-router');
         const { Switch } = await import('@/components/ui/forms/Switch');
@@ -1539,19 +1604,20 @@ describe('Saved Secret reveal leaf on the Saved Secrets page', () => {
     });
 });
 
-async function mountAddressedSecret() {
+async function mountAddressedSecret(name: string | null = 'Other Home credential') {
     const serverUrl = 'https://other-secrets.test';
     const { screen, scope: focusedHome } = await mount(false, true, undefined, [serverUrl]);
     const serverId = await harness.addHome({ name: 'Other Secrets Home', serverUrl,
         serverIdentityId: 'srv_other_secret_editor', accountId: 'account-other', teamsEnabled: true, currentAccount: true, active: false });
-    const secret = { ...entry('secret-a'), name: 'Other Home credential', ownerAccountId: 'account-other' };
+    const secret = { ...entry('secret-a'), name, ownerAccountId: 'account-other',
+        ...(name === null ? { encryptionMode: 'e2ee' as const, materialStatus: 'preparing_encrypted_access' as const } : {}) };
     const catalogPath = '/v1/account/saved-secrets/resources';
     harness.answer(serverId, catalogPath, { body: { resources: [secret] } });
-    harness.answer(serverId, `${catalogPath}/materials`, { body: { resources: [materialFor(secret)] } });
+    harness.answer(serverId, `${catalogPath}/materials`, { body: { resources: name === null ? [] : [materialFor(secret)] } });
     const open = async () => {
         const { router } = await import('expo-router');
         await act(async () => router.setParams({ secret: secret.ref, serverId, sharedWithTeamId: 'team-a' }));
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain(secret.name));
+        await vi.waitFor(() => expect(screen.findByTestId(`saved-secret:${secret.ref}:delete`)).not.toBeNull());
     };
     return { open, screen, focusedHome, serverId, serverUrl, secret, catalogPath };
 }
@@ -1571,7 +1637,18 @@ it('confirms and deletes the Saved Secret at its addressed Home while another Ho
     await screen.pressByTestIdAsync(`saved-secret:${secret.ref}:delete`);
     await vi.waitFor(() => expect(harness.requestsFor(path).map(request => request.serverUrl)).toEqual([serverUrl]));
     expect(confirm).toHaveBeenCalledTimes(1);
+    expect(confirm.mock.calls[0]?.[0]).toBe('secretsSettings.deleteConfirmTitle:Other Home credential');
     expect(resolveServerProfileScopeIdForIdentifier(getActiveServerSnapshot().serverId)).toBe(focusedHome.serverId);
+});
+
+it('uses the generic Saved Secret name in the delete question when the key is unavailable', async () => {
+    const { open, screen, serverId, secret, catalogPath } = await mountAddressedSecret(null);
+    await harness.setActionPolicy(serverId, 'secrets.shared.delete', 'ui', 'ask');
+    answerDeletionCensus(serverId);
+    await open();
+    await screen.pressByTestIdAsync(`saved-secret:${secret.ref}:delete`);
+    await vi.waitFor(() => expect(confirm.mock.calls.at(-1)?.[0]).toBe('secretsSettings.deleteConfirmTitle:Saved secret'));
+    expect(harness.requestsFor(`${catalogPath}/delete`)).toHaveLength(0);
 });
 
 it('opens an empty Add Secret draft on the displayed Home and cancels with or without history', async () => {

@@ -21206,7 +21206,7 @@ settingsSession: {
 
   secrets: {
     catalog: {
-      unavailableName: "Segreto condiviso",
+      unavailableName: "Segreto salvato",
       goneTitle: "Segreto non trovato",
       goneReason: "Potrebbe essere stato eliminato o non è condiviso con te.",
       operationFailed: "Questo segreto condiviso è cambiato o non è al momento disponibile. Aggiorna e riprova.",

@@ -459,6 +459,18 @@ describe('Deployment Action front door', () => {
       projectSourceId: 'source', sourceRevision: 1, templateRef: { sourceId: 'apps', itemId: 'app', version: '1',
         ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` } } }).success).toBe(true);
   });
+  it('parses the generated Saved Secret audience on template instantiation', () => {
+    const audience = { accountGrants: ['colleague'], teamGrants: ['studio'], groupGrants: ['operators'] };
+    const input = DeploymentTemplateInstantiateInputV1Schema.parse({
+      mode: 'preview', serverId: 'home', machineId: 'target', projectSourceId: 'source',
+      templateRef: { sourceId: 'apps', itemId: 'app', version: '1', ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` } },
+      environment: { kind: 'create', name: 'App', requestKey: 'create-app', protection: 'nonProduction',
+        purpose: 'standard', deployerMode: 'managers', controllerMachineId: 'target' },
+      target: { kind: 'new', installationId: 'installed' }, destination: { kind: 'stored' }, bindings: [],
+      generatedSecretAudience: audience,
+    });
+    expect(input.generatedSecretAudience).toEqual(audience);
+  });
   it.each(['deploy', 'target', 'authoredDeploy'] as const)('refuses template preparation that changes an unreviewed %s operand', async mutation => {
     const input = DeploymentTemplateInstantiateInputV1Schema.parse({ mode: 'apply', serverId: 'home', machineId: 'target', projectSourceId: 'source',
       templateRef: { sourceId: 'apps', itemId: 'app', version: '1', ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` } },

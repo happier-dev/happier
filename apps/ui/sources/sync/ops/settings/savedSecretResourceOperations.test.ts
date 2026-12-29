@@ -520,7 +520,7 @@ async function openAccount(mode: 'plain' | 'e2ee' = 'plain', options: { rotated?
     function materialRow(resourceId: string, resourceMode: 'plain' | 'e2ee', storedContent: SavedSecretResourceStoredContentV1,
         revision = 3, key?: Uint8Array, relationship: 'owner' | 'recipient' = 'owner',
         wireMetadata?: Readonly<{
-            name: string;
+            name: string | null;
             kind: ReturnType<typeof SharedSavedSecretCreateInputV1Schema.parse>['kind'];
             recipientEnvelope: Extract<SavedSecretResourceMaterialV1, { resourceId: string }>['recipientEnvelope'];
         }>) {
@@ -533,7 +533,7 @@ async function openAccount(mode: 'plain' | 'e2ee' = 'plain', options: { rotated?
                 recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(encryption.contentDataKey) } : null,
             entry: { ref: `happier:shared-secret:v1:${resourceId}`, source: 'shared_resource', relationship,
                 ownerAccountId: relationship === 'owner' ? accountId : 'other-owner',
-                name: wireMetadata?.name ?? content?.name ?? 'Key', kind: wireMetadata?.kind ?? content?.kind ?? 'token', revision,
+                name: wireMetadata ? wireMetadata.name : content?.name ?? 'Key', kind: wireMetadata?.kind ?? content?.kind ?? 'token', revision,
                 materialStatus: 'ready', capabilities: { use: true, rename: relationship === 'owner', rotate: relationship === 'owner',
                     manageAccess: relationship === 'owner', delete: relationship === 'owner' } } }] }).resources[0]!;
         if (!('resourceId' in row)) throw new Error('Expected ready fixture material');
@@ -690,7 +690,7 @@ describe('Saved Secret operations through their real Account and Action owners',
                 }) : null;
             createdDataKey = createdKey;
             account.materialRow(input.resourceId, mode, input.storedContent, 1, createdKey ?? undefined, 'owner', protectedWrite ? {
-                name: input.displayName, kind: input.kind, recipientEnvelope: {
+                name: input.displayName ?? null, kind: input.kind, recipientEnvelope: {
                     encryptedDataKey: input.keyEnvelopes![0]!.encryptedDataKey,
                     recipientContentPublicKeyFingerprint: input.keyEnvelopes![0]!.recipientContentPublicKeyFingerprint,
                 },
@@ -860,10 +860,12 @@ describe('Saved Secret operations through their real Account and Action owners',
                     : Response.json({ resourceId, revision });
             }
             if (path.endsWith('/grants')) {
+                expect(body).not.toHaveProperty('displayName');
                 expect(SharedSavedSecretGrantsSetInputV1Schema.parse(body)).toMatchObject({ resourceId, expectedRevision: 1, teamGrants: ['mixed-team'] });
                 return Response.json({ resourceId, revision });
             }
             const input = SharedSavedSecretCreateInputV1Schema.parse(body);
+            expect(body).not.toHaveProperty('displayName');
             expect(input.keyEnvelopes?.map(envelope => envelope.recipientAccountId)).toEqual([account.scope.accountId]);
             resourceId = input.resourceId;
             return Response.json({ resourceId, revision });
@@ -3844,7 +3846,7 @@ describe('Saved Secret operations through their real Account and Action owners',
             // The HTTP server stores submitted ciphertext and the exact owner
             // envelope; it never opens them through the active client's keys.
             account.materialRow(input.resourceId, mode, input.storedContent, 1, undefined, 'owner', {
-                name: input.displayName, kind: input.kind,
+                name: input.displayName ?? null, kind: input.kind,
                 recipientEnvelope: ownerEnvelope ? { encryptedDataKey: ownerEnvelope.encryptedDataKey,
                     recipientContentPublicKeyFingerprint: ownerEnvelope.recipientContentPublicKeyFingerprint } : null,
             });
@@ -4316,7 +4318,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         ]);
     });
 
-    it.each([{ value: 'new-value' }, { name: 'Renamed' }])('the update Action never hands an encrypted secret to the Home (%o)', async change => {
+    it.each([{ value: 'new-value' }, { name: 'Renamed' }])('the update Action keeps the name in the encrypted content (%o)', async change => {
         const account = await openAccount('e2ee');
         const key = new Uint8Array(32).fill(9);
         const content = { v: 1 as const, name: 'Key', kind: 'token' as const, value: 'old-value' };
@@ -4330,8 +4332,17 @@ describe('Saved Secret operations through their real Account and Action owners',
                 storage: 'home_managed', ...change }, context: { surface: 'ui' } });
             expect(refused).toMatchObject({ ok: false, errorCode: 'saved_secret_encrypted', effectAttempted: false });
             expect(refused).toHaveProperty('error', expect.stringContaining('Only its owner can make it Home-managed'));
+            expect(account.writes).toHaveLength(0);
+            const saved = await execute({ actionId: 'secrets.update', input: { secretId: 'resource-a', expectedUpdatedAt: 3,
+                ...change }, context: { surface: 'ui' } });
+            expect(saved).toMatchObject({ secretId: 'resource-a', updatedAt: 4 });
         } finally { context.dispose(); }
-        expect(account.writes).toHaveLength(0);
+        expect(account.writes).toHaveLength(1);
+        const body = account.writes[0]!.body;
+        expect(body).not.toHaveProperty('displayName');
+        const update = SharedSavedSecretUpdateInputV1Schema.parse(body);
+        expect(openSavedSecretResourceStoredContentV1({ resourceId: 'resource-a', mode: 'e2ee',
+            storedContent: update.storedContent, resourceDataKey: key })).toEqual({ ...content, ...change });
     });
 
     it('on an E2EE Account, "Keep Home-managed" sends the confirmed Plain directive for a resource that is already Plain', async () => {

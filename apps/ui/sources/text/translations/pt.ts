@@ -21301,7 +21301,7 @@ settingsSession: {
 
   secrets: {
     catalog: {
-      unavailableName: "Segredo compartilhado",
+      unavailableName: "Segredo salvo",
       goneTitle: "Segredo não encontrado",
       goneReason: "Ele pode ter sido excluído ou não está compartilhado com você.",
       operationFailed: "Este segredo compartilhado mudou ou está temporariamente indisponível. Atualize e tente de novo.",

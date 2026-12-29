@@ -23257,7 +23257,7 @@ const enFeed = {
 
 const enSecrets = {
   catalog: {
-    unavailableName: 'Shared secret',
+    unavailableName: 'Saved secret',
     goneTitle: 'Secret not found',
     goneReason: 'It may have been deleted, or it isn’t shared with you.',
     operationFailed:

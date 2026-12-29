@@ -129,7 +129,8 @@ async function prepareOwnedSavedSecretResourceUpdate(owner: OwnedSavedSecretOper
             resourceDataKey: resource.resourceDataKey!, randomBytes: getRandomBytes }));
     await assertCurrent();
     return { convertingToE2ee, update: {
-        resourceId: input.resourceId, expectedRevision: resource.revision, displayName: content.name, kind: content.kind, storedContent,
+        resourceId: input.resourceId, expectedRevision: resource.revision, kind: content.kind, storedContent,
+        ...(nextMode === 'plain' ? { displayName: content.name } : {}),
         ...(prepared.toMode === undefined ? {} : { toMode: prepared.toMode }),
         ...(conversion ? { keyEnvelopes: conversion.keyEnvelopes } : {}),
     } };
@@ -365,12 +366,15 @@ export function createCliPersonalSavedSecretActionExecute(params: CliOwnedSavedS
                 const reader = materializer();
                 return resources.flatMap((resource): Awaited<ReturnType<PersonalSavedSecretActionPortV1['list']>> => {
                     if (resource.ownerAccountId !== accountId || resource.relationship === 'recipient') return [];
-                    if (!resource.displayName) return [{ secretId: resource.resourceId, name: null }];
-                    const opened = resource.storedContent?.storage?.kind === 'external'
+                    const opened = resource.encryptionMode === 'e2ee' || resource.storedContent?.storage?.kind === 'external'
                         ? reader.resolveContent(formatSharedSavedSecretRefV1(resource.resourceId)) : null;
+                    const name = resource.encryptionMode === 'e2ee'
+                        ? (opened?.status === 'ready' ? opened.content.name : null)
+                        : resource.displayName;
+                    if (!name) return [{ secretId: resource.resourceId, name: null }];
                     const source = opened?.status === 'ready' && opened.content.v === 2 && opened.content.source.kind === 'external'
                         ? opened.content.source : undefined;
-                    return [{ secretId: resource.resourceId, name: resource.displayName, kind: resource.kind, revision: resource.revision,
+                    return [{ secretId: resource.resourceId, name, kind: resource.kind, revision: resource.revision,
                         ...(source ? { source } : {}) }];
                 });
             },

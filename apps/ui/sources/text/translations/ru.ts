@@ -20785,7 +20785,7 @@ settingsSession: {
 
   secrets: {
     catalog: {
-      unavailableName: "Общий секрет",
+      unavailableName: "Сохранённый секрет",
       goneTitle: "Секрет не найден",
       goneReason: "Возможно, он удалён или вам не предоставлен доступ.",
       operationFailed: "Этот общий секрет изменился или временно недоступен. Обновите и попробуйте снова.",

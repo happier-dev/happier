@@ -9,7 +9,7 @@ import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTer
 import type { SavedSecret } from '@happier-dev/protocol/profiles/backendProfileSchema';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 
-import { readSavedSecretCatalog, readSavedSecretCatalogInContext, readSavedSecretCatalogMetadataInContext, type SavedSecretReferenceRevisionProof } from '@/sync/api/account/apiSavedSecretCatalog';
+import { readSavedSecretCatalog, readSavedSecretCatalogInContext, readSavedSecretCatalogLabelsInContext, type SavedSecretReferenceRevisionProof } from '@/sync/api/account/apiSavedSecretCatalog';
 import { prepareRemoteHostCatalogMutationInContext, readRemoteHostCatalogRowInContext } from '@/sync/api/account/apiRemoteHostCatalog';
 import { openRemoteHostCatalogContentV1, REMOTE_HOST_ACCOUNT_CIPHER_KIND_V1, RemoteHostCatalogRecordV1Schema,
     type RemoteHostCatalogRowMutationV1 } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
@@ -559,7 +559,8 @@ export async function prepareSavedSecretResourceCreateInContext(
             : sealSavedSecretResourceStoredContentV1({ resourceId: input.resourceId, mode: 'plain', content });
         const keyEnvelopes = encryption && resourceDataKey
             ? [await sealOwnerSavedSecretResourceEnvelope(context, resourceDataKey, encryption)] : [];
-        const prepared = SharedSavedSecretCreateInputV1Schema.parse({ resourceId: input.resourceId, displayName: input.displayName,
+        const prepared = SharedSavedSecretCreateInputV1Schema.parse({ resourceId: input.resourceId,
+            ...(mode === 'plain' ? { displayName: name } : {}),
             kind: input.kind, encryptionMode: mode, storedContent, accountGrants: [...input.accountGrants],
             teamGrants: [...input.teamGrants], groupGrants: [...input.groupGrants], ...(keyEnvelopes.length ? { keyEnvelopes } : {}) });
         context.assertCurrent();
@@ -820,7 +821,7 @@ export async function createSavedSecretResourcesWithConnectedAccountCredentialIn
         if (context.serverId !== params.scope.serverId || context.accountId !== params.scope.accountId || !params.secrets.length) return { status: 'unavailable' };
         return await admitProfileAccount<Awaited<ReturnType<typeof createSavedSecretResourcesWithConnectedAccountCredentialInContext>>>(context, async (_context, accountMode) => {
             // Without the list a second key only keeps the first one's name; that never stops a sign-in.
-            const saved = await readSavedSecretCatalogMetadataInContext(context, context.invocationSignal);
+            const saved = await readSavedSecretCatalogLabelsInContext(context, context.invocationSignal);
             for (const secret of nameNewSavedSecretsV1(params.secrets, saved.ok ? saved.resources.flatMap(entry => 'name' in entry ? [entry] : []) : [])) {
                 prepared.push(await prepareSavedSecretResourceCreateInContext(context, accountMode, { ...secret,
                     accountGrants: [], teamGrants: [], groupGrants: [] }));
@@ -1184,7 +1185,7 @@ export async function createSavedSecretResource(params: Readonly<{
             const storedMode = prepared.input.encryptionMode;
             const publishReceipt = (revision: number) => applySavedSecretCatalogEntryAcknowledgement(params.scope,
                 SavedSecretCatalogEntryV1Schema.parse({ ref: resourceRef, source: 'shared_resource', relationship: 'owner',
-                    ownerAccountId: params.scope.accountId, name: prepared.input.displayName, kind: prepared.input.kind,
+                    ownerAccountId: params.scope.accountId, name: params.name, kind: prepared.input.kind,
                     encryptionMode: prepared.input.encryptionMode, revision, materialStatus: 'ready', storage: prepared.input.storedContent.storage,
                     capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } }),
                 context.accountLifetime.isCurrent());
@@ -1412,7 +1413,7 @@ export async function prepareSavedSecretResourceUpdateInContext(context: Profile
             input: {
                 resourceId: resource.resourceId,
                 expectedRevision,
-                displayName: content.name,
+                ...(nextMode === 'plain' ? { displayName: content.name } : {}),
                 kind: content.kind,
                 storedContent,
                 ...(params.termsAcceptance ? { termsAcceptance: params.termsAcceptance } : {}),

@@ -32,8 +32,10 @@ const savedSecretAudienceCliInput = lazyZodSchema(() => {
 });
 
 const consentReviewShape = { hostedWorkerConsents: z.optional(z.array(HostedWorkerSecretConsentV1Schema)) };
-const createReviewSchema = lazyZodSchema(() => z.extend(z.omit(SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1['secrets.shared.create'],
-  { storedContent: true, keyEnvelopes: true }), consentReviewShape));
+const createReviewSchema = lazyZodSchema(() => {
+  const { storedContent: _content, keyEnvelopes: _envelopes, ...review } = SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1['secrets.shared.create'].shape;
+  return z.strictObject({ ...review, ...consentReviewShape });
+});
 
 /**
  * The operands a reviewer reads: who gets the secret and which hosted uses it allows, never its value or
@@ -150,10 +152,10 @@ export const SHARED_SAVED_SECRET_ACTION_SPECS: readonly PreNormalizedActionSpec[
           alsoChanges: z.optional(z.string()),
         }))
         : id === 'secrets.shared.update'
-          ? lazyZodSchema(() => z.extend(
-            z.omit(SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1[id], { storedContent: true, keyEnvelopes: true }),
-            consentReviewShape,
-          ))
+          ? lazyZodSchema(() => {
+            const { storedContent: _content, keyEnvelopes: _envelopes, ...review } = SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1[id].shape;
+            return z.strictObject({ ...review, ...consentReviewShape });
+          })
           : undefined;
     const observationSchema = reviewSchema ?? (id === 'secrets.shared.grants.set'
       ? lazyZodSchema(() => z.omit(SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1[id], { keyEnvelopes: true }))

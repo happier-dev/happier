@@ -49,6 +49,20 @@ describe('materializeSavedSecretResources', () => {
         expect(result.contents.get(entry.ref)).toEqual(content);
         expect(decryptDataKeyEnvelope).toHaveBeenCalledTimes(mode === 'e2ee' ? 1 : 0);
     });
+    it('projects the opened name for a colleague and keeps the owner when opening is unavailable', async () => {
+        const dataKey = new Uint8Array(32).fill(7);
+        const listed = { ...entry, name: null, encryptionMode: 'e2ee' as const };
+        const material: SavedSecretResourceMaterialV1 = { resourceId: 'resource-a', entry: listed, encryptionMode: 'e2ee',
+            recipientEnvelope: { encryptedDataKey: 'key-envelope', recipientContentPublicKeyFingerprint: 'fingerprint' },
+            storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'resource-a', mode: 'e2ee', resourceDataKey: dataKey,
+                content: { v: 1, name: 'Renamed token', kind: 'apiKey', value: 'fixture-value' },
+                randomBytes: length => new Uint8Array(length).fill(3) }) };
+        const opened = await materializeSavedSecretResources({ resources: [material], decryptDataKeyEnvelope: async () => dataKey.slice() });
+        expect(opened.entries).toEqual([{ ...listed, name: 'Renamed token' }]);
+        const unavailable = await materializeSavedSecretResources({ resources: [material], decryptDataKeyEnvelope: async () => null });
+        expect(unavailable.entries[0]).toMatchObject({ name: null, owner: entry.owner });
+    });
+
     it('keeps external resource metadata without manufacturing an inline secret value', async () => {
         const result = await materializeSavedSecretResources({ resources: [{ resourceId: 'resource-a', encryptionMode: 'plain',
             entry, recipientEnvelope: null, storedContent: { t: 'plain', v: { v: 2, name: 'Team key', kind: 'apiKey',
