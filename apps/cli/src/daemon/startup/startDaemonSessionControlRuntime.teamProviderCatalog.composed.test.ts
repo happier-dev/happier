@@ -47,7 +47,13 @@ import { createDaemonMachineIrohRuntime, type DaemonMachineIrohRuntime } from '@
 import { createProviderBrokerMachineCarrierTunnelOpen } from '@/daemon/peer/iroh/providerBrokerMachineCarrierTunnelOpen';
 import { startPeerMediationLoopbackServer } from '@/daemon/peer/mediation/loopback/server';
 import { openDaemonSessionTeamCredentialProviderBinding } from '@/daemon/providers/sessionTeamCredentialProviderBindingComposition';
-import { TeamCredentialResourceCatalogEntryV1Schema, TeamCredentialResourceReadInputV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import {
+  TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1,
+  TeamCredentialResourceCatalogEntryV1Schema,
+  TeamCredentialResourceDiscoverInputV1Schema,
+  TeamCredentialResourceReadInputV1Schema,
+} from '@happier-dev/protocol/teams/credentials/resourceV1';
+import type { TeamCredentialProviderApplicationQueryV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { ProviderBrokerOpenRequestV1Schema, type ProviderBrokerOpenRequestV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { TEAM_CREDENTIAL_ACTION_PATHS_V1 } from '@happier-dev/protocol/teams/credentials/actionsV1';
@@ -536,8 +542,8 @@ it.each([['guest', 'direct'], ['guest', 'brokered'], ['owner', 'direct']] as con
       }
       const ask = (question: unknown) => input.homeDomainAction?.({ actionId: 'teams.credentials.entitled.list', input: question, context: { surface: 'cli' } });
       expect(await ask({ teamId: 'team', resourceId: input.resourceId, executionMachineId: 'machine' })).toEqual(offer(input.resourceId, input.modelId));
-      // The list of every Team model has no place on this start.
-      expect(await ask({ teamIds: ['team'], resourceIds: ['resource'] })).toMatchObject({ ok: false, errorCode: 'unsupported_action' });
+      expect(await ask({ teamIds: ['team'], resourceIds: [input.resourceId], executionMachineId: 'machine' }))
+        .toEqual({ ...offer(input.resourceId, input.modelId), failures: [] });
       return { providerBinding: {
         source: { kind: 'team_resource', resourceId: input.resourceId, resourceRevision: input.expectedResourceRevision },
         upstream: { protocol: 'openai-responses', normalizedUrl: 'https://provider.test/v1', credential: 'apiKey' },
@@ -633,11 +639,16 @@ it.each([['guest', 'direct'], ['guest', 'brokered'], ['owner', 'direct']] as con
       expect(body).toMatchObject({ resourceId: recorded?.resourceId, initiatorMachineId: 'machine', consumer: { kind: 'session', sessionId: h.sessionId } });
       return { status: 200, data: { ok: false, reasonCode: 'broker_unavailable' } };
     }
-    if (!String(url).endsWith('/v1/teams/credential-resources/entitled/list')) return post(url, body, options);
+    const path = new URL(String(url)).pathname;
+    const list = path === TEAM_CREDENTIAL_ACTION_PATHS_V1['teams.credentials.entitled.list'];
+    const discover = path === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1;
+    if (!list && !discover) return post(url, body, options);
     expect(signedAs(options?.headers)).toEqual(signedByThisComputer);
-    expect(body).toMatchObject({ sessionId: h.sessionId, teamId: 'team', resourceId: recorded?.resourceId, executionMachineId: 'machine' });
+    expect(body).toMatchObject({ sessionId: h.sessionId, executionMachineId: 'machine',
+      ...(list ? { teamId: 'team', resourceId: recorded?.resourceId } : { teamIds: ['team'], resourceIds: [recorded?.resourceId] }) });
     if (!recorded) throw new Error('Unaccepted resource was sent to the catalog');
-    return { status: 200, data: offer(recorded.resourceId, recorded.resourceId === binding.resourceId ? 'team-model' : 'replacement-model') };
+    const page = offer(recorded.resourceId, recorded.resourceId === binding.resourceId ? 'team-model' : 'replacement-model');
+    return { status: 200, data: discover ? { ...page, failures: [] } : page };
   });
   const open = (resourceId = 'resource', modelId = 'team-model') => h.dispatch({ kind: 'provider_broker.binding.open', requestId: `open-${resourceId}`,
     resourceId, expectedResourceRevision: 3, agentTargetKey, modelId });
@@ -878,7 +889,7 @@ it.each(['fresh owner native', 'fresh member native', 'fresh member native manag
   }));
   h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, 'codex', freshNative, undefined,
     freshNative ? pluginReloadController : undefined, {
-    additionalPluginIds: ['happier.provider.cliproxyapi'],
+    additionalPluginIds: ['happier.provider.cliproxyapi', ...(coldRegistry || coldRefusal === 'model_not_allowed' ? ['happier.provider.openai'] : [])],
     ...(freshNative ? { ordinaryAccountSession: true, externalActionAccountId: freshActor === 'owner' ? 'requester' : 'company',
       homeServerIdentityId: freshHome,
       machineAccess: { custodianAccountId: freshActor === 'owner' ? 'requester' : 'company', role: freshRole },
@@ -961,6 +972,10 @@ it.each(['fresh owner native', 'fresh member native', 'fresh member native manag
   const application = applications.find(candidate =>
     candidate.implementationIdentity.pluginId === 'happier.provider.cliproxyapi');
   if (!application) throw new Error('Missing admitted Codex broker application');
+  const recordedApplication = coldRegistry
+    ? applications.find(candidate => !isSameTeamCredentialBrokerApplication(candidate, application))
+    : application;
+  if (!recordedApplication) throw new Error('Expected another compatible broker application');
   model = {
     selection: { kind: 'team_credential_provider_model', resourceId: 'resource', teamId: 'team', expectedResourceRevision: 2,
       deliveryMode: 'brokered', agentTargetKey, modelId: 'gpt-5.6-luna' },
@@ -1017,7 +1032,7 @@ it.each(['fresh owner native', 'fresh member native', 'fresh member native manag
       id: h.sessionId, encryptionMode: 'plain', acceptedTeamCredentialBinding: {
         v: 1, slot: { kind: 'provider_model' }, teamId: 'team', expectedResourceRevision: 2, deliveryMode: 'brokered',
         resourceId: metadata === 'binding not current' ? 'other-resource' : 'resource',
-        providerModelSelection: { agentTargetKey, modelId: model.descriptor.id },
+        providerModelSelection: { agentTargetKey, modelId: model.descriptor.id, application: recordedApplication, executionMachineId: 'machine' },
       },
     }) } };
     if (path === '/v1/account/entity-rows/provider-connections') {
@@ -1037,26 +1052,34 @@ it.each(['fresh owner native', 'fresh member native', 'fresh member native manag
     const post = vi.mocked(axios.post).getMockImplementation()!;
     vi.mocked(axios.post).mockImplementation(async (url, data, options) => {
       const path = new URL(String(url)).pathname;
-      if (path === TEAM_CREDENTIAL_ACTION_PATHS_V1['teams.credentials.entitled.list']) {
+      const discover = path === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1;
+      if (discover || path === TEAM_CREDENTIAL_ACTION_PATHS_V1['teams.credentials.entitled.list']) {
         catalogReads++;
-        const query = TeamCredentialResourceReadInputV1Schema.parse(data);
-        catalogApplications.push(query.application);
-        // This real Home HTTP boundary exposes the Team only to its recipient.
-        // The strict page/model readers beneath it stay real.
+        const batch = discover ? TeamCredentialResourceDiscoverInputV1Schema.parse(data) : null;
+        const single = discover ? null : TeamCredentialResourceReadInputV1Schema.parse(data);
+        const requestedApplications = batch?.applications ?? [batch?.application ?? single?.application];
+        catalogApplications.push(...requestedApplications);
+        // Model the Home HTTP boundary for the recipient and the current source.
         const recipient = options?.headers?.Authorization === `Bearer ${h.requester.bootstrap.credentials.token}`;
-        if (recipient && coldRefusal === 'model_not_allowed') {
-          return query.brokerModelId === model.descriptor.id
-            ? { status: 403, data: { error: coldRefusal } }
-            : { status: 200, data: { resources: [], nextCursor: null } };
+        if (recipient && coldRefusal === 'model_not_allowed'
+          && (batch?.brokerModel?.modelId ?? single?.brokerModelId) === model.descriptor.id) {
+          return { status: 403, data: { error: coldRefusal } };
         }
-        return { status: 200, data: { resources: recipient && coldRefusal !== 'access_removed' ? [TeamCredentialResourceCatalogEntryV1Schema.parse({
-          id: 'resource', teamId: 'team', displayName: { content: { t: 'plain', v: 'Shared Pool' }, recipientEnvelope: null }, resourceRevision: 2,
-          readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
-          directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
-          sourcePresentation: { kind: 'connected_service', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } },
-          connectedServiceSelections: [], providerModels: query.application
-            && isSameTeamCredentialBrokerApplication(query.application, model.application) ? [model] : [],
-        })] : [], nextCursor: null } };
+        const readApplication = (requested: TeamCredentialProviderApplicationQueryV1 | undefined) => ({
+          resources: recipient && coldRefusal !== 'access_removed' ? [TeamCredentialResourceCatalogEntryV1Schema.parse({
+            id: 'resource', teamId: 'team', displayName: { content: { t: 'plain', v: 'Shared Pool' }, recipientEnvelope: null }, resourceRevision: 2,
+            readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
+            directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
+            sourcePresentation: { kind: 'connected_service', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } },
+            connectedServiceSelections: [], providerModels: requested
+              && isSameTeamCredentialBrokerApplication(requested, model.application) ? [model] : [],
+          })] : [], nextCursor: null,
+        });
+        if (batch?.applications) {
+          return { status: 200, data: { resources: [], nextCursor: null, failures: [],
+            applicationPages: batch.applications.map(readApplication) } };
+        }
+        return { status: 200, data: { ...readApplication(requestedApplications[0]), ...(discover ? { failures: [] } : {}) } };
       }
       if (path === PROVIDER_BROKER_OPEN_HTTP_PATH_V1) {
         expect(options?.headers?.Authorization).toBe(`Bearer ${h.requester.bootstrap.credentials.token}`);
@@ -1318,7 +1341,7 @@ it.each(['fresh owner native', 'fresh member native', 'fresh member native manag
         ...(row.parentPhaseId ? ['parentPhaseId'] : [])].sort());
     }
     console.info('Team binding Home read counts', { catalogReads, consentCatalogReads });
-    expect(catalogReads).toBe(applications.length);
+    expect(catalogReads).toBe(1);
     expect(consentCatalogReads, consentCatalogReadStacks.join('\n')).toBe(0);
     expect(catalogApplications).toEqual(applications);
     expect(brokerOpens).toBe(1);

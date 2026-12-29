@@ -452,43 +452,20 @@ describe('Session Team launch composition', () => {
     })).rejects.toMatchObject({ code: 'resource_changed', phase: 'catalog_revision' });
   });
 
-  it('retains concurrent exact-offer reads and declaration order when the Home lacks the batch route', async () => {
+  it.each(['unsupported_action', 'invalid_resource_input'])('surfaces a refused Team offer batch (%s) after one Home request', async error => {
     const [firstApplication] = applications;
     const secondApplication = { ...firstApplication!, endpointTemplateId: 'other-responses' };
-    const secondRow = { ...resource.providerModels[0]!, application: secondApplication };
-    let finishFirst!: () => void;
-    const holdFirst = new Promise<void>(resolve => { finishFirst = resolve; });
-    const started: string[] = [];
-    const legacyReadsStarted = Promise.withResolvers<void>();
-
-    const result = readSessionTeamCredentialResourceCatalog({
-      applications: [firstApplication!, secondApplication],
-      teamIds: [resource.teamId],
-      resourceId: resource.id,
-      homeDomainAction: async request => {
-        if (TeamCredentialResourceDiscoverInputV1Schema.safeParse(request.input).success) {
-          started.push('batch');
-          return { ok: false, error: 'unsupported_action' };
-        }
-        const { application, resourceId, teamId } = TeamCredentialResourceReadInputV1Schema.parse(request.input);
-        expect({ resourceId, teamId }).toEqual({ resourceId: resource.id, teamId: resource.teamId });
-        started.push(application!.endpointTemplateId);
-        if (started.length === 3) legacyReadsStarted.resolve();
-        if (application?.endpointTemplateId === firstApplication!.endpointTemplateId) {
-          await holdFirst;
-          return { resources: [resource], nextCursor: null };
-        }
-        return { resources: [{ ...resource, providerModels: [secondRow] }], nextCursor: null };
-      },
+    const homeDomainAction = vi.fn(async (request: { input: unknown }) => {
+      expect(TeamCredentialResourceDiscoverInputV1Schema.parse(request.input)).toMatchObject({
+        teamIds: [resource.teamId], resourceIds: [resource.id], applications: [firstApplication, secondApplication],
+      });
+      return { ok: false, errorCode: error, error };
     });
-    try {
-      await Promise.race([legacyReadsStarted.promise, result]);
-      expect(started).toEqual(['batch', firstApplication!.endpointTemplateId, secondApplication.endpointTemplateId]);
-    } finally {
-      finishFirst();
-      await result;
-    }
-    expect((await result).flatMap(entry => entry.providerModels)).toEqual([...resource.providerModels, secondRow]);
+
+    await expect(readSessionTeamCredentialResourceCatalog({
+      homeDomainAction, applications: [firstApplication!, secondApplication], teamIds: [resource.teamId], resourceId: resource.id,
+    })).rejects.toMatchObject({ code: 'provider_catalog_unavailable', phase: 'resource_catalog', failureCause: { actionCause: { errorCode: error } } });
+    expect(homeDomainAction).toHaveBeenCalledTimes(1);
   });
 
   it('refuses malformed supplied Connected Account bindings through the typed launch refusal', async () => {

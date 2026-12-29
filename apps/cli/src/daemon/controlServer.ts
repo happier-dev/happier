@@ -20,6 +20,7 @@ import { isRpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { MACHINE_ROLE_CONTROL_ROUTES } from './roles/machineRoleRpcNamespaces';
 import { configuration } from '@/configuration';
 import { ScmDiffSummaryResultPublisherHintSchema, type ScmDiffSummaryResultPublisherHint } from '@happier-dev/protocol/scm/diffSummaryResult';
+import { ProviderBrokerAdmissionFailureCodeV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { SessionTeamCredentialBindingRejectedError } from '@/api/session/sessionCreationInitialAccess';
 import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
 import { DoctorSnapshotResourceVitalsSchema, type DoctorSnapshotResourceVitals } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
@@ -3944,8 +3945,11 @@ export function createDaemonControlApp({
         } };
       }
       if (request.body.operation.kind === 'provider_broker.binding.open') {
-        const refusal = error instanceof SessionTeamCredentialBindingRejectedError && error.reason === 'access_removed'
-          ? new SessionTeamCredentialLaunchUnavailableError(error.reason, 'resource_catalog')
+        const policyRefusal = error instanceof SessionTeamCredentialBindingRejectedError
+          ? ProviderBrokerAdmissionFailureCodeV1Schema.safeParse(error.reason)
+          : undefined;
+        const refusal = policyRefusal?.success
+          ? new SessionTeamCredentialLaunchUnavailableError(policyRefusal.data, 'resource_catalog')
           : error;
         if (refusal instanceof SessionTeamCredentialLaunchUnavailableError) {
           return { ok: false as const, error: {

@@ -5050,12 +5050,17 @@ describe("external Action execution authorization", () => {
             const { openDaemonSessionTeamCredentialProviderBinding } = await import('../../../../../../cli/src/daemon/providers/sessionTeamCredentialProviderBindingComposition');
             const { app, homeId, machineId, installationId, sessionId, credentialTeam: { team, custodian, recipient, membership } } = input;
             const controller = createPluginReloadController();
-            const agent = await createManagedRunLaunchFixture({ controller });
+            const agent = await createManagedRunLaunchFixture({ controller, includeBundledDeclarations: !!input.broker });
             onTestFinished(() => agent.cleanup());
             const { agentTargetKey, agentId, happyHomeDir } = agent;
-            const application = readSessionTeamCredentialApplications(agent).find(row => row.implementationIdentity.pluginId === 'acme.managed-run');
-            if (!application) throw new Error('The fixture Agent does not support its own Provider');
+            const applications = readSessionTeamCredentialApplications(agent).filter(row => 'implementationIdentity' in row);
+            const application = applications.find(row => input.broker
+                ? row.endpointTemplateId === 'minimax-openai-responses'
+                : row.implementationIdentity.pluginId === 'acme.managed-run');
+            if (!application) throw new Error('Missing fixture Provider application');
+            const replacementApplication = applications.find(row => row.endpointTemplateId === 'minimax-cn-openai-responses');
             const provider = { identity: application.implementationIdentity, definitionRevision: 1 as const };
+            let currentApplication = application;
             const connectionSecurityFingerprint = `connection-security:v1:${'a'.repeat(43)}`;
             const sourceMember = { kind: 'provider_credential_slot' as const, connectionId: 'lent-connection', credentialSlotId: 'apiKey' };
             const sourceMemberKey = computeTeamCredentialSourceMemberKeyV1(sourceMember as never);
@@ -5084,6 +5089,7 @@ describe("external Action execution authorization", () => {
                 destination: { kind: 'httpHeader' as const, name: 'authorization', format: 'bearer' as const } };
             const endpoint = { endpointTemplateId: application.endpointTemplateId, normalizedUrl: 'https://lent-endpoint.example/v1',
                 protocol: application.protocol, publicHeaders: {} };
+            let sourceProjectionReads = 0;
             // The sharer's computer is the network boundary: it names the models its connection serves.
             app.forwardRpcForUser = async (request: Readonly<{ userId: string; method: string }>) => {
                 if (request.userId !== custodian.id) return { ok: false };
@@ -5103,16 +5109,17 @@ describe("external Action execution authorization", () => {
                     }], available: [], discoveryCandidates: [], localInstallations: [], diagnosticsTruncated: false, diagnostics: [], availableTruncated: false } };
                 }
                 if (request.method !== `${sharerMachineId}:${RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION}`) return { ok: false };
+                sourceProjectionReads++;
                 return { ok: true, result: { status: 'success', agentTargetKey, groups: [{ connectionId: sourceMember.connectionId, providerName: 'Lent',
                     connectionName: 'Work', connectionRole: 'named', connectionDisplayNameMode: 'custom', connectionRevision: 1,
                     sourceAuthority: { provider, connectionSecurityFingerprint }, sourceRevision: sourceVersion, modelLoadAction: 'available',
                     modelLoadPreflightPolicy: null, authorization: { authorized: true }, manualModelPolicy: 'allowed', supportsFreeformModelIds: false,
                     suppressedConnectedServiceIds: [], rows: ['model-a', 'model-b'].map(id => ({
-                        ref: { agentTargetKey, providerConnectionId: sourceMember.connectionId, modelId: id }, descriptor: { id, name: id }, application,
-                        sourceFacts: { endpoint: { id: application.endpointTemplateId, protocol: application.protocol, capabilities: { streaming: 'supported',
+                        ref: { agentTargetKey, providerConnectionId: sourceMember.connectionId, modelId: id }, descriptor: { id, name: id }, application: currentApplication,
+                        sourceFacts: { endpoint: { id: currentApplication.endpointTemplateId, protocol: currentApplication.protocol, capabilities: { streaming: 'supported',
                             toolRoundTrips: 'supported', statefulResponses: 'supported', reasoningControls: 'supported' } },
                             credential: { kind: 'apiKey', required: true, slotId: 'apiKey', transports: [credentialTransport] } },
-                        directMaterialization: { endpoint, credentialTransport },
+                        directMaterialization: { endpoint: { ...endpoint, endpointTemplateId: currentApplication.endpointTemplateId }, credentialTransport },
                         sources: { manual: false, static: true, probe: false }, confidence: 'verified_static',
                         compatibility: { result: { status: 'verified', selectedProtocol: application.protocol,
                             evidence: { sourceUrls: ['https://lent-endpoint.example'], verifiedAt: '2026-10-09' } }, compatibilityFingerprint: 'compatibility:v1:current', confirmed: false },
@@ -5144,6 +5151,14 @@ describe("external Action execution authorization", () => {
 
             const origin = 'https://guest-home.test';
             const restoreHttp = installAxiosFastifyAdapter({ app, origin, restoreSignedRequests: true });
+            const catalogRequests: string[] = [];
+            const countCatalogRequests = axios.interceptors.request.use(config => {
+                const path = new URL(axios.getUri(config)).pathname;
+                if (path === '/v1/teams/credential-resources/entitled/list' || path === '/v1/teams/credential-resources/entitled/discover') {
+                    catalogRequests.push(path);
+                }
+                return config;
+            });
             const installation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, createdAt: 1, installationId,
                 publicKey: Buffer.from(input.keyPair.publicKey).toString('base64url'), privateKey: Buffer.from(input.keyPair.secretKey).toString('base64url') });
             try {
@@ -5170,7 +5185,7 @@ describe("external Action execution authorization", () => {
                                 void nextHandshake().then(handshake => {
                                     expect(handshake.authority.payload).toMatchObject({
                                         initiator: { accountId: recipient.id, machineId, endpointId: initiatorEndpointId },
-                                        initiatorTokenEpoch: account.tokenEpoch, resourceId: resource.id, application: brokerRequest.application,
+                                        initiatorTokenEpoch: account.tokenEpoch, resourceId: resource.id, application: { ...currentApplication, agentTargetKey },
                                         consumer: brokerRequest.consumer,
                                     });
                                     expect(handshake.authority.payload.initiator.accountId).not.toBe(input.custodianAccountId);
@@ -5192,15 +5207,19 @@ describe("external Action execution authorization", () => {
                                 observedPath: 'direct', close: async () => { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); } };
                         },
                     };
-                    // Recreate the daemon's signed Home calls and binding from the retained start.
-                    for (let open = 0; open < 2; open++) {
-                        const reopened = open === 0 ? signed : await readSignedStart();
+                    if (!replacementApplication) throw new Error('Expected another compatible Provider application');
+                    for (const offeredApplication of [application, replacementApplication]) {
+                        // The custodian retargets the source while the Home retains the accepted model.
+                        currentApplication = offeredApplication;
+                        const reopened = offeredApplication === application ? signed : await readSignedStart();
                         if (!reopened) throw new Error('Expected the retained start to authorize reopening');
                         const reopenedReads = createScopedSessionTeamModelReads({ authority: reopened.authority, token: input.installedBearer, sessionId });
                         const accepted = await reopenedReads.readRecorded();
                         expect(accepted).toEqual(recorded);
                         if (!accepted?.resourceId || !accepted.providerModelSelection) throw new Error('Expected the Home to record the exact brokered model');
                         const { modelId, agentTargetKey } = accepted.providerModelSelection;
+                        catalogRequests.length = 0;
+                        const startedAt = performance.now();
                         const bound = await openDaemonSessionTeamCredentialProviderBinding({ sessionId, agentId, agentTargetKey, modelId,
                             teamId: accepted.teamId, resourceId: accepted.resourceId,
                             expectedResourceRevision: accepted.expectedResourceRevision, deliveryMode: 'brokered',
@@ -5213,9 +5232,28 @@ describe("external Action execution authorization", () => {
                             expect(bound.providerBinding.model.id).toBe('model-b');
                             const reply = await fetch(`${bound.providerBinding.upstream.normalizedUrl}/reply`);
                             expect([reply.status, await reply.text()]).toEqual([200, 'Team model reply']);
+                            const elapsed = Math.round(performance.now() - startedAt);
+                            expect(catalogRequests, `${offeredApplication.endpointTemplateId}, ${applications.length} applications, ${elapsed} ms`)
+                                .toEqual(['/v1/teams/credential-resources/entitled/discover']);
                         } finally { await bound.cleanup(); }
                     }
                     expect(new Set(grants).size).toBe(4);
+
+                    // Exercise the Home with an incident-sized query in addition to the bundled registry.
+                    const { TeamCredentialResourceDiscoveryPageV1Schema } = await import('@happier-dev/protocol/teams/credentials/resourceV1');
+                    const currentBrokerApplication = { ...currentApplication, agentTargetKey };
+                    const largeApplicationSet = [currentBrokerApplication, ...Array.from({ length: 249 }, (_, index) => ({
+                        ...currentBrokerApplication, endpointTemplateId: `fixture-application-${index}`,
+                    }))];
+                    const projectedBefore = sourceProjectionReads;
+                    const batch = await reads.homeDomainAction({ actionId: 'teams.credentials.entitled.list', context: { surface: 'cli' }, input: {
+                        teamIds: [team.id], resourceIds: [resource.id], executionMachineId: machineId, applications: largeApplicationSet,
+                        brokerModel: { resourceId: resource.id, modelId: 'model-b' },
+                    } });
+                    const page = TeamCredentialResourceDiscoveryPageV1Schema.parse(batch);
+                    expect(page.applicationPages).toHaveLength(largeApplicationSet.length);
+                    expect(page.applicationPages?.[0]?.resources[0]?.providerModels[0]?.selection.modelId).toBe('model-b');
+                    expect(sourceProjectionReads - projectedBefore).toBe(1);
                     return { grants: 4 };
                 }
                 const opened = await openDaemonSessionTeamCredentialProviderBinding({ sessionId, agentId, agentTargetKey, modelId: 'model-b',
@@ -5231,7 +5269,11 @@ describe("external Action execution authorization", () => {
                     return { endpoint: opened.providerBinding.upstream.normalizedUrl, model: opened.providerBinding.model.id,
                         environment: Object.fromEntries(opened.environmentOverlay.map(entry => [entry.name, entry.value])) };
                 } finally { await opened.cleanup(); }
-            } finally { restoreHttp(); installation.mockRestore(); }
+            } finally {
+                axios.interceptors.request.eject(countCatalogRequests);
+                restoreHttp();
+                installation.mockRestore();
+            }
         }
 
         async function sharedFullMachine(custodianMode: 'plain' | 'classic E2EE' | 'post-quantum E2EE', via: 'account' | 'team' = 'account', level: 'view' | 'admin' = 'view',
@@ -6006,6 +6048,25 @@ describe("external Action execution authorization", () => {
                     expect((await send({ operation: 'pick', teamCredentialBindings: [{ ...pick, slot: { kind: 'provider_model' } }] })).json()).toEqual({ ok: true, grants: [] });
                 }
 
+                const discoveries = '/v1/teams/credential-resources/entitled/discover';
+                const exactDiscovery = { sessionId, teamIds: [credentialTeam.team.id], resourceIds: [resource.id], executionMachineId: machineId, limit: 50 };
+                const discovered = await signedByMachine('POST', discoveries, exactDiscovery);
+                expect(discovered.statusCode, discovered.body).toBe(200);
+                expect(discovered.json()).toMatchObject({ resources: [{ id: resource.id, teamId: credentialTeam.team.id }], failures: [], nextCursor: null });
+                for (const change of [
+                    { sessionId: othersSession.id },
+                    { teamIds: [otherTeam.team.id] },
+                    { resourceIds: [otherTeam.resource.id] },
+                    { teamIds: [credentialTeam.team.id, otherTeam.team.id] },
+                    { resourceIds: [resource.id, otherTeam.resource.id] },
+                    { resourceIds: [] },
+                    { cursor: 'next' },
+                    { plannedSession: { primaryTeamId: otherTeam.team.id, teamVisibilityTeamIds: [otherTeam.team.id] } },
+                ]) {
+                    const refused = await signedByMachine('POST', discoveries, { ...exactDiscovery, ...change });
+                    expect(refused.statusCode, JSON.stringify(change)).toBe(403);
+                }
+
                 // The Machine's owner is outside that Team; the read answers for the person who started the Session.
                 const readTeam = async () => {
                     const body = { operation: 'read' as const, sessionId, machineId, installationId };
@@ -6019,7 +6080,17 @@ describe("external Action execution authorization", () => {
                 const released = await readTeam();
                 expect(released).toMatchObject({ ok: true, grants: expect.arrayContaining([teamGrant, connectedGrant, typedGrant, skillsGrant]) });
                 expect(released).not.toHaveProperty('withheld');
+                await db.teamCredentialMemberGrant.deleteMany({
+                    where: { resourceId: resource.id, teamMembershipId: credentialTeam.membership.id },
+                });
+                const withoutGrant = await signedByMachine('POST', discoveries, exactDiscovery);
+                expect(withoutGrant.statusCode, withoutGrant.body).toBe(200);
+                expect(withoutGrant.json()).toMatchObject({ resources: [] });
+
                 await db.teamMembership.delete({ where: { id: credentialTeam.membership.id } });
+                const withdrawn = await signedByMachine('POST', discoveries, exactDiscovery);
+                expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+                expect(withdrawn.json()).toMatchObject({ resources: [], failures: [{ teamId: credentialTeam.team.id, error: 'not_found_or_not_visible' }] });
                 const withoutTeam = await readTeam();
                 expect(withoutTeam).toEqual({ ok: true, grants: expect.arrayContaining([connectedGrant, typedGrant, skillsGrant]), withheld: [{ subject: teamSubject, reason: 'access_removed' }] });
                 expect(withoutTeam.grants).toHaveLength(3);
