@@ -18,6 +18,7 @@ import { SessionPullRequestUpdateV1Schema } from '@happier-dev/channels-protocol
 import { getAgentCliRuntimeSpec } from '@happier-dev/agents/cli/runtime';
 import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { buildConfiguredAcpBackendSessionMetadata } from '@/agent/acp/catalog/configured/sessionMetadata';
+import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -5312,7 +5313,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
   });
 });
 
-async function createDirectRunKeyFixture(mode: 'plain' | 'e2ee', accountScopedWriteV2At: number | null = 1) {
+async function createDirectRunKeyFixture(mode: 'plain' | 'e2ee', accountScopedWriteV2At: number | null = 1, requesterAccountId = accountId) {
   const accountSecret = new Uint8Array(32).fill(7);
   const homeId = 'srv_0123456789abcdefghijklmnopqrstuv';
   const material = mode === 'e2ee' ? createAccountScopedCryptoMaterialSnapshotV1({
@@ -5324,11 +5325,11 @@ async function createDirectRunKeyFixture(mode: 'plain' | 'e2ee', accountScopedWr
       contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) },
         writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At }), material }
     : { kind: 'available', witness: currentness };
-  const enrolled = material ? await createArtifactOwnerRecipientFixture({ homeId, accountId, accountSecret }) : undefined;
+  const enrolled = material ? await createArtifactOwnerRecipientFixture({ homeId, accountId: requesterAccountId, accountSecret }) : undefined;
   const ownerRecipient = enrolled && projectVerifiedOtherResourceRecipientV1(enrolled.signedXWingRecipient.binding);
 
   const admissionCensus = (runId: string) => ({
-    ...createPlainWorkflowRunKeyCensusFixture({ runId, accountId }),
+    ...createPlainWorkflowRunKeyCensusFixture({ runId, accountId: requesterAccountId }),
     encryptionMode: mode, ownerAccountCurrentness: encryption.witness,
     ...(ownerRecipient ? { ownerWriteRecipient: { kind: 'other' as const,
       publicKey: encodeBase64(ownerRecipient.publicKey), bindingFingerprint: ownerRecipient.bindingFingerprint } } : {}),
@@ -5342,7 +5343,7 @@ async function createDirectRunKeyFixture(mode: 'plain' | 'e2ee', accountScopedWr
     homeId,
     async prepare(runId: string, keyByte: number) {
       const census = admissionCensus(runId);
-      const { runCrypto, recipientKeyEnvelopes } = await prepareWorkflowRunDataKeyV1({ accountId, encryption, census,
+      const { runCrypto, recipientKeyEnvelopes } = await prepareWorkflowRunDataKeyV1({ accountId: requesterAccountId, encryption, census,
         randomBytes: length => new Uint8Array(length).fill(keyByte) });
       const ownerEnvelope = recipientKeyEnvelopes[0]?.encryptedDataKey ?? null;
       const keyCensus = { ...census, dataEncryptionKey: ownerEnvelope, callerDataEncryptionKey: ownerEnvelope };
@@ -5350,6 +5351,106 @@ async function createDirectRunKeyFixture(mode: 'plain' | 'e2ee', accountScopedWr
     },
   };
 }
+
+it.each(['shared', 'private', 'withdrawn'] as const)('starts a Workflow Run with the requester’s %s Preset', async access => {
+  const runId = randomUUID();
+  const directory = await projectDirectory();
+  const requesterAccountId = 'preset-member';
+  const { encryption, prepare, accountSecret } = await createDirectRunKeyFixture('e2ee', 1, requesterAccountId);
+  const { runCrypto, keyCensus } = await prepare(runId, 3);
+  const targetKey = 'agent:happier.agent.codex/codex';
+  const preset = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'release-preset',
+    name: 'Release Preset', createdAt: 1, updatedAt: 1, preferredAgentTargetKey: targetKey,
+    preferredModelSelection: { v: 2, updatedAt: 1, ref: { source: 'native', agentTargetKey: targetKey, modelId: 'preset-model' } },
+    defaultPermissionModeByTargetKey: { [targetKey]: 'read-only' } });
+  const input = {
+    sessionId: null, cwd: directory, intent: 'agent', backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, instructions: 'Check the release', presetId: preset.id,
+    retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+  };
+  const workflowInput = { ...input, ...(access === 'shared' ? { waitForCompletion: true } : {}) };
+  const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'action',
+    id: 'start-agent', actionId: EXECUTION_RUN_START_ACTION_ID_V1, input: Object.fromEntries(Object.entries(workflowInput)
+      .map(([key, value]) => [key, { kind: 'literal', value }])) }] };
+  const acceptedEnvelope = await sealDirectAccepted({ runId, definition, directory, runCrypto, accountId: requesterAccountId,
+    authenticatedStarterV1: { requestRef: 'preset-workflow-request', requester: { serverId: 'server-1', accountId: requesterAccountId } } });
+  const storage = createWorkflowRunStorageTestkit({ runId, machineId, accountId: requesterAccountId,
+    origin: { kind: 'direct' }, acceptedEnvelope, keyCensus });
+  const starts: unknown[] = [];
+  const presetRefusal = { executionRunStart: { runCreation: 'noRunCreated',
+    refusal: { code: 'profile_unavailable', phase: 'agent_start_context' } } };
+  const presetCause = { errorCode: 'target_unavailable', diagnostic: { reason: 'profile_unavailable' } };
+  let withdrawn = false;
+  const executor = createActionExecutor({
+    ...createUnavailableActionTransportDeps(),
+    // The Preset owner's response and the native launch are host boundaries.
+    profileActionExecute: async (request, context) => {
+      expect(context.runtimeAccountId).toBe(requesterAccountId);
+      if (context.actionCaller?.kind === 'workflowRun') {
+        expect(context.actionCaller.authenticatedStarterV1?.requester.accountId).toBe(requesterAccountId);
+      }
+      expect(request).toMatchObject({ actionId: 'launch_profiles.read', input: { id: preset.id } });
+      return { ok: true, result: withdrawn ? { status: 'unavailable', reason: 'not_found' } : {
+        status: 'present', profile: preset,
+        location: { kind: 'artifact', artifactId: preset.id, headerVersion: 1, bodyVersion: 1, access: access === 'private' ? 'owner' : 'view' },
+      } };
+    },
+    executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: machineId }),
+    executionRunStart: async (_sessionId, request) => {
+      starts.push(request);
+      return { runId: 'preset-child', callId: 'preset-call', sidechainId: 'preset-call' };
+    },
+    executionRunWait: async (_sessionId, request) => {
+      expect(request.runId).toBe('preset-child');
+      // Withdraw access after the host has admitted the child.
+      withdrawn = true;
+      return { ok: true, status: 'succeeded', result: { run: {
+        runId: 'preset-child', callId: 'preset-call', sidechainId: 'preset-call',
+        intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only',
+        retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+        status: 'succeeded', startedAtMs: 1, finishedAtMs: 2,
+      } } };
+    },
+  });
+  const directly = () => executor.execute(EXECUTION_RUN_START_ACTION_ID_V1, input, {
+    surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+    runtimeAccountId: requesterAccountId, serverId: 'server-1', serverIdentityId: 'server-1', executionRunTargetMachineId: machineId,
+    externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } },
+  });
+  const direct = await directly();
+  expect(direct).toMatchObject({ ok: true });
+  const selectedPreset = { launchProfileId: preset.id, permissionMode: 'read_only',
+    modelSelection: { agentTargetKey: targetKey, modelId: 'preset-model' } };
+  expect(starts).toMatchObject([selectedPreset]);
+  starts.length = 0;
+  withdrawn = access === 'withdrawn';
+  if (withdrawn) {
+    expect(await directly()).toMatchObject({ ok: false, errorCode: 'target_unavailable', details: presetRefusal, failureCause: presetCause });
+  }
+  const coordinate = workflowDaemonProcess({ directory, storage, encryption, accountId: requesterAccountId,
+    credentials: { token: 'preset-member-token', encryption: { type: 'legacy', secret: accountSecret } },
+    action: { executor, buildContext: async execution => ({
+      ...buildWorkflowActionContext(execution), serverId: 'server-1', serverIdentityId: 'server-1', runtimeAccountId: requesterAccountId,
+      externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } },
+    }), observeRun: async () => { throw new Error('An immediate Run start does not observe the child'); } },
+  });
+  const result = await coordinate({ runId, attempt: 0, expectedRevision: 0, accountCurrentness: encryption.witness, acceptedEnvelope });
+  const invocation = rowFor(storage, 'start-agent', runCrypto);
+  const progress = invocation && openRowProgress(storage, invocation, runCrypto);
+  if (access === 'withdrawn') {
+    expect(result).toMatchObject({ state: 'failed', reason: 'target_unavailable' });
+    expect(progress, JSON.stringify(result)).toMatchObject({
+      reason: { code: 'target_unavailable', failureCause: presetCause },
+    });
+    expect(starts).toEqual([]);
+  } else {
+    expect(result, JSON.stringify(progress)).toMatchObject({ state: 'succeeded' });
+    expect(starts).toMatchObject([selectedPreset]);
+    if (access === 'shared') {
+      expect(withdrawn).toBe(true);
+      expect(await directly()).toMatchObject({ ok: false, errorCode: 'target_unavailable', details: presetRefusal, failureCause: presetCause });
+    }
+  }
+});
 
 it.each([
   ['root', 'failed', false],

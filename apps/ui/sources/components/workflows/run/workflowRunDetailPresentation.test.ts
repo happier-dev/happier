@@ -197,6 +197,22 @@ describe('managed workflow Run presentation', () => {
         expect(formatWorkflowRunFailureCauseLine(uncertain) ?? '').not.toContain(consequence);
     });
 
+    it('says the Preset is unavailable when a Workflow Action cannot start its Run', () => {
+        const run = createWorkflowRunSummaryFixture({ state: 'failed', errorCode: 'target_unavailable' });
+        const invocation = createWorkflowInvocationIndexFixture({ runId: run.id, lifecycle: 'failed' });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({
+            kind: 'happier.workflow-progress.v1', blockKind: 'action', attempt: invocation.attempt,
+            logicalInvocationRecordId: invocation.id, invocationPath: { blockId: 'start-agent', scope: [] },
+            reason: { code: 'target_unavailable', failureCause: {
+                phase: 'agent_start.preset', errorClass: 'Error', errorCode: 'target_unavailable',
+                httpStatus: null, diagnostic: { reason: 'profile_unavailable' },
+            } },
+        });
+        const failure = projectWorkflowRunFailure({ run, invocation, progress, machineHomeDirectory: null,
+            structure: new Map(), projection: null })!;
+        expect(formatWorkflowRunFailureCauseLine(failure)).toBe(t('workflows.problem.preExecution.profileUnavailable'));
+    });
+
     it('names the work that held a restart back in the failed Restart step', () => {
         const code = 'machine_restart_blocked';
         const run = createWorkflowRunSummaryFixture({ state: 'failed', errorCode: code });

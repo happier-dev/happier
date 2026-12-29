@@ -19,7 +19,7 @@ import type { TranslationKeyNoParams } from '@/text/i18n';
 import { t } from '@/text';
 import { isWorkflowSandboxSessionPlacement } from '@/sync/domains/workflows/workflowProjectTarget';
 import { formatAutomationRunCauseLabel, type AutomationRunCauseLabelContext } from '@/components/automations/list/automationListFormatting';
-import { describeKnownWorkflowRunFailure, describeWorkflowEnvironmentOwnerChange, describeWorkflowOperationProblem, describeWorkflowStepSignInRefusal, describeWorkflowWorkspaceProblem, formatWorkflowActionInputIssueFields, formatWorkflowReasonDetails, resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { describeKnownWorkflowRunFailure, describeWorkflowEnvironmentOwnerChange, describeWorkflowOperationProblem, describeWorkflowStepSignInRefusal, describeWorkflowTargetUnavailableProblem, describeWorkflowWorkspaceProblem, formatWorkflowActionInputIssueFields, formatWorkflowReasonDetails, resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { listWorkflowActionInputIssueFieldsV1 } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
 import { readWorkflowInvocationActionApprovalV1, WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1, WORKFLOW_RUN_MACHINE_ENDED_V1, WORKFLOW_RUN_MACHINE_HOURS_USED_V1, WORKFLOW_RUN_MACHINE_TIME_LIMIT_V1, WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1, WORKFLOW_STEP_PREPARATION_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readOtherPersonRefusalForViewV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
@@ -353,6 +353,9 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
     const reportedMessage = deploymentRefusal === null ? issue.message ?? reason?.message ?? null : null;
     const preparationFailure = params.progress?.reason?.code === WORKFLOW_STEP_PREPARATION_FAILED
         ? describeWorkflowOperationProblem(WORKFLOW_STEP_PREPARATION_FAILED).message : null;
+    const recordedCause = reason?.failureCause;
+    const targetDiagnostic = recordedCause?.errorCode === 'target_unavailable' && 'diagnostic' in recordedCause
+        ? recordedCause.diagnostic : undefined;
     // Contributed Actions own the remedy that accompanies their typed refusal.
     const contributedRemedy = execution?.kind === 'action' && parseQualifiedPluginActionId(execution.actionId)
         ? reason?.code === 'observedHeadMoved' ? t('workflows.recovery.pullRequestHeadChanged')
@@ -376,6 +379,8 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
                 ? t('session.machineOfflineCannotResume') : null)
             // Private refusal details can identify the setting that needs review.
             ?? (reason?.details ? formatWorkflowReasonDetails(reason.details) : null)
+            ?? (targetDiagnostic?.reason === 'profile_unavailable'
+                ? describeWorkflowTargetUnavailableProblem(targetDiagnostic).message : null)
             ?? (params.progress.blockKind === 'action' && params.progress.reason.code === 'invalid_input'
                 ? formatWorkflowActionInputIssueFields(listWorkflowActionInputIssueFieldsV1(
                     params.progress.validationIssues?.map(issue => issue.pointer) ?? [], 'action'))

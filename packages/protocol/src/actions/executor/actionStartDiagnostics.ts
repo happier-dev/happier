@@ -26,7 +26,10 @@ export async function measureActionStartPhaseV1<T>(context: ActionExecutorContex
 
 /** A producer's typed cause rides the refusal unchanged. */
 export function actionStartTargetUnavailableV1(context: ActionExecutorContext | undefined,
-  phase: ActionStartPhaseV1, reason: WorkflowTargetUnavailableReasonV1, failureCause?: ActionFailureCauseV1): Readonly<{
+  phase: ActionStartPhaseV1, reason: WorkflowTargetUnavailableReasonV1, failureCause: ActionFailureCauseV1 | undefined =
+    reason === 'profile_unavailable' ? {
+      phase: 'agent_start.preset', errorClass: 'Error', errorCode: 'target_unavailable', httpStatus: null, diagnostic: { reason },
+    } : undefined): Readonly<{
     ok: false; errorCode: 'target_unavailable'; error: string;
     details: Readonly<{ code: 'target_unavailable'; reason: WorkflowTargetUnavailableReasonV1 }>;
     failureCause?: ActionFailureCauseV1;
