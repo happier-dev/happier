@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { useKeyboardShortcutHandlers } from '@/keyboard/KeyboardShortcutProvider';
 import type { KeyboardShortcutDisposition, KeyboardShortcutHandlers } from '@/keyboard/runtime';
-import { ESCAPE_LAYER_PRIORITIES, getMaxEscapeKeyBlockerPriority, useEscapeLayer } from '@/keyboard/escape';
+import { ESCAPE_LAYER_PRIORITIES, getMaxEscapeKeyBlockerPriority } from '@/keyboard/escape';
 import { resolveInboxItemPageRoute } from '@/components/inbox/inboxItemFocus';
 import type { InboxItemFocus } from '@/components/inbox/inboxItemFocus';
 import { findInboxItemForFocus, moveInboxItem,
@@ -94,6 +94,4 @@ export function useInboxItemNavigation(options: Readonly<{
         ...(canArchive ? { 'inbox.item.archive': () => triage('archive') } : {}),
     } : {}, [canArchive, canSettle, canSnooze, canToggleRead, navigate, open, options.enabled, triage]);
     useKeyboardShortcutHandlers(handlers);
-    useEscapeLayer({ priority: ESCAPE_LAYER_PRIORITIES.pane, enabled: options.enabled && options.focus !== null,
-        onEscape: () => { current.current.close(); } });
 }
