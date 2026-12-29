@@ -1508,11 +1508,12 @@ export function DeclarativePluginSurface(props: Readonly<{
         && root?.kind === 'collectionList';
     const renderCollectionList = (node: RecordValue): React.ReactNode => {
         const accessibilityLabel = localized(node.label);
+        // A portable model has a declared identity without a daemon occurrence.
         return (
             <DeclarativeCollectionList
                 key={typeof node.path === 'string' ? node.path : 'root'}
                 pluginId={props.pluginId}
-                modelGeneration={occurrenceId ?? ''}
+                modelGeneration={occurrenceId ?? qualifiedId}
                 node={node}
                 accountLifetime={props.accountLifetime ?? null}
                 dataClient={props.dataClient ?? null}
