@@ -4368,7 +4368,6 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       ['session.history.get', { sessionId }], ['session.goal.set', goal],
       ['session.permission_mode.set', { sessionId, permissionMode: 'read-only' }], ['session.fork', { sessionId }],
       ['session.open', { sessionId, intent: 'resume' }], ['session.stop', { sessionId }],
-      ['review.start', { ...reviewInput, sessionId }],
       ['execution.run.start', { ...detachedRunInput, sessionId }],
     ] as const satisfies readonly (readonly [ActionId, unknown])[]) {
       const { result, events } = await dispatch(actionId, input, true);
@@ -4384,6 +4383,13 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     expect(restrictedDelete.result).toMatchObject({ ok: false, effectAttempted: false,
       failureCause: { nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } });
     expect(restrictedDelete.events).toEqual([]);
+    const fullReview = await dispatch('review.start', { ...reviewInput, sessionId }, true);
+    expect(fullReview.result).toMatchObject({ ok: false, errorCode: 'fixture_receipt' });
+    expect(fullReview.events).toEqual(['home-authorized', 'dispatch']);
+    const restrictedReview = await dispatch('review.start', { ...reviewInput, sessionId }, true, 'restricted');
+    expect(restrictedReview.result).toMatchObject({ ok: false, effectAttempted: false,
+      failureCause: { nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } });
+    expect(restrictedReview.events).toEqual([]);
     // Work on the Machine itself, detached Review/Run starts, reading their own kept Runs, and the same Session Action on any other Machine, still go.
     expect((await dispatch('execution.run.list', { sessionId }, true)).events).toEqual(['home-authorized', 'dispatch']);
     expect((await dispatch('review.start', { ...reviewInput, target: { kind: 'detached' } }, true)).events).toEqual(['home-authorized', 'dispatch']);

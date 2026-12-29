@@ -173,6 +173,7 @@ import {
   ACTION_IDS,
   ActionIdSchema,
   PLUGIN_DEV_LOOP_ACTION_IDS_V1,
+  REVIEW_START_ACTION_ID_V1,
   isKeptRunContinuationActionIdV1,
   type ActionId,
   type PluginDevLoopActionIdV1,
@@ -2368,6 +2369,7 @@ export function bringsPersonSignInToFullMachineV1(request: FullMachineRequester)
   return isFullEncryptedGuestAttachedRunStartV1(request) || isPresentPersonOnFullMachine(request)
     && (request.credential === 'account' || request.credential === 'terminal')
     && ((request.actionId === SESSION_DELETE_ACTION_ID_V1 && isActionAboutSessionV1(request))
+      || (request.actionId === REVIEW_START_ACTION_ID_V1 && request.credential === 'account' && isActionAboutSessionV1(request))
       || readReviewRunRequestV1(request.actionId, request.input)?.kind === 'follow_up'
       || (isBackgroundRunRequestV1(request.actionId)
         && (readReviewRunRequestV1(request.actionId, request.input) !== null

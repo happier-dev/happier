@@ -2881,7 +2881,7 @@ describe('captured Account Action response decoding', () => {
         expect(JSON.stringify(requesterPolicy)).not.toContain('pc_other');
     });
 
-    it('prepares the App-selected model for a guest Review', async () => {
+    it.each(['detached', 'attached'] as const)('delivers the App-selected model to the daemon for a guest Review (%s)', async scope => {
         const { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
         const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
         const secret = new Uint8Array(32).fill(71);
@@ -2931,12 +2931,29 @@ describe('captured Account Action response decoding', () => {
             id: machineId, installationId, storageMode: 'e2ee',
             metadata: createMachineMetadataFixture({ installationPublicKey: daemonIdentity.publicKey }),
         })]);
+        const sessionId = 'guest-session';
+        if (scope === 'attached') {
+            const features = createRootLayoutFeaturesResponse({
+                features: { machines: { enabled: true, accessClassRead: { enabled: true } } },
+                capabilities: { serverIdentity: { serverIdentityId: binding.serverIdentityId } },
+            });
+            homes.answer(serverId, '/v1/features', { body: features });
+            homes.answer(serverId, '/v1/features/authenticated', { body: features });
+            homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
+                body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? {
+                    ...createPlainMachineRowFixture({ id, accountId: custodian.accountId }),
+                    installationId, installationPublicKey: encodeBase64(installationPublicKey), accessClass: 'full',
+                    access: { custodian: { ...custodian, displayName: 'Machine custodian' }, role: 'use', resourceMode: 'e2ee', accessState: 'ready', sessionStart: 'scoped' },
+                } : null).json(),
+            }) });
+        }
         const actionId = REVIEW_START_ACTION_ID_V1;
         const root = { ...binding, actionId, requestId: 'guest-encrypted-review' };
         const actionPath = `/v1/actions/${actionId}`;
         const authorizationPath = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
         const input = {
-            target: { kind: 'detached' }, instructions: 'Review the repository.',
+            ...(scope === 'attached' ? { sessionId } : { target: { kind: 'detached' } }),
+            scope: 'repository', changeType: 'uncommitted', instructions: 'Review the changes.',
             reviewers: [{ kind: 'engine', engineId: 'codex', connectedServices: null,
                 modelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'native-review-model' },
                 runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } }],
@@ -2953,7 +2970,7 @@ describe('captured Account Action response decoding', () => {
         homes.answer(serverId, authorizationPath, { select: body => {
             const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             return { body: { v: 1, token: 'home-review-proof',
-                binding: { ...root, machineId, installationId, admittedMachineRole: 'manage',
+                binding: { ...root, machineId, installationId, admittedMachineRole: 'use',
                     accountEncryptionMode: 'e2ee', custodianAccountId: custodian.accountId,
                     restrictedReviewStartCodec: true,
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
@@ -2982,7 +2999,7 @@ describe('captured Account Action response decoding', () => {
                 });
                 onTestFinished(snapshots.dispose);
                 const machineAdmission = { actorAccountId: root.accountId, custodianAccountId: custodian.accountId,
-                    machineId, installationId, role: 'manage' as const, encryptionMode: 'e2ee' as const };
+                    machineId, installationId, role: 'use' as const, encryptionMode: 'e2ee' as const };
                 const signal = new AbortController().signal;
                 const reply = await executeExternalAction({
                     actionId, envelope, executionAuthorization, currentMachineId: machineId, currentInstallationId: installationId,
@@ -3000,6 +3017,17 @@ describe('captured Account Action response decoding', () => {
                         if (reviewer?.kind !== 'engine') throw new Error('Expected the App-selected engine');
                         const selection = readReviewEngineRunSelectionV1(reviewer.engineId, { ...review, ...reviewer });
                         if (!selection?.modelSelection) throw new Error('Expected the App-selected model');
+                        if (scope === 'attached') {
+                            // The attached Run takes its model reader from the retained Session.
+                            const { readRequesterReviewKey, readRequesterAccountActionContext } =
+                                await import('../../../../cli/src/daemon/sessionEncryption/requesterAccountActionContext');
+                            const authorization = context.externalActionExecutionAuthorization;
+                            expect(authorization?.binding).toMatchObject({ accountId: root.accountId, custodianAccountId: custodian.accountId });
+                            expect(readRequesterReviewKey(authorization)).toBeDefined();
+                            expect(readRequesterAccountActionContext(authorization)).toBeNull();
+                            received(review.sessionId, selection.modelSelection);
+                            return { ok: true, result };
+                        }
                         const prepared = await prepareExecutionRunRuntimeProviderLaunch({
                             scope: 'detached', backendTarget: selection.backendTarget, machineId,
                             agentId: reviewer.engineId, runId: 'guest-encrypted-review', happyHomeDir: home,
@@ -3029,15 +3057,24 @@ describe('captured Account Action response decoding', () => {
             }
         } });
 
-        const dispatched = await executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee',
-            binding: root, input, authority: 'present_user',
-            machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey, custodian },
-        });
-        expect(homes.requestsFor(actionPath)).toHaveLength(1);
-        expect(reachedReader).toHaveBeenCalledOnce();
+        const dispatched = scope === 'attached'
+            ? await executeOriginalAccountMachineAction({
+                account: captured, actionId, requestId: root.requestId, authority: 'present_user', machineId, input,
+            })
+            : await executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee',
+                binding: root, input, authority: 'present_user',
+                machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey, custodian },
+            });
+        expect(homes.requestsFor(authorizationPath), JSON.stringify(dispatched)).toHaveLength(1);
+        expect(homes.requestsFor(actionPath), JSON.stringify(dispatched)).toHaveLength(1);
+        expect(reachedReader, JSON.stringify(dispatched)).toHaveBeenCalledOnce();
         expect(accountSnapshotResult.mock.calls).toEqual([]);
         expect(dispatched).toEqual({ ok: true, result });
-        expect(received).toHaveBeenCalledExactlyOnceWith('provider preparation completed');
+        if (scope === 'attached') {
+            expect(received).toHaveBeenCalledExactlyOnceWith(sessionId, input.reviewers[0].modelSelection);
+        } else {
+            expect(received).toHaveBeenCalledExactlyOnceWith('provider preparation completed');
+        }
     });
 
     it.each(['allowed', 'off', 'machine sign-in', 'left out', 'unreadable'] as const)('uses the saved setting and Reviewer Role for an encrypted Review on another Account’s Machine (%s)', async saved => {
