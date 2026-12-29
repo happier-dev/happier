@@ -4,6 +4,7 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import { loadManagedSessionDefaultsContextV1, type ManagedSessionDefaultsContextLoaderV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
 import { buildManagedSessionDefaultsContext, resolveManagedSessionDefaults, type ManagedDefaultDecision } from '@happier-dev/protocol/teams/managedDefaults';
 import { projectDefaultSubagentsListV1 } from '@happier-dev/protocol/sessions/crews/openCrewStartDocumentsV1';
+import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { getOrganizationPolicySessionDefaults } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
@@ -23,6 +24,8 @@ type PreparationPorts = Readonly<{
     createLoader(context: ActionExecutorContext): ManagedSessionDefaultsContextLoaderV1;
     readSettings(): Promise<Settings>;
     readDefaultSubagentsCrewId?: () => Settings['defaultSubagentsCrewId'];
+    /** A Project's name as this device lists it. */
+    readProjectTitle?: (project: QualifiedProjectKeyV1) => string | null;
     readMultiProviderPoolSettings?: () => Pick<Settings, 'multiProviderPoolsV1' | 'defaultMultiProviderPoolIdV1'>;
     resolveDefaultAgentTarget?: (executionTarget: SessionSpawnNewInputV2['executionTarget'] | null, context: ActionExecutorContext) => Promise<AgentExecutionTargetV1 | null>;
     /** The model this person used last with an Agent, as New Session preselects it. */
@@ -64,8 +67,9 @@ export function createUiPrepareSessionSpawnNewInput(ports: PreparationPorts): No
         const readDefaultSubagents = (decision: ManagedDefaultDecision<string>) =>
             projectDefaultSubagentsListV1(decision,
                 () => settings ? settings.defaultSubagentsCrewId : ports.readDefaultSubagentsCrewId?.(), {
-                // Only a readable name: the project key is an internal id, and the origin alone already reads well.
-                project: 'source' in loaded ? loaded.source?.name : undefined,
+                // Only a readable name: the project key is an internal id.
+                project: ('source' in loaded ? loaded.source?.name : undefined)
+                    ?? (request.projectContext?.projectRef && ports.readProjectTitle?.(request.projectContext.projectRef)) ?? undefined,
                 team: 'teamName' in loaded ? loaded.teamName : undefined,
             });
         // A submitted Agent is the one its model and connected services were chosen for, so every

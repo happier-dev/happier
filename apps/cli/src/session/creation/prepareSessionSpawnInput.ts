@@ -114,18 +114,19 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
         error => ({ ok: false as const, error }),
       )
       : null;
-    const captured = retained ? { context: buildManagedSessionDefaultsContext({}), unavailableDefaults: undefined,
+    const defaultsLoader = retained ? undefined : createCliManagedSessionDefaultsContextLoader({ credentials: custody.credentials,
+      serverId: home.serverId, serverHttpBaseUrl: requesterServerHttpBaseUrl, context: defaultsReader,
+      serverIdentityId: params.serverIdentityId, externalActionMachineInstallationId: params.externalActionMachineInstallationId,
+      externalActionMachineRequestPrivateKey: params.externalActionMachineRequestPrivateKey,
+      ...(context.signal ? { signal: context.signal } : {}) });
+    const captured = !defaultsLoader ? { context: buildManagedSessionDefaultsContext({}), unavailableDefaults: undefined,
       source: null, teamName: undefined }
       : await loadManagedSessionDefaultsContextV1({ ...request.projectContext,
       primaryTeamId: request.primaryTeamId,
       sharedTeamIds: [...new Set(request.initialAccess?.grants.flatMap(({ subject }) =>
         subject.kind === 'account' ? [] : [subject.teamId]))],
       policyDefaults: getOrganizationPolicySessionDefaults(configuration.organizationPolicy),
-    }, createCliManagedSessionDefaultsContextLoader({ credentials: custody.credentials,
-      serverId: home.serverId, serverHttpBaseUrl: requesterServerHttpBaseUrl, context: defaultsReader,
-      serverIdentityId: params.serverIdentityId, externalActionMachineInstallationId: params.externalActionMachineInstallationId,
-      externalActionMachineRequestPrivateKey: params.externalActionMachineRequestPrivateKey,
-      ...(context.signal ? { signal: context.signal } : {}) }));
+    }, defaultsLoader);
     const projectStart = retained ? undefined : await openProjectStart?.(captured.context);
     const input = projectStart?.input ?? request;
     const documents = projectStart?.documents ?? requestedDocuments;
@@ -301,7 +302,9 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
         ...(input.agentTarget ? { agentTarget: input.agentTarget } : {}) } } satisfies CliSessionCreationDefaults;
     const defaultSubagentsList = !retained && !context.admittedSessionRolesV1?.crew
       ? projectDefaultSubagentsListV1(decision.managed.subagentsCrewId, () => memberSnapshot?.settings.defaultSubagentsCrewId, {
-        project: captured.source?.name,
+        // Your own Project defaults need no shared Source, so the Project's own name says which one it was.
+        project: captured.source?.name ?? (decision.managed.subagentsCrewId.source === 'personal-project' && request.projectContext?.projectRef
+          ? await defaultsLoader?.readProjectTitle?.(request.projectContext.projectRef) : undefined),
         team: captured.teamName,
       }) : undefined;
     return { input: projectSessionSpawnNewActionInputV2(exactInput), defaults, defaultSubagentsList };

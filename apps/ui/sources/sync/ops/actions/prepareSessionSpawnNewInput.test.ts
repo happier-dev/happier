@@ -6,6 +6,7 @@ import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/s
 import { projectSessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { buildNewSessionAuthoringDraftFromResolvedInputs, buildSessionSpawnNewInputV2FromAuthoringDraft } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
 import { ExternalActionRequesterInvocationV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { readProjectTitle } from '@/sync/domains/workspaces/projectGroupDisplay';
 import { createUiPrepareSessionSpawnNewInput } from './prepareSessionSpawnNewInput';
 
 const projectAgent = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
@@ -120,6 +121,9 @@ describe('UI Session authoring preparation', () => {
         const unexpectedRead = async (): Promise<never> => { throw new Error('captured Project defaults must not reread'); };
         const prepare = createUiPrepareSessionSpawnNewInput({ readSettings: unexpectedRead,
             createLoader: () => ({ readSource: unexpectedRead }), readDefaultSubagentsCrewId: () => 'account-list',
+            readProjectTitle: project => readProjectTitle({ workspaceRefs: [
+                { id: 'checkout', serverId: 'home', machineId: 'selected', rootPath: '/home/ana/code/storefront', projectKey: 'web', createdAtMs: 1 },
+            ], organizations: [] }, project),
         });
         const prepared = await prepare({ executionTarget, agentTarget: authoredAgent, directory: { kind: 'path', path: '/repo' },
             projectContext: { projectRef: { serverId: executionTarget.serverId, projectKey: 'web' } },
@@ -128,7 +132,7 @@ describe('UI Session authoring preparation', () => {
             authoredChoices: { executionTarget, agentTarget: authoredAgent },
         } });
         expect(prepared.defaultSubagentsList).toEqual(projectList
-            ? { crewId: projectList, source: { kind: 'project_personal' } }
+            ? { crewId: projectList, source: { kind: 'project_personal', name: 'storefront' } }
             : { crewId: 'account-list', source: { kind: 'account' } });
     });
 

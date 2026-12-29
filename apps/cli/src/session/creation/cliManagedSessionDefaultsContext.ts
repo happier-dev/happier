@@ -15,6 +15,9 @@ import { createRequesterAccountContextRetiredError, readRequesterAccountActionCo
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { createCliProjectSourceActionDeps } from '@/session/actions/projectSourceActionDeps';
 import { readProjectAccountRows, readProjectSessionDefaults } from '@/workspaces/projectAccountRows';
+import { projectProjectListV1 } from '@happier-dev/protocol/projects/projectListProjectionV1';
+import { projectUsageOptionFacts, resolveUsageProjectTitles } from '@happier-dev/protocol/usage/usageFilterOptions';
+import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 
@@ -63,7 +66,10 @@ export function createCliManagedSessionDefaultsContextLoader(input: Readonly<{
   requesterHome?: Readonly<{ homeId: string; read: ReadHomeSessionDefaults; isCurrent(): Promise<boolean> }>;
 }> & Pick<Parameters<typeof createAccountServerActionDeps>[0],
   'serverIdentityId' | 'externalActionMachineInstallationId' | 'externalActionMachineRequestPrivateKey'>
-): ManagedSessionDefaultsContextLoaderV1 {
+): ManagedSessionDefaultsContextLoaderV1 & Readonly<{
+  /** A Project's name as its lists show it, for naming where a default came from; absent when it can't be read. */
+  readProjectTitle?(project: QualifiedProjectKeyV1): Promise<string | undefined>;
+}> {
   const context = { ...input.context, surface: input.context?.surface ?? 'cli' as const, serverId: input.serverId, ...(input.signal ? { signal: input.signal } : {}) };
   let home: ReturnType<typeof createAccountServerActionDeps> | undefined;
   const getHome = () => {
@@ -110,6 +116,12 @@ export function createCliManagedSessionDefaultsContextLoader(input: Readonly<{
       readWorkspaceRefs: (serverId: string) => runWithServerHttpBaseUrl(input.serverHttpBaseUrl, async () =>
         (await readProjectAccountRows({ ...personalRows, serverId, selection: { kinds: ['workspace-ref'], serverId },
           ...(input.signal ? { signal: input.signal } : {}) })).workspaceRefs),
+      readProjectTitle: ({ serverId, projectKey }: QualifiedProjectKeyV1) => runWithServerHttpBaseUrl(input.serverHttpBaseUrl, async () => {
+        const { workspaceRefs, organizations } = await readProjectAccountRows({ ...personalRows, serverId,
+          selection: { kinds: ['workspace-ref', 'project-organization'], serverId }, ...(input.signal ? { signal: input.signal } : {}) });
+        const { projectGroups } = projectProjectListV1({ serverId, workspaceRefs, organizations, includeHidden: true });
+        return resolveUsageProjectTitles(new Map(), { projectFacts: projectUsageOptionFacts(projectGroups, organizations) }).get(projectKey) ?? undefined;
+      }).catch(() => undefined),
       readPersonalDefaults: (project: Parameters<NonNullable<ManagedSessionDefaultsContextLoaderV1['readPersonalDefaults']>>[0]) =>
         runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => readProjectSessionDefaults({ ...personalRows,
           ...project, ...(input.signal ? { signal: input.signal } : {}) })),

@@ -27,6 +27,7 @@ import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creat
 import { SessionSpawnNewActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { resolveManagedAcquireReviewV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import { projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
 import { createPrepareSessionSpawnInput } from './prepareSessionSpawnInput';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
@@ -543,6 +544,7 @@ it('carries the native Session issuer’s inherited Project permission into sign
     } });
     const keys = nacl.sign.keyPair();
     const key = { kind: 'project-session-defaults', ...projectRef };
+    const checkoutKey = { kind: 'workspace-ref', serverId: 'home', id: 'checkout' };
     vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
       expect(config?.headers?.Authorization).toBe(`Bearer ${requesterToken}`);
       return { status: 200, data: String(url).endsWith('/currentness')
@@ -550,11 +552,15 @@ it('carries the native Session issuer’s inherited Project permission into sign
         : { mode: 'plain', updatedAt: 1 } };
     });
     const readRow = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+      expect(config?.headers?.Authorization).toBe(`Bearer ${requesterToken}`);
+      if (String(url).endsWith('/list')) return projectAccountRowsReadHttpResponse([
+        { key: checkoutKey, revision: 1, content: { t: 'plain', v: { key: checkoutKey, value: { id: 'checkout', serverId: 'home',
+          machineId: 'machine', rootPath: '/home/ana/code/storefront', projectKey: 'selected-project', createdAtMs: 1 } } } },
+      ], String(url), body);
       expect(url).toBe(`${serverHttpBaseUrl}/v1/account/project-rows/read`);
       expect(body).toEqual({ key });
-      expect(config?.headers?.Authorization).toBe(`Bearer ${requesterToken}`);
       return { status: 200, data: { status: 'present', row: { key, revision: 0,
-        content: { t: 'plain', v: { key, value: { approvalProfileId: 'personal-profile',
+        content: { t: 'plain', v: { key, value: { approvalProfileId: 'personal-profile', subagentsCrewId: 'personal-list',
           permissionModeByAgentTargetKey: { 'agent:happier.agent.codex/codex': 'read-only' } } } } } } };
     });
     vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { homeDefaults: { approvalProfileId: 'home-profile' } } });
@@ -579,7 +585,9 @@ it('carries the native Session issuer’s inherited Project permission into sign
       .toMatchObject({ value: 'personal-profile', source: 'personal-project' });
     expect(ExternalActionRequesterInvocationV1Schema.shape.sessionCreationDefaults.parse(prepared.defaults))
       .toMatchObject({ defaultPermissionMode: 'read-only' });
-    expect(readRow).toHaveBeenCalledTimes(1);
+    // The list names the Project it came from, by the name the Project lists show, never by its internal key.
+    expect(prepared.defaultSubagentsList).toEqual({ crewId: 'personal-list', source: { kind: 'project_personal', name: 'storefront' } });
+    expect(readRow.mock.calls.map(([url]) => String(url).split('/').at(-1))).toEqual(['read', 'list']);
   } finally {
     await channel.close();
   }

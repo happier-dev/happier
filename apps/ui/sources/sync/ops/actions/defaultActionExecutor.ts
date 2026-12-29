@@ -215,6 +215,8 @@ import { WorkflowRunStartRequestV1Schema, WorkflowRunStartResultV1Schema } from 
 import { WorkspaceSyncRelationshipWriteActionInputV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { ProjectServiceRelocateInputV1Schema } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
 import { resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
+import { readCurrentProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
+import { readProjectTitle } from '@/sync/domains/workspaces/projectGroupDisplay';
 import type { AutomationTriggerId } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { readTeamCredentialApprovalSources } from '@happier-dev/protocol/actions/specs/teamCredentialApproval';
 import { readReviewedWorkflowFilesV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
@@ -4786,6 +4788,7 @@ function deferActionPort<T>(create: () => T): () => T {
       readSettings: async () => readAccountSettingsSnapshot(),
       readMultiProviderPoolSettings: readAccountSettingsSnapshot,
       readDefaultSubagentsCrewId: () => readAccountSettingsSnapshot().defaultSubagentsCrewId,
+      readProjectTitle: project => readProjectTitle(readCurrentProjectAccountRows(storage.getState()), project),
       resolveDefaultAgentTarget: async executionTarget => {
         const selected = await resolveDefaultSessionAgentTarget(executionTarget?.machineId);
         if (!selected) throw createActionExecuteFailureError({ ok: false,
