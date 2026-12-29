@@ -7,14 +7,15 @@ import { parseEnv } from 'node:util';
 const stopFirst = { Parallelism: 1, Order: 'stop-first', FailureAction: 'rollback' };
 
 // Real loopback HTTP is the external Dokploy boundary. Never use real credentials.
-async function scenario(t, { sourceType = 'docker', failure = '', images, app = {}, overrides = {},
+async function scenario(t, { sourceType = 'docker', failure = '', images, app = {}, envs = {}, overrides = {},
   rollout = {}, env = 'DATABASE_URL=must-not-be-logged\nREDIS_URL=redis://retained\nRUN_MIGRATIONS=0' } = {}) {
   const calls = [];
   const deployed = new Set();
   let observations = 0;
   let slowReads = 0;
   const requested = new Map();
-  const configured = parseEnv(env);
+  const configured = (id) => parseEnv(envs[id] ?? env);
+  const replicasOf = (id) => id === 'worker-id' ? (rollout.secondWorkerFor > observations ? 2 : 1) : Object.keys(envs).length ? 1 : 2;
   const asList = (values) => Object.entries(values).map(([name, value]) => `${name}=${value}`);
   // Swarm runs what the last applied deployment asked for; a held update leaves the old service in place.
   const applied = (id) => deployed.has(id) && !(rollout.heldFor > observations);
@@ -28,8 +29,8 @@ async function scenario(t, { sourceType = 'docker', failure = '', images, app = 
     if (url.pathname.endsWith(failure) && failure) {
       res.writeHead(500).end(JSON.stringify({ secret: 'must-not-be-logged' }));
     } else if (url.pathname.endsWith('application.one')) {
-      res.end(JSON.stringify({ sourceType, password: 'must-not-be-logged', env, appName: url.searchParams.get('applicationId'), serverId: 'host-id',
-        ...(url.searchParams.get('applicationId') === 'worker-id' ? { replicas: 1, updateConfigSwarm: stopFirst, rollbackConfigSwarm: stopFirst } : { replicas: 2 }), ...app }));
+      res.end(JSON.stringify({ sourceType, password: 'must-not-be-logged', env: envs[url.searchParams.get('applicationId')] ?? env, appName: url.searchParams.get('applicationId'), serverId: 'host-id',
+        ...(url.searchParams.get('applicationId') === 'worker-id' ? { replicas: 1, updateConfigSwarm: stopFirst, rollbackConfigSwarm: stopFirst } : { replicas: replicasOf(url.searchParams.get('applicationId')) }), ...app }));
     } else if (url.pathname.endsWith('docker.getConfig')) {
       assert.equal(url.searchParams.get('serverId'), 'host-id');
       const id = url.searchParams.get('containerId');
@@ -39,15 +40,15 @@ async function scenario(t, { sourceType = 'docker', failure = '', images, app = 
       else if (rollout.missingService && (!deployed.has(id) || rollout.slowCreate && slowReads++ === 0) && !/-(task|container)$/.test(id)) res.end();
       else if (id?.endsWith('-container')) res.end(JSON.stringify({ Config: { Image: image }, State: { Running: true, Health: rollout.noHealth || rollout.noServiceHealthcheck ? undefined : { Status: rollout.unhealthy && id.endsWith('-2-container') ? 'unhealthy' : rollout.starting && observations === 1 ? 'starting' : 'healthy' } } }));
       else if (id?.endsWith('-task')) res.end(JSON.stringify({ Spec: { ContainerSpec: { Image: rollout.mixed && id.endsWith('-2-task') ? 'ghcr.io/happier-dev/relay-server:old' : image,
-        Env: asList(applied(id.replace(/-[12]-task$/, '')) && !((rollout.staleTask || rollout.settling && observations === 1) && id.endsWith('-2-task')) ? requested.get(id.replace(/-[12]-task$/, '')) : configured) } }, Status: { State: 'running', ContainerStatus: { ContainerID: id.replace('-task', '-container') } } }));
+        Env: asList(applied(id.replace(/-[12]-task$/, '')) && !((rollout.staleTask || rollout.settling && observations === 1) && id.endsWith('-2-task')) ? requested.get(id.replace(/-[12]-task$/, '')) : configured(id.replace(/-[12]-task$/, ''))) } }, Status: { State: 'running', ContainerStatus: { ContainerID: id.replace('-task', '-container') } } }));
       else {
         if (deployed.has(id)) observations++;
         const deployedImage = rollout.sameImage || applied(id) && (!rollout.pending || observations > 1) ? image : 'ghcr.io/happier-dev/relay-server:previous';
-        res.end(JSON.stringify({ Version: { Index: applied(id) && !rollout.unchanged ? 2 : 1 }, Spec: { TaskTemplate: { ContainerSpec: { Image: deployedImage, Env: asList(applied(id) ? requested.get(id) : configured), ...(rollout.noServiceHealthcheck ? {} : { Healthcheck: { Interval: 1000000 } }) } }, ...(rollout.noServiceHealthcheck ? { UpdateConfig: { Monitor: 1000000 } } : {}), Mode: { Replicated: { Replicas: rollout.scaledZero ? 0 : id === 'worker-id' ? 1 : 2 } } }, UpdateStatus: rollout.settling && observations === 1 ? undefined : { State: deployed.has(id) && rollout.rollback ? 'rollback_completed' : observations === 1 && rollout.pending ? 'updating' : 'completed' } }));
+        res.end(JSON.stringify({ Version: { Index: applied(id) && !rollout.unchanged ? 2 : 1 }, Spec: { TaskTemplate: { ContainerSpec: { Image: deployedImage, Env: asList(applied(id) ? requested.get(id) : configured(id)), ...(rollout.noServiceHealthcheck ? {} : { Healthcheck: { Interval: 1000000 } }) } }, ...(rollout.noServiceHealthcheck ? { UpdateConfig: { Monitor: 1000000 } } : {}), Mode: { Replicated: { Replicas: rollout.scaledZero ? 0 : replicasOf(id) } } }, UpdateStatus: rollout.settling && observations === 1 ? undefined : { State: deployed.has(id) && rollout.rollback ? 'rollback_completed' : observations === 1 && rollout.pending ? 'updating' : 'completed' } }));
       }
     } else if (url.pathname.endsWith('docker.getServiceContainersByAppName')) {
       const id = url.searchParams.get('appName');
-      res.end(JSON.stringify((id === 'worker-id' ? [1] : [1, 2]).map(n => ({ containerId: `${id}-${n}-task`, state: 'running', currentState: 'Running' }))));
+      res.end(JSON.stringify(Array.from({ length: replicasOf(id) }, (_, index) => index + 1).map(n => ({ containerId: `${id}-${n}-task`, state: 'running', currentState: 'Running' }))));
     } else if (url.pathname.endsWith('application.deploy')) { deployed.add(JSON.parse(body).applicationId); res.end(); }
     else {
       if (url.pathname.endsWith('application.update')) requested.set(JSON.parse(body).applicationId, parseEnv(JSON.parse(body).env));
@@ -278,6 +279,52 @@ test('a worker that could run twice is refused before any write', async (t) => {
     assert.equal(result.code, 1, JSON.stringify(app));
     assert.match(result.output, /exactly one worker/);
     assert.ok(result.calls.every((call) => call.body === null));
+  }
+});
+
+test('a second worker that still runs keeps the rollout pending', async (t) => {
+  const result = await scenario(t, { images: { worker: 'ghcr.io/happier-dev/relay-server:0.2.0-preview-abc' }, rollout: { secondWorkerFor: 3 } });
+  assert.equal(result.code, 0, result.output);
+  assert.ok(result.observations >= 3, 'two healthy workers must not be reported as one');
+  assert.match(result.output, /pending: worker/);
+});
+
+const socket = (paths) => `HAPPIER_AUTOMATION_WORKER_API_SOCKETS=${paths}`;
+const twoApis = { DOKPLOY_API_APPLICATION_ID: 'api-id, api-two' };
+
+test('two API applications are rolled out one after the other, before the worker', async (t) => {
+  const envs = { 'api-id': socket('/run/one/api.sock'), 'api-two': socket('/run/two/api.sock'), 'worker-id': socket('/run/one/api.sock,/run/two/api.sock') };
+  const { calls, code, output } = await scenario(t, { envs, overrides: twoApis });
+  assert.equal(code, 0, output);
+  assert.deepEqual(calls.filter((call) => call.route.endsWith('application.deploy')).map((call) => call.body.applicationId), ['api-id', 'api-two', 'worker-id']);
+  assert.ok(output.indexOf('rollout confirmed: api ') < output.indexOf('deployment requested: api 2 '), output);
+  for (const { body } of calls.filter((call) => call.route.endsWith('application.update'))) {
+    const written = parseEnv(body.env);
+    assert.equal(written.SERVER_ROLE, body.applicationId === 'worker-id' ? 'worker' : 'api');
+    assert.equal(written.HAPPIER_AUTOMATION_WORKER_API_SOCKETS, parseEnv(envs[body.applicationId]).HAPPIER_AUTOMATION_WORKER_API_SOCKETS);
+  }
+});
+
+test('two API applications without their own socket paths are refused before any write', async (t) => {
+  for (const [one, two, worker] of [
+    ['/run/api.sock', '/run/api.sock', '/run/api.sock'],
+    ['/run/one.sock', '', '/run/one.sock'],
+    ['/run/one.sock', 'two.sock', '/run/one.sock,two.sock'],
+    ['/run/one.sock', '/run/two.sock', '/run/one.sock'],
+  ]) {
+    const envs = { 'api-id': socket(one), 'api-two': socket(two), 'worker-id': socket(worker) };
+    const { calls, code, output } = await scenario(t, { envs, overrides: twoApis });
+    assert.equal(code, 1, JSON.stringify(envs));
+    assert.match(output, /own absolute HAPPIER_AUTOMATION_WORKER_API_SOCKETS path/);
+    assert.ok(calls.every((call) => call.body === null));
+  }
+});
+
+test('one application per service is the rule everywhere else', async (t) => {
+  for (const overrides of [{ DOKPLOY_WORKER_APPLICATION_ID: 'worker-id,worker-two' }, { DOKPLOY_API_APPLICATION_ID: 'api-id,api-id' }]) {
+    const { calls, code } = await scenario(t, { overrides });
+    assert.equal(code, 1);
+    assert.deepEqual(calls, []);
   }
 });
 

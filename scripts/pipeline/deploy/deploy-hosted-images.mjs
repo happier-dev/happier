@@ -1,4 +1,4 @@
-import { parseArgs } from 'node:util';
+import { parseArgs, parseEnv } from 'node:util';
 import { HOSTED_IMAGE_REPOSITORIES, isExactHostedImage } from '../docker/hosted-images.mjs';
 
 // The hosted alpha server serves the community catalogue; it creates no Accounts.
@@ -61,7 +61,7 @@ try {
     for (;;) {
       const service = await inspect(target.appName, target.serverId);
       if (!service?.Spec) {
-        if (!target.firstDeployment) throw new Error(`Dokploy rollout service is unavailable: ${target.service}`);
+        if (!target.firstDeployment) throw new Error(`Dokploy rollout service is unavailable: ${target.name}`);
         await new Promise(resolve => setTimeout(resolve, target.observationIntervalMs));
         continue;
       }
@@ -69,54 +69,56 @@ try {
       const changed = service.Version?.Index !== target.previousVersion;
       const state = service.UpdateStatus?.State;
       if (changed && (state === 'paused' || state?.startsWith('rollback'))) {
-        throw new Error(`Dokploy rollout failed: ${target.service} ${state}`);
+        throw new Error(`Dokploy rollout failed: ${target.name} ${state}`);
       }
       const container = service.Spec.TaskTemplate?.ContainerSpec;
       if (matchesImage(container?.Image, target.dockerImage) && hasOptions(container, target.options)
         && (!state || state === 'completed')) {
         const tasks = await request(`docker.getServiceContainersByAppName?${new URLSearchParams({ appName: target.appName, ...(target.serverId ? { serverId: target.serverId } : {}) })}`);
-        if (!Array.isArray(tasks)) throw new Error(`Invalid Dokploy rollout task response: ${target.service}`);
+        if (!Array.isArray(tasks)) throw new Error(`Invalid Dokploy rollout task response: ${target.name}`);
         const running = tasks.filter(task => task.state === 'running');
-        if (running.length === service.Spec.Mode?.Replicated?.Replicas) {
+        const replicas = service.Spec.Mode?.Replicated?.Replicas;
+        // An old second worker still runs the timers, however healthy it is.
+        if (running.length === replicas && (target.service !== 'worker' || replicas === 1)) {
           let ready = true;
           for (const task of running) {
             const current = await inspect(task.containerId, target.serverId);
             const spec = current?.Spec?.ContainerSpec;
             const mismatch = !matchesImage(spec?.Image, target.dockerImage) ? 'image' : !hasOptions(spec, target.options) && 'settings';
             if (mismatch) {
-              if (state === 'completed') throw new Error(`Dokploy rollout replica ${mismatch} mismatch: ${target.service}`);
+              if (state === 'completed') throw new Error(`Dokploy rollout replica ${mismatch} mismatch: ${target.name}`);
               // Swarm has accepted the update and not replaced this replica yet.
               ready = false;
               break;
             }
             if (current.Status?.State !== 'running') { ready = false; break; }
             const containerId = current.Status.ContainerStatus?.ContainerID;
-            if (!containerId) throw new Error(`Dokploy rollout container read path is unavailable: ${target.service}`);
+            if (!containerId) throw new Error(`Dokploy rollout container read path is unavailable: ${target.name}`);
             const replica = await inspect(containerId, target.serverId);
             const health = replica?.State?.Health;
             if (!health) {
               // A declared check must be observable. Without one (the precheck accepted the
               // update monitor), the completed Swarm update on the exact image is the signal.
-              if (container?.Healthcheck) throw new Error(`Dokploy rollout requires a readable container health check: ${target.service}`);
+              if (container?.Healthcheck) throw new Error(`Dokploy rollout requires a readable container health check: ${target.name}`);
               if (!replica?.State?.Running) ready = false;
               continue;
             }
-            if (health.Status === 'unhealthy') throw new Error(`Dokploy rollout replica is unhealthy: ${target.service}`);
+            if (health.Status === 'unhealthy') throw new Error(`Dokploy rollout replica is unhealthy: ${target.name}`);
             if (!replica.State.Running || health.Status !== 'healthy') ready = false;
           }
           if (ready) {
-            console.log(`Dokploy rollout confirmed: ${target.service} ${target.dockerImage}`);
+            console.log(`Dokploy rollout confirmed: ${target.name} ${target.dockerImage}`);
             return;
           }
         }
       }
-      console.log(`Dokploy rollout pending: ${target.service} ${state ?? 'starting'}`);
+      console.log(`Dokploy rollout pending: ${target.name} ${state ?? 'starting'}`);
       // The service owns the observation cadence; the containing deploy job owns
       // the deadline. No independent attempt budget or shorter timeout.
       await new Promise(resolve => setTimeout(resolve, target.observationIntervalMs));
     }
   }
-  const targets = Object.entries(images).map(([service, dockerImage]) => {
+  const targets = Object.entries(images).flatMap(([service, dockerImage]) => {
     if (!Object.hasOwn(HOSTED_IMAGE_REPOSITORIES, service)) throw new Error('Invalid hosted deployment service');
     if (!isExactHostedImage(service, dockerImage)) {
       throw new Error('Hosted deployment requires an exact versioned GHCR image');
@@ -125,9 +127,11 @@ try {
     if ((environment === 'alpha') !== isAlphaImage) {
       throw new Error('Hosted image release channel does not match the alpha deployment boundary');
     }
-    const applicationId = process.env[`DOKPLOY_${service.toUpperCase()}_APPLICATION_ID`];
-    if (!applicationId) throw new Error(`Missing Dokploy application ID for ${service}`);
-    return { service, applicationId, dockerImage };
+    // The API can be several applications, comma-separated: a Swarm replica can't have a socket path of its own.
+    const ids = String(process.env[`DOKPLOY_${service.toUpperCase()}_APPLICATION_ID`] ?? '').split(',').map((id) => id.trim()).filter(Boolean);
+    if (!ids.length) throw new Error(`Missing Dokploy application ID for ${service}`);
+    if (new Set(ids).size !== ids.length || (service !== 'api' && ids.length > 1)) throw new Error(`Invalid Dokploy application IDs for ${service}`);
+    return ids.map((applicationId, index) => ({ service, name: index ? `${service} ${index + 1}` : service, applicationId, dockerImage }));
   });
   if (!targets.length) throw new Error('No hosted images selected');
   // JSON key order is caller-controlled during manual redeploys and rollbacks.
@@ -150,8 +154,11 @@ try {
         : service.Spec.TaskTemplate?.ContainerSpec?.Healthcheck?.Interval || service.Spec.UpdateConfig?.Monitor;
       if (!(interval > 0)) throw new Error(`Dokploy rollout requires a configured health interval or update monitor: ${target.service}`);
       // The worker owns the timers. Dokploy applies its own mode and update order, start-first by default.
-      const workers = app.modeSwarm ? app.modeSwarm.Replicated?.Replicas : app.replicas;
-      if (target.service === 'worker' && (workers !== 1
+      const configured = app.modeSwarm ? app.modeSwarm.Replicated?.Replicas : app.replicas;
+      if (targets.filter(({ service }) => service === target.service).length > 1 && configured !== 1) {
+        throw new Error('Several API applications need one replica each');
+      }
+      if (target.service === 'worker' && (configured !== 1
         || app.updateConfigSwarm?.Order !== 'stop-first' || app.rollbackConfigSwarm?.Order !== 'stop-first')) {
         throw new Error('Hosted deployment requires exactly one worker: set one replica and stop-first for its updates and rollbacks');
       }
@@ -173,11 +180,22 @@ try {
     target.env = original + (original.endsWith('\n') ? '' : '\n') + marker.slice(1)
       + Object.entries(options).map(([name, value]) => `${name}=${JSON.stringify(value)}`).join('\n') + '\n' + endMarker;
   }
+  const apis = targets.filter(({ service }) => service === 'api');
+  if (apis.length > 1) {
+    const sockets = ({ env }) => String(parseEnv(env).HAPPIER_AUTOMATION_WORKER_API_SOCKETS ?? '').split(',').map((path) => path.trim()).filter(Boolean);
+    const own = apis.map(sockets);
+    const paths = own.flat();
+    const worker = targets.find(({ service }) => service === 'worker');
+    if (own.some((list) => list.length !== 1 || !list[0].startsWith('/')) || new Set(paths).size !== apis.length
+      || (worker && [...sockets(worker)].sort().join() !== [...paths].sort().join())) {
+      throw new Error('Each API application needs its own absolute HAPPIER_AUTOMATION_WORKER_API_SOCKETS path, and the worker needs all of them');
+    }
+  }
   for (const target of targets) {
-    const { service, applicationId, dockerImage, env } = target;
+    const { service, name, applicationId, dockerImage, env } = target;
     await request('application.update', { applicationId, dockerImage, env });
     await request('application.deploy', { applicationId, title: `Release ${dockerImage}` });
-    console.log(`Dokploy deployment requested: ${service} ${dockerImage}`);
+    console.log(`Dokploy deployment requested: ${name} ${dockerImage}`);
     if (service !== 'ui') await waitForRollout(target);
   }
 } catch (error) {

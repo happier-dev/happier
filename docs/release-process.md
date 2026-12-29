@@ -1413,6 +1413,10 @@ selecting the preview API). Keep `CF_WEBHOOK_DEPLOY_CLIENT_ID` /
 The job confirms a rollout only when the service and every running replica have the
 requested image and Happier's own settings. The worker must have one replica and
 `stop-first` for updates and rollbacks, because it owns the timers.
+`DOKPLOY_<ENVIRONMENT>_API_APPLICATION_ID` can name several applications, separated by
+commas, for [API replicas on one host](../apps/docs/content/docs/self-hosting/scaling.mdx):
+each has one replica and its own `HAPPIER_AUTOMATION_WORKER_API_SOCKETS` path, the
+worker has all of them. They are updated in the listed order, the worker last.
 The first deployment of an application may create its Swarm service: Dokploy's own
 replica and health check settings then stand in for the missing service. The hosted
 alpha server runs with the community catalogue on and Account creation off, and the
