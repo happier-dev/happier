@@ -185,9 +185,10 @@ function formatPiCandidateTitle(value: string | null): string | null {
   const normalized = projectExternalSessionCandidateTitle(
     readSessionInputPromptUserTextV1(value), { source: 'prompt' });
   if (!normalized) return null;
-  return normalized.length <= PI_CANDIDATE_TITLE_MAX_CHARS
-    ? normalized
-    : `${normalized.slice(0, PI_CANDIDATE_TITLE_MAX_CHARS - 3).trimEnd()}...`;
+  if (normalized.length <= PI_CANDIDATE_TITLE_MAX_CHARS) return normalized;
+  let cut = PI_CANDIDATE_TITLE_MAX_CHARS - 3;
+  if ((normalized.codePointAt(cut - 1) ?? 0) > 0xffff) cut -= 1;
+  return `${normalized.slice(0, cut).trimEnd()}...`;
 }
 
 function ok<T>(value: T): AgentExternalSessionsResult<T> {

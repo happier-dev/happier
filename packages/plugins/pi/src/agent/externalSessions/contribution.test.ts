@@ -820,6 +820,18 @@ describe('Pi pure External Sessions contribution leaf', () => {
       createdAt: '2026-07-20T11:00:00.000Z',
       firstUserText: `${'word '.repeat(60)}tail`,
     });
+    await createUntitledSessionFile({
+      sessionRoot,
+      sessionId: 'pi-untitled-emoji',
+      createdAt: '2026-07-20T11:10:00.000Z',
+      firstUserText: 'a'.repeat(116) + '🚀xyz',
+    });
+    await createUntitledSessionFile({
+      sessionRoot,
+      sessionId: 'pi-untitled-exact',
+      createdAt: '2026-07-20T11:20:00.000Z',
+      firstUserText: 'a'.repeat(118) + '🚀',
+    });
     // Happier prepends its own base system prompt to the first Pi user turn;
     // Derive the title from the user text after the canonical prompt prefix,
     // whichever block the session's prompt settings put first.
@@ -851,6 +863,8 @@ describe('Pi pure External Sessions contribution leaf', () => {
     const longTitle = byId.get('pi-untitled-long')?.title ?? '';
     expect(longTitle).toHaveLength(120);
     expect(longTitle.endsWith('...')).toBe(true);
+    expect(byId.get('pi-untitled-emoji')?.title).toBe('a'.repeat(116) + '...');
+    expect(byId.get('pi-untitled-exact')?.title).toBe('a'.repeat(118) + '🚀');
     expect(byId.get('pi-untitled-title-preamble')?.title).toBe('real prompt');
     expect(byId.get('pi-untitled-options-preamble')?.title).toBe('real prompt');
   });
