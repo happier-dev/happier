@@ -23,7 +23,9 @@ import { runHsetupCli } from '../bin/hsetup.js';
 import { createHsetupSystemTaskRegistry } from './registry.js';
 import { resolveBootstrapSshKnownHosts } from './taskRuntime.js';
 
-it.skipIf(process.platform === 'win32').each(['local', 'ssh'] as const)('round trips Home access on the addressed %s host through the default bootstrap registry', async (kind) => {
+it.skipIf(process.platform === 'win32').each([
+  ['local', 'nobody'], ['ssh', 'the App'], ['ssh', 'only their own SSH'],
+] as const)('round trips Home access on the addressed %s host, trusted in %s, through the default bootstrap registry', async (kind, trustedIn) => {
   const root = mkdtempSync(join(tmpdir(), 'bootstrap-home-access-'));
   const localHome = join(root, 'local');
   const remoteHome = join(root, 'remote');
@@ -46,10 +48,16 @@ copyFileSync(args.at(-2), join(${JSON.stringify(remoteHome)}, destination.slice(
     ? { kind: 'ssh', ssh: { target: 'home@home-alias', auth: 'agent', port: 2222, sshConfigFile } }
     : { kind: 'local' };
   vi.stubEnv('HAPPIER_HOME_DIR', localHome);
+  const appKnownHosts = resolveBootstrapSshKnownHosts({}, 'app').path!;
+  mkdirSync(dirname(appKnownHosts), { recursive: true });
+  const trustedHost = trustedIn === 'the App' ? '[example.test]:2222' : 'another.example.test';
+  writeFileSync(appKnownHosts, `${trustedHost} ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKn3Q1cRZ0tQh8mYc8yQ0m1nq0lqYb3kq5m0m1nq0lqY\n`);
   transport.ssh.mockReset().mockImplementation(async request => {
     expect(request.target).toBe('home@home-alias');
     expect(request.port).toBe(2222);
     expect(request.sshConfigFile).toBe(sshConfigFile);
+    // The App's file answers for a computer trusted in the App. One it doesn't know stays with the person's own SSH.
+    expect([request.knownHostsMode, request.knownHostsPath]).toEqual(trustedIn === 'the App' ? ['app', appKnownHosts] : ['system', undefined]);
     const quoted = request.remoteCommand[2] ?? '';
     const command = quoted.slice(1, -1).replaceAll("'\"'\"'", "'");
     return { status: 0, stdout: execFileSync('bash', ['-c', command], {
@@ -72,6 +80,7 @@ copyFileSync(args.at(-2), join(${JSON.stringify(remoteHome)}, destination.slice(
       const args: string[] = JSON.parse(readFileSync(scpLog, 'utf8'));
       expect(args.slice(args.indexOf('-F'), args.indexOf('-F') + 2)).toEqual(['-F', sshConfigFile]);
       expect(args.at(-1)).toBe('home@home-alias:.happier/relay/access/local.json');
+      expect(args.includes(`UserKnownHostsFile=${appKnownHosts}`)).toBe(trustedIn === 'the App');
       expect(args).not.toContain('-r');
     }
     // A fresh registry must read the writer's actual bytes, rather than memory.
