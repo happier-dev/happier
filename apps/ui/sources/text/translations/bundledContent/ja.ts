@@ -1154,10 +1154,16 @@ export const bundledContentJa = {
         },
     },
     builtInSkills: {
-        happier: "このセッションから Happier を使う",
-        deploy: "Happier でデプロイを準備・公開し、結果と状態を確認し、失敗したデプロイを調べる",
-        workflows: "Happier でワークフローを作成・編集し、1 回だけ実行し、トリガーと実行場所を設定し、失敗した実行を調べて直す",
-        hatchPet: "アイデアや参考画像から、動くペットを作成、修復、確認、追加する",
+        names: {
+            happier: "Happier",
+            deploy: "デプロイ",
+            workflows: "ワークフロー",
+            hatchPet: "ペットを作る",
+        },
+        happier: "エージェントがあなたに代わって Happier を使えるようにする",
+        deploy: "プロジェクトを公開し、デプロイが失敗した理由を調べる",
+        workflows: "ワークフローを作って実行し、失敗した実行を直す",
+        hatchPet: "アイデアや画像から動くペットを作る",
     },
     storeCatalog: {
         items: {

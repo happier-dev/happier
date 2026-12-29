@@ -335,7 +335,8 @@ function ManagedInventoryDirectoryContent(
           input={input}
           names={names}
           go={go}
-          mixed={new Set(included.map((row) => row.kind)).size > 1}
+          // Its title says where the rows come from, not what they are: every row names its kind.
+          mixed
           nested={props.nested === true}
           columns={props.columns}
           // A few are simply shown; many sit behind the closed line, as on the Plugins page.

@@ -151,7 +151,7 @@ it('keeps the active Machine filter clearable when only an included skill remain
     const empty = { rows: [], coverage: 'available' } as const;
     const navigation = { hasNextPage: false, hasPreviousPage: false, nextPage() {}, previousPage() {}, refresh: async () => {} };
     const rows = [{ kind: 'skill' as const, key: 'included', scope, reach: [],
-        native: createSkillsSurfaceItem('bundled', { provenance: { kind: 'first_party' } }) }];
+        native: createSkillsSurfaceItem('happier:hatch-pet', { name: 'hatch-pet', provenance: { kind: 'first_party' } }) }];
     const inventory: import('./useManagedInventory').ManagedInventoryView = {
         rows, attention: [], noticeSource: null, coverage: 'complete', loading: false,
         families: { app: { ...empty, navigation }, theme: { ...empty, appliesToScope: true },
@@ -179,7 +179,10 @@ it('keeps the active Machine filter clearable when only an included skill remain
     await act(async () => noMatch!.props.primaryAction.onPress());
     expect(page.findByTestId('store.installed.empty')).toBeNull();
     expect(page.findByTestId('store.installed.search')).not.toBeNull();
-    expect(page.getTextContent()).toContain('bundled');
+    // Its section says where it comes from; the row says what it is, by a name a person reads.
+    const row = page.findAllByTestId('store.installed.section.included.row.included').find(node => 'qualifier' in node.props);
+    expect(row?.props).toMatchObject({ title: t('builtInSkills.names.hatchPet'), qualifier: t('capabilities.store.kindWord.skill') });
+    expect(page.getTextContent()).not.toContain('hatch-pet');
 });
 
 it('summarizes all-Machine membership once and keeps a subset explicit in the actual Installed rows', async () => {

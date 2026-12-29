@@ -1154,10 +1154,16 @@ export const bundledContentDe = {
         },
     },
     builtInSkills: {
-        happier: "Happier aus dieser Session heraus nutzen",
-        deploy: "Deployments vorbereiten und veröffentlichen, Ergebnis und Zustand prüfen oder ein fehlgeschlagenes Deployment in Happier untersuchen",
-        workflows: "Eigene Workflows erstellen oder bearbeiten, einmalig ausführen, Auslöser und Ort einstellen oder einen fehlgeschlagenen Lauf in Happier untersuchen und reparieren",
-        hatchPet: "Aus einer Idee oder einem Bild ein animiertes Haustier erstellen, reparieren, prüfen und hinzufügen",
+        names: {
+            happier: "Happier",
+            deploy: "Deployment",
+            workflows: "Workflows",
+            hatchPet: "Haustier erstellen",
+        },
+        happier: "Lässt einen Agenten Happier für dich bedienen",
+        deploy: "Projekte veröffentlichen und fehlgeschlagene Deployments klären",
+        workflows: "Workflows bauen, ausführen und nach Fehlern reparieren",
+        hatchPet: "Aus einer Idee oder einem Bild ein animiertes Haustier machen",
     },
     storeCatalog: {
         items: {

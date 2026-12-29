@@ -54,6 +54,7 @@ import {
   skillReachesMachine,
   hasOwnSkills,
   skillDisplayDescription,
+  skillDisplayName,
   skillReachSummary,
 } from './skillsCollectionModel';
 import { SKILLS_FOUND_ROUTE } from './found/foundSkillsModel';
@@ -112,7 +113,7 @@ const SkillListRow = React.memo(function SkillListRow(props: Readonly<{
   return (
     <CapabilityRow
       testID={`skills.rail.row.${item.skillId}`}
-      title={item.name}
+      title={skillDisplayName(item.name, item.skillId)}
       description={joinHappierFacts(props.ownerCaption, skillDisplayDescription(item)) || null}
       whereSummary={skillReachSummary(item, names)}
       mark={props.makerFace ? <SessionBotFace facts={props.makerFace} size={20} motion={false} /> : <SkillMark firstParty={item.provenance.kind === 'first_party'} />}
@@ -163,7 +164,7 @@ export const SkillsListView = React.memo(function SkillsListView(
   const visible = React.useMemo(() => {
     const needle = searchable ? query.trim().toLowerCase() : '';
     return needle
-      ? library.items.filter((item) => `${item.name} ${skillDisplayDescription(item) ?? ''}`.toLowerCase().includes(needle))
+      ? library.items.filter((item) => `${item.name} ${skillDisplayName(item.name, item.skillId)} ${skillDisplayDescription(item) ?? ''}`.toLowerCase().includes(needle))
       : library.items;
   }, [library.items, query, searchable]);
   // Source and Machine (P8): held facts of the listed skills, read through the Skills adapter's registry.

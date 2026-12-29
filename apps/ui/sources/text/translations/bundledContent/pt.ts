@@ -1154,10 +1154,16 @@ export const bundledContentPt = {
         },
     },
     builtInSkills: {
-        happier: "Usar o Happier a partir desta sessão",
-        deploy: "Preparar e publicar implantações, verificar o resultado e o estado, ou diagnosticar uma implantação falhada no Happier",
-        workflows: "Criar ou editar os seus fluxos de trabalho, executar um uma única vez, configurar gatilhos e local, ou diagnosticar e reparar uma execução falhada no Happier",
-        hatchPet: "Criar, reparar, validar e adicionar um animal de estimação animado a partir de uma ideia ou imagem",
+        names: {
+            happier: "Happier",
+            deploy: "Implantação",
+            workflows: "Fluxos de trabalho",
+            hatchPet: "Criar um animal de estimação",
+        },
+        happier: "Permite que um agente use o Happier por si",
+        deploy: "Publicar um projeto e descobrir por que falhou uma implantação",
+        workflows: "Criar e executar fluxos de trabalho, e reparar uma execução falhada",
+        hatchPet: "Fazer um animal de estimação animado a partir de uma ideia ou imagem",
     },
     storeCatalog: {
         items: {

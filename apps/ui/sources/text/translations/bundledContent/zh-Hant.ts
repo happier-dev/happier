@@ -1154,10 +1154,16 @@ export const bundledContentZhHant = {
         },
     },
     builtInSkills: {
-        happier: "在此會話中使用 Happier",
-        deploy: "在 Happier 中準備和發布部署，核對結果與健康狀況，或診斷失敗的部署",
-        workflows: "在 Happier 中建立或編輯工作流程，單次執行，設定觸發條件和執行位置，或診斷並修復失敗的執行",
-        hatchPet: "根據想法或參考圖片建立、修復、驗證並新增動畫寵物",
+        names: {
+            happier: "Happier",
+            deploy: "部署",
+            workflows: "工作流程",
+            hatchPet: "建立寵物",
+        },
+        happier: "讓代理替你使用 Happier",
+        deploy: "發布專案，並查明部署失敗的原因",
+        workflows: "建立並執行工作流程，並修復失敗的執行",
+        hatchPet: "根據想法或圖片製作動畫寵物",
     },
     storeCatalog: {
         items: {

@@ -1158,10 +1158,16 @@ export const bundledContentEn = {
         },
     },
     builtInSkills: {
-        happier: "Use Happier from this session",
-        deploy: "Prepare and publish deployments, verify receipts and health, or diagnose a failed deployment in Happier",
-        workflows: "Create or edit user Workflows, run a one-off Workflow, configure triggers and placement, or diagnose and repair a failed Run in Happier",
-        hatchPet: "Create, repair, validate and add an animated pet from a concept or reference image",
+        names: {
+            happier: "Happier",
+            deploy: "Deploy",
+            workflows: "Workflows",
+            hatchPet: "Create a pet",
+        },
+        happier: "Lets an agent use Happier for you",
+        deploy: "Publish a project and find out why a deployment failed",
+        workflows: "Build and run Workflows, and repair a failed run",
+        hatchPet: "Make an animated pet from an idea or a picture",
     },
     storeCatalog: {
         items: {

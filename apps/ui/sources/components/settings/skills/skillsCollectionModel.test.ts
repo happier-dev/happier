@@ -18,6 +18,7 @@ import {
   resolveSkillsFirstVisit,
   resolveSkillsPresent,
   skillDisplayDescription,
+  skillDisplayName,
   skillSource,
   skillsReachLegendCount,
 } from './skillsCollectionModel';
@@ -429,14 +430,22 @@ describe('createSkillSourceNameResolver', () => {
   });
 });
 
+describe('skillDisplayName', () => {
+  it('gives every built-in Skill a readable name and leaves written Skills alone', () => {
+    expect(FIRST_PARTY_SKILLS_V1.filter(item => skillDisplayName(item.name, item.skillId) === item.name)).toEqual([]);
+    expect(skillDisplayName('hatch-pet', 'my-skill')).toBe('hatch-pet');
+  });
+});
+
 describe('skillDisplayDescription', () => {
   it('describes every built-in Skill in the App language and leaves written Skills alone', async () => {
     const builtIn = FIRST_PARTY_SKILLS_V1.map(({ skillId, name, description, provenance }) => skill(skillId, { name, description, provenance }));
-    // The App's English is the description Agents read, so a changed Skill cannot keep an old translation.
-    expect(builtIn.map(skillDisplayDescription)).toEqual(builtIn.map(item => item.description));
+    // SKILL.md tells an Agent when to load the Skill; a person reads what it is for.
+    const english = builtIn.map(skillDisplayDescription);
+    expect(builtIn.filter(item => skillDisplayDescription(item) === item.description)).toEqual([]);
     await preloadTranslationsForSettings('de'); setPreferredLanguageFromSettings('de');
     try {
-      expect(builtIn.filter(item => skillDisplayDescription(item) === item.description)).toEqual([]);
+      expect(builtIn.filter((item, index) => skillDisplayDescription(item) === english[index])).toEqual([]);
       expect(skillDisplayDescription(skill('happier:happier'))).toBe('happier:happier description');
     } finally {
       setPreferredLanguageFromSettings('en');

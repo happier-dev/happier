@@ -1154,10 +1154,16 @@ export const bundledContentPl = {
         },
     },
     builtInSkills: {
-        happier: "Korzystaj z Happier z tej sesji",
-        deploy: "Przygotowuj i publikuj wdrożenia, sprawdzaj ich wynik i stan albo diagnozuj nieudane wdrożenie w Happier",
-        workflows: "Twórz lub edytuj swoje przepływy pracy, uruchamiaj je jednorazowo, ustawiaj wyzwalacze i miejsce albo diagnozuj i naprawiaj nieudane uruchomienie w Happier",
-        hatchPet: "Twórz, naprawiaj, sprawdzaj i dodawaj animowanego zwierzaka z pomysłu lub obrazu",
+        names: {
+            happier: "Happier",
+            deploy: "Wdrożenie",
+            workflows: "Przepływy pracy",
+            hatchPet: "Stwórz zwierzaka",
+        },
+        happier: "Pozwala agentowi korzystać z Happier za Ciebie",
+        deploy: "Opublikuj projekt i sprawdź, dlaczego wdrożenie się nie udało",
+        workflows: "Twórz i uruchamiaj przepływy pracy oraz naprawiaj nieudane uruchomienia",
+        hatchPet: "Zrób animowanego zwierzaka z pomysłu lub obrazu",
     },
     storeCatalog: {
         items: {

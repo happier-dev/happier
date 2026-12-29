@@ -1154,10 +1154,16 @@ export const bundledContentCa = {
         },
     },
     builtInSkills: {
-        happier: "Fer servir Happier des d’aquesta sessió",
-        deploy: "Preparar i publicar desplegaments, comprovar-ne el resultat i l’estat, o diagnosticar un desplegament fallit a Happier",
-        workflows: "Crear o editar els teus fluxos de treball, executar-ne un una sola vegada, configurar activadors i ubicació, o diagnosticar i reparar una execució fallida a Happier",
-        hatchPet: "Crear, reparar, validar i afegir una mascota animada a partir d’una idea o una imatge",
+        names: {
+            happier: "Happier",
+            deploy: "Desplegament",
+            workflows: "Fluxos de treball",
+            hatchPet: "Crear una mascota",
+        },
+        happier: "Permet que un agent faci servir Happier per tu",
+        deploy: "Publicar un projecte i esbrinar per què ha fallat un desplegament",
+        workflows: "Crear i executar fluxos de treball, i reparar una execució fallida",
+        hatchPet: "Fer una mascota animada a partir d’una idea o una imatge",
     },
     storeCatalog: {
         items: {

@@ -37,22 +37,25 @@ export function useSkillsDestination(requestedScope: AccountSettingsScope | null
 /**
  * A skill is shown by its name. A skill whose content could not be read carries its id where the name
  * would be, and a full id is not a name a person can read in a sentence, so it is shown as "Skill" plus
- * the id's first block, which still tells two unreadable skills apart.
+ * the id's first block, which still tells two unreadable skills apart. Happier's own Skills have a readable
+ * name in the App's language; Agents keep the one in SKILL.md.
  */
 export function skillDisplayName(name: string | null | undefined, skillId: string): string {
+  const key = FIRST_PARTY_COPY_KEYS[skillId]?.name;
+  if (key) return t(key);
   return name && name !== skillId ? name : t('capabilities.skills.home.byId', { id: skillId.split('-')[0] });
 }
 
-const FIRST_PARTY_DESCRIPTION_KEYS: Readonly<Record<string, TranslationKeyNoParams>> = {
-  'happier:happier': 'builtInSkills.happier',
-  'happier:deploy': 'builtInSkills.deploy',
-  'happier:workflows': 'builtInSkills.workflows',
-  'happier:hatch-pet': 'builtInSkills.hatchPet',
+const FIRST_PARTY_COPY_KEYS: Readonly<Record<string, Readonly<{ name: TranslationKeyNoParams; description: TranslationKeyNoParams }>>> = {
+  'happier:happier': { name: 'builtInSkills.names.happier', description: 'builtInSkills.happier' },
+  'happier:deploy': { name: 'builtInSkills.names.deploy', description: 'builtInSkills.deploy' },
+  'happier:workflows': { name: 'builtInSkills.names.workflows', description: 'builtInSkills.workflows' },
+  'happier:hatch-pet': { name: 'builtInSkills.names.hatchPet', description: 'builtInSkills.hatchPet' },
 };
 
 /** Happier's own Skills are described in the App's language; Agents keep reading the text in SKILL.md. */
 export function skillDisplayDescription(item: Pick<SkillListItemV1, 'skillId' | 'description' | 'provenance'>): string | null | undefined {
-  const key = item.provenance.kind === 'first_party' ? FIRST_PARTY_DESCRIPTION_KEYS[item.skillId] : undefined;
+  const key = item.provenance.kind === 'first_party' ? FIRST_PARTY_COPY_KEYS[item.skillId]?.description : undefined;
   return key ? t(key) : item.description;
 }
 
