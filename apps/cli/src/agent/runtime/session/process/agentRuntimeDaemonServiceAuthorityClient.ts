@@ -1077,7 +1077,7 @@ async function waitForReplacementRunnerAuthority(
         const current = await readAgentRuntimeDaemonServiceAuthority(expected);
         const samePort = state.data.httpPort === incumbent?.httpPort;
         const sameListener = samePort && (incumbent?.controlToken === undefined
-          || state.data.controlToken === incumbent.controlToken);
+          || ('controlToken' in state.data && state.data.controlToken === incumbent.controlToken));
         if (current?.httpPort === state.data.httpPort
           && (!sameListener || (incumbent?.capability !== undefined && current.capability !== incumbent.capability))) {
           return { authority: current, state: state.data };

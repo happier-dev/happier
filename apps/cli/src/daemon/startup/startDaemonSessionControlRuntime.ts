@@ -2092,7 +2092,7 @@ export async function startDaemonSessionControlRuntime(
       tracked: TrackedSession;
       groupApplicationTarget?: ConnectedServiceRuntimeTarget;
       runtimeAuthSelectionsByServiceId: ReadonlyMap<
-        ConnectedServiceId,
+        ConnectedAccountServiceKey,
         unknown
       >;
       acceptedConnectedServicesBindingsRaw: ConnectedServiceBindingsV2;

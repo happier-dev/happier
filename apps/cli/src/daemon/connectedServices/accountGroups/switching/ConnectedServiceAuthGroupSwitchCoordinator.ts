@@ -329,7 +329,8 @@ export type ConnectedServiceAuthGroupSwitchResult =
         /** Present for current-member observation; absent for full-pool selection. */
         activeProfileId?: string | null;
         generation: number;
-        groupExhausted: true;
+        /** False when only the refused account was asked again; the other accounts weren't assessed. */
+        groupExhausted: boolean;
         retryAtMs: number | null;
         /** Earliest reset a provider named; absent when none did (a spent credit has no reset). */
         resetsAtMs?: number;
