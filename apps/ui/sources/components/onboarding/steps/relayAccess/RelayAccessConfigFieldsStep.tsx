@@ -53,7 +53,7 @@ export const RelayAccessConfigFieldsStep = React.memo(function RelayAccessConfig
     props: RelayAccessConfigFieldsStepProps,
 ) {
     const styles = stylesheet;
-    const [draft, setDraft] = React.useState<RelayAccessConfigStepDraft>(props.definition.readConfiguredDraft(null));
+    const [editedDraft, setDraft] = React.useState<RelayAccessConfigStepDraft | null>(null);
     const [credentialRefsDraft, setCredentialRefsDraft] = React.useState<RelayAccessCredentialRefs | null>(null);
     const {
         activeTaskSnapshot,
@@ -76,6 +76,7 @@ export const RelayAccessConfigFieldsStep = React.memo(function RelayAccessConfig
         () => props.definition.readConfiguredDraft(snapshot),
         [props.definition, snapshot],
     );
+    const draft = editedDraft ?? configuredDraft;
     const normalizedDraft = React.useMemo(
         () => props.definition.normalizeDraft(draft),
         [draft, props.definition],
@@ -106,26 +107,12 @@ export const RelayAccessConfigFieldsStep = React.memo(function RelayAccessConfig
         createConfig: async () => await props.definition.createConfig({ normalizedDraft, credentialRefs }),
     });
 
-    React.useEffect(() => {
-        const shouldPrefill = props.definition.fields.every((field) => draft[field.id].trim().length === 0);
-        if (!shouldPrefill) {
-            return;
-        }
-
-        const hasConfiguredValue = props.definition.fields.some((field) => configuredDraft[field.id].trim().length > 0);
-        if (!hasConfiguredValue) {
-            return;
-        }
-
-        setDraft(configuredDraft);
-    }, [configuredDraft, draft, props.definition]);
-
     const handleChange = React.useCallback((fieldId: keyof RelayAccessConfigStepDraft, value: string) => {
         setDraft((currentDraft) => ({
-            ...currentDraft,
+            ...(currentDraft ?? configuredDraft),
             [fieldId]: value,
         }));
-    }, []);
+    }, [configuredDraft]);
 
     return (
         <View testID={props.testID} style={styles.root}>
