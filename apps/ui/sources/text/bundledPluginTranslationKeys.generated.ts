@@ -2710,6 +2710,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.insights.firstLook'
     | 'plugins.database.insights.inStatementsShown'
     | 'plugins.database.insights.indexes'
+    | 'plugins.database.insights.lastLookSaveFailed'
     | 'plugins.database.insights.lastVacuum'
     | 'plugins.database.insights.mean'
     | 'plugins.database.insights.meanSince'
@@ -14698,6 +14699,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.insights.firstLook",
   "plugins.database.insights.inStatementsShown",
   "plugins.database.insights.indexes",
+  "plugins.database.insights.lastLookSaveFailed",
   "plugins.database.insights.lastVacuum",
   "plugins.database.insights.mean",
   "plugins.database.insights.meanSince",

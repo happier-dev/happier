@@ -2712,6 +2712,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.insights.firstLook": "prima consultazione, le variazioni compariranno la prossima volta",
   "plugins.database.insights.inStatementsShown": "nelle istruzioni mostrate",
   "plugins.database.insights.indexes": "Indici",
+  "plugins.database.insights.lastLookSaveFailed": "Non è stato possibile salvare questa consultazione per la prossima volta.",
   "plugins.database.insights.lastVacuum": "Ultimo vacuum",
   "plugins.database.insights.mean": "Media",
   "plugins.database.insights.meanSince": "{mean} dalla tua ultima consultazione",

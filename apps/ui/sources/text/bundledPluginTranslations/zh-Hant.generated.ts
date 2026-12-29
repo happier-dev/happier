@@ -2712,6 +2712,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.insights.firstLook": "這是你第一次查看，下次會顯示變化",
   "plugins.database.insights.inStatementsShown": "在顯示的陳述式中",
   "plugins.database.insights.indexes": "索引",
+  "plugins.database.insights.lastLookSaveFailed": "本次檢視結果無法儲存以供下次使用。",
   "plugins.database.insights.lastVacuum": "上次執行 VACUUM",
   "plugins.database.insights.mean": "平均",
   "plugins.database.insights.meanSince": "自上次查看以來為 {mean}",
