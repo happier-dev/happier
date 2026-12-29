@@ -73,7 +73,7 @@ import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneRe
 import { SessionView } from '@/components/sessions/shell/SessionViewHost';
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
 import { SessionBoardPane } from '@/components/sessions/board/SessionBoardPane';
-import { useSessionPluginRuntime } from '@/components/sessions/plugins/useSessionPluginRuntime';
+import type { SessionPluginRuntimeState } from '@/components/sessions/plugins/useSessionPluginRuntime';
 import { SessionViewerSourceAccountScopeProvider } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
 import { SessionCompanionScreen } from '@/components/sessions/companion/SessionCompanionScreen';
 import { SessionPresentedSurfacePresentationTarget } from '@/components/sessions/companion/presentation/SessionPresentedSurfacePresentationTarget';
@@ -132,6 +132,7 @@ const SessionSkillsPane = retryableLazy<React.ComponentProps<typeof import('@/co
 
 export type SessionCockpitSurfaceScreenProps = Readonly<{
     catalog: readonly SessionCockpitMobileCatalogEntry[];
+    pluginRuntime: SessionPluginRuntimeState;
     experience?: TranscriptExperience;
     sessionId: string;
     scopeId: string;
@@ -240,7 +241,7 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
         () => normalizeSessionAddress(servicesServerId, props.sessionId),
         [props.sessionId, servicesServerId],
     );
-    const pluginProjection = useSessionPluginRuntime({ address: sessionAddress });
+    const pluginProjection = props.pluginRuntime;
     const session = useSessionViewShellSession(props.sessionId, servicesServerId);
     const boardFeatureEnabled = useSessionBoardFeatureEnabled(servicesServerId);
     const switchToBrowserSurface = React.useCallback(() => {
@@ -311,24 +312,23 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
         () => ({ slotKey: 'companion', title: t('sessionBoard.companion.title') }),
         [],
     );
-    const boardPluginRuntime = pluginProjection;
     const boardContinuity = useSessionBoardContinuity(sessionAddress);
     const focusedBoardItemId = boardContinuity?.focusedItemId[0] ?? null;
     const setFocusedBoardItemId = boardContinuity?.focusedItemId[1];
     const openFocusedBoardItem = React.useCallback((itemId: string) => {
         setFocusedBoardItemId?.(itemId);
     }, [setFocusedBoardItemId]);
-    // A retained Session the phone is not showing leaves Back to the one on screen.
+    // Only the focused Board scene owns Back. The destination signal also covers an outer route switch.
     const destinationFocus = useDestinationFocusSignal();
     React.useEffect(() => {
-        if (Platform.OS !== 'android' || props.surface !== 'board' || !focusedBoardItemId) return;
+        if (Platform.OS !== 'android' || props.surface !== 'board' || !sceneFocused || !focusedBoardItemId) return;
         const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
             if (!destinationFocus.get()) return false;
             setFocusedBoardItemId?.(null);
             return true;
         });
         return () => subscription.remove();
-    }, [destinationFocus, focusedBoardItemId, props.surface, setFocusedBoardItemId]);
+    }, [destinationFocus, focusedBoardItemId, props.surface, sceneFocused, setFocusedBoardItemId]);
     const findPluginMobileTab = React.useCallback((placementId: string) => {
         const entry = mobileCatalog.find((candidate) => (
             candidate.owner === 'rightSidebar'
@@ -758,7 +758,7 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
                 headerSafeAreaTopMode={headerSafeAreaTopMode}
                 chatBottomSpacing={cockpit ? 'none' : undefined}
                 openWorkStateRequestKey={openWorkStateRequestKey}
-                sessionPluginRuntime={boardPluginRuntime}
+                sessionPluginRuntime={pluginProjection}
                 renderComposer={renderPhoneAskComposer}
             />
         </PluginSurfaceDestinationNavigationBindingProvider>
@@ -779,7 +779,7 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
         props.sessionId,
         safeAreaTopMode,
         openWorkStateRequestKey,
-        boardPluginRuntime,
+        pluginProjection,
         sessionNavigation,
     ]);
 
@@ -905,6 +905,7 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
                             sessionId={props.sessionId}
                             scopeId={props.scopeId}
                             serverId={servicesServerId}
+                            pluginRuntime={pluginProjection}
                             onOpenAutomations={hasAutomations ? openAutomations : undefined}
                             onOpenConnections={hasConnections ? openConnections : undefined}
                             onRevealComposer={revealChatSurface}

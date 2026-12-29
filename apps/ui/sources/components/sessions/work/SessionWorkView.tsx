@@ -104,6 +104,7 @@ import { deriveSessionCoordinatorV1 } from '@happier-dev/protocol/sessions/follo
 import { WorkFlatSheet, WorkSection } from './WorkSection';
 import { SessionWorkComingUp } from './SessionWorkComingUp';
 import { BotTemplateFinishSetup } from '@/components/sessions/bots/templates/BotTemplateFinishSetup';
+import type { SessionPluginRuntimeState } from '@/components/sessions/plugins/useSessionPluginRuntime';
 import { SessionWorkPluginSections } from './SessionWorkPluginSections';
 import { SidePaneInspectorSections } from '@/components/ui/lists/SidePaneInspectorSections';
 import {
@@ -204,6 +205,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
     scopeId: string;
     /** The Session pane's exact Home; never infer it from a same-id live cache entry. */
     serverId?: string | null;
+    pluginRuntime?: SessionPluginRuntimeState;
     onOpenAutomations?: () => void;
     onOpenConnections?: () => void;
     onRevealComposer?: () => void;
@@ -896,7 +898,11 @@ export const SessionWorkView = React.memo((props: Readonly<{
                         <View collapsable={false} style={styles.paneEdgeSection}>
                             {/* Laid flat in Session Info's inspector anatomy, so the two side panes cannot drift apart. */}
                             <SidePaneInspectorSections>
-                                <SessionWorkPluginSections sessionId={props.sessionId} serverId={sessionServerId} />
+                                <SessionWorkPluginSections
+                                    sessionId={props.sessionId}
+                                    serverId={sessionServerId}
+                                    pluginRuntime={props.pluginRuntime}
+                                />
                                 <SessionWorkComingUp sessionId={props.sessionId} serverId={sessionServerId} onOpenAutomations={props.onOpenAutomations} />
                             </SidePaneInspectorSections>
                         </View>

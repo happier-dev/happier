@@ -115,14 +115,14 @@ const ProjectCockpitSurface = React.memo((props: ProjectCockpitShellProps) => {
         onRevealInFilesTreeNavigate: navigateToBrowse,
     });
 
-    if (props.selection?.kind === 'plugin' && normalizeProjectPage(props.surface)) {
-        return <PageActionsLendScope scopeKey={projectPageActionsKey(props.scopeId)}><PluginProjectPageBody selection={props.selection} /></PageActionsLendScope>;
-    }
+    const pluginPage = props.selection?.kind === 'plugin' && normalizeProjectPage(props.surface) ? props.selection : null;
+    const showCode = !pluginPage && props.surface === 'code';
+    const showChanges = !pluginPage && isChangesSurface(props.surface);
 
     // Code, once opened, stays built while another page shows (as the Machine page's tabs do): hidden, it
     // withdraws its effects and keeps the props it last presented, so a return draws the same tree.
     return <>
-        <RetainedPanelSurface isActive={props.surface === 'code'} hiddenMode="activity">
+        <RetainedPanelSurface isActive={showCode} hiddenMode="activity">
             <PresentedProjectFilesScreen
                 workspaceRef={props.workspaceRef}
                 activeWorktreeId={props.activeWorktreeId}
@@ -137,11 +137,14 @@ const ProjectCockpitSurface = React.memo((props: ProjectCockpitShellProps) => {
         </RetainedPanelSurface>
         {/* Changes, once opened, stays built too, as the side pane's Git tab does: hidden, its Review keeps its rows
             (and the large-repository model behind them) without reading, so a return draws the same list. */}
-        <RetainedPanelSurface isActive={isChangesSurface(props.surface)}>
+        <RetainedPanelSurface isActive={showChanges}>
             <ProjectChangesScreen scopeId={props.scopeId} workspaceScope={workspaceScope}
                 onSelectRootPath={props.onSelectRootPath} actions={actions} onShowAllChanges={openRepositoryCommit} />
         </RetainedPanelSurface>
-        {props.surface === 'code' || isChangesSurface(props.surface) ? null : <ProjectCockpitPage {...props} workspaceScope={workspaceScope}
+        {pluginPage && <PageActionsLendScope scopeKey={projectPageActionsKey(props.scopeId)}>
+            <PluginProjectPageBody selection={pluginPage} />
+        </PageActionsLendScope>}
+        {!pluginPage && !showCode && !showChanges && <ProjectCockpitPage {...props} workspaceScope={workspaceScope}
             checkoutWorkspace={checkoutWorkspace} navigateToPage={navigateToPage}
             selectDashboard={selectDashboard} actions={actions} />}
     </>;

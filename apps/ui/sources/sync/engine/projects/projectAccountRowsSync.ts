@@ -223,6 +223,7 @@ export function createProjectAccountRowsSync(options: (Readonly<{
             materializationWaiters.add(observeMaterialization);
             signal?.addEventListener('abort', abort, { once: true });
             observeMaterialization();
+            if (!materializationWaiters.has(observeMaterialization)) return;
             // The Open producer commits the row before returning its ACK, but its pushed hint
             // can remain queued behind reconnect resume. Recover the committed row through
             // the existing exact-read owner; an absent or unavailable read retains the normal

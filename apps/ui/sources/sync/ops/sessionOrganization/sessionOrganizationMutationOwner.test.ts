@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { storage as hydratedStorage } from '@/sync/domains/state/storage';
@@ -79,6 +79,64 @@ describe('sessionOrganizationMutationOwner', () => {
         expect(labels[buildSessionOrganizationLabelKey({ serverId, labelKind: 'workspace', scopeKey: 'named' })]?.displayState).toEqual({
             status: 'available', value: { label: 'Retained name', future: { retained: true } },
         });
+    }, 120_000);
+
+    it.each([false, true])('clears a resolved Project colour and its checkout fallback (explicit Project colour: %s)', async explicit => {
+        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { applyProjectAccountRowsFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+        const { activateStorageAccountScope } = await import('@/dev/testkit/runtime/storageRuntime');
+        const { readSessionOrganizationProjectionCached } = await import('@/sync/store/hooks');
+        const { buildSessionOrganizationListViewState } = await import('@/sync/domains/session/organization/viewState');
+        const { projectSessionWorkspaceColors } = await import('@/sync/domains/session/organization/projectWorkspaceColors');
+        const { readProjectAccountWorkspaceRefs } = await import('@/sync/domains/workspaces/projectAccountRows');
+        const { buildSessionWorkspaceFallbackOrderKey } = await import('@/sync/domains/session/listing/sessionWorkspaceOrderKeys');
+        const { projectGroupIdentityKey } = await import('@/sync/domains/workspaces/projectGroupDisplay');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { writeSessionOrganizationWorkspaceDisplay } = await import('./sessionOrganizationMutationOwner');
+        const serverId = explicit ? 'project-explicit-colour-home' : 'project-legacy-colour-home';
+        const scope = { credentials, serverId, serverIdAliases: [], serverUrl: 'https://home.example' };
+        const machine = createMachineFixture({ id: 'machine' });
+        const account = await activateStorageAccountScope({ serverId, accountId: 'account-a' }, storage);
+        onTestFinished(() => account.dispose());
+        storage.getState().applyMachines([machine], true);
+        expect(storage.getState().machineDisplayById[machine.id]).toBeDefined();
+        const ref = { id: 'checkout', serverId, machineId: machine.id, rootPath: '/repo', createdAtMs: 1 };
+        const other = { ...ref, id: 'other', rootPath: '/other' };
+        const legacyKey = buildSessionWorkspaceFallbackOrderKey([serverId, machine.id, ref.rootPath]);
+        const otherKey = buildSessionWorkspaceFallbackOrderKey([serverId, machine.id, other.rootPath]);
+        const projectKey = projectGroupIdentityKey({ serverId, projectKey: ref.id });
+        const color = { kind: 'custom', hex: '#123456' } as const;
+        const explicitColor = { kind: 'custom', hex: '#ABCDEF' } as const;
+        mocks.upsertSessionOrganizationLabel.mockImplementation(async ({ request }) => ({ label: {
+            ...request, archivedAt: null, createdAt: 1, updatedAt: 2,
+        } }));
+        mocks.deleteSessionOrganizationLabel.mockImplementation(async ({ request }) => ({ ...request, archived: true }));
+        const readColors = () => {
+            const state = storage.getState();
+            const projection = readSessionOrganizationProjectionCached(state, serverId);
+            const view = buildSessionOrganizationListViewState({ serverId, projection });
+            return projectSessionWorkspaceColors({ workspaceColors: view.workspaceColorsV1,
+                workspaceRefs: readProjectAccountWorkspaceRefs(state) ?? [], censusServerId: serverId, machines: state.machineDisplayById });
+        };
+
+        await writeSessionOrganizationWorkspaceDisplay({ scope, workspaceKey: legacyKey, patch: { label: 'Checkout name', color } });
+        await writeSessionOrganizationWorkspaceDisplay({ scope, workspaceKey: otherKey, patch: { color } });
+        expect(readColors()[legacyKey]).toEqual(color);
+        expect(readColors()[projectKey]).toBeUndefined();
+        applyProjectAccountRowsFixture(storage, { workspaceRefs: [ref, other] });
+        expect(readProjectAccountWorkspaceRefs(storage.getState())).toEqual([ref, other]);
+        expect(readColors()[projectKey]).toEqual(color);
+        if (explicit) {
+            await writeSessionOrganizationWorkspaceDisplay({ scope, workspaceKey: projectKey, patch: { color: explicitColor } });
+            expect(readColors()[projectKey]).toEqual(explicitColor);
+        }
+        await writeSessionOrganizationWorkspaceDisplay({ scope, workspaceKey: projectKey, patch: { color: null } });
+
+        expect(readColors()[projectKey]).toBeUndefined();
+        expect(readColors()[otherKey]).toEqual(color);
+        const labelKey = buildSessionOrganizationLabelKey({ serverId, labelKind: 'workspace', scopeKey: legacyKey });
+        expect(storage.getState().sessionOrganizationLabelsByLabelKey[labelKey]?.displayState)
+            .toEqual({ status: 'available', value: { label: 'Checkout name' } });
     }, 120_000);
 
     it('merges concurrent workspace name and colour intents, suppresses equal writes, and deletes only both empty', async () => {

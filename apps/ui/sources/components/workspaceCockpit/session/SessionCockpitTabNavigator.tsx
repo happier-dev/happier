@@ -79,7 +79,7 @@ const Tab = createSessionCockpitTabNavigator<SessionCockpitTabParamList>();
 
 const WebInertView = View as React.ComponentType<ViewProps & Pick<React.HTMLAttributes<HTMLElement>, 'inert'>>;
 
-type SessionCockpitTabNavigatorProps = Omit<SessionCockpitSurfaceScreenProps, 'catalog' | 'surface' | 'openWorkStateRequestKey' | 'onRequestOpenWorkState'> & Readonly<{
+type SessionCockpitTabNavigatorProps = Omit<SessionCockpitSurfaceScreenProps, 'catalog' | 'surface' | 'pluginRuntime' | 'openWorkStateRequestKey' | 'onRequestOpenWorkState'> & Readonly<{
     initialSurface: SessionMobileSurface;
     terminalDecisionPending?: boolean;
 }>;
@@ -345,6 +345,7 @@ export const SessionCockpitTabNavigator = React.memo((props: SessionCockpitTabNa
                                                         {...props}
                                                         catalog={catalog}
                                                         surface={surface}
+                                                        pluginRuntime={boardPluginRuntime}
                                                         openWorkStateRequestKey={surface === 'chat' ? openWorkStateRequestKey : null}
                                                         onRequestOpenWorkState={requestOpenWorkState}
                                                     />

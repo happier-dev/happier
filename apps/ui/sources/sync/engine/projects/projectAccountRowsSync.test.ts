@@ -180,7 +180,9 @@ describe('Project Account row sync owner', () => {
         h.rows.set(physicalKey, { key, revision: 0, content: h.cipher.seal({ key, value: ref }) });
         await h.owner.refreshKeys([physicalKey]);
         expect(await waiting).toEqual(ref);
+        const exactReadsAfterMaterialization = h.exactReads.length;
         expect(await h.owner.waitForWorkspaceRef(address)).toEqual(ref);
+        expect(h.exactReads).toHaveLength(exactReadsAfterMaterialization);
 
         const missing = { ...address, workspaceId: 'missing' };
         const missingKey = buildProjectAccountRowPhysicalKeyV1({ ...key, id: missing.workspaceId });

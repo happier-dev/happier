@@ -269,7 +269,7 @@ describe('SessionCockpitSurfaceScreen', () => {
                 },
             }));
 
-        const { SessionCockpitSurfaceScreen } = await import('./SessionCockpitSurfaceScreen');
+        const { SessionCockpitSurfaceScreenTestHost: SessionCockpitSurfaceScreen } = await import('@/dev/testkit/fixtures/SessionCockpitSurfaceScreenTestHost');
         const screen = await renderScreen(
             <AppPaneProvider>
                 <SessionCockpitSurfaceScreen catalog={createScreenCatalog()}
@@ -325,7 +325,7 @@ describe('SessionCockpitSurfaceScreen', () => {
                 },
             }));
 
-        const { SessionCockpitSurfaceScreen } = await import('./SessionCockpitSurfaceScreen');
+        const { SessionCockpitSurfaceScreenTestHost: SessionCockpitSurfaceScreen } = await import('@/dev/testkit/fixtures/SessionCockpitSurfaceScreenTestHost');
         const screen = await renderScreen(
             <AppPaneProvider>
                 <SessionCockpitSurfaceScreen catalog={createScreenCatalog()}
@@ -347,7 +347,7 @@ describe('SessionCockpitSurfaceScreen', () => {
         const switchSurface = vi.fn();
         const { NavigationContext } = await import('expo-router/build/react-navigation/native/index');
         const { createNavigationPropMock } = await import('@/dev/testkit/mocks/reactNavigation');
-        const { SessionCockpitSurfaceScreen } = await import('./SessionCockpitSurfaceScreen');
+        const { SessionCockpitSurfaceScreenTestHost: SessionCockpitSurfaceScreen } = await import('@/dev/testkit/fixtures/SessionCockpitSurfaceScreenTestHost');
         const screen = await renderScreen(
             <NavigationContext.Provider value={createNavigationPropMock()}>
                 <AppPaneProvider>
@@ -403,7 +403,7 @@ describe('SessionCockpitSurfaceScreen', () => {
                 },
             }));
 
-        const { SessionCockpitSurfaceScreen } = await import('./SessionCockpitSurfaceScreen');
+        const { SessionCockpitSurfaceScreenTestHost: SessionCockpitSurfaceScreen } = await import('@/dev/testkit/fixtures/SessionCockpitSurfaceScreenTestHost');
         const screen = await renderScreen(
             <AppPaneProvider>
                 <SessionCockpitSurfaceScreen catalog={createScreenCatalog()}
@@ -452,7 +452,7 @@ describe('SessionCockpitSurfaceScreen', () => {
                 },
             }));
 
-        const { SessionCockpitSurfaceScreen } = await import('./SessionCockpitSurfaceScreen');
+        const { SessionCockpitSurfaceScreenTestHost: SessionCockpitSurfaceScreen } = await import('@/dev/testkit/fixtures/SessionCockpitSurfaceScreenTestHost');
         const screen = await renderScreen(
             <AppPaneProvider>
                 <SessionCockpitSurfaceScreen catalog={createScreenCatalog()}
@@ -489,7 +489,7 @@ describe('SessionCockpitSurfaceScreen', () => {
                 },
             }));
 
-        const { SessionCockpitSurfaceScreen } = await import('./SessionCockpitSurfaceScreen');
+        const { SessionCockpitSurfaceScreenTestHost: SessionCockpitSurfaceScreen } = await import('@/dev/testkit/fixtures/SessionCockpitSurfaceScreenTestHost');
         const screen = await renderScreen(
             <AppPaneProvider>
                 <SessionCockpitSurfaceScreen catalog={createScreenCatalog()}
@@ -527,7 +527,7 @@ describe('SessionCockpitSurfaceScreen', () => {
                 },
             }));
 
-        const { SessionCockpitSurfaceScreen } = await import('./SessionCockpitSurfaceScreen');
+        const { SessionCockpitSurfaceScreenTestHost: SessionCockpitSurfaceScreen } = await import('@/dev/testkit/fixtures/SessionCockpitSurfaceScreenTestHost');
         const screen = await renderScreen(
             <AppPaneProvider>
                 <SessionCockpitSurfaceScreen catalog={createScreenCatalog()}
@@ -559,7 +559,7 @@ describe('SessionCockpitSurfaceScreen', () => {
                 },
             }));
 
-        const { SessionCockpitSurfaceScreen } = await import('./SessionCockpitSurfaceScreen');
+        const { SessionCockpitSurfaceScreenTestHost: SessionCockpitSurfaceScreen } = await import('@/dev/testkit/fixtures/SessionCockpitSurfaceScreenTestHost');
         const screen = await renderScreen(
             <AppPaneProvider>
                 <SessionCockpitSurfaceScreen catalog={createScreenCatalog()}
@@ -597,7 +597,7 @@ describe('SessionCockpitSurfaceScreen', () => {
                 },
             }));
 
-        const { SessionCockpitSurfaceScreen } = await import('./SessionCockpitSurfaceScreen');
+        const { SessionCockpitSurfaceScreenTestHost: SessionCockpitSurfaceScreen } = await import('@/dev/testkit/fixtures/SessionCockpitSurfaceScreenTestHost');
         const screen = await renderScreen(
             <AppPaneProvider>
                 <SessionCockpitSurfaceScreen catalog={createScreenCatalog()}
@@ -634,7 +634,7 @@ describe('SessionCockpitSurfaceScreen', () => {
                 },
             }));
 
-        const { SessionCockpitSurfaceScreen } = await import('./SessionCockpitSurfaceScreen');
+        const { SessionCockpitSurfaceScreenTestHost: SessionCockpitSurfaceScreen } = await import('@/dev/testkit/fixtures/SessionCockpitSurfaceScreenTestHost');
         const screen = await renderScreen(
             <AppPaneProvider>
                 <SessionCockpitSurfaceNavigationProvider value={{ switchSurface, returnToPreviousSurface: () => switchSurface('chat') }}>
@@ -668,7 +668,7 @@ describe('SessionCockpitSurfaceScreen', () => {
     });
 
     it.each(['git', 'browse'] as const)('returns to %s when the final details tab closes', async (surface) => {
-        const { SessionCockpitSurfaceScreen } = await import('./SessionCockpitSurfaceScreen');
+        const { SessionCockpitSurfaceScreenTestHost: SessionCockpitSurfaceScreen } = await import('@/dev/testkit/fixtures/SessionCockpitSurfaceScreenTestHost');
         const { createSessionCommitDetailsTab } = await import('@/components/sessions/panes/details/sessionDetailsTabBuilders');
         let switchTo!: (next: import('./sessionCockpitState').SessionMobileSurface) => void;
         function Harness() {
@@ -716,7 +716,7 @@ describe('SessionCockpitSurfaceScreen', () => {
                 },
             }));
 
-        const { SessionCockpitSurfaceScreen } = await import('./SessionCockpitSurfaceScreen');
+        const { SessionCockpitSurfaceScreenTestHost: SessionCockpitSurfaceScreen } = await import('@/dev/testkit/fixtures/SessionCockpitSurfaceScreenTestHost');
         const screen = await renderScreen(
             <AppPaneProvider>
                 <SessionCockpitSurfaceNavigationProvider value={{ switchSurface, returnToPreviousSurface: () => switchSurface('chat') }}>
@@ -765,7 +765,7 @@ describe('SessionCockpitSurfaceScreen', () => {
                 },
             }));
 
-        const { SessionCockpitSurfaceScreen } = await import('./SessionCockpitSurfaceScreen');
+        const { SessionCockpitSurfaceScreenTestHost: SessionCockpitSurfaceScreen } = await import('@/dev/testkit/fixtures/SessionCockpitSurfaceScreenTestHost');
         const screen = await renderScreen(
             <AppPaneProvider>
                 <SessionCockpitSurfaceNavigationProvider value={{ switchSurface, returnToPreviousSurface: () => switchSurface('chat') }}>
@@ -814,7 +814,7 @@ describe('SessionCockpitSurfaceScreen', () => {
                 },
             }));
 
-        const { SessionCockpitSurfaceScreen } = await import('./SessionCockpitSurfaceScreen');
+        const { SessionCockpitSurfaceScreenTestHost: SessionCockpitSurfaceScreen } = await import('@/dev/testkit/fixtures/SessionCockpitSurfaceScreenTestHost');
         const screen = await renderScreen(
             <AppPaneProvider>
                 <SessionCockpitSurfaceNavigationProvider value={{ switchSurface, returnToPreviousSurface: () => switchSurface('chat') }}>
@@ -872,7 +872,7 @@ describe('SessionCockpitSurfaceScreen', () => {
                 },
             }));
 
-        const { SessionCockpitSurfaceScreen } = await import('./SessionCockpitSurfaceScreen');
+        const { SessionCockpitSurfaceScreenTestHost: SessionCockpitSurfaceScreen } = await import('@/dev/testkit/fixtures/SessionCockpitSurfaceScreenTestHost');
         const screen = await renderScreen(
             <AppPaneProvider>
                 <SessionCockpitSurfaceScreen catalog={createScreenCatalog()}
@@ -910,7 +910,7 @@ describe('SessionCockpitSurfaceScreen', () => {
             platform: 'web',
         };
 
-        const { SessionCockpitSurfaceScreen } = await import('./SessionCockpitSurfaceScreen');
+        const { SessionCockpitSurfaceScreenTestHost: SessionCockpitSurfaceScreen } = await import('@/dev/testkit/fixtures/SessionCockpitSurfaceScreenTestHost');
         const screen = await renderScreen(
             <AppPaneProvider>
                 <SessionCockpitSurfaceScreen catalog={createScreenCatalog()}
