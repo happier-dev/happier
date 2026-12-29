@@ -3627,7 +3627,7 @@ describe('BasePermissionHandler allowlist', () => {
     }
   });
 
-  it('reconciles a matching committed remote grant and claim during startup exactly once without a remote retry', async () => {
+  it.each(['startup', 'retried grant list'] as const)('reconciles a matching committed remote grant and claim exactly once on %s', async (mode) => {
     const session = new FakeSession();
     let stored: PermissionMediationStoredRecord | null = null;
     const recordStore: PermissionMediationRecordStore = {
@@ -3711,11 +3711,31 @@ describe('BasePermissionHandler allowlist', () => {
       expect(handler.isAllowedByRemoteGrant('Bash', input, sourceAuthority)).toBe(false);
 
       failTerminalWrite = false;
+      const snapshot = session.agentState;
+      if (mode === 'retried grant list') session.agentState = { requests: {}, completedRequests: {} };
       reloadedHandler = new TestPermissionHandler(session as any, {
         mediationRecordStore: recordStore,
         isMediatorPluginCurrent: () => true,
       } as any);
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      if (mode === 'retried grant list') {
+        // Publish the retained snapshot after attachment so the list owns the first hydration attempt.
+        session.agentState = snapshot;
+        const update = session.updateAgentState;
+        session.updateAgentState = () => {
+          session.updateAgentState = update;
+          throw new Error('AgentState temporarily unavailable during claim recovery');
+        };
+        const list = { viewer: { kind: 'host' }, limit: 10 } as const;
+        const first = await reloadedHandler.listMediatedPermissionGrants(list).catch((error: unknown) => error);
+        expect(session.agentState.requests['grant-after-terminal-failure']).toBeDefined();
+        expect(reloadedHandler.isAllowedByRemoteGrant('Bash', input, sourceAuthority)).toBe(false);
+        await expect(reloadedHandler.listMediatedPermissionGrants(list)).resolves.toMatchObject({
+          grants: [{ requestId: 'grant-after-terminal-failure' }],
+        });
+        expect(first).toBeNull();
+      } else {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      }
       expect(session.agentState.completedRequests['grant-after-terminal-failure']).toEqual(expect.objectContaining({
         status: 'approved',
         decision: 'approved',

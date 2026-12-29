@@ -1318,6 +1318,10 @@ export abstract class BasePermissionHandler {
             if (!store) return false;
             const session = this.session;
             const attempt = this.hydrateRemoteMediationGrants({ store, session, sessionId: session.sessionId })
+                .catch(() => {
+                    logger.debug(`${this.getLogPrefix()} Remote mediation grant hydration unavailable`);
+                    return false;
+                })
                 .then(hydrated => {
                     if (!hydrated && this.remoteMediationGrantHydration === attempt) {
                         this.remoteMediationGrantHydration = null;
