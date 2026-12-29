@@ -1051,9 +1051,10 @@ test('a QA reload selects the newest built revision, else HEAD, whatever an old 
   const descriptor = await writeSourceRevisionDescriptor({ repoDir,
     identity: await resolveSourceRevisionIdentity({ repoDir, rev: head, overlay: [] }), outputDir: fixture.path('descriptor') });
   assert.equal((await reload([`--source-revision=${descriptor}`])).revision, head, 'a recorded controller descriptor wins');
+  await writeFile(entry, 'export const value = 4;');
   const live = await native.build({ repoDir, component: 'daemon', env,
     stackBaseDir: join(dirname(stacks[0]), 'repo-producer') });
   assert.equal(live.sourceCapture.revision, undefined,
     `source-dev retains checkout capture: ${JSON.stringify({ old, head, newer, capture: live.sourceCapture, entrypoint: live.entrypoint })}`);
-  assert.equal((await import(pathToFileURL(live.entrypoint))).value, 3);
+  assert.equal((await import(pathToFileURL(live.entrypoint))).value, 4);
 });
