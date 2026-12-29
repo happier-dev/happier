@@ -871,6 +871,7 @@ export type WorkflowAccountRunActionDeps = Readonly<{
   /** Resolve the exact requester checkout once, before repository source reads. */
   admitProjectWorkspace?: (input: Readonly<{
     projectTarget: WorkflowProjectTargetV1;
+    repositorySource?: true;
     /** The host made this directory for a start that named no folder. */
     withoutFolder?: boolean;
     executionTargetKind: WorkflowAcceptedSnapshotV1['executionTarget']['kind'];
@@ -2219,6 +2220,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         const admission = await measureActionStartPhaseV1(args.context, 'workflow_workspace', async () => {
           deps.assertCurrent?.();
           const admitted = await deps.admitProjectWorkspace?.({ projectTarget, executionTargetKind: executionTarget.kind, accountId,
+            ...(inputSource.kind === 'repo' ? { repositorySource: true as const } : {}),
             ...(prepared.withoutFolder ? { withoutFolder: true } : {}),
             ...(args.context.signal ? { signal: args.context.signal } : {}) });
           deps.assertCurrent?.();

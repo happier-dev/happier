@@ -612,6 +612,29 @@ describe('resolveWorkflowWorkspace', () => {
     expect(resolveWorkspaceRef).toHaveBeenCalledWith('workspace-1');
   });
 
+  it('admits a repository start by the Machine and absolute checkout directory', async () => {
+    const workspaceRef = { id: 'workspace-1', serverId: 'server-1', machineId: 'machine-1', rootPath: '/repo', createdAtMs: 1 };
+    const input = {
+      projectTarget: { machineId: 'machine-1', directory: '/repo/packages/app' },
+      currentServerId: 'server-1',
+      pathIsDirectory: async () => true,
+      inspectLocation: async () => ({ inspection: { rootPath: '/repo' } }),
+      readRepositoryWorkspaceRefs: async () => [
+        { ...workspaceRef, id: 'different-machine', machineId: 'machine-2' },
+        workspaceRef,
+      ],
+      definition: { version: 1 as const, inputs: [], defaults: {}, blocks: [] },
+    };
+
+    await expect(prepareWorkflowAcceptedWorkspaceTarget(input)).resolves.toEqual({
+      ok: true,
+      workspaceTarget: { project: { ...input.projectTarget, checkoutRootPath: '/repo', workspaceRefId: 'workspace-1' } },
+    });
+    await expect(prepareWorkflowAcceptedWorkspaceTarget({ ...input,
+      readRepositoryWorkspaceRefs: async () => [],
+    })).resolves.toEqual({ ok: false, code: 'workspace_unavailable' });
+  });
+
   it('rejects an Account workspace identity whose canonical root differs from the inspected checkout', async () => {
     await expect(prepareWorkflowAcceptedWorkspaceTarget({
       projectTarget: { machineId: 'machine-1', directory: '/repo/packages/app', workspaceRefId: 'workspace-1' },

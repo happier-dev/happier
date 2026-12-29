@@ -68,6 +68,7 @@ import type { createWorkflowRunReviewEntryNotificationHandler } from '@/notifica
 import type { getWorkflowRuntimeFeatureDecision } from '@/daemon/automation/workflowFeatureGate';
 import type { listCurrentAccountMachines } from '@/api/machine/resolveCurrentAccountMachineTarget';
 import type { admitWorkflowProjectWorkspace, restoreRecordedWorkflowWorkspace } from '@/daemon/workflows/resolveWorkflowWorkspace';
+import type { ProjectAccountRowsSelection } from '@/workspaces/projectAccountRows';
 import { createAutomationAccountEncryptionMaterialSnapshotV1, resolveValidatedAutomationAccountEncryptionV1 } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import { isAvailableE2eeAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import type { fetchChangesAccountId } from '@/api/changes';
@@ -636,11 +637,11 @@ export function createCliWorkflowFamily(
       > & Readonly<{
         executionTargetKind?: Parameters<NonNullable<WorkflowAccountRunActionDeps['admitProjectWorkspace']>>[0]['executionTargetKind'];
       }>;
-      const admitProject = async ({ projectTarget, withoutFolder, executionTargetKind, accountId, signal }:
+      const admitProject = async ({ projectTarget, repositorySource, withoutFolder, executionTargetKind, accountId, signal }:
         AdmitProjectInput): ReturnType<typeof admitWorkflowProjectWorkspace> => {
         const { admitWorkflowProjectWorkspace } = await import("@/daemon/workflows/resolveWorkflowWorkspace");
         const placement = projectTarget.sessionPlacement;
-        if (!projectTarget.workspaceRefId && placement?.kind !== 'in_place') {
+        if (!projectTarget.workspaceRefId && placement?.kind !== 'in_place' && !repositorySource) {
           return await admitWorkflowProjectWorkspace({ projectTarget, withoutFolder, executionTargetKind, signal,
             currentServerProfileId: projectHomeId, resolveCurrentServerId: resolveProjectHomeIdentity,
             ...(params.resolveWorkflowRequesterFolder ? { resolveRequesterFolder: (work, scope) =>
@@ -656,16 +657,14 @@ export function createCliWorkflowFamily(
         const rows = authorization?.requesterAccountProjection?.projectRequestRows === undefined ? { credentials }
           : { authorization, effectActionId: args.actionId };
         const currentServerId = await resolveProjectHomeIdentity();
+        const { readProjectAccountRows } = await import("@/workspaces/projectAccountRows");
+        const readWorkspaceRefs = async (selection: ProjectAccountRowsSelection) =>
+          (await runWithServerHttpBaseUrl(requester?.serverHttpBaseUrl ?? workflowRunServerHttpBaseUrl,
+            () => readProjectAccountRows({ ...rows, serverId: params.serverId ?? projectHomeId, signal, selection }))).workspaceRefs;
         return await admitWorkflowProjectWorkspace({ projectTarget, executionTargetKind, accountId, currentServerId, signal,
           currentServerProfileId: projectHomeId,
-          resolveWorkspaceRef: async id => {
-            const { readProjectAccountRows } = await import("@/workspaces/projectAccountRows");
-            const { workspaceRefs } = await runWithServerHttpBaseUrl(requester?.serverHttpBaseUrl ?? workflowRunServerHttpBaseUrl,
-              () => readProjectAccountRows({ ...rows, serverId: params.serverId ?? projectHomeId, signal,
-                selection: { key: { kind: 'workspace-ref', serverId: currentServerId, id } },
-              }));
-            return workspaceRefs[0] ?? null;
-          },
+          resolveWorkspaceRef: async id => (await readWorkspaceRefs({ key: { kind: 'workspace-ref', serverId: currentServerId, id } }))[0] ?? null,
+          ...(repositorySource ? { readRepositoryWorkspaceRefs: () => readWorkspaceRefs({ kinds: ['workspace-ref'], serverId: currentServerId }) } : {}),
           restoreManagedWorkspaceSource: async (workspace, scopeSignal) => await params.restoreManagedWorkflowWorkspaceSource?.({
             workspace, requesterAccountId: accountId, signal: scopeSignal,
           }) ?? null,

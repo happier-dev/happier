@@ -21,6 +21,7 @@ import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/cr
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { matchesAcceptedManagedWorkspaceRef } from '@/workspaces/acceptedManagedWorkspace';
+import { resolveWorkspaceRefForMachineRoot } from '@/workspaces/workspaceRefsV1';
 import { resolveSessionTargetWorkspace } from '@/daemon/sessions/sessionTargetWorkspaces';
 import { readManagedWorkspaceFailureCode } from '@/workspaces/source/managedWorkspaceFailure';
 import {
@@ -288,6 +289,7 @@ export async function admitWorkflowProjectWorkspace(input: Readonly<{
   restoreManagedWorkspaceSource?: RestoreManagedWorkflowWorkspaceSource;
   signal?: AbortSignal;
   resolveWorkspaceRef?: (workspaceRefId: string) => WorkspaceRefV1 | null | Promise<WorkspaceRefV1 | null>;
+  readRepositoryWorkspaceRefs?: () => Promise<readonly WorkspaceRefV1[]>;
   resolveRequesterFolder?: ResolveWorkflowRequesterFolder;
   copyScheduledProjectFiles?: CopyScheduledProjectFiles;
   /** Files from the preset which supplied this Run's computer, when the claim can open them. */
@@ -354,8 +356,21 @@ export async function admitWorkflowProjectWorkspace(input: Readonly<{
   if (!normalizedTarget) return directoryUnavailable;
   const requestedPlacement = normalizedTarget.sessionPlacement;
   const requestedManaged = requestedPlacement?.kind === 'in_place' ? requestedPlacement.workspace : undefined;
-  const refId = requestedManaged?.workspaceId ?? normalizedTarget.workspaceRefId;
-  const workspaceRef = refId ? await input.resolveWorkspaceRef?.(refId) ?? null : null;
+  const explicitRefId = requestedManaged?.workspaceId ?? normalizedTarget.workspaceRefId;
+  const inspectLocation = input.inspectLocation ?? inspectWorkflowWorkspaceLocation;
+  const repositoryLocation = !explicitRefId && input.readRepositoryWorkspaceRefs && input.currentServerId
+    ? await Promise.all([
+      inspectLocation({ candidatePath: normalizedTarget.directory, signal: input.signal }),
+      input.readRepositoryWorkspaceRefs(),
+    ]) : undefined;
+  const workspaceRef = explicitRefId ? await input.resolveWorkspaceRef?.(explicitRefId) ?? null
+    : repositoryLocation ? resolveWorkspaceRefForMachineRoot(repositoryLocation[1], {
+      serverId: input.currentServerId,
+      machineId: normalizedTarget.machineId,
+      rootPath: repositoryLocation[0]?.inspection.rootPath ?? normalizedTarget.directory,
+    }) : null;
+  if (!explicitRefId && input.readRepositoryWorkspaceRefs && !workspaceRef) return directoryUnavailable;
+  const refId = explicitRefId ?? workspaceRef?.id;
   // A Project-launched Run can name the checkout by its signed Account row id.
   const selectedAddress = requestedPlacement === undefined && workspaceRef ? workspaceAddressFromRefV2(workspaceRef) : undefined;
   const managed = requestedManaged ?? (selectedAddress?.kind === 'managed' ? selectedAddress : undefined);
@@ -400,7 +415,7 @@ export async function admitWorkflowProjectWorkspace(input: Readonly<{
     } else if (!await pathIsDirectory(target.directory)) {
       return directoryUnavailable;
     }
-    const inspected = await (input.inspectLocation ?? inspectWorkflowWorkspaceLocation)({
+    const inspected = repositoryLocation ? repositoryLocation[0] : await inspectLocation({
       candidatePath: target.directory, signal: input.signal,
     });
     if (workspaceRef && (inspected
