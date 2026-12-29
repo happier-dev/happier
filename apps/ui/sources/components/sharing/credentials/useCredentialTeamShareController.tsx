@@ -763,7 +763,7 @@ export function useCredentialTeamShareController(input: Readonly<{
             ? { ...current, confirmingRemove: false, phase: { ...current.phase, saving: 'remove', error: null } } : current);
         const failed = (message: string) => update(key, (current) => current.phase.kind === 'shared'
             ? { ...current, phase: { ...current.phase, saving: null, error: message } } : current);
-        const refused = (failure: { code: string }) => {
+        const refused = (failure: Parameters<typeof credentialDeleteFailureMessage>[0]) => {
             if (failure.code === 'resource_changed') {
                 void refreshAfterConflict(key, shared, t('teams.credentials.edit.conflict'));
                 return;
