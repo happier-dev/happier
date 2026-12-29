@@ -39,6 +39,7 @@ import { repairTeamResourceEnvelopes } from './ops/teams/resourceEnvelopeRepairs
 import { projectSessionMetadataForWire } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
 import { parsePermissionIntentAlias, resolvePermissionIntentFromSessionMetadata } from '@happier-dev/agents';
 import { applyComposerControlAcknowledgementV1, projectComposerOptionsInputV1 } from '@happier-dev/protocol/embed';
+import { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { evaluateApiTokenGrantV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { EMPTY_PROJECT_AUTHORING_SESSION_INPUTS } from '@/sync/store/domains/projectAuthoringSessions';
@@ -776,6 +777,7 @@ import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { clearEmbedMemoryStorage } from '@/sync/domains/state/persistenceStorage';
 import { clearEmbedBrowserRecords } from '@/sync/domains/state/browserRecordStorage';
 import { fetchEmbedSessionApprovalArtifacts } from '@/sync/domains/artifacts/embedSessionApprovalArtifacts';
+import type { ApiTokenActionProof } from '@/sync/ops/actions/apiTokenActionProof';
 import type { ComposerOptionsInputV1 } from '@happier-dev/protocol/embed';
 import { createSessionAttachmentTransferRouting, type SessionAttachmentTransferContext } from '@/sync/domains/transfers/runtime/transferRuntime/families/sessionAttachmentTransfers';
 import { isSessionContentReadable, isSessionContentUnsettled, readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
@@ -3086,7 +3088,8 @@ class Sync {
                         || url.pathname === `/v1/sessions/${sessionPath}/turns`
                         || url.pathname === '/v2/changes' && url.searchParams.get('sessionId') === embedOptions.scope.sessionId)
                     || (url.pathname === `/v2/sessions/${sessionPath}/pending` || url.pathname.startsWith(`/v2/sessions/${sessionPath}/pending/`))
-                    || method === 'POST' && /^\/v1\/actions\/[^/]+$/.test(url.pathname)
+                    || method === 'POST' && (/^\/v1\/actions\/[^/]+$/.test(url.pathname)
+                        || embedOptions.actionProof !== undefined && url.pathname === ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1)
                 );
                 if (!permitted) throw new Error('Request is outside the embed Session corridor');
                 const observe = (response: Response) => {
@@ -3318,7 +3321,7 @@ class Sync {
         const revision = this.serverScopeGeneration;
         const isCurrent = () => this.embedSessionScope === scope && scope.isCurrent();
         return { serverId: scope.endpointUrl, accountId: scope.accountId, sessionId: scope.scope.sessionId,
-            accountMode: scope.accountMode,
+            accountMode: scope.accountMode, actionProof: scope.actionProof,
             credentials, request: scope.request,
             revision, isCurrent,
             onActionAcknowledged: (actionId: string, result: unknown) => {
@@ -18072,6 +18075,8 @@ export type SyncEmbedSessionOptions = Readonly<{
     accountMode?: 'plain' | 'e2ee';
     sessionKey?: string | null;
     composerOptionsGrant?: ApiTokenGrantV1 | null;
+    composerOptionsInput?: ComposerOptionsInputV1;
+    actionProof?: ApiTokenActionProof;
     isCurrent: () => boolean;
     onCredentialRejected?: () => void;
 }>;

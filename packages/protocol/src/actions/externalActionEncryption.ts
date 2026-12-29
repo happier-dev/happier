@@ -529,8 +529,8 @@ export function openLimitedApiTokenRequestV1(params: Omit<Parameters<typeof open
   computer: Readonly<{ machineId: string; installationId: string }>;
   homeGrant: ApiTokenGrantV1;
   nowMs: number;
-}>): Readonly<{ request: OpenedExternalActionRequestV2; sessionDataKey?: Uint8Array }> & LimitedApiTokenRecipientV1 | 'rules_changed' | 'maker_rules_changed' | null {
-  let admitted: LimitedApiTokenRecipientV1 & Readonly<{ sessionDataKey?: Uint8Array }> | undefined;
+}>): Readonly<{ request: OpenedExternalActionRequestV2; sessionDataKey?: Uint8Array; verifiedChild?: true }> & LimitedApiTokenRecipientV1 | 'rules_changed' | 'maker_rules_changed' | null {
+  let admitted: LimitedApiTokenRecipientV1 & Readonly<{ sessionDataKey?: Uint8Array; verifiedChild?: true }> | undefined;
   let rulesChanged: 'rules_changed' | 'maker_rules_changed' | undefined;
   const { binding, computer } = params;
   const ended = (expiresAt: string | null) => expiresAt !== null && Date.parse(expiresAt) <= params.nowMs;
@@ -554,6 +554,7 @@ export function openLimitedApiTokenRequestV1(params: Omit<Parameters<typeof open
       if (rulesChanged) return false;
       admitted = { ...(child?.recipientPublicKey ? { recipientTokenId: child.tokenId, recipientPublicKey: child.recipientPublicKey }
         : { recipientTokenId: allowed.tokenId, recipientPublicKey: allowed.recipientPublicKey }),
+        ...(child ? { verifiedChild: true } : {}),
         ...(proof.sessionDataKey ? { sessionDataKey: decodeBase64(proof.sessionDataKey, 'base64url') } : {}) };
       return true;
     } });

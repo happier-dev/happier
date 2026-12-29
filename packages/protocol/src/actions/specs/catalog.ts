@@ -1,3 +1,4 @@
+import { ComposerOptionsInputV1Schema, SESSION_COMPOSER_OPTIONS_SOURCE_ID_V1 } from '../../embed/embedSessionOptionsV1.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { InputOptionsConsumerV1Schema } from '../../inputs/inputOptionsConsumer.js';
@@ -78,6 +79,7 @@ export const ActionOptionsResolveResultSchema: z.ZodMiniObject<{
   fieldPath: z.ZodMiniNullable<z.ZodMiniString<string>>;
   optionsSourceId: z.ZodMiniNullable<z.ZodMiniString<string>>;
   options: z.ZodMiniReadonly<z.ZodMiniArray<typeof ActionInputOptionSchema>>;
+  composerOptionsInput: z.ZodMiniOptional<typeof ComposerOptionsInputV1Schema>;
   teamCatalogFailureCause: z.ZodMiniOptional<typeof ActionFailureCauseV1Schema>;
   nextCursor: z.ZodMiniOptional<z.ZodMiniString<string>>;
   emptyAction: z.ZodMiniOptional<typeof InputOptionsEmptyActionSchema>;
@@ -97,6 +99,7 @@ export const ActionOptionsResolveResultSchema: z.ZodMiniObject<{
   fieldPath: z.nullable(z.string().check(z.minLength(1))),
   optionsSourceId: z.nullable(z.string().check(z.minLength(1))),
   options: z.readonly(z.array(ActionInputOptionSchema)),
+  composerOptionsInput: z.optional(ComposerOptionsInputV1Schema),
   teamCatalogFailureCause: z.optional(ActionFailureCauseV1Schema),
   nextCursor: z.optional(z.string()),
   emptyAction: z.optional(InputOptionsEmptyActionSchema),
@@ -117,6 +120,9 @@ export const ActionOptionsResolveResultSchema: z.ZodMiniObject<{
     && (value.optionsSourceId !== 'machines.setup.software.available'
       || value.machineRecipeDetails.some(entry => entry.definition.software !== true))) {
     ctx.addIssue({ code: 'custom', path: ['machineRecipeDetails'], message: 'Recipe details belong to an exact Machine recipe or software selection' });
+  }
+  if (value.composerOptionsInput !== undefined && value.optionsSourceId !== SESSION_COMPOSER_OPTIONS_SOURCE_ID_V1) {
+    ctx.addIssue({ code: 'custom', path: ['composerOptionsInput'], message: 'Composer choices belong to a Session' });
   }
   if (value.executionRunDetails !== undefined && value.optionsSourceId !== EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID) {
     ctx.addIssue({ code: 'custom', path: ['executionRunDetails'], message: 'Run details belong to the execution Run choices' });

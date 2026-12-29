@@ -66,8 +66,9 @@ export function EmbedSessionViewport() {
     }, [snapshot.credential, snapshot.self, snapshot.presentationTargetKind, snapshot.creationConfig,
         snapshot.displayedSessionId, snapshot.requestedSessionId, onCreate, onPresented]);
     const presentation = React.useMemo<SessionViewEmbeddedPresentation>(
-        () => buildEmbedSessionPresentation({ phase: snapshot.phase, self: snapshot.self, ui: snapshot.ui, reconnecting: snapshot.reconnecting }),
-        [snapshot.phase, snapshot.self, snapshot.ui, snapshot.reconnecting],
+        () => buildEmbedSessionPresentation({ phase: snapshot.phase, self: snapshot.self, ui: snapshot.ui,
+            reconnecting: snapshot.reconnecting, hasSessionComposerOptions: snapshot.hasSessionComposerOptions }),
+        [snapshot.phase, snapshot.self, snapshot.ui, snapshot.reconnecting, snapshot.hasSessionComposerOptions],
     );
 
     // Preview supplies its read-only transcript in the nested route and never admits a credential.

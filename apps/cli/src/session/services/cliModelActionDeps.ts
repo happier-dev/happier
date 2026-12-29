@@ -1,3 +1,5 @@
+import { SESSION_MODEL_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { readOwnEmbedComposerCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import type { CliActionDepsParams } from '../actions/cliActionDeps/types';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import type { SetSessionModelResult } from '@/session/services/setSessionModel';
@@ -60,9 +62,14 @@ export function createCliSessionModelActionDeps(
       return SessionModelTransitionResultV1Schema.parse(transition);
     },
     sessionModelSet: async ({ context, callerInputConstraints, sessionId, modelId, providerConnectionId, modelSelection, connectedAccountBinding, teamCredentialModel, teamVisibilityGrantConsent, captureBefore, expected, applyTiming }) => {
-      const credentials = params.credentials;
+      const authorization = context?.externalActionExecutionAuthorization;
+      const embedCredentials = readOwnEmbedComposerCredentials(authorization, SESSION_MODEL_SET_ACTION_ID_V1, sessionId, params.credentials);
+      const credentials = embedCredentials ?? params.credentials;
       if (!credentials) {
         return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+      }
+      if (embedCredentials && (connectedAccountBinding || teamCredentialModel || teamVisibilityGrantConsent || captureBefore || expected)) {
+        return { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' };
       }
       const normalizedModelId = readNonBlankOpaqueIdentifier(modelId);
       if (!normalizedModelId && modelSelection === undefined && teamCredentialModel === undefined) {
@@ -85,7 +92,8 @@ export function createCliSessionModelActionDeps(
         ...(captureBefore !== undefined ? { captureBefore } : {}),
         ...(expected ? { expected } : {}),
         ...(normalizedModelId ? { modelId: normalizedModelId } : {}),
-        ...(providerConnectionId !== undefined ? { providerConnectionId } : {}),
+        ...(providerConnectionId !== undefined ? { providerConnectionId } : embedCredentials ? { providerConnectionId: null } : {}),
+        ...(embedCredentials && authorization ? { expectedSessionAddress: { sessionId, serverId: authorization.binding.serverIdentityId } } : {}),
         ...(modelSelection !== undefined ? { modelSelection } : {}),
         ...(connectedAccountBinding !== undefined ? { connectedAccountBinding } : {}),
         ...(teamCredentialModel !== undefined ? { teamCredentialModel } : {}),

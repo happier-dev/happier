@@ -635,6 +635,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   let tokenContentAccessSource: Parameters<typeof retainApiTokenDeploymentContentAccess>[2];
   let openedOwnTransport: Parameters<typeof admitOwnAccountAction>[0]['opened'];
   let limitedToken: ProvenOwnLimitedToken | undefined;
+  let ownEmbedComposerEncryption: NonNullable<StoredCredentials['encryption']> | undefined;
   let openedByRunnerSession = false;
   let hasProtectedLogsOperands = false;
   let logsOperands: Pick<NonNullable<ReturnType<typeof openExternalActionRequestV2>>, 'resourceContinuation' | 'machineServiceLogsGeneration'> = {};
@@ -731,6 +732,10 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       }
       limitedToken = proven;
       invocationSessionKey = proven.sessionDataKey;
+      if (proven.verifiedChild && proven.sessionDataKey && input.receivingCustody.kind === 'account'
+        && resolveEncryption === input.resolveEncryption && executionAuthorization.data.binding.accountId === input.currentAccountId) {
+        ownEmbedComposerEncryption = encryption.accountContentEncryption ?? undefined;
+      }
     }
     const strictOpen: { phase?: StrictOpenPhase } = {};
     const opened = limitedToken?.request ?? timeApprovalPhaseSync('approval.external.request_open', () => openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: request, binding, material: encryption.material,
@@ -1425,6 +1430,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
         { ...(tokenAccountProjection === 'metadata' || invocationSessionKey || (limitedToken && tokenAccountProjection !== 'required') ? { metadataOnly: true as const } : {}),
           ...(limitedToken ? { limitedToken } : {}),
           ...(invocationSessionKey ? { exactSessionKey: invocationSessionKey } : {}),
+          ...(ownEmbedComposerEncryption ? { localEmbedComposerEncryption: ownEmbedComposerEncryption } : {}),
           ...(ownAccountAdmission ? { openedOwnAccountRoot: ownAccountAdmission } : {}) });
     } catch (error) {
       homeRefusal = error instanceof PairingContentRelinkRequiredError

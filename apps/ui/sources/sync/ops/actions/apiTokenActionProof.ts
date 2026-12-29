@@ -20,6 +20,7 @@ export type ApiTokenActionProof = Readonly<{
     permissionPublicKey: string;
     accountId: string;
     tokenId: string;
+    readSessionDataKey?: () => Uint8Array | null;
 }>;
 
 /** One sealed and signed call. Null when the owner's statement doesn't cover it or can't be read. */
@@ -38,14 +39,21 @@ export async function sealProvenApiTokenAction(params: Readonly<{
         ? projectApiTokenSessionSpawnAdmissionV1(admitSessionSpawnNewTargetedAuthoringInputV2(SessionSpawnNewMachineActionInputV2Schema.parse({
             ...input as object, executionTarget: { serverId: owner.serverIdentityId, machineId: target.machineId } }))) : undefined;
     const { secretKey } = deriveApiTokenProofKeyPairV1(proof.secret);
+    let sessionDataKey: Uint8Array | null = null;
     try {
+        if (target.kind === 'session') {
+            sessionDataKey = proof.readSessionDataKey?.() ?? null;
+            if (!sessionDataKey) return null;
+        }
         const sealed = await sealLimitedApiTokenRequestV1({ binding, input, recipientBinding: owner.embedSessionRecipientBinding,
             childStatement: proof.statement, permissionPublicKey: proof.permissionPublicKey, proofSecretKey: secretKey,
             projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
-            ...(sessionSpawnAdmission ? { sessionSpawnAdmission } : {}), nowMs: Date.now(), randomBytes: getRandomBytes });
+            ...(sessionSpawnAdmission ? { sessionSpawnAdmission } : {}),
+            ...(sessionDataKey ? { sessionDataKey } : {}), nowMs: Date.now(), randomBytes: getRandomBytes });
         return sealed && { requestId, envelope: sealed.envelope,
             open: raw => openExternalActionResponseV2({ envelope: raw, binding, request: sealed.envelope, material: sealed.material }) };
     } finally {
+        sessionDataKey?.fill(0);
         secretKey.fill(0);
     }
 }

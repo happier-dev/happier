@@ -59,7 +59,7 @@ describe('embed session presentation', () => {
             .toMatchObject({ modelPicker: true, modelSelectionGranted: true, permissionModePicker: ['default', 'read-only'] });
 
         const presentation = buildEmbedSessionPresentation({ phase: 'ready',
-            self: { ...selfWith(access), accountEncryptionMode: 'e2ee' }, ui: {} });
+            self: { ...selfWith(access), accountEncryptionMode: 'e2ee' }, ui: {}, hasSessionComposerOptions: true });
         const record = buildOutgoingUserTextRecord({
             text: 'Continue', agentId: 'codex', permissionMode: 'default', settings: {}, session: {},
             allowedModels: presentation.allowedModels, allowedPermissionModes: presentation.permissionModePicker,
@@ -68,6 +68,6 @@ describe('embed session presentation', () => {
         expect(record.meta).not.toHaveProperty('permissionMode');
         expect(record.meta).not.toHaveProperty('model');
         expect(readSessionMessageModelSelectionV1(record.meta).status).toBe('absent');
-        expect(presentation).toMatchObject({ modelPicker: false, modelSelectionGranted: false, permissionModePicker: null });
+        expect(presentation).toMatchObject({ modelPicker: true, modelSelectionGranted: true, permissionModePicker: ['default', 'read-only'] });
     });
 });

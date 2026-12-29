@@ -1,10 +1,11 @@
-import type { ActionId } from './actionIds.js';
+import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, type ActionId } from './actionIds.js';
 import { getActionSpec } from './actionSpecs.js';
 import { SPAWN_CAPABILITIES_PREVIEW_ACTION_ID_V1 } from './sessionCapabilitiesActionIdsV1.js';
 import { resolveSpawnCapabilitiesPreviewPlacementV1 } from './specs/sessionCapabilities.js';
 import type { ExternalActionTargetV1 } from './externalActionApi.js';
 import { callerInputSchema } from './executor/callerInput.js';
 import type { ActionExecutorContext } from './executor/types.js';
+import { isSessionComposerOptionsRequestV1 } from '../embed/embedSessionOptionsV1.js';
 import { isProjectFiniteActionIdV1 } from './projectActionIdsV1.js';
 import { readLocalServiceControlActionRequest } from './specs/localServices.js';
 import { MACHINE_PROCESSES_ACTION_IDS } from './specs/machineProcessesActionIdsV1.js';
@@ -77,8 +78,9 @@ export function readExternalActionSessionSelectionV1(
   return {
     kind: 'exact',
     target: { kind: 'session', sessionId },
-    // The metadata effect can bind an exact Session while executing at Account placement.
-    bindsEnvelopeSession: isSessionStateFieldActionId(actionId),
+    // A Session metadata effect or composer read can bind a Session from another placement.
+    bindsEnvelopeSession: isSessionStateFieldActionId(actionId)
+      || actionId === ACTION_OPTIONS_RESOLVE_ACTION_ID_V1 && isSessionComposerOptionsRequestV1(input),
   };
 }
 

@@ -277,6 +277,7 @@ export async function setSessionModel(params: Readonly<{
   /** Retained for caller compatibility; ordering is assigned by the owning CAS/RPC. */
   updatedAt?: number;
   serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
+  expectedSessionAddress?: Parameters<typeof resolveSessionTransportContext>[0]['expectedSessionAddress'];
   callerInputConstraints?: CallerInputConstraintsV1;
   externalAction?: Parameters<typeof callSessionRpc>[0]['externalAction'];
   resolveAuthorizationHeaders?: (request: Readonly<{
@@ -289,6 +290,7 @@ export async function setSessionModel(params: Readonly<{
     reason: 'session-control',
     credentials: params.credentials,
     idOrPrefix: params.idOrPrefix,
+    ...(params.expectedSessionAddress ? { expectedSessionAddress: params.expectedSessionAddress } : {}),
     ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
     ...(params.serverFeaturesSnapshot ? { serverFeaturesSnapshot: params.serverFeaturesSnapshot } : {}),
   });

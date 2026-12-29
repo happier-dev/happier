@@ -74,8 +74,9 @@ iframe URL or persistent browser storage.
 
 `getCredential` receives the frame's `embedPublicKey`, an optional `sessionId`
 and a refresh `reason`. Your backend returns `token`, `expiresAt` and, for an
-encrypted Session, the sealed `sessionKey`. For a new chat on an account with end-to-end
-encryption it returns `proof` as well. Pass both on unchanged. Keep the SDK result's
+encrypted Session, the sealed `sessionKey`. For encrypted new chats and encrypted
+Sessions whose grant permits model or permission changes, it also returns `proof`.
+Pass both on unchanged. Keep the SDK result's
 `tokenId` on the backend; do not forward it as an extra credential field because
 the bridge validates a strict schema.
 
@@ -199,13 +200,12 @@ Model and permission-mode restrictions are enforced, not just hidden. With
 upload, preview and retry use the Session-bound transfer path; arbitrary workspace
 and generated-file downloads are outside v1.
 
-On an account with end-to-end encryption, the frame offers no model or permission-mode
-control: the Session keeps what you chose in Happier. If that is a mode the embed doesn't
-allow, visitors' messages are refused and they read why. Otherwise, the
-frame can show the current permission mode only when its child grant allows
-`session.permission_mode.set`, and the current model only when it allows
-`session.model.set`. It shows its own acknowledged changes. Changes made in
-another client appear when the credential is renewed or the frame reloads.
+The frame shows the current model and permission mode when its Session grant allows
+`session.model.set` and `session.permission_mode.set`, respectively. The grant limits
+which choices the visitor can make. For an encrypted Account, the owner's computer
+supplies the choices over the Embed's signed, encrypted connection. The frame
+shows its acknowledged changes. Changes made in another client appear when the
+credential is renewed or the frame reloads.
 
 Opening the OS file picker inside a standalone third-party embed is an explicit
 Action-parity exclusion: choosing local files remains a human UI interaction.

@@ -348,11 +348,11 @@ describe('Settings → Embeds detail (create, real token controller)', () => {
         await until(() => expect(harness.controller.getState().encryptionAvailability).toBe('plain'));
         expect(screen.findByTestId('settings-embed-sessions-switch')?.props.disabled).toBe(true);
     }, 180_000);
-    it('keeps permission modes available on encrypted Embeds without offering model changes', async () => {
-        const harness = await createApiTokenSettingsControllerHarness({ mode: 'e2ee' });
+    it.each(['plain', 'e2ee'] as const)('offers model and permission controls for a new %s Embed', async (mode) => {
+        const harness = await createApiTokenSettingsControllerHarness({ mode });
         const screen = await renderCreate(harness);
-        await until(() => expect(harness.controller.getState().encryptionAvailability).toBe('ready'));
-        expect(screen.findByTestId('settings-embed-change-model-switch')).toBeNull();
+        await until(() => expect(harness.controller.getState().encryptionAvailability).toBe(mode === 'plain' ? 'plain' : 'ready'));
+        expect(screen.findByTestId('settings-embed-change-model-switch')).toBeTruthy();
         expect(screen.findByTestId('settings-embed-permission-modes')).toBeTruthy();
     });
 

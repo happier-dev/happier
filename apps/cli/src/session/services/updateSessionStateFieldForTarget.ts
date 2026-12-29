@@ -86,6 +86,7 @@ export async function updateSessionStateFieldForTarget<F extends SessionStateFie
   }>) => Readonly<Record<string, string>> | null;
   prepareOwnerCopyWithAccountSignIn?: true;
   idOrPrefix: string;
+  expectedSessionId?: string;
   fieldId: F;
   value: SessionStateFieldWriteValue<F>;
   metadataReason: string;
@@ -117,6 +118,7 @@ export async function updateSessionStateFieldForTarget<F extends SessionStateFie
               : {}),
             prepareOwnerCopyWithAccountSignIn: params.prepareOwnerCopyWithAccountSignIn,
             idOrPrefix: sessionId,
+            ...(params.expectedSessionId ? { expectedSessionId: params.expectedSessionId } : {}),
             updater: (metadata, context) => {
               params.checkMetadata?.(metadata);
               return updater(metadata, context?.metadataRevision);

@@ -1,3 +1,4 @@
+import { SESSION_MODEL_SET_ACTION_ID_V1, SESSION_PERMISSION_MODE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import { isManagedControllerCodecActionV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -177,6 +178,10 @@ export function readOwnAccountTelemetryArtifact(input: Readonly<{
 }
 
 const requesterTokenSessionKey = Symbol('requesterTokenSessionKey');
+const ownEmbedComposerEncryption = Symbol('ownEmbedComposerEncryption');
+
+type EmbedComposerAction = typeof ACTION_OPTIONS_RESOLVE_ACTION_ID_V1
+  | typeof SESSION_MODEL_SET_ACTION_ID_V1 | typeof SESSION_PERMISSION_MODE_SET_ACTION_ID_V1;
 const retainRequesterTokenProjection = Symbol('retainRequesterTokenProjection');
 const requesterTokenHttpProjection = Symbol('requesterTokenHttpProjection');
 const readRequesterTokenCurrentness = Symbol('readRequesterTokenCurrentness');
@@ -191,6 +196,7 @@ type TokenProjection = ExternalActionRequesterAccountProjectionV1 & {
   [requesterAccountMaterial]?: AccountScopedCryptoMaterialSnapshotV1;
   [requesterTokenStorage]?: StoredCredentials;
   [requesterTokenSessionKey]?: Uint8Array;
+  [ownEmbedComposerEncryption]?: NonNullable<StoredCredentials['encryption']>;
   [retainRequesterTokenProjection]?: () => (() => Promise<void>) | undefined;
   [requesterTokenHttpProjection]?: NonNullable<ExternalActionExecutionAuthorizationV1['requesterHttpProjection']>;
   [readRequesterTokenCurrentness]?: () => Promise<RequesterAccountProjectionCurrentness>;
@@ -408,6 +414,23 @@ export function readRequesterApiTokenExactSessionMaterial(
     ? { sessionId, material: { mode: 'e2ee', dataEncryptionKey }, proof: 'stored_metadata' } : undefined;
 }
 
+/** The owner's local effect on a grant-authorized Session. Home still sees only
+ * the signed requester, and the general requester projection still lacks Account keys. */
+export function readOwnEmbedComposerCredentials(
+  authorization: ExternalActionExecutionAuthorizationV1 | undefined,
+  actionId: EmbedComposerAction,
+  sessionId: string,
+  credentials: StoredCredentials | undefined | null,
+) {
+  const binding = authorization?.binding;
+  if (!credentials || binding?.actionId !== actionId || binding.target.kind !== 'session'
+    || binding.target.sessionId !== sessionId) return undefined;
+  const encryption = (authorization?.requesterAccountProjection as TokenProjection | undefined)?.[ownEmbedComposerEncryption];
+  if (!encryption) return undefined;
+  const { encryptionUnavailable: _unavailable, ...signIn } = credentials;
+  return { ...signIn, encryption };
+}
+
 /** Set only for a proven limited token: who receives copies of its Sessions' keys, itself or the Embed that made it. */
 export function readProvenLimitedApiToken(authorization: ExternalActionExecutionAuthorizationV1 | undefined) {
   return (authorization?.requesterAccountProjection as TokenProjection | undefined)?.[requesterLimitedTokenRecipient];
@@ -420,6 +443,7 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
     metadataOnly?: true; exactSessionKey?: Uint8Array;
     openedOwnAccountRoot?: OpenedOwnApiTokenAccountRoot;
     limitedToken?: ProvenOwnLimitedToken;
+    localEmbedComposerEncryption?: NonNullable<StoredCredentials['encryption']>;
   }>,
 ): Promise<Readonly<{ dispose(): void }> | null> {
   const root = authorization.binding;
@@ -447,13 +471,14 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
   let snapshot: AccountScopedCryptoMaterialSnapshotV1 | undefined;
   let retained = false;
   let exactSessionKey: Uint8Array | undefined;
+  let embedComposerEncryption: NonNullable<StoredCredentials['encryption']> | undefined;
   // Every key here is this invocation's own copy.
   const dispose = () => {
     live = false;
     key?.fill(0);
     contentRoot?.fill(0);
     exactSessionKey?.fill(0);
-    for (const owned of [encryption, material, snapshot?.material]) {
+    for (const owned of [encryption, material, snapshot?.material, embedComposerEncryption]) {
       for (const value of Object.values(owned ?? {})) if (value instanceof Uint8Array) value.fill(0);
     }
   };
@@ -603,6 +628,12 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
       const { recipientTokenId: tokenId, recipientPublicKey } = options.limitedToken;
       const recipient = Object.freeze({ tokenId, recipientPublicKey });
       Object.defineProperty(projection, requesterLimitedTokenRecipient, { get: () => live ? recipient : undefined, enumerable: false });
+    }
+    if (options?.localEmbedComposerEncryption && options.limitedToken?.verifiedChild && options.limitedToken.sessionDataKey
+      && root.target.kind === 'session' && (root.actionId === ACTION_OPTIONS_RESOLVE_ACTION_ID_V1
+        || root.actionId === SESSION_MODEL_SET_ACTION_ID_V1 || root.actionId === SESSION_PERMISSION_MODE_SET_ACTION_ID_V1)) {
+      embedComposerEncryption = structuredClone(options.localEmbedComposerEncryption);
+      Object.defineProperty(projection, ownEmbedComposerEncryption, { get: () => live ? embedComposerEncryption : undefined, enumerable: false });
     }
     if (options?.exactSessionKey) {
       exactSessionKey = options.exactSessionKey.slice();

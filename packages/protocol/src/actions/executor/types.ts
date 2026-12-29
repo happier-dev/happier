@@ -3539,6 +3539,8 @@ export type ActionExecutorDeps = Readonly<{
   sessionConfigOptionChoices?: (args: Readonly<{ sessionId: string; machineId: string; serverId: string | null }>, context: ActionExecutorContext) => Promise<unknown>;
   sessionConnectedServicesAuthSet?: (args: SessionConnectedServiceAuthSwitchRpcParams & Readonly<{ machineId: string; serverId?: string | null }>, context: ActionExecutorContext) => Promise<unknown>;
   sessionConnectedServicesAuthOptions?: (args: Readonly<{ sessionId: string; machineId: string; serverId?: string | null }>, context: ActionExecutorContext) => Promise<unknown>;
+  readSessionComposerMetadata?: (session: Readonly<{ sessionId: string; serverId: string }>,
+    context: ActionExecutorContext) => Promise<ActionExecuteFailure | Readonly<{ ok: true; result: unknown }>>;
   sessionModesList?: (args: Readonly<{ sessionId: string }>) => Promise<unknown>;
 
   // Voice panel targeting + session query tools

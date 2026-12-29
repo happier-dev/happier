@@ -6674,18 +6674,21 @@ function isSessionAgentTransitionRpcPurpose(binding: ExternalActionExecutionAuth
     return params.sessionId === sessionId && (stop || params.type === 'resume-session');
 }
 
-/** Metadata writers, including permission intent, spend only their exact Session codec/tuple phases. */
+/** A signed metadata action can read its Session. Only a writer may patch its tuple. */
 function isSessionStateFieldActionHttpPurpose(verified: VerifiedSignedChildRequest,
     proof: ExternalActionExecutionRequestProof): boolean {
     const ownWriter = (isSessionStateFieldActionId(verified.binding.actionId) || verified.binding.actionId === 'session.permission_mode.set')
         && verified.effectActionId === verified.binding.actionId;
-    if (!ownWriter && !verified.signedChildPurpose.sibling.memoryAttachment || verified.target.kind !== 'session') return false;
+    const writer = ownWriter || verified.signedChildPurpose.sibling.memoryAttachment;
+    const composerOptionsReader = isTargetRestrictedTokenBinding(verified.binding)
+        && verified.binding.actionId === ACTION_OPTIONS_RESOLVE_ACTION_ID_V1 && verified.effectActionId === verified.binding.actionId;
+    if ((!writer && !composerOptionsReader) || verified.target.kind !== 'session') return false;
     const sessionPath = `/v2/sessions/${encodeURIComponent(verified.target.sessionId)}`;
     if (proof.method.toUpperCase() === 'GET' && proof.body === undefined) {
         return isAccountEncryptionCurrentnessHttpRead(proof)
             || proof.path === sessionPath || proof.path === `${sessionPath}?accessProjectionVersion=1`;
     }
-    return proof.method.toUpperCase() === 'PATCH' && proof.path === sessionPath
+    return writer && proof.method.toUpperCase() === 'PATCH' && proof.path === sessionPath
         && SessionMetadataTuplePatchV1Schema.safeParse(proof.body).success;
 }
 

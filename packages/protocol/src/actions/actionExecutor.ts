@@ -1,4 +1,5 @@
 import { ProjectStarterCreateInputV1Schema } from '../projects/starters/createV1.js';
+import { SESSION_COMPOSER_OPTIONS_SOURCE_ID_V1, isSessionComposerOptionsRequestV1, projectComposerOptionsInputV1 } from '../embed/embedSessionOptionsV1.js';
 import { PROMPT_DOC_ARTIFACT_KIND_V2 } from '../artifacts/artifactKindV1.js';
 import { adoptStoreWorkflow, checkStoreCopyUpdate, readStoreCopyWorkflowVersion, applyStoreCopyWorkflowUpdate, type WorkflowStorePorts } from './executor/workflowStoreActions.js';
 import { readShownProviderAddressChangeV1 } from '../providers/connections/endpointPolicyReviewV1.js';
@@ -8,7 +9,7 @@ import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '../registries/registryActions
 import { REGISTRY_ITEMS_READ_ACTION_ID_V1, REGISTRY_UPDATES_CHECK_ACTION_ID_V1 } from '../registries/registryActionIdsV1.js';
 import { readStoreArtifactCopyLineageV1 } from '../registries/registryCopyLineageV1.js';
 import { isRegistryVersionUpdateV1 } from '../registries/registryUpstreamV1.js';
-import { ACTION_ID_FAMILIES_V1, STORE_ADOPT_ACTION_ID_V1, WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from './actionIds.js';
+import { ACTION_ID_FAMILIES_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, STORE_ADOPT_ACTION_ID_V1, WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from './actionIds.js';
 import { EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, MANAGED_SESSION_HOOKS_ACTION_ID_V1, PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1, SERVERS_LIST_ACTION_ID_V1, isCrewRowRunActionV1 } from './actionIds.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
 import { USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_DISCOVER_ACTION_ID } from '../usage/usageSourcesActionIdsV1.js';
@@ -8922,7 +8923,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           };
 
           const discoveryGrant = ctx.externalActionCredential?.grant;
-          if (discoveryGrant && discoveryGrant.actions !== null && directOptionsSourceId
+          const binding = ctx.externalActionExecutionAuthorization?.binding;
+          const composerGrant = data.consumer === undefined
+            && binding?.actionId === ACTION_OPTIONS_RESOLVE_ACTION_ID_V1 && binding.target.kind === 'session'
+            && isSessionComposerOptionsRequestV1({ actionId: actionIdRaw, fieldPath, optionsSourceId: directOptionsSourceId })
+            ? discoveryGrant : undefined;
+          if (discoveryGrant && !composerGrant && discoveryGrant.actions !== null && directOptionsSourceId
             && directOptionsSourceId !== MACHINE_VOLUMES_OPTIONS_SOURCE_ID
             && (!directInputTypeSource || 'hostType' in directInputTypeSource)) {
             const visibleOwner = listActionSpecs().some((candidate) => (
@@ -9026,6 +9032,25 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               ? resolveActionCatalogSurfaceProjection(requestedSpec, 'voice') : requestedSpec, fieldPath);
             if (!field) {
               return actionInputIssueFailure({ code: 'unknown_field', path: ['fieldPath'] });
+            }
+
+            if (composerGrant && binding?.target.kind === 'session') {
+              if (normalizeId(data.sessionId) !== binding.target.sessionId) {
+                return { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied', details: { reason: 'target_not_granted' } };
+              }
+              const read = await deps.readSessionComposerMetadata?.({ sessionId: binding.target.sessionId, serverId: binding.serverIdentityId }, ctx);
+              if (!read) return { ok: false, errorCode: 'unavailable', error: 'unavailable' };
+              if (!read.ok) return read;
+              return {
+                ok: true,
+                result: {
+                  actionId: requestedSpec.id,
+                  fieldPath,
+                  optionsSourceId: SESSION_COMPOSER_OPTIONS_SOURCE_ID_V1,
+                  options: [],
+                  composerOptionsInput: projectComposerOptionsInputV1(read.result, composerGrant),
+                },
+              };
             }
 
             const typedOptions = await resolveTypedFieldOptions(field, requestedSpec.id);

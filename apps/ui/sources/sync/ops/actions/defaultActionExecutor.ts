@@ -63,7 +63,7 @@ import { SESSION_PERMISSION_RESPOND_ACTION_ID_V1 } from '@happier-dev/protocol/a
 import { TurnIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { PENDING_NATIVE_ANSWER_UNSUPPORTED } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
-import { SESSION_PERMISSION_MODE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_MODEL_SET_ACTION_ID_V1, SESSION_PERMISSION_MODE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createThemeActionExecute } from './themeActionDeps';
 import { getThemeTryOnOwner, bindThemeRegistryLifecycle } from '@/theme/profiles/themeTryOnRuntime';
 import { prepareThemeProfileCss } from '@/theme/css/prepareThemeCss';
@@ -8377,7 +8377,7 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
   };
   let unscoped: ReturnType<typeof buildDefaultActionExecutor> | undefined;
   const ordinary = () => unscoped ?? (unscoped = buildDefaultActionExecutor(executorOpts));
-  const apiTokenTransport = async (context?: ActionExecutorContext) => {
+  const apiTokenTransport = async (context?: ActionExecutorContext, actionId?: ActionId) => {
     if (!opts?.apiTokenAction && getCurrentAuth()?.credentialAuthorityKind !== 'api_token') return null;
     const presentation = captureAppActionAutomationPresentation(context);
     if (opts?.apiTokenAction) return { transport: opts.apiTokenAction, presentation };
@@ -8385,6 +8385,8 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
     if (!scoped || !scoped.isCurrent()) throw new Error('action_account_scope_changed');
     const transport: ApiTokenActionTransport = {
       request: scoped.request, target: { kind: 'session', sessionId: scoped.sessionId }, onActionAcknowledged: scoped.onActionAcknowledged,
+      ...(scoped.actionProof && (actionId === SESSION_MODEL_SET_ACTION_ID_V1 || actionId === SESSION_PERMISSION_MODE_SET_ACTION_ID_V1)
+        ? { proof: scoped.actionProof } : {}),
     };
     return { transport, presentation, scoped };
   };
@@ -8421,7 +8423,7 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
       deliverDeploymentInventoryArtifacts, workflowTriggerArmingPreset, newWorkflowTriggerId, debounceRegistryQuery, ...actionContext } = context ?? {};
     const custodyFailure = opts?.filesystemActionDelivery?.actionId === actionId ? null : resolveUiFilesystemTransferCustodyFailure(actionId, input);
     if (custodyFailure) return custodyFailure;
-    const api = await apiTokenTransport(context);
+    const api = await apiTokenTransport(context, actionId);
     if (api) {
       if (actionId === SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 && api.scoped?.accountMode === 'e2ee') {
         const { scoped } = api;
@@ -8500,7 +8502,7 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
       const { openRoute, archiveOperation, reviewedManagedMachine, voiceSpeechSource, ...actionContext } = context ?? {};
       const custodyFailure = opts?.filesystemActionDelivery?.actionId === actionId ? null : resolveUiFilesystemTransferCustodyFailure(actionId, input);
       if (custodyFailure) return { kind: 'settled', result: custodyFailure };
-      const api = await apiTokenTransport(context);
+      const api = await apiTokenTransport(context, actionId);
       if (api) {
         const failure = apiTokenComposerSubmissionFailure(actionId);
         let result: Promise<ActionExecuteResult> | undefined;

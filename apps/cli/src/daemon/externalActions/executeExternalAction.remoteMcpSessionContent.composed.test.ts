@@ -13,9 +13,12 @@ import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { API_TOKEN_FULL_GRANT_V1, AutomationStoredWorkflowDefinitionRecipeV2Schema, WorkflowDefinitionV1Schema, createActionExecutor, signAccountContentKeyBindingV1, type ApiTokenGrantV1 } from '@happier-dev/protocol';
 import { connect as connectSdk } from '@happier-dev/sdk';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { openExternalActionResponseV2, sealLimitedApiTokenRequestV1 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { openReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
-import { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, AccountApiTokenEncryptionAccessResponseV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { createApiTokenEmbedSessionRecipientV1, deriveApiTokenProofKeyPairV1, wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
@@ -232,6 +235,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
   openPage: () => Readonly<{ embedPublicKey: string; open: (sealed: string) => Uint8Array;
     /** Calls the owner's computer the way the page does, with the proof it received. */
     connect: (credential: EmbedCredentialV1) => ReturnType<typeof connectSdk>;
+    executeExisting: (credential: EmbedCredentialV1, actionId: ActionId, input: object) => Promise<ActionExecuteResult | null>;
     /** Puts a message for the fixture's Session in Home's queue. */
     send: (credential: EmbedCredentialV1, text: string) => Promise<Readonly<{ localId: string; status: number; body: string }>>;
     /** Why Home says that message still waits. */
@@ -659,6 +663,28 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
             serverIdentityId, accountId: account.id, contentPublicKey: encodeBase64(account.encryption.publicKey),
             permissionPublicKey: proof.permissionPublicKey, childStatement: proof.statement }));
         },
+        executeExisting: async (credential: EmbedCredentialV1, actionId: ActionId, input: object) => {
+          const { token, proof, sessionKey: deliveredSessionKey } = credential;
+          if (!proof || !deliveredSessionKey) throw new Error('The Page needs a Session credential');
+          const headers = { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), authorization: `Bearer ${token}` };
+          const access = await app.inject({ method: 'POST', url: ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1,
+            headers, payload: {} });
+          expect(access.statusCode, access.body).toBe(200);
+          const { encryptionAccess } = AccountApiTokenEncryptionAccessResponseV1Schema.parse(access.json());
+          if (encryptionAccess?.v !== 3 || !encryptionAccess.embedSessionRecipientBinding) throw new Error('Missing recipient binding');
+          const self = await app.inject({ method: 'GET', url: '/v1/auth/api-tokens/self', headers });
+          expect(self.statusCode, self.body).toBe(200);
+          const binding = { accountId: account.id, serverIdentityId, credentialId: self.json().credentialId,
+            actionId, requestId: randomUUID(), target: { kind: 'session' as const, sessionId: session.id } };
+          const sealed = await sealLimitedApiTokenRequestV1({ binding, input, recipientBinding: encryptionAccess.embedSessionRecipientBinding,
+            sessionDataKey: open(deliveredSessionKey), childStatement: proof.statement, permissionPublicKey: proof.permissionPublicKey,
+            proofSecretKey: deriveApiTokenProofKeyPairV1(open(proof.secret)).secretKey,
+            projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, nowMs: Date.now(), randomBytes });
+          if (!sealed) throw new Error('Could not seal the Page request');
+          const response = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}`, headers, payload: sealed.envelope });
+          if (response.statusCode !== 200) return { ok: false as const, errorCode: response.json().error, error: response.body };
+          return openExternalActionResponseV2({ envelope: response.json(), binding, request: sealed.envelope, material: sealed.material });
+        },
         send: async ({ token, sessionKey: sealed }: EmbedCredentialV1, text: string) => {
           const localId = randomUUID();
           const response = await app.inject({ method: 'POST', url: `/v2/sessions/${session.id}/pending`,
@@ -1034,6 +1060,35 @@ it("wakes an idle chat for a visitor's message, and leaves one its person stoppe
       expect(await readSessionActive()).toBe(true);
     } finally {
       await client.close();
+    }
+  });
+}, 90_000);
+
+it('uses the owner computer for an encrypted Embed’s choices and retains its exact Session scope', async () => {
+  await withRemoteAssistantHome(async ({ permittedSdk, openPage, sessionId, mountSessionRunner }) => {
+    await mountSessionRunner({ acceptInput: true });
+    const config = { ...embedConfig, newChat: null };
+    const grant = buildEmbedParentGrantV1({ send: true, approve: false, changeModel: true,
+      models: null, permissionModes: ['default', 'read-only'], sites: ['https://crm.example'], create: null,
+      targets: { sessions: [sessionId], machines: [] } }, config);
+    const parent = await permittedSdk({ embedConfig: config, grant });
+    const page = openPage();
+    const credential = await parent.embed.createCredential({ sessionId, embedPublicKey: page.embedPublicKey, expiresInSeconds: 900 });
+    const read = () => page.executeExisting(credential, 'action.options.resolve', {
+      actionId: 'session.permission_mode.set', optionsSourceId: 'sessions.composer.available', fieldPath: 'permissionMode', sessionId,
+    });
+    const setMode = (permissionMode: 'read_only' | 'yolo') =>
+      page.executeExisting(credential, 'session.permission_mode.set', { sessionId, permissionMode });
+    try {
+      await expect.soft(read()).resolves.toMatchObject({ ok: true, result: { composerOptionsInput: { permissionMode: 'default' } } });
+      await expect.soft(setMode('read_only')).resolves.toMatchObject({ ok: true, result: { sessionId, permissionMode: 'read-only' } });
+      await expect.soft(read()).resolves.toMatchObject({ ok: true, result: { composerOptionsInput: { permissionMode: 'read-only' } } });
+      await expect.soft(setMode('yolo')).resolves.toMatchObject({ ok: false });
+      await expect(page.executeExisting(credential, 'action.options.resolve', {
+        actionId: 'session.permission_mode.set', optionsSourceId: 'sessions.composer.available', fieldPath: 'permissionMode', sessionId: randomUUID(),
+      })).resolves.toMatchObject({ ok: false });
+    } finally {
+      await parent.close();
     }
   });
 }, 90_000);

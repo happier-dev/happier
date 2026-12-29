@@ -443,9 +443,10 @@ describe('SDK embed helpers', () => {
     const wrappingSecret = new Uint8Array(32).fill(7);
     const context = { serverIdentityId: 'srv_embed', accountId: self.accountId, tokenId: TOKEN_ID,
       contentPublicKey: encodeBase64(deriveBoxPublicKeyFromSeed(accountSeed), 'base64') };
+    const permissionPublicKey = encodeBase64(new Uint8Array(32).fill(5), 'base64url');
     const token = formatAccountApiTokenCredentialV1({ bearer: TOKEN,
       serverIdentityId: context.serverIdentityId, accountId: context.accountId, contentPublicKey: context.contentPublicKey,
-      wrappingSecret: encodeBase64(wrappingSecret, 'base64url') });
+      wrappingSecret: encodeBase64(wrappingSecret, 'base64url'), permissionPublicKey });
     const { publicKey: recipientPublicKey } = await createApiTokenEmbedSessionRecipientV1(wrappingSecret);
     const encryptionAccess = { v: 3, serverIdentityId: context.serverIdentityId, contentPublicKey: context.contentPublicKey,
       embedSessionRecipientPublicKey: encodeBase64(recipientPublicKey, 'base64url') };
@@ -509,7 +510,17 @@ describe('SDK embed helpers', () => {
         expect(issuedTokenIds).not.toContain(issued.tokenId);
         issuedTokenIds.push(issued.tokenId);
         const bridge = projectEmbedCredentialV1(issued);
-        expect(Object.keys(bridge).sort()).toEqual(['expiresAt', 'sessionKey', 'token']);
+        expect(Object.keys(bridge).sort()).toEqual(['expiresAt', 'proof', 'sessionKey', 'token']);
+        expect(bridge.proof?.permissionPublicKey).toBe(permissionPublicKey);
+        const stated = verifyApiTokenChildStatementV1({
+          statement: bridge.proof!.statement, tokenId: issued.tokenId,
+          parent: { homeId: context.serverIdentityId, accountId: context.accountId, tokenId: TOKEN_ID,
+            proofPublicKey: encodeBase64(deriveApiTokenProofKeyPairV1(wrappingSecret).publicKey, 'base64url') },
+        });
+        expect(stated?.grant).toMatchObject({
+          targets: { sessions: [plainSession.id], machines: [] }, create: null, permissionModes: ['default'],
+          actions: { ids: ['session.model.set'] },
+        });
         const openedKey = openEncryptedDataKeyEnvelopeV1({ recipientSecretKeyOrSeed: frameSeed,
           envelope: decodeBase64(EmbedSessionKeyV1Schema.parse(bridge.sessionKey), 'base64') });
         if (!openedKey) throw new Error('The frame could not open the bridge key');

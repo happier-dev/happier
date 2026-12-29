@@ -34,7 +34,7 @@ import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '@happier-dev/protocol/reports
 import { SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { ACTION_INVOKE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { importBrowserProfileCookiesV1 } from '@happier-dev/protocol/browser/profile/v1';
 import { importCliSavedSecretPasskeysForOperation } from './cliActionDeps/browserProfileLogins';
@@ -2840,6 +2840,14 @@ export function createCliActionDeps(params: CliActionDepsParams,
 
     sessionList,
     sessionRead,
+    readSessionComposerMetadata: async (address, context) => {
+      const session = await resolveTransportForSession(address.sessionId, context.signal,
+        { context, actionId: ACTION_OPTIONS_RESOLVE_ACTION_ID_V1 }, address);
+      if (!session.ok) return { ok: false, errorCode: session.code, error: session.code };
+      const metadata = readTransportSessionOwnerMetadata(session, context);
+      return metadata ? { ok: true, result: metadata }
+        : { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' };
+    },
     sessionFollowPreview,
     voiceConversationAction: async ({ actionId, input, context }) => {
       if (actionId !== VOICE_CONVERSATION_LIST_ACTION_ID_V1) {

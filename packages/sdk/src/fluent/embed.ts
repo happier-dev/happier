@@ -180,14 +180,18 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
         const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
         return encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey, recipientPublicKey: publicKey, randomBytes }), 'base64');
       };
+      const makeProof = async () => {
+        if (!params.signChildToken) return undefined;
+        const { secret, statement, permissionPublicKey } = await params.signChildToken({ tokenId: credential.tokenId, grant: childGrant,
+          expiresAt: credential.expiresAt, receivesSessionKeys: false });
+        ephemeralSecrets.push(secret);
+        return { secret: await sealToFrame(secret), statement, permissionPublicKey };
+      };
       if (sessionId === undefined) {
         if (accountMode === 'plain') return credential;
         // The frame proves its start with this. The Embed itself receives the key of the Session it starts.
-        const { secret, statement, permissionPublicKey } = await params.signChildToken!({ tokenId: credential.tokenId, grant: childGrant,
-          expiresAt: credential.expiresAt, receivesSessionKeys: false });
-        ephemeralSecrets.push(secret);
         return { ...EmbedCredentialV1Schema.parse({ token: credential.token, expiresAt: credential.expiresAt,
-          proof: { secret: await sealToFrame(secret), statement, permissionPublicKey } }), tokenId: credential.tokenId };
+          proof: await makeProof() }), tokenId: credential.tokenId };
       }
       const [{ V2SessionByIdResponseSchema }, rawSession] = await Promise.all([
         import('@happier-dev/protocol/sessions/control/contract'),
@@ -208,8 +212,17 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
         refuse('session_key_not_transferable');
       }
       if (session.encryptionMode === 'plain' && session.dataEncryptionKey !== null) refuse('account_mode_mismatch');
-      // A plain Session on an encrypted Account carries no key. Its model and permission controls stay with the owner.
-      if (session.encryptionMode === 'plain') return credential;
+      const [{ isApiTokenGrantActionAllowedV1 }, { SESSION_MODEL_SET_ACTION_ID_V1, SESSION_PERMISSION_MODE_SET_ACTION_ID_V1 }] = await Promise.all([
+        import('@happier-dev/protocol/auth/apiTokenGrant'),
+        import('@happier-dev/protocol/actions/actionIds'),
+      ]);
+      const proof = isApiTokenGrantActionAllowedV1(childGrant, SESSION_MODEL_SET_ACTION_ID_V1)
+        || isApiTokenGrantActionAllowedV1(childGrant, SESSION_PERMISSION_MODE_SET_ACTION_ID_V1)
+        ? await makeProof() : undefined;
+      // A plain Session on an encrypted Account has no transcript key to pass to the frame.
+      if (session.encryptionMode === 'plain') {
+        return proof ? { ...credential, proof } : credential;
+      }
       const recipient = await params.getEmbedSessionRecipient?.(options?.signal);
       if (recipient === undefined) refuse('encryption_credential_required');
       if (recipient === null) refuse('not_an_embed_key');
@@ -230,7 +243,7 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
         }
         const sessionKey = await sealToFrame(dataKey);
         return { ...EmbedCredentialV1Schema.parse({ token: credential.token, expiresAt: credential.expiresAt,
-          sessionKey }),
+          sessionKey, ...(proof ? { proof } : {}) }),
           tokenId: credential.tokenId };
       } finally {
         dataKey?.fill(0);

@@ -1,4 +1,6 @@
 import type { CliActionDepsParams, PendingAgentRequestKind } from '../actions/cliActionDeps/types';
+import { SESSION_PERMISSION_MODE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { readOwnEmbedComposerCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { readRpcRequestDisposition } from '@happier-dev/sync-client';
 import { randomUUID } from 'node:crypto';
@@ -467,7 +469,9 @@ export function createCliPermissionActionDeps(
     },
 
     sessionPermissionModeSet: async ({ context, callerInputConstraints, sessionId, permissionMode }) => {
-      const credentials = params.credentials;
+      const authorization = context?.externalActionExecutionAuthorization;
+      const embedCredentials = readOwnEmbedComposerCredentials(authorization, SESSION_PERMISSION_MODE_SET_ACTION_ID_V1, sessionId, params.credentials);
+      const credentials = embedCredentials ?? params.credentials;
       if (!credentials) {
         return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       }
@@ -488,6 +492,7 @@ export function createCliPermissionActionDeps(
         credentials,
         idOrPrefix: sessionId,
         permissionMode: parsed as PermissionIntent,
+        ...(embedCredentials ? { expectedSessionId: sessionId } : {}),
         updatedAt,
         ...(callerInputConstraints ? { callerInputConstraints } : {}),
         ...(externalRequest ? { resolveAuthorizationHeaders } : {}),

@@ -3,7 +3,7 @@ import type { ResolvedSessionTransport } from '../actions/cliActionDeps/types';
 import type { CliActionDepsParams, CurrentMachineControlIdentity } from '../actions/cliActionDeps/types';
 import { homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
-import { SESSION_ROLLBACK_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { type SessionActionRpcOriginV1 } from '@happier-dev/protocol/socketRpc';
 import { resolveSessionRoleRpcOrigin } from '../actions/sessionRoleRpcOrigin';
 import type { SessionBridgeLifecycleHookEventIdV1, ActionExecutorContext } from '@happier-dev/protocol';
@@ -37,6 +37,7 @@ import { readAuthenticatedServerIdentityIdFromFeaturesSnapshot, type CliServerFe
 import type { CliMachineActionCall } from '@/session/actions/cliActionDeps/machineTransport';
 import type { CliProjectAdmission } from '@/session/actions/cliActionDeps/projectAdmission';
 import type { InactiveSessionResumeResult } from '@/session/services/requestInactiveSessionResume';
+import { readOwnEmbedComposerCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { readRequesterAccountActionTransportContext, resolveReceivedSessionRequester } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 
 type LifecycleHookSessionContext = Readonly<{
@@ -122,7 +123,8 @@ export function createCliSessionActionTransport(
 
   const readTransportSessionOwnerMetadata = (transport: ResolvedSessionTransport, context?: ActionExecutorContext) => {
     if (transport.heldSessionOwnerMetadata !== undefined) return transport.heldSessionOwnerMetadata;
-    const { credentials } = credentialsForRequester(context);
+    const credentials = readOwnEmbedComposerCredentials(context?.externalActionExecutionAuthorization,
+      ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, transport.sessionId, params.credentials) ?? credentialsForRequester(context).credentials;
     return credentials ? tryDecryptSessionOwnerMetadataView({ credentials,
       accountEncryptionMode: transport.accountEncryptionCurrentness.mode, rawSession: transport.rawSession }) : null;
   };
@@ -162,7 +164,9 @@ export function createCliSessionActionTransport(
     const signal = operationSignal ?? caller?.context.signal;
     signal?.throwIfAborted();
     const requester = credentialsForRequester(caller?.context);
-    const credentials = requester.credentials;
+    const credentials = (caller?.actionId === ACTION_OPTIONS_RESOLVE_ACTION_ID_V1 && expectedSessionAddress
+      ? readOwnEmbedComposerCredentials(caller.context.externalActionExecutionAuthorization,
+        caller.actionId, expectedSessionAddress.sessionId, params.credentials) : undefined) ?? requester.credentials;
     if (!credentials) {
       return { ok: false, code: requester.code };
     }

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { SESSION_COMPOSER_OPTIONS_SOURCE_ID_V1 } from '../embed/embedSessionOptionsV1.js';
 import { createDefaultWorkspaceContentPolicyV1 } from '../sessions/control/handoff/workspaceSyncSchemas.js';
 import { createActionExecutorWithEmptyAutomationPort as createActionExecutor } from './executor/actionAutomationAdmission.testkit.js';
 
@@ -15,6 +16,7 @@ import { createDeploymentEnvironmentHeaderV1 } from '../testing/deploymentHeader
 import { executeActionOperationActionV1 } from './executor/actionOperationActions.js';
 import { ActionOperationGetV2RequestSchema } from './operations/v1.js';
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, evaluateApiTokenGrantV1 } from '../auth/apiTokenGrant.js';
+import { SESSION_MODEL_SET_ACTION_ID_V1, SESSION_PERMISSION_MODE_SET_ACTION_ID_V1 } from './actionIds.js';
 import { ExternalActionExecutionAuthorizationV1Schema } from './externalActionApi.js';
 
 function context(ids: string[], sessions = ['s1']): ActionExecutorContext {
@@ -820,6 +822,50 @@ describe('ActionExecutor API token grant admission', () => {
     expect(await executor.execute('action.spec.get', { id: 'session.title.set' }, ctx))
       .toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
     expect(await executor.execute('action.options.resolve', { actionId: 'session.spawn_new', fieldPath: 'permissionMode' }, ctx))
+      .toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+  });
+
+  it.each([[SESSION_MODEL_SET_ACTION_ID_V1, 'modelId'], [SESSION_PERMISSION_MODE_SET_ACTION_ID_V1, 'permissionMode']] as const)(
+    'keeps %s a text field for ordinary Action callers', async (id, fieldPath) => {
+      const executor = createActionExecutor({} as unknown as ActionExecutorDeps);
+      for (const ctx of [{ surface: 'ui', authority: 'present_user' }, { surface: 'agent', authority: 'account_automation' }] as const) {
+        expect(await executor.execute('action.options.resolve', { actionId: id, fieldPath }, ctx))
+          .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+        const discovery = await executor.execute('action.spec.get', { id }, ctx);
+        expect(discovery).toMatchObject({ ok: true, result: { actionSpec: { inputHints: { fields: expect.arrayContaining([
+          expect.objectContaining({ path: fieldPath, widget: 'text' }),
+        ]) } } } });
+        expect(JSON.stringify(discovery)).not.toContain(SESSION_COMPOSER_OPTIONS_SOURCE_ID_V1);
+      }
+    },
+  );
+
+  it('reads only granted composer choices for the Session bound to the invocation', async () => {
+    const readSessionComposerMetadata = vi.fn(async () => ({
+      ok: true, result: { permissionMode: 'read-only', modelOverrideV1: { v: 1, modelId: 'private-model', updatedAt: 12 },
+        path: '/private' },
+    } as const));
+    const deps = { readSessionComposerMetadata };
+    const executor = createActionExecutor(deps as unknown as ActionExecutorDeps);
+    const base = context(['session.permission_mode.set']);
+    const target = { kind: 'session' as const, sessionId: 's1' };
+    const principal = { accountId: 'a1', principalId: 't1', credentialId: 't1' };
+    const ctx: ActionExecutorContext = {
+      ...base, externalActionTarget: target,
+      externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-root', binding: {
+        ...principal, grant: base.externalActionCredential?.grant, patSurface: 'api', target,
+        serverIdentityId: 'home', custodianAccountId: 'a1', machineId: 'worker', installationId: 'install',
+        actionId: 'action.options.resolve', requestId: 'options', requestEnvelopeDigest: 'a'.repeat(43),
+      } }),
+    };
+    const permission = { actionId: 'session.permission_mode.set', fieldPath: 'permissionMode', optionsSourceId: SESSION_COMPOSER_OPTIONS_SOURCE_ID_V1 };
+    expect(await executor.execute('action.options.resolve', { ...permission, sessionId: 's1' }, ctx))
+      .toMatchObject({ ok: true, result: { composerOptionsInput: { permissionMode: 'read-only' } } });
+    const read = await executor.execute('action.options.resolve', { ...permission, sessionId: 's1' }, ctx);
+    expect(JSON.stringify(read)).not.toContain('private');
+    expect(await executor.execute('action.options.resolve', { ...permission, sessionId: 's2' }, ctx))
+      .toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+    expect(await executor.execute('action.options.resolve', { actionId: 'session.model.set', fieldPath: 'modelId', sessionId: 's1', optionsSourceId: SESSION_COMPOSER_OPTIONS_SOURCE_ID_V1 }, ctx))
       .toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
   });
 
