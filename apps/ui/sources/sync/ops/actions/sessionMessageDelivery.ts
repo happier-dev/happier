@@ -30,7 +30,7 @@ import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { storage } from '@/sync/domains/state/storage';
 import { observeComposerSubmissionCleanup } from '@/sync/domains/transfers/ops/observeComposerSubmissionCleanup';
-import { renewLentConnectedAccountsInContext } from '@/sync/ops/connectedAccounts/renewLentConnectedAccounts';
+import { renewLentConnectedAccountsInContext, renewReportedLentConnectedAccountInContext } from '@/sync/ops/connectedAccounts/renewLentConnectedAccounts';
 import { resolveSessionMessageMachineId, type readMachineControlTargetForSessionAuthority } from '@/sync/ops/sessionMachineTarget';
 import { SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { projectServerScopedSessionSendMessageResult, sendSessionMessageWithServerScope, STALE_SESSION_ATTACHMENTS } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionSendMessage';
@@ -343,6 +343,12 @@ export function createSessionMessageDelivery(params: Readonly<{
           ...((takesFiles || hasUploadedComposerFiles) && args.authoredInput.structuredInput
             ? { structuredInput: { ...args.authoredInput.structuredInput, sessionAttachments: undefined } } : {}),
           request: homeAdmission?.request });
+      const renewal = !isApprovalResult && !args.sessionInputSource && !participantRecipient && 'message' in authoredInput
+        && args.requestedAction?.kind !== 'reset_start'
+        ? renewReportedLentConnectedAccountInContext(account, target,
+          { ...actionContext, actionCaller: args.actionCaller ?? actionContext.actionCaller }, signal)
+        : undefined;
+      if (renewal) await renewal;
       const waitAtHome = async (resumeWhenAvailable?: boolean, withFiles?: Pick<typeof args, 'message' | 'messageMeta'>) => {
         if (resumeWhenAvailable && target.stopped && !isRecipient && !isApprovalResult) {
           const refusal = await renewLentConnectedAccountsInContext(account, target, signal);
@@ -407,7 +413,7 @@ export function createSessionMessageDelivery(params: Readonly<{
         });
       };
       // The running Session takes the files first, so the waiting message no longer depends on their upload.
-      const waitWithFiles = async (executionMachineId: string, resumeWhenAvailable?: true, taken?: Awaited<ReturnType<typeof uploadFiles>>) => {
+      const waitWithFiles = async (executionMachineId: string, resumeWhenAvailable?: boolean, taken?: Awaited<ReturnType<typeof uploadFiles>>) => {
         const structuredInput = args.authoredInput && 'message' in args.authoredInput ? args.authoredInput.structuredInput : undefined;
         const files = taken ?? await uploadFiles(executionMachineId, structuredInput);
         if (files && !('message' in files)) return files;
@@ -430,6 +436,11 @@ export function createSessionMessageDelivery(params: Readonly<{
       if (isApprovalResult && canWaitAtHome && (pendingWhileOffline || pendingWithoutSignIn)) return await queueApprovalResult();
       const queueIfAway = (errorCode: string | null | undefined) => isApprovalResult && canWaitAtHome
         && isApprovalResultRouteAwayV1(errorCode) ? queueApprovalResult() : null;
+      if (renewal && canWaitAtHome) {
+        // The renewed grant can end the running process. Home can keep the input across that transition.
+        const resume = homeResume !== 'queue_only';
+        return takesFiles && machineId ? await waitWithFiles(machineId, resume) : await waitAtHome(resume);
+      }
       if (!isApprovalResult && canWaitAtHome
         && (isRecipient || pendingForManagedStart || pendingWhileOffline || pendingForHiddenMachine || pendingWithoutSignIn || onlyQueued)) {
         // Home owns exact placement and activation for a managed computer that starts or

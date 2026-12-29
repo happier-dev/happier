@@ -168,12 +168,12 @@ describe('TranscriptEventRow', () => {
         {
             reason: 'access_only_expired',
             cause: 'The sign-in lent to this session expired.',
-            nextStep: 'Stop the session, then send a message',
+            nextStep: 'Reconnect in Connected Accounts, then send a message',
         },
         {
             reason: 'provider_access_withdrawn',
             cause: 'The provider ended the sign-in lent to this session.',
-            nextStep: 'Reconnect in Connected Accounts, then stop the session and send a message',
+            nextStep: 'In Connected Accounts, choose or allow the account again, then send a message',
         },
     ])('shows the cause and recovery step when a lent sign-in ends ($reason)', async ({ reason, cause, nextStep }) => {
         for (const includeDiagnostic of [false, true]) {
@@ -189,9 +189,6 @@ describe('TranscriptEventRow', () => {
             try {
                 expect(screen.getTextContent()).toContain(cause);
                 expect(screen.getTextContent()).toContain(nextStep);
-                if (reason === 'access_only_expired') {
-                    expect(screen.getTextContent()).not.toContain('Reconnect');
-                }
             } finally {
                 await screen.unmount();
             }
