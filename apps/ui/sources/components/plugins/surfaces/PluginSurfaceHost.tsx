@@ -39,7 +39,7 @@ import { PluginLiveStreamViewer } from './PluginLiveStreamViewer';
 import { usePaneRegionPluginSurfaceOpener, usePluginSurfaceDestinationNavigationBinding } from './pluginSurfaceDestinationNavigation';
 import { InputTypePickerHostProvider } from '@/components/sessions/actions/InputTypePickerHostProvider';
 import { SurfaceStateSizeProvider, useSurfaceStateCardSize, useSurfaceStateQuietActions } from '@/components/ui/surfaces/surfaceStateSize';
-import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Platform, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useScopedHomeEndpointStatus } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { useUnistyles } from 'react-native-unistyles';
@@ -318,7 +318,7 @@ import {
 } from '@/sync/domains/plugins/ui/projectionWarmCache';
 import { createPluginUiDataClient } from '@/sync/api/plugins/data/pluginUiDataClient';
 import { createHostedWebAccountDataBridge } from '@/sync/api/plugins/data/hostedWebAccountDataBridge';
-import { createHostedWebArtifactBinary, type HostedJoinedArtifact } from '@/sync/api/plugins/data/hostedWebArtifactBinary';
+import { createHostedWebArtifactBinary, isNativeDesignHomeCoverSurface, type HostedJoinedArtifact } from '@/sync/api/plugins/data/hostedWebArtifactBinary';
 import type { ScopedPluginSettingsDaemonTarget } from '@/sync/domains/plugins/settings/scopedPluginSettingsAdapter';
 import { resolvePluginUiRuntimeFormFactor } from '@/components/appShell/panes/layout/resolveMultiPaneDeviceType';
 import { useDetailsPaneSlotBinding } from '@/components/appShell/panes/details/DetailsPaneSlot';
@@ -2901,13 +2901,16 @@ function PluginSurfaceHostMount(props: Readonly<(
     // lifecycle owns request/cancel/currentness; Data remains the only owner
     // of queries, cursors, snapshots, and Account retirement.
     const nativeArtifactBinaryEnabled = renderer.kind === 'reactNative' && mountedPluginUiDataClient !== null;
+    const designHomeCoverReads = nativeArtifactBinaryEnabled && Platform.OS !== 'web'
+        && isNativeDesignHomeCoverSurface(selectedSurfaceBinding);
     const hostedArtifactBinary = React.useMemo(() => accountLifetime && (renderer.kind === 'hostedWeb' || nativeArtifactBinaryEnabled)
         ? createHostedWebArtifactBinary({
             accountLifetime,
             pluginId: mountedPluginId,
             joinedArtifact: nativeArtifactBinaryEnabled ? undefined : props.joinedArtifact,
-            projectReadsOnly: nativeArtifactBinaryEnabled,
-        }) : undefined, [accountLifetime, mountedPluginId, mountedSurfaceId, props.joinedArtifact, props.mountInstanceKey, renderer.kind, nativeArtifactBinaryEnabled]);
+            projectReadsOnly: nativeArtifactBinaryEnabled && !designHomeCoverReads,
+            retireMissingCover: designHomeCoverReads,
+        }) : undefined, [accountLifetime, designHomeCoverReads, mountedPluginId, props.joinedArtifact, props.mountInstanceKey, renderer.kind, nativeArtifactBinaryEnabled]);
     const nativeArtifactBinary = React.useMemo(() => nativeArtifactBinaryEnabled ? hostedArtifactBinary?.mountedReader() : undefined,
         [hostedArtifactBinary, nativeArtifactBinaryEnabled]);
     React.useLayoutEffect(() => {

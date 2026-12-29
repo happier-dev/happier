@@ -4,7 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('expo-file-system', async (importOriginal) => {
     const expo = await importOriginal<typeof import('expo-file-system')>();
-    return { ...expo, Paths: { ...expo.Paths, document: 'file:///document' } };
+    const covers = await (await import('@/dev/testkit/mocks/expoCoverFileSystem')).createExpoCoverFileSystemBoundary();
+    return { ...expo, ...covers, Paths: { ...covers.Paths, document: 'file:///document' } };
 });
 
 const a = { serverId: 'srv_a', accountId: 'account-a' };
@@ -142,6 +143,32 @@ it('forgets browser folder history and Doctor results only for the signed-out Ac
 });
 
 describe('saved lists on a phone', () => {
+    it.each(['sign-out', 'forget Home'] as const)('removes current and legacy Home covers on %s and keeps another Home', async (operation) => {
+        const device = await openDevice('ios');
+        await (await import('./warmCacheEncryptionKey')).prepareWarmCacheEncryptionKey();
+        const { setServerProfileIdentityForUrl } = await import('@/sync/domains/server/serverProfiles');
+        const { upsertServerProfileOnly } = await import('@/sync/domains/server/serverRuntime');
+        const { resolveServerProfileScopeId } = await import('@/sync/domains/server/serverProfiles');
+        const { createNativeAccountCoverFiles } = await import('@/sync/runtime/files/nativeCacheFileSink');
+        const { forgetStoredLists, storedHomeIds } = await import('./forgetStoredAccounts');
+        const profile = await upsertServerProfileOnly({ serverUrl: 'https://forgotten-home.test', name: 'Forgotten Home' });
+        await setServerProfileIdentityForUrl(profile.serverUrl, 'srv_cover_replacement');
+        const current = resolveServerProfileScopeId((await import('@/sync/domains/server/serverProfiles')).getServerProfileById(profile.id)!);
+        const homeIds = storedHomeIds(current);
+        expect(homeIds).toContain(profile.id);
+        expect(current).not.toBe(profile.id);
+        const scopes = [current, profile.id, elsewhere.serverId].map(serverId => ({ serverId, accountId: a.accountId }));
+        const address = { artifactId: 'design', revision: '1', theme: 'light' } as const;
+        const { signal } = new AbortController();
+        const readers = scopes.map(scope => createNativeAccountCoverFiles(scope));
+        for (const files of readers) expect(await files.write(address, 'iVBORw0KGgo=', signal)).toBeTruthy();
+        if (operation === 'forget Home') await device.forgetStoredAccounts({ homeIds });
+        else await forgetStoredLists({ homeIds, accountId: a.accountId });
+        const results = await Promise.all(readers.map(files => files.read(address, signal)));
+        expect(results.slice(0, 2)).toEqual([null, null]);
+        expect(results[2]).toBeTruthy();
+    });
+
     async function openPhoneWithLists() {
         const device = await openDevice('ios');
         await (await import('./warmCacheEncryptionKey')).prepareWarmCacheEncryptionKey();

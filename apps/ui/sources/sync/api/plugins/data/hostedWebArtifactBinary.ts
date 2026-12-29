@@ -1,3 +1,6 @@
+import type { PluginUiSurfaceBindingV1 } from '@happier-dev/protocol/plugins/ui';
+import { DESIGN_HOME_ID, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
+import { retireNativeAccountCovers } from '@/sync/runtime/files/nativeCacheFileSink';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
@@ -33,12 +36,18 @@ const matches = (left: ArtifactRevisionV1, right: RequestedArtifactRevision) =>
 const readKey = (artifactId: string, revision: ArtifactRevisionV1) =>
     JSON.stringify([artifactId, revision.headerVersion, revision.bodyVersion]);
 
+export function isNativeDesignHomeCoverSurface(binding: PluginUiSurfaceBindingV1 | null): boolean {
+    return binding?.kind === 'destination' && binding.container === 'appPage'
+        && binding.destination.pluginId === DESIGN_PLUGIN_ID && binding.destination.localId === DESIGN_HOME_ID;
+}
+
 /** Transfers a new package or updates the exact opened revision of one trusted frame. */
 export function createHostedWebArtifactBinary(input: Readonly<{
     accountLifetime: ServerAccountScopeLifetime;
     pluginId: string;
     joinedArtifact?: HostedJoinedArtifact;
     projectReadsOnly?: boolean;
+    retireMissingCover?: boolean;
 }>) {
     let active: ReturnType<typeof newMount> | undefined;
 
@@ -103,16 +112,19 @@ export function createHostedWebArtifactBinary(input: Readonly<{
                     access: 'view', publicAudience: 'retained', shared: true });
             },
             captureFor(artifactId: string, caller: Caller, exact: boolean, signal?: AbortSignal) {
-                if (!exact) {
+                if (!exact && !input.retireMissingCover) {
                     releaseDemand();
                     demand = new AbortController();
                 }
                 const demandSignal = demand.signal;
                 return (artifact: DecryptedArtifact | null, readBinary?: ArtifactBinaryReadContinuation) => {
-                    if (demandSignal.aborted || signal?.aborted || retirement.signal.aborted || !input.accountLifetime.isCurrent()
-                        || !artifact?.isDecrypted || artifact.id !== artifactId || artifact.bodyVersion === undefined) return;
+                    if (demandSignal.aborted || signal?.aborted || retirement.signal.aborted || !input.accountLifetime.isCurrent()) return;
+                    if (artifact === null && !exact && input.retireMissingCover) {
+                        retireNativeAccountCovers(input.accountLifetime.scope, artifactId);
+                    }
+                    if (!artifact?.isDecrypted || artifact.id !== artifactId || artifact.bodyVersion === undefined) return;
                     const revision = { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion };
-                    if (!exact) {
+                    if (!exact && !input.retireMissingCover) {
                         current = { artifactId, revision, access: artifact.access, caller };
                     }
                     if (readBinary) reads.set(readKey(artifactId, revision), readBinary);

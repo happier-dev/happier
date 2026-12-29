@@ -14,6 +14,7 @@ import { readRegisteredStorageState } from '@/sync/domains/state/storageStateRea
 import { readCurrentProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
 import { selectMostRecentSourceCheckout } from '@/sync/domains/workspaces/workspaceRefs';
 import { t } from '@/text';
+import { createNativeArtifactCoverPresenter } from '../hostedWeb/NativeArtifactCoverList';
 import { ChannelWake } from './ChannelWake';
 import { PluginInlineActionControl } from './MountedPluginActionControls';
 import {
@@ -60,6 +61,7 @@ export function createMountedPluginUiPresentationHost(
         ...host,
         shareSheet: SHARE_SHEET_HOST,
         ...(lifetime ? {
+            artifactCovers: createNativeArtifactCoverPresenter(lifetime),
             renderChannelWake: (input: Parameters<NonNullable<PluginUiPresentationHost['renderChannelWake']>>[0]) =>
                 <ChannelWake key={serverAccountScopedResourceKey(lifetime.scope, input.sourceInstanceId)} {...input} lifetime={lifetime} />,
         } : {}),

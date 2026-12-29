@@ -1,9 +1,14 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import React from 'react';
+import { Platform } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import * as SecureStore from 'expo-secure-store';
 import { createDeferred, createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { initializeAuthRouteRuntimeForTests } from '@/dev/testkit/harness/authRouteRuntimeHarness';
+
+vi.mock('expo-file-system', async () => (await import('@/dev/testkit/mocks/expoCoverFileSystem')).createExpoCoverFileSystemBoundary());
 
 // Install genuine HTTP/Socket boundaries before collecting the immutable real owners.
 await initializeAuthRouteRuntimeForTests();
@@ -86,6 +91,91 @@ describe('AuthContext archive operation retirement', () => {
             expect(storage.getState().sessionArchiveOperations[homeB.serverId]).toBe(scope === 'all-credentials' ? undefined : archivesB);
         } finally {
             await screen.unmount();
+        }
+    });
+
+    it.each(['focused-home', 'all-credentials'] as const)('removes private native cover files after %s logout before Sync connects', async (scope) => {
+        const originalPlatform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+        Object.defineProperty(Platform, 'OS', { ...originalPlatform, value: 'ios' });
+        try {
+            const { homeA, homeB, credentialsA, credentialsB } = await prepareHomes();
+            await setActiveServerId(homeA.serverId);
+            const screen = await renderScreen(<AuthProvider initialCredentials={credentialsA}><></></AuthProvider>);
+            try {
+                const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+                expect(getActiveServerAccountScope()).toBeNull();
+                const { createNativeAccountCoverFiles } = await import('@/sync/runtime/files/nativeCacheFileSink');
+                const address = { artifactId: 'private-design', revision: '1', theme: 'light' } as const;
+                const signal = new AbortController().signal;
+                const png = 'iVBORw0KGgo=';
+                const { Paths } = await import('expo-file-system');
+                const { serverAccountScopeKeySuffix } = await import('@/sync/domains/scope/serverAccountScope');
+                const { storedHomeIds } = await import('@/sync/domains/state/forgetStoredAccounts');
+                await (await import('@/sync/domains/state/warmCacheEncryptionKey')).prepareWarmCacheEncryptionKey();
+                const aScopes = storedHomeIds(homeA.serverId).map(serverId => ({ serverId, accountId: 'account-a' }));
+                expect(aScopes.length).toBeGreaterThan(1);
+                const bScope = { serverId: homeB.serverId, accountId: 'account-b' };
+                const fileFolder = (account: typeof bScope) =>
+                    join(String(Paths.cache), 'happier-artifact-covers', encodeURIComponent(serverAccountScopeKeySuffix(account)));
+                for (const account of [...aScopes, bScope]) {
+                    await createNativeAccountCoverFiles(account).write(address, png, signal);
+                    expect(existsSync(fileFolder(account))).toBe(true);
+                }
+
+                await act(async () => { await expect(getCurrentAuth()!.logout({ scope, localOnly: true })).resolves.toMatchObject({ kind: 'completed' }); });
+
+                expect(aScopes.map(account => existsSync(fileFolder(account)))).not.toContain(true);
+                expect(existsSync(fileFolder(bScope))).toBe(scope === 'focused-home');
+                expect(await TokenStorage.getCredentialsForServerUrl(homeB.serverUrl, homeB))
+                    .toEqual(scope === 'focused-home' ? credentialsB : null);
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            Object.defineProperty(Platform, 'OS', originalPlatform);
+        }
+    });
+
+    it('retries native cover removal when the device refuses a file during sign-out everywhere', async () => {
+        const descriptor = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+        Object.defineProperty(Platform, 'OS', { ...descriptor, value: 'ios' });
+        try {
+            const { homeA, credentialsA } = await prepareHomes();
+            await setActiveServerId(homeA.serverId);
+            const { createNativeAccountCoverFiles } = await import('@/sync/runtime/files/nativeCacheFileSink');
+            const { Directory } = await import('expo-file-system');
+            const { Modal } = await import('@/modal');
+            const account = { serverId: homeA.serverId, accountId: 'account-a' };
+            const { serverAccountScopeKeySuffix } = await import('@/sync/domains/scope/serverAccountScope');
+            const folder = encodeURIComponent(serverAccountScopeKeySuffix(account));
+            const signal = new AbortController().signal;
+            const address = { artifactId: 'retry-cover', revision: '1', theme: 'light' } as const;
+            await (await import('@/sync/domains/state/warmCacheEncryptionKey')).prepareWarmCacheEncryptionKey();
+            const files = createNativeAccountCoverFiles(account);
+            await files.write(address, 'iVBORw0KGgo=', signal);
+            expect(await files.read(address, signal)).toBeTruthy();
+
+            const remove = Directory.prototype.delete;
+            let refused = false;
+            vi.spyOn(Directory.prototype, 'delete').mockImplementation(function (this: InstanceType<typeof Directory>) {
+                if (this.name === folder && !refused) {
+                    refused = true;
+                    throw new Error('device refused removal');
+                }
+                remove.call(this);
+            });
+            const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(true);
+            const screen = await renderScreen(<AuthProvider initialCredentials={credentialsA}><></></AuthProvider>);
+            try {
+                await act(async () => { await expect(getCurrentAuth()!.logout({ scope: 'all-credentials', localOnly: true })).resolves.toMatchObject({ kind: 'completed' }); });
+                await vi.waitFor(async () => expect(await files.read(address, signal)).toBeNull());
+                expect(refused).toBe(true);
+                expect(confirm).toHaveBeenCalledOnce();
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            Object.defineProperty(Platform, 'OS', descriptor);
         }
     });
 

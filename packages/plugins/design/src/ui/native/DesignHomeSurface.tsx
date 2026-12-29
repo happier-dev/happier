@@ -54,7 +54,8 @@ import {
   type TreeItem,
   usePluginHostApi,
 } from '@happier-dev/plugin-ui';
-import { PluginUiSurfaceNoticeContext } from '@happier-dev/plugin-ui/advanced';
+import { PluginUiSurfaceNoticeContext, useOptionalArtifactCoverPresenter } from '@happier-dev/plugin-ui/advanced';
+import { usePluginSurfaceActivity } from '@happier-dev/plugin-ui/hostApi';
 import {
   DESIGN_SYSTEM_ARTIFACT_KIND_V1,
   DESIGN_WORK_ARTIFACT_KIND_V1,
@@ -110,6 +111,7 @@ import {
 import { createDesignFolder } from '../designArtifactFolder.js';
 import { DesignCreateWorkSheet } from './DesignCreateWorkSheet.js';
 import { DesignCreateFolderSheet } from './DesignCreateFolderSheet.js';
+import { PhoneDesignHomeCover } from './PhoneDesignHomeCover.js';
 import { useReadOnReturn } from './useReadOnReturn.js';
 import {
   createAndOpenDesignWork,
@@ -883,6 +885,9 @@ export function DesignHomePage({
     [inOpenFolder, ownerFilter, scope, searched],
   );
   const covers = useDesignCovers(hostApi, rows);
+  const coverPresenter = useOptionalArtifactCoverPresenter();
+  const usesNativeCovers = coverPresenter !== undefined;
+  const { active: coverListActive } = usePluginSurfaceActivity();
   const useRowItem = useCallback(
     (row: HomeRow): HomeRow => {
       const cover = useDesignCover(covers, row);
@@ -1062,7 +1067,9 @@ export function DesignHomePage({
         ),
       title: (row) => row.title,
       description: (row) => description(row, false),
-      preview: (row) => <HomeCover row={row} covers={covers} />,
+      preview: (row) => usesNativeCovers && row.kind === 'work'
+        ? <PhoneDesignHomeCover row={row} covers={covers} aspect={COVER_ASPECT} />
+        : <HomeCover row={row} covers={covers} />,
       previewAspectRatio: COVER_ASPECT,
       age: (row) => designDateLabel(row.updatedAt) || null,
       card: {
@@ -1081,7 +1088,7 @@ export function DesignHomePage({
       testID: (row) => `design.home.${row.kind}.${row.id}`,
       columnTitles: { title: say('plugins.design.ui.name2', 'Name'), age: say('plugins.design.ui.edited2', 'Edited') },
     };
-  }, [covers, projectLabel, view]);
+  }, [usesNativeCovers, covers, projectLabel, view]);
 
   const showMore = works.loadMore || systems.loadMore ? (
     <Item
@@ -1329,7 +1336,7 @@ export function DesignHomePage({
       )}
     />
   );
-  return (
+  const home = (
     <>
       <ListDetailLayout
         {...FOLDER_SPLIT}
@@ -1364,6 +1371,7 @@ export function DesignHomePage({
       />
     </>
   );
+  return coverPresenter ? coverPresenter.renderList({ active: coverListActive && view === 'grid', children: home }) : home;
 }
 
 export const renderSurface: RenderSurface = defineUiSurface(function DesignHomeSurface({

@@ -42,7 +42,9 @@ export async function forgetStoredLists(accounts: Readonly<{ homeIds: readonly s
         if (removed.some(result => !result)) throw new SavedListsRemovalError();
         return;
     }
-    await forgetWarmCacheWhere(storedKeysOf(accounts));
+    const matches = storedKeysOf(accounts);
+    await forgetWarmCacheWhere(matches);
+    await forgetStoredCovers(matches);
 }
 
 export class SavedListsRemovalError extends Error {
@@ -70,11 +72,24 @@ export async function forgetStoredAccounts(accounts: StoredAccounts): Promise<vo
     const matches = storedKeysOf(accounts);
     // Right after a start the phone's cache opens only once its key is read.
     await prepareWarmCacheEncryptionKey();
-    const otherFailure = await forgetOtherStoredAccountData(matches)
-        .then(() => null, (cause: unknown) => ({ cause }));
+    const failures = await Promise.allSettled([
+        forgetOtherStoredAccountData(matches),
+        forgetStoredCovers(matches),
+    ]);
+    const failure = failures.find(result => result.status === 'rejected');
     // A pending draft flush belongs to the old Account. Wait for it before removing its stored records.
-    if (!await forgetWarmCacheWhere(matches)) throw new SavedListsRemovalError(otherFailure?.cause);
-    if (otherFailure) throw otherFailure.cause;
+    if (!await forgetWarmCacheWhere(matches)) throw new SavedListsRemovalError(failure?.reason);
+    if (failure) throw failure.reason;
+}
+
+async function forgetStoredCovers(matches: (key: string) => boolean): Promise<void> {
+    if (Platform.OS === 'web') return;
+    try {
+        const { forgetNativeAccountCoversWhere } = await import('@/sync/runtime/files/nativeCacheFileSink');
+        await forgetNativeAccountCoversWhere(matches);
+    } catch (cause) {
+        throw new SavedListsRemovalError(cause);
+    }
 }
 
 async function forgetOtherStoredAccountData(matches: (key: string) => boolean): Promise<void> {

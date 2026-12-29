@@ -1,4 +1,5 @@
 export const DESIGN_PLUGIN_ID = 'happier.design';
+export const DESIGN_HOME_ID = 'design-home';
 export const DESIGN_BLOCK_ACTION_IDS = {
     list: 'system/blocks/list', put: 'system/blocks/put', delete: 'system/blocks/delete',
     insert: 'work/insert-block', refresh: 'work/refresh-block', insertImage: 'work/insert-image',

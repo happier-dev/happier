@@ -1,3 +1,5 @@
+import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { retireNativeAccountCovers } from '../../runtime/files/nativeCacheFileSink';
 import { THEME_ARTIFACT_KIND } from '@happier-dev/protocol/account/settings/themeProfileArtifact';
 import { WORK_BOARD_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { settleMountedWidgetAreaLayoutDeletion } from '../../domains/widgets/widgetAreaLayoutSelection';
@@ -484,6 +486,9 @@ export function createArtifactsDomain<S extends ArtifactsDomain & { profileScope
               if (reconciled === state.artifacts) reconciled = { ...reconciled };
               delete reconciled[id];
               retiredIds.push(id);
+              if (state.profileScope && (artifact.rawHeader?.kind ?? artifact.header?.kind ?? artifact.kindHint) === DESIGN_WORK_ARTIFACT_KIND_V1) {
+                retireNativeAccountCovers(state.profileScope, id);
+              }
               changedIds.add(id);
             }
           }
@@ -585,6 +590,12 @@ export function createArtifactsDomain<S extends ArtifactsDomain & { profileScope
     deleteArtifact: (artifactId, reason = 'deleted') => {
       const current = get();
       retireFailedApprovalDismissals(current.profileScope, [artifactId]);
+      const row = current.artifacts[artifactId];
+      const kind = row?.rawHeader?.kind ?? row?.header?.kind ?? row?.kindHint;
+      // The image can have survived an App restart even if the row has not been opened yet.
+      if (current.profileScope && (kind === undefined || kind === DESIGN_WORK_ARTIFACT_KIND_V1)) {
+        retireNativeAccountCovers(current.profileScope, artifactId);
+      }
       if (!Object.prototype.hasOwnProperty.call(current.artifacts, artifactId)) return;
       // A failed read retires a local row without changing the person's selected layout.
       if (reason === 'deleted') settleMountedWidgetAreaLayoutDeletion(artifactId);

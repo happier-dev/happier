@@ -9,6 +9,7 @@ import type { ToggleProps } from '../components/Form.js';
 import type { FormProps } from '../components/Form.js';
 import type { PropertyListProps } from '../components/PropertyList.js';
 import { createContext, createElement, useContext, type ComponentType, type ReactElement, type ReactNode, type RefObject } from 'react';
+import type { ArtifactCoverPresenter } from './artifactCoverPresentation.js';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { ReviewFinding } from '@happier-dev/plugin-sdk/reviews';
 import type { ScmFileViewedRequest, ScmFileViewedSource } from '@happier-dev/plugin-sdk/scm';
@@ -347,6 +348,7 @@ export type PluginUiPresentationHost = Readonly<{
   taskShareSheet?: HostTaskShareSheet;
   /** Same-realm hook: a Machine this content waits for, in the app's words; null once it answers or is unknown. */
   useWaitingMachine?(machine: PluginUiMachineTarget): PluginUiWaitingMachine | null;
+  artifactCovers?: ArtifactCoverPresenter;
   /** Renders the Home’s wake steps for the opened connection. */
   renderChannelWake?(input: Readonly<{
     sourceInstanceId: string;
@@ -860,6 +862,10 @@ export function useProjectFolderAudienceGroupNames(
 ): ReadonlyMap<string, string | null> {
   const host = useOptionalPluginUiPresentationHost();
   return host?.useProjectFolderAudienceGroupNames?.(grants) ?? EMPTY_PROJECT_FOLDER_GROUP_NAMES;
+}
+
+export function useOptionalArtifactCoverPresenter(): ArtifactCoverPresenter | undefined {
+  return useOptionalPluginUiPresentationHost()?.artifactCovers;
 }
 
 /** Returns the mounted host’s renderer for a channel wake. */

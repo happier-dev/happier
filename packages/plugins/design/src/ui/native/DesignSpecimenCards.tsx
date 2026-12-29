@@ -24,6 +24,7 @@ import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import {
   readDesignSystemDocument,
   readDesignWorkDocument,
+  type DesignArtifactBinary,
 } from '../designArtifactReads.js';
 import {
   designMarkdownSections,
@@ -65,7 +66,7 @@ function drawsLive(platform: PluginUiPlatform) {
 }
 
 /** A saved record draws again; an unchanged one is never read twice. */
-export function designCoverKey(row: DesignCatalogRow) {
+export function designCoverKey(row: Pick<DesignCatalogRow, 'kind' | 'id' | 'seq' | 'updatedAt'>) {
   return row.seq === undefined
     ? `${row.kind}:${row.id}:updated:${row.updatedAt}`
     : `${row.kind}:${row.id}:seq:${row.seq}`;
@@ -155,12 +156,50 @@ function CoverDemand(props: Readonly<{ row: DesignCatalogRow; covers: DesignCove
   return null;
 }
 
+type PhoneWorkCover = Readonly<{
+  tiles: DesignWorkCover;
+  media: Awaited<ReturnType<typeof readDesignWorkDocument>>['media'];
+}>;
+type PhoneWorkRow = Pick<DesignCatalogRow, 'id' | 'seq' | 'updatedAt'>;
+
 function createDesignCovers(execute: ReturnType<typeof designExecute>, live: boolean) {
   const read = new Map<string, DesignCover>();
   const inFlight = new Map<string, AbortController>();
+  const phoneWork = new Map<string, {
+    controller: AbortController;
+    ready: Promise<PhoneWorkCover | null>;
+  }>();
   const listeners = new Map<string, Set<() => void>>();
 
+  const publish = (key: string, cover: DesignCover) => {
+    if (read.has(key)) return;
+    read.set(key, cover);
+    for (const changed of listeners.get(key) ?? []) changed();
+  };
+
   return {
+    preparePhoneWork(row: PhoneWorkRow, binary: DesignArtifactBinary | undefined) {
+      const key = designCoverKey({ ...row, kind: 'work' });
+      const existing = phoneWork.get(key);
+      if (existing) return existing.ready;
+      const controller = new AbortController();
+      const ready = readDesignWorkDocument(execute, binary, row.id, { includeAssets: true }, { signal: controller.signal })
+        .then(({ artifact, work, media }) => {
+          if (controller.signal.aborted) return null;
+          if (row.seq === undefined ? artifact.updatedAt !== row.updatedAt : artifact.seq !== row.seq) return null;
+          const tiles = designWorkCover(work);
+          publish(key, { kind: 'work', cover: tiles });
+          return { tiles, media };
+        })
+        .catch(() => null)
+        .then(cover => {
+          // The tiles stay; packaged images and fonts are held only while a card draws them.
+          if (phoneWork.get(key)?.controller === controller) phoneWork.delete(key);
+          return cover;
+        });
+      phoneWork.set(key, { controller, ready });
+      return ready;
+    },
     get: (coverKey: string) => read.get(coverKey),
     subscribe(coverKey: string, changed: () => void) {
       const own = listeners.get(coverKey) ?? new Set();
@@ -173,15 +212,13 @@ function createDesignCovers(execute: ReturnType<typeof designExecute>, live: boo
     request(row: DesignCatalogRow) {
       if (row.hasBinaryBody) return;
       const key = designCoverKey(row);
-      if (read.has(key) || inFlight.has(key)) return;
+      if (read.has(key) || inFlight.has(key) || phoneWork.has(key)) return;
       const controller = new AbortController();
       inFlight.set(key, controller);
       void readCover(execute, row, live, controller.signal).then(cover => {
         if (controller.signal.aborted) return;
         inFlight.delete(key);
-        if (!cover) return;
-        read.set(key, cover);
-        for (const changed of listeners.get(key) ?? []) changed();
+        if (cover) publish(key, cover);
       });
     },
     /** Retire reads and covers of records the catalog no longer lists at this version. */
@@ -190,6 +227,11 @@ function createDesignCovers(execute: ReturnType<typeof designExecute>, live: boo
       for (const [key, controller] of inFlight) {
         if (listed.has(key)) continue;
         inFlight.delete(key);
+        controller.abort();
+      }
+      for (const [key, { controller }] of phoneWork) {
+        if (listed.has(key)) continue;
+        phoneWork.delete(key);
         controller.abort();
       }
     },

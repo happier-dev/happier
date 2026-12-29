@@ -105,3 +105,6 @@ export {
 /** Host-owned rows that share a physical page with authored Collections. */
 export { PageCollectionVirtualizer, type PageCollectionGeometry } from '../presentation/collection/pageCollectionVirtualizer.js';
 export type { CollectionVirtualizerRequest } from '../presentation/collection/collectionVirtualizer.js';
+
+export { useOptionalArtifactCoverPresenter } from '../presentationHost/context.js';
+export type { ArtifactCoverAddress, ArtifactCoverFrame, ArtifactCoverPresenter, ArtifactCoverRequest } from '../presentationHost/artifactCoverPresentation.js';
