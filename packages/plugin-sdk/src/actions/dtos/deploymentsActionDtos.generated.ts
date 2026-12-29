@@ -331,8 +331,8 @@ export type DeploymentsActionInputById = {
             ref: string;
         };
         projectSourceId?: string | undefined;
-        newProject?: ActionDtoShape_bfdfac64cb816d2e;
         deployerPrincipals?: ActionDtoShape_117dda1690097b36;
+        newProject?: ActionDtoShape_bfdfac64cb816d2e;
         retainPreviousDeployments?: number | undefined;
         intendedPlatform?: ActionDtoShape_0b407b549a3822d0;
     } | {
@@ -342,11 +342,11 @@ export type DeploymentsActionInputById = {
         requestKey: string;
         deployerMode: 'chosen' | 'managers' | 'members';
         projectSourceId?: string | undefined;
+        deployerPrincipals?: ActionDtoShape_117dda1690097b36;
+        previewCompanionOfEnvironmentId?: string | undefined;
         preparedEnvironmentId?: string | undefined;
         newProject?: ActionDtoShape_bfdfac64cb816d2e;
-        deployerPrincipals?: ActionDtoShape_117dda1690097b36;
         managedRetention?: 'keep' | 'until-delete' | undefined;
-        previewCompanionOfEnvironmentId?: string | undefined;
         definitionCommitment?: string | undefined;
         name?: string | undefined;
         preview?: ActionDtoShape_ce3224f7504aa5e9;
@@ -1562,11 +1562,11 @@ export type DeploymentsActionResultById = {
             deployerMode: 'chosen' | 'managers' | 'members';
             name: string;
             projectSourceId?: string | undefined;
+            deployerPrincipals?: ActionDtoShape_117dda1690097b36;
+            previewCompanionOfEnvironmentId?: string | undefined;
             preparedEnvironmentId?: string | undefined;
             newProject?: ActionDtoShape_bfdfac64cb816d2e;
-            deployerPrincipals?: ActionDtoShape_117dda1690097b36;
             managedRetention?: 'keep' | 'until-delete' | undefined;
-            previewCompanionOfEnvironmentId?: string | undefined;
             definitionCommitment?: string | undefined;
             preview?: ActionDtoShape_ce3224f7504aa5e9;
             mode?: 'apply' | 'preview' | undefined;

@@ -899,8 +899,8 @@ export type TeamsActionResultById = {
             providerId: string;
             size: 'large' | 'small' | 'standard' | 'xlarge';
             managedId: string;
-            since: number;
             canStop: boolean;
+            since: number;
             status: 'deleting' | 'running' | 'starting' | 'stopped' | 'stopping';
             standardHoursThisMonth: number;
             recovery?: ActionDtoShape_bf662a04aa8833b6;

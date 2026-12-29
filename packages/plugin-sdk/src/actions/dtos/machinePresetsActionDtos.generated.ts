@@ -54,8 +54,8 @@ export type MachinePresetsActionInputById = {
         retention?: ActionDtoShape_356f021077171815;
         wakeOnAcceptedMessage?: boolean | undefined;
         lastUsedAt?: number | undefined;
-        setupRevision?: number | undefined;
         configurationRevision?: number | undefined;
+        setupRevision?: number | undefined;
         controllerPoolId?: string | undefined;
         stopWhenQuiet?: boolean | undefined;
         teamAcquireDelegated?: boolean | undefined;
