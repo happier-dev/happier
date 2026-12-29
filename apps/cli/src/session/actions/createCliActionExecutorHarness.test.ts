@@ -1,3 +1,9 @@
+import { BROWSER_REQUEST_RULES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { createBrowserDaemonRuntimeActionExecutor } from '@/daemon/browser/actions/runtimeActionExecutor';
+import { createBrowserDaemonControlBroker } from '@/daemon/browser/control/broker';
+import { createBrowserDaemonControlRoutes } from '@/daemon/browser/control/routes';
+import { createBrowserDaemonFeatureGate } from '@/daemon/browser/featureGate';
+import { createBrowserRequestRulesOwner } from '@/daemon/browser/sidecar/requestRulesOwner';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { ApprovalProfileV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
 import { DeploymentReceiptAcceptedResultV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptResultV1';
@@ -1806,6 +1812,43 @@ describe('createCliActionExecutorHarness', () => {
       state.mockRestore();
       await daemon.close();
     }
+  });
+
+  it('settles a saved Run’s prepared Browser through its local owner', async () => {
+    const browserSessionId = 'saved-test-browser';
+    const workspace = { directory: '/fixture', machineId: 'machine', checkoutRootPath: '/fixture' };
+    let browserOpen = false;
+    const owner = createBrowserRequestRulesOwner({
+      isOpen: () => browserOpen,
+      stop: async () => { browserOpen = false; },
+    });
+    const control = createBrowserDaemonControlRoutes({ broker: createBrowserDaemonControlBroker(), requestRules: owner });
+    const featureGate = createBrowserDaemonFeatureGate({
+      env: { NODE_ENV: 'test' },
+      resolveServerFeaturesSnapshot: () => ({
+        status: 'ready',
+        features: FeaturesResponseSchema.parse({ features: { browser: { enabled: true, internal: { enabled: true },
+          sidecar: { enabled: true }, viewTargets: { enabled: true }, automation: { enabled: true } } } }),
+      }),
+    });
+    await featureGate.refresh();
+    const harness = createCliActionExecutorHarness({ token: 'token', sessionId: browserSessionId, mode: 'plain', ctx: null,
+      browserRuntimeActionExecute: createBrowserDaemonRuntimeActionExecutor({ control, featureGate }),
+    });
+    const finish: Array<Parameters<NonNullable<ActionExecutorContext['browserRequestRulesRun']>['retain']>[0]> = [];
+    const invocation = {
+      actionId: BROWSER_REQUEST_RULES_ACTION_IDS_V1.set,
+      input: { browserSessionId, rules: { v: 1, services: [{ id: 'outside', name: 'Outside', mode: 'answers',
+        origins: ['http://localhost:4000'], answers: [] }] } },
+      context: { defaultSessionId: browserSessionId,
+        browserRequestRulesRun: { workspace, retain: (settle: typeof finish[number]) => { finish.push(settle); } } },
+    };
+    expect(await harness.deps.runtimeActionExecute!(invocation)).toEqual({ ok: true });
+    const [settle] = finish;
+    expect(settle).toBeDefined();
+    browserOpen = true;
+    await settle!();
+    expect(await harness.deps.runtimeActionExecute!(invocation)).toEqual({ ok: true });
   });
 
   it('lets callers override action approval policy for a specific runtime surface', async () => {

@@ -387,6 +387,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         ReturnType<NonNullable<Parameters<typeof createProductionWorkflowRunCoordinator>[0]['openRunSandbox']>>;
       resolveRequesterFolder?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['resolveRequesterFolder'];
       sessionActionRpcTransport?: import('@/session/actions/createCliActionDeps').SessionActionRpcTransport;
+      browserRuntimeActionExecute?: Parameters<typeof createCliActionExecutorFromCredentials>[0]['browserRuntimeActionExecute'];
       installationIdentity?: Readonly<{ installationId: string; privateKey: import('@/api/externalActionExecutionAuthorization').ExternalActionMachineRequestSigningKey }>;
       serverIdentityId?: string;
     }>) {
@@ -411,6 +412,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         serverId,
         serverApiUrl: resolveServerHttpBaseUrl(),
         machineId: input.machineId,
+        browserRuntimeActionExecute: input.browserRuntimeActionExecute,
         ...(savedSecretOperationContext ? {
           savedSecretOperationContext,
           accountPluginActions: true,

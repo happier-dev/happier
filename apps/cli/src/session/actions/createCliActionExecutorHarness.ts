@@ -100,6 +100,8 @@ export function createCliActionExecutorHarness(
     /** Host prompt/notification for an actual wait; decisions still use approval.request.decide. */
     onApprovalRequested?: CliApprovalRequestedHandler;
     observeHostActionExecution?: ActionExecutorDeps['observeActionExecution'];
+    /** Runs already hosted by the daemon use its Browser owner in-process. */
+    browserRuntimeActionExecute?: ActionExecutorDeps['runtimeActionExecute'];
   }>,
   overrides?: Partial<ActionExecutorDeps>,
 ): Readonly<{
@@ -265,6 +267,7 @@ export function createCliActionExecutorHarness(
       // Browser and Computer use this host's authenticated daemon IPC. Every other
       // runtime family addresses its Machine through the canonical Machine transport deps.
       const family = resolveRuntimeActionExecutionFamily(args.actionId);
+      if (family === 'browser' && params.browserRuntimeActionExecute) return await params.browserRuntimeActionExecute(args);
       if (family !== 'browser' && family !== 'computer'
         && baseDepsForRuntime.runtimeActionExecute) return await baseDepsForRuntime.runtimeActionExecute(args);
       const { createCliBrowserRuntimeActionExecutor } = await import('@/daemon/browser/actions/controlTransport');
