@@ -35,10 +35,12 @@ export type ArtifactsActionInputById = {
         artifactId: string;
         fileName?: string | undefined;
         reference?: undefined | ActionDtoShape_cefc2e8b4aea04a0;
+        bodyVersion?: number | undefined;
     } | {
         path: string;
         artifactId: string;
         overwrite?: boolean | undefined;
+        bodyVersion?: number | undefined;
     } | {
         portable: {
             kind: 'launch-profile';
@@ -232,6 +234,7 @@ export type ArtifactsActionResultById = {
         fileName: string;
         sizeBytes: number;
         artifactId: string;
+        bodyVersion?: number | undefined;
     } | {
         exported: true;
         fileName: string;
@@ -239,6 +242,7 @@ export type ArtifactsActionResultById = {
         path: string;
         sizeBytes: number;
         artifactId: string;
+        bodyVersion?: number | undefined;
     };
     readonly "artifact.list": {
         items: {

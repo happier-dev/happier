@@ -152,6 +152,11 @@ export type SessionLifecycleActionInputById = {
         allowedTools?: string[] | undefined;
         unlistedTools?: 'ask' | 'deny' | undefined;
         homePictureUploadIds?: string[] | undefined;
+        brokerRetryOf?: undefined | {
+            operationId: string;
+            sessionId: string;
+            localId: string;
+        };
         initialTriggers?: undefined | {
             preparedFinalSessionId: string;
             definitions: {

@@ -9,6 +9,7 @@ import type { JSONType } from './pluginActionDtoSupport.generated.js';
 
 export type ReviewReadsActionInputById = {
     readonly "reviews.list": {
+        sourceSessionIds?: string[] | undefined;
         scope?: 'myWork' | 'needsYou' | undefined;
         reviewIds?: string[] | undefined;
         limit?: number | undefined;

@@ -8411,6 +8411,18 @@ export type PluginEventAutomationDeclarationV1 = {
             kind: 'machinePresence';
             transition: 'offline' | 'online';
         };
+        assignment?: undefined | {
+            connectedAccountInputPath: string;
+            assignee: {
+                kind: 'filter';
+                field: string;
+                viewer: 'displayName' | 'lowercaseDisplayName' | 'providerAccountId';
+            } | {
+                kind: 'setupInput';
+                path: string;
+                viewer: 'displayName' | 'lowercaseDisplayName' | 'providerAccountId';
+            };
+        };
         scmPullRequestLifecycle?: undefined | {
             providerKind: 'azure-devops' | 'bitbucket' | 'custom' | 'github' | 'gitlab' | 'unknown';
             previewStatusActionRef?: ActionDtoShape_0b407b549a3822d0;

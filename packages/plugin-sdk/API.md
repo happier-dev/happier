@@ -2353,6 +2353,7 @@
 | `./database` | `TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1` | value | any |
 | `./database` | `TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1` | value | any |
 | `./database` | `TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1` | value | any |
+| `./database` | `TELEMETRY_VERSION_COMPARISON_READ_ACTION_ID_V1` | value | any |
 | `./database` | `TelemetryAnalyticsVisitMetricsV1Schema` | value | any |
 | `./database` | `TelemetryEnvironmentMetricsReadInputV1` | type | any |
 | `./database` | `TelemetryEnvironmentMetricsReadInputV1Schema` | value | any |
@@ -2374,6 +2375,8 @@
 | `./database` | `UI_DATABASE_HISTORY_CLEAR_ACTION_ID_V1` | value | any |
 | `./database` | `UI_DATABASE_NAVIGATE_ACTION_ID_V1` | value | any |
 | `./database` | `UI_DATABASE_OPEN_ACTION_ID_V1` | value | any |
+| `./database` | `VersionComparisonInputV1` | type | any |
+| `./database` | `VersionComparisonResultV1` | type | any |
 | `./database` | `captureSummaryFailed` | value | any |
 | `./database` | `databaseAccessRefusalMessageV1` | value | any |
 | `./database` | `databaseActionLocalIdV1` | value | any |
