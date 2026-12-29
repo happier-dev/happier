@@ -337,7 +337,7 @@ export async function prepareExecutionRunProviderLaunch(input: Readonly<{
     });
     if (direct.kind === 'managedPurpose') return Object.freeze({
         environment: direct.environment, unsetEnvKeys: direct.unsetEnvKeys,
-        connectedServices: direct.connectedServices ?? { v: 2, bindingsByServiceId: {} },
+        connectedServices: direct.connectedServices ?? { v: 2 as const, bindingsByServiceId: {} },
         providerBinding: direct.providerBinding,
         memberNativeConfig: direct.memberNativeConfig,
         sanitizeDiagnosticText: direct.sanitizeDiagnosticText, additionalRedactionValues: direct.additionalRedactionValues,
