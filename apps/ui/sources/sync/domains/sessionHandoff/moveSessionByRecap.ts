@@ -104,7 +104,7 @@ async function projectMovedSessionStart(input: Readonly<{
 
 /**
  * Moves a Session by recap to or from another person's computer. The Session stops once nothing on this device refuses
- * the start. After a confirmed refusal, the Session can resume where it ran before. A missing Agent triggers that resume immediately.
+ * the start. A refusal before the destination tries to start, or a missing Agent, restores the stopped source.
  * With `copy` nothing stops: a new Session starts beside this one, where it runs, and goes on from its messages.
  */
 export async function moveSessionByRecap(input: Readonly<{
@@ -129,6 +129,7 @@ export async function moveSessionByRecap(input: Readonly<{
     updateMetadata(update: (metadata: Metadata) => Metadata, sentSecrets?: SessionSentSecretsV1 | null): Promise<void>;
     /** Starts the Session there, and answers once it runs or was refused. */
     startThere(started: MovedStart, from: Readonly<{ movesSession: MovedSessionStart }> | Readonly<{ copiesSession: CopiedSessionStart }>): Promise<Readonly<{ ok: true; sessionId?: string }> | ActionExecuteFailure>;
+    readAdmittedStart?(requestId: string): Promise<Readonly<{ ok: true; sessionId: string }> | ActionExecuteFailure | null>;
     resumeHere(session: MovableSession, target: Readonly<{ machineId: string; basePath: string }>): Promise<ActionExecuteFailure | null>;
 }>): Promise<Readonly<{ ok: true; result: SessionHandoffActionResultV1; copySessionId?: string }> | ActionExecuteFailure | null> {
     const { targetMachineId, serverId, requestId, copy } = input;
@@ -210,7 +211,6 @@ export async function moveSessionByRecap(input: Readonly<{
         return started.sessionId ? { ...done, copySessionId: started.sessionId } : failure('outcome_unknown');
     }
 
-    const recap = projectSessionStartRecap(recapSource);
     const moved = await projectMovedSessionStart({ session, target: { serverId, machineId: targetMachineId }, directory, requestId });
     if (moved.start.agentTarget) {
         const refusal = await input.checkAgent(targetMachineId, moved.start.agentTarget);
@@ -220,7 +220,7 @@ export async function moveSessionByRecap(input: Readonly<{
         if (isUncertainMoveFailure(refusal)) return refusal;
         try {
             await restorePlacement?.();
-            if (stoppedSource && refusal.errorCode === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING) {
+            if (stoppedSource && (refusal.effectAttempted === false || refusal.errorCode === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING)) {
                 const sourceSession = restorePlacement ? (await input.readSession()).session : session;
                 if (!await input.resumeHere(sourceSession, { machineId: sourceMachineId, basePath: metadata.path })) return refusal;
             }
@@ -248,7 +248,12 @@ export async function moveSessionByRecap(input: Readonly<{
             }
             if (leftAtSeq === undefined) return { ok: false, errorCode: 'credential_scope_denied', effectAttempted: false };
             ({ session } = await input.readSession());
-            if (session.active !== false || (session.seq ?? 0) > leftAtSeq) {
+            // A reawakened source may have written files after the final copy.
+            if (session.active !== false) return reply('start', {
+                ok: false, errorCode: 'session_stop_failed', error: 'The Session started on the source again.', effectAttempted: false,
+                ...(stoppedSource ? { details: { handoffRecovery: stoppedSourceRecovery } } : {}),
+            });
+            if ((session.seq ?? 0) > leftAtSeq) {
                 const left = await leave();
                 if (typeof left !== 'number') return reply('leave', left);
                 leftAtSeq = left;
@@ -292,12 +297,21 @@ export async function moveSessionByRecap(input: Readonly<{
             let sentSecrets: SessionSentSecretsV1 | undefined;
             const startInput = handoff && targetPath
                 ? { ...moved, start: { ...moved.start, directory: { kind: 'path' as const, path: targetPath } } } : moved;
-            const started = await input.startThere(startInput, { movesSession: {
+            const current = readSessionOwnerMetadataView(session);
+            const recap = projectSessionStartRecap({ maxSeedChars,
+                sessionRollbackRangesV1: current?.sessionRollbackRangesV1, forkV1: current?.forkV1 });
+            let started = await input.startThere(startInput, { movesSession: {
                 sessionId: session.id, sourceMachineId, dataKey, recap,
                 onSecretsSent: secrets => { sentSecrets = secrets; },
                 leave: leftAtSeq === undefined ? leave : async () => leftAtSeq,
                 ...(handoff ? { handoff } : {}),
             } });
+            if (!started.ok && isUncertainMoveFailure(started) && handoff && input.readAdmittedStart) {
+                const recorded = await input.readAdmittedStart(handoff.authorization.binding.requestId).catch(() => null);
+                if (recorded && (recorded.ok ? recorded.sessionId === session.id : recorded.effectAttempted === false)) {
+                    started = recorded;
+                }
+            }
             if (!started.ok) return await recoverRefusedMove(started);
             await input.updateMetadata(current => place(current, targetPath), sentSecrets ?? null);
             return started;
@@ -340,8 +354,8 @@ function failureDetails(details: unknown): Record<string, unknown> {
 }
 
 function isUncertainMoveFailure(failure: ActionExecuteFailure): boolean {
-    return isSessionStartOutcomeUnknownV1(failure.errorCode)
-        || (failure.errorCode === SPAWN_SESSION_ERROR_CODES.CANCELLED && failure.effectAttempted !== false);
+    return failure.effectAttempted !== false && (isSessionStartOutcomeUnknownV1(failure.errorCode)
+        || failure.errorCode === SPAWN_SESSION_ERROR_CODES.CANCELLED);
 }
 
 function recapReply(outcome: Readonly<{ ok: true }> | ActionExecuteFailure) {

@@ -52,7 +52,7 @@ function sessionWorld(metadata: Record<string, unknown> = {}, facts: Partial<Ses
         ...overrides,
     });
     return { move, steps, started, resumed, read, metadata: () => stored, write: (next: Metadata) => { stored = next; },
-        wake: (nextSeq: number) => { active = true; seq = nextSeq; } };
+        advanceTranscript: (nextSeq: number) => { seq = nextSeq; } };
 }
 
 describe('moveSessionByRecap', () => {
@@ -320,7 +320,7 @@ describe('moveSessionByRecap', () => {
         expect(result).toEqual(refused);
     });
 
-    it.each([[OWN, BENS], [BENS, OWN]])('stops a Session woken between leave and start (%s to %s)', async (source, target) => {
+    it.each([[OWN, BENS], [BENS, OWN]])('uses the latest transcript for a still-stopped Session (%s to %s)', async (source, target) => {
         const world = sessionWorld({ machineId: source });
         const resumedAtSeq: number[] = [];
         const startedAtSeq: number[] = [];
@@ -333,6 +333,7 @@ describe('moveSessionByRecap', () => {
                 const leftAt = await from.movesSession.leave();
                 if (typeof leftAt !== 'number') return leftAt;
                 startedAtSeq.push(leftAt);
+                expect(from.movesSession.recap).toMatchObject({ beganAsFork: true });
                 return { ok: true };
             },
             resumeHere: async current => {
@@ -343,14 +344,17 @@ describe('moveSessionByRecap', () => {
             runWorkspaceHandoff: async (_source, receive) => {
                 const authorization = {} as Parameters<typeof receive>[1];
                 expect(await receive({ phase: 'leave' }, authorization)).toEqual({ ok: true });
-                world.wake(11);
+                world.advanceTranscript(11);
+                world.write({ ...world.metadata(), forkV1: {
+                    v: 1, parentSessionId: 'parent', parentCutoffSeqInclusive: 3, createdAtMs: 1, strategy: 'replay',
+                } });
                 expect(await receive({ phase: 'start', handoffId: 'move', targetPath: '/target' }, authorization)).toEqual({ ok: true });
                 return { ok: true, result: { handoffId: 'move', workspace: { kind: 'relationship', relationshipId: 'link', created: false },
                     status: { handoffId: 'move', status: 'completed', phase: 'finalizing', recoveryActions: [] } } };
             },
         });
         expect(result).toMatchObject({ ok: true });
-        expect(world.steps.filter(step => step === 'stop')).toHaveLength(2);
+        expect(world.steps.filter(step => step === 'stop')).toHaveLength(1);
         if (target === BENS) {
             expect(startedAtSeq).toEqual([11]);
             expect(world.metadata().moveRecapV1).toMatchObject({ seenSeq: 11 });

@@ -1477,7 +1477,7 @@ function deferActionPort<T>(create: () => T): () => T {
           ...(managedContinuation ? { managedContinuation } : {}),
           actionCaller: _actionCaller, authority: confirmedContext?.authority, ...(signal ? { signal } : {}) });
         accountContext.assertResultCurrent(getActionSpec('session.spawn_new').sideEffectClass);
-        if (!execution.ok && isActionOutcomeUnknownErrorCodeV1(execution.errorCode)) {
+        if (!execution.ok && execution.effectAttempted !== false && isActionOutcomeUnknownErrorCodeV1(execution.errorCode)) {
           return { type: 'pending' as const, retryWithSameCreationKey: true as const, outcome: 'unknown' as const };
         }
         if (!execution.ok) {
@@ -2026,6 +2026,20 @@ function deferActionPort<T>(create: () => T): () => T {
           : { ok: false, errorCode: stopped.errorCode ?? stopped.code ?? 'session_stop_failed', error: stopped.message ?? 'session_stop_failed' };
       },
       updateMetadata: (update, sentSecrets) => sync.patchSessionMetadataWithRetry(sessionId, update, { serverId, accountLifetime, sentSecrets }),
+      readAdmittedStart: requestId => withActionAccountRequestSignal(account, signal, async ownedSignal => {
+        const [{ listRequesterActionOperations }, { readActionOperationTerminalResultV1 }] = await Promise.all([
+          import('@/sync/ops/actionOperations'), import('@happier-dev/protocol/actions/operations/v1'),
+        ]);
+        const { items } = await listRequesterActionOperations({ serverId, accountId: account.accountId, machineId: targetMachineId,
+          requestIdentity: { actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, requestId }, signal: ownedSignal ?? new AbortController().signal });
+        const operation = items.find(item => isSessionSpawnNewActionIdV1(item.actionId) && item.requestId === requestId
+          && item.scope.accountId === account.accountId && item.scope.machineId === targetMachineId);
+        if (!operation) return null;
+        const result = readActionOperationTerminalResultV1(operation);
+        if (!result || !result.ok) return result;
+        return operation.domainRef?.kind === 'spawnAttempt' && operation.domainRef.destinationSessionId === sessionId
+          ? { ok: true, sessionId } : null;
+      }),
       startThere: async (moved, from) => {
         const { executeSessionSpawnNewAction } = await import('./sessionSpawnNewAction');
         const { executionTarget, agentTarget } = moved.start;
