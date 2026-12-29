@@ -32,6 +32,11 @@ const installedBrokerOAuthPin = z.extend(cloudBrokerWrappingPin, {
     proofLifetimeMs: z.int().check(z.positive()),
 });
 const cloudBrokerPin = z.union([cloudBrokerWrappingPin, installedBrokerOAuthPin]);
+export type InstalledBrokerOAuthPin = z.output<typeof installedBrokerOAuthPin>;
+
+export function isInstalledBrokerOAuthPin(pin: AppConfig['happierCloudBrokerPin']): pin is InstalledBrokerOAuthPin {
+    return pin !== undefined && 'proofLifetimeMs' in pin;
+}
 
 export interface AppConfig {
     happierCloudBrokerPin?: z.output<typeof cloudBrokerPin>;

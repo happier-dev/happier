@@ -15,7 +15,7 @@ import { useServerFeaturesSnapshotForServerId } from '@/sync/domains/features/fe
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { runConnectedAccountAuthenticationAction } from '@/sync/ops/connectedAccounts/connectedAccountDaemon';
-import { loadAppConfig } from '@/sync/runtime/appConfig';
+import { isInstalledBrokerOAuthPin, loadAppConfig } from '@/sync/runtime/appConfig';
 import { t } from '@/text';
 
 import { connectBrokerHomeSlackApp } from './connectBrokerHomeSlackApp';
@@ -131,7 +131,7 @@ export function useHomeChannelApps(lifetime: ServerAccountScopeLifetime | null, 
                     brokerAttempt.current = controller;
                     const retired = lifetime.onRetire(() => controller.abort());
                     try {
-                        const added = await connectBrokerHomeSlackApp(lifetime, installedPin && 'callbackUrl' in installedPin
+                        const added = await connectBrokerHomeSlackApp(lifetime, isInstalledBrokerOAuthPin(installedPin)
                             ? installedPin : undefined, controller.signal, kind => show({ kind, pluginId }));
                         show({ kind: 'added', pluginId, ...added });
                     } finally {

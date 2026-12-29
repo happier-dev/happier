@@ -18,7 +18,7 @@ import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccoun
 import { prepareInstalledBrokerEntry, prepareInstalledBrokerPress, prepareInstalledBrokerWithdrawal, verifySelectedBrokerEntry,
     withInstalledBrokerJobSigningSeed, type InstalledBrokerJobAuthority } from '@/sync/ops/actions/actionAccountAutomationArming';
 import { bindUiBrokerAccount } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
-import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
+import { classifyHomeGovernanceRefusal } from '@/sync/api/home/homeDomainActions';
 
 type Provider = HomeComputeProviderV1['provider'];
 type BrokerEntry = NonNullable<HomeComputeProviderV1['broker']>;
@@ -77,10 +77,13 @@ type ComputeWriteTarget = Readonly<{
     read: Pick<HomeComputeReadV1, 'revision' | 'choices' | 'providers' | 'brokerRequired'>;
     teamId?: string;
 }>;
+type ComputePreparationFailure =
+    | typeof brokerComputeUnavailable
+    | Readonly<{ kind: 'failed'; failure: ReturnType<typeof classifyHomeGovernanceRefusal<'home_settings_revision_conflict'>> }>;
 type DirectConnect = Omit<Extract<HomeComputeProviderConnectInputV1, { key: string }>, 'expectedRevision'>;
 type DirectReplace = Omit<Extract<HomeComputeProviderKeyReplaceInputV1, { key: string }>, 'expectedRevision'>;
 
-export async function prepareComputeProviderConnect({ scope, read, teamId }: ComputeWriteTarget, input: DirectConnect) {
+export async function prepareComputeProviderConnect({ scope, read, teamId }: ComputeWriteTarget, input: DirectConnect): Promise<HomeComputeProviderConnectInputV1 | typeof brokerComputeUnavailable> {
     const request = { expectedRevision: read.revision, provider: input.provider };
     if (!homeComputeRequiresBroker(scope, read)) return { ...input, ...request };
     const { pluginId, localId } = input.provider;
@@ -91,12 +94,12 @@ export async function prepareComputeProviderConnect({ scope, read, teamId }: Com
 
 export async function prepareComputeProviderReplace({ scope, read, teamId }: ComputeWriteTarget, input: DirectReplace & Readonly<{
     review?: { revision: number; terms: Pick<HomeComputeProviderV1, 'machinesAtOnce' | 'allowedSizes' | 'monthlySpendUsd' | 'standardHourUsd'> };
-}>) {
+}>): Promise<HomeComputeProviderKeyReplaceInputV1 | ComputePreparationFailure> {
     const { review, ...key } = input;
     const request = { expectedRevision: read.revision, providerId: input.providerId };
     const row = read.providers.find(({ entry }) => entry.id === input.providerId);
     if (review && (!row?.entry.broker || review.revision !== read.revision)) {
-        return { kind: 'failed' as const, failure: homeDomainFailureFromActionFailure({ errorCode: 'home_settings_revision_conflict' }) };
+        return { kind: 'failed' as const, failure: classifyHomeGovernanceRefusal('home_settings_revision_conflict') };
     }
     if (!row?.entry.broker && !homeComputeRequiresBroker(scope, read)) return { ...key, ...request };
     const brokerJob = row?.service ? await prepareHomeComputeBrokerSave({ ...key, scope, teamId,

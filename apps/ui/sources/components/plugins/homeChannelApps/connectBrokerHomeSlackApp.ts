@@ -10,17 +10,16 @@ import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccoun
 import { prepareInstalledBrokerOAuthEntry } from '@/sync/ops/actions/actionAccountAutomationArming';
 import { createUiConnectedAccountCredentialPersistence } from '@/sync/ops/connectedAccounts/connectedAccountCredentialPersistence';
 import { subscribeToConnectedAccountBrokerReturn } from '@/sync/ops/connectedAccounts/connectedAccountOAuthCallback';
-import type { AppConfig } from '@/sync/runtime/appConfig';
+import type { InstalledBrokerOAuthPin } from '@/sync/runtime/appConfig';
 import { openExternalUrl } from '@/utils/url/openExternalUrl';
 
 import { homeAppRefusal } from './homeAppApproval';
 
-type OAuthPin = Extract<AppConfig['happierCloudBrokerPin'], { callbackUrl: string }>;
 const installationProof = z.object({ installationAuthorizationRef: z.string().check(z.minLength(1)) });
 
 export async function connectBrokerHomeSlackApp(
     lifetime: ServerAccountScopeLifetime,
-    pin: OAuthPin | undefined,
+    pin: InstalledBrokerOAuthPin | undefined,
     signal: AbortSignal,
     show: (state: 'approving' | 'finishing') => void,
 ) {

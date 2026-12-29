@@ -560,6 +560,7 @@ it('saves an installed App schedule with the renter’s scoped Workflow delegate
         const request = BrokerRentalStartV1Schema.parse(grant.brokerRental.input);
         const { computeActionInputApprovalDigestV1 } = await import('@happier-dev/protocol/actions/actionInputApprovalDigestV1');
         const { MANAGED_ACQUIRE_ACTION_ID_V1 } = await import('@happier-dev/protocol/machines/managed/acquireActionIdV1');
+        if (!('actions' in permission)) throw new Error('Expected the signed schedule permission');
         expect(permission.actions).toEqual([{ actionId: MANAGED_ACQUIRE_ACTION_ID_V1, rule: { kind: 'exact',
             inputDigest: computeActionInputApprovalDigestV1(MANAGED_ACQUIRE_ACTION_ID_V1, request) } }]);
         expect(request).toMatchObject({ entries: [{ providerId: 'boat', entryDigest: entry.entryDigest }],

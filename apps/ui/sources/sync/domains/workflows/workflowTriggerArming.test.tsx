@@ -953,7 +953,7 @@ describe('letting this Home read and keep encrypted Workflows', () => {
         const home = await createArmingHome();
         const readBrokerArms = () => home.writes.flatMap(({ input }) => {
             const grant = input.restrictedArmingGrant === undefined ? undefined : AutomationArmingGrantV1Schema.parse(input.restrictedArmingGrant);
-            return grant?.issuerMode === 'private_provision_broker' ? [grant.brokerArm] : [];
+            return grant?.issuerMode === 'private_provision_broker' && grant.brokerArm ? [grant.brokerArm] : [];
         });
         const stored = storeHostedEscrow(home.serverId, false);
         home.settings.writeElsewhere({});
@@ -1981,7 +1981,7 @@ describe('saving an unattended trigger held by Happier', () => {
             expect(home.writes).toHaveLength(2);
             const [first, second] = home.writes.map(({ input }) => {
                 const grant = AutomationArmingGrantV1Schema.parse(input.restrictedArmingGrant);
-                if (grant.issuerMode !== 'private_provision_broker') throw new Error('Expected the broker-signed Run authority');
+                if (grant.issuerMode !== 'private_provision_broker' || !grant.brokerArm) throw new Error('Expected the broker-signed Run authority');
                 return grant.brokerArm;
             });
             expect(first).toMatchObject({ homeId, accountId, presetId, trigger: once, automationId: added.set.automationId, templateVersion: 1,

@@ -828,7 +828,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             }
             const { accountId, automationId, brokerId, homeId, presetId, templateVersion, triggerId } = input;
             const bound = bindUiBrokerAccountCustody(account, signal);
-            if (!signal || accountId !== account.accountId || bound?.pin.brokerId !== brokerId || bound.pin.homeId !== homeId) {
+            if (!signal || accountId !== account.accountId || !bound || bound.pin.brokerId !== brokerId || bound.pin.homeId !== homeId) {
                 return targetUnavailable();
             }
             const result = await createMachinePresetActionClient(account).execute('machines.presets.get', { homeId, id: presetId }, { signal });

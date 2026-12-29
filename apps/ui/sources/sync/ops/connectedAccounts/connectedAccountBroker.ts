@@ -28,7 +28,7 @@ import type { QualifiedConnectedAccountCredentialSnapshotV4 } from '@happier-dev
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { randomUUID } from '@/platform/randomUUID';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
-import { loadAppConfig, type AppConfig } from '@/sync/runtime/appConfig';
+import { isInstalledBrokerOAuthPin, loadAppConfig, type AppConfig } from '@/sync/runtime/appConfig';
 import {
     prepareInstalledBrokerOAuthEntry, prepareInstalledBrokerPress, prepareInstalledBrokerWithdrawal,
 } from '@/sync/ops/actions/actionAccountAutomationArming';
@@ -92,7 +92,7 @@ export function inspectUiDeploymentBrokerCustody(home: Readonly<{
     configuredHomeUrls?: readonly (string | null | undefined)[];
 }>, pin: AppConfig['happierCloudBrokerPin'] = loadAppConfig().happierCloudBrokerPin) {
     const cloud = [home.endpointUrl, ...home.configuredHomeUrls ?? []].some(url => !!url && isHappierCloudHomeOrigin(url));
-    if (pin && 'proofLifetimeMs' in pin) {
+    if (isInstalledBrokerOAuthPin(pin)) {
         const origin = new URL(pin.homeOrigin).origin;
         const sameOrigin = (url: string | null | undefined) => {
             if (!url) return false;

@@ -16,7 +16,7 @@ import { MachineInstallationStoredBindingSchema, selectMachineInstallationBindin
   type MachineInstallationPairingCandidateV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { sealMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
-import type { ManagedHostedPlainEnrollmentRegistrationV1, ManagedRestrictedEnrollmentRegistrationV1, ManagedEnrollmentMachineMetadataV1 } from '@happier-dev/protocol/machines/enrollmentV1';
+import type { ManagedAccountMachineEnrollmentRegistrationV1, ManagedHostedPlainEnrollmentRegistrationV1, ManagedRestrictedEnrollmentRegistrationV1, ManagedEnrollmentMachineMetadataV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import type { ManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 
 import axios from '@/api/client/credentialAxios';
@@ -80,7 +80,7 @@ export async function verifyHostedPlainBootstrapEnrollment(input: Readonly<{
 
 /** Validate the private registration against the locally held keys before sending the bearer. */
 export async function verifyRestrictedBootstrapEnrollment(input: Readonly<{
-  registration: ManagedRestrictedEnrollmentRegistrationV1;
+  registration: ManagedRestrictedEnrollmentRegistrationV1 | ManagedAccountMachineEnrollmentRegistrationV1;
   enrollment: ManagedEnrollmentCorrelationV1;
 }>) {
   const { registration, enrollment } = input;

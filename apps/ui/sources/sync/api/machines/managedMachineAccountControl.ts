@@ -77,9 +77,10 @@ export async function executeUiManagedAccountControl(params: Readonly<{
             const binding = bindUiBrokerAccount(params.account, params.signal);
             if (binding.kind !== 'bound' || binding.broker.pin.homeId !== control.input.homeId) return failure('broker_signer_unavailable');
             const { pin, authority, post: send } = binding.broker;
-            const operand = rental.command === 'wake'
-                ? { kind: 'rental-control', command, managedIds: [control.input.managedId], lease: rental.lease }
-                : { kind: 'rental-control', command, managedIds: [control.input.managedId] };
+            const operand = {
+                kind: 'rental-control', command, managedIds: [control.input.managedId],
+                ...(rental.command === 'wake' ? { lease: rental.lease } : {}),
+            };
             const signing = await authority();
             const issuedAt = Date.now();
             const job = await withInstalledBrokerJobSigningSeed(signing, false, (homeId, seed) => signInstalledBrokerPress(seed, {

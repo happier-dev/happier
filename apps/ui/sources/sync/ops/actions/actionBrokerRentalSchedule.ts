@@ -71,7 +71,9 @@ export function prepareBrokerRentalSchedule(
                 endsAt: Number.MAX_SAFE_INTEGER,
                 computer: { permissionId: scope.armingGrantId, startsAt: intervalStartsAt, withdrawalPublicKey },
             });
-            if (!permission || permission.enrollment.permission.computer?.renterSigningPublicKey !== renterSigningPublicKey) return null;
+            if (!permission) return null;
+            const enrolled = permission.enrollment.permission;
+            if (!('computer' in enrolled) || enrolled.computer?.renterSigningPublicKey !== renterSigningPublicKey) return null;
             const accepted = BrokerPermissionEnrollmentSuccessV1Schema.safeParse(
                 await bound.post(HOME_BROKER_PERMISSIONS_PATH_V1, permission.enrollment));
             if (!accepted.success || accepted.data.permissionId !== permission.ref.permissionId

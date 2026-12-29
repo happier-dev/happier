@@ -23,6 +23,7 @@ import { isPluginErrorData } from '@happier-dev/protocol/plugins/errors';
 import {
     HomeGovernanceErrorCodeV1Schema,
     homeGovernanceErrorHttpStatusV1,
+    type HomeGovernanceErrorCodeV1,
 } from '@happier-dev/protocol/home/governance';
 import {
     TeamCredentialErrorCodeV1Schema,
@@ -94,6 +95,10 @@ export function readSavedSecretInUseReferences(code: string | null | undefined, 
         || !('references' in details) || !Array.isArray(details.references)) return null;
     const references = details.references.map(reference => AccountSettingsSavedSecretReferenceSchema.safeParse(reference));
     return references.flatMap(reference => reference.success ? [reference.data] : []);
+}
+
+export function classifyHomeGovernanceRefusal<TCode extends HomeGovernanceErrorCodeV1>(code: TCode): HomeDomainFailure<TCode> {
+    return { kind: homeDomainFailureKindForHttpStatus(homeGovernanceErrorHttpStatusV1(code), code), retryable: false, code };
 }
 
 /**
@@ -221,11 +226,7 @@ export function homeDomainFailureFromActionFailure(
     const parsed = HomeGovernanceErrorCodeV1Schema.safeParse(code);
     if (parsed.success) {
         // The Home named this refusal, so it is the Home's answer and stands.
-        return withDetails({
-            kind: homeDomainFailureKindForHttpStatus(homeGovernanceErrorHttpStatusV1(parsed.data), parsed.data),
-            retryable: false,
-            code: parsed.data,
-        });
+        return withDetails(classifyHomeGovernanceRefusal(parsed.data));
     }
     const savedSecret = SavedSecretResourceActionErrorV1Schema.safeParse(details);
     if (savedSecret.success && savedSecret.data.error === code

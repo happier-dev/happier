@@ -84,6 +84,7 @@ function ProviderSections(props: Readonly<{ owner: ComputeOwner; read: ComputeRe
   const { entry } = row;
   const router = useRouter();
   const disabled = !owner.canChange;
+  const withdrawn = entry.broker?.withdrawn === true;
   // The key and the signed terms of a Broker's entry are only its signer's to replace.
   const isKeyOwner = !entry.broker || entry.broker.signedEntry.entry.accountId === owner.scope.accountId;
   const name = computeProviderName(read, entry.id);
@@ -93,7 +94,7 @@ function ProviderSections(props: Readonly<{ owner: ComputeOwner; read: ComputeRe
     owner.setProviders((entries) => entries.map((item) => item.id === entry.id ? change(item) : item));
   const saveTerms = async (change: (entry: HomeComputeProviderV1) => HomeComputeProviderV1) => {
     if (!entry.broker) return save(change);
-    if (!entry.broker.withdrawn) {
+    if (!withdrawn) {
       const { allowedSizes, machinesAtOnce, monthlySpendUsd, standardHourUsd } = change(entry);
       owner.showKeySheet({ kind: 'replace', providerId: entry.id, review: { revision: read.revision,
         terms: { allowedSizes, machinesAtOnce, monthlySpendUsd, standardHourUsd } } });
@@ -106,7 +107,7 @@ function ProviderSections(props: Readonly<{ owner: ComputeOwner; read: ComputeRe
   };
   const sizes = computeProviderSizes(read, row);
   const machines = row.running + row.stopped;
-  const isTakingOut = !!entry.broker && !entry.broker.withdrawn;
+  const isTakingOut = !!entry.broker && !withdrawn;
   const removeTitle = t(isTakingOut ? 'homeGovernance.compute.takeOutProvider' : 'homeGovernance.compute.removeProvider', { name });
   const remove = async () => {
     setIsRemoving(true);
@@ -146,7 +147,7 @@ function ProviderSections(props: Readonly<{ owner: ComputeOwner; read: ComputeRe
           title={t('homeGovernance.compute.takesNew')}
           options={COMPUTE_STATES.map((id) => ({ id, label: computeStateLabel(id), description: computeStateDescription(id) }))}
           value={choosing ?? entry.state}
-          disabled={disabled || choosing !== null || entry.broker?.withdrawn}
+          disabled={disabled || choosing !== null || withdrawn}
           onChange={async (state) => {
             if (state === entry.state) return;
             setChoosing(state);
@@ -175,21 +176,21 @@ function ProviderSections(props: Readonly<{ owner: ComputeOwner; read: ComputeRe
           showChevron={false}
           rightElement={row.service && isKeyOwner ? (
             <RoundButton testID={`${testID}-key-replace`} size="small" display="secondary" title={t('homeGovernance.compute.replaceKey')}
-              disabled={disabled || entry.broker?.withdrawn} onPress={() => owner.showKeySheet({ kind: 'replace', providerId: entry.id })} />
+              disabled={disabled || withdrawn} onPress={() => owner.showKeySheet({ kind: 'replace', providerId: entry.id })} />
           ) : undefined}
         />
       </ItemGroup>
       <ItemGroup title={t('homeGovernance.compute.limits')} description={t('homeGovernance.compute.limitsBody')}>
-        <ComputeLimitRow testID={`${testID}-at-once`} kind="count" disabled={disabled || entry.broker?.withdrawn} readOnly={!isKeyOwner} title={t('homeGovernance.compute.atOnce')}
+        <ComputeLimitRow testID={`${testID}-at-once`} kind="count" disabled={disabled || withdrawn} readOnly={!isKeyOwner} title={t('homeGovernance.compute.atOnce')}
           value={entry.machinesAtOnce} onCommit={(value) => saveLimit('machinesAtOnce', value)} />
-        <ComputeLimitRow testID={`${testID}-hour-price`} kind="usd" disabled={disabled || entry.broker?.withdrawn} readOnly={!isKeyOwner} title={t('homeGovernance.compute.hourPrice')}
+        <ComputeLimitRow testID={`${testID}-hour-price`} kind="usd" disabled={disabled || withdrawn} readOnly={!isKeyOwner} title={t('homeGovernance.compute.hourPrice')}
           hint={owner.words().hourPriceBody} placeholder={t('homeGovernance.compute.notTracked')}
           value={entry.standardHourUsd} onCommit={(value) => saveLimit('standardHourUsd', value)} />
-        <ComputeLimitRow testID={`${testID}-spend-limit`} kind="usd" disabled={disabled || entry.broker?.withdrawn || entry.standardHourUsd === undefined} readOnly={!isKeyOwner}
+        <ComputeLimitRow testID={`${testID}-spend-limit`} kind="usd" disabled={disabled || withdrawn || entry.standardHourUsd === undefined} readOnly={!isKeyOwner}
           title={t('homeGovernance.compute.spendLimit')} hint={entry.standardHourUsd === undefined ? t('homeGovernance.compute.priceFirst') : undefined}
           value={entry.monthlySpendUsd} onCommit={(value) => saveLimit('monthlySpendUsd', value)} />
         {sizes.length > 0 ? (
-          <ComputeSizesRow testID={`${testID}-sizes`} offered={sizes} allowed={entry.allowedSizes} disabled={disabled || entry.broker?.withdrawn} readOnly={!isKeyOwner}
+          <ComputeSizesRow testID={`${testID}-sizes`} offered={sizes} allowed={entry.allowedSizes} disabled={disabled || withdrawn} readOnly={!isKeyOwner}
             onCommit={async (allowedSizes) => alertComputeFailure(await saveTerms((item) => ({ ...item, allowedSizes })))} />
         ) : null}
       </ItemGroup>

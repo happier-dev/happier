@@ -80,6 +80,7 @@ import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/se
 import type { BrokerJobV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { bindUiBrokerAccountCustody } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
+import { isInstalledBrokerOAuthPin } from '@/sync/runtime/appConfig';
 import { prepareInstalledBrokerPress } from '@/sync/ops/actions/actionAccountAutomationArming';
 import { readCloudCredential } from '@/agents/registry/agentCloudDeclarationPresentation';
 import { BUNDLED_CANONICAL_AGENT_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
@@ -1278,7 +1279,7 @@ async function readHomeCloudPressSigner(params: Readonly<{
     const selected = await bound.persistence.readBrokerCredentialSnapshot(ref);
     if (!selected) return fallback;
     const { pin } = bound;
-    if (!selected.credentialRevision || !('proofLifetimeMs' in pin)) return { kind: 'unavailable' } as const;
+    if (!selected.credentialRevision || !isInstalledBrokerOAuthPin(pin)) return { kind: 'unavailable' } as const;
     const entry = await bound.persistence.openBrokerCredential(selected);
     const authority = await bound.authority();
     const credentialRevision = selected.credentialRevision;

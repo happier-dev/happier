@@ -835,7 +835,7 @@ describe('a Workflow a Broker may start while every device is off', () => {
       } as unknown as Awaited<ReturnType<NonNullable<WorkflowTriggerActionsDependencies['prepareArm']>>>;
     });
     const runNow = vi.fn<NonNullable<WorkflowTriggerActionsDependencies['automations']['runNow']>>();
-    const actions = createWorkflowTriggerActions({ ...f.deps, ...(rental ? { automations: { ...f.deps.automations, runNow,
+    const deps = { ...f.deps, ...(rental ? { automations: { ...f.deps.automations, runNow,
       reconcile: (id, input, ...args) => f.deps.automations.reconcile(id, AutomationDefinitionReconcileRequestSchema.parse(input), ...args),
     } } : {}), ...host, prepareArm, readRequesterRoles, holdsEveryAccountKey: async () => key.held,
       openContext: row => row.executionRecipe?.v === 2 && row.executionRecipe.workflow.t === 'encrypted'
@@ -857,7 +857,16 @@ describe('a Workflow a Broker may start while every device is off', () => {
         if (!broker.reachable) throw new Error('broker_unavailable');
         broker.off.push('kind' in arm ? arm.permission.permissionId : arm.armId);
       },
-    });
+    } satisfies WorkflowTriggerActionsDependencies;
+    const actions = host ? createAccountWorkflowTriggerActions({
+      ...deps,
+      newId: () => crypto.randomUUID(),
+      randomBytes: tweetnacl.randomBytes,
+      resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
+        material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+          material: { type: 'legacy', secret: keyBytes, contentRoot: new Uint8Array(32).fill(9) } }),
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 2 }) }),
+    }) : createWorkflowTriggerActions(deps);
     const saved = await actions.add({ ...draft, ...source }, actor);
     const read = () => f.rows.get(saved.set.automationId);
     const reference = () => {
