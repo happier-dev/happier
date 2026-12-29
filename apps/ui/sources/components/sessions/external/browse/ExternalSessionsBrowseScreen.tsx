@@ -1143,6 +1143,7 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
                 contentSearchSupported={contentSearchSupported || contentIndexReady || contentCandidates.length > 0}
                 contentSearchExplicitlyUnsupported={contentSearchCapability === false && !contentIndexReady}
                 contentSearchSubmitted={contentSearchSubmitted}
+                contentSearchIntentKey={contentResults.intentKey}
                 contentScanAvailable={contentScanAvailable}
                 {...(contentOnDemandOff ? { onOpenContentSearchSettings: handleOpenContentSearchSettings } : {})}
                 contentCoverageLabel={contentCoverageLabel}
