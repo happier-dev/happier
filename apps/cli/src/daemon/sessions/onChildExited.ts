@@ -1,5 +1,6 @@
 import { sessionAgentRunsInManagedTarget } from '@/daemon/processSupervision/sparedHeldAgents';
 import type { SparedHeldAgentTransaction } from '@/daemon/processSupervision/sparedHeldAgents';
+import { sessionUsesCloudRuntime } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import { isPidPresent } from '@happier-dev/cli-common/process';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import { logger } from '@/ui/logger';
@@ -13,6 +14,7 @@ import {
   promoteSessionMarkerPid,
   removeSessionMarker,
   removeSessionMarkerIfOwned,
+  retainHostedCommandEnd,
   type SessionMarkerOwnership,
   updateSessionMarkerActiveTurn,
 } from '../sessionRegistry';
@@ -24,7 +26,8 @@ import { readProcessIdentityByPid } from '../processIdentity';
 import { resolveTrackedSessionExitSettlementEvidence } from './resolveTrackedSessionExitSettlementEvidence';
 import { stageObservedExit } from './stageObservedExit';
 import type { SkillStore } from '@/prompts/skills/store/skillStore';
-import { readRetainedPlainRunnerExitMarker } from './retireTerminalControlServiceability';
+import { readObservedRunnerExitMarker, readRetainedPlainRunnerExitMarker } from './retireTerminalControlServiceability';
+import type { DaemonAdmissionDrain } from '../lifecycle/admissionDrain';
 import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/spawnSession';
 import { settleFinalExitPublisher } from './sessionTerminalSettlement';
 import { releaseUnretainedRequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
@@ -113,6 +116,7 @@ export type ChildExitHandler = ((pid: number, exit: ChildExit) => Promise<void>)
 
 export function createOnChildExited(params: Readonly<{
   skillStore?: SkillStore;
+  admissionDrain?: Pick<DaemonAdmissionDrain, 'readDaemonWorkAdmission'>;
   trackedSessionsByKey: TrackedSessionMap;
   ownerRemainder?: OwnerRemainderPort;
   /**
@@ -435,6 +439,7 @@ export function createOnChildExited(params: Readonly<{
       const hasServerBackedSession = Boolean(finalSessionId) && isServerBackedSessionId(finalSessionId);
       const actionableUnexpectedExit = shouldReportSessionEnd && isUnexpected && hasServerBackedSession;
       let finalPublisherUnavailable = false;
+      let retainedCloudTurn = false;
       const preserveTerminalHostMarker = !personRequestedKill && hasServerBackedSession && await shouldPreserveSessionMarkerOnExit?.({
         pid,
         trackedSession: tracked,
@@ -493,9 +498,20 @@ export function createOnChildExited(params: Readonly<{
         // Permanent Home refusal ends its publication obligation; independent
         // physical terminal-host evidence still keeps its original custody.
         if (finalPublisherUnavailable) shouldPreserveMarker = preserveTerminalHostMarker;
-        if (publisherSettlement === 'pending') {
-          const hostedCommandEnded = typeof tracked.stopRequestedAtMs === 'number'
-            && exit.trackingKey === tracked.trackingKey && tracked.hostedSession?.hasReportedCommandEnd() === true;
+        const hostedCommandEnded = typeof tracked.stopRequestedAtMs === 'number'
+          && exit.trackingKey === tracked.trackingKey && tracked.hostedSession?.hasReportedCommandEnd() === true;
+        if (!finalPublisherUnavailable && !personRequestedKill && typeof tracked.stopRequestedAtMs === 'number'
+          && params.admissionDrain?.readDaemonWorkAdmission(true) === 'daemon_shutting_down'
+          && tracked.startedBy === 'daemon' && trackedExitSettlementEvidence.activeTurnId
+          && sessionUsesCloudRuntime(tracked.happySessionMetadataFromLocalWebhook)) {
+          // Startup can only take up the exact turn from the runner that actually ended.
+          const marker = await readObservedRunnerExitMarker(tracked, hostedCommandEnded);
+          if (marker && marker.activeTurnId === trackedExitSettlementEvidence.activeTurnId) {
+            retainedCloudTurn = !hostedCommandEnded || await retainHostedCommandEnd(marker) !== null;
+            if (retainedCloudTurn) shouldPreserveMarker = true;
+          }
+        }
+        if (publisherSettlement === 'pending' && !retainedCloudTurn) {
           if (!await readRetainedPlainRunnerExitMarker(tracked, hostedCommandEnded)) return;
           shouldPreserveMarker = true;
         }
@@ -508,7 +524,7 @@ export function createOnChildExited(params: Readonly<{
           if (!shouldPreserveMarker) {
             await removeObservedSessionMarker(tracked, isCurrentPidOwner);
           }
-        } else await stageObservedExitFn({
+        } else if (!retainedCloudTurn) await stageObservedExitFn({
           // A spared Agent's running turn is not ended here: the respawned runner
           // completes it, and the spare's give-up ends it (one turn owner at a time).
           trackedSession: spare.transaction

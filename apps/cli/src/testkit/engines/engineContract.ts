@@ -225,12 +225,18 @@ export function describeCloudEngine(engine: CloudEngine, getHome: () => CloudHom
         end({ text: CLOUD_NEXT });
         await reply(CLOUD_NEXT);
       };
-      const restart = async (afterExit?: () => Promise<void>) => {
+      const restart = async (afterExit?: () => Promise<void>, orderly = false) => {
         const providerId = active.readProviderId();
         expect(providerId, 'the publishing runtime found the vendor Session').toBe(engine.retainedId);
         await active.waitForTurnPublication(turnId());
         await active.dispose();
-        await fixture.restartPublisher({ retireBeforeDispatch: true, lostConnection: afterExit !== undefined, beforeReplacement: afterExit });
+        if (orderly) {
+          await fixture.client.endSessionAndClose();
+          expect(fixture.packets.some(packet => packet.event === 'session-end'
+            && (packet.response as { ok?: boolean }).ok)).toBe(true);
+        }
+        await fixture.restartPublisher({ retireBeforeDispatch: true, lostConnection: !orderly && afterExit !== undefined,
+          beforeReplacement: afterExit });
         active = await bind(providerId);
       };
       return { vendor, start, working, refused, settled, agentMessages, reply, visibleOnce, end, next, restart, observe, readTurn,
@@ -442,7 +448,8 @@ export function describeCloudEngine(engine: CloudEngine, getHome: () => CloudHom
       await reply(CLOUD_NEXT);
     });
 
-    check('restartRunning', 'requires a replacement computer runner to read the finished turn and continue', async ({
+    for (const orderly of [false, true]) check('restartRunning',
+      `reads the finished turn after ${orderly ? 'an orderly publisher close' : 'losing the runner'} and continues`, async ({
       vendor, start, restart, end, visibleOnce, observe, readTurn, next, agentMessages, requestCloudObservationWithoutRunner,
     }) => {
       await start();
@@ -464,7 +471,7 @@ export function describeCloudEngine(engine: CloudEngine, getHome: () => CloudHom
         expect(reads?.length).toBe(readsBeforeOpening);
         expect((await agentMessages()).some(row => JSON.stringify(row.content).includes(CLOUD_REPLY))).toBe(false);
         expect(vendor.submissions).toEqual(['Cloud question 1']);
-      });
+      }, orderly);
       await vi.waitFor(async () => {
         expect(await readTurn()).toMatchObject({ status: 'completed' });
       }, { timeout: 25_000 });

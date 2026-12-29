@@ -5,6 +5,9 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { readSessionMarker, writeSessionMarker } from '@/daemon/sessionRegistry';
+import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
+import { createOnChildExited } from '@/daemon/sessions/onChildExited';
+import type { TrackedSession } from '@/daemon/types';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -64,6 +67,7 @@ describe('a computer that finds a dead runner asks for its waiting messages', ()
     guestPolicy?: string;
     guestSignedOut?: boolean;
     running?: (sessionId: string) => boolean;
+    hostedCommandEnded?: true;
     respawning?: (sessionId: string) => boolean;
     refuseAsk?: () => boolean;
     spawn?: BootstrapMachineSyncRuntimeParams['spawnSessionForInternalResume'];
@@ -80,6 +84,34 @@ describe('a computer that finds a dead runner asks for its waiting messages', ()
         ...(owner ? { requesterWorkAttributionV1: attribution(owner) } : {}),
         ...(session.guestWithoutSignIn ? { scopedSessionRequester: {
           homeServerIdentityId: 'home', attribution: attribution('guest') } } : {}) });
+      if (options.hostedCommandEnded && session.cloudTurn) {
+        const tracked: TrackedSession = {
+          trackingKey, pid, happySessionId: sessionId, startedBy: 'daemon', processStartTimeMs: 1,
+          activeTurnId: session.cloudTurn.turnId, stopRequestedAtMs: 13,
+          happySessionMetadataFromLocalWebhook: session.metadata as TrackedSession['happySessionMetadataFromLocalWebhook'],
+          hostedSession: { hasReportedCommandEnd: () => true } as NonNullable<TrackedSession['hostedSession']>,
+        };
+        const admissionDrain = createDaemonAdmissionDrain();
+        const release = admissionDrain.beginTemporaryDrain(true);
+        const onChildExited = createOnChildExited({
+          admissionDrain, trackedSessionsByKey: new Map([[trackingKey, tracked]]),
+          spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+          getApiMachineForSessions: () => ({
+            captureMachineSessionTerminal: async sessionId => ({ v: 1, status: 'already_inactive', sessionId }),
+            finalizeMachineSessionTerminal: async () => { throw new Error('Already inactive'); },
+            enqueueDaemonTerminalExactTurnEnd: async end => { turnEnds.push(end); },
+          }),
+        });
+        try {
+          await onChildExited(pid, { reason: 'process-exited', code: 0, signal: null, trackingKey });
+          expect(turnEnds).toEqual([]);
+          expect(await readSessionMarker(trackingKey)).toMatchObject({
+            activeTurnId: session.cloudTurn.turnId, hostedCommandEnded: true,
+          });
+        } finally {
+          release();
+        }
+      }
     }
     vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
       const { pathname } = new URL(String(url));
@@ -190,7 +222,7 @@ describe('a computer that finds a dead runner asks for its waiting messages', ()
   const message = (localId: string, at = 10, owner?: string) => ({ localId, at, ...(owner ? { owner } : {}) });
 
   const restartCases = cloudEngines.filter(engine => !engine.unsupported.restartRunning).flatMap(engine =>
-    (['waiting', 'empty', 'stopped', 'refused', 'guest', 'requester-mismatch', 'guest-signed-out'] as const)
+    (['waiting', 'empty', 'ended-hosted', 'kept-host', 'stopped', 'refused', 'guest', 'requester-mismatch', 'guest-signed-out'] as const)
       .filter(scenario => engine.agentId === 'kilo' || !['guest', 'requester-mismatch', 'guest-signed-out'].includes(scenario))
       .map(scenario => ({ engine, vendorId: engine.agentId, scenario })));
 
@@ -240,11 +272,14 @@ describe('a computer that finds a dead runner asks for its waiting messages', ()
         ...(guest || scenario === 'requester-mismatch' ? { starter: 'guest' } : {}) },
       metadata: { flavor: engine.agentId, runtimeDescriptorV1, nativeResumeIdentityV1: { v: 1, vendorResumeId: providerSessionId },
         ...(scenario === 'stopped' ? { sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestId: 'stop', requestedAtMs: 13 } } : {}) },
-    } }, { spawn, guestSignedOut: scenario === 'guest-signed-out' });
+    } }, { spawn, guestSignedOut: scenario === 'guest-signed-out',
+      ...(scenario === 'ended-hosted' ? { hostedCommandEnded: true } : {}),
+      ...(scenario === 'kept-host' ? { running: sessionId => sessionId === 'cloud' } : {}),
+    });
     try {
       await f.connect();
 
-      if (scenario === 'empty' || scenario === 'refused' || scenario === 'guest') {
+      if (scenario === 'empty' || scenario === 'ended-hosted' || scenario === 'refused' || scenario === 'guest') {
         expect(spawn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ existingSessionId: 'cloud',
           ...(guest ? { requesterWorkAttributionV1: attribution('guest') } : {}),
         }), undefined, expect.any(AbortSignal));
@@ -252,12 +287,12 @@ describe('a computer that finds a dead runner asks for its waiting messages', ()
         expect(spawn).not.toHaveBeenCalled();
       }
       const ends = f.turnEnds.filter(end => end.turnId === turnId);
-      if (scenario === 'waiting' || scenario === 'empty' || scenario === 'guest') {
+      if (scenario === 'waiting' || scenario === 'empty' || scenario === 'ended-hosted' || scenario === 'kept-host' || scenario === 'guest') {
         expect(ends).toEqual([]);
       } else {
         expect(ends).toHaveLength(1);
       }
-      if (scenario === 'empty' || scenario === 'waiting' || scenario === 'refused' || scenario === 'guest') {
+      if (scenario === 'empty' || scenario === 'ended-hosted' || scenario === 'waiting' || scenario === 'refused' || scenario === 'guest') {
         expect(f.pendingReads).toEqual([guest ? 'guest' : 'owner']);
       }
       expect(f.asks).toEqual([]);

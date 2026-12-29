@@ -117,7 +117,7 @@ export async function publishOrphanedStartupSessionEnds(params: Readonly<{
       // Retained evidence can outlive startup and a subsequent Session resume.
       // Reuse the current runner owner before capturing terminal authority.
       const wasRecovered = evidence.some((marker) => marker.recoveredLiveSession === true);
-      const cloudMarker = evidence.find(marker => marker.activeTurnId && !marker.hostedCommandEnded);
+      const cloudMarker = evidence.find(marker => marker.activeTurnId);
       const recovery = !wasRecovered && cloudMarker
         ? await params.resumeRetainedCloudTurn?.(cloudMarker) : undefined;
       if (isShuttingDown()) return;

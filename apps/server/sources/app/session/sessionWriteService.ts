@@ -4000,10 +4000,11 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
     runtimeComposition?: SubmitSessionActivityRemoteAlertsParams["runtimeComposition"];
     presetPoolSelections?: SessionLifecyclePoolSelections;
     admittedAccess?: EffectiveSessionAccess;
+    preserveAcceptedCloudTurn?: true;
 }): Promise<SessionWriteInTxResult<ApplySessionTurnMutationResult>> {
     const tx = params.tx;
     const sessionId = params.turnMutation.sessionId;
-    const terminalStatus = resolveSessionTurnTerminalStatus(params.turnMutation);
+    const requestedTerminalStatus = resolveSessionTurnTerminalStatus(params.turnMutation);
     // These annotations change only SessionTurn and its durable receipt. They
     // publish neither a Session projection nor an Account cursor. Serialize all
     // turn mutations at Session instead of making annotations join that audience.
@@ -4083,7 +4084,7 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
         // SessionTurn can be changed so a non-current Account cannot commit
         // the turn without its eligible Run. A committed mutation receipt
         // remains independently replayable above.
-        if (terminalStatus !== null) {
+        if (requestedTerminalStatus !== null) {
             const accountFence = await acquireAccountEncryptionTransitionFenceInTx(
                 tx,
                 writeAuthority.accountId,
@@ -4163,7 +4164,7 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
         }) as SessionTurnApplicationRow | null;
         const transition = await decideSessionTurnMutation({
             mutation: params.turnMutation, currentTurn, targetTurnId, requestedTurnId,
-            latestTurnId: session.latestTurnId, terminalStatus,
+            latestTurnId: session.latestTurnId, terminalStatus: requestedTerminalStatus,
             readCurrentTurnIssue: () => sessionTurnRowRuntimeIssue(currentTurn),
             archiveWaitingTurn: params.archiveWaitingTurn,
             loadLatestTurnStatus: async turnId => {
@@ -4183,6 +4184,10 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
         const { updatesRollbackFacet } = transition;
         const observedAt = toObservedAtBigInt(params.turnMutation.observedAt);
         const lastRuntimeIssue = resolveSessionTurnLastRuntimeIssue(params.turnMutation, currentTurn);
+        // Detaching the publisher leaves accepted work running at the cloud provider.
+        const keepsAcceptedCloudTurn = params.preserveAcceptedCloudTurn && currentTurn?.status === "in_progress"
+            && lastRuntimeIssue?.code === SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE;
+        const terminalStatus = keepsAcceptedCloudTurn ? null : requestedTerminalStatus;
         const mergedTranscriptAnchorsJson = currentTurn
             ? mergeTranscriptAnchorsJson(currentTurn.transcriptAnchorsJson, params.turnMutation)
             : buildTranscriptAnchorsJson(params.turnMutation);
@@ -4305,7 +4310,7 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
                     updatedAt: observedAt,
                     ...(terminalStatus ? { terminalAt: observedAt } : {}),
                     ...usageWaitWrite,
-                    ...(terminalStatus ? { lastRuntimeIssueJson } : {}),
+                    ...(terminalStatus || keepsAcceptedCloudTurn ? { lastRuntimeIssueJson } : {}),
                     ...(terminalStatus ? { automationLifecycleFactsJson: 'automationLifecycleFacts' in params.turnMutation
                         && params.turnMutation.automationLifecycleFacts !== undefined
                         ? JSON.stringify(params.turnMutation.automationLifecycleFacts) : null } : {}),
@@ -4408,7 +4413,8 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
 
         const nextLatestTurnId = params.turnMutation.action === "begin" ? targetTurnId : session.latestTurnId ?? targetTurnId;
         const shouldMaterialize = nextLatestTurnId === targetTurnId
-            && (params.turnMutation.action === "begin" || params.turnMutation.action === "touch_active" || terminalStatus !== null);
+            && (params.turnMutation.action === "begin" || params.turnMutation.action === "touch_active"
+                || keepsAcceptedCloudTurn || terminalStatus !== null);
         // Non-current settlements and annotations still change stored Turn facts.
         // The update returns this Session's publication fields for the recipient fanout below and its
         // recipient projection for the after-commit push (no re-read).
@@ -4418,7 +4424,7 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
         const statusObservedAtMs = shouldMaterialize && terminalStatus !== null
             ? Math.max(params.turnMutation.observedAt, session.meaningfulActivityAt?.getTime() ?? 0)
             : params.turnMutation.observedAt;
-        const statusObservedAt = params.turnMutation.action === "touch_active"
+        const statusObservedAt = params.turnMutation.action === "touch_active" || keepsAcceptedCloudTurn
             ? session.latestTurnStatusObservedAt : toObservedAtBigInt(statusObservedAtMs);
         const publication = await tx.session.update({
             where: { id: params.turnMutation.sessionId },
@@ -4605,6 +4611,7 @@ export async function applyLatestSessionTurnEndInTx(params: Readonly<{
     observedAt: number;
     machineDeleted?: true;
     publisherDisconnected?: true;
+    preserveAcceptedCloudTurn?: true;
     presetPoolSelections?: SessionLifecyclePoolSelections;
     admittedAccess?: EffectiveSessionAccess;
 }>): Promise<ApplySessionTurnMutationResult | null> {
@@ -4635,6 +4642,7 @@ export async function applyLatestSessionTurnEndInTx(params: Readonly<{
         principal: { kind: "session_owner_runtime" },
         presetPoolSelections: params.presetPoolSelections,
         admittedAccess: params.admittedAccess,
+        preserveAcceptedCloudTurn: params.preserveAcceptedCloudTurn,
     });
     if ("resolveResult" in result) {
         throw new Error("Turn settlement without participant publication returned deferred cursors");

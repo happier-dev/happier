@@ -453,6 +453,13 @@ export async function createProtectedFirstInputHomeHarness() {
                     });
                     return { status: response.statusCode, data: response.json() };
                 }
+                if (pathname === `/v1/sessions/${sessionId}/end`) {
+                    // Current Home has no broad HTTP end route. Deliver the legacy fallback to the bound socket.
+                    const response = await injectJson(pendingApp, { method: 'POST', url: pathname, headers: authHeaders, payload });
+                    throw Object.assign(new Error(`Session end HTTP ${response.statusCode}`), {
+                        isAxiosError: true, response: { status: response.statusCode },
+                    });
+                }
                 if (!priorPost) throw new Error(`Unexpected Pending POST ${pathname}`);
                 return await priorPost(url, payload, ...args);
             });
@@ -468,6 +475,7 @@ export async function createProtectedFirstInputHomeHarness() {
                 if (pathname === `/v2/sessions/${sessionId}`) {
                     const row = await db.session.findUniqueOrThrow({ where: { id: sessionId } });
                     return { status: 200, data: { session: createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain',
+                        active: row.active, activeAt: row.lastActiveAt.getTime(),
                         metadataLayoutVersion: 1, metadata: row.metadata, metadataVersion: row.metadataVersion,
                         ownerMetadata: row.ownerMetadata === null ? null : SessionOwnerMetadataEnvelopeV1Schema.parse(JSON.parse(row.ownerMetadata)),
                         agentState: row.agentState, agentStateVersion: row.agentStateVersion, share: null, seq: row.seq,

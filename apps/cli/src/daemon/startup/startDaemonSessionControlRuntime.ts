@@ -8650,6 +8650,7 @@ export async function startDaemonSessionControlRuntime(
     }
   };
   const onChildExitedBase = createOnChildExited({
+    admissionDrain: params.admissionDrain,
     releaseSessionOwnedNativeBindings: params.releaseSessionOwnedNativeBindings,
     skillStore: params.skillStore,
     observeSessionScopeExit: async tracked => {

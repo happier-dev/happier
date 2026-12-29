@@ -587,6 +587,7 @@ type HomePublisherClose = Readonly<{
 type CloseSessionPublisherParams = (MachinePublisherClose | HomePublisherClose) & Readonly<{
     mutationId: string;
     publisherDisconnected?: true;
+    preserveAcceptedCloudTurn?: true;
     presetPoolSelections?: SessionLifecyclePoolSelections;
     admittedAccess?: EffectiveSessionAccess;
 }>;
@@ -733,6 +734,7 @@ async function closeSessionPublisherBindingInTx(
             observedAt: now().getTime(),
             ...(retiredPlacement ? { machineDeleted: true } : {}),
             publisherDisconnected: params.publisherDisconnected,
+            preserveAcceptedCloudTurn: params.preserveAcceptedCloudTurn,
             presetPoolSelections: params.presetPoolSelections,
             admittedAccess: params.admittedAccess,
         });
@@ -1469,6 +1471,7 @@ export function createSessionPublisherPresence(options: Readonly<{
                 },
                 mutationId: `publisher-close:${registration.committedFence.getTime()}`,
                 publisherDisconnected: true,
+                preserveAcceptedCloudTurn: true,
             });
         });
         closeResults.set(params.socket, result);

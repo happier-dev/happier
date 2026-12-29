@@ -27,8 +27,8 @@ export type TerminalControlServiceabilityRetirementTarget = Readonly<{ attachmen
     | Readonly<{ attachmentId?: never; terminalMode: 'plain'; expectedRunner?: never; expectedPlainRetirement: number | null }>;
 
 /** Home recovery needs the exact marker for either a departed runner or an ended hosted command. */
-export async function readRetainedPlainRunnerExitMarker(
-    tracked: TrackedSession, retainReportedHostedEnd = false,
+export async function readObservedRunnerExitMarker(
+    tracked: TrackedSession, reportedHostedEnd: boolean,
 ): Promise<DaemonSessionMarker | null> {
     const runner = resolveTrackedSessionRunnerIdentity(tracked);
     if (!runner) return null;
@@ -37,9 +37,17 @@ export async function readRetainedPlainRunnerExitMarker(
     const marker = await readSessionMarker(tracked.trackingKey);
     if (!marker || marker.pid !== pid || marker.startedBy !== tracked.startedBy || marker.happySessionId !== tracked.happySessionId
         || marker.processStartTimeMs !== startTimeMs) return null;
-    if (!retainReportedHostedEnd && !marker.hostedCommandEnded
+    if (!reportedHostedEnd && !marker.hostedCommandEnded
         && (await inspectProcessGeneration(runner) !== 'verified_stopped'
             || (pid !== tracked.pid && await inspectProcessGeneration(tracked) !== 'verified_stopped'))) return null;
+    return marker;
+}
+
+export async function readRetainedPlainRunnerExitMarker(
+    tracked: TrackedSession, retainReportedHostedEnd = false,
+): Promise<DaemonSessionMarker | null> {
+    const marker = await readObservedRunnerExitMarker(tracked, retainReportedHostedEnd);
+    if (!marker) return null;
     const attachment = await readTerminalHostAttachmentState({ happyHomeDir: configuration.happyHomeDir, sessionId: marker.happySessionId });
     if (attachment.status !== 'absent') return null;
     return retainReportedHostedEnd ? await retainHostedCommandEnd(marker) : marker;
