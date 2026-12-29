@@ -186,6 +186,8 @@ function toRuntimeTranscriptEvent(params: Readonly<{
     text,
     ...(body.type === 'message' && body.phase === 'commentary' ? { phase: body.phase } : {}),
     ...(peer ? { peer } : {}),
+    ...(body.type === 'message' && typeof body.streamMessageId === 'string'
+      ? { streamMessageId: body.streamMessageId } : {}),
     ...(effectiveSidechainId !== undefined
       ? { sidechainId: effectiveSidechainId }
       : {}),

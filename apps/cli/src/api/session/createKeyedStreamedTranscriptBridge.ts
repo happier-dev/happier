@@ -10,7 +10,7 @@ import {
 } from './streamedTranscriptWriter';
 
 type FlushReason = Parameters<StreamedTranscriptWriter['flushAll']>[0]['reason'];
-type Delta = Readonly<{ deltaText: string; holderReplay?: HolderReplayCommit }>;
+type Delta = Readonly<{ deltaText: string; holderReplay?: HolderReplayCommit; streamMessageId?: string }>;
 type CommittedHolderMetadata = readonly CommittedHolderReplayRow[];
 
 type KeyedStreamArgs = Readonly<{
@@ -74,6 +74,7 @@ export function createKeyedStreamedTranscriptBridge<TArgs extends KeyedStreamArg
       getOrCreateWriter(args, metadata)[kind](args.deltaText, {
         sidechainId: args.sidechainId,
         ...(kind === 'appendAssistantDelta' && args.phase === 'commentary' ? { meta: { phase: args.phase } } : {}),
+        ...(kind === 'appendAssistantDelta' && args.streamMessageId ? { streamMessageId: args.streamMessageId } : {}),
         ...(args.holderReplay ? { holderReplay: args.holderReplay } : {}),
       });
     };

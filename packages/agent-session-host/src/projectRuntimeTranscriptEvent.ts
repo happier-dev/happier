@@ -49,7 +49,7 @@ type RuntimeMessageStreamArgs = Readonly<{
 }>;
 
 type RuntimeMessageDeltaBridge = Readonly<{
-  appendAssistantDelta: (args: RuntimeMessageStreamArgs & Readonly<{ deltaText: string; holderReplay?: HolderReplayCommit }>) => void | Promise<void>;
+  appendAssistantDelta: (args: RuntimeMessageStreamArgs & Readonly<{ deltaText: string; holderReplay?: HolderReplayCommit; streamMessageId?: string }>) => void | Promise<void>;
   appendThinkingDelta: (args: RuntimeMessageStreamArgs & Readonly<{ deltaText: string; holderReplay?: HolderReplayCommit }>) => void | Promise<void>;
   finalizeSegment: (args: RuntimeMessageStreamArgs & Readonly<{
     channel: 'assistant' | 'reasoning';
@@ -100,8 +100,8 @@ type SessionTranscriptProjection = {
   sessionScopedToolIds?: true;
   liveToolOutput: ReturnType<typeof createLiveToolOutputJoiner>;
   acpContextUsage?: Readonly<{ usedTokens?: number; windowTokens?: number }>;
-  /** The main answer a person's Stop cut off. The Agent hands the same text over once more afterwards. */
-  stoppedAnswer?: StreamedTranscriptFlushSummary['segments'][number]['interrupted'];
+  /** The reply a Stop cut off, awaiting its committed source. */
+  stoppedAnswer?: NonNullable<StreamedTranscriptFlushSummary['segments'][number]['interrupted']> & { sidechainId: string | null };
   /** Settles once everything the Agent streamed so far, and a Stop, reached the writer. */
   streamedSoFar?: () => Promise<unknown>;
   /** The host writes the main answer itself once the work is done, so the Agent's record adds none of it. */
@@ -581,8 +581,10 @@ async function flushRequiredRuntimeTranscriptSegments(params: Readonly<{
 
 function keepStoppedAnswer(session: RuntimeTranscriptProjectionSession, summaries: readonly StreamedTranscriptFlushSummary[],
   sidechainId: string | null): void {
-  getSessionTranscriptProjection(session).stoppedAnswer = summaries.flatMap((summary) => summary.segments)
-    .filter((segment) => segment.kind === 'assistant' && segment.meta?.phase !== 'commentary' && segment.sidechainId === sidechainId).at(-1)?.interrupted;
+  const interrupted = summaries.flatMap((summary) => summary.segments)
+    .filter((segment) => segment.kind === 'assistant' && segment.meta?.phase !== 'commentary'
+      && segment.sidechainId === sidechainId && segment.interrupted).at(-1)?.interrupted;
+  getSessionTranscriptProjection(session).stoppedAnswer = interrupted && { ...interrupted, sidechainId };
 }
 
 function readFinishedMessageReceipt(summary: StreamedTranscriptFlushSummary,
@@ -920,6 +922,7 @@ async function projectRuntimeTranscriptEventContent(
     await appendDelta({
       ...buildRuntimeMessageStreamArgs(event, event.channel),
       deltaText,
+      ...(event.streamMessageId ? { streamMessageId: event.streamMessageId } : {}),
       ...(holderReplay ? { holderReplay: {
         ...holderReplay,
         onCommitted(sequence) {
@@ -1372,11 +1375,17 @@ async function projectRuntimeTranscriptEventContent(
   if (projection.hostWritesAnswer && event.role === 'assistant' && event.phase !== 'commentary' && !event.sidechainId && !event.peer) {
     return { projected: true, kind: event.kind };
   }
-  if (!holderReplay?.finishFromStream && event.role === 'assistant' && event.phase !== 'commentary'
-    && !event.turnId && !event.sidechainId && !event.peer && projection.stoppedAnswer?.text.trim() && event.text.trim() === projection.stoppedAnswer.text.trim()) {
-    // The stopped turn's row already holds this text; the Agent only names it now. The row keeps that name, so
-    // a later start that reads the Agent's own record finds the answer already told.
-    assertStreamedTranscriptFlushDurability([await projection.stoppedAnswer.nameSource(event.messageId, params.admission)], event.kind);
+  const stopped = projection.stoppedAnswer;
+  // Older providers can publish a turnless final row after Stop with no identity on the stream.
+  if (!holderReplay?.finishFromStream && event.role === 'assistant' && event.phase !== 'commentary' && !event.peer
+    && stopped && stopped.sidechainId === (event.sidechainId ?? null)
+    && (stopped.sourceMessageId === event.messageId
+      || (event.streamMessageId !== undefined && stopped.streamMessageId === event.streamMessageId)
+      || (!event.turnId && !event.sidechainId && stopped.sourceMessageId === undefined
+        && stopped.streamMessageId === undefined && event.streamMessageId === undefined
+        && stopped.text.trim() !== '' && event.text.trim() === stopped.text.trim()))) {
+    // Keep what was visible at Stop. Saving the native source ID also joins its later history replay to this row.
+    assertStreamedTranscriptFlushDurability([await stopped.nameSource(event.messageId, params.admission)], event.kind);
     projection.stoppedAnswer = undefined;
     committedLocalIds.add(event.messageId);
     return { projected: true, kind: event.kind };

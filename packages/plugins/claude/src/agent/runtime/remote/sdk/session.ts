@@ -83,7 +83,7 @@ import { readClaudeBackgroundBashOutput } from './backgroundBashOutput.js';
 import { readClaudeNativeChildJournalModel } from '../../../transcripts/nativeChildModel.js';
 import { readClaudeNativePeerMessage } from '../../../transcripts/nativeSemanticProjection.js';
 import { readClaudeToolResultMediaRequests } from '../../../transcripts/toolResultMedia.js';
-import { buildClaudeJsonlPartLocalId, buildClaudeJsonlProviderFactLocalIdFromParts } from '../../../transcripts/providerFactIdentity.js';
+import { buildClaudeJsonlPartLocalId, buildClaudeJsonlProviderFactLocalIdFromParts, readClaudeMainAssistantStreamMessageId } from '../../../transcripts/providerFactIdentity.js';
 import { readClaudeJsonlRowTimestampMs } from '../../../transcripts/jsonlReplaySuppression.js';
 import { recordClaudeRuntimeProviderAccountUsageSnapshot } from '../../accountUsage.js';
 import { buildClaudeLiveContextUsageSnapshot } from '../../../usage/liveContextSnapshot.js';
@@ -728,6 +728,7 @@ function mapSdkRuntimeEvent(params: Readonly<{
     sessionId: string;
     turnId: string | null;
     responseModel?: unknown;
+    streamMessageId?: string;
 }>): ProviderEventMessage | null {
     const { message } = params;
     const progressText = 'thinking_display' in message && isClaudeProgressUpdate(message.thinking_display, params.responseModel)
@@ -745,7 +746,7 @@ function mapSdkRuntimeEvent(params: Readonly<{
             ...(sidechainId ? { sidechainId } : {}),
             ...(turnId !== undefined ? { turnId } : {}),
             delta: { text },
-            ...(progressText ? { phase: 'commentary' } : {}),
+            ...(progressText ? { phase: 'commentary' } : params.streamMessageId ? { streamMessageId: params.streamMessageId } : {}),
         };
         // The SDK projection already admitted text and provider identity. Keep
         // the schema's diagnostic if the local envelope is ever invalid.
@@ -780,6 +781,8 @@ function mapSdkTranscriptEvent(params: Readonly<{
         ?? (isSdkAssistantMessage(params.message) ? readAssistantText(params.message) : null);
     if (!text) return null;
     const record = params.message as Readonly<Record<string, unknown>>;
+    const streamMessageId = !peerMessage && !params.providerFailurePreview
+        ? readClaudeMainAssistantStreamMessageId(record) : null;
     // Main-chain native text is also observed by ordered JSONL follow. Both
     // readers must publish the same fact identity. SDK-only error diagnostics
     // and child messages do not have that main-chain text projection.
@@ -800,6 +803,7 @@ function mapSdkTranscriptEvent(params: Readonly<{
         ...(readSdkSidechainId(params.message) ? { sidechainId: readSdkSidechainId(params.message) } : {}),
         agentId: 'claude',
         localId: sourceLocalId ?? `claude-sdk-${readMessageId(params.message, `assistant-${params.sequence}`)}`,
+        ...(streamMessageId ? { streamMessageId } : {}),
         body: {
             type: 'message',
             message: text,
@@ -2400,7 +2404,7 @@ export function createClaudeAgentSdkTurnOperations(
             && !cancelledQueries.has(turnQuery) && activeCompletion === completion ? turnId : null;
         let sdkResultSubtype: string | null = null;
         let observedMainModelId: string | null = null;
-        const streamingResponseModels = new Map<string | undefined, unknown>();
+        const streamingResponses = new Map<string | undefined, { model: unknown; messageId: string | null }>();
         const contextUsage = createClaudeCompletedContextUsage();
         let completedMessageCandidate: Readonly<{ uuid: unknown; sessionId: unknown }> | null = null;
         let unpublishedLaunchEffort = launchEffort ?? null;
@@ -2805,14 +2809,23 @@ export function createClaudeAgentSdkTurnOperations(
                     if (message.type === 'stream_event' && isRecord(message.event)) {
                         const event = message.event;
                         if (event.type === 'message_start') {
-                            streamingResponseModels.set(sidechainId, isRecord(event.message) ? event.message.model : undefined);
+                            if (isRecord(event.message)) {
+                                streamingResponses.set(sidechainId, {
+                                    model: event.message.model,
+                                    messageId: readClaudeProviderIdentityValue(event.message.id),
+                                });
+                            } else {
+                                streamingResponses.delete(sidechainId);
+                            }
                         } else if (event.type === 'message_stop') {
-                            streamingResponseModels.delete(sidechainId);
+                            streamingResponses.delete(sidechainId);
                         }
                     }
+                    const response = streamingResponses.get(sidechainId);
                     const runtimeEvent = mapSdkRuntimeEvent({
                         message,
-                        responseModel: streamingResponseModels.get(sidechainId),
+                        responseModel: response?.model,
+                        streamMessageId: response?.messageId ?? undefined,
                         sessionId: providerSessionId ?? readString(params.happierSessionId) ?? 'claude-agent-sdk',
                         turnId: readForegroundTurnId(),
                     });

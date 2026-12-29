@@ -119,6 +119,7 @@ const MESSAGE_DELTA_ALLOWED_KEYS = new Set([
   'turnId',
   'agentTurnId',
   'messageId',
+  'streamMessageId',
   'phase',
   'sidechainId',
 ]);
@@ -222,6 +223,7 @@ export function parseAgentSessionRuntimeEventFast(
         && (record.turnId === undefined || isExactHostId(record.turnId))
         && (record.agentTurnId === undefined || isOpaqueProviderId(record.agentTurnId))
         && (record.messageId === undefined || isOpaqueProviderId(record.messageId))
+        && (record.streamMessageId === undefined || isOpaqueProviderId(record.streamMessageId))
         && (record.phase === undefined || isAssistantMessagePhase(record.phase))
         && (record.sidechainId === undefined || isExactHostId(record.sidechainId))
       ) {
@@ -236,6 +238,7 @@ export function parseAgentSessionRuntimeEventFast(
         if (record.turnId !== undefined) normalized.turnId = record.turnId;
         if (record.agentTurnId !== undefined) normalized.agentTurnId = record.agentTurnId;
         if (record.messageId !== undefined) normalized.messageId = record.messageId;
+        if (record.streamMessageId !== undefined) normalized.streamMessageId = record.streamMessageId;
         if (record.phase !== undefined) normalized.phase = record.phase;
         if (record.sidechainId !== undefined) normalized.sidechainId = record.sidechainId;
         return { success: true, data: normalized as AgentSessionRuntimeEvent };

@@ -3,10 +3,11 @@ import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
+import { createKeyedStreamedTranscriptBridge } from '@/api/session/createKeyedStreamedTranscriptBridge';
 import { createPluginTranscriptFileFollowService } from '@/plugins/runtime/context/transcripts/fileFollow';
 import { createTranscriptFileFollowPathGrantRegistry } from '@/plugins/runtime/context/transcripts/fileFollowGrants';
 import { createHostTerminalTranscriptFollowService } from '../terminal/transcriptFollow';
-import { projectRuntimeTranscriptEvent } from '../transcripts/projectRuntimeTranscriptEvent';
+import { projectRuntimeTranscriptEvent, type RuntimeTranscriptProjectionSession } from '../transcripts/projectRuntimeTranscriptEvent';
 import { createExternalSessionTerminalFollowProjector } from '@/session/external/terminalFollowProjection';
 import { mapPluginExternalTerminalSourceItem } from '@/session/external/pluginExternalSessionsAdapter';
 import type { HostExternalTranscriptFollowEvent } from '@/session/external/privateContract';
@@ -532,6 +533,106 @@ it.each(['ordered', 'delayed_grant', 'delayed_follow', 'historical_before_start'
     projection.dispose();
     lifetime.abort();
     await grants.revokeScope({ pluginId: 'happier.agent.claude', runtimeId: 'fresh-source-proof', scope: { kind: 'session', sessionId } });
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it.each(['SDK', 'JSONL'] as const)('keeps the stopped Claude answer when %s publishes the final record first', async first => {
+  const sessionId = 'claude-stopped-answer';
+  const providerSessionId = 'native-stopped-answer';
+  const turnId = 'stopped-turn';
+  const messageId = 'msg_stopped_answer';
+  const uuid = 'final-assistant';
+  const sourceMessageId = 'claude-jsonl:main:assistant:' + uuid;
+  const partial = 'The check passed.';
+  const rows = new Map<string, { body: unknown; meta: unknown }>();
+  const transcript = {
+    sessionId,
+    enqueueAgentMessageCommitted: (async (_provider, body, options) => {
+      if (body.type === 'message') rows.set(options.localId, { body, meta: options.meta });
+      return { persisted: true, delivered: true };
+    }) satisfies NonNullable<RuntimeTranscriptProjectionSession['enqueueAgentMessageCommitted']>,
+  };
+  const writer = createKeyedStreamedTranscriptBridge({
+    provider: 'claude', createSessionForStream: () => transcript,
+    initialCheckpointDelayMs: null, checkpointIntervalMs: null,
+  });
+  const publishJsonl = createExternalSessionTerminalFollowProjector({
+    sessionId, agentId: 'claude',
+    projectRuntimeEvent: (event, admission, source) => projectRuntimeTranscriptEvent({
+      session: transcript, provider: 'claude', event, admission, ...source, runtimeMessageDeltaBridge: writer,
+    }),
+  });
+  const exec = createSdkExecFixture();
+  const context = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+  const directory = await mkdtemp(join(tmpdir(), 'claude-stopped-answer-'));
+  const operations = createClaudeAgentSdkTurnOperations({
+    ctx: context, directory, launchEnv: {}, happierSessionId: sessionId, permissionMode: 'default',
+    publishTranscriptMessages: true,
+  });
+  const native = createClaudeNativeSessionRuntimeFromOperations(operations, { kind: 'create', sessionId, cwd: directory }, {
+    session: { services: { activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) } } },
+  } as unknown as AgentSessionRuntimeContext);
+  const seen: string[] = [];
+  let projection = Promise.resolve();
+  const subscription = native.watch(event => {
+    projection = projection.then(async () => {
+      await projectRuntimeTranscriptEvent({
+        session: transcript, provider: 'claude', event, runtimeMessageDeltaBridge: writer,
+      });
+      seen.push(event.kind);
+    });
+  });
+  try {
+    await native.send({ inputIds: ['stopped-input'], input: { text: 'Report the check.' }, delivery: { kind: 'newTurn', turnId } });
+    await exec.emit({ type: 'stream_event', event: { type: 'message_start', message: { id: messageId } } });
+    await exec.emit({ type: 'stream_event', event: { type: 'content_block_delta', index: 0,
+      delta: { type: 'text_delta', text: partial } } });
+    await vi.waitFor(() => expect(seen).toContain('message-delta'));
+    await operations.cancelProviderTurn(turnId);
+    await vi.waitFor(() => expect(seen).toContain('turn-cancelled'));
+    const [stoppedId] = rows.keys();
+    expect([...rows.values()]).toEqual([{
+      body: { type: 'message', message: partial },
+      meta: expect.objectContaining({ happierStreamSegmentV1: expect.objectContaining({ segmentState: 'interrupted' }) }),
+    }]);
+
+    const message = { id: messageId, role: 'assistant', content: [{ type: 'text', text: partial + ' The log is clean.' }] };
+    const bySdk = async () => {
+      await exec.emit({ type: 'assistant', uuid, aborted: true, message });
+      await vi.waitFor(() => expect(seen).toContain('transcript-message-committed'));
+    };
+    const byJsonl = async () => {
+      const { items } = projectClaudeJsonlLineRecord({
+        lineValue: {
+          type: 'assistant', uuid, sessionId: providerSessionId, timestamp: '2026-12-29T15:14:43.119Z',
+          ...(first === 'SDK' ? { aborted: true } : {}), message,
+        },
+        fileRelPath: 'session.jsonl', lineStartOffsetBytes: 100,
+      });
+      expect(items).toHaveLength(1);
+      await publishJsonl({ kind: 'data', providerSessionId, fromCursor: 'before', nextCursor: 'after',
+        items: items.map(mapPluginExternalTerminalSourceItem) });
+    };
+    const expectOneStoppedRow = () => expect([...rows.entries()]).toEqual([[stoppedId, {
+      body: { type: 'message', message: partial },
+      meta: expect.objectContaining({ happierStreamSegmentV1: expect.objectContaining({ sourceMessageId, segmentState: 'interrupted' }) }),
+    }]]);
+    const readers = first === 'SDK' ? [bySdk, byJsonl] : [byJsonl, bySdk];
+    for (const deliver of readers) {
+      await deliver();
+      expectOneStoppedRow();
+    }
+    await exec.emit({ type: 'stream_event', event: { type: 'message_stop' } });
+    await exec.emit({ type: 'result', subtype: 'success', is_error: false, result: partial, uuid: 'result',
+      session_id: providerSessionId, queued_turn_count: 0, usage: {}, modelUsage: {} });
+    await operations.waitForProviderTurnCompletion();
+    await projection;
+    expectOneStoppedRow();
+  } finally {
+    subscription.dispose();
+    writer.clear();
+    await native.dispose();
     await rm(directory, { recursive: true, force: true });
   }
 });

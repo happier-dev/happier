@@ -560,7 +560,8 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
           happierExecutionRunInputTurnV1: projectExecutionRunInputTurn(inputTurn) } : {}),
       } : undefined;
       const finishedMessageId = typeof msg.fullText === 'string' ? msg.messageId : undefined;
-      const streamOptions = { sidechainId: args.sidechainId, sourceMessageId: msg.messageId };
+      const streamOptions = { sidechainId: args.sidechainId, sourceMessageId: msg.messageId,
+        streamMessageId: msg.streamMessageId };
       // Progress remains visible when this profile reserves its answer row for structured completion.
       if (nextStreamText === null && currentIsCommentary) {
         const options = streamOptions;

@@ -952,6 +952,7 @@ function sessionEventToHostMessage(
             return event.channel === 'assistant'
                 ? { type: 'model-output', textDelta: event.text,
                     ...(event.messageId ? { messageId: event.messageId } : {}),
+                    ...(event.streamMessageId ? { streamMessageId: event.streamMessageId } : {}),
                     ...(event.phase ? { phase: event.phase } : {}) }
                 : { type: 'event', name: 'thinking', payload: { textDelta: event.text } };
         case 'transcript-message-committed':

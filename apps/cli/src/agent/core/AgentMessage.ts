@@ -37,6 +37,8 @@ export interface ModelOutputMessage {
   fullText?: string;
   /** Stable identity shared by a message's streamed deltas and final snapshot. */
   messageId?: string;
+  /** Provider reply identity when distinct from the committed message ID. */
+  streamMessageId?: string;
   /** Host routing for an autonomous Run report. */
   autonomousReportTurnId?: string;
   /** This output belongs to the conversation outside its foreground prompt. */

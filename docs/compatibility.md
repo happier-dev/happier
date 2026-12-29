@@ -14611,6 +14611,13 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, the runtime assistant delta and committed message events
+can carry an optional `streamMessageId` when the provider uses separate
+identities for the streamed reply and its committed record. Claude pairs its
+aborted SDK reply with the streamed row by this ID and keeps the existing
+JSONL-based message ID for history replay. The field stays on the matching
+bundled runtime and host. Stored transcript rows keep their existing shape.
+
 In unreleased 0.3, the closed Channels pairing Resource can carry an optional
 `principalLabel` on a shared proof proposal. The existing proof endpoint carries
 the group and topic labels. Proposals without a sender label still show the

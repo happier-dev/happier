@@ -121,6 +121,7 @@ export const ClaudeProviderEventSchema = zDiscriminatedUnion('kind', [
   }),
   zExtend(ProviderEventBaseSchema, {
     kind: zLiteral('message-delta'),
+    streamMessageId: zOptional(providerIdentity()),
     sidechainId: zOptional(providerIdentity()),
     turnId: zOptional(zString().check(zTrim(), zMinLength(1))),
     delta: zUnknown(),
@@ -157,6 +158,7 @@ export const ClaudeProviderEventSchema = zDiscriminatedUnion('kind', [
   }),
   zExtend(ProviderEventBaseSchema, {
     kind: zLiteral('transcript-agent-message-committed'),
+    streamMessageId: zOptional(providerIdentity()),
     sidechainId: zOptional(providerIdentity()),
     turnId: zOptional(zString().check(zTrim(), zMinLength(1))),
     agentId: zString().check(zTrim(), zMinLength(1)),

@@ -825,7 +825,51 @@ describe('projectRuntimeTranscriptEvent', () => {
     },
   );
 
-  it('keeps one copy of an answer the person stopped, also once the Session wakes and reads the Agent\'s own record', async () => {
+  it.each(['background report', 'ordinary answer'] as const)(
+    'preserves one interrupted row when Claude commits the stopped %s of a kept Run',
+    async (answer) => {
+      const { projectRuntimeTranscriptEvent } = await import('./projectRuntimeTranscriptEvent');
+      const { joinStreamedAnswersToTranscript } = await import('@happier-dev/agent-session-host/projectRuntimeTranscriptEvent');
+      const { createStreamedTranscriptWriter } = await import('@/api/session/streamedTranscriptWriter/createStreamedTranscriptWriter');
+      const rows = new Map<string, { body: CommittedAgentMessageBody; meta: unknown }>();
+      const session = {
+        sessionId: 'session-with-kept-run',
+        async enqueueAgentMessageCommitted(_provider, body, options) {
+          rows.set(options.localId, { body, meta: options.meta });
+          return { persisted: true, delivered: true, committedSequence: rows.size };
+        },
+      } satisfies RuntimeTranscriptProjectionSession;
+      const sidechainId = 'kept-run';
+      const writer = joinStreamedAnswersToTranscript({ session, sidechainId, streamedSoFar: async () => {},
+        writer: createStreamedTranscriptWriter({ session, provider: 'claude', initialCheckpointDelayMs: null, checkpointIntervalMs: null }),
+      });
+      const project = (input: Record<string, unknown>) => projectRuntimeTranscriptEvent({ session, provider: 'claude',
+        event: canonicalRuntimeEvent({ sessionId: session.sessionId, emittedAtMs: 1, sidechainId, ...input }),
+      });
+
+      const streamMessageId = 'msg_interrupted_reply';
+      const sourceMessageId = 'claude-jsonl:main:assistant:final-row';
+      writer.appendAssistantDelta(answer, { sidechainId, streamMessageId });
+      await writer.flushAll({ reason: 'abort', interruptedReason: 'turn-cancelled' });
+      const stopped = [...rows.entries()];
+      expect(stopped).toEqual([[expect.any(String), {
+        body: { type: 'message', message: answer, sidechainId },
+        meta: expect.objectContaining({ happierStreamSegmentV1: expect.objectContaining({ segmentState: 'interrupted' }) }),
+      }]]);
+      await project({ kind: 'transcript-message-committed', role: 'assistant',
+        messageId: sourceMessageId, streamMessageId, text: answer + '.' });
+      expect([...rows.keys()]).toEqual(stopped.map(([id]) => id));
+      expect([...rows.values()]).toEqual([{
+        body: { type: 'message', message: answer, sidechainId },
+        meta: expect.objectContaining({ happierStreamSegmentV1: expect.objectContaining({
+          sourceMessageId, segmentState: 'interrupted', interruptedReason: 'turn-cancelled',
+        }) }),
+      }]);
+    },
+  );
+
+  it.each(['identified', 'legacy'] as const)(
+    'keeps one copy of an answer the person stopped after the Session wakes (%s)', async identity => {
     const { projectRuntimeTranscriptEvent } = await import('./projectRuntimeTranscriptEvent');
     // Home keeps one row per local id; a later write of the same id replaces it.
     const rows = new Map<string, Readonly<{ localId: string; body: CommittedAgentMessageBody; meta?: unknown }>>();
@@ -839,23 +883,43 @@ describe('projectRuntimeTranscriptEvent', () => {
       runtimeMessageDeltaBridge: bridge, event: canonicalRuntimeEvent({ sessionId: session.sessionId, emittedAtMs: 1, ...input }) });
     const messages = () => [...rows.values()].flatMap(({ body }) => body.type === 'message' ? [body.message] : []);
     try {
-      await project({ kind: 'message-delta', turnId: 'stopped-turn', channel: 'assistant', text: 'Measuring the counters. ' });
+      if (identity === 'identified') {
+        await project({ kind: 'message-delta', turnId: 'stopped-turn', channel: 'assistant',
+          streamMessageId: 'msg_previous', text: 'Measuring ' });
+        await project({ kind: 'message-delta', turnId: 'stopped-turn', channel: 'assistant',
+          streamMessageId: 'msg_counters', text: 'the counters.' });
+      } else {
+        await project({ kind: 'message-delta', turnId: 'stopped-turn', channel: 'assistant', text: 'Measuring the counters.' });
+      }
+      await project({ kind: 'message-delta', turnId: 'stopped-turn', channel: 'assistant', text: ' ' });
       await project({ kind: 'turn-cancelled', turnId: 'stopped-turn', cause: 'user' });
       const stopped = messages();
       expect(stopped).toEqual(['Measuring the counters. ']);
-      await expect(project({ kind: 'transcript-message-committed', role: 'assistant', messageId: 'trailing', text: 'Measuring the counters.' }))
-        .resolves.toMatchObject({ projected: true });
-      expect(messages()).toEqual(stopped);
+      if (identity === 'identified') {
+        await project({ kind: 'transcript-message-committed', role: 'assistant', messageId: 'unrelated',
+          text: 'Measuring the counters.' });
+        await project({ kind: 'transcript-message-committed', role: 'assistant', messageId: 'earlier',
+          streamMessageId: 'msg_previous', text: 'Measuring' });
+      }
+      await expect(project({ kind: 'transcript-message-committed', role: 'assistant', messageId: 'trailing',
+        ...(identity === 'identified'
+          ? { streamMessageId: 'msg_counters', text: 'Measuring the counters. The final tally follows.' }
+          : { text: 'Measuring the counters.' }) })).resolves.toMatchObject({ projected: true });
+      const expected = identity === 'identified' ? [...stopped, 'Measuring the counters.', 'Measuring'] : stopped;
+      expect(messages()).toEqual(expected);
+      expect([...rows.values()][0]?.meta).toMatchObject({
+        happierStreamSegmentV1: { segmentState: 'interrupted', sourceMessageId: 'trailing' },
+      });
       const woken = { sessionId: session.sessionId, enqueueAgentMessageCommitted };
       await loadCommittedTranscriptLocalIdBaseline({ localIds: getSessionCommittedTranscriptLocalIds(woken),
         fetchPage: async () => ({ messages: [...rows.values()], hasMore: false, nextBeforeSeq: null }) });
       await projectRuntimeTranscriptEvent({ session: woken, provider: 'claude', historicalSource: true, event: canonicalRuntimeEvent({
         kind: 'transcript-message-committed', role: 'assistant', messageId: 'trailing', text: 'Measuring the counters.', sessionId: session.sessionId, emittedAtMs: 1 }) });
-      expect(messages()).toEqual(stopped);
+      expect(messages()).toEqual(expected);
       // The same words as a real answer, or other words outside a turn, are messages of their own.
       await project({ kind: 'transcript-message-committed', role: 'assistant', messageId: 'other', text: 'A helper finished.' });
       await project({ kind: 'transcript-message-committed', role: 'assistant', turnId: 'next-turn', messageId: 'next', text: 'Measuring the counters.' });
-      expect(messages()).toEqual([...stopped, 'A helper finished.', 'Measuring the counters.']);
+      expect(messages()).toEqual([...expected, 'A helper finished.', 'Measuring the counters.']);
     } finally { bridge.clear(); }
   });
 

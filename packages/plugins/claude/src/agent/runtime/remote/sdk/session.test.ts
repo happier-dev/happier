@@ -7171,6 +7171,8 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         await exec.emit({ type: 'stream_event', ...outsideForeground, event: { type: 'content_block_delta', index: 0,
           delta: { type: 'text_delta', text: 'Outside the foreground response.' } } });
       }
+      const streamMessageId = 'msg_voice_reply';
+      await exec.emit({ type: 'stream_event', event: { type: 'message_start', message: { id: streamMessageId } } });
       await exec.emit({ type: 'stream_event', event: { type: 'content_block_start', index: 0,
         content_block: { type: 'text', text: first } } });
       await exec.emit({ type: 'stream_event', event: { type: 'content_block_delta', index: 0,
@@ -7183,9 +7185,17 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         await exec.emit({ type: 'stream_event', event: { type: 'content_block_delta', index: 0,
           delta: { type: 'text_delta', text: 'Late cancelled text.' } } });
       }
-      await exec.emit({ type: 'assistant', uuid: 'voice-stream-assistant', message: {
-        role: 'assistant', content: [{ type: 'text', text: fullText }],
-      } });
+      await exec.emit({ type: 'assistant', uuid: 'voice-stream-assistant', ...(settlement === 'cancel' ? { aborted: true } : {}),
+        message: { id: streamMessageId, role: 'assistant', content: [{ type: 'text', text: fullText }] } });
+      await exec.emit({ type: 'stream_event', event: { type: 'message_stop' } });
+      if (settlement === 'cancel') {
+        await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+          kind: 'transcript-message-committed', messageId: 'claude-jsonl:main:assistant:voice-stream-assistant', streamMessageId,
+        })));
+        expect(events).toContainEqual(expect.objectContaining({
+          kind: 'message-delta', turnId: 'voice-stream-turn', streamMessageId,
+        }));
+      }
       await exec.emit({ type: 'result', subtype: 'success', is_error: false, result: fullText,
         uuid: 'voice-stream-result', session_id: 'native-stream-session', queued_turn_count: 0, usage: {}, modelUsage: {} });
       await operations.waitForProviderTurnCompletion();

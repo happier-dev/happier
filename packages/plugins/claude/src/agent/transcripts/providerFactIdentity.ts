@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 
+import { readClaudeProviderIdentityValue } from '../../protocol/providerIdentity.js';
 import type { RawJSONLines } from './rawJsonLines.js';
 
 export const CLAUDE_JSONL_LOCAL_ID_PREFIX = 'claude-jsonl:';
@@ -8,6 +9,16 @@ export type ClaudeJsonlProviderFactIdentityContext = Readonly<{
   fileRelPath?: string;
   lineStartOffsetBytes?: number;
 }>;
+
+/** The API reply ID lives inside the assistant record. The enclosing UUID names the durable fact. */
+export function readClaudeMainAssistantStreamMessageId(record: Readonly<Record<string, unknown>>): string | null {
+  if (record.type !== 'assistant' || record.isApiErrorMessage === true || record.isSidechain === true
+    || record.sidechainId || record.parent_tool_use_id) return null;
+  const message = record.message;
+  return message && typeof message === 'object'
+    ? readClaudeProviderIdentityValue(Reflect.get(message, 'id'))
+    : null;
+}
 
 function readIdentifier(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0

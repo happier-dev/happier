@@ -13,6 +13,27 @@ import { openSession, startRun, withRuntimeObserver } from './host';
 describeEngine('Gemini', withGeminiEngine);
 describeEngine('Kilo', withKiloEngine);
 
+it('keeps one partial answer after Stop response from a custom ACP Session', () => withCustomAcpEngine(async engine => {
+  const events: AgentSessionRuntimeEvent[] = [];
+  const conversation = await openSession(withRuntimeObserver(engine, event => events.push(event)), 'First message');
+  const partial = 'This reply was interrupted.';
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await engine.vendor.say(partial);
+    await vi.waitFor(() => expect(conversation.shown()).toContain(partial));
+    await conversation.stop();
+    await conversation.outcome();
+
+    const { rows, agentState } = conversation.readAppTranscriptSources();
+    const { messages } = reducer(createReducer(), rows, agentState, [], { mainHistoryStartLoaded: true });
+    expect(messages.filter(message => message.kind === 'agent-text' && message.text.includes(partial))).toHaveLength(1);
+    expect(events.filter(event => event.kind === 'transcript-message-committed' && event.text.includes(partial)))
+      .toEqual([]);
+  } finally {
+    await conversation.dispose();
+  }
+}));
+
 it('keeps the environment guidance at the native Gemini launch boundary', () => withGeminiEngine(async engine => {
   await expect(openSession({ ...engine, launchSecret: undefined }, null)).rejects.toMatchObject({
     code: 'gemini_acp_credentials_unavailable',

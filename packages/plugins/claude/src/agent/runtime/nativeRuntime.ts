@@ -429,6 +429,7 @@ function mapEvent(event: ClaudeProviderEvent, runtimeAuthServiceId: string | nul
     case 'message-delta': {
       const delta = textDelta(event.delta);
       return delta ? { kind: event.kind, turnId: event.turnId, ...(event.sidechainId ? { sidechainId: event.sidechainId } : {}),
+        ...(event.streamMessageId ? { streamMessageId: event.streamMessageId } : {}),
         ...(event.phase ? { phase: event.phase } : {}), ...delta } : null;
     }
     case 'tool-call':
@@ -485,6 +486,7 @@ function mapEvent(event: ClaudeProviderEvent, runtimeAuthServiceId: string | nul
       const message = committedMessage(event);
       return message
         ? { kind: 'transcript-message-committed', messageId: event.localId,
+          ...(event.streamMessageId ? { streamMessageId: event.streamMessageId } : {}),
           ...(event.phase ? { phase: event.phase } : {}),
           ...(event.turnId ? { turnId: event.turnId } : {}),
           ...(event.sidechainId ? { sidechainId: event.sidechainId } : {}),

@@ -978,15 +978,20 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
         check(`keeps an unfinished answer after ${ending} in a ${kind}`, async ({ vendor, ...engine }) => {
           const partial = 'This is only the first part of the answer.';
           let streamed = '';
+          const attachedStop = kind === 'kept Run' && ending === 'Stop response';
           const conversation = kind === 'Session'
             ? await openSession({ ...engine, vendor }, 'First message')
             : await startRun({ ...engine, vendor }, 'First message', {
               ...(kind === 'one-task Run' ? { bounded: true } : {}),
+              ...(attachedStop ? {
+                attached: createRunParentSession({ ...engine, vendor }), exposeDrafts: true, ioMode: 'streaming',
+              } : {}),
               observeMessage(message) {
                 if (message.type === 'model-output') streamed = message.fullText ?? (streamed + (message.textDelta ?? ''));
               },
             });
           try {
+            const rows = observeAppRows(conversation);
             await waitFor(() => expect(vendor.prompts).toHaveLength(1));
             await vendor.say(partial);
             await waitFor(() => expect('readRunResponse' in conversation ? streamed : conversation.shown()).toContain(partial));
@@ -1003,14 +1008,22 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
                 expect(turn?.result).toEqual({ kind: 'text', value: preamble + partial });
                 expect(run.status).not.toBe('succeeded');
               });
-              const { runId } = (await conversation.readRunResponse()).run;
-              const observed = await observeWorkflowDetachedExecutionRunInput({
-                runId, localInputId: 'input-1', get: conversation.readRunResponse,
-              });
-              expect(observed.kind).toMatch(ending === 'usage limit' ? /^(failed|needs_attention)$/ : /^(failed|cancelled)$/);
+              if (!attachedStop) {
+                const { runId } = (await conversation.readRunResponse()).run;
+                const observed = await observeWorkflowDetachedExecutionRunInput({
+                  runId, localInputId: 'input-1', get: conversation.readRunResponse,
+                });
+                expect(observed.kind).toMatch(ending === 'usage limit' ? /^(failed|needs_attention)$/ : /^(failed|cancelled)$/);
+              }
             } else {
               await conversation.outcome();
               expect(conversation.shown()).toContain(partial);
+            }
+            if (ending === 'Stop response' && kind !== 'one-task Run') {
+              const stoppedRows = (visible: AppRow[]) => visible.filter(row =>
+                row.kind === 'assistant' && row.text.includes(partial));
+              await waitFor(() => expect(stoppedRows(rows.live()), 'live stopped reply').toHaveLength(1));
+              expect(stoppedRows(rows.reopened()), 'reopened stopped reply').toHaveLength(1);
             }
             expect(vendor.prompts).toHaveLength(1);
           } finally {

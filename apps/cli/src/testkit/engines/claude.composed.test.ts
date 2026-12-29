@@ -938,6 +938,58 @@ it.each([['Session', openSession], ['kept Run', startRun]] as const)('keeps a ba
   }, false, {}, false);
 });
 
+it('keeps one row after Stop crosses Claude’s final SDK report in an attached streaming Run', () => withClaudeEngine(async engine => {
+  const { vendor } = engine;
+  const partial = 'The background check passed.';
+  const messageId = 'msg_stopped_report';
+  const uuid = randomUUID();
+  const nativeLocalId = 'claude-jsonl:main:assistant:' + uuid;
+  const run = await startRun(engine, 'Run the check and report back.', {
+    attached: createRunParentSession(engine), exposeDrafts: true, ioMode: 'streaming',
+  });
+  const replyRows = () => {
+    const { rows, agentState, sidechainId } = run.readAppTranscriptSources();
+    expect(sidechainId).toBeTruthy();
+    const state = createReducer();
+    reducer(state, rows, agentState, [], { mainHistoryStartLoaded: true });
+    return projectSidechainMessages(state, sidechainId!).flatMap(row =>
+      row.kind === 'agent-text' && row.text.includes(partial) ? [row.text] : []);
+  };
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    const sessionId = vendor.prompts[0]!.conversation;
+    const process = vendor.processes[0]!;
+    const emit = (frame: object) => process.emit({ session_id: sessionId, uuid: randomUUID(), ...frame });
+    await emit({ type: 'system', subtype: 'task_started', task_id: 'check-task', description: 'Check the logs',
+      is_backgrounded: true, task_type: 'local_bash' });
+    await emit({ type: 'system', subtype: 'task_notification', task_id: 'check-task', status: 'completed',
+      summary: 'The check finished.' });
+    await emit({ type: 'stream_event', parent_tool_use_id: null, event: { type: 'message_start', message: { id: messageId } } });
+    await emit({ type: 'stream_event', parent_tool_use_id: null, event: {
+      type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: partial },
+    } });
+    await vi.waitFor(() => expect(replyRows()).toEqual([partial]));
+
+    // Acknowledge the native interrupt before delivering the late final record.
+    await vendor.replay!([{ type: 'control_response', response: {
+      subtype: 'success', request_id: '$interrupt', response: {},
+    } }], true);
+    await run.stop();
+    await expect(run.outcome()).resolves.toMatchObject({ status: 'cancelled' });
+    await emit({ type: 'assistant', parent_tool_use_id: null, aborted: true, uuid,
+      message: { id: messageId, role: 'assistant', content: [{ type: 'text', text: partial + ' The log is clean.' }] } });
+    await emit({ type: 'stream_event', parent_tool_use_id: null, event: { type: 'message_stop' } });
+    await emit({ type: 'result', subtype: 'error_during_execution', is_error: true, terminal_reason: 'aborted_streaming',
+      queued_turn_count: 0 });
+    await vi.waitFor(() => {
+      const row = run.readAppTranscriptSources().rows.find(row =>
+        row.meta?.happierStreamSegmentV1?.sourceMessageId === nativeLocalId);
+      expect(row?.meta?.happierStreamSegmentV1).toMatchObject({ segmentState: 'interrupted' });
+      expect(replyRows()).toEqual([partial]);
+    });
+  } finally { await run.dispose(); }
+}));
+
 it('explains an exhausted Anthropic balance in an ordinary Session', () => withClaudeEngine(async engine => {
   const conversation = await openSession(engine, 'First message');
   try {

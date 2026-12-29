@@ -61,6 +61,7 @@ function didSegmentDurablyFlush(segment: SegmentRuntime, expectedState: SegmentS
 function buildFlushSummary(params: {
   flushedSegments: ReadonlyArray<SegmentRuntime>;
   expectedState: (segment: SegmentRuntime) => SegmentState;
+  namedMessageId?: string;
   nameInterrupted: (segment: SegmentRuntime, sourceMessageId: string, admission?: CommittedTranscriptAdmission) => Promise<StreamedTranscriptFlushSummary>;
 }): StreamedTranscriptFlushSummary {
   const segments: StreamedTranscriptSegmentFlushSummary[] = params.flushedSegments.map((segment) => ({
@@ -75,8 +76,12 @@ function buildFlushSummary(params: {
     ...(didSegmentDurablyFlush(segment, params.expectedState(segment)) && segment.lastCommittedDelivered
       && segment.lastCommittedSequence !== undefined ? { committedSequence: segment.lastCommittedSequence } : {}),
     lastCommittedState: segment.lastCommittedState,
-    ...(params.expectedState(segment) === 'interrupted' ? { interrupted: { text: segment.accumulatedText,
-      nameSource: (sourceMessageId, admission) => params.nameInterrupted(segment, sourceMessageId, admission) } } : {}),
+    ...(params.expectedState(segment) === 'interrupted' ? { interrupted: {
+      text: segment.accumulatedText,
+      sourceMessageId: segment.sourceMessageId ?? params.namedMessageId,
+      streamMessageId: segment.streamMessageId,
+      nameSource: (sourceMessageId, admission) => params.nameInterrupted(segment, sourceMessageId, admission),
+    } } : {}),
   }));
 
   const buildAggregate = (kind: SegmentKind, sidechainId?: string | null) => {
@@ -544,6 +549,7 @@ export function createStreamedTranscriptWriter(
     meta?: Readonly<Record<string, unknown>>,
     holderReplay?: HolderReplayCommit,
     sourceMessageId?: string,
+    streamMessageId?: string,
   ) => {
     const reused = holderReplay && findCommittedHolderRange?.(holderReplay.range);
     if (holderReplay && (!deltaText || reused)) {
@@ -554,6 +560,7 @@ export function createStreamedTranscriptWriter(
 
     const segment = getOrCreateSegment(kind, sidechainId, meta, holderReplay)!;
     segment.sourceMessageId ??= sourceMessageId;
+    if (streamMessageId !== undefined) segment.streamMessageId = streamMessageId;
     if (holderReplay) {
       segment.finishFromStream ??= holderReplay.finishFromStream;
       trackHolderReplayCommit(segment, holderReplay);
@@ -596,10 +603,11 @@ export function createStreamedTranscriptWriter(
     }
   };
 
-  const overrideSegmentText = (kind: SegmentKind, text: string, sidechainId: string | null, sourceMessageId?: string): boolean => {
+  const overrideSegmentText = (kind: SegmentKind, text: string, sidechainId: string | null, sourceMessageId?: string, streamMessageId?: string): boolean => {
     const segment = getExistingSegment(kind, sidechainId);
     if (!segment) return false;
     segment.sourceMessageId ??= sourceMessageId;
+    if (streamMessageId !== undefined) segment.streamMessageId = streamMessageId;
     replaceSegmentText(segment, text);
     return true;
   };
@@ -667,6 +675,7 @@ export function createStreamedTranscriptWriter(
     return buildFlushSummary({
       flushedSegments,
       expectedState: (segment) => segment.terminalIntent?.state ?? (checkpointOnHandover(segment) ? 'streaming' : boundaryIntent.state),
+      namedMessageId: params.namedMessageId,
       nameInterrupted,
     });
   };
@@ -705,9 +714,9 @@ export function createStreamedTranscriptWriter(
   };
 
   return {
-    appendAssistantDelta: (deltaText, opts) => appendDelta('assistant', deltaText, normalizeSidechainId(opts?.sidechainId), opts?.meta, opts?.holderReplay, opts?.sourceMessageId),
+    appendAssistantDelta: (deltaText, opts) => appendDelta('assistant', deltaText, normalizeSidechainId(opts?.sidechainId), opts?.meta, opts?.holderReplay, opts?.sourceMessageId, opts?.streamMessageId),
     appendThinkingDelta: (deltaText, opts) => appendDelta('thinking', deltaText, normalizeSidechainId(opts?.sidechainId), undefined, opts?.holderReplay),
-    overrideAssistantText: (text, opts) => overrideSegmentText('assistant', text, normalizeSidechainId(opts?.sidechainId), opts?.sourceMessageId),
+    overrideAssistantText: (text, opts) => overrideSegmentText('assistant', text, normalizeSidechainId(opts?.sidechainId), opts?.sourceMessageId, opts?.streamMessageId),
     overrideThinkingText: (text, opts) => overrideSegmentText('thinking', text, normalizeSidechainId(opts?.sidechainId)),
     enableDurableCommits,
     discard,
