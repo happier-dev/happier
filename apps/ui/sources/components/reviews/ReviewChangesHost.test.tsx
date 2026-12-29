@@ -20,7 +20,8 @@ import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 
-installSessionFilesViewBoundaries({ platformOS: 'web' });
+const viewport = { width: 900, height: 600, scale: 1, fontScale: 1 };
+installSessionFilesViewBoundaries({ platformOS: 'web', reactNativeOverrides: { Dimensions: { get: () => viewport } } });
 await prepareSessionFilesViewTestkit();
 const [
     { ReviewChangesHost: RetainedReviewChangesHost },
