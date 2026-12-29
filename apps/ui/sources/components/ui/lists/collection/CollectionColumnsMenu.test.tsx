@@ -11,6 +11,7 @@ import {
 import {
   CollectionColumnsMenuView,
   collectionColumnsMenuColumns,
+  useCollectionColumnsFit,
 } from './CollectionColumnsMenu';
 import { resolveCollectionColumns } from './collectionColumns';
 import { buildCollectionColumnReorderBinding } from './useCollectionColumns';
@@ -219,6 +220,24 @@ describe('CollectionColumnsMenuView', () => {
       'state',
       'requests',
     ]);
+  });
+
+  it('explains a checked column after switching from a table to a list and clears the reason back in the table', async () => {
+    let report!: ReturnType<typeof useCollectionColumnsFit>['onColumnsFit'];
+    function Layout() {
+      const { fit, onColumnsFit } = useCollectionColumnsFit();
+      report = onColumnsFit;
+      return <Harness writes={[]} fittedIds={fit?.fittedIds ?? null} emptyIds={fit?.emptyIds ?? []} />;
+    }
+    const screen = await renderScreen(<Layout />);
+    const tree = () => JSON.stringify(screen.tree.toJSON());
+    expect(tree()).not.toContain('collectionColumns.tooNarrow');
+    await act(async () => { report(null, []); });
+    expect(tree()).toContain('collectionColumns.tooNarrow');
+    const result = row(screen, 'runsOn')!;
+    expect(result.props.accessibilityChecked ?? result.props.accessibilityState?.checked ?? result.props['aria-checked']).toBe(true);
+    await act(async () => { report(['lastDeploy', 'runsOn', 'state'], []); });
+    expect(tree()).not.toContain('collectionColumns.tooNarrow');
   });
 
   it('says a shown column the width cannot hold is hidden for want of room, and keeps it checked', async () => {

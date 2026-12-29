@@ -43,7 +43,6 @@ import { useServicesListView, useServicesSpaceHeader, type ServicesListViewContr
 
 type EnvironmentItem = DeploymentEnvironmentCollectionV1['items'][number];
 const NO_ITEMS: readonly EnvironmentItem[] = Object.freeze([]);
-const NO_FITTED_COLUMNS: readonly string[] = Object.freeze([]);
 /** One demanded page of the Account-wide Environment list, as `useServicesDeploymentInventory` returns it. */
 export type AllDeploymentsRead = Pick<
   ReturnType<typeof useServicesDeploymentInventory>,
@@ -246,7 +245,7 @@ function AllDeploymentsContent(props: AllDeploymentsContentProps & { servicesVie
     { id: 'title', title: t('projects.deployments.services.columnEnvironment') }, deploymentEnvironmentColumns(false, columnProjection, localizeColumn)), [columnProjection, localizeColumn]);
   const columnsMenu = view === 'apps' && !phone
     ? <CollectionColumnsMenuButton collectionId={SERVICES_APPS_COLLECTION_ID} columns={appsMenuColumns}
-      fittedIds={columnsFit.fit === null ? null : columnsFit.fit.fittedIds ?? NO_FITTED_COLUMNS}
+      fittedIds={columnsFit.fit?.fittedIds ?? null}
       emptyIds={columnsFit.fit?.emptyIds} testID="all-deployments.columns" />
     : null;
   const header = (create: boolean) => {
