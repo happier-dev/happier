@@ -5232,7 +5232,7 @@ describe('Studio editing commands', () => {
         };
         const titleButton = (title: string) => f.host.querySelector<HTMLButtonElement>(`button[aria-label="${title}: rename or link to a Project"]`);
         const retry = () => {
-            expect(f.status).toHaveBeenLastCalledWith('Your Home cannot be reached.', { label: 'Retry', run: expect.any(Function) });
+            expect(f.status).toHaveBeenLastCalledWith('Your Home cannot be reached. Edits are saved on this device.', { label: 'Retry', run: expect.any(Function) });
             return (f.status.mock.lastCall![1] as { run(): Promise<void> }).run;
         };
         const original = layer().style.translate;
@@ -5331,6 +5331,7 @@ describe('Studio editing commands', () => {
         expect(f.persist).not.toHaveBeenCalled();
         await act(async () => f.connection('back'));
         expect(f.persist).toHaveBeenCalledTimes(1);
+        expect(f.status).toHaveBeenLastCalledWith('');
         await act(async () => f.connection('back'));
         expect(f.persist).toHaveBeenCalledTimes(1);
     });

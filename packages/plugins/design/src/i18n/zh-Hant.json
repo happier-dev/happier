@@ -1544,6 +1544,7 @@
   "plugins.design.ui.couldNotOpenThisCheckout": "無法開啟此簽出目錄中的檔案。",
   "plugins.design.ui.couldNotOpenSourceControl": "無法開啟此簽出目錄的原始碼控制。",
   "plugins.design.ui.theEditWasNotSaved": "編輯未儲存。",
+  "plugins.design.ui.editsSavedOnThisDevice": "編輯內容已儲存在此裝置上。",
   "plugins.design.ui.keepOpenUntilEditsSave": "請保持此頁面開啟，直到修改儲存完畢。",
   "plugins.design.ui.retryReplacesTheOtherVersion": "重試會取代另一個版本，該版本仍可在歷史記錄中找到。",
   "plugins.design.ui.loadedTheLatestFromThe": "已從簽出目錄載入最新版本。「復原」可以還原你的草稿。",

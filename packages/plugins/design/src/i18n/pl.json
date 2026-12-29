@@ -1544,6 +1544,7 @@
   "plugins.design.ui.couldNotOpenThisCheckout": "Nie udało się otworzyć tego pliku z kopii roboczej.",
   "plugins.design.ui.couldNotOpenSourceControl": "Nie udało się otworzyć kontroli wersji dla tej kopii roboczej.",
   "plugins.design.ui.theEditWasNotSaved": "Zmiana nie została zapisana.",
+  "plugins.design.ui.editsSavedOnThisDevice": "Zmiany są zapisane na tym urządzeniu.",
   "plugins.design.ui.keepOpenUntilEditsSave": "Pozostaw tę stronę otwartą do momentu zapisania zmian.",
   "plugins.design.ui.retryReplacesTheOtherVersion": "Jeśli spróbujesz ponownie, zastąpisz drugą wersję, która pozostanie dostępna w historii.",
   "plugins.design.ui.loadedTheLatestFromThe": "Wczytano najnowszą wersję z kopii roboczej. „Cofnij” może przywrócić Twój szkic.",

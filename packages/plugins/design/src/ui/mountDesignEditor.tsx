@@ -419,7 +419,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     keepDraftHistory?: () => void;
     deviceSaved?: Promise<boolean>;
   };
-  type SaveRetry = { offline: boolean; message: string; writes: { write: SaveWrite; savesRestoredDraft: boolean }[] };
+  type SaveRetry = {
+    offline: boolean;
+    message: string;
+    deviceSaved?: boolean;
+    writes: { write: SaveWrite; savesRestoredDraft: boolean }[];
+  };
   type SaveRefusal = Readonly<{ cause: unknown; retry?: SaveRetry }>;
   let offlineRetry: SaveRetry | undefined;
   type RefuseSave = (cause: unknown) => void;
@@ -3564,16 +3569,18 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return write;
   }
 
-  function showSaveRetry(retry: SaveRetry, deviceRefused = false) {
+  function showSaveRetry(retry: SaveRetry) {
     if (stopped()) return;
     let message = retry.message;
-    if (deviceRefused) {
+    if (retry.deviceSaved !== undefined) {
       const reason = message.trimEnd();
       const unspaced = /^(ja|zh)(-|$)/i.test(designLocale() ?? '');
       const endsSentence = /[.!?。！？…]$/u.test(reason);
       const stop = endsSentence ? '' : unspaced ? '。' : '.';
       message = reason + stop + (unspaced ? '' : ' ')
-        + say('plugins.design.ui.keepOpenUntilEditsSave', 'Keep this page open until your edits are saved.');
+        + (retry.deviceSaved
+          ? say('plugins.design.ui.editsSavedOnThisDevice', 'Edits are saved on this device.')
+          : say('plugins.design.ui.keepOpenUntilEditsSave', 'Keep this page open until your edits are saved.'));
     }
     input.onStatus(message, { label: say('plugins.design.ui.retry', 'Retry'), run: () => retrySave(retry) });
   }
@@ -3624,7 +3631,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         prior.retry.writes.push({ write, savesRestoredDraft });
         if (prior.retry.offline) {
           write.keepDraftHistory?.();
-          if (await write.deviceSaved === false) showSaveRetry(prior.retry, true);
+          const saved = await write.deviceSaved;
+          if (prior.retry.deviceSaved !== false && (saved === false || (prior.retry.deviceSaved === true && !saved))) {
+            prior.retry.deviceSaved = false;
+            showSaveRetry(prior.retry);
+          }
         } else write.restoreDraft?.();
         failure = prior;
         return;
@@ -3666,7 +3677,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           const retry: SaveRetry = { offline, message, writes: [{ write, savesRestoredDraft }] };
           if (offline) offlineRetry = retry;
           failure = { cause: error, retry };
-          showSaveRetry(retry, offline && await write.deviceSaved === false);
+          if (offline) retry.deviceSaved = await write.deviceSaved;
+          showSaveRetry(retry);
         } else input.onStatus(message);
         return;
       }

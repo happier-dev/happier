@@ -1544,6 +1544,7 @@
   "plugins.design.ui.couldNotOpenThisCheckout": "No s’ha pogut obrir aquest fitxer de la còpia local.",
   "plugins.design.ui.couldNotOpenSourceControl": "No s’ha pogut obrir el control de versions d’aquesta còpia local.",
   "plugins.design.ui.theEditWasNotSaved": "L’edició no s’ha desat.",
+  "plugins.design.ui.editsSavedOnThisDevice": "Els canvis es desen en aquest dispositiu.",
   "plugins.design.ui.keepOpenUntilEditsSave": "Mantén aquesta pàgina oberta fins que es desin els canvis.",
   "plugins.design.ui.retryReplacesTheOtherVersion": "Si ho tornes a provar, substituiràs l’altra versió, que continuarà disponible a l’historial.",
   "plugins.design.ui.loadedTheLatestFromThe": "S’ha carregat l’última versió de la còpia local. «Desfés» pot restaurar el teu esborrany.",

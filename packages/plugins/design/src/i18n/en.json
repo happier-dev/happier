@@ -1544,6 +1544,7 @@
   "plugins.design.ui.couldNotOpenThisCheckout": "Could not open this checkout file.",
   "plugins.design.ui.couldNotOpenSourceControl": "Could not open Source Control for this checkout.",
   "plugins.design.ui.theEditWasNotSaved": "The edit was not saved.",
+  "plugins.design.ui.editsSavedOnThisDevice": "Edits are saved on this device.",
   "plugins.design.ui.keepOpenUntilEditsSave": "Keep this page open until your edits are saved.",
   "plugins.design.ui.retryReplacesTheOtherVersion": "Retry replaces the other version, which stays in History.",
   "plugins.design.ui.loadedTheLatestFromThe": "Loaded the latest from the checkout. Undo can restore your draft.",

@@ -1544,6 +1544,7 @@
   "plugins.design.ui.couldNotOpenThisCheckout": "Impossibile aprire questo file della copia di lavoro.",
   "plugins.design.ui.couldNotOpenSourceControl": "Impossibile aprire il controllo del codice sorgente per questa copia di lavoro.",
   "plugins.design.ui.theEditWasNotSaved": "La modifica non è stata salvata.",
+  "plugins.design.ui.editsSavedOnThisDevice": "Le modifiche sono salvate su questo dispositivo.",
   "plugins.design.ui.keepOpenUntilEditsSave": "Tieni aperta questa pagina finché le modifiche non vengono salvate.",
   "plugins.design.ui.retryReplacesTheOtherVersion": "Se riprovi, sostituirai l’altra versione, che resterà disponibile nella cronologia.",
   "plugins.design.ui.loadedTheLatestFromThe": "È stata caricata l’ultima versione della copia di lavoro. «Annulla» può ripristinare la tua bozza.",
