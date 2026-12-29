@@ -64,7 +64,7 @@ type PendingAuthState = Readonly<{
 
 class AuthWaitError extends Error {
   constructor(readonly code: 'AUTH_WAIT_INVALID_ARGUMENT' | 'AUTH_WAIT_INVALID_STATE' | 'AUTH_WAIT_TRANSPORT_UNAVAILABLE'
-    | 'AUTH_REQUEST_EXPIRED' | 'AUTH_REQUEST_DECLINED' | 'AUTH_RESPONSE_HOME_MISMATCH' | 'AUTH_RESPONSE_INVALID' | 'AUTH_PAIRING_V3_REQUIRED', message: string) {
+    | 'AUTH_REQUEST_EXPIRED' | 'AUTH_RESPONSE_HOME_MISMATCH' | 'AUTH_RESPONSE_INVALID' | 'AUTH_PAIRING_V3_REQUIRED', message: string) {
     super(message);
     this.name = 'AuthWaitError';
   }
@@ -313,9 +313,6 @@ export async function handleAuthWait(argsRaw: string[], signal?: AbortSignal): P
     const statusData = await readTerminalAuthRequestStatus({ runtime: acquired.runtime, publicKey: state.publicKey, ...(signal ? { signal } : {}) });
     const status = isRecord(statusData) ? statusData.status : undefined;
     if (status === 'not_found') {
-      if (isRecord(statusData) && statusData.declined === true) {
-        throw new AuthWaitError('AUTH_REQUEST_DECLINED', `The request was declined in Happier. Run \`${readCliToolName()} auth request --json\` again to ask once more.`);
-      }
       throw new AuthWaitError('AUTH_REQUEST_EXPIRED', `Authentication request expired. Run \`${readCliToolName()} auth request --json\` again.`);
     }
     if (status !== 'pending' && status !== 'authorized') {

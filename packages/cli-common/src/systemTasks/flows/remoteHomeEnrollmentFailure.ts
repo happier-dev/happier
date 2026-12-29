@@ -72,10 +72,13 @@ export function projectRemoteHomeEnrollmentFailure(params: Readonly<{
   const unreachable = params.code === 'remote_command_failed' && !params.signal?.aborted
     ? projectGuestHomeReachabilityFailure(params.homeTargetInput, observed) : null;
   if (unreachable) return unreachable;
+  const guestCliCode = readGuestAuthErrorCode(observed?.guestCliCode);
+  if (params.code === 'remote_command_failed' && !params.signal?.aborted && guestCliCode === 'AUTH_REQUEST_DECLINED') {
+    return new SystemTaskExecutionError(guestCliCode, 'The request was declined in Happier. Start pairing again to ask once more.');
+  }
   const category: RemoteEnrollmentFailureFacts['controllerAbortCategory'] = params.signal?.aborted || params.code === 'cancelled' ? 'caller_abort'
     : params.code === 'auth_enrollment_timeout' ? 'enrollment_deadline'
     : params.code === 'auth_request_expired' ? 'pairing_deadline' : 'none';
-  const guestCliCode = readGuestAuthErrorCode(observed?.guestCliCode);
   const details = params.code === 'remote_command_failed' && !observed?.homeAuthority
     ? projectRemoteEnrollmentNativeFailureDetails({
       phase: 'auth.enroll-remote',

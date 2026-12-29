@@ -7,6 +7,7 @@ import type { HomeConnectionDescriptorV1, HomeCredentialDestinationSelectionV1 }
 import { matchesObservedHomeCredentialDestination, type ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import { formatHomeAuthorityMismatchFailure, type HomeAuthorityMismatchFacts, type HomeEnrollmentCarrierFailure } from '@happier-dev/protocol/ssh/commandFailure';
 
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 import { resolveConnectedServicesServerApiTimeoutMs } from '@/api/client/connectedServicesServerApiTimeout';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { isOlderHome, OLDER_HOME_MESSAGE } from '@/features/serverFeaturesClient';
@@ -303,6 +304,15 @@ export async function declineTerminalAuthRequest(params: Readonly<{
   }, { signal: params.signal, timeout: resolveConnectedServicesServerApiTimeoutMs() });
 }
 
+class TerminalAuthRequestDeclinedError extends Error {
+  readonly code = 'AUTH_REQUEST_DECLINED';
+
+  constructor() {
+    super(`The request was declined in Happier. Run \`${readCliToolName()} auth request --json\` again to ask once more.`);
+    this.name = 'TerminalAuthRequestDeclinedError';
+  }
+}
+
 export async function readTerminalAuthRequestStatus(params: Readonly<{
   runtime: TerminalAuthEnrollmentRuntime;
   publicKey: string;
@@ -319,7 +329,12 @@ export async function readTerminalAuthRequestStatus(params: Readonly<{
     ...(params.timeoutMs ? { timeout: params.timeoutMs } : {}),
     ...(params.signal ? { signal: params.signal } : {}),
   });
-  return response.data;
+  const status: unknown = response.data;
+  if (typeof status === 'object' && status !== null && 'status' in status && status.status === 'not_found'
+    && 'declined' in status && status.declined === true) {
+    throw new TerminalAuthRequestDeclinedError();
+  }
+  return status;
 }
 
 export async function claimTerminalAuthRequest(params: Readonly<{

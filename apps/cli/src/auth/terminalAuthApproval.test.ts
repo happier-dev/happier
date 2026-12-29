@@ -197,6 +197,31 @@ describe('approveTerminalAuthRequest', () => {
         },
         invocationAuthority: 'account_automation',
       })).rejects.toMatchObject({ code: 'present_user_required' });
+
+      vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+        features: {},
+        capabilities: { serverIdentity: { serverIdentityId: 'srv_home' } },
+      })));
+      for (const declined of [true, false]) {
+        mockPost.mockRejectedValueOnce({ response: { status: 403, data: { error: 'present_user_required' } } });
+        mockGet.mockImplementation(async (requestUrl: string) => ({
+          status: 200,
+          data: requestUrl.endsWith('/v1/auth/request/status')
+            ? { status: 'not_found', supportsV2: false, ...(declined ? { declined } : {}) }
+            : currentness('e2ee'),
+        }));
+        await expect(approval.approveTerminalAuthRequest({
+          publicKey: terminalPublicKey,
+          pairing: {
+            secretB64Url: Buffer.alloc(32, 11).toString('base64url'),
+            createdAtMs: Date.now() - 60_000,
+            expiresAtMs: Date.now() + 3_600_000,
+          },
+          presentPhoneApproval,
+        })).rejects.toMatchObject(declined
+          ? { code: 'AUTH_REQUEST_DECLINED' }
+          : { name: 'TerminalPairingContextExpiredError' });
+      }
       } finally { release(); }
     });
   });
