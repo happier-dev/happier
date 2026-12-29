@@ -15,7 +15,7 @@ Active public installer lanes:
 
 - `stable`: `curl -fsSL https://happier.dev/install | bash` → `happier`
 - `dev`: `curl -fsSL https://happier.dev/install-dev | bash` → `hdev`
-- `alpha` (0.3 beside your present Happier): `curl -fsSL https://next.happier.dev/install-alpha | bash` → `halpha`
+- `alpha`: a preview of 0.3 with its own command, see [Try the alpha](#try-the-alpha) → `halpha`
 
 The installer installs or refreshes the CLI payload and command shims for that lane. On a capable terminal, it introduces Happier with a static Braille planet and continues into `happier setup` without repeating the welcome; unattended installs and already-configured computers skip that handoff. Run `happier setup` yourself to resume an incomplete first setup.
 
@@ -23,12 +23,6 @@ Windows (PowerShell):
 
 ```powershell
 irm https://happier.dev/install.ps1 | iex
-```
-
-For the alpha on Windows:
-
-```powershell
-& ([ScriptBlock]::Create((irm https://next.happier.dev/install-alpha.ps1)))
 ```
 
 To pass installer flags like `-SetupRelay` or `-Run`, invoke it as a script block:
@@ -51,6 +45,24 @@ Important:
 In 0.3 development builds, the CLI downloads Difftastic, ripgrep, Zellij, and the CLIProxyAPI gateway when you first need them and a local copy is unavailable. The per-system installer includes ripgrep and Zellij. First downloads need internet access. You can install tools ahead of time or turn off automatic installation in machine settings. Local memory and native voice downloads also require Account settings that allow automatic installation.
 
 In 0.3 development builds, an npm install includes the Session holders needed to launch agents. When a local Iroh addon is unavailable, the CLI downloads the signed addon for its own version. The daemon starts on HTTPS and can use direct connections after a restart. Session runners, terminal sign-in, finite file transfers, and temporary computers wait for the addon when they select Iroh. Managed Home HTTPS with a system-store certificate also waits for the addon. If the download fails, retry when online or install the addon in machine settings ahead of time. The per-system installer includes the addon.
+
+### Try the alpha
+
+The alpha is a preview of Happier 0.3. It installs as `halpha`, with its own data and its own background service, beside the Happier you already have.
+
+macOS and Linux:
+
+```bash
+curl -fsSL https://next.happier.dev/install-alpha | bash
+```
+
+Windows (PowerShell):
+
+```powershell
+& ([ScriptBlock]::Create((irm https://next.happier.dev/install-alpha.ps1)))
+```
+
+Running `happier doctor clean` from Happier 0.2 also ends the alpha's background service and its Sessions.
 
 ## Updates
 
