@@ -713,19 +713,23 @@ export async function tests({ entry, sha, tell, only, busy = new Set() }) {
         for (const one of lacking) one.status = 'unbuilt';
         const red = cases.filter(({ status }) => status === 'failed');
         if (lacking.length && !red.length) suite.status = 'passed';
-        if (lost) leave([file], lost, 'round');
-        if (lost && !red.length) continue;
-        if (kind === 'database' && NO_DATABASE.test([suite?.message, ...red.map(one => said(file, one))].join('\n'))) { leave([file], 'the database server ended under it', 'round'); continue; }
+        // What failed before the database server ended did fail, like what failed before a run was lost.
+        const end = kind === 'database' ? red.findIndex(one => NO_DATABASE.test(said(file, one))) : -1;
+        const ended = end >= 0 || kind === 'database' && NO_DATABASE.test(suite?.message);
+        if (end >= 0) red.splice(end);
+        const unknown = ended ? 'the database server ended under it' : lost;
+        if (unknown) leave([file], unknown, 'round');
+        if (unknown && !red.length) continue;
         if (!suite) { leftOut.push(file); continue; }
-        for (const { status, fullName } of suite.assertionResults) if (!['passed', 'failed', 'unbuilt'].includes(status)) skipped.add(`${file} ${fullName}`);
+        for (const { status, fullName } of suite.assertionResults) if (!['passed', 'failed'].includes(status)) skipped.add(`${file} ${fullName}`);
         if (suite.status !== 'failed' && !suite.assertionResults.some(({ status }) => status === 'unbuilt') && noneRan(suite.assertionResults.map(({ status }) => status))) { leave([file], SKIPPED, 'change'); continue; }
         const from = entry.ran[file] ?? entry.open[file]?.from ?? null;
-        if (!lost) {
+        if (!unknown) {
           seen.add(file);
           if (suite.assertionResults.every(({ status }) => ['passed', 'failed'].includes(status))) { if (same(file)) delete entry.open[file]; }
           else leave([file], IN_PART, 'part');
         }
-        const outside = [...suite.message ? [suite.message] : [], ...strays.filter(stray => belongsTo(stray, file)).map(({ text }) => text)];
+        const outside = ended ? [] : [...suite.message ? [suite.message] : [], ...strays.filter(stray => belongsTo(stray, file)).map(({ text }) => text)];
         if (outside.length || !red.length && suite.status === 'failed') red.push({ fullName: suite.assertionResults.length ? 'outside its tests' : 'does not load', failureMessages: [outside.map(cause).join(' | ')] });
         for (const { fullName, failureMessages } of red) {
           failures.set(`${file} ${fullName}`, { file, from, text: `${file}: ${fullName}: ${cause(failureMessages?.[0] ?? '')}` });

@@ -729,7 +729,7 @@ test('contracts of the Server with its database run through the command that sta
   write('packages/tests/scripts/run-extended-db-docker.mjs', `import { writeFileSync } from 'node:fs';
     const value = name => process.argv.flatMap((one, i) => one === name ? [process.argv[i + 1]] : []);
     const files = value('--contract-file');
-    const testResults = files.map(file => { if (file.includes('beside')) return { name: process.cwd() + '/apps/server/' + file, status: 'failed', message: 'Command failed: docker exec\\n' + (file.includes('later') ? 'FATAL:  the database system is not yet accepting connections' : 'This probably means the server terminated abnormally'), assertionResults: [] }; const status = file.includes('own') ? 'failed' : 'passed'; return { name: process.cwd() + '/apps/server/' + file, status, assertionResults: [{ status, fullName: value('--db') + ' ' + value('--mode'), failureMessages: ['broke, 1 of ' + files.length] }] }; });
+    const testResults = files.map(file => { if (file.includes('beside')) return { name: process.cwd() + '/apps/server/' + file, status: 'failed', message: 'Command failed: docker exec\\n' + (file.includes('later') ? 'FATAL:  the database system is not yet accepting connections' : 'This probably means the server terminated abnormally'), assertionResults: file.includes('late') ? [] : [{ status: 'failed', fullName: 'fails first', failureMessages: ['broke by itself'] }, { status: 'failed', fullName: 'loses the server', failureMessages: ['the server terminated abnormally'] }, { status: 'failed', fullName: 'comes after', failureMessages: ['no connection'] }] }; const status = file.includes('own') ? 'failed' : 'passed'; return { name: process.cwd() + '/apps/server/' + file, status, assertionResults: [{ status, fullName: value('--db') + ' ' + value('--mode'), failureMessages: ['broke, 1 of ' + files.length] }] }; });
     writeFileSync(value('--contract-report')[0], JSON.stringify({ numTotalTestSuites: 1, testResults }) + '\\n'); process.exit(1);\n`);
   write('apps/server/src/own.dbcontract.spec.ts', "import './own';\n");
   commit('test: add a contract', 'TWO');
@@ -739,7 +739,7 @@ test('contracts of the Server with its database run through the command that sta
   for (const file of crashed) write(file, "import './own';\n");
   commit('test: add two beside', 'BESIDE');
   const { failures: rows, open } = await tests();
-  assert.deepEqual([Object.keys(rows).filter(key => key.includes('beside')), crashed.map(file => open[file]?.next)], [[], ['round', 'round']]);
+  assert.deepEqual([Object.keys(rows).filter(key => key.includes('beside')), crashed.map(file => open[file]?.next)], [[`${crashed[0]} fails first`], ['round', 'round']], 'what failed before that did fail');
   for (const file of crashed) rmSync(join(repo, file));
   commit('test: remove them', 'BESIDE');
   // Such a test reaches far more code than its name says: all of them run again once a night, in one run.
@@ -841,7 +841,7 @@ test('a file with cases that ran and cases that were skipped ran in part, and do
   assert.equal(Object.values((await tests()).ran)[0], open.sha, 'a source-only landing leaves the partial result at its tested revision');
 });
 
-test('a case that needs a built package did not run, and an older failure of it is gone', async t => {
+test('a case that needs a built package did not run, and an older failure of it stays until it does', async t => {
   const { commit, file, tests } = await repositoryWithTests(t);
   const start = path => `it('starts', () => { expect(() => execFileSync(process.execPath, ['--input-type=module', '-e', "import '${path}'"], { encoding: 'utf8', stdio: 'pipe' })).not.toThrow(); }); it('is one', () => expect(value).toBe(1));`;
   const imports = "import { execFileSync } from 'node:child_process';\n";
@@ -851,8 +851,11 @@ test('a case that needs a built package did not run, and an older failure of it 
   file('one', imports + start('/a/dist/index.js'));
   commit('test: start the built one', 'THREE');
   const open = await tests();
-  assert.deepEqual(open.failures, {});
+  assert.deepEqual(Object.keys(open.failures), ['packages/a/src/one.test.ts starts'], 'nothing showed that it is repaired');
   assert.match(open.page, /ran in part, some of its cases did not run: [^\n]*\n  - packages\/a: src\/one\.test\.ts/u);
+  file('one', imports + start('node:path'));
+  commit('test: start one that is there', 'STARTS');
+  assert.deepEqual((await tests()).failures, {});
   file('two', "it('uses a helper program', () => { throw new Error('tests require native preparation of the target artifacts (missing)'); }); it('is one', () => expect(value).toBe(1));");
   commit('test: use a helper program', 'FOUR');
   assert.deepEqual((await tests()).failures, {});
@@ -881,7 +884,7 @@ test('a case that needs a built package did not run, and an older failure of it 
   assert.equal(Object.keys((await tests()).failures).length, 1);
   file('three', only('/a/dist/index.js'));
   commit('test: start the built one', 'SIX');
-  assert.deepEqual((await tests()).failures, {});
+  assert.deepEqual(Object.keys((await tests()).failures), ['packages/a/src/three.test.ts starts']);
 });
 
 test('what goes wrong outside a test is named at its file, and hides neither a failed test nor a good file', async t => {
