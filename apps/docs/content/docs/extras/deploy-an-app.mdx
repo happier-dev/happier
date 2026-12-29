@@ -412,7 +412,13 @@ On your own server, after changing a value in 1Password, HashiCorp Vault, or
 Infisical, choose **Save** from the linked variable’s row menu in **Variables**
 to read the new value, then choose **Deploy**.
 
-In 0.3 development, select services in **What runs** and choose **Restart** to
+In 0.3 development, **What runs** opens as a map when an address, volume,
+database or other Environment is linked: each address points at the service it
+reaches, each volume at the service that keeps data in it. Press anything on it
+to open its page, and use **Map** and **List** to change the view; a phone opens
+the list first. Only links the Environment declares are drawn.
+
+In 0.3 development, choose **List** in **What runs**, select services and choose **Restart** to
 confirm the selected count. Each service shows its own result, so a refusal
 does not hide a restart accepted for another service. In **Variables**, select
 rows and choose **Remove** to confirm their removal from the draft, then choose

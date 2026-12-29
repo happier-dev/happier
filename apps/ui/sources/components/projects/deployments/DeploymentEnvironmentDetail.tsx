@@ -17,7 +17,7 @@ import { useProjectSource } from '@/components/projects/sources/useProjectSource
 import { useAddressedProjectCheckoutCensus } from '@/sync/domains/workspaces/useAddressedProjectCheckoutCensus';
 import { View, type StyleProp, type ViewStyle } from 'react-native';
 import { REVEAL_DELAY_MS, useSettingReveal } from '@/components/settings/shell/SettingRow';
-import { buildServiceCheckHref, DEPLOYMENT_DATABASE_CATALOG_FILTER, ENVIRONMENT_AUTOMATIONS_DESTINATION } from './deploymentNavigation';
+import { buildDeploymentEnvironmentHref, buildServiceCheckHref, DEPLOYMENT_DATABASE_CATALOG_FILTER, ENVIRONMENT_AUTOMATIONS_DESTINATION } from './deploymentNavigation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type {
   DeploymentEnvironmentDestinationV1,
@@ -89,7 +89,7 @@ import { useActiveHomeAlwaysOnOffer } from '@/components/plans/alwaysOn/useAlway
 import { isMachineLookedAfterByHome } from '@/sync/ops/plans/alwaysOnLookAfter';
 import { DeploymentServiceHealthNotice } from './DeploymentServiceHealthNotice';
 import { environmentHealthObservationKey, refreshRetainedEnvironmentChecks } from './observeEnvironmentHealth';
-import { readDeploymentNativeServiceRoster } from './databasePresentation';
+import { databaseEngineTitle, managedDatabaseTitle, readDeploymentNativeServiceRoster } from './databasePresentation';
 import { DeploymentSecretBindingsNotice } from './DeploymentSecretBindingsNotice';
 import type { DeploymentCiInput } from './DeploymentCiToken';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
@@ -161,7 +161,10 @@ import type { DeploymentDomainEditing } from './DeploymentDomainsPanel';
 import { DeploymentEnvironmentSecretScopeV1Schema } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { readDeploymentDomainTemporaryMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import { privateServiceExportReachLabel } from './DeploymentPrivateServiceExports';
-import { projectDeploymentConnections, type DeploymentConnection } from './deploymentConnections';
+import { groupDeploymentConnections, projectDeploymentConnections, type DeploymentConnection } from './deploymentConnections';
+import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
+import { EnvironmentConnectionMap, type ConnectionMapNode } from './EnvironmentConnectionMap';
+import { deploymentDomainAttention } from './deploymentDomainAttention';
 import { DeploymentServingReceipt, type DeploymentCardRun } from './DeploymentServingReceipt';
 import { useDeploymentCancellation } from './useDeploymentCancellation';
 import { DeploymentRailpackFields, readDeploymentRailpackDraft, useOpenDeploymentRailpackSetup } from './DeploymentRailpackFields';
@@ -418,6 +421,8 @@ export const DeploymentEnvironmentDetail = React.memo(
       ? [item.content.hostname] : []);
     const maintenanceOn = ownDomains.some((item) => item.content.maintenancePage === true);
     const maintenanceChange = useDeploymentChangePress(props.review, domains.retry);
+    // What runs opens as its map where the columns fit, as its list on a phone (lab `envOv`), until the person picks one.
+    const [servicesView, setServicesView] = React.useState<'map' | 'list'>(props.phone ? 'list' : 'map');
     const buildChange = useDeploymentChangePress(props.review, environment.refresh);
     const copyRestoreChange = useDeploymentChangePress(props.review, environment.refresh);
     const openRailpackSetup = useOpenDeploymentRailpackSetup();
@@ -666,6 +671,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       serverId: props.serverId,
       machineId: singleHostMachineId ?? '',
       environmentId: props.environmentId,
+      ...(overview ? { includeUsage: true } : {}),
       // Domains fills Port from the same observed services this page's health already follows.
       active: (overview || tab === 'domains') && props.demand.mounted && props.demand.visible && singleHostMachineId !== null && activeId !== null
         && (active.snapshot.status === 'idle' || active.snapshot.status === 'loading' || services.length > 0),
@@ -850,7 +856,10 @@ export const DeploymentEnvironmentDetail = React.memo(
       && historyPage.coverage !== 'partial'
       && historyPage.items.every(receipt => receipt.operation === 'teardown' || receipt.id === activeId);
     // Declared edges only (#23): the page's one Domains read and the stored template, never a per-resource read.
-    const connections = projectDeploymentConnections(detail, domains.result).items;
+    const connected = projectDeploymentConnections(detail, domains.result);
+    const connections = connected.items;
+    const addressesPending = activeId !== null && domains.result.status === 'loading';
+    const mapOffered = connections.length > 0 || addressesPending;
     // Where a name is only a fact or a clause, an unknown Machine drops out instead of reading "a machine".
     const knownMachine = (machineId: string | null | undefined) => (machineId ? machineNames[machineId] ?? null : null);
     const definition = deploymentDefinitionLabel(detail.content);
@@ -1962,8 +1971,17 @@ export const DeploymentEnvironmentDetail = React.memo(
                     : t(railpack ? 'projects.deployments.overviewStatus.servicesRunRailpackAny'
                       : 'projects.deployments.overviewStatus.servicesRunAny')}
                   surface="none"
-                  action={machineIds.length === 1 ? (
-                    <SectionActionButton
+                  action={mapOffered || machineIds.length === 1 ? <View style={styles.servicesActions}>
+                    {mapOffered ? <SegmentedTabBar
+                      tabs={[{ id: 'map', label: t('projects.deployments.overviewStatus.mapView') },
+                        { id: 'list', label: t('projects.deployments.overviewStatus.listView') }]}
+                      activeTabId={servicesView}
+                      onSelectTab={setServicesView}
+                      segmentSizing="content"
+                      testIDPrefix="project-deployments.environment.services.view"
+                      accessibilityLabel={t('sessionsList.viewOptions')}
+                    /> : null}
+                    {machineIds.length === 1 ? <SectionActionButton
                       testID="project-deployments.environment.services.open"
                       // The description already names the Machine; the action says where it goes.
                       title={t('projects.deployments.openMachineServices')}
@@ -1971,8 +1989,8 @@ export const DeploymentEnvironmentDetail = React.memo(
                       onPress={() => router.push(machinePageHref({
                         door: 'rail', target: { machineId: machineIds[0]!, serverId: props.serverId }, tab: { id: 'services' },
                       }) as never)}
-                    />
-                  ) : undefined}
+                    /> : null}
+                  </View> : undefined}
                 >
                   <EnvironmentServiceRows
                     services={services}
@@ -1991,6 +2009,27 @@ export const DeploymentEnvironmentDetail = React.memo(
                     list={machineServicesList}
                     onOpenLogs={logsOffered ? openLogs : null}
                     connections={connections}
+                    map={mapOffered && servicesView === 'map' ? {
+                      machines: machineIds.flatMap((machineId) => {
+                        const name = knownMachine(machineId);
+                        return name ? [{ id: machineId, name, onPress: () => router.push(machinePageHref({
+                          door: 'rail', target: { machineId, serverId: props.serverId } }) as never) }] : [];
+                      }),
+                      addressesPending,
+                      partial: !addressesPending && connected.status === 'partial',
+                      phone: props.phone,
+                      addressFacts: (edge) => {
+                        const item = domains.result.items.find(({ domain }) => domain.id === edge.id);
+                        const path = item?.content?.target.path;
+                        return { path: path && path !== '/' ? path : null,
+                          attention: item ? deploymentDomainAttention(item, item.domain.state, true) : null };
+                      },
+                      use: (edge) => describeUsedConnection(edge, detail, props.environmentTitle ?? noEnvironmentName, props.onOpenDatabase ?? null,
+                        (href) => router.push(href as never)),
+                      onOpenDatabase: props.onOpenDatabase ?? null,
+                      // An address opens Domains, a volume the backups that copy it.
+                      onOpen: (edge) => edge.kind === 'domain' ? openTab('domains') : openTab('settings', 'backups'),
+                    } : null}
                   />
                 </ItemGroup>
               ) : null}
@@ -2586,6 +2625,7 @@ const styles = StyleSheet.create((theme) => ({
   // Plain words on the page stand with its titles, a step in from the sheets.
   cellQuiet: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
   cellDanger: { color: theme.colors.state.danger.textForeground },
+  servicesActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
   serviceByline: { minWidth: 0, maxWidth: '100%', alignSelf: 'stretch' },
   rowMeta: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s16 },
   rowMetaText: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
@@ -3236,6 +3276,9 @@ function EnvironmentServiceRows(
     onOpenLogs: ((service: string) => void) | null;
     /** Declared Environment connections; a row names only the edges that name its service. */
     connections: readonly DeploymentConnection[];
+    /** Drawn as its connection map instead of its rows. */
+    map: Omit<React.ComponentProps<typeof EnvironmentConnectionMap>, 'groups' | 'service'>
+      & Readonly<{ onOpenDatabase: ((database: string) => void) | null }> | null;
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -3279,11 +3322,14 @@ function EnvironmentServiceRows(
         code: outcome.kind === 'refused' ? outcome.code : null });
     }
   });
-  const items = React.useMemo((): readonly EnvironmentServiceItem[] => props.services.map((service) => ({
+  const groups = React.useMemo(() => groupDeploymentConnections(props.connections, props.services.map((service) => service.name)),
+    [props.connections, props.services]);
+  const items = React.useMemo((): readonly EnvironmentServiceItem[] => props.services.map((service, index) => ({
     service,
     row: rows?.find((row) => row.deployment?.service.composeService === service.name) ?? null,
-    ...serviceConnections(props.connections, service.name),
-  })), [props.services, rows, props.connections]);
+    serves: groups.services[index]!.addresses.map((edge) => edge.resource),
+    stores: groups.services[index]!.volumes.map((edge) => edge.resource),
+  })), [props.services, rows, groups]);
   const { machineId, serverId } = props;
   const openOnMachine = React.useCallback((item: EnvironmentServiceItem) => item.row && machineId ? () => router.push(machinePageHref({
     door: 'rail', target: { machineId, serverId }, tab: { id: 'services', page: 'service', service: item.row!.serviceId },
@@ -3299,6 +3345,8 @@ function EnvironmentServiceRows(
   });
   // A column holds values: with no service reached anywhere, Reached at is not drawn as a column of dashes (UI-FIDELITY-R4 R4-11).
   const anyReached = items.some((item) => item.serves.length > 0);
+  const stateField = React.useMemo(() => neverStartedStateField(machineServiceStateField<EnvironmentServiceItem>(serviceRowOf),
+    props.neverStarted, props.stoppedService), [props.neverStarted, props.stoppedService]);
   const anatomy = React.useMemo<CollectionAnatomy<EnvironmentServiceItem>>(() => ({
     glyph: (item) => <Icon name={item.row ? machineServiceIcon(item.row) : 'cube'} size={ICON_SIZE.md} color={theme.colors.text.secondary} />,
     title: (item) => item.service.name,
@@ -3315,12 +3363,12 @@ function EnvironmentServiceRows(
           : <Text variant="meta" style={styles.cellQuiet}>—</Text> }] : []),
       // Memory and State come from the service owner, so a stop the person asked for reads as that stop (FIDELITY G10).
       ...machineServiceColumnFields<EnvironmentServiceItem>(serviceRowOf).filter((field) => field.key === 'memory'),
-      neverStartedStateField(machineServiceStateField<EnvironmentServiceItem>(serviceRowOf), props.neverStarted, props.stoppedService),
+      stateField,
     ],
     accessibilityLabel: (item) => item.row ? `${item.service.name}, ${machineServiceStateLabel(item.row)}` : item.service.name,
     testID: (item) => `project-deployments.environment.services.${item.service.name}`,
     columnTitles: { title: t('machineServices.columns.service') },
-  }), [anyReached, props.neverStarted, props.stoppedService, theme.colors.text.secondary]);
+  }), [anyReached, stateField, props.neverStarted, props.stoppedService, theme.colors.text.secondary]);
   // Each row's one ⋯ (DESIGN-ACCEPT-OWNED-1202 §1 e): its operations join the list's own row menu, beside Select,
   // instead of a second menu of the row's own.
   const menuFor = React.useCallback((item: EnvironmentServiceItem): CollectionRowActions => {
@@ -3351,9 +3399,27 @@ function EnvironmentServiceRows(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bulkRestarting, canRestart, canRunCommand, restartService, openOnMachine, props.onOpenLogs, props.machineId, props.machineName, props.serverId,
     props.place]);
+  /** A service on the map: its name and state as its row says them; a database opens its own page. */
+  const mapService = (name: string, database: DeploymentConnection | null): ConnectionMapNode => {
+    const item = items.find((candidate) => candidate.service.name === name)!;
+    const { map } = props;
+    return {
+      title: name,
+      ...(database ? { detail: databaseEngineTitle({ engine: database.resource }) } : {}),
+      glyph: database ? 'database' : item.row ? machineServiceIcon(item.row) : 'cube',
+      state: stateField.render(item),
+      ...(item.row ? { stateLabel: machineServiceStateLabel(item.row) } : {}),
+      onPress: database && map?.onOpenDatabase ? () => map.onOpenDatabase?.(name) : openOnMachine(item),
+    };
+  };
   return (
     <>
-      <CoreCollectionScope>
+      {props.map ? <BareSectionContent>
+        {/* A service's state word is the machine list's own, drawn in the shared kit. */}
+        <CorePluginUiPresentationScope>
+          <EnvironmentConnectionMap {...props.map} groups={groups} service={mapService} />
+        </CorePluginUiPresentationScope>
+      </BareSectionContent> : <CoreCollectionScope>
         <EnvironmentServiceMenuContext.Provider value={menuFor}>
           <Collection<EnvironmentServiceItem>
             testID="project-deployments.environment.services.table"
@@ -3385,7 +3451,7 @@ function EnvironmentServiceRows(
               }} />}
           />
         </EnvironmentServiceMenuContext.Provider>
-      </CoreCollectionScope>
+      </CoreCollectionScope>}
       {[...feedback].filter(([, result]) => result.state !== 'running').map(([service, { state, code }]) => (
         <SurfaceStateCard
           key={service}
@@ -3432,12 +3498,26 @@ function neverStartedState(item: EnvironmentServiceItem, stoppedService: string 
     : <Text variant="meta" style={styles.cellDanger} numberOfLines={1}>{t('projects.deployments.overviewStatus.serviceDidntStart')}</Text>;
 }
 
-/** A service's declared Domains and volume mounts; Environment-level edges stay on their own cards. */
-function serviceConnections(connections: readonly DeploymentConnection[], service: string): Pick<EnvironmentServiceItem, 'serves' | 'stores'> {
-  return {
-    serves: connections.filter(edge => edge.kind === 'domain' && edge.service === service).map(edge => edge.resource),
-    stores: connections.filter(edge => edge.kind === 'volume' && edge.service === service).map(edge => edge.resource),
-  };
+/** What the whole Environment uses, on the map: a linked database opens its page, another Environment opens as itself. */
+function describeUsedConnection(edge: DeploymentConnection, detail: DeploymentEnvironmentDetailV1,
+  environmentName: (id: string) => string | null, onOpenDatabase: ((database: string) => void) | null,
+  navigate: (href: string) => void): ConnectionMapNode {
+  if (edge.kind === 'reference') {
+    // Only an Environment this page's own list names is known to live in this Project; another one opens at its variable.
+    const name = edge.targetEnvironmentId ? environmentName(edge.targetEnvironmentId) : null;
+    const { serverId, projectSourceId, id } = detail.environment;
+    return { title: name ?? t('projects.deployments.overviewStatus.mapAnotherEnvironment'), glyph: 'cloud',
+      onPress: () => navigate(buildDeploymentEnvironmentHref(name && edge.targetEnvironmentId
+        ? { serverId, projectSourceId, environmentId: edge.targetEnvironmentId }
+        : { serverId, projectSourceId, environmentId: id, tab: 'variables' })) };
+  }
+  if (edge.kind === 'volume') return { title: edge.resource, glyph: 'folder', onPress: null };
+  const content = detail.targetLinks.find((link) => link.targetLink.id === edge.id)?.content;
+  const engine = databaseEngineTitle({ engine: edge.resource });
+  const title = content ? managedDatabaseTitle(content) : edge.service ?? engine;
+  return { title, ...(title === engine ? {} : { detail: engine }), glyph: 'database',
+    // A database the running version does not hold has no page yet.
+    onPress: onOpenDatabase && edge.service === null ? () => onOpenDatabase(edge.id) : null };
 }
 
 function EnvironmentServiceByline(props: Readonly<{ item: EnvironmentServiceItem; columns: boolean }>) {
