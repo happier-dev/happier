@@ -1234,7 +1234,7 @@ export async function handleSocketUpdate(params: {
     invalidateMachines: (machineId?: string) => void;
     invalidateSessions: () => void;
     /** Read and place known Session rows through the canonical batch row owner instead of re-reading the list. */
-    refreshSessionRows?: (sessionIds: readonly string[]) => void;
+    refreshSessionRows?: (sessionIds: readonly string[], isStillNeeded?: () => boolean) => void;
     invalidateArtifacts: (artifactIds: readonly string[]) => void;
     invalidateFriends: () => void;
     invalidateFeed: () => void;
