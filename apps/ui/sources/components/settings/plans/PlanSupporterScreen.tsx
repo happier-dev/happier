@@ -227,15 +227,15 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const openSupporterSheet = React.useCallback((prefilledCode: string | null) => {
         const offer = data?.offers?.supporter;
         if (!offer) return;
-        showSupporterOfferSheet({ offer, prefilledCode });
-    }, [data?.offers?.supporter]);
+        showSupporterOfferSheet({ offer, prefilledCode, actions });
+    }, [actions, data?.offers?.supporter]);
 
     // Anyone who already supports can chip in again; the one-time amount is the natural ask, and
     // their number stays theirs.
     const supportAgain = React.useCallback(() => {
         const offer = data?.offers?.supporter;
-        if (offer) showSupporterOfferSheet({ offer, initialInterval: 'once' });
-    }, [data?.offers?.supporter]);
+        if (offer) showSupporterOfferSheet({ offer, initialInterval: 'once', actions });
+    }, [actions, data?.offers?.supporter]);
 
     const openedPrefill = React.useRef(false);
     React.useEffect(() => {
@@ -669,7 +669,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         && supporterOffer.currency === companyPassPrice.currency
         ? {
             amount: formatMinorAmount(companyPassPrice.amountMinor, companyPassPrice.currency),
-            onPress: () => showSupporterOfferSheet({ offer: supporterOffer, initialInterval: 'once', initialAmountMinor: companyPassPrice.amountMinor }),
+            onPress: () => showSupporterOfferSheet({ offer: supporterOffer, initialInterval: 'once', initialAmountMinor: companyPassPrice.amountMinor, actions }),
         }
         : null;
     // Contributor passes are their own card (`contributor`), so this pass is always the Supporter edition.

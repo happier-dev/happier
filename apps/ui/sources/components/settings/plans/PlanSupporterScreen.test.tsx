@@ -1994,6 +1994,44 @@ describe('PlanSupporterScreen', () => {
         }
     });
 
+    it('keeps the sample Company Pass checkout away from the signed-in Account', async () => {
+        Platform.OS = 'web';
+        const checkoutRequests: unknown[] = [];
+        const cleanup = await bindPlanCheckout(() => freeOnCloud([yearlyPlus]), [], undefined, checkoutRequests);
+        openBrowser.mockClear();
+        try {
+            const { PlansSpecimen } = await import('@/components/dev/plans/PlansSpecimen');
+            const screen = await renderScreen(<PlansSpecimen state="free" />);
+            try {
+                const before = modal.show!.mock.calls.length;
+                await screen.pressByTestIdAsync('plan-add-on-companyPass');
+                const [offer] = modal.show!.mock.calls.slice(before);
+                expect(offer?.[0].props).toMatchObject({ initialInterval: 'once', initialAmountMinor: 10_000 });
+                const Offer = offer[0].component;
+                const sheet = await renderScreen(
+                    <ModalChromeHost>{setChrome => <Offer {...offer[0].props} setChrome={setChrome} onClose={vi.fn()} />}</ModalChromeHost>,
+                );
+                try {
+                    const pay = sheet.root.find(node => node.props.testID === 'supporter-checkout-cta'
+                        && typeof node.props.onPress === 'function');
+                    await act(async () => pay.props.onPress());
+                    await vi.waitFor(() => {
+                        expect(sheet.findByTestId('supporter-pending')
+                            ?? sheet.findByTestId('supporter-offer-error')).toBeTruthy();
+                    });
+                    expect(checkoutRequests).toHaveLength(0);
+                    expect(openBrowser).not.toHaveBeenCalled();
+                } finally {
+                    await sheet.unmount();
+                }
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            await cleanup();
+        }
+    });
+
     it('celebrates the settled checkout with its edition even if another plan arrives first', async () => {
         const plus = { id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699)] };
         let current = freeOnCloud([plus]);

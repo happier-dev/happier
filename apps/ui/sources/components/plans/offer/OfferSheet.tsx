@@ -48,6 +48,7 @@ type Step = 'choose' | 'pending' | 'thanks';
 export type OfferSheetProps = CustomModalInjectedProps & Readonly<{
     offer: SupporterOfferV1;
     scope: ServerAccountScopeLifetime | null;
+    actions?: ReturnType<typeof createDefaultActionExecutor>;
     loadStorePackages?: () => Promise<Package[]>;
     /** Web and desktop on a server other than Happier Cloud: "Already a supporter? Paste your code". */
     allowCodePaste: boolean;
@@ -104,7 +105,7 @@ export function OfferSheet(props: OfferSheetProps) {
     const hosted = supportsHostedCheckout();
     const rail = useSupporterSheetRail();
     const gutter = useFlowSheetGutterPx();
-    const actions = React.useMemo(() => createDefaultActionExecutor(), []);
+    const actions = React.useMemo(() => props.actions ?? createDefaultActionExecutor(), [props.actions]);
     const [githubPending, setGithubPending] = React.useState(false);
     const claimGitHub = React.useCallback(async () => {
         setGithubPending(true);
