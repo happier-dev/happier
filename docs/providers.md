@@ -565,8 +565,11 @@ the vendor's `Retry-After`, or null without one. Every Session on that Connected
 Account in the same process then waits, a person's look included. Without a
 number the wait is the reading Session's next gap. Only where a vendor documents
 requests a minute does the runtime also set `cloudTranscriptReadingSpacingMs`,
-which spreads the account's readings (Factory: 100 requests a minute, three per
-reading, so 1.8 s). Devin documents none.
+which spreads the account's readings (Factory documents 100 requests a minute
+and a tail reading uses up to three, so 1.8 s). Devin documents none. Factory
+reads all available message pages in one observation, then reads from the last
+page's cursor to pick up new messages. If a page request fails, the same reader
+resumes from that page on the next observation.
 
 While a reading gets no answer, `createCloudTurnRuntime` reports it once per
 reason through the ordinary `turn-progress` retry, and clears it with the next

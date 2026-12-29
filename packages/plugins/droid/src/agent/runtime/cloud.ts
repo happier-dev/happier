@@ -130,10 +130,11 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
   /** Factory may answer 404 just after accepting the first turn of a new Session. */
   let mayStillAppear = !retained;
   let computerId: string | null = null;
+  // Only non-tail pages are stable. Retain them for a retry of the same host cursor
+  // and for turn attribution as a new reply arrives at the tail.
+  const messagePages = new Map<string | null, ReturnType<typeof readMessages>>();
   let active: {
     turnId: string; messageId: string; terminalTurn?: TerminalTurn;
-    /** Earlier pages of the current scan, keyed by cursor so a repeated read replaces its page. */
-    messagePages?: Map<string | null, ReturnType<typeof readMessages>['messages']>;
     /** Factory was seen working on this turn. Until then an idle status may still be from before it. */
     ran?: boolean;
     stopAccepted?: boolean;
@@ -172,12 +173,33 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
     catch { return invalidResponse(); }
   }
 
+  async function readHistory(authorization: string, path: string, query: URLSearchParams, after: string | null, signal: AbortSignal) {
+    const messages: ReturnType<typeof readMessages>['messages'] = [];
+    let cursor = after;
+    for (;;) {
+      let page = messagePages.get(cursor);
+      if (!page) {
+        signal.throwIfAborted();
+        if (cursor === null) query.delete('cursor');
+        else query.set('cursor', cursor);
+        page = readMessages(await call(authorization, `${path}/messages?${query}`, signal));
+        if (page.nextCursor !== null) {
+          if (page.nextCursor === cursor || messagePages.has(page.nextCursor)) return invalidResponse();
+          messagePages.set(cursor, page);
+        }
+      }
+      messages.push(...page.messages);
+      if (page.nextCursor === null) return { messages, tail: page.messages, nextCursor: cursor };
+      cursor = page.nextCursor;
+    }
+  }
+
   return {
     runtimeDescriptorV1: descriptor,
     ...runtime,
     // Factory's own polling example: docs.factory.com/droid-exec/execute-api.
     cloudTranscriptReadingIntervalMs: 5_000,
-    // Factory documents 100 requests a minute and a reading takes three.
+    // Factory documents 100 requests a minute. A tail reading takes up to three.
     cloudTranscriptReadingSpacingMs: 1_800,
     async send(input, options) {
       const signal = signalFor(options?.signal);
@@ -301,10 +323,16 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
           computerId = status.computerId;
           query.set('computerId', computerId);
         }
-        // The API documents 100 as the maximum page size. A later demand resumes the vendor cursor.
+        // The host cursor acknowledges everything before it. Keep those pages
+        // only while their prompt can still be needed to attribute new answers.
+        if (!turn || turn.terminalTurn) {
+          for (const cursor of messagePages.keys()) {
+            if (cursor === after) break;
+            messagePages.delete(cursor);
+          }
+        }
         query.set('limit', '100');
-        if (after) query.set('cursor', after);
-        const pendingMessages = call(authorization, `${path}/messages?${query}`, signal);
+        const pendingMessages = readHistory(authorization, path, query, after, signal);
         // Elicitations exist only for eligible Factory organizations. The Factory page owns answers.
         const pendingElicitations = status.status !== 'idle' || (turn && !turn.terminalTurn)
           ? call(authorization, `${path}/elicitations`, signal).catch(error => {
@@ -314,7 +342,7 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
           : null;
         // History errors take precedence when both reads fail.
         void pendingElicitations?.catch(() => {});
-        const { messages, nextCursor } = readMessages(await pendingMessages);
+        const { messages, tail, nextCursor } = await pendingMessages;
         cloudTurn.readingAnswered();
         mayStillAppear = false;
         const observation = await pendingElicitations;
@@ -331,25 +359,12 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
         };
         const observedTurn = turn === active ? turn : null;
         const unfinishedTurn = observedTurn && !observedTurn.terminalTurn ? observedTurn : null;
-        if (observedTurn && after === null) observedTurn.messagePages = undefined;
-        let history = messages;
-        let promptTime: number | undefined;
-        if (observedTurn && (observedTurn.messagePages || (after === null && (unfinishedTurn || nextCursor === null)))) {
-          // Either prompt can arrive on a later page. Settle the window after the full scan,
-          // before the host durably projects any reply with this turn ID.
-          if (nextCursor !== null) {
-            (observedTurn.messagePages ??= new Map()).set(after, messages);
-            history = [];
-          } else {
-            const earlierPages = observedTurn.messagePages;
-            if (earlierPages) {
-              earlierPages.delete(after);
-              // Keep earlier pages available if the host retries durable transcript publication.
-              history = [...earlierPages.values(), messages].flat();
-            }
-            promptTime = history.find(message => message.role === 'user' && message.id === observedTurn.messageId)?.createdAt;
-          }
-        }
+        // Either prompt can arrive on a later page. Settle the whole window
+        // before any reply is durably projected with this turn ID.
+        const history = observedTurn ? [...messagePages.values()].flatMap(page => page.messages).concat(tail) : messages;
+        const promptTime = observedTurn
+          ? history.find(message => message.role === 'user' && message.id === observedTurn.messageId)?.createdAt
+          : undefined;
         let nextPromptTime: number | undefined;
         let hasLaterPrompt = false;
         if (observedTurn && promptTime !== undefined) {
@@ -360,13 +375,10 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
             }
           }
         }
-        let hasReply = false;
-        for (const { id, role, text, createdAt } of history) {
-          if (role !== 'assistant') continue;
-          const ownsReply = promptTime !== undefined && createdAt > promptTime
-            && (nextPromptTime === undefined || createdAt < nextPromptTime);
-          hasReply ||= ownsReply;
-          if (text) append(id, text, ownsReply ? observedTurn?.turnId : undefined);
+        const ownsReply = (createdAt: number) => promptTime !== undefined && createdAt > promptTime
+          && (nextPromptTime === undefined || createdAt < nextPromptTime);
+        for (const { id, role, text, createdAt } of messages) {
+          if (role === 'assistant' && text) append(id, text, ownsReply(createdAt) ? observedTurn?.turnId : undefined);
         }
         for (const result of readFactoryResults(status, sessionId)) append(result.id, result.text);
         for (const prompt of elicitations) {
@@ -383,7 +395,7 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
           else if (status.status !== 'idle') unfinishedTurn.ran = true;
           else if (unfinishedTurn.stopAccepted) {
             unfinishedTurn.terminalTurn = stamp({ kind: 'turn-cancelled', cause: 'user', turnId: unfinishedTurn.turnId } as const);
-          } else if (hasReply) {
+          } else if (history.some(message => message.role === 'assistant' && ownsReply(message.createdAt))) {
             // Keep the proof available if the host retries required durable transcript publication.
             unfinishedTurn.terminalTurn = stamp({ kind: 'turn-complete', turnId: unfinishedTurn.turnId } as const);
           } else if (promptTime !== undefined && (
