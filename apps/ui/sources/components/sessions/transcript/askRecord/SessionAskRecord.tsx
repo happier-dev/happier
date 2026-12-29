@@ -20,7 +20,9 @@ import { presentSessionRuntimeIssue } from '@/components/sessions/presentation/s
 import { useTranscriptSessionIdentity } from '@/components/sessions/transcript/references/useTranscriptSessionIdentity';
 import { useSessionMachineName } from '@/components/sessions/agents/presentation/useSessionMachineName';
 import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
-import { useSessionReturnedAnswers } from '@/sync/store/hooks';
+import { useSessionReturnedAnswers, useSessionSelector } from '@/sync/store/hooks';
+import { isSessionHeldByPersonStop } from '@/sync/domains/session/control/sessionStopHold';
+import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import type { ReturnedAnswerEntry } from '@/sync/store/sessionReturnedAnswers';
 import { readSessionMessageInvocation } from '@/components/sessions/transcript/references/readSessionMessageInvocation';
 import { sessionMessageReplyKey } from '@/sync/api/session/sessionMessageReplyApi';
@@ -239,6 +241,28 @@ function TargetStatePill(
       {...(color ? { foregroundColor: color } : {})}
     />
   );
+}
+
+type AskRecordTargetStatePillProps = Readonly<{
+  target: SessionMessageInvocationTarget;
+  serverId: string | null;
+  reply: 'none' | 'wait' | 'return';
+  testID: string;
+}>;
+
+function AskRecordTargetStatePill(props: AskRecordTargetStatePillProps) {
+  if (waitsForAnswer(props.target, props.reply) && props.target.replyStatus !== 'unavailable') {
+    return <WaitingAskTargetStatePill {...props} />;
+  }
+  return <TargetStatePill state={describeTargetState(props.target, props.reply)} testID={props.testID} />;
+}
+
+function WaitingAskTargetStatePill({ target, serverId, reply, testID }: AskRecordTargetStatePillProps) {
+  const heldByPerson = useSessionSelector(target.target.sessionId, target.target.serverId ?? serverId,
+    session => session !== null && !session.active && isSessionAccessOwner(session.access, session.accessLevel)
+      && isSessionHeldByPersonStop(session));
+  const state = describeTargetState(heldByPerson ? { ...target, status: 'held' } : target, reply);
+  return <TargetStatePill state={state} testID={testID} />;
 }
 
 /** A host-supplied state for a target whose result is a control-plane effect, not a message admission. */
@@ -532,26 +556,22 @@ export function SessionAskRecordContent(
   const failedTargets = targets.filter(
     (target) => describeTargetState(target, reply).failed,
   );
-  const headerState: TargetState = group
-    ? {
-        variant: 'neutral',
-        // Waiting only while something still waits; a settled group with a failure is not a clock.
-        icon: targets.some(isPendingTarget)
-          ? 'clock'
-          : failedTargets.length > 0
-            ? 'warning'
-            : 'check',
-        failed: false,
-        label: summarize(targets, reply),
-      }
-    : first
-      ? describeTargetState(first, reply)
-      : {
-          variant: 'danger',
-          icon: 'warning',
-          failed: true,
-          label: t('session.askRecord.notSent'),
-        };
+  const headerStateId = `session-ask-record-state:${record.sourceRowId}`;
+  const headerPill = group ? (
+    <TargetStatePill testID={headerStateId} state={{
+      variant: 'neutral',
+      // Waiting only while something still waits; a settled group with a failure is not a clock.
+      icon: targets.some(isPendingTarget) ? 'clock' : failedTargets.length > 0 ? 'warning' : 'check',
+      failed: false,
+      label: summarize(targets, reply),
+    }} />
+  ) : first ? (
+    <AskRecordTargetStatePill target={first} serverId={props.serverId} reply={reply} testID={headerStateId} />
+  ) : (
+    <TargetStatePill testID={headerStateId} state={{
+      variant: 'danger', icon: 'warning', failed: true, label: t('session.askRecord.notSent'),
+    }} />
+  );
   const verb = group || !first
     ? t(
         reply === 'none'
@@ -650,10 +670,7 @@ export function SessionAskRecordContent(
             </HappierPressable>
           </RowActionRevealSlot>
         ) : null}
-        <TargetStatePill
-          state={headerState}
-          testID={`session-ask-record-state:${record.sourceRowId}`}
-        />
+        {headerPill}
         {props.cancel}
         </View>
       </View>
@@ -688,7 +705,8 @@ export function SessionAskRecordContent(
                     : undefined
                 }
               />
-              <TargetStatePill state={describeTargetState(target, reply)} testID={`session-ask-record-target-state:${target.target.sessionId}`} />
+              <AskRecordTargetStatePill target={target} serverId={props.serverId} reply={reply}
+                testID={`session-ask-record-target-state:${target.target.sessionId}`} />
               </View>
               {refusal ? (
                 <Text variant="meta" style={{ color: theme.colors.text.secondary }}>{refusal}</Text>

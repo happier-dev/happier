@@ -227,6 +227,55 @@ describe('Ask record row', () => {
         await screen.unmount();
     });
 
+    it.each([{ kind: 'one target', group: false }, { kind: 'a group', group: true }])(
+        'shows the owner’s Stop while $kind waits and updates when the Session resumes or answers', async ({ group }) => {
+        const serverId = await homes.addHome({ name: 'Ask record', serverUrl: 'https://ask-record.test', accountId: 'alice', currentAccount: true });
+        await activateHome(serverId);
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { createSessionAccessFixture, createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const ownerMetadata = { machineId: 'shared-computer', path: '/repo', host: 'shared-computer' };
+        const owned = createSessionFixture({ id: 'a', serverId, ownerAccountId: 'alice', metadataLayoutVersion: 1,
+            metadata: null, ownerMetadataView: ownerMetadata });
+        const stopped = { ...owned, ownerMetadataView: { ...ownerMetadata, sessionExplicitStopV1: {
+            v: 1 as const, cause: 'explicit_stop' as const, requestId: 'stop-a', requestedAtMs: 2,
+        } } };
+        const idle = { ...owned, id: 'b' };
+        const shared = { ...idle, id: 'c', ownerAccountId: 'bob', access: createSessionAccessFixture('edit'), ownerMetadataView: null };
+        const apply = (target: typeof owned) => act(async () => {
+            storage.setState({ sessions: { a: target, b: idle, c: shared } });
+        });
+        await apply(stopped);
+        answerReplies(serverId, {});
+        const message = group ? composerEntry(serverId, { selector: 'siblings' }, [['a', accepted], ['b', accepted], ['c', accepted]])
+            : composerEntry(serverId, 'a', [['a', accepted]]);
+        const screen = await renderScreen(<AppSessionTranscriptSourceProvider sessionId="source" serverId={serverId}>
+            <SessionAskRecord message={message} sessionId="source" serverId={serverId} />
+        </AppSessionTranscriptSourceProvider>);
+        await flushHookEffects({ cycles: 20 });
+        const targetStateId = group ? 'session-ask-record-target-state:a' : `session-ask-record-state:${message.id}`;
+        expect(label(screen, targetStateId)).toBe(t('session.askRecord.waitsForResume'));
+        if (group) {
+            expect(label(screen, 'session-ask-record-target-state:b')).toBe(t('session.askRecord.noAnswerYet'));
+            expect(label(screen, 'session-ask-record-target-state:c')).toBe(t('session.askRecord.noAnswerYet'));
+        }
+        await apply({ ...owned, active: true });
+        expect(label(screen, targetStateId)).toBe(t('session.askRecord.noAnswerYet'));
+        await apply(owned);
+        expect(label(screen, targetStateId)).toBe(t('session.askRecord.noAnswerYet'));
+        await apply(stopped);
+        expect(label(screen, targetStateId)).toBe(t('session.askRecord.waitsForResume'));
+        await act(async () => { storage.getState().applyMessages('source', [{
+            id: 'returned-a', localId: 'returned-a', seq: 2, createdAt: 20,
+            role: 'user', isSidechain: false, content: { type: 'text', text: 'Here is the answer.' },
+            meta: { happierInputAuthorityV1: { v: 1, producer: 'sessionAction', permission: { admittedPermissionCeiling: 'read-only' },
+                caller: { kind: 'host' }, returnedAnswer: { requestSessionId: 'a', requestLocalId: 'attempt', outcome: 'answer',
+                    delivery: 'wake', senderSessionId: 'a' } } },
+        }]); });
+        await flushHookEffects({ cycles: 10 });
+        expect(label(screen, targetStateId)).toBe(t('session.askRecord.answered'));
+        await screen.unmount();
+    });
+
     it('shows each composer Ask refusal beside the Session that was refused', async () => {
         const serverId = await homes.addHome({ name: 'Ask record', serverUrl: 'https://ask-record.test', accountId: 'alice', currentAccount: true });
         await activateHome(serverId);
