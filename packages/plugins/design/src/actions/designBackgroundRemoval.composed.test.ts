@@ -1,3 +1,4 @@
+import { DESIGN_UNSPLASH_PHOTO_ATTRIBUTE, designMediaCreditParts, readDesignUnsplashPhoto, writeDesignUnsplashPhoto } from '../artifacts/designUnsplashPhoto.js';
 import { expect, it, vi } from 'vitest';
 import type { JsonValue, LocalInferenceService, PluginActionOperationContextV1 } from '@happier-dev/plugin-sdk';
 import type { ActionExecutionOptions, ActionsService } from '@happier-dev/plugin-sdk/actions';
@@ -24,6 +25,7 @@ async function fixture(
     access: 'owner' | 'edit' | 'comment' | 'view' = 'owner',
     operation?: PluginActionOperationContextV1,
     coveringLock?: 'full' | 'content',
+    unsplash = false,
 ) {
     const work = DesignWorkV1Schema.parse({
         v: 1, kind: 'design_work.v1', roots: ['frame'],
@@ -39,7 +41,12 @@ async function fixture(
                     subject: {
                         kind: 'element', namespace: 'html', tag: 'img', children: [],
                         attributes: { alt: 'Subject', 'data-design-param': 'hero', 'data-design-binding': 'campaign.artwork',
-                            'data-design-credit': 'Ada', 'data-design-rights': 'CC-BY 4.0', 'data-design-credit-asset': original.assetId },
+                            ...(unsplash ? { [DESIGN_UNSPLASH_PHOTO_ATTRIBUTE]: writeDesignUnsplashPhoto({
+                                imageUrl: 'https://images.unsplash.com/original',
+                                credit: { text: 'Ada', url: 'https://unsplash.com/@ada', providerUrl: 'https://unsplash.com/' },
+                            }, original.assetId) } : {
+                                'data-design-credit': 'Ada', 'data-design-rights': 'CC-BY 4.0', 'data-design-credit-asset': original.assetId,
+                            }), },
                         styles: { 'object-fit': 'cover', 'object-position': '25% 80%', filter: 'contrast(1.2)' }, assetId: original.assetId,
                     },
                 },
@@ -296,5 +303,18 @@ it('refuses comment-only Artifact access before running local inference', async 
             { requesterAccount: accountScope, surface: 'ui' })).rejects.toMatchObject({ code: 'forbidden' });
         expect(run).not.toHaveBeenCalled();
         expect(writes).toHaveLength(0);
+    } finally { await kit.dispose(); }
+});
+
+it('credits the Unsplash photographer on the cutout without linking the original image as its source', async () => {
+    const { kit, writes } = await fixture(undefined, 'owner', undefined, undefined, true);
+    try {
+        await kit.invokeAction(DESIGN_ACTION_IDS.assetsRemoveBackground, request, { requesterAccount: accountScope, surface: 'ui' });
+        const saved = DesignWorkV1Schema.parse(JSON.parse(decodeDesignPackageV1(writes[0]!).snapshot));
+        const subject = saved.frames.frame!.layerTree.nodes.subject;
+        if (subject?.kind !== 'element') throw new Error('Expected the cutout');
+        expect(subject.assetId).toBe(cutout.assetId);
+        expect(readDesignUnsplashPhoto(subject)).toBeUndefined();
+        expect(designMediaCreditParts(subject)).toContainEqual({ text: 'Ada', href: 'https://unsplash.com/@ada' });
     } finally { await kit.dispose(); }
 });

@@ -6,9 +6,11 @@ import type { DesignLayerV1 } from './designMarkup.js';
 
 export const DESIGN_UNSPLASH_PHOTO_ATTRIBUTE = 'data-design-unsplash-photo';
 const DESIGN_COPIED_MEDIA_ASSET_ATTRIBUTE = 'data-design-credit-asset';
+const UNSPLASH_PROVIDER = 'happier.unsplash';
 const copiedCreditAttributes = {
     text: 'data-design-credit',
     creditUrl: 'data-design-credit-url',
+    providerUrl: 'data-design-credit-provider-url',
     rights: 'data-design-rights',
     termsUrl: 'data-design-rights-url',
 } as const;
@@ -58,6 +60,20 @@ export function readDesignUnsplashPhoto(layer: Extract<DesignLayerV1, { kind: 'e
     if (parsed.success && parsed.data.assetId === layer.assetId) return parsed.data;
 }
 
+/** Derivatives use their own bytes and retain the original photographer's attribution. */
+export function designCutoutAttribution(layer: Extract<DesignLayerV1, { kind: 'element' }>, assetId: string):
+    Record<string, string | null> | undefined {
+    const photo = readDesignUnsplashPhoto(layer);
+    if (photo) return {
+        ...writeDesignCopiedMediaAttribution({ providerId: UNSPLASH_PROVIDER, credit: photo.credit }, assetId),
+        [copiedCreditAttributes.providerUrl]: photo.credit.providerUrl,
+        [DESIGN_UNSPLASH_PHOTO_ATTRIBUTE]: null,
+    };
+    if (layer.assetId !== undefined && layer.attributes[DESIGN_COPIED_MEDIA_ASSET_ATTRIBUTE] === layer.assetId) {
+        return { [DESIGN_COPIED_MEDIA_ASSET_ATTRIBUTE]: assetId };
+    }
+}
+
 type CreditPart = Readonly<{ text: string; href?: string }>;
 
 function designUnsplashCreditParts(credit: UnsplashPhotoCreditV1): readonly CreditPart[] {
@@ -86,6 +102,12 @@ export function designMediaCreditParts({ attributes, assetId }: ElementLayer, ph
     const creditedAsset = attributes[DESIGN_COPIED_MEDIA_ASSET_ATTRIBUTE];
     if (creditedAsset !== undefined && creditedAsset !== assetId) return [];
     const names = copiedCreditAttributes;
+    if (creditedAsset !== undefined && attributes['data-design-media-provider'] === UNSPLASH_PROVIDER) {
+        const credit = UnsplashPhotoCreditV1Schema.safeParse({
+            text: attributes[names.text], url: attributes[names.creditUrl], providerUrl: attributes[names.providerUrl],
+        });
+        if (credit.success) return designUnsplashCreditParts(credit.data);
+    }
     const required = /^CC[ -]BY(?:[ -]|$)/iu.test(attributes[names.rights] ?? '')
         || /^https:\/\/creativecommons\.org\/licenses\/by(?:-sa)?\//iu.test(attributes[names.termsUrl] ?? '')
         || attributes['data-design-media-provider'] === 'happier.pexels'

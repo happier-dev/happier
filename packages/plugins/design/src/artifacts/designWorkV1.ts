@@ -1068,7 +1068,7 @@ export function prepareDesignWorkAssetReplacement(work: DesignWorkV1, frameId: s
     const frame = readDesignFrame(work, frameId);
     const edit = { op: 'set_asset', nodeId } as const;
     assertDesignLayerUnlocked(frame.layerTree, nodeId, designLayerEditChangesContent(edit));
-    return (assetId: string, assets: DesignWorkV1['assets'], attributes?: Readonly<Record<string, string>>) =>
+    return (assetId: string, assets: DesignWorkV1['assets'], attributes?: Readonly<Record<string, string | null>>) =>
         editDesignWorkLayers({ ...work, assets }, frameId, [{ ...edit, assetId },
             ...(attributes ? [{ op: 'set_attributes', nodeId, attributes } as const] : [])], revision, { allowLocked: true });
 }
