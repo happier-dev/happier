@@ -238,12 +238,20 @@ export function createSessionSystemRecordRepository(options: SessionSystemRecord
         if (entry.snapshot.freshness !== 'stale') publish(entry, { ...entry.snapshot, freshness: 'stale' });
         if (entry.listeners.size > 0 && !entry.pending) void refresh(entry.session, entry.query);
     }
-    function invalidate(session: SessionAddress, addresses?: readonly HostSessionSystemRecordAddress[], options?: Readonly<{ force?: boolean }>) {
+    function invalidate(session: SessionAddress, addresses?: readonly HostSessionSystemRecordAddress[], options?: Readonly<{
+        force?: boolean;
+        namespace?: HostSessionSystemRecordAddress['namespace'];
+    }>) {
         if (retired || !isScopeHome(session)) return;
         const retained = sessions.get(session.sessionId);
         if (!retained) return;
         if (!addresses) {
-            for (const entry of retained.queries.values()) invalidateEntry(entry, options?.force);
+            for (const entry of retained.queries.values()) {
+                const { query } = entry;
+                const namespace = query.type === 'read' ? query.address.namespace
+                    : query.type === 'legacy_workflow' ? 'activity' : query.namespace;
+                if (options?.namespace === undefined || options.namespace === namespace) invalidateEntry(entry, options?.force);
+            }
             return;
         }
         const affected = new Set<Entry>();

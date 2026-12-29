@@ -3,6 +3,7 @@ import { readArtifactExportContentV1 } from '@happier-dev/protocol/artifacts/art
 
 import { saveFileBytes } from '@/sync/runtime/files/saveFileBytes';
 import { sanitizeFileUriSegment } from '@/sync/runtime/files/fileUriPath';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { LazyActionAccountContext } from './actionAccountContext';
 
 /** Both the editor and automated callers export through the admitted Artifact Action. */
@@ -10,8 +11,9 @@ export async function exportArtifactToClient(
     account: LazyActionAccountContext,
     args: Extract<ArtifactActionInputV1<'artifact.export'>, { destination: 'client' }>,
     signal?: AbortSignal,
+    openedArtifact?: DecryptedArtifact,
 ): Promise<ArtifactActionResultV1<'artifact.export'> | Readonly<{ ok: false; errorCode: string; error: string }>> {
-    const artifact = await account.readArtifact(args.artifactId, { signal, prepareRecipientKeys: false });
+    const artifact = openedArtifact ?? await account.readArtifact(args.artifactId, { signal, prepareRecipientKeys: false });
     account.assertCurrent();
     signal?.throwIfAborted();
     if (!artifact) return { ok: false, errorCode: 'not_found', error: 'not_found' };

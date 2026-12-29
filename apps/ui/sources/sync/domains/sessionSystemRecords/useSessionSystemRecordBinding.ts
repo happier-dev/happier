@@ -18,12 +18,15 @@ export function useSessionSystemRecordBinding<Binding extends { status: 'ready' 
     sessionId: string;
     enabled: boolean;
     loading: Binding;
+    refreshNamespace?: HostSessionSystemRecordAddress['namespace'];
     observe: (options: SessionSystemRecordObservationOptions<Binding, Reason>) => () => void;
     read?: (options: Pick<SessionSystemRecordObservationBase, 'session' | 'repository' | 'isCurrent' | 'readCapabilities' | 'readContentContext'>) => Binding | Unavailable<Reason> | null;
 }>): (Binding | Unavailable<Reason>) & Readonly<{ refresh: () => void }> {
     const address = React.useMemo(() => normalizeSessionAddress(input.serverId, input.sessionId), [input.serverId, input.sessionId]);
     const resolution = useServerCredentialAccountScopeResolution(address?.serverId);
-    const lifetime = React.useMemo(() => ({ address, resolution, observe: input.observe }), [address, resolution, input.observe]);
+    const { refreshNamespace } = input;
+    const lifetime = React.useMemo(() => ({ address, resolution, observe: input.observe, refreshNamespace }),
+        [address, resolution, input.observe, refreshNamespace]);
     const sync = getSyncSingleton();
     // The exact Session's retained, current record authority (held by any record reader already on
     // screen) starts an observation without hydrating the Session again; `read` only adds last-known
@@ -60,7 +63,7 @@ export function useSessionSystemRecordBinding<Binding extends { status: 'ready' 
                 session: address, repository: runtime.repository,
                 readCapabilities, readContentContext: runtime.readContentContext,
                 isCurrent: () => !stopped && runtime.isCurrent(),
-                onChange: binding => publish(binding, runtime.isCurrent, () => runtime.repository.invalidate(address, undefined, { force: true })),
+                onChange: binding => publish(binding, runtime.isCurrent, () => runtime.repository.invalidate(address, undefined, { force: true, namespace: refreshNamespace })),
             });
         };
         if (retainedAllowed && retained) start(retained);

@@ -7,6 +7,7 @@ import {
     teamCredentialResourcesQueryKeyV1,
     teamGroupsQueryKeyV1,
     type TeamCredentialResourceListFilterV1,
+    type TeamCredentialResourcePageV1,
     type TeamMembersListFilterV1,
     type TeamsListInputV1,
     type TeamCredentialResourceCatalogEntryV1,
@@ -36,7 +37,7 @@ import {
     type ScopedLoadTarget,
     type ScopedSnapshotLoad,
 } from '@/sync/engine/scope/scopedSnapshotLoader';
-import { loadTeamPageRange } from '@/sync/engine/teams/loadTeamPageRange';
+import { loadTeamPageRange, type TeamPageOutcome } from '@/sync/engine/teams/loadTeamPageRange';
 import { readTeamSharedResourcesSummary } from '@/sync/ops/teams/teamSharedResources';
 import { listTeamMembers } from '@/sync/ops/teams/teamMemberReadOperations';
 import { isHomeAdministrationAccountChange, isTeamHomeAccountChange, subscribeHomeCredentialChange, type HomeAccountChangeEvent } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -774,10 +775,21 @@ const credentialResourcesLoader = createScopedSnapshotLoader<TeamCredentialResou
     subscribeRetainedInvalidation: subscribeAccountCatalogInvalidation,
     onCredentialMutation: () => false,
     load: async ({ scope, address, filter, queryKey }, loadContext) => {
+        const loadedRowCount = getTeamCredentialResourcesSnapshot(scope, address, queryKey)?.data?.length ?? 0;
         beginTeamCredentialResourcesLoad(scope, address, queryKey);
-        let outcome: Awaited<ReturnType<typeof listTeamCredentialResources>>;
+        let viewer: TeamCredentialResourcePageV1['viewer'] | undefined;
+        let outcome: TeamPageOutcome<TeamCredentialResourcePageV1['resources'][number]> | null;
         try {
-            outcome = await listTeamCredentialResources({ scope, address, filter, signal: loadContext.signal });
+            outcome = await loadTeamPageRange({
+                loadedRowCount,
+                loadPage: async cursor => {
+                    const page = await listTeamCredentialResources({ scope, address, filter, cursor, signal: loadContext.signal });
+                    if (page.kind !== 'succeeded') return page;
+                    viewer = page.value.viewer;
+                    return { kind: 'succeeded', value: { items: page.value.resources, nextCursor: page.value.nextCursor } };
+                },
+                isCancelled: () => !loadContext.isCurrent(),
+            });
         } catch {
             // Ask-first reads settle through the Action owner. A thrown fault
             // is not a Home answer and must not revive an abandoned observer.
@@ -790,15 +802,16 @@ const credentialResourcesLoader = createScopedSnapshotLoader<TeamCredentialResou
             });
             return;
         }
-        if (!loadContext.isCurrent()) return;
+        if (!outcome || !loadContext.isCurrent()) return;
         if (outcome.kind === 'succeeded') {
+            if (!viewer) return;
             applyTeamCredentialResourcesPage({
                 scope,
                 address,
                 queryKey,
-                resources: outcome.value.resources,
+                resources: outcome.value.items,
                 nextCursor: outcome.value.nextCursor,
-                viewer: outcome.value.viewer,
+                viewer,
                 observedAt: Date.now(),
                 current: loadContext.isCurrent(),
             });

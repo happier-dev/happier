@@ -985,7 +985,8 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
         const ordinaryMembershipChanges = Object.entries(state.ordinarySessionListMembershipByServerId)
             .flatMap(([key, ids]) => areServerProfileIdentifiersEquivalent(key, serverId)
                 ? [{ serverId: key, addedSessionIds: [], removedSessionIds: ids ?? [] }] : []);
-        const removedSessionIds = [...new Set(ordinaryMembershipChanges.flatMap(change => change.removedSessionIds))];
+        const removedSessionIds = [...new Set(Object.entries(state.sessionListRowsByServerId)
+            .flatMap(([key, rows]) => nextRowsByServerId[key] ? [] : Object.keys(rows)))];
         const nextStateBase = {
             ...state,
             sessionListRowsByServerId: nextRowsByServerId,
@@ -1000,14 +1001,15 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
             state,
             nextStateBase,
             nextIndexByServerId !== state.sessionListIndexByServerId,
-            serverId === activeServerId && removedSessionIds.length > 0,
+            serverId === activeServerId && ordinaryMembershipChanges.some(change => change.removedSessionIds.length > 0),
             false,
             { warmCacheEventName: 'sync.store.sessions.renderables.clear.warmCache' },
             {
                 saveImmediately: saveWarmSessionCacheImmediately,
                 scheduleDeferredSave: scheduleWarmSessionCacheSave,
             },
-            removedSessionIds.length > 0 ? { changedSessionIds: [], removedSessionIds, ordinaryMembershipChanges } : undefined,
+            removedSessionIds.length > 0 || ordinaryMembershipChanges.length > 0
+                ? { changedSessionIds: [], removedSessionIds, ordinaryMembershipChanges } : undefined,
         );
     });
 

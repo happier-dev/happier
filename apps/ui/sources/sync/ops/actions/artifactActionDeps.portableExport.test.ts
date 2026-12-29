@@ -44,6 +44,9 @@ it.each([
     const { artifactId } = await createPromptDocInLibrary({
         store: createUiPromptLibraryArtifactStore(account.workflowArtifacts, account), request: { title, markdown },
     });
+    const detailPath = `/v1/artifacts/${artifactId}`;
+    const detailReads = () => fixture?.requests.filter(request => request.path === detailPath && request.method === 'GET').length ?? 0;
+    const before = detailReads();
     const blobs: Blob[] = [];
     const downloaded: string[] = [];
     vi.spyOn(URL, 'createObjectURL').mockImplementation(blob => { blobs.push(blob as Blob); return 'blob:markdown'; });
@@ -62,6 +65,15 @@ it.each([
     expect(downloaded).toEqual([fileName]);
     expect(blobs[0]?.type).toBe('text/markdown;charset=utf-8');
     expect(await blobs[0]?.text()).toBe(markdown);
+    expect(detailReads() - before).toBe(1);
+
+    const missing = await execute('artifact.export', { artifactId: 'missing-document', destination: 'client' }, {
+        surface: 'agent', authority: 'account_automation', serverId: fixture.home.id,
+        runtimeAccountId: account.accountId, bypassApprovals: true,
+    });
+    expect(missing).toMatchObject({ ok: false, errorCode: 'not_found' });
+    expect(downloaded).toEqual([fileName]);
+    expect(blobs).toHaveLength(1);
 });
 
 it('downloads admitted binary bytes on the answering client through the agent Action', async () => {

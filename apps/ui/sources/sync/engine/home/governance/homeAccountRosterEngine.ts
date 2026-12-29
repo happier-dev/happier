@@ -2,7 +2,7 @@ import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/dom
 import { createScopedSnapshotLoader, type ScopedLoadTarget } from '@/sync/engine/scope/scopedSnapshotLoader';
 import { listHomeAccounts } from '@/sync/ops/home/homeGovernanceOperations';
 import { subscribeAccountCatalogInvalidation } from '@/sync/engine/settings/accountCatalogInvalidation';
-import { isHomeAdministrationAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { isHomeAdministrationAccountChange, subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import {
     applyHomeAccountRosterFailure,
     applyHomeAccountRosterPage,
@@ -43,7 +43,13 @@ const loader = createScopedSnapshotLoader<RosterTarget>({
 });
 
 export function observeHomeAccountRoster(scope: ServerAccountScope): () => void {
-    return loader.observe(targetFor(scope));
+    const releaseRoster = loader.observe(targetFor(scope));
+    // The loader already handles wake events, including for retained snapshots.
+    const releaseConnection = subscribeHomeAccountChange(() => {}, { serverIds: [scope.serverId] });
+    return () => {
+        releaseRoster();
+        releaseConnection();
+    };
 }
 
 export function loadMoreHomeAccountRoster(scope: ServerAccountScope): Promise<void> {

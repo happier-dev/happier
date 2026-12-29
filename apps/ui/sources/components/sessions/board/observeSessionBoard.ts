@@ -31,6 +31,8 @@ function toBoardUnavailableReason(
 }
 
 /** A placement-local projection; all stored bytes, requests and invalidation stay in the repository. */
+export const SESSION_BOARD_RECORD_NAMESPACE = 'surface';
+
 export function observeSessionBoard(options: SessionBoardObservationOptions): () => void {
     if (options.demanded === false) return () => {};
     type ListQuery = Extract<SessionSystemRecordQuery, { type: 'list' }>;
@@ -79,7 +81,7 @@ export function observeSessionBoard(options: SessionBoardObservationOptions): ()
     function observe(cursor: string): ObservedPage {
         const existing = pages.get(cursor);
         if (existing) return existing;
-        const query: ListQuery = { type: 'list', namespace: 'surface', ...(cursor ? { cursor } : {}) };
+        const query: ListQuery = { type: 'list', namespace: SESSION_BOARD_RECORD_NAMESPACE, ...(cursor ? { cursor } : {}) };
         const page: ObservedPage = { query, snapshot: options.repository.getSnapshot(options.session, query), stop: () => {} };
         pages.set(cursor, page);
         page.stop = options.repository.subscribe(options.session, query, () => changed(page));

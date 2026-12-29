@@ -198,6 +198,33 @@ describe('HomeAdministrationHomesScreen', () => {
         expect(routerPush).not.toHaveBeenCalled();
     });
 
+    it('offers the local recovery on an online Home while an unanswered Home reports its own failure', async () => {
+        const onlineUrl = 'https://online-admin.example';
+        const online = await harness.addHome({ name: 'Online', serverUrl: onlineUrl });
+        const down = await harness.addHome({ name: 'Down', serverUrl: 'https://down-admin.example' });
+        await harness.selectHomes([online, down]);
+        harness.answer(online, GOVERNANCE_PATH, { body: homeGovernanceProjectionFixture() });
+        harness.answer(down, GOVERNANCE_PATH, { status: 502, body: { error: 'bad gateway' } });
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const read = TokenStorage.getCredentialsForServerUrl.bind(TokenStorage);
+        const boundary = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementation(async (url, options) => {
+            if (url === onlineUrl && options?.storageReadFailure === 'surface') throw new Error('device storage read failed');
+            return read(url, options);
+        });
+        try {
+            const screen = await renderHomes();
+            await waitForHomeGovernance(() => {
+                expect(screen.getTextContent()).toContain('homeGovernance.credentialUnreadableTitle');
+                expect(screen.getTextContent()).toContain('homeGovernance.homeNotAnswering(home=Down)');
+            });
+            expect(harness.requestsFor(GOVERNANCE_PATH).some(request => request.serverId === online)).toBe(false);
+
+            boundary.mockRestore();
+            await screen.pressByTestIdAsync(`home-admin-home-unresolved:${online}-action`);
+            await waitForHomeGovernance(() => expect(screen.findByTestId(`home-admin-home:${online}`)).not.toBeNull());
+        } finally { boundary.mockRestore(); }
+    });
+
     it('keeps an unreachable Home listed as unresolved rather than dropping it', async () => {
         const home = await harness.addHome({ name: 'Home A', serverUrl: 'https://home-a.example' });
         await harness.selectHomes([home]);

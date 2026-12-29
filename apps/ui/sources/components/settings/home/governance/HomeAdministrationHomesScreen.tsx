@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
 
+import { HomeCredentialUnreadableCard } from '@/components/sessions/access/UnboundSessionHomeScopeCard';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -46,7 +47,7 @@ export const HomeAdministrationHomesScreen = React.memo(function HomeAdministrat
     // choose: its console opens in place of a one-entry list. The list itself (All Homes, a link to
     // it, back) always shows. A Home still being read, or not answering, may be administrable too, so
     // the list stays until every Home has answered.
-    const pending = unresolved.some((home) => home.reason === 'loading' || home.reason === 'unreachable');
+    const pending = unresolved.some((home) => home.reason === 'loading' || home.reason === 'unreachable' || home.reason === 'credential_unreadable');
     const onlyHomeId = enteredFromSettings && admitted.length === 1 && !pending ? admitted[0]!.serverId : null;
     React.useEffect(() => {
         if (!onlyHomeId) return;
@@ -110,7 +111,15 @@ export const HomeAdministrationHomesScreen = React.memo(function HomeAdministrat
                             onPress={() => router.push(homeAdministrationOverviewPath(home.serverId))}
                         />
                     ))}
-                    {unresolved.map((home) => (home.reason === 'loading' || home.reason === 'unreachable' ? (
+                    {unresolved.map((home) => (home.reason === 'credential_unreadable' ? (
+                        <HomeCredentialUnreadableCard
+                            key={home.serverId}
+                            testID={`home-admin-home-unresolved:${home.serverId}`}
+                            serverId={home.serverId}
+                            homeLabel={homeDisplayName(home.serverId)}
+                            size="line"
+                        />
+                    ) : home.reason === 'loading' || home.reason === 'unreachable' ? (
                         <ItemLoadStateRows
                             key={home.serverId}
                             testID={`home-admin-home-unresolved:${home.serverId}`}

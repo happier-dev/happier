@@ -4712,8 +4712,12 @@ export type ActionExecutorDeps = Readonly<{
   artifactAction?: (args: ArtifactHostActionInvocationV1 & Readonly<{
     context: ActionExecutorContext;
     signal?: AbortSignal;
-    /** Internal get/update handoff. The executor invokes the retained writer only after admitting the same Artifact. */
-    retainArtifactUpdate?: (update: (input: unknown) => Promise<unknown>) => void;
+    /** The executor invokes the retained operation only after admitting the opened Artifact. */
+    artifactContinuation?: Readonly<{
+      actionId: typeof import('../../artifacts/artifactActionIdsV1.js').ARTIFACT_UPDATE_ACTION_ID_V1
+        | typeof import('../../artifacts/artifactActionIdsV1.js').ARTIFACT_EXPORT_ACTION_ID_V1;
+      retain: (run: (input: unknown) => Promise<unknown>) => void;
+    }>;
     /** Internal get/delete handoff: an item the host may see but can't open, with only the kind its Home stores in the header. */
     retainLockedArtifact?: (artifact: LockedArtifactDocumentV1) => void;
   }>) => Promise<unknown>;

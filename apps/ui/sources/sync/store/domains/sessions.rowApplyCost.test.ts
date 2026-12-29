@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createStore } from 'zustand/vanilla';
 
+import { createBoardSessionSourceProjection } from '@/components/boards/model/boardEntityBinding';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { storage } from '@/sync/domains/state/storageStore';
 import * as warmCachePersistence from '@/sync/domains/state/warmCachePersistence';
@@ -93,6 +94,33 @@ describe('sessions domain: single-Session apply cost', () => {
         const large = readEntriesPerSingleSessionApply(2_000);
         expect({ small, large }).toEqual({ small, large: small });
         expect(small).toBeLessThan(10);
+    });
+});
+
+it('publishes the removal of both exact-only and ordinary rows when their Home list is cleared', () => {
+    const { get, set, domain } = createHarness();
+    set({ concurrentSessionListCacheByServerId: {
+        [SERVER_ID]: { serverName: null, listObservation: { phase: 'ready', lastSuccessAt: 1 } },
+    } });
+    domain.applyServerScopedSessionListRows(SERVER_ID, [buildSessionListRenderableFromSession(session('ordinary', 0))],
+        { source: 'ordinary', mode: 'replace' });
+    domain.applyServerScopedSessionListRows(SERVER_ID, [buildSessionListRenderableFromSession(session('pinned-only', 1))],
+        { source: 'rowOnly', mode: 'append' });
+    expect(get().sessionListRowsByServerId[SERVER_ID]?.['pinned-only']).toBeDefined();
+    expect(get().ordinarySessionListMembershipByServerId[SERVER_ID]).toEqual(['ordinary']);
+    const projectBoard = createBoardSessionSourceProjection();
+    const refs = [{ kind: 'session' as const, qualifiedId: { serverId: SERVER_ID, id: 'pinned-only' } }];
+    expect(projectBoard(get(), refs)[0]?.row?.id).toBe('pinned-only');
+    const revision = get().sessionListRenderableDelta.revision;
+
+    domain.clearSessionListRowsForServerScope(SERVER_ID);
+
+    expect(projectBoard(get(), refs)[0]).toMatchObject({ state: 'settled', row: null });
+    expect(get().sessionListRowsByServerId[SERVER_ID]).toBeUndefined();
+    expect(get().sessionListRenderableDelta).toMatchObject({
+        revision: revision + 1,
+        removedSessionIds: ['ordinary', 'pinned-only'],
+        ordinaryMembershipChanges: [{ serverId: SERVER_ID, addedSessionIds: [], removedSessionIds: ['ordinary'] }],
     });
 });
 

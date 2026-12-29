@@ -8,7 +8,7 @@ import { acquireHomeAuthenticationTransport } from '@/auth/enrollment/homeEnroll
 import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import { decodeBoundedJsonResponse } from '@/sync/api/capabilities/decodeBoundedJsonResponse';
 import { homeDomainActionFailureFromDomainFailure } from '@/sync/api/home/homeDomainActions';
-import { homeDomainFailureKindForHttpStatus } from '@/sync/api/home/homeServerActionTransport';
+import { classifyHomeDomainHttpFailure } from '@/sync/api/home/homeServerActionTransport';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 
 /**
@@ -107,6 +107,7 @@ export function useTeamInvitationPreview(params: Readonly<{
                 const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
                 if (controller.signal.aborted) return;
                 // The bearer preview uses ordinary Action admission with a credential-free Home transport.
+                let retryable = true;
                 const executor = createActionExecutor({
                     homeDomainAction: async ({ actionId, input, signal }) => {
                         const bound = bindHomeDomainActionHttpRequestV1(actionId, input);
@@ -117,12 +118,9 @@ export function useTeamInvitationPreview(params: Readonly<{
                             signal,
                         }, { includeAuth: false, retry: 'none' }, async (response) => {
                             if (response.ok) return decodeBoundedJsonResponse(response, 64 * 1024);
-                            return homeDomainActionFailureFromDomainFailure(actionId, {
-                                kind: homeDomainFailureKindForHttpStatus(response.status),
-                                code: null,
-                                retryable: response.status >= 500,
-                                httpStatus: response.status,
-                            });
+                            const { failure } = classifyHomeDomainHttpFailure(response.status, null);
+                            retryable = failure.retryable;
+                            return homeDomainActionFailureFromDomainFailure(actionId, failure);
                         });
                     },
                 });
@@ -136,10 +134,7 @@ export function useTeamInvitationPreview(params: Readonly<{
                 });
                 if (controller.signal.aborted) return;
                 if (!execution.ok) {
-                    const details = execution.details;
-                    const status = typeof details === 'object' && details !== null && 'httpStatus' in details
-                        ? details.httpStatus : undefined;
-                    fail(typeof status !== 'number' || status >= 500);
+                    fail(retryable);
                     return;
                 }
                 // The Action executor has already validated this row's result schema.

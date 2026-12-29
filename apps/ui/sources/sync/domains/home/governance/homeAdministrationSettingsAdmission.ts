@@ -39,7 +39,7 @@ export type HomeAdministrationHomeEntry =
     | Readonly<{
         serverId: string;
         state: 'unresolved';
-        reason: 'loading' | 'signed_out' | 'unknown_home' | 'unreachable' | typeof DEMO_UNAVAILABLE;
+        reason: 'loading' | 'signed_out' | 'unknown_home' | 'unreachable' | 'credential_unreadable' | typeof DEMO_UNAVAILABLE;
     }>;
 
 export type HomeAdministrationSettingsAdmission = Readonly<{
@@ -84,7 +84,7 @@ function resolveHomeEntry(
         case 'resolving':
             return { serverId, state: 'unresolved', reason: 'loading' };
         case 'unavailable':
-            return { serverId, state: 'unresolved', reason: 'unreachable' };
+            return { serverId, state: 'unresolved', reason: 'credential_unreadable' };
         case 'bound':
             break;
     }

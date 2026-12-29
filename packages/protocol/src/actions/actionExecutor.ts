@@ -308,7 +308,7 @@ import { PROJECT_SETUP_ARTIFACT_KIND_V1, ProjectSharedSetupV1Schema } from '../p
 import { PROJECT_SETUP_SET_ACTION_ID_V1, PROJECT_SETUP_SET_CHILD_ACTION_IDS_V1 } from './projectActionIdsV1.js';
 import { PROJECT_STARTER_CREATE_ACTION_ID_V1 } from './specs/projectStartersActionIdsV1.js';
 import { isProjectSetupSetChildInputV1 } from '../projects/projectSetupSetV1.js';
-import { ANALYTICS_VIEWS_PLUGIN_ID, ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_DELETE_ACTION_ID_V1, ARTIFACT_GET_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1, isArtifactCurrentReadParentActionIdV1 } from '../artifacts/artifactActionIdsV1.js';
+import { ANALYTICS_VIEWS_PLUGIN_ID, ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_DELETE_ACTION_ID_V1, ARTIFACT_EXPORT_ACTION_ID_V1, ARTIFACT_GET_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1, isArtifactCurrentReadParentActionIdV1 } from '../artifacts/artifactActionIdsV1.js';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1, isWorkflowPublicationHeaderV1, readArtifactKindFromHintV1 } from '../artifacts/artifactKindV1.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '../json/strictJsonValue.js';
 import { resolveActionOriginationPreferenceFailureV1 } from './executor/actionOriginationPreferences.js';
@@ -7482,7 +7482,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           || artifactActionId === 'artifact.publish_from_file' && 'kind' in artifactInput
             && !getArtifactKindPolicyV1(artifactInput.kind).browserListed) return internalKindRefusal;
         let admittedDeleteKind: string | null | undefined;
-        let updateOpenedArtifact: ((input: unknown) => Promise<unknown>) | undefined;
+        let continueOpenedArtifact: ((input: unknown) => Promise<unknown>) | undefined;
         let lockedArtifact: LockedArtifactDocumentV1 | undefined;
         // The local workspace host admits the same row it opens for the write.
         // A signed requester or a client download still crosses the host read boundary here.
@@ -7495,9 +7495,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           // The keyholding host opens the actual current document and admits its access.
           // The existing expected-revision writer still decides stale/current mutations.
           // It needs no recipient key repair, so it stays one exact detail read.
+          const retainOpenedArtifact = artifactActionId === ARTIFACT_UPDATE_ACTION_ID_V1
+            || (artifactActionId === ARTIFACT_EXPORT_ACTION_ID_V1 && 'destination' in artifactInput && artifactInput.destination === 'client');
           const opened = await deps.artifactAction({ actionId: 'artifact.get', input: { artifactId: artifactInput.artifactId },
             readOnly: true, context: ctx, ...(ctx.signal ? { signal: ctx.signal } : {}),
-            ...(artifactActionId === ARTIFACT_UPDATE_ACTION_ID_V1 ? { retainArtifactUpdate: (update: NonNullable<typeof updateOpenedArtifact>) => { updateOpenedArtifact = update; } } : {}),
+            ...(retainOpenedArtifact ? { artifactContinuation: {
+              actionId: artifactActionId,
+              retain: (run: NonNullable<typeof continueOpenedArtifact>) => { continueOpenedArtifact = run; },
+            } } : {}),
             // A Delete goes on without the content; the stored kind then feeds the same rules.
             ...(artifactActionId === 'artifact.delete'
               ? { retainLockedArtifact: (artifact: LockedArtifactDocumentV1) => { lockedArtifact = artifact; } } : {}) });
@@ -7559,8 +7564,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             return { ok: true, result: { artifactId, deleted: result.data.deleted } };
           }
         }
-        const result = updateOpenedArtifact
-          ? await updateOpenedArtifact(artifactInput)
+        const result = continueOpenedArtifact
+          ? await continueOpenedArtifact(artifactInput)
           : await deps.artifactAction({ actionId: artifactActionId, input: artifactInput, context: ctx,
             ...(admittedDeleteKind !== undefined ? { admittedDeleteKind } : {}),
             ...(artifactActionId === 'artifact.get' && hostInternal && ctx.artifactReadOnly ? { readOnly: true as const } : {}),

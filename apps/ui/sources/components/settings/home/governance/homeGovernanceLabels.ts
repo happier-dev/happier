@@ -70,7 +70,7 @@ export function homeDisplayName(serverId: string): string {
 }
 
 /** Why a Home in the exact set has not yet said whether it admits this device. */
-export function homeUnresolvedReasonLabel(reason: HomeUnresolvedReason): string {
+export function homeUnresolvedReasonLabel(reason: Exclude<HomeUnresolvedReason, 'credential_unreadable'>): string {
     switch (reason) {
         case 'loading':
             return t('homeGovernance.loading');

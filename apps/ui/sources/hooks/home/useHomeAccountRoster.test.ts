@@ -11,7 +11,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 const { useHomeAccountRoster } = await import('./useHomeAccountRoster');
-const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+const { getHomeAccountChangeDemandedServerIds, publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
 const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { loadMoreHomeAccountRoster, refreshHomeAccountRoster, resetHomeAccountRosterEngineForTests } = await import('@/sync/engine/home/governance/homeAccountRosterEngine');
 const { resetHomeAccountRosterSnapshotsForTests } = await import('@/sync/store/home/governance/homeAccountRosterSnapshots');
@@ -143,6 +143,31 @@ describe('useHomeAccountRoster shared resource', () => {
         expect(pair.getCurrent().map(roster => roster.status)).toEqual(['error', 'error']);
         expect(pair.getCurrent()[1].rows).toEqual([renamed, second]);
         expect(pair.getCurrent()[1].total).toBe(2);
+    });
+
+    it('demands live changes for the visible roster on a second Home until its last observer leaves', async () => {
+        await harness.addHome({ name: 'Selected', serverUrl: 'https://roster-selected.example', accountId: 'actor' });
+        const serverId = await harness.addHome({ name: 'Other', serverUrl: 'https://roster-other.example', accountId: 'actor', active: false });
+        const scope = { serverId, accountId: 'actor' };
+        const before = homeAccountRowFixture('person-before');
+        const after = homeAccountRowFixture('person-after');
+        harness.answer(serverId, PATH, { body: { items: [before], nextCursor: null } });
+
+        const first = await renderHook(({ enabled }) => useHomeAccountRoster(scope, enabled), { initialProps: { enabled: false } });
+        expect(getHomeAccountChangeDemandedServerIds()).not.toContain(serverId);
+        await first.rerender({ enabled: true });
+        await waitForHomeGovernance(() => expect(first.getCurrent().rows).toEqual([before]));
+        expect(getHomeAccountChangeDemandedServerIds().filter(id => id === serverId)).toHaveLength(1);
+        const second = await renderHook(() => useHomeAccountRoster(scope, true));
+        await first.unmount();
+        expect(getHomeAccountChangeDemandedServerIds()).toContain(serverId);
+
+        harness.answer(serverId, PATH, { body: { items: [after], nextCursor: null } });
+        await act(async () => { publishHomeAccountChange(serverId); });
+        await waitForHomeGovernance(() => expect(second.getCurrent().rows).toEqual([after]));
+        expect(harness.requestsFor(PATH)).toHaveLength(2);
+        await second.unmount();
+        expect(getHomeAccountChangeDemandedServerIds()).not.toContain(serverId);
     });
 
     it('isolates Homes and Accounts and revalidates after the last observer leaves', async () => {

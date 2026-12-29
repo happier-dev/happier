@@ -98,7 +98,7 @@ function failure<TCode extends string = HomeDomainErrorCode>(
     details?: unknown,
     httpStatus?: number,
     metadata?: Pick<ActionExecuteFailure, 'requestId' | 'failureCause' | 'effectAttempted'>,
-): HomeDomainResult<never, TCode> {
+): Extract<HomeDomainResult<never, TCode>, { ok: false }> {
     return Object.freeze({
         ok: false as const,
         failure: Object.freeze({
@@ -152,7 +152,7 @@ function classifyAnswer<TCode extends string>(
     status: number,
     body: unknown,
     schema?: StrictDomainSchema<TCode>,
-): HomeDomainResult<never, TCode | HomeDomainErrorCode> {
+): Extract<HomeDomainResult<never, TCode | HomeDomainErrorCode>, { ok: false }> {
     const scopeDenial = readActionCredentialScopeDeniedHttpFailureV1(status, body);
     if (scopeDenial) return failure('forbidden', false, scopeDenial.errorCode, undefined, status, scopeDenial);
     const confirmedRollback = readHomeDomainConfirmedRollbackV1(status, body);
