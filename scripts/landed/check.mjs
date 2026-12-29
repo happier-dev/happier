@@ -171,7 +171,8 @@ function strayErrors(output) {
 const WORKER = /\/[^\s"'()]*?\/(?:run\/runs\/[^/]+|installed-[^/]+)\/(?:[^\s"'()]*?happier-workspace-capture[^/]+\/repo\/)?/gu; // a run's own folder, or the packages it shares, or the copy a build is made in
 const DIAGNOSTIC = /^(?:(.+?)\((\d+),\d+\): )?error (TS\d+): (.*)$/u;
 
-/** The compiler's messages in one output; file names become repository paths, line numbers stay out of the key. */
+/** The compiler's messages in one output; file names become repository paths, line numbers stay out of the key. An error that
+ *  stops the declaration of a file gives a line to each file that imports it (TS6305). Only its own line says what to repair. */
 export function diagnostics(output, folder) {
   const found = new Map();
   for (const line of output.split('\n')) {
@@ -182,6 +183,9 @@ export function diagnostics(output, folder) {
     const key = `${file} ${match[3]} ${said}`;
     found.set(key, { file, times: (found.get(key)?.times ?? 0) + 1, text: `${file}(${match[2] ?? 1}): ${match[3]}: ${said.slice(0, 300)}` });
   }
+  const follows = key => / TS6305 .*has not been built from source file '([^']+)'/u.exec(key)?.[1];
+  const wrong = new Set([...found].filter(([key]) => !follows(key)).map(([, { file }]) => file));
+  for (const key of found.keys()) if (wrong.has(follows(key))) found.delete(key);
   return found;
 }
 

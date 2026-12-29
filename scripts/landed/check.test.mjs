@@ -375,6 +375,13 @@ test('without the database clients a reading is no result, whatever its compiler
   assert.match(render({ types: without }, { restart: 'R' }), /not run: types of packages\/a: tried \w{11}, interrupted after \d+ s: the database clients could not be generated/u);
 });
 
+test('a file without a declaration is named once, by its own error, and by those who import it only if it has none', () => {
+  const root = '/home/one/.happier-stack/run/runs/large-1/';
+  const follows = (from, file) => `${from}(1,1): error TS6305: Output file '${root}out/${file}.d.ts' has not been built from source file '${root}packages/a/${file}.ts'.`;
+  const output = [follows('src/one.ts', 'src/broken'), follows('src/two.ts', 'src/outdated'), 'src/broken.ts(2,1): error TS4058: No name.'].join('\n');
+  assert.deepEqual([...diagnostics(output, 'packages/a').values()].map(({ file }) => file), ['packages/a/src/two.ts', 'packages/a/src/broken.ts']);
+});
+
 test('an error stays the same one on another worker', () => {
   const at = root => [...diagnostics(`${root}packages/a/src/x.ts(1,1): error TS2322: Type 'import("${root}node_modules/.pnpm/zod/index").Z' is not assignable.`, 'packages/a')];
   assert.deepEqual(at('/home/one/.happier-stack/run/runs/large-1/'), at('/srv/two/.happier-stack/run/runs/large-3/'));
