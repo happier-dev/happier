@@ -351,6 +351,8 @@ describe('Workflow preview data creation capture composition', () => {
         const neonEndpoint = { id: 'endpoint-child', branch_id: neonBranch.id, type: 'read_write' };
         const neonRole = { name: 'preview_owner', branch_id: neonBranch.id };
         const neonDatabase = { name: 'saved-preview-db', branch_id: neonBranch.id };
+        const providerBranch = { ...neonBranch, id: 'existing-provider-branch', name: `preview/${event.headRef}` };
+        let existingProviderBranch = false;
         let neonAnnotation: unknown;
         let neonReset = false;
         vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
@@ -377,7 +379,11 @@ describe('Workflow preview data creation capture composition', () => {
                     if (parsed.pathname === '/api/v2/projects') return Response.json({ projects: [neonProject] });
                     if (parsed.pathname === projectPath) return Response.json({ project: neonProject });
                     if (parsed.pathname === `${projectPath}/branches`) return Response.json({ branches:
-                        parsed.searchParams.has('search') ? [] : [neonParent] });
+                        !parsed.searchParams.has('search') ? [neonParent]
+                            : existingProviderBranch ? [providerBranch] : [] });
+                    if (existingProviderBranch && parsed.pathname === `${projectPath}/branches/${providerBranch.id}`) {
+                        return Response.json({ branch: providerBranch });
+                    }
                     if (parsed.pathname === branchPath) return Response.json({ branch: neonBranch,
                         annotation: { object: { type: 'console/branch', id: neonBranch.id }, value: neonAnnotation } });
                     if (parsed.pathname === `${branchPath}/endpoints`) return Response.json({ endpoints: [neonEndpoint] });
@@ -480,6 +486,23 @@ describe('Workflow preview data creation capture composition', () => {
                     .toEqual({ kind: 'refused', reason: 'deployment_conflict' });
                 expect(mutations).toEqual([]);
                 expect(providerRequests).toEqual([]);
+            }
+            if (isNeon) {
+                seed(template.contentArtifactId, 'deployment-environment.v1', { ...content,
+                    previewTemplate: { ...content.previewTemplate, data: [{ ...firstChoice, ownership: 'providerNative' }] } });
+                await expect(composePreview()).resolves.toEqual({
+                    kind: 'refused', reason: 'deployment_preview_provider_branch_missing',
+                });
+                existingProviderBranch = true;
+                const native = await composePreview();
+                if (native.kind !== 'available') throw new Error(native.reason);
+                const link = native.definition.blocks.find(block => block.id === 'preview-data-link-0');
+                expect(link).toMatchObject({ input: { provider: { fields: {
+                    providerEnvironment: { kind: 'literal', value: { selection: { branchId: providerBranch.id } } },
+                } } } });
+                expect(native.definition.blocks.some(block => block.id === 'preview-data-0')).toBe(false);
+                expect(mutations).toEqual([]);
+                existingProviderBranch = false;
             }
             seed(template.contentArtifactId, 'deployment-environment.v1', content);
             const composed = await composePreview();

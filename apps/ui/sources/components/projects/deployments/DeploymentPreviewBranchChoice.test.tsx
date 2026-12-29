@@ -36,10 +36,11 @@ const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMe
 const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
 afterEach(standardCleanup);
 
-it.each(['enabled editor', 'initial Setup', 'implicit role', 'parent removed', 'only parent removed', 'saved link removed', 'switching from Own'] as const)
+it.each(['enabled editor', 'initial Setup', 'implicit role', 'parent removed', 'only parent removed', 'saved link removed', 'switching from Own', 'provider branch'] as const)
 ('keeps preview branch selections recoverable in %s', async mode => {
   const setup = mode === 'initial Setup';
   const checkRefusal = mode === 'enabled editor';
+  const native = mode === 'provider branch';
   const implicitRole = mode === 'implicit role';
   const alternateAvailable = mode === 'parent removed';
   const parentRemoved = alternateAvailable || mode === 'only parent removed';
@@ -76,7 +77,7 @@ it.each(['enabled editor', 'initial Setup', 'implicit role', 'parent removed', '
     actions: { parents: read, create: { ...write, inputSchema: roleSchema('branches.create') },
       remove: { ...write, inputSchema: roleSchema('branches.delete'), dangerLevel: 'destructive' } },
     deploymentTargets: { database: { role: 'data', title: 'Database', targetKind: 'database', icon: 'server-outline',
-      targetSchema: closed, linkSchema: closed, nativeSelectorSchema, dataV1: { branches: { listAction: 'parents', create: 'create', delete: 'remove', previewChoices: true } } } } });
+      targetSchema: closed, linkSchema: closed, nativeSelectorSchema, dataV1: { branches: { listAction: 'parents', create: 'create', delete: 'remove', previewChoices: true, ...(native ? { providerNativePreview: true } : {}) } } } } });
   const serverId = await homes.addHome({ name: 'Preview database', serverUrl: 'https://preview-parent.test',
     serverIdentityId: 'srv_preview_database', accountId: 'owner', currentAccount: true });
   const account = await captureLazyActionAccountContext(serverId);
@@ -248,6 +249,15 @@ it.each(['enabled editor', 'initial Setup', 'implicit role', 'parent removed', '
       expect(menu('database')?.props.items.map((item: { id: string }) => item.id)).toEqual(['app', 'analytics']);
     });
     await assertPending();
+    if (native) {
+      expect(menu('ownership')?.props.items.map((item: { id: string }) => item.id)).toEqual(['happierManaged', 'providerNative']);
+      expect(screen.getTextContent()).toContain(t('projects.deployments.settingsSections.previewsDataParentBody'));
+      expect(screen.getTextContent()).not.toMatch(/copy of the main database/i);
+      await act(async () => menu('ownership')?.props.onSelect('providerNative'));
+      expect(screen.getTextContent()).toMatch(/copy of the main database/i);
+      expect(screen.getTextContent()).not.toContain(t('projects.deployments.settingsSections.previewsDataParentBody'));
+      await assertPending();
+    }
     await act(async () => menu('database')?.props.onSelect('analytics'));
     if (implicitRole) {
       expect(menu('role')).toBeUndefined();
@@ -262,7 +272,7 @@ it.each(['enabled editor', 'initial Setup', 'implicit role', 'parent removed', '
     }
     expect(saved).toHaveLength(1);
     expect(saved[0]).toMatchObject({ enabled: true, data: [{
-      kind: 'managed', dataTargetLinkId: link.id, ownership: 'happierManaged',
+      kind: 'managed', dataTargetLinkId: link.id, ownership: native ? 'providerNative' : 'happierManaged',
       parentBranchRef: { providerProjectId: 'project', branchId: 'main', displayName: 'Production' },
       database: 'analytics',
     }] });
@@ -276,6 +286,7 @@ it.each(['enabled editor', 'initial Setup', 'implicit role', 'parent removed', '
       await waitForHomeGovernance(async () => { await act(async () => {});
         expect(picker().props.itemTrigger?.detailFormatter?.(null)).toBe('Customer database · Production');
         expect(menu('database')?.props.itemTrigger?.detailFormatter?.(null)).toBe('analytics');
+        if (native) expect(menu('ownership')?.props.selectedId).toBe('providerNative');
         if (implicitRole) expect(menu('role')).toBeUndefined();
         else expect(menu('role')?.props.itemTrigger?.detailFormatter?.(null)).toBe('reporter');
       });

@@ -184,6 +184,7 @@ const recoveries = {
     deployment_teardown_required: recovery('This Environment still has running resources. Review Stop and remove before deleting it.', 'settings', 'Review Stop and remove'),
     deployment_in_progress: recovery('A deployment is already running for this Environment. Wait for it to finish, or open its history and use Stop before trying again.', 'history', 'Open running deployment'),
     deployment_executor_unavailable: recovery('The deployment controller is not available. Reconnect its machine or choose another controller.', 'machines', 'Check controller'),
+    deployment_preview_provider_branch_missing: recovery("The provider hasn't made its branch yet. Push another commit or retry when the branch is ready.", 'settings', 'Open settings'),
     deployment_target_role_unavailable: recovery('The linked target cannot perform this deployment step. Review its setup and supported operations.', 'settings', 'Check linked target'),
     deployment_generation_required: recovery('This app still needs its deployment files. Open the source and finish generating them before deploying.', 'source', 'Prepare deployment files'),
     deployment_image_unavailable: recovery('The prepared app image is unavailable. Check the build logs and build the app again.', 'logs', 'Check app build'),

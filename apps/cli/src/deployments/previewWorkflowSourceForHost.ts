@@ -1,3 +1,5 @@
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { isRecord } from '@happier-dev/protocol/common/records';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { WORKFLOW_RUN_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
@@ -6,7 +8,7 @@ import type { createActionExecutor } from '@happier-dev/protocol/actions/actionE
 import { DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentListResultV1Schema,
     DeploymentDomainListResultV1Schema, hasDeploymentReceiptContentV1, type DeploymentEnvironmentListInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
-import { DeploymentTargetLinkProviderContentV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
+import { DeploymentTargetLinkProviderContentV1Schema, DeploymentTargetProviderNativeBranchV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readDeploymentTargetLinkForHost } from './readTargetLinkForHost';
@@ -138,6 +140,14 @@ export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Pick<
             return { header, provider: DeploymentTargetLinkProviderContentV1Schema.parse(opened.content) };
         },
         readTargetDeclaration: async source => readDeploymentTargetV1(source, input.contributes.deploymentTargets),
+        readProviderPreviewBranch: async ({ actionId, input: operand }) => {
+            const action = parseQualifiedPluginActionId(actionId);
+            if (!action) return { kind: 'refused', reason: 'deployment_target_role_unavailable' };
+            const result = await input.executor.execute('action.invoke', { action, input: operand }, context);
+            if (!result.ok) return { kind: 'refused', reason: result.errorCode };
+            const parsed = DeploymentTargetProviderNativeBranchV1Schema.safeParse(isRecord(result.result) ? result.result.nativeBranch : undefined);
+            return parsed.success ? { kind: 'found', branch: parsed.data } : { kind: 'refused', reason: 'provider_response_invalid' };
+        },
         readPreviewDomain: request => readPreviewDomainForHost(request, {
             readMetadata: async operand => {
                 const result = await input.executor.execute('deployments.domains.get', operand, context);
@@ -175,7 +185,7 @@ export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Pick<
                 readCreationDefinition: async runId => (await readCreationRun(runId)).definition }, companion);
             const unfinished = ready ? undefined : await readPreviewUnfinishedCreationForHost(child, { readInvocations,
                 readCreationState: async runId => (await readCreationRun(runId)).run.state });
-            return { environment: existing, bindings: child.content.bindings,
+            return { environment: existing, targetLinks: child.targetLinks, bindings: child.content.bindings,
                 dataVariables: [child, companion].flatMap(row => row?.content.template?.data ?? []).flatMap(data => Object.values(data.variables ?? {})),
                 ...(domain ? { domainRevision: domain.revision } : {}),
                 nativeData: ready ? 'ready' : 'incomplete', ...(unfinished ? { unfinished } : {}) };

@@ -65,6 +65,55 @@ async function host(respond: (request: HttpRequest) => unknown | Promise<unknown
 }
 
 describe('activated Supabase managed data target', () => {
+  it.each(['exact', 'wrong repository', 'missing number', 'wrong branch'] as const)(
+    'matches the linked GitHub repository and exact pull request before saving an existing branch (%s)', async scenario => {
+      const branchRef = 'native-preview';
+      const headRef = 'feature/preview';
+      const h = await host(request => {
+        expect(request.method).toBe('GET');
+        const { pathname, searchParams } = new URL(request.url);
+        if (pathname === '/v2/organizations/org-example/integrations/github/connections') {
+          expect(searchParams.get('filter[project_ref]')).toBe('parent-ref');
+          return { data: [{ type: 'github_connection', attributes: { project: { ref: 'parent-ref' },
+            repository: { id: scenario === 'wrong repository' ? 43 : 42 } } }], links: { next: null } };
+        }
+        if (pathname === '/v1/projects/parent-ref/branches' && scenario !== 'wrong repository') {
+          const actual = { id: 'native-preview-uuid', name: 'Preview', project_ref: branchRef,
+            parent_project_ref: 'parent-ref', persistent: false,
+            git_branch: scenario === 'wrong branch' ? `${headRef}-other` : headRef,
+            preview_project_status: 'ACTIVE_HEALTHY', ...(scenario === 'missing number' ? {} : { pr_number: 17 }) };
+          return [{ ...actual, project_ref: 'wrong-pr', pr_number: 18 }, actual];
+        }
+        if (pathname === `/v1/branches/${branchRef}` && scenario === 'exact') {
+          return { ref: branchRef, status: 'ACTIVE_HEALTHY', db_pass: 'provider-preview-password' };
+        }
+        if (pathname === `/v1/projects/${branchRef}/config/database/pooler` && scenario === 'exact') return [
+          { db_host: 'pool.example', db_port: 6543, db_user: `postgres.${branchRef}`, db_name: 'postgres', pool_mode: 'transaction' },
+          { db_host: 'pool.example', db_port: 5432, db_user: `postgres.${branchRef}`, db_name: 'postgres', pool_mode: 'session' },
+        ];
+        throw new Error(`Unexpected Supabase path ${pathname}`);
+      });
+      try {
+        const lookup = h.kit.invokeAction('branches-list', { ...linked,
+          providerNativePreview: { repository: { kind: 'github', deployment: 'https://github.com', repository: 'acme/widgets' },
+            repositoryId: '42', pullRequestNumber: 17, headRef } });
+        if (scenario !== 'exact') {
+          await expect(lookup).rejects.toMatchObject({ code: scenario === 'wrong repository'
+            ? 'source_mismatch' : 'deployment_preview_provider_branch_missing' });
+          expect(h.saved).toHaveLength(0);
+          return;
+        }
+        const nativeBranch = { providerIdentity: { ...linked.providerIdentity!, providerEnvironment: branchRef },
+          providerEnvironment: { kind: 'native', selection: { branchId: branchRef } } };
+        await expect(lookup).resolves.toMatchObject({ nativeBranch });
+        const { password: _password, ...save } = pair;
+        const outcome = await h.kit.invokeAction('connections-save', { ...linked, ...nativeBranch, ...save });
+        expect(outcome).toMatchObject({ status: 'complete' });
+        expect(JSON.stringify(outcome)).not.toContain('provider-preview-password');
+        expect(h.saved).toHaveLength(2);
+      } finally { await h.kit.dispose(); }
+    });
+
   it('reads real database names for the exact linked parent without offering role choice', async () => {
     const h = await host(request => {
       const path = new URL(request.url).pathname;

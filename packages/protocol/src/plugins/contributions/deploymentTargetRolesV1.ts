@@ -236,10 +236,23 @@ export const DeploymentTargetDataInputV1Schema = lazyZodSchema(() => z.extend(De
 export type DeploymentTargetDataInputV1 = z.infer<typeof DeploymentTargetDataInputV1Schema>;
 export const DeploymentTargetDataInputV1ProtocolSchema = projectZodProtocolSchema(DeploymentTargetDataInputV1Schema);
 export const DeploymentTargetPreviewChoicesV1ProtocolSchema = defineProtocolLiteral(true);
+export const DeploymentTargetProviderNativePreviewV1Schema = lazyZodSchema(() => z.strictObject({
+    repository: ScmHostingRepositoryIdentityV1Schema,
+    repositoryId: z.optional(id),
+    pullRequestNumber: z.number().check(z.int(), z.minimum(1)),
+    headRef: id,
+}));
+export const DeploymentTargetProviderNativePreviewV1ProtocolSchema = projectZodProtocolSchema(DeploymentTargetProviderNativePreviewV1Schema);
+export const DeploymentTargetProviderNativeBranchV1Schema = lazyZodSchema(() => z.strictObject({
+    providerIdentity: DeploymentTargetProviderIdentityV1Schema,
+    providerEnvironment: DeploymentTargetProviderEnvironmentV1Schema,
+}));
+export type DeploymentTargetProviderNativeBranchV1 = z.infer<typeof DeploymentTargetProviderNativeBranchV1Schema>;
 /** Only branch-list reads carry the provider's opaque continuation cursor. */
 export const DeploymentTargetBranchesListInputV1Schema = lazyZodSchema(() => z.extend(DeploymentTargetDataInputV1Schema, {
     cursor: z.optional(id),
     previewChoices: z.optional(asProtocolZod(DeploymentTargetPreviewChoicesV1ProtocolSchema)),
+    providerNativePreview: z.optional(DeploymentTargetProviderNativePreviewV1Schema),
 }));
 export const DeploymentTargetBranchesListInputV1ProtocolSchema = projectZodProtocolSchema(DeploymentTargetBranchesListInputV1Schema);
 /** These are exact private-link operands supplied by the canonical bindings owner. */

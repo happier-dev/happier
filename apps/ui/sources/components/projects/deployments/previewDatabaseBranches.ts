@@ -7,7 +7,7 @@ import { isRecord } from '@happier-dev/protocol/common/records';
 import { DeploymentDataPreviewParentV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargets';
 
 type LinkedTarget = DeploymentEnvironmentReadDetailV1['targetLinks'][number];
-export type PreviewBranchTarget = LinkedTarget & Readonly<{ actionId: string; title: string }>;
+export type PreviewBranchTarget = LinkedTarget & Readonly<{ actionId: string; title: string; providerNativePreview?: true }>;
 
 export function isLinkedPreviewDataTarget({ targetLink }: LinkedTarget): boolean {
   return targetLink.role === 'data' && targetLink.deletedAtMs === undefined && targetLink.detachedAtMs === undefined;
@@ -25,7 +25,8 @@ export function previewBranchTargets(declarations: readonly Readonly<{ manifest:
     // The list Action answers the exact linked parent with its names (`previewChoices`); providers without it aren't offered.
     if (!branches?.listAction || !branches.create || !branches.delete || branches.previewChoices !== true) return [];
     return [{ ...row, title: typeof target?.title === 'string' ? target.title : row.targetLink.targetKind,
-      actionId: formatQualifiedPluginActionId({ pluginId: source.contribution.pluginId, localId: branches.listAction }) }];
+      actionId: formatQualifiedPluginActionId({ pluginId: source.contribution.pluginId, localId: branches.listAction }),
+      ...(branches.providerNativePreview ? { providerNativePreview: true } : {}) }];
   });
 }
 

@@ -240,6 +240,7 @@ export function normalizeGithubPullRequestLifecycle(
     ...(typeof pullRequest.title === 'string' && pullRequest.title.trim() ? { title: pullRequest.title } : {}),
     ...readGithubWorkItemEventMetadata(pullRequest),
     baseRepository: identity(base.repo),
+    baseRepositoryId: String(readPositiveInteger(readObject(base.repo, 'base.repo'), 'id')),
     headRepository: head.repo === null ? null : identity(head.repo),
     author: readActor(pullRequest.user === undefined && repositoryEventContext !== undefined
       ? repositoryEventContext.actor : pullRequest.user, 'pull_request.user'),

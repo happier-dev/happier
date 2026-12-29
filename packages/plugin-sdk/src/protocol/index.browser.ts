@@ -63,7 +63,7 @@ export type { DeploymentStateV1 } from './deploymentHeaders.js';
 export type { DeploymentTargetLinkHeaderV1 } from './deploymentHeaders.js';
 export type { DeploymentTargetLinkV1 } from './deploymentTargetContracts.js';
 export { DeploymentTargetPreparationBaseV1ProtocolSchema } from '../deploymentTargets.js';
-export { DeploymentTargetPreviewChoicesV1ProtocolSchema } from '../deploymentTargets.js';
+export { DeploymentTargetPreviewChoicesV1ProtocolSchema, DeploymentTargetProviderNativePreviewV1ProtocolSchema } from '../deploymentTargets.js';
 export type { DeploymentTargetV1 } from './deploymentTargetContracts.js';
 export type { DeploymentV1 } from './deployment.js';
 export { DesignLintResultV1Schema } from './designLintReport.js';

@@ -40,7 +40,7 @@ export type {
     DeploymentTargetOwnedVariableV1, DeploymentTargetVariableMetadataV1,
 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 export { deploymentTargetRoleWithNativeSelectorV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargets';
-export { DeploymentTargetPreviewChoicesV1ProtocolSchema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
+export { DeploymentTargetPreviewChoicesV1ProtocolSchema, DeploymentTargetProviderNativePreviewV1ProtocolSchema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 export { deploymentCreateBuildCommandPath, deploymentCreateOutputDirectoryPath, hasDeploymentTargetPreparationCoordinatesV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 export { DeploymentDomainTunnelOwnershipV1ProtocolSchema, DeploymentDomainTunnelDispositionV1ProtocolSchema,
     type DeploymentDomainTunnelOwnershipV1, type DeploymentDomainTunnelDispositionV1 }

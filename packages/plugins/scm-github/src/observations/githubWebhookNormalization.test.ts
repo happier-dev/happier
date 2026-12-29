@@ -83,6 +83,7 @@ describe('GitHub webhook normalization', () => {
         payload: { repository: { repositoryId: '77', nameWithOwner: 'acme/widgets' }, pullRequest: {
           id: '455', number, title: 'Preview', action, headSha: 'a'.repeat(40), headRef: 'preview', baseRef: 'main',
           baseRepository: { kind: 'github', deployment: 'https://github.com', repository: 'acme/widgets' },
+          baseRepositoryId: '77',
           headRepository: { kind: 'github', deployment: 'https://github.com', repository: 'octocat/widgets' },
           author: { id: '99', login: 'octocat', kind: 'human' },
           authorAssociation: 'unknown',

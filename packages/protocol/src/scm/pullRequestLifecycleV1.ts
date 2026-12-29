@@ -29,6 +29,8 @@ export const ScmHostingPullRequestLifecycleV1Schema = lazyZodSchema(() => z.stri
     labels: z.optional(z.array(z.string().check(z.minLength(1)))),
     assignees: z.optional(z.array(z.string().check(z.minLength(1)))),
     baseRepository: ScmHostingRepositoryIdentityV1Schema,
+    /** Native repository id on the base forge, when observed. */
+    baseRepositoryId: z.optional(z.string().check(z.minLength(1))),
     /** A retained PR can outlive its source repository. */
     headRepository: z.nullable(ScmHostingRepositoryIdentityV1Schema),
     // Forge author ids include numeric ids, GUIDs and opaque Account ids. Some

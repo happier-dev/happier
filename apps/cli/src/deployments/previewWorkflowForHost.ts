@@ -1,6 +1,6 @@
 import { deploymentUnavailableDiagnostic } from './deploymentFailure';
 import { createHash } from 'node:crypto';
-import type { DeploymentEnvironmentHeaderV1 } from '@happier-dev/deployments/contracts/v1';
+import type { DeploymentEnvironmentHeaderV1, DeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/contracts/v1';
 import type { ScmHostingPullRequestLifecycleV1 } from '@happier-dev/protocol';
 import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import type { AutomationEventAdmitDefinitionSelectorV1 } from '@happier-dev/protocol/automations/automationEventV1';
@@ -25,6 +25,7 @@ import type { readDeploymentEnvironmentForHost } from './readEnvironmentForHost'
 import type { PreviewNativeDataPlacementForHost } from './templates/previewCreate';
 import type { readPreviewDomainForHost } from './previewDomainForHost';
 import { PREVIEW_DATA_PROVISION_REQUEST } from './previewDataProvision';
+import type { DeploymentTargetProviderNativeBranchV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 
 /** Admitted Forge lifecycle facts; generic deployment code carries no plugin event ids. */
 export type PreviewLifecycleEventForHost = ScmHostingPullRequestLifecycleV1;
@@ -40,6 +41,9 @@ export type PreviewWorkflowForHostInput = Readonly<{
     readEnvironment(reference: PreviewTemplateRefForHost): Promise<Pick<Awaited<ReturnType<typeof readDeploymentEnvironmentForHost>>, 'environment' | 'content' | 'targetLinks'>>;
     readTargetLink(reference: PreviewTemplateRefForHost & Readonly<{ targetLinkId: string }>): ReturnType<PreviewManagedDataAdmissionHost['readTargetLink']>;
     readTargetDeclaration: PreviewManagedDataAdmissionHost['readTargetDeclaration'];
+    readProviderPreviewBranch?(request: Readonly<{ actionId: string; input: JsonValue }>): Promise<
+        Readonly<{ kind: 'found'; branch: DeploymentTargetProviderNativeBranchV1 }> | Readonly<{ kind: 'refused'; reason: string }>>;
+
     readPreviewDomain?(input: Parameters<typeof readPreviewDomainForHost>[0]): ReturnType<typeof readPreviewDomainForHost>;
     readNativeDataPlacements?(input: Readonly<{
         selections: readonly DeploymentPreviewDataSelectionV1[];
@@ -49,6 +53,7 @@ export type PreviewWorkflowForHostInput = Readonly<{
         environment: DeploymentEnvironmentHeaderV1; nativeData?: 'ready' | 'incomplete'; domainRevision?: number;
         /** What the preview has now, and which names belong to its own databases. */
         bindings?: DeploymentEnvironmentContentV1['bindings']; dataVariables?: readonly string[];
+        targetLinks?: readonly DeploymentTargetLinkHeaderV1[];
         /** The Environments a finished first Run made before its data stopped, by block. */
         unfinished?: Readonly<Record<string, JsonValue>>;
     }> | null>;
@@ -176,6 +181,8 @@ export async function resolvePreviewWorkflowForHost(input: PreviewWorkflowForHos
     ])).digest('hex')}`;
     const existing = fork ? null : await input.readExistingPreview?.({ templateRef: input.templateRef, event: effectiveEvent });
     const unfinished = existing?.nativeData === 'incomplete' ? existing.unfinished : undefined;
+    const created = unfinished?.['preview-create'];
+    const resuming = existing && isRecord(created) && created.environmentId === existing.environment.id ? existing : undefined;
     const finish = async (blocks: WorkflowBlock[], environmentId: WorkflowActionFieldBindingV1,
         domainRevision?: number, prerequisites: readonly WorkflowCondition[] = []): Promise<PreviewWorkflowForHostResult> => {
         if (policy.domain) {
@@ -186,7 +193,7 @@ export async function resolvePreviewWorkflowForHost(input: PreviewWorkflowForHos
             blocks.push(...previewDomainBlocks({ serverId: input.templateRef.serverId, requestKey, environmentId,
                 content: domain.content, prerequisites, ...(domainRevision === undefined ? {} : { domainRevision }) }));
         }
-        const continued = unfinished ? continueCreatedPreview(blocks, unfinished) : blocks;
+        const continued = unfinished && resuming ? continueCreatedPreview(blocks, unfinished) : blocks;
         return continued ? { kind: 'available', definition: WorkflowDefinitionV1Schema.parse({ version: 1, blocks: continued }) }
             : { kind: 'refused', reason: 'restore_prepare_required' };
     };
@@ -197,8 +204,8 @@ export async function resolvePreviewWorkflowForHost(input: PreviewWorkflowForHos
         whenBusy: 'supersede',
     });
     if (existing?.nativeData === 'incomplete') {
-        // A managed branch is made once; only a copy into the preview's own database can simply run again.
-        if (!unfinished?.['preview-create'] || policy.data.some(selection => selection.kind !== 'template'))
+        // Provider-native lookup can run again. A Happier-managed branch may already exist.
+        if (!resuming || policy.data.some(selection => selection.kind === 'managed' && selection.ownership === 'happierManaged'))
             return { kind: 'refused', reason: 'restore_prepare_required' };
     } else if (existing) {
         if (!existing.environment.runtimeTargetLinkId) return { kind: 'refused', reason: 'target_mismatch' };
@@ -231,7 +238,7 @@ export async function resolvePreviewWorkflowForHost(input: PreviewWorkflowForHos
         input: createInput }];
     // The exact-head Create owns the fork's Deploy continuation, including synchronization.
     if (fork) return { kind: 'available', definition: WorkflowDefinitionV1Schema.parse({ version: 1, blocks }) };
-    let revision: WorkflowActionFieldBindingV1 = result(createId, 'revision');
+    let revision: WorkflowActionFieldBindingV1 = resuming ? literal(resuming.environment.revision) : result(createId, 'revision');
     const nativeSelections = policy.data.filter(selection => selection.kind === 'template');
     const runtime = template.targetLinks.find(link => link.id === policy.runtimeTargetLinkId);
     const machine = runtime?.members[0];
@@ -267,10 +274,10 @@ export async function resolvePreviewWorkflowForHost(input: PreviewWorkflowForHos
     if (managed.kind === 'refused') return managed;
     const managedReady: WorkflowCondition[] = [];
     for (const [managedIndex, { index, selection, linked, target, principal, credentialRef, branch, automaticConnection }] of managed.targets.entries()) {
-        let branchOperands: Record<string, WorkflowActionFieldBindingV1>;
+        let branchOperands: Record<string, WorkflowActionFieldBindingV1> = {};
         let saveOperands: Record<string, WorkflowActionFieldBindingV1> = {};
         try {
-            branchOperands = await previewOperands(branch.previewInput, preview);
+            if (branch.kind === 'happierManaged') branchOperands = await previewOperands(branch.previewInput, preview);
             if (automaticConnection) {
                 saveOperands = {
                     ...await previewOperands(automaticConnection.previewInput, { ...preview, audience: { accountGrants: [principal.accountId] } }),
@@ -284,23 +291,43 @@ export async function resolvePreviewWorkflowForHost(input: PreviewWorkflowForHos
         }
         const branchId = `preview-data-${index}`;
         const linkId = `preview-data-link-${index}`;
-        const targetLink = result(createId, 'previewDataTargets', managedIndex, 'targetLinkId');
-        const targetLinkRevision = result(createId, 'previewDataTargets', managedIndex, 'targetLinkRevision');
+        let targetLink: WorkflowActionFieldBindingV1 = result(createId, 'previewDataTargets', managedIndex, 'targetLinkId');
+        let targetLinkRevision: WorkflowActionFieldBindingV1 = result(createId, 'previewDataTargets', managedIndex, 'targetLinkRevision');
+        if (resuming) {
+            const captured = isRecord(created) && Array.isArray(created.previewDataTargets) ? created.previewDataTargets[managedIndex] : undefined;
+            const active = isRecord(captured) && resuming.targetLinks?.find(link => link.id === captured.targetLinkId
+                && link.environmentId === resuming.environment.id && link.role === 'data' && link.targetKind === target.targetKind);
+            if (!active) return { kind: 'refused', reason: 'restore_prepare_required' };
+            targetLink = literal(active.id);
+            targetLinkRevision = literal(active.revision);
+        }
         const { displayName: _displayName, ...parentBranchRef } = selection.parentBranchRef;
         const afterPreviousData = whenReady(managedReady);
-        blocks.push({ id: branchId, kind: 'action', actionId: branch.create.actionId, ...afterPreviousData, input: {
-            ...branchOperands, ...(automaticConnection?.saveDuringCreate ? saveOperands : {}),
-            ...fields({ v: 1, serverId: input.templateRef.serverId,
-                credentialRef,
-                credentialPrincipal: principal,
-                providerIdentity: linked.provider.providerIdentity,
-                providerEnvironment: linked.provider.providerEnvironment,
-                ...(linked.provider.repositoryAccess ? { repositoryAccess: linked.provider.repositoryAccess } : {}),
-                ...(linked.provider.preparedNative ? { preparedNative: linked.provider.preparedNative } : {}),
-                parentBranchRef }),
-            environmentId: result(createId, 'environmentId'), expectedRevision: revision,
-            targetLinkId: targetLink, expectedTargetLinkRevision: targetLinkRevision,
-        } });
+        const scope = { v: 1, serverId: input.templateRef.serverId, credentialRef, credentialPrincipal: principal,
+            providerIdentity: linked.provider.providerIdentity, providerEnvironment: linked.provider.providerEnvironment,
+            ...(linked.provider.repositoryAccess ? { repositoryAccess: linked.provider.repositoryAccess } : {}),
+            ...(linked.provider.preparedNative ? { preparedNative: linked.provider.preparedNative } : {}) };
+        let providerIdentity: WorkflowActionFieldBindingV1 = result(branchId, 'providerIdentity');
+        let providerEnvironment: WorkflowActionFieldBindingV1 = result(branchId, 'providerEnvironment');
+        if (branch.kind === 'providerNative') {
+            if (!input.readProviderPreviewBranch) return { kind: 'refused', reason: 'deployment_target_role_unavailable' };
+            const found = await input.readProviderPreviewBranch({ actionId: branch.list.actionId, input: {
+                ...scope, environmentId: template.environment.id, expectedRevision: template.environment.revision,
+                targetLinkId: linked.header.id, expectedTargetLinkRevision: linked.header.revision,
+                providerNativePreview: { repository: effectiveEvent.baseRepository, pullRequestNumber: effectiveEvent.number, headRef,
+                    ...(effectiveEvent.baseRepositoryId ? { repositoryId: effectiveEvent.baseRepositoryId } : {}) },
+            } });
+            if (found.kind === 'refused') return found;
+            providerIdentity = literal(found.branch.providerIdentity);
+            providerEnvironment = literal(found.branch.providerEnvironment);
+        } else {
+            blocks.push({ id: branchId, kind: 'action', actionId: branch.create.actionId, ...afterPreviousData, input: {
+                ...branchOperands, ...(automaticConnection?.saveDuringCreate ? saveOperands : {}),
+                ...fields({ ...scope, parentBranchRef }),
+                environmentId: result(createId, 'environmentId'), expectedRevision: revision,
+                targetLinkId: targetLink, expectedTargetLinkRevision: targetLinkRevision,
+            } });
+        }
         blocks.push({ id: linkId, kind: 'action', actionId: DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, ...afterPreviousData, input: {
             ...fields({ serverId: input.templateRef.serverId, requestKey: `${requestKey}-data-${index}`,
                 targetId: target.id, source: target.source, role: 'data', targetKind: target.targetKind, machines: [],
@@ -308,7 +335,7 @@ export async function resolvePreviewWorkflowForHost(input: PreviewWorkflowForHos
             environmentId: result(createId, 'environmentId'), expectedRevision: revision,
             replacesLinkId: targetLink, expectedTargetLinkRevision: targetLinkRevision,
             provider: { kind: 'object', fields: { credentialPrincipal: literal(principal),
-                providerIdentity: result(branchId, 'providerIdentity'), providerEnvironment: result(branchId, 'providerEnvironment'),
+                providerIdentity, providerEnvironment,
                 ...(linked.provider.repositoryAccess ? { repositoryAccess: literal(linked.provider.repositoryAccess) } : {}),
                 ...(linked.provider.preparedNative ? { preparedNative: literal(linked.provider.preparedNative) } : {}),
                 ...(linked.provider.data ? { data: literal(linked.provider.data) } : {}) } },
@@ -321,7 +348,7 @@ export async function resolvePreviewWorkflowForHost(input: PreviewWorkflowForHos
             if (!automaticConnection.saveDuringCreate) {
                 blocks.push({ id: saveId, kind: 'action', actionId: automaticConnection.save.actionId, ...afterPreviousData, input: {
                     ...saveOperands, ...fields({ v: 1, serverId: input.templateRef.serverId, credentialRef, credentialPrincipal: principal }),
-                    providerIdentity: result(branchId, 'providerIdentity'), providerEnvironment: result(branchId, 'providerEnvironment'),
+                    providerIdentity, providerEnvironment,
                     environmentId: result(createId, 'environmentId'), expectedRevision: revision,
                     targetLinkId: result(linkId, 'targetLinkId'), expectedTargetLinkRevision: result(linkId, 'targetLinkRevision'),
                 } });

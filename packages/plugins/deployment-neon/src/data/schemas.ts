@@ -3,7 +3,7 @@ import { deploymentTargetRoleWithNativeSelectorV1, DeploymentTargetPreparationBa
 import { defineProtocolArray as array, defineProtocolLiteral as literal, defineProtocolNumber as number,
   defineProtocolObject as object, defineProtocolString as string, defineProtocolUnion as union,
   ScmHostingRepositoryIdentityV1ProtocolSchema, DeploymentDataParentBranchRefV1ProtocolSchema, DeploymentDataPreviewParentV1ProtocolSchema,
-  DeploymentTargetPreviewChoicesV1ProtocolSchema,
+  DeploymentTargetPreviewChoicesV1ProtocolSchema, DeploymentTargetProviderNativePreviewV1ProtocolSchema,
   type ProtocolComposableSchema, type PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 
 const closed = { policy: 'closed' } as const;
@@ -53,10 +53,12 @@ export const linkResult = object({ status: literal('configured'),
   engine: literal('postgres'), engineVersion: number({ integer: true }).optional(),
   providerConsole: object({ url: identifier, label: identifier }, closed), ready: flag }, closed);
 export const branchListInput = object({ cursor: identifier.optional(), search: identifier.optional(), branchId: identifier.optional(),
-  operationIds: array(identifier).optional(), previewChoices: DeploymentTargetPreviewChoicesV1ProtocolSchema.optional() }, closed);
+  operationIds: array(identifier).optional(), previewChoices: DeploymentTargetPreviewChoicesV1ProtocolSchema.optional(),
+  providerNativePreview: DeploymentTargetProviderNativePreviewV1ProtocolSchema.optional() }, closed);
 export type BranchListInput = ReturnType<typeof branchListInput.parse>;
 export const branchListResult = object({ branches: array(branch), operations: array(operation), nextCursor: identifier.optional(),
-  previewParent: DeploymentDataPreviewParentV1ProtocolSchema.optional() }, closed);
+  previewParent: DeploymentDataPreviewParentV1ProtocolSchema.optional(),
+  nativeBranch: object({ providerIdentity, providerEnvironment: linkedEnvironment }, closed).optional() }, closed);
 export const provisionInput = object({ ...createdSave, name: identifier, regionId: identifier, requestKey: identifier,
   recover: literal(true).optional(), cursor: identifier.optional() }, closed);
 const createBranch = { name: identifier, correlation: correlationSchema,

@@ -214,6 +214,7 @@ async function branchNames(context: Context, selected: ReturnType<typeof selecti
 }
 export async function branches(input: Input & BranchListInput, context: Context) {
   const selected = selection(input);
+  if (input.providerNativePreview) return readProviderPreviewBranch(selected, account(input), input.providerNativePreview, context);
   if (input.previewChoices) {
     const body = await request(context, branchPath(selected.providerProjectId, selected.branchId)).catch((error: unknown) => {
       if (!httpStatus(error, 404)) throw error;
@@ -251,6 +252,52 @@ function lifecycleEnvironmentId(input: Input): string {
 }
 const happierEnvironmentAnnotation = 'happier.environment';
 const happierPreviewPullRequestAnnotation = 'happier.pullRequest';
+function isHappierBranch(value: unknown, branchId: string): boolean {
+  if (value === undefined || value === null) return false;
+  const branchAnnotation = record(value);
+  if (record(branchAnnotation.object).id !== branchId) throw new PluginError({ code: 'provider_response_invalid' });
+  const entries = record(branchAnnotation.value);
+  return Object.hasOwn(entries, happierPreviewPullRequestAnnotation);
+}
+
+async function readProviderPreviewBranch(
+  selected: ReturnType<typeof selection>,
+  providerAccountId: string,
+  preview: NonNullable<BranchListInput['providerNativePreview']>,
+  context: Context,
+) {
+  const name = `preview/${preview.headRef}`;
+  const path = `${projectPath(selected.providerProjectId)}/branches`;
+  let cursor: string | undefined;
+  let found: ReturnType<typeof branch> | undefined;
+  do {
+    const query = new URLSearchParams({ search: name, ...(cursor ? { cursor } : {}) });
+    const page = await request(context, `${path}?${query}`);
+    for (const value of list(page.branches)) {
+      if (record(value).name !== name) continue;
+      const candidate = branch(value, selected.providerProjectId);
+      if (candidate.isDefault || candidate.branchId === selected.branchId) continue;
+      const detail = await request(context, branchPath(selected.providerProjectId, candidate.branchId)).catch((error: unknown) => {
+        if (httpStatus(error, 404)) return null;
+        throw error;
+      });
+      if (!detail) continue;
+      const observed = branch(detail.branch, selected.providerProjectId);
+      if (observed.branchId !== candidate.branchId) throw new PluginError({ code: 'deployment_conflict' });
+      if (observed.name !== name || observed.isDefault || isHappierBranch(detail.annotation, observed.branchId)) continue;
+      if (found && found.branchId !== observed.branchId) throw new PluginError({ code: 'deployment_conflict' });
+      found = observed;
+    }
+    cursor = next(page, 'branches').nextCursor;
+  } while (cursor);
+  if (!found?.ready) throw new PluginError({ code: 'deployment_preview_provider_branch_missing' });
+  return { branches: [], operations: [], nativeBranch: {
+    providerIdentity: { providerAccountId, providerResourceId: selected.providerProjectId,
+      providerEnvironment: found.branchId },
+    providerEnvironment: { kind: 'native' as const, selection: { branchId: found.branchId } },
+  } };
+}
+
 function annotation(input: Input, correlation: Correlation) {
   // P44 creates the child Environment first, with a same-Environment link to
   // the parent branch. Create returns the preview branch for association there;
@@ -357,14 +404,10 @@ export async function saveConnections(input: Input & ConnectionInput, context: C
   if (branchIdentity(record(existing.branch), selected.providerProjectId) !== selected.branchId) {
     throw new PluginError({ code: 'deployment_conflict' });
   }
-  if (existing.annotation !== undefined && existing.annotation !== null) {
-    const branchAnnotation = record(existing.annotation);
-    if (record(branchAnnotation.object).id !== selected.branchId) throw new PluginError({ code: 'provider_response_invalid' });
-    if (Object.hasOwn(record(branchAnnotation.value), happierPreviewPullRequestAnnotation)) {
-      throw new PluginError({ code: 'neon_preview_connection_requires_create_save', details: {
-        remedy: 'Use the connection saved during Create. If no usable connection was saved and the preview branch contains no data, delete that preview branch in Neon and create it again with Save enabled.',
-      } });
-    }
+  if (isHappierBranch(existing.annotation, selected.branchId)) {
+    throw new PluginError({ code: 'neon_preview_connection_requires_create_save', details: {
+      remedy: 'Use the connection saved during Create. If no usable connection was saved and the preview branch contains no data, delete that preview branch in Neon and create it again with Save enabled.',
+    } });
   }
   const resource = await connectionResource(selected, input, context);
   const previous = input.previous;

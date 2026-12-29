@@ -263,6 +263,10 @@ export type DeploymentSettingsTranslations = Readonly<{
   previewsDataOwn: string;
   previewsDataBranch: string;
   previewsDataNone: string;
+  previewsDataOwner: string;
+  previewsDataOwnerHappier: string;
+  previewsDataOwnerProvider: string;
+  previewsDataOwnerProviderBody: string;
   previewsDataParent: string;
   previewsDataParentBody: string;
   previewsDataDatabase: string;
@@ -455,6 +459,10 @@ export const deploymentSettingsTranslations = {
     previewsDataOwn: 'Its own database',
     previewsDataBranch: 'A branch of the database',
     previewsDataNone: 'None',
+    previewsDataOwner: "Branch owner",
+    previewsDataOwnerHappier: "Happier creates a branch",
+    previewsDataOwnerProvider: "Use the provider’s branch",
+    previewsDataOwnerProviderBody: "The provider’s preview branch can contain a copy of the main database’s data.",
     previewsDataParent: "Branched from",
     previewsDataParentBody: "Each pull request gets a branch with no data copied, deleted when the pull request closes",
     previewsDataDatabase: "Database",

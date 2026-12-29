@@ -71,6 +71,9 @@ function normalizeTarget(entry: DeploymentTargetDeclarationV1): DeploymentTarget
         if (entry.definition.dataV1?.branches?.previewChoices) {
             roles.branches = Object.assign(roles.branches ?? {}, { previewChoices: true });
         }
+        if (entry.definition.dataV1?.branches?.providerNativePreview) {
+            roles.branches = Object.assign(roles.branches ?? {}, { providerNativePreview: true });
+        }
         if (entry.definition.dataV1?.connectionSecret?.previewSaveDuringBranchCreate) {
             roles.connectionSecret = Object.assign(roles.connectionSecret ?? {}, { previewSaveDuringBranchCreate: true });
         }

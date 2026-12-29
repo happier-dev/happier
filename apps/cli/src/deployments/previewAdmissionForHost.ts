@@ -119,12 +119,7 @@ export async function admitPreviewEnvironmentForHost(input: Readonly<{
         || !sameScmHostingRepositoryIdentity(policy.repository, repository)) return refuse('source_mismatch');
     if (template.environment.runtimeTargetLinkId !== provenance.runtimeTargetLinkId
         || policy.runtimeTargetLinkId !== provenance.runtimeTargetLinkId) return refuse('target_mismatch');
-    if (sameScmHostingRepositoryIdentity(repository, headRepository)) {
-        // The current branch roles cannot establish a provider-owned repository/PR relation.
-        if (policy.data.some(selection => selection.kind === 'managed' && selection.ownership === 'providerNative'))
-            return refuse('deployment_target_role_unavailable');
-        return { fork: false };
-    }
+    if (sameScmHostingRepositoryIdentity(repository, headRepository)) return { fork: false };
     if (policy.forkPreviews === 'off') return refuse('deployment_access_denied');
     return { fork: true };
 }
@@ -157,7 +152,10 @@ export async function admitPreviewManagedDataForHost(selections: readonly Deploy
         if (native.kind !== 'native' || selection.parentBranchRef.providerProjectId !== linked.provider.providerIdentity.providerResourceId
             || selection.parentBranchRef.branchId !== native.selection.branchId) return refuse('target_mismatch');
         const branch = target.dataV1?.branches;
-        if (!branch?.create || !branch.previewInput) return refuse('unsupported_action');
+        const ownership = selection.ownership === 'providerNative'
+            ? branch?.providerNativePreview && branch.listAction ? { kind: 'providerNative' as const, list: branch.listAction } : null
+            : branch?.create && branch.previewInput ? { kind: 'happierManaged' as const, create: branch.create, previewInput: branch.previewInput } : null;
+        if (!ownership) return refuse(selection.ownership === 'providerNative' ? 'deployment_target_role_unavailable' : 'unsupported_action');
         const principal = linked.provider.credentialPrincipal;
         if (principal.kind !== 'account' || principal.target.kind !== 'account') return refuse('deployment_target_role_unavailable');
         const connection = target.dataV1?.connectionSecret;
@@ -168,10 +166,10 @@ export async function admitPreviewManagedDataForHost(selections: readonly Deploy
             if (hasConnection) return refuse('deployment_conflict');
             hasConnection = true;
             automaticConnection = { save: connection.save, previewInput: connection.previewInput,
-                saveDuringCreate: connection.previewSaveDuringBranchCreate === true };
+                saveDuringCreate: ownership.kind === 'happierManaged' && connection.previewSaveDuringBranchCreate === true };
         }
-        targets.push({ index, selection, linked, target, principal, credentialRef: principal.target.account,
-            branch: { create: branch.create, previewInput: branch.previewInput }, automaticConnection });
+        if (ownership.kind === 'providerNative' && !automaticConnection) return refuse('deployment_target_role_unavailable');
+        targets.push({ index, selection, linked, target, principal, credentialRef: principal.target.account, branch: ownership, automaticConnection });
     }
     return { kind: 'admitted' as const, targets };
 }

@@ -233,7 +233,7 @@ export default {
           id: 'previews-rollback',
           flip: false,
           title: 'Try it before it’s real.',
-          text: 'On your own server, every pull request can get its own address, health check and, if you want, its own empty database. Close the pull request and all of it is cleaned up. Vercel and Cloudflare Pages previews show up in the same pull request.',
+          text: 'On your own server, each pull request can get its own address and health check. Give it an empty database or connect a branch made by Happier, Neon or Supabase. On close, Happier cleans up what it created. Vercel and Cloudflare Pages previews show up in the same pull request.',
           points: [
             '<strong>Promote what you tested</strong>: move a release from staging to production without building it again.',
             '<strong>Go back in one step</strong>: open the history and return to any release you kept.',

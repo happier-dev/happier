@@ -910,7 +910,7 @@ export const USE_CASES: UseCaseRecord[] = [
             {
                 slug: '/features/deployments',
                 label: 'Deployments',
-                why: 'Spin up isolated preview environments for every agent-authored pull request.',
+                why: 'Give agent-authored pull requests isolated previews on your own server, with an optional Neon or Supabase database branch.',
                 icon: 'rocket',
             },
             {

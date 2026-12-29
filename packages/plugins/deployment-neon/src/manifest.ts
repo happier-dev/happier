@@ -54,7 +54,7 @@ export const plugin = definePlugin({
     dataV1: { database: { engineId: 'postgresql', runtime: neonDatabaseRuntime }, projects: { list: 'projects-list-resource', listAction: 'projects-list-read', provisionOptions: 'provision-options-resource',
       provisionOptionsAction: 'provision-options-read', provision: 'projects-provision', link: 'projects-link', delete: 'projects-delete', observe: 'projects-observe' },
       branches: { list: 'branches-list-resource', listAction: 'branches-list-read', create: 'branches-create', delete: 'branches-delete',
-        previewChoices: true,
+        previewChoices: true, providerNativePreview: true,
         previewInput: { name: { kind: 'input', name: 'preview', path: ['name'] },
           initialization: { kind: 'literal', value: 'parent-schema' },
           correlation: { kind: 'input', name: 'preview', path: ['correlation'] } } },

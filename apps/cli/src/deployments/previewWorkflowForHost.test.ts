@@ -628,19 +628,73 @@ describe('saved deployment preview Workflow composition', () => {
         }
     });
 
-    it.each([neon, supabase])('refuses $id provider-native data without an exact provider-owned PR relation', async manifest => {
+    it.each([neon, supabase])('uses an exact $id provider-owned branch without creating it', async manifest => {
         const current = fixture(manifest);
-        current.detail.content.previewTemplate!.data = [{
-            kind: 'managed', ownership: 'providerNative', dataTargetLinkId: 'template-database',
-            parentBranchRef: { providerProjectId: 'project-1', branchId: 'saved-parent-branch-uuid' },
-        }];
-        current.input.readTargetLink = async () => { throw new Error('Do not infer a provider-native PR relation from a data link'); };
-        const workflow = await resolvePreviewWorkflowForHost(current.input);
-        expect(workflow).toEqual({ kind: 'refused', reason: 'deployment_target_role_unavailable' });
-        const synchronize = await resolvePreviewWorkflowForHost({ ...current.input, event: { ...event, action: 'synchronize' },
-            readServingHead: async () => { throw new Error('A serving commit does not prove that native data is ready'); },
+        const [selection] = current.detail.content.previewTemplate!.data;
+        if (selection?.kind !== 'managed') throw new Error('Expected the linked parent');
+        current.detail.content.previewTemplate!.data = [{ ...selection, ownership: 'providerNative' }];
+        const nativeBranch = {
+            providerIdentity: { ...current.provider.providerIdentity, providerEnvironment: 'provider-branch' },
+            providerEnvironment: { kind: 'native' as const, selection: { branchId: 'provider-branch' } },
+        };
+        const read = vi.fn(async () => ({ kind: 'found' as const, branch: nativeBranch }));
+        const workflow = await resolvePreviewWorkflowForHost({ ...current.input, readProviderPreviewBranch: read });
+        if (workflow.kind !== 'available') throw new Error(workflow.reason);
+        expect(read).toHaveBeenCalledWith(expect.objectContaining({ input: expect.objectContaining({
+            providerNativePreview: expect.objectContaining({ pullRequestNumber: 12, headRef: 'feature/preview', repository }),
+        }) }));
+        expect(workflow.definition.blocks.map(block => block.id)).toEqual([
+            'preview-create', 'preview-data-link-0', 'preview-data-save-0', 'preview-data-bind-0', 'preview-deploy',
+        ]);
+        const link = workflow.definition.blocks[1];
+        expect(link).toMatchObject({ input: { provider: { fields: {
+            providerIdentity: { kind: 'literal', value: nativeBranch.providerIdentity },
+            providerEnvironment: { kind: 'literal', value: nativeBranch.providerEnvironment },
+        } } } });
+        const missing = await resolvePreviewWorkflowForHost({ ...current.input,
+            readProviderPreviewBranch: async () => ({ kind: 'refused', reason: 'deployment_preview_provider_branch_missing' }),
         });
-        expect(synchronize).toEqual(workflow);
+        expect(missing).toEqual({ kind: 'refused', reason: 'deployment_preview_provider_branch_missing' });
+    });
+
+    it('retries a failed provider connection save on the existing child and data link', async () => {
+        const current = fixture(supabase);
+        const [selection] = current.detail.content.previewTemplate!.data;
+        if (selection?.kind !== 'managed') throw new Error('Expected the linked parent');
+        current.detail.content.previewTemplate!.data = [{ ...selection, ownership: 'providerNative' }];
+        const branch = {
+            providerIdentity: { ...current.provider.providerIdentity, providerEnvironment: 'new-native-branch' },
+            providerEnvironment: { kind: 'native' as const, selection: { branchId: 'new-native-branch' } },
+        };
+        const child = { ...current.detail.environment, id: 'existing-preview', revision: 3, runtimeTargetLinkId: 'child-runtime' };
+        const childData = { ...current.detail.targetLinks[0]!, id: 'child-data', environmentId: child.id, revision: 2 };
+        const event = { ...current.input.event, action: 'synchronize' as const, headSha: 'b'.repeat(40) };
+        const lookup = vi.fn(async () => ({ kind: 'found' as const, branch }));
+        const workflow = await resolvePreviewWorkflowForHost({ ...current.input, event,
+            readCurrentPullRequest: async () => event, readProviderPreviewBranch: lookup,
+            readExistingPreview: async () => ({ environment: child, targetLinks: [childData], nativeData: 'incomplete', unfinished: {
+                'preview-create': { ok: true, environmentId: child.id, revision: 1, runtimeTargetLinkId: 'child-runtime',
+                    previewDataTargets: [{ targetLinkId: childData.id, targetLinkRevision: 1 }] },
+            } }),
+        });
+        expect(workflow.kind).toBe('available');
+        if (workflow.kind !== 'available') throw new Error(workflow.reason);
+        expect(lookup).toHaveBeenCalledOnce();
+        expect(workflow.definition.blocks.map(block => block.id)).toEqual([
+            'preview-data-link-0', 'preview-data-save-0', 'preview-data-bind-0', 'preview-deploy',
+        ]);
+        const link = workflow.definition.blocks[0];
+        if (link.kind !== 'action') throw new Error('Expected relink');
+        expect(await bindings(link.input, {})).toMatchObject({
+            environmentId: child.id, expectedRevision: child.revision, replacesLinkId: childData.id,
+            expectedTargetLinkRevision: childData.revision, provider: branch,
+        });
+        const deploy = workflow.definition.blocks[3];
+        if (deploy.kind !== 'action' || !deploy.onlyWhen) throw new Error('Expected gated deploy');
+        await expect(evaluateWorkflowCondition(deploy.onlyWhen, {
+            inputs: {}, resolveResult: async () => ({ status: 'partial' }),
+            resolveWorkspace: async () => { throw new Error('Unneeded workspace'); },
+        })).resolves.toBe(false);
     });
 
     it('overlaps managed artifact reads and sequences a branch that does not save automatic connections', async () => {

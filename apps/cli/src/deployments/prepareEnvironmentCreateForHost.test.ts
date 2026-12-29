@@ -275,7 +275,12 @@ it.each(['plain', 'e2ee'] as const)('prepares %s preview intent from the selecte
         ...input.preview!, provenance: { ...provenance, headRepository: { ...repository, repository: 'fork/app' } } } },
         context: {}, projectOwner: { kind: 'account', accountId: 'owner' } }))
         .resolves.toMatchObject({ ok: false, errorCode: 'deployment_access_denied' });
+    const providerNative = { ...managedSelection, ownership: 'providerNative' as const };
+    template.content.previewTemplate.data = [managedSelection, providerNative];
+    await expect(materialize()).resolves.toMatchObject({ ok: false, errorCode: 'deployment_invalid' });
     expect(artifacts.size, 'failed template admission writes no child content').toBe(written);
+    template.content.previewTemplate.data = [providerNative];
+    await expect(materialize()).resolves.toMatchObject({ previewDataTargetLinks: [expect.anything()] });
 });
 
 it.each(['plain', 'e2ee'] as const)('prepares an opted-in %s fork without template data or inherited secret bindings', async mode => {

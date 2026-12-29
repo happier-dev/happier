@@ -5,7 +5,7 @@ import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
 import type { SecretsService } from '@happier-dev/plugin-sdk/secrets';
 import * as entry from './index.js';
 import { dataActions } from './data/actions.js';
-import { mutationResult } from './data/schemas.js';
+import { branchListResult, mutationResult } from './data/schemas.js';
 
 const service = { pluginId: 'happier.deploy.neon', localId: 'neon' };
 const credentialRef = { service, accountId: 'connected-neon' };
@@ -94,6 +94,47 @@ function existingBranchHost(respond: Parameters<typeof host>[0], failSave?: numb
 }
 
 describe('activated Neon managed data target', () => {
+  it.each([true, false])('reads and saves only an exact provider-made preview branch (present: %s)', async present => {
+    const path = `/api/v2/projects/${project.id}/branches`;
+    const headRef = 'feature/preview';
+    const native = { ...branch, name: `preview/${headRef}` };
+    const managed = { ...native, id: 'br-managed' };
+    const near = { ...native, id: 'br-near', name: `${native.name}-other` };
+    const h = await host(request => {
+      expect(request.method).toBe('GET');
+      const { pathname, searchParams } = new URL(request.url);
+      if (pathname === path) {
+        expect(searchParams.get('search')).toBe(native.name);
+        return searchParams.has('cursor') ? { branches: present ? [native] : [] }
+          : { branches: [near, managed], pagination: { next: 'next' } };
+      }
+      if (pathname === `${path}/${managed.id}`) {
+        return { branch: managed, annotation: { object: { id: managed.id }, value: annotation } };
+      }
+      if (pathname === `${path}/${native.id}` && present) return { branch: native };
+      if (pathname.endsWith('/connection_uri') && present) {
+        expect(searchParams.get('branch_id')).toBe(native.id);
+        return { uri: 'postgresql://owner:provider-preview-password@example/neondb' };
+      }
+      throw new Error(`Unexpected Neon path ${pathname}`);
+    });
+    try {
+      const lookup = h.invoke('branches-list-read', { ...linked,
+        providerNativePreview: { repository: correlation.repository, pullRequestNumber: 17, headRef } });
+      if (!present) {
+        await expect(lookup).rejects.toMatchObject({ code: 'deployment_preview_provider_branch_missing' });
+        expect(h.saved).toHaveLength(0);
+        return;
+      }
+      const { nativeBranch } = branchListResult.parse(await lookup);
+      expect(nativeBranch?.providerEnvironment.selection.branchId).toBe(native.id);
+      const outcome = await h.invoke('connections-save', { ...linked, ...nativeBranch, ...pair });
+      expect(outcome).toMatchObject({ status: 'complete' });
+      expect(JSON.stringify(outcome)).not.toContain('provider-preview-password');
+      expect(h.saved).toHaveLength(2);
+    } finally { await h.kit.dispose(); }
+  });
+
   it('carries a missing account selection through project deletion', async () => {
     const refusal = new PluginError({ code: 'plugin_host_access_resource_not_selected',
       message: 'Choose a Connected Account for this purpose.' });

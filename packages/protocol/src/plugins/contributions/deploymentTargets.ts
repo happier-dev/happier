@@ -71,6 +71,8 @@ export function createDeploymentTargetDataV1Schema<TAction extends z.ZodMiniType
             create: z.optional(action), delete: z.optional(action),
             /** The list Action supports the exact linked parent and its name-only choices. */
             previewChoices: z.optional(z.literal(true)),
+            /** The list Action can match a provider-owned branch for an exact pull request. */
+            providerNativePreview: z.optional(z.literal(true)),
             /** Plugin-owned preview operands, evaluated against the occurrence's neutral preview input. */
             previewInput: z.optional(z.record(z.string().check(z.minLength(1)), WorkflowActionFieldBindingV1Schema)) })),
         connectionSecret: z.optional(z.strictObject({ save: z.optional(action), reference: z.optional(action),
