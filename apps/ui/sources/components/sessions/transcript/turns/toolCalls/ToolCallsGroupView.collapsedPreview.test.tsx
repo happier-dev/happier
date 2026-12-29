@@ -20,6 +20,7 @@ const loadActivitySpinner = async () => (await import('@/components/ui/feedback/
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
 let collapsedPreviewCount: number | null = 1;
+let pinActionEnabled = true;
 const stableMessagesById = {};
 const stableReducerState = createReducer();
 const storageHookCalls = vi.hoisted(() => [] as string[]);
@@ -61,6 +62,7 @@ installToolCallsGroupViewCommonModuleMocks({
             overrides: {
                 useSetting: createUseSettingMock({ fallback: (key) => {
                     storageHookCalls.push(`useSetting:${key}`);
+                    if (key === 'transcriptMessagePinActionEnabled') return pinActionEnabled;
                     if (key === 'toolViewTimelineChromeMode') return 'activity_feed';
                     if (key === 'transcriptToolCallsCollapsedPreviewCount') return collapsedPreviewCount;
                     return null;
@@ -94,7 +96,8 @@ vi.mock('@/components/tools/shell/views/ToolView', () => ({
 }));
 
 vi.mock('@/components/tools/shell/views/ToolTimelineRow', () => ({
-    ToolTimelineRow: (props: any) => React.createElement('ToolTimelineRow', props),
+    ToolTimelineRow: (props: React.ComponentProps<typeof import('@/components/tools/shell/views/ToolTimelineRow').ToolTimelineRow>) =>
+        React.createElement('ToolTimelineRow', props, props.headerAction?.node),
 }));
 
 vi.mock('@/components/tools/shell/views/timeline/ToolTimelinePreviewRow', () => ({
@@ -128,6 +131,27 @@ describe('ToolCallsGroupView (collapsed preview)', () => {
     });
 
     afterEach(standardCleanup);
+
+    it('honors the Pin setting for a tool in a collapsed whole group', async () => {
+        collapsedPreviewCount = 1;
+        const tool = createToolCallMessageFixture({ id: 'pin-candidate', seq: 9 });
+        const mount = () => renderToolCallsGroupView({
+            toolMessages: [tool],
+            expanded: false,
+            onToggleToolPin: vi.fn(),
+        });
+        const enabled = await mount();
+        expect(enabled.findByTestId('transcript-tool-call-pin:pin-candidate')).toBeTruthy();
+        await enabled.unmount();
+        pinActionEnabled = false;
+        try {
+            const disabled = await mount();
+            expect(disabled.findByTestId('transcript-tool-call-pin:pin-candidate')).toBeNull();
+            await disabled.unmount();
+        } finally {
+            pinActionEnabled = true;
+        }
+    });
 
     it('does not allocate hidden body rows for large collapsed tool groups', async () => {
         collapsedPreviewCount = 3;
