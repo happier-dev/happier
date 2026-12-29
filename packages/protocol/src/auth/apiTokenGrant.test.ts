@@ -480,7 +480,8 @@ describe('API token grant admission', () => {
       'machines.vitals.summaries.list', 'mcp.servers.list', 'memory.list', 'notifications.webhooks.list', 'plugins.permissions.grants.list',
       'projects.list', 'projects.sessionDefaults.get', 'projects.trust.list', 'prompts.invocations.list', 'prompts.library.list',
       'registries.items.list', 'registries.sources.list', 'remote_hosts.list', 'reviews.comments.list', 'roles.list', 'secrets.list',
-      'skills.list', 'storage.inventory.read', 'tasks.internal.list', 'usage.export', 'usage.query', 'usage.recap.compose',
+      'skills.list', 'storage.inventory.read', 'tasks.internal.list', 'testInbox.address.create',
+      'usage.export', 'usage.query', 'usage.recap.compose',
       'usage.recap.private.compose', 'workflow.activity.list', 'workflow.definition.list', 'workflow.run.list', 'workflow.subjects.list',
       'workflow.trigger.list', 'workspace.sync.relationships.list',
     ]);

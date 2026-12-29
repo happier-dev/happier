@@ -249,20 +249,11 @@ describe('Workflow run key lifecycle', () => {
         encryptedDataKey: null, recipientContentPublicKeyFingerprint: null,
       }],
     };
-    const committed: string[] = [];
-    let failure: unknown;
-    try {
-      await runWorkflowRecipientKeyPreparationV1({ runId: 'run', readActor: () => ({ accountId: 'owner' }), runCrypto: prepared.runCrypto, openedDataEncryptionKey: ownerKey,
-        randomBytes, readSealedTeamId: () => 'team', readCensus: async () => peerCensus,
-        commit: async input => {
-          committed.push(...input.recipientKeyEnvelopes.map(envelope => envelope.encryptedDataKey));
-          return { appliedRecipientAccountIds: ['peer'], skippedRecipientAccountIds: [] };
-        } });
-    } catch (error) {
-      failure = error;
-    }
-    expect(committed.map(envelope => readEncryptedDataKeyEnvelopeV1Tag(decodeBase64(envelope)))).toEqual([]);
-    expect(failure).toMatchObject({ code: expect.any(String) });
+    const result = await runWorkflowRecipientKeyPreparationV1({ runId: 'run', readActor: () => ({ accountId: 'owner' }),
+      runCrypto: prepared.runCrypto, openedDataEncryptionKey: ownerKey, randomBytes,
+      readSealedTeamId: () => 'team', readCensus: async () => peerCensus,
+      commit: async () => { throw new Error('A teammate without a signed recipient key must receive no write'); } });
+    expect(result).toEqual({ appliedRecipientAccountIds: [], skippedRecipientAccountIds: [] });
   });
 
   it('does not prepare an old opened key against a replacement owner key', async () => {

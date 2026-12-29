@@ -72,7 +72,7 @@ describe('Session control catalog initialization', () => {
     for (const [actionId, input] of [['session.delete', { sessionId: 's' }], ['execution.run.start', { sessionId: 's', intent: 'review' }],
       ['execution.run.start', { sessionId: 's', intent: 'delegate', childSelection: 'agentDefault' }],
       ['execution.run.start', { sessionId: 's', intent: 'delegate', backendTarget: { kind: 'configuredAcpBackend', backendId: 'mine' } }],
-      ['execution.run.start', { sessionId: 's', intent: 'delegate', connectedServices: { v: 2, bindingsByServiceId: { 'a/b': { source: 'connected', selection: 'profile', profileId: 'work' } } } }], ['review.new_round', { sessionId: 's', runId: 'r' }],
+      ['execution.run.start', { sessionId: 's', intent: 'delegate', connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'work' } } } }], ['review.new_round', { sessionId: 's', runId: 'r' }],
       ['execution.run.ensure', { sessionId: 's', runId: 'r', resume: true }],
       ['execution.run.send', { sessionId: 's', runId: 'r', resume: true }]] as const) {
       expect(bringsPersonSignInToFullMachineV1({ ...request, actionId, input }), actionId).toBe(allowed);
