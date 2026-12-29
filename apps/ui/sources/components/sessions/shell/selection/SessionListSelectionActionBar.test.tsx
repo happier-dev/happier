@@ -4,7 +4,7 @@ import { act } from 'react-test-renderer';
 import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { useSessionCockpitBottomChromeHeight } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
+import { PhoneFloatingChromeFixture } from '@/dev/testkit/fixtures/phoneFloatingChromeFixture';
 import { renderScreen } from '@/dev/testkit';
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 import { AgentInput } from '@/components/sessions/agentInput';
@@ -54,12 +54,6 @@ vi.mock('expo-router', async () => {
     routerBoundary.push = mock.spies.push;
     return mock.module;
 });
-
-vi.mock('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry', () => ({
-    useSessionCockpitBottomChromeHeight: vi.fn(() => 0),
-    // The shared bar's pinned placement reads the page clearance; this list positions its own host.
-    useSessionCockpitPageBottomClearance: vi.fn(() => 0),
-}));
 
 function ActionBarHarness() {
     return (
@@ -203,7 +197,6 @@ describe('SessionListSelectionActionBarHost', () => {
 
     afterEach(() => {
         vi.mocked(useWindowDimensions).mockReturnValue({ width: 390, height: 840, scale: 1, fontScale: 1 });
-        vi.mocked(useSessionCockpitBottomChromeHeight).mockReturnValue(0);
         Platform.OS = 'web';
     });
 
@@ -503,10 +496,11 @@ describe('SessionListSelectionActionBarHost', () => {
     it('floats above the measured bottom chrome so its actions are not hidden behind the tab bar', async () => {
         Platform.OS = 'ios';
         vi.mocked(useWindowDimensions).mockReturnValue({ width: 390, height: 840, scale: 1, fontScale: 1 });
-        vi.mocked(useSessionCockpitBottomChromeHeight).mockReturnValue(80);
         const screen = await renderScreen(
             <SafeAreaInsetsContext.Provider value={{ top: 0, right: 0, bottom: 34, left: 0 }}>
-                <ActionBarHarness />
+                <PhoneFloatingChromeFixture bar={80} voice={0}>
+                    <ActionBarHarness />
+                </PhoneFloatingChromeFixture>
             </SafeAreaInsetsContext.Provider>,
         );
 
@@ -516,7 +510,7 @@ describe('SessionListSelectionActionBarHost', () => {
         const flattenedStyle = Array.isArray(host.props.style)
             ? Object.assign({}, ...host.props.style.filter(Boolean))
             : host.props.style;
-        expect(flattenedStyle.bottom).toBeGreaterThanOrEqual(80); // clears the mocked 80px tab bar (no overlap)
+        expect(flattenedStyle.bottom).toBeGreaterThanOrEqual(80); // clears the measured 80px tab bar (no overlap)
     });
 
     it('executes actions for selected targets hidden by a collapsed group', async () => {
