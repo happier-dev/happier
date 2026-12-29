@@ -4292,7 +4292,7 @@ describe('createOpenCodeServerRuntime', () => {
       await ask('plan', build, undefined, refusal);
       expect(session.__getAgentState().requests ?? {}).toEqual({});
       expect(Object.values(session.__getAgentState().completedRequests ?? {})).toContainEqual(
-        expect.objectContaining({ status: 'denied', reason: refusal, source: 'native_tool_approval' }),
+        expect.objectContaining({ status: 'denied', reason: 'plan_write_refused', source: 'native_tool_approval' }),
       );
     } finally {
       lifetime.abort();
