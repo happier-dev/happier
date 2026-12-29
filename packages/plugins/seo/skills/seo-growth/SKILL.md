@@ -3,7 +3,7 @@ name: seo-growth
 description: Audit a site and prioritize SEO improvements using crawl evidence and Search Console data in Happier.
 ---
 
-A request names the Site. `happier.seo/actions/sites/list` gives its `siteId`.
+Use the supplied `siteId`. If the request only names the Site, find its `siteId` with `happier.seo/actions/sites/list`.
 
 Use the site's latest successful crawl in `happier.seo/actions/audit/run`. Use `happier.seo/actions/gsc/report` for Search Console evidence and opportunity candidates. Read `.agents/product-marketing.md` when present.
 

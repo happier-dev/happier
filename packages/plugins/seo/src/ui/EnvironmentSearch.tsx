@@ -13,7 +13,9 @@ import { useSeoWords } from './useSeoWords.js';
 export function seoAgentSessionRequest(intent: SeoAgentIntent, site?: Site) {
   return {
     sessionName: intent.title,
-    prompt: intent.prompt,
+    prompt: site ? `${intent.prompt}
+
+SEO siteId: ${site.id}` : intent.prompt,
     ...(intent.skill ? { skills: [intent.skill] } : {}),
     ...(site ? { placement: { kind: 'exactTarget' as const, serverId: site.serverId,
       machineId: site.workspaceTarget?.machineId ?? site.homeMachineId,

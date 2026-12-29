@@ -58,24 +58,26 @@ describe('Search on the Environment Overview', () => {
     return { openSurface, openNewSession, executeAction };
   }
 
-  it('shows one Search card and opens the linked Site and its workspace from one inventory read', async () => {
-    const source = inventory([FATHOM]);
-    const host = await open(source);
-    await vi.waitFor(() => expect(screen?.byTestId('seo-search-card')).not.toBeNull());
-    expect(document.querySelectorAll('[data-testid="seo-search-card"]')).toHaveLength(1);
-    await screen!.pressByName('Open in SEO');
-    await screen!.pressByName('Fix with agent');
-    expect(host.openSurface).toHaveBeenCalledWith(expect.objectContaining({ input: { siteId: FATHOM.id } }));
-    expect(host.openNewSession).toHaveBeenCalledWith(expect.objectContaining({
-      request: expect.objectContaining({
-        placement: { kind: 'exactTarget', serverId: FATHOM.serverId, machineId: FATHOM.homeMachineId },
-      }),
-    }));
-    const [[{ request }]] = host.openNewSession.mock.calls as unknown as [[{ request: unknown }]];
-    expect(JSON.stringify(request)).toContain(FATHOM.displayName);
-    expect(JSON.stringify(request)).not.toContain(FATHOM.id);
-    expect(source.read).toHaveBeenCalledTimes(1);
-  });
+  it.each([FATHOM, { ...FATHOM, id: 'another-site-with-the-same-name' }])(
+    'opens the linked Site $id and its workspace from one inventory read', async site => {
+      const source = inventory([site]);
+      const host = await open(source);
+      await vi.waitFor(() => expect(screen?.byTestId('seo-search-card')).not.toBeNull());
+      expect(document.querySelectorAll('[data-testid="seo-search-card"]')).toHaveLength(1);
+      await screen!.pressByName('Open in SEO');
+      await screen!.pressByName('Fix with agent');
+      expect(host.openSurface).toHaveBeenCalledWith(expect.objectContaining({ input: { siteId: site.id } }));
+      expect(host.openNewSession).toHaveBeenCalledWith(expect.objectContaining({
+        request: expect.objectContaining({
+          placement: { kind: 'exactTarget', serverId: site.serverId, machineId: site.homeMachineId },
+        }),
+      }));
+      const [[{ request }]] = host.openNewSession.mock.calls as unknown as [[{ request: unknown }]];
+      expect(JSON.stringify(request)).toContain(site.displayName);
+      expect(request).toMatchObject({ prompt: expect.stringContaining(site.id) });
+      expect(source.read).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('is a summary: four numbers and one line, without the page’s own controls and notes', async () => {
     await open(inventory([FATHOM]));
