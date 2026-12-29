@@ -25,7 +25,7 @@ export function projectArtifactHttpHeaderRead(artifact: Omit<ArtifactHttpReadInp
         id: artifact.id, kind: artifact.kind, ...(artifact.kindHint === undefined ? {} : { kindHint: artifact.kindHint }), ...projectArtifactHttpAuthority(artifact), encryptionMode: artifact.encryptionMode,
         header: privacyKit.encodeBase64(artifact.header), headerVersion: artifact.headerVersion,
         bodyVersion: artifact.bodyVersion, publicAudience: artifact.publicAudience,
-        hasOpenDesignPreviewLink: artifact.hasOpenDesignPreviewLink,
+        ...(artifact.hasOpenDesignPreviewLink === undefined ? {} : { hasOpenDesignPreviewLink: artifact.hasOpenDesignPreviewLink }),
         ...(artifact.sharedTeamIds === undefined ? {} : { sharedTeamIds: [...artifact.sharedTeamIds] }),
         provenance: artifact.provenance ? privacyKit.encodeBase64(artifact.provenance) : null,
         provenanceDataEncryptionKey: artifact.provenanceDataEncryptionKey ? privacyKit.encodeBase64(artifact.provenanceDataEncryptionKey) : null,
