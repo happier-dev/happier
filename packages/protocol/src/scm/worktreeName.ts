@@ -31,11 +31,6 @@ function normalizeWorktreeNameSegment(segment: string): string {
     .replace(/-+/g, '-');
 }
 
-function hasForbiddenGitRefSegment(segment: string): boolean {
-  const normalizedSegment = normalizeWorktreeNameSegment(segment);
-  return normalizedSegment === '@' || normalizedSegment.endsWith('.lock');
-}
-
 /**
  * Normalize a free-form worktree/branch display name into a Git-safe ref name.
  * Returns an empty string when the input has no usable characters (callers
@@ -53,16 +48,13 @@ export function normalizeWorktreeDisplayName(value: string): string {
 }
 
 /**
- * True when any segment of the name is forbidden by Git's ref rules (bare `@`
- * or a `.lock` suffix). Such names must be rejected rather than normalized,
- * because normalization cannot make them valid.
+ * Check forbidden ref names after worktree name normalization. Git reserves
+ * bare `HEAD` when creating a branch and accepts it as an existing checkout ref.
  */
-export function hasForbiddenGitRefName(value: string): boolean {
-  return value
-    .trim()
-    .replaceAll('\\', '/')
-    .split('/')
-    .some(hasForbiddenGitRefSegment);
+export function hasForbiddenGitRefName(value: string, branchMode: 'new' | 'existing' = 'new'): boolean {
+  const normalized = normalizeWorktreeDisplayName(value);
+  return (branchMode === 'new' && normalized === 'HEAD')
+    || normalized.split('/').some((segment) => segment === '@' || segment.endsWith('.lock'));
 }
 
 /**

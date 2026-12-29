@@ -705,6 +705,27 @@ describe('buildWorktreeSelectionListSteps', () => {
         });
     });
 
+    it.each([
+        ['HEAD', WORKTREE_NAME_SUGGESTION],
+        ['feature/HEAD', 'feature/HEAD'],
+        ['refs/heads/HEAD', 'refs/heads/HEAD'],
+    ])('settles a worktree name of %s before starting the checkout', async (input, name) => {
+        const { buildWorktreeBranchOption } = await import('./buildWorktreeSelectionListSteps');
+        const onCreateWorktreeWithName = vi.fn();
+        const option = buildWorktreeBranchOption({
+            branch: { name: 'main', type: 'local', upstream: null },
+            snapshot: makeSnapshot({ worktrees: [{ path: '/repo', branch: 'main', isCurrent: true, isMain: true }] }),
+            currentDirPath: '/repo',
+            rowIconColor: TEST_ROW_ICON_COLOR,
+            worktreeNameSuggestion: WORKTREE_NAME_SUGGESTION,
+            onCreateWorktreeWithName,
+            onReuseExistingWorktreeForBranch: vi.fn(),
+        });
+
+        requireNameStep(option).onCommitInputValue?.(input);
+        expect(onCreateWorktreeWithName).toHaveBeenCalledWith({ baseRef: 'main', sourceKind: 'local', name });
+    });
+
     it('resolves worktree status variants from changeCount and lastActivityAt', async () => {
         const { resolveWorktreeStatusVariant } = await import('./worktreeExistingOptions');
         const now = 1_700_000_000_000;

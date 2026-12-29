@@ -34,6 +34,17 @@ describe('git worktree operations', () => {
         mkdirMock.mockReset();
     });
 
+    it('refuses to create a worktree branch named HEAD before invoking Git', async () => {
+        runScmCommandMock.mockResolvedValue({ success: false, stdout: '', stderr: 'not a Git repository' });
+        const response = await runWithGitScmCommandRunner(runScmCommandMock, () => gitWorktreeCreate({
+            context: { cwd: '/repo', projectKey: 'project', detection: { isRepo: true, rootPath: '/repo', mode: '.git' } },
+            request: { cwd: '/repo', displayName: 'HEAD', baseRef: 'main' },
+        }));
+        expect(response).toMatchObject({ success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED });
+        expect(response).not.toHaveProperty('worktreePath');
+        expect(runScmCommandMock).not.toHaveBeenCalled();
+    });
+
     it('fails closed before invoking git when the base ref starts with a dash', async () => {
         const response = await runWithGitScmCommandRunner(runScmCommandMock, () => gitWorktreeCreate({
             context: {
