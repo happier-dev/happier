@@ -1,9 +1,7 @@
 /**
  * Composed attached-Run journey for a parent Session holding DIRECT Team
  * credential custody (`teams-lane-10/PLAN.md` §2.3; `02-connected-accounts-
- * and-pools.md` §11.8). Its own file because each composition commits the
- * parent Agent through the process-wide plugin reload controller, which a test
- * file shuts down once. Only true boundaries are substituted; see
+ * and-pools.md` §11.8). The journey uses a separate daemon Home per share. See
  * `attachedRunBrokerComposition.composed.testkit.ts`.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
