@@ -6632,7 +6632,7 @@ describe('workflow trigger Automation composition', () => {
       available = false;
 
       const unavailable = { automationId: saved.set.automationId, health: 'source_unavailable',
-        target: { kind: 'workflow', ref: repository },
+        target: { kind: 'workflow', ref: repository }, project: checkout,
         ...(code === 'source_unavailable' || code === 'invalid_input' ? {} : { sourceUnavailableCode: code }) };
       await expect(actions.list({ scope: 'account_all' }, caller)).resolves.toMatchObject({ sets: expect.arrayContaining([
         expect.objectContaining({ automationId: ordinary.set.automationId, health: 'available' }),
@@ -6642,6 +6642,7 @@ describe('workflow trigger Automation composition', () => {
         .resolves.toMatchObject({ sets: [unavailable] });
       const renamed = await actions.update({ automationId: saved.set.automationId, expectedRevision: saved.set.revision,
         patch: { display: { name: 'Renamed nightly', description: null } } }, caller);
+      expect(renamed.set.project).toEqual(checkout);
       expect(rows.get(saved.set.automationId)?.name).toBe('Renamed nightly');
       const paused = await actions.update({ automationId: saved.set.automationId, expectedRevision: renamed.set.revision,
         patch: { enabled: false } }, caller);

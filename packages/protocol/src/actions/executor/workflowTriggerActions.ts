@@ -1520,7 +1520,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     }
   };
   type PreparedTriggerProjection = Readonly<{
-    fields: Pick<WorkflowTriggerSetV1, 'health' | 'target' | 'context' | 'destinations' | 'sourceSavedBy' | 'sourceSavedAt' | 'legacy' | 'sourceUnavailableCode'>;
+    fields: Pick<WorkflowTriggerSetV1, 'health' | 'target' | 'context' | 'destinations' | 'sourceSavedBy' | 'sourceSavedAt' | 'legacy' | 'sourceUnavailableCode' | 'project'>;
     definition?: WorkflowDefinitionV1;
     children?: ReadonlyMap<string, WorkflowDefinitionV1>;
     /** Body versions of the saved Workflows this read opened, by reference. */
@@ -1600,6 +1600,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     };
     // Without its content nobody can ask the Broker for a receipt, so one that is off here stays marked.
     let repositoryTarget: TriggerTargetV1 | undefined;
+    let targetProject: WorkflowRunsOnTargetV1 | undefined;
     let turnOffPending: Pick<WorkflowTriggerSetV1, 'turnOffPending'> = signed && !row.enabled ? { turnOffPending: true } : {};
     const triggers: WorkflowTriggerSetV1['triggers'] = [];
     const scheduleOccurrences = new Map(row.scheduleOccurrences?.map(occurrence => [occurrence.triggerId, occurrence]));
@@ -1674,9 +1675,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       turnOffPending = pending;
       if (row.hostedWorkflow) return { set: { ...base, health: 'available',
         target: value.target, context, placements: [] } };
+      targetProject = reviewed?.project ?? savedProject(row, value.context);
       // Source selection already resolved this reference. Still open through the Account codec before disclosure.
       if (options?.sourceUnavailable) refuse('source_unavailable');
-      const targetProject = reviewed?.project ?? savedProject(row, value.context);
       // Retained templates are readable even when their settings cannot become a current Workflow.
       const resolveWorkflow = async (ref: string) => {
         try {
@@ -1726,9 +1727,11 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         })) : [],
       } };
     } catch (error) {
+      const repositorySource = repositoryTarget
+        ? { target: repositoryTarget, ...(targetProject ? { project: targetProject } : {}) } : undefined;
       if (error instanceof PlacedWorkflowSourceUnavailable) {
         return { set: { ...base, ...turnOffPending, health: 'source_unavailable', sourceUnavailableCode: error.code,
-          ...(repositoryTarget ? { target: repositoryTarget } : {}) } };
+          ...repositorySource } };
       }
       const code = error !== null && typeof error === 'object' && 'code' in error ? error.code : undefined;
       const lockedReason = code === 'session_key_required' || code === 'encryption_material_unavailable' ? 'session_key_required' as const
@@ -1738,8 +1741,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       // A retained existing-Session target may have lost its Session. It does not block listing or removal.
       if (code !== 'source_unavailable' && code !== 'invalid_input' && !(signed && code === 'content_unavailable')
         && !(base.legacy && (code === 'target_unavailable' || code === 'legacy_conversion_unsupported'))) throw error;
-      if (repositoryTarget && (code === 'source_unavailable' || code === 'invalid_input')) {
-        return { set: { ...base, ...turnOffPending, health: 'source_unavailable', target: repositoryTarget } };
+      if (repositorySource && (code === 'source_unavailable' || code === 'invalid_input')) {
+        return { set: { ...base, ...turnOffPending, health: 'source_unavailable', ...repositorySource } };
       }
       return { set: await unreadableSet(base, turnOffPending, code === 'content_unavailable') };
     }
@@ -1750,6 +1753,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       health: projected.set.health,
       ...(projected.set.sourceUnavailableCode === undefined ? {} : { sourceUnavailableCode: projected.set.sourceUnavailableCode }),
       ...(projected.set.target === undefined ? {} : { target: projected.set.target }),
+      ...(projected.set.project === undefined ? {} : { project: projected.set.project }),
       ...(projected.set.context === undefined ? {} : { context: projected.set.context }),
       ...(projected.set.destinations === undefined ? {} : { destinations: projected.set.destinations }),
       ...(projected.set.sourceSavedBy === undefined ? {} : { sourceSavedBy: projected.set.sourceSavedBy }),
