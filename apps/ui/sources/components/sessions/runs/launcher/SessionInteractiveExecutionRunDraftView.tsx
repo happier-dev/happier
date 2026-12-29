@@ -170,7 +170,7 @@ import { ComparisonReviewFailure } from './ComparisonReviewFields';
 import { ReviewStartBody } from './ReviewStartBody';
 import { reviewStartHeadWords, type ReviewStartSheetHead } from './reviewStartSheetChrome';
 import type { ReviewTryItService } from '@/components/reviews/start/ReviewTryItApp';
-import { isReviewTryItStep } from '@/components/reviews/start/reviewTryItDraft';
+import { isReviewTryItStep, isStartedReviewStep } from '@/components/reviews/start/reviewTryItDraft';
 import { reviewLauncherNeedsTryItApp, reviewLauncherRunsOnlyTryIt, reviewLauncherStartStepIndex, settleReviewLauncherTryItApp } from './reviewLauncherSelection';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
@@ -761,7 +761,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             }
             const result = comparisonStart?.actionResult ?? await startAction(options.actionId, input, identity.correlationId);
             const reviewStart = boundedIntent === 'review' ? readReviewStartActionResultV1(result, {
-                reviewers: readReviewLauncherReviewers(input), steps: [...readReviewLauncherSteps(input)],
+                reviewers: readReviewLauncherReviewers(input), steps: readReviewLauncherSteps(input).filter(isStartedReviewStep),
             }) : null;
             if (reviewStart && reviewProjectKey) {
                 const memory = readAcceptedReviewOptionMemory(input, reviewStart, resolveReviewProfile);

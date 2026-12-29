@@ -470,7 +470,8 @@ async function mount(props: Partial<React.ComponentProps<typeof SessionInteracti
         createNodeMock: (element) => element.type === 'TextInput' || element.type === 'textarea' || element.type === 'HappierComposerInput'
             ? { focus: platform.focus, blur: vi.fn(), setNativeProps: vi.fn(), setSelection: vi.fn(), setTextAndSelection: vi.fn(),
                 setDropCaret: vi.fn(), offsetAtPoint: vi.fn(async () => null),
-                measureInWindow: callback => callback(0, 0, 300, 40) } satisfies NativeComposerInputHandle & { setNativeProps: () => void }
+                measureInWindow: callback => callback(0, 0, 300, 40) } satisfies NativeComposerInputHandle & { setNativeProps: () => void;
+                    measureInWindow: (callback: (x: number, y: number, width: number, height: number) => void) => void }
             : null,
     });
     await settle();
@@ -4055,7 +4056,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             expect.objectContaining({ title: 'Code' }),
             expect.objectContaining({ title: 'Work' }),
         ])));
-        const work = menu().props.items.find((item: { title: string }) => item.title === 'Work');
+        const work = menu().props.items.find((item: { title: string }) => item.title === 'Work')!;
         await act(async () => menu().props.onSelect(work.id));
         await waitFor(() => {
             const stored = getSessionDraftDocumentField(getSessionDraftSnapshot(

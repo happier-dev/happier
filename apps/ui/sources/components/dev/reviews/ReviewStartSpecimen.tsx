@@ -205,10 +205,6 @@ const SCENES: Readonly<Record<string, readonly ReviewDraftStep[]>> = {
     },
     { kind: 'review', reviewers: pick('mika'), instructions: '' },
   ],
-  'shared-checkers': [
-    { kind: 'review', reviewers: pick('deepsec'), instructions: '' },
-    { kind: 'verify', reviewers: pick('claude', 'codex'), instructions: '', shareFindings: true },
-  ],
   'count-stopped': [{ kind: 'review', reviewers: pick('deepsec'), instructions: '' }],
   'count-error': [{ kind: 'review', reviewers: pick('deepsec'), instructions: '' }],
   'option-defaults': [{ kind: 'review', reviewers: pick('deepsec'), instructions: '' }],

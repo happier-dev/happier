@@ -24,13 +24,18 @@ export function isReviewTryItStep(step: ReviewDraftStep): step is ReviewTryItSte
   return step.kind === 'try';
 }
 
+/** A step as a started Review holds it: a Try it step names its app by then. */
+export function isStartedReviewStep(step: ReviewDraftStep): step is ReviewStepV1 {
+  return !isReviewTryItStep(step) || step.tryIt.app !== undefined;
+}
+
 export function createReviewTryItStep(): ReviewTryItStep {
   return { kind: 'try', reviewers: [], instructions: '', tryIt: { targets: [sizeTarget(REVIEW_TRY_IT_DEFAULT_SIZE)] } };
 }
 
 /** A tester takes every target of its step unless it names its own. */
 const targetIdsOf = (step: ReviewTryItStep, tester: ReviewReviewerSelectionV1 | undefined): readonly string[] =>
-  (tester && 'targetIds' in tester ? tester.targetIds : undefined) ?? step.tryIt.targets.map(target => target.targetId);
+  (tester && tester.kind !== 'person' ? tester.targetIds as readonly string[] | undefined : undefined) ?? step.tryIt.targets.map(target => target.targetId);
 
 /** The browser sizes one tester tries the app in. */
 export function readReviewTesterSizes(step: ReviewTryItStep, testerIndex: number): readonly ReviewTryItSizeId[] {
@@ -40,8 +45,7 @@ export function readReviewTesterSizes(step: ReviewTryItStep, testerIndex: number
 /** The same participant without its place among a Try it step's targets. */
 export function withoutReviewTesterTargets(tester: ReviewReviewerSelectionV1): ReviewReviewerSelectionV1 {
   if (!('targetIds' in tester)) return tester;
-  const rest = Object.assign({}, tester);
-  delete rest.targetIds;
+  const { targetIds: _targetIds, ...rest } = tester;
   return rest;
 }
 

@@ -25,7 +25,7 @@ export const ReviewTryItServices = React.memo(function ReviewTryItServices(props
 }>) {
     const { localServicesArm } = useLocalServicePresentationFeatures(props.serverId);
     const feeds = useLocalServiceLiveFeeds({ available: localServicesArm === 'available', machineId: props.machineId,
-        serverId: props.serverId, sessionId: props.sessionId, workspaceRoot: props.directory, scope: 'workspace' });
+        serverId: props.serverId, sessionId: props.sessionId ?? undefined, workspaceRoot: props.directory, scope: 'workspace' });
     const inventoryRows = selectLocalServiceInventoryPresentationRows(feeds.inventoryState);
     const encoded = React.useMemo(() => {
         const found = new Map<string, string | null>();
