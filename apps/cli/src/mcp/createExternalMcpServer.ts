@@ -14,6 +14,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import type { ExternalActionTargetV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readExternalActionSessionSelectionV1 } from '@happier-dev/protocol/actions/externalActionTargetSelectors';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { workflowActionAddressesRepositoryV1 } from '@happier-dev/protocol/workflows/actionsV1';
@@ -358,7 +359,7 @@ export function createExternalMcpServer(params: Readonly<{
             // A linked Session's source daemon owns the Agent source-key resolver. A read that names only the Machine goes to that Machine.
             const linkedSourceSession = builtInActionId.success && builtInSpec?.originalExecution?.sessionReceiver === 'linked_source_machine'
               && (executionPlacement !== 'machine' || context?.externalActionTarget?.kind === 'session'
-                || readExternalActionSessionSelectionV1(builtInActionId.data, input).kind !== 'none');
+                || readExternalActionSessionSelectionV1(builtInActionId.data, readRecord(input)).kind !== 'none');
             const workflowActionId = WorkflowActionIdV1Schema.safeParse(actionId);
             const repositoryWorkflow = workflowActionId.success && workflowActionAddressesRepositoryV1(workflowActionId.data, input);
             const controlControllerTarget = await resolveManagedControlControllerTarget({ actionId, rawInput: input,
