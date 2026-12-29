@@ -2308,7 +2308,8 @@ describe('local voice engine agent behavior', () => {
 
             const openRequest = `Open the Session named ${destinationTitle}.`;
             startTurnRpc.mockResolvedValueOnce({ streamId: 'stream-1' });
-            readTurnRpc.mockResolvedValueOnce(createTurnReadReply({ assistantText: '', actions: [attachVoiceAgentActionEffectId({
+            const narration = 'I will look up that Session.';
+            readTurnRpc.mockResolvedValueOnce(createTurnReadReply({ assistantText: narration, actions: [attachVoiceAgentActionEffectId({
                 t: 'openSession', args: { sessionTitle: destinationTitle },
             }, 'open-visit-r-destination')] }));
             const openResult = createDeferred<unknown>();
@@ -2321,8 +2322,17 @@ describe('local voice engine agent behavior', () => {
             });
             await vi.waitFor(() => expect(lifecycle.getSnapshot().canCommitInput).toBe(true));
             const metadataReadsBeforeOpen = localVoiceMetadataHttpObserver.mock.calls.length;
+            const playback = localVoiceSpeechOutputBoundary.holdNextPlayback('device');
             emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript: openRequest, confidence: 0.9 }] });
-            await lifecycle.commitInput(control);
+            const commit = lifecycle.commitInput(control);
+            try {
+                await playback.started;
+                expect(expoSpeechSpeak).toHaveBeenLastCalledWith(narration, expect.any(Object));
+                await vi.waitFor(() => expect(routerNavigate).toHaveBeenCalled(), { timeout: 1_000 });
+            } finally {
+                playback();
+                await commit;
+            }
             expect(await openResult.promise).toMatchObject({ toolResults: [{
                 t: 'openSession', result: { ok: true, sessionId: destinationId },
             }] });

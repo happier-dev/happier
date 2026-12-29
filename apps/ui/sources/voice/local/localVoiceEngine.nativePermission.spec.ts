@@ -13,6 +13,7 @@ import {
   applyLocalVoiceSessionAgentState,
   readLocalVoiceHttpRequests, setLocalVoiceHttpResponder, localVoiceSpeechOutputBoundary, flushMicrotasks,
   emitSpeechRecEvent, setPlatformOs, speechRecStart, speechRecStop,
+  emitAudioStreamEvent, LOCAL_VOICE_STT_PACK_ID, sherpaStreamingFinish, sherpaStreamingPushFrame,
 } from './localVoiceEngine.testHarness';
 
 const createMicVad = vi.hoisted(() => vi.fn(async () => ({ start() {}, pause() {} })));
@@ -61,6 +62,7 @@ describe('native Voice permission input', () => {
 
   it.each<{
     answer: string;
+    sherpa?: 'empty' | 'final';
     offeredRule?: boolean;
     choiceId?: string;
     readback?: string;
@@ -84,6 +86,8 @@ describe('native Voice permission input', () => {
     };
   }>([
     { answer: 'Yes', offeredRule: false, choiceId: 'accept' },
+    { answer: 'Yes', sherpa: 'empty' },
+    { answer: 'Yes', sherpa: 'final', choiceId: 'accept' },
     { answer: 'Yes, this once', offeredRule: true, choiceId: 'accept' },
     { answer: 'For this Session', offeredRule: true, choiceId: 'acceptForSession', readback: 'Allowed for this session.' },
     { answer: 'Always allow', offeredRule: true, choiceId: 'execpolicy:2', readback: 'Saved for future requests.', rule: 'printf saved-prefix' },
@@ -112,8 +116,8 @@ describe('native Voice permission input', () => {
     { answer: 'Yes', choiceId: 'accept', browser: { label: 'after a cough', assets: true, cough: true } },
     { answer: 'Yes', choiceId: 'accept', browser: { label: 'hands-free without VAD assets' } },
     { answer: 'Yes', choiceId: 'accept', browser: { label: 'tap to talk with VAD assets', assets: true, manual: true, end: true } },
-  ])('handles device recognition of $answer ($retainedAgent, lasting offer: $offeredRule, $browser.label)', async ({
-    answer, offeredRule, choiceId, readback, rule, shareDetails = true, retainedAgent, retainedResponse, browser,
+  ])('handles device recognition of $answer ($retainedAgent, lasting offer: $offeredRule, $browser.label, Sherpa: $sherpa)', async ({
+    answer, sherpa, offeredRule, choiceId, readback, rule, shareDetails = true, retainedAgent, retainedResponse, browser,
   }) => {
     const storage = await getStorage();
     const { settings, sessions } = storage.getState();
@@ -131,7 +135,9 @@ describe('native Voice permission input', () => {
       providers: { ...settings.voice.providers, local_conversation: { schemaVersion: 1,
         config: { ...config, conversationMode: 'agent', agent: { ...config.agent, prewarmOnConnect: false },
           handsFree: { ...config.handsFree, enabled: !!browser && !browser.manual },
-          stt: { ...config.stt, provider: 'device' }, tts: { ...config.tts, provider: 'device', autoSpeakReplies: true,
+          stt: { ...config.stt, provider: sherpa ? 'local_neural' : 'device',
+            ...(sherpa ? { localNeural: { assetId: LOCAL_VOICE_STT_PACK_ID, language: 'en', execution: 'device' } } : {}),
+          }, tts: { ...config.tts, provider: 'device', autoSpeakReplies: true,
             bargeInEnabled: browser?.interruptions ?? false } } } },
     } } });
     speechRecStart.mockImplementation(() => emitSpeechRecEvent('audiostart'));
@@ -235,7 +241,14 @@ describe('native Voice permission input', () => {
         if (browser.interim) emitSpeechRecEvent('result', { isFinal: false, results: [{ transcript: 'Yes', confidence: 0.9 }] });
         if (timings) await new Promise(resolve => setTimeout(resolve, timings.finalMs));
       }
-      hear(answer);
+      if (sherpa) {
+        sherpaStreamingPushFrame.mockResolvedValueOnce({ text: answer, isEndpoint: false });
+        sherpaStreamingFinish.mockResolvedValueOnce({ status: 'finalized', text: sherpa === 'final' ? answer : '' });
+        emitAudioStreamEvent('audioFrame', { streamId: 'audio-stream-1', pcm16leBase64: 'AA==', sampleRate: 16_000, channels: 1 });
+        await waitForLocalVoiceBoundaryEvent('native-frame');
+      } else {
+        hear(answer);
+      }
       if (browser?.finishAfterSpeech) playback();
       if (browser?.end) emitSpeechRecEvent('end');
       if (browser?.early) {
@@ -250,6 +263,7 @@ describe('native Voice permission input', () => {
       } else {
         await vi.waitFor(() => expect(permissionCalls()).toHaveLength(1), { timeout: 7_000 });
       }
+      if (sherpa) expect(sherpaStreamingFinish).toHaveBeenCalledTimes(1);
       const acknowledgement = expoSpeechSpeak.mock.calls.at(-1)?.[0];
       if (readback) expect(acknowledgement).toContain(readback);
       if (rule) expect(acknowledgement).toContain(rule);
@@ -265,7 +279,7 @@ describe('native Voice permission input', () => {
       }
       expect(permissionCalls()).toEqual([expect.objectContaining({ sessionId: requestSessionId,
         payload: expect.objectContaining({ id: 'terminal-request', nativeChoice: { requirementId: choices.requirementId, choiceId } }) })]);
-      if (answer !== 'Yes' || browser) return;
+      if (answer !== 'Yes' || browser || sherpa) return;
       await listening();
       hear(answer);
       const repeated = commit();

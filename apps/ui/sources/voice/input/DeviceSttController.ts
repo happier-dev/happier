@@ -245,7 +245,7 @@ export function createDeviceSttController(deps: CreateDeviceSttControllerDeps): 
     }
   };
 
-  const start = async ({ capturePurpose = 'dictation', micSession, sink, signal }: SttStartParams) => {
+  const start = async ({ capturePurpose = 'dictation', handsFree, micSession, sink, signal }: SttStartParams) => {
     if (signal?.aborted) {
       completedResult = {
         error: createVoiceMachineError({ kind: 'turn_aborted', reason: 'turn_aborted' }),
@@ -567,6 +567,15 @@ export function createDeviceSttController(deps: CreateDeviceSttControllerDeps): 
       }));
     };
 
+    const continuous = resolveDeviceContinuousRecognition({ platformOs, isDomRuntime: dom });
+    const rearmAfterFinal = handsFree && !continuous;
+    let segmentCountAtRecognizerStart = 0;
+    const markCaptureEnded = () => {
+      nextHandle.captureEnded = true;
+      nextHandle.resolveCaptureEnd();
+      unretiredCaptures.delete(nextHandle);
+    };
+
     nextHandle.subscriptions.push(
       ExpoSpeechRecognitionModule.addListener('audiostart', () => {
         if (!acceptsRecognizerEvent()) return;
@@ -615,9 +624,7 @@ export function createDeviceSttController(deps: CreateDeviceSttControllerDeps): 
       ExpoSpeechRecognitionModule.addListener('end', () => {
         // Native end follows audio-engine teardown; logical abort can finish
         // earlier. Keep this acknowledgement until physical input retires.
-        nextHandle.captureEnded = true;
-        nextHandle.resolveCaptureEnd();
-        unretiredCaptures.delete(nextHandle);
+        markCaptureEnded();
         if (!acceptsRecognizerEvent()) {
           removeRecognizerSubscriptions(nextHandle);
           return;
@@ -626,6 +633,16 @@ export function createDeviceSttController(deps: CreateDeviceSttControllerDeps): 
           nextHandle.recognizerState = 'muted';
           settleMuteTransition(nextHandle, { status: 'resolved' });
           return;
+        }
+        // Keep the same turn and endpoint window across single-utterance recognizers.
+        if (rearmAfterFinal && !nextHandle.recognizerStopRequested && !nextHandle.desiredMuted
+          && nextHandle.finalSegments.length > segmentCountAtRecognizerStart) {
+          try {
+            startCapture();
+            return;
+          } catch {
+            // The committed words can still reach the existing endpoint.
+          }
         }
         nextHandle.acceptsRecognizerEvents = false;
         let shouldPublishTerminalFailure = false;
@@ -660,10 +677,15 @@ export function createDeviceSttController(deps: CreateDeviceSttControllerDeps): 
           settleMuteTransition(nextHandle, { status: 'resolved' });
           return;
         }
-        nextHandle.acceptsRecognizerEvents = false;
         const reason = normalizeNonEmptyString(event?.error) ?? 'device_stt_error';
-        resolveSpeechCandidateFalseAlarm();
         const finalText = committedTranscript();
+        if (rearmAfterFinal && !nextHandle.recognizerStopRequested && finalText
+          && isEmptyRecognitionTerminalReason(reason)) {
+          // A silent continuation still leaves the earlier final and its endpoint window.
+          return;
+        }
+        nextHandle.acceptsRecognizerEvents = false;
+        resolveSpeechCandidateFalseAlarm();
         const providerError = createVoiceMachineError({
           kind: resolveRecognizerErrorKind(reason, !usesProviderManagedNativeCapture),
           reason,
@@ -740,13 +762,19 @@ export function createDeviceSttController(deps: CreateDeviceSttControllerDeps): 
       ...(language ? { lang: language } : {}),
       interimResults: true,
       maxAlternatives: 1,
-      continuous: resolveDeviceContinuousRecognition({ platformOs, isDomRuntime: dom }),
+      continuous,
     } as any;
     const startCapture = () => {
+      segmentCountAtRecognizerStart = nextHandle.finalSegments.length;
       nextHandle.captureEnded = false;
       nextHandle.captureEndPromise = new Promise<void>(resolve => { nextHandle.resolveCaptureEnd = resolve; });
       unretiredCaptures.add(nextHandle);
-      ExpoSpeechRecognitionModule.start(recognizerStartOptions);
+      try {
+        ExpoSpeechRecognitionModule.start(recognizerStartOptions);
+      } catch (error) {
+        markCaptureEnded();
+        throw error;
+      }
     };
     nextHandle.startRecognizer = () => {
       if (

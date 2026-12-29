@@ -36,6 +36,7 @@ vi.mock('react-native', async () => {
       get OS() {
         return platformOsMock.value;
       },
+      Version: 32,
     },
   });
 });
@@ -376,6 +377,48 @@ describe('createDeviceSttController', () => {
       }));
     },
   );
+
+  it.each(['web', 'android'])('rearms %s after natural end and sends a last-second correction in one turn', async (platform) => {
+    platformOsMock.value = platform;
+    vi.useFakeTimers();
+    const onEndpointSignal = vi.fn();
+    const { createDeviceSttController } = await import('./DeviceSttController');
+    const controller = createDeviceSttController({
+      getSettings: () => baseSettings(true, null),
+      onEndpointSignal,
+    });
+    let listening = false;
+    start.mockImplementation(() => { listening = true; });
+    stop.mockImplementation(() => {
+      listening = false;
+      listeners.end?.({});
+    });
+    try {
+      await controller.start({ micSession: createMicSession(), sink: createSink(), handsFree: true });
+
+      expect(start).toHaveBeenLastCalledWith(expect.objectContaining({ continuous: false }));
+      listeners.result?.({ results: [{ transcript: 'Cedar' }], isFinal: true });
+      listening = false;
+      listeners.end?.({});
+      await vi.advanceTimersByTimeAsync(VOICE_HANDS_FREE_ENDPOINTING_DEFAULTS.silenceMs - 1_000);
+      expect(listening).toBe(true);
+      listeners.speechstart?.({});
+      listeners.result?.({ results: [{ transcript: 'no, Willow' }], isFinal: true });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(onEndpointSignal).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(VOICE_HANDS_FREE_ENDPOINTING_DEFAULTS.silenceMs - 1_000);
+      expect(onEndpointSignal).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        source: 'heuristic', transcript: 'Cedar no, Willow',
+      }));
+      await expect(controller.stop()).resolves.toEqual({ finalText: 'Cedar no, Willow' });
+      expect(start).toHaveBeenCalledTimes(2);
+    } finally {
+      await controller.stop();
+      start.mockReset();
+      stop.mockReset();
+      vi.useRealTimers();
+    }
+  });
 
   it('uses web VAD as the primary endpoint while its session is active', async () => {
     vi.useFakeTimers();

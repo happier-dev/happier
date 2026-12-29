@@ -510,6 +510,7 @@ async function dispatchVoiceTextTurn(
           streamedReadout = null;
           speakHandle = null;
           clearStreamingStopper();
+          noteAssistantFinal(null);
         }
       };
 
@@ -561,12 +562,14 @@ async function dispatchVoiceTextTurn(
         if (finalAccepted && !canonicalTurnFinalized) {
           canonicalTurnFinalized = true;
           if (!uiOwnsTranscriptProjection) nativeAnswerTurnId = event.turnId;
-          noteAssistantFinal(nativeAnswerTurnId);
-          try {
-            await finalizeStreamedTurn();
-          } finally {
-            // Its words are over: speech during the next step interrupts something else.
-            noteAssistantFinal(null);
+          if (speakHandle) {
+            noteAssistantFinal(nativeAnswerTurnId);
+            // Required readouts must settle before the stream hands off its Actions.
+            if (pendingReadoutAtStreamStart?.size || streamedReadout?.size) {
+              await finalizeStreamedTurn();
+            } else {
+              await params.waitForPendingReadout?.();
+            }
           }
         }
       };
@@ -583,7 +586,10 @@ async function dispatchVoiceTextTurn(
           return false;
         }
         if (readout) await finalizeStreamedTurn();
-        if (!readout && streamingSpeechEnabled && currentOutputTurnId && canonicalTurnFinalized) return false;
+        if (!readout && streamingSpeechEnabled && currentOutputTurnId && canonicalTurnFinalized) {
+          await finalizeStreamedTurn();
+          return false;
+        }
         if (!readout) noteAssistantFinal(assistantEntryId);
         if (!readout && streamingSpeechEnabled && currentOutputTurnId) {
           if (queuedChunkCount === 0) {
@@ -689,6 +695,7 @@ async function dispatchVoiceTextTurn(
           appendSyntheticToolResultNotes(toolResults);
         },
       });
+      await finalizeStreamedTurn();
       return;
     } catch (error) {
       // Queue/remote cancellation after a playback fault cannot erase its cause.
