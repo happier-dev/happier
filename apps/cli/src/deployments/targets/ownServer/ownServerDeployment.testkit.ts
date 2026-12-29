@@ -901,6 +901,10 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
         writeOperation(started.output);
     }
     process.exitCode = started.exitCode;
+} else if (args[0] === 'exec' && args[2] === '/bin/sh' && args[3] === '-c'
+    && args[5] === 'happier-stop' && state.commandOutcome?.stopWithoutShell) {
+    process.stderr.write('exec: "/bin/sh": executable file not found');
+    process.exitCode = 127;
 } else if (directServiceCommand || (args[0] === 'compose' && (args.includes('exec') || args.includes('run')))) {
     const mode = args.includes('exec') ? 'exec' : 'run';
     const offset = args.indexOf(mode);
@@ -1456,6 +1460,7 @@ else throw new Error('fixture_unexpected_docker_command:' + JSON.stringify(args)
         },
         async setCommandOutcome(outcome: Readonly<{ stdout?: string; stderr?: string; exitCode?: number; environmentKey?: string; hold?: boolean;
             loseExitAcknowledgement?: boolean;
+            stopWithoutShell?: boolean;
             expectedEnvironmentValue?: string;
             expectedRunImageConfigDigest?: string;
             expectedServiceValues?: Readonly<{ environment?: Readonly<Record<string, string>>; labels?: Readonly<Record<string, string>>;
