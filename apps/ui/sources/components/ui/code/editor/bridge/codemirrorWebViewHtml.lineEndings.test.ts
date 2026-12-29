@@ -279,7 +279,7 @@ describe('native CodeMirror WebView line endings', () => {
             const screen = await renderScreen(React.createElement(
                 KeyboardShortcutProvider,
                 { handlers: {} },
-                React.createElement(PluginSurfaceFocusEligibilityProvider, { active: true }, React.createElement(FileEditor)),
+                React.createElement(PluginSurfaceFocusEligibilityProvider, { active: true, children: React.createElement(FileEditor) }),
             ));
             try {
                 expect(editorRef.current?.find?.presentation).toBe('shared');

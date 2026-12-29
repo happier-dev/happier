@@ -2,7 +2,7 @@ import { MARKDOWN_FILE_EXTENSIONS } from '@happier-dev/protocol/machines/fileLan
 
 import type { RepositoryDirectoryEntry } from '@/sync/domains/input/repositoryDirectoryEntries';
 
-export function findProjectReadmeEntry<T extends Pick<RepositoryDirectoryEntry, 'name' | 'type'>>(entries: readonly T[]): T | undefined {
+export function findProjectReadmeEntry<T extends Readonly<{ name: string; type: string }>>(entries: readonly T[]): T | undefined {
     return entries.find(entry => {
         if (entry.type !== 'file') return false;
         const [basename, extension, extra] = entry.name.toLowerCase().split('.');
