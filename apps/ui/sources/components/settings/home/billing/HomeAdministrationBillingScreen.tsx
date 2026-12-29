@@ -21,6 +21,8 @@ import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { CollectionRows } from '@/components/ui/lists/collection/CollectionList';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
+import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
@@ -473,7 +475,13 @@ const BillingQueueRow = React.memo(function BillingQueueRow(
         testID={`home-billing-state:${row.accountId}`}
       />
     );
-  const resyncs = homeBillingIssueResyncs(issue);
+  const resync = homeBillingIssueResyncs(issue) ? {
+    id: `home-billing-resync:${row.accountId}`,
+    title: t('homeGovernance.billing.queue.resync'),
+    icon: 'arrows-clockwise',
+    disabled: !props.actionsAvailable || props.resyncing,
+    onPress: () => props.onResync(row.accountId),
+  } satisfies ItemAction : null;
   return (
     <Item
       testID={`home-billing-row:${row.accountId}`}
@@ -487,28 +495,34 @@ const BillingQueueRow = React.memo(function BillingQueueRow(
       }
       subtitle={homeBillingQueueSubtitle(row, props.plans, props.locale, issue)}
       subtitleLines={2}
-      {...(props.narrow
-        ? state
-          ? { bottomElement: state, bottomElementInset: 'text' as const }
-          : {}
-        : {
-            rightElement: (
-              <View style={styles.trailing}>
-                {state}
-                {resyncs ? (
-                  <RoundButton
-                    size="small"
-                    display="secondary"
-                    title={t('homeGovernance.billing.queue.resync')}
-                    testID={`home-billing-resync:${row.accountId}`}
-                    loading={props.resyncing}
-                    disabled={!props.actionsAvailable || props.resyncing}
-                    onPress={() => props.onResync(row.accountId)}
-                  />
-                ) : null}
-              </View>
-            ),
-          })}
+      bottomElement={props.narrow ? state : null}
+      bottomElementInset="text"
+      rightElementOutsidePressable={props.narrow && resync !== null}
+      rightElement={props.narrow
+        ? resync && (
+          <ItemRowActions
+            title={person.name}
+            actions={[resync]}
+            overflowOnly
+            overflowTriggerTestID={`home-billing-row-more:${row.accountId}`}
+          />
+        )
+        : (
+          <View style={styles.trailing}>
+            {state}
+            {resync ? (
+              <RoundButton
+                size="small"
+                display="secondary"
+                title={resync.title}
+                testID={resync.id}
+                loading={props.resyncing}
+                disabled={resync.disabled}
+                onPress={resync.onPress}
+              />
+            ) : null}
+          </View>
+        )}
       keepChevronWithRightElement
       onPress={() => props.onOpen(row.accountId)}
     />
