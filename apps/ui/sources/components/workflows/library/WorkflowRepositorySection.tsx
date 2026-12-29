@@ -16,7 +16,6 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createRepositoryWorkflowEditorRoute } from '@/sync/domains/workflows/workflowRepositoryEditorSeed';
-import type { RepositoryWorkflowRow } from '@/sync/domains/workflows/workflowRepositoryActions';
 import { isWorkflowProjectTarget, resolveWorkflowProjectWorkspaceRefId, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
 import { useIsMachineListSettled, useMachineListForServerSelection, useServerScopedMachine } from '@/sync/store/hooks';
@@ -30,29 +29,29 @@ import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { WorkflowProjectTargetControl } from '../editor/WorkflowProjectTargetControl';
-import { repositoryWorkflowStatus, repositoryWorkflowTitle } from '../presentation/repositoryWorkflowPresentation';
+import { repositoryWorkflowStatus } from '../presentation/repositoryWorkflowPresentation';
 import { resolveWorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
-import { useRepositoryWorkflowCatalog } from './useRepositoryWorkflowCatalog';
+import { useRepositoryWorkflowCatalog, type RepositoryWorkflowCatalogRow } from './useRepositoryWorkflowCatalog';
 
 const COMPLETE = { kind: 'complete' } as const;
 const passThroughPageScroller = (children: React.ReactNode) => children;
-const rowKey = (row: RepositoryWorkflowRow) => row.workflow;
+const rowKey = (row: RepositoryWorkflowCatalogRow) => row.workflow;
 
 /** Only a file that needs the person speaks (review, a change since approval, invalid YAML); a trusted file stays quiet. */
-const speaks = (row: RepositoryWorkflowRow) => row.status !== 'available' || row.consent !== 'trusted';
+const speaks = (row: RepositoryWorkflowCatalogRow) => row.status !== 'available' || row.consent !== 'trusted';
 
-const anatomy: CollectionAnatomy<RepositoryWorkflowRow> = {
+const anatomy: CollectionAnatomy<RepositoryWorkflowCatalogRow> = {
     rowRole: 'catalogRow',
     // Every file would repeat the same mark, so none draws one and the names start on the sheet's text edge, as the
     // Library rows above do.
     glyph: () => null,
     loadingGlyph: false,
-    title: row => repositoryWorkflowTitle(row.path),
-    description: row => row.path,
+    title: row => row.displayTitle,
+    description: row => row.duplicateTitleFile ?? null,
     descriptionLines: 1,
     reason: row => speaks(row) ? repositoryWorkflowStatus(row) : null,
     listFact: row => speaks(row) ? null : repositoryWorkflowStatus(row),
-    accessibilityLabel: row => `${repositoryWorkflowTitle(row.path)} · ${repositoryWorkflowStatus(row)}`,
+    accessibilityLabel: row => [row.displayTitle, row.duplicateTitleFile, repositoryWorkflowStatus(row)].filter(Boolean).join(' · '),
     testID: row => `workflow-repository-row:${row.workflow}`,
     columnTitles: { title: t('workflows.destination.columns.workflow') },
 };
@@ -133,14 +132,15 @@ export function WorkflowRepositorySection(props: Readonly<{
             source: { kind: 'folder', path: checkout.directory }, materialization: { kind: 'attach' } } }), { tag: 'workflows.repository.addProject' });
     };
     const catalog = useRepositoryWorkflowCatalog(project, props.lifetime, presented);
-    const rows = React.useMemo(() => props.needle ? catalog.rows.filter(row => row.path.toLowerCase().includes(props.needle)) : catalog.rows,
+    const rows = React.useMemo(() => props.needle ? catalog.rows.filter(row =>
+        row.displayTitle.toLowerCase().includes(props.needle) || row.path.toLowerCase().includes(props.needle)) : catalog.rows,
         [catalog.rows, props.needle]);
     const open = React.useCallback((workflow: string | null) => {
         if (workflow && project && props.lifetime?.isCurrent()) {
             router.push(createRepositoryWorkflowEditorRoute({ project, workflow }, props.lifetime) as never);
         }
     }, [project, props.lifetime, router]);
-    const model = useHappierCollection<RepositoryWorkflowRow>({ items: rows, keyOf: rowKey,
+    const model = useHappierCollection<RepositoryWorkflowCatalogRow>({ items: rows, keyOf: rowKey,
         window: COMPLETE, openKey: null, onOpenChange: open });
     if (props.needle && rows.length === 0) return null;
     const problem = catalog.failure ? resolveWorkflowProblemPresentation(catalog.failure) : null;

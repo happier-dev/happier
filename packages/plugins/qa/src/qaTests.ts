@@ -22,6 +22,7 @@ export type QaTest = Readonly<{
     project: Readonly<{ key: string; label: string }> | null;
     /** The file it is kept in. */
     path?: string;
+    duplicateTitleFile?: string;
     open: QaOpen;
     /** Absent while nothing is known about its Runs. */
     status?: QaStatus;
@@ -92,14 +93,22 @@ export function listQaTests(overview: QaOverview): readonly QaTest[] {
             ...(failedTests.length === 0 ? {} : { failedTests }),
         };
     });
-    const repository = (overview.projects?.value ?? []).flatMap(project =>
-        (overview.tests.get(project.key)?.value?.definitions ?? []).map((definition): QaTest => ({
-            key: `project:${project.key}:${definition.workflow}`, purpose: definition.purpose,
-            title: fileTitle(definition.path), path: definition.path,
+    const repository = (overview.projects?.value ?? []).flatMap(project => {
+        const definitions = overview.tests.get(project.key)?.value?.definitions ?? [];
+        const titleCounts = new Map<string, number>();
+        for (const { title } of definitions) {
+            if (title !== undefined) titleCounts.set(title, (titleCounts.get(title) ?? 0) + 1);
+        }
+        return definitions.map(({ workflow, purpose, title, path, consent }): QaTest => ({
+            key: `project:${project.key}:${workflow}`, purpose,
+            title: title ?? fileTitle(path), path,
+            ...(title !== undefined && (titleCounts.get(title) ?? 0) > 1
+                ? { duplicateTitleFile: path.slice(path.lastIndexOf('/') + 1) } : {}),
             project: { key: project.key, label: project.label }, runBy: [],
-            open: { kind: 'repository', workflow: definition.workflow, workspaceId: project.workspaceId },
-            ...(definition.consent === 'trusted' ? {} : { consent: definition.consent }),
-        })));
+            open: { kind: 'repository', workflow, workspaceId: project.workspaceId },
+            ...(consent === 'trusted' ? {} : { consent }),
+        }));
+    });
     return [...saved, ...repository].sort(compareQaTests);
 }
 

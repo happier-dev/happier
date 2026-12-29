@@ -1541,7 +1541,7 @@ describe('requester credential disclosure at the human Action front door', () =>
         expect(result).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
     });
 
-    it.each(['Workflow library', 'mounted plugin'] as const)('shows an encrypted guest the saved review status of each repository Workflow in one list (%s)', async caller => {
+    it.each(['Workflow library', 'mounted plugin'] as const)('shows an encrypted guest the titles and saved review status of repository Workflows in one list (%s)', async caller => {
         await loadSyncSingletonForTests();
         const { mkdir, mkdtemp, rm, writeFile } = await import('node:fs/promises');
         const { tmpdir } = await import('node:os');
@@ -1577,7 +1577,8 @@ describe('requester credential disclosure at the human Action front door', () =>
         harness.answer(serverId, `${PROJECT_TRUST_ROUTE_V1}/list`, { body: { rows: [] } });
         const project = { serverId: homeId, projectId: folder.projectKey };
         const [reviewed, changed, neverReviewed] = ['.happier/workflows/approved.yaml', '.happier/workflows/changed.yaml', '.happier/workflows/unreviewed.yaml'] as const;
-        const yamlFor = (path: string) => `kind: happier.workflow\nversion: 1\ndefinition:\n  version: 1\n  blocks:\n    - { kind: wait, id: review, document: { text: '${path}', references: [], attachments: [] } }\n`;
+        const title = 'Review the revised checkout';
+        const yamlFor = (path: string) => `kind: happier.workflow\nversion: 1\n${path === changed ? `title: ${title}\n` : ''}definition:\n  version: 1\n  blocks:\n    - { kind: wait, id: review, document: { text: '${path}', references: [], attachments: [] } }\n`;
         await mkdir(join(rootPath, '.happier', 'workflows'), { recursive: true });
         await Promise.all([reviewed, changed, neverReviewed].map(path => writeFile(join(rootPath, path), yamlFor(path))));
         const digest = computeSha256HexDigest(yamlFor(reviewed));
@@ -1667,7 +1668,7 @@ describe('requester credential disclosure at the human Action front door', () =>
         })();
         expect(rows).toMatchObject([
             { path: reviewed, consent: 'trusted' },
-            { path: changed, consent: 'changed_since_approved' },
+            { path: changed, title, consent: 'changed_since_approved' },
             { path: neverReviewed, consent: 'review_required' },
         ]);
         expect(sent).toEqual([[]]);

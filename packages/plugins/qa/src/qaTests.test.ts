@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { nameOf } from './qaWords.js';
 import type { QaOverview } from './overview.js';
 import { readQaOverview, type QaHostApi } from './overview.js';
 import { answerQaRead, fileRow, LEDGER_AND_STORE, projectRow } from './qaFixtures.testSupport.js';
@@ -25,6 +26,26 @@ describe('QA tests', () => {
             'Send an invoice to two people', 'Import last year’s invoices',
             'add-to-cart', 'before-a-release', 'export-as-csv', 'pay-with-a-saved-card', 'rename-a-saved-filter', 'undo-a-payment',
         ]);
+    });
+
+    it('finds authored titles and file names and disambiguates only within a project', async () => {
+        const title = 'Undo a payment';
+        const file = (name: string) => fileRow(name, 'test', { title });
+        const tests = listQaTests(await overviewOf({
+            projects: LEDGER_AND_STORE.projects,
+            files: {
+                '/work/ledger': [file('refund-card'), file('refund-cash'), fileRow('settle-invoice', 'test')],
+                '/work/storefront': [file('order-refund')],
+            },
+        }));
+        const matches = (query: string) => tests.filter(compileQaTestMatch(query, {}));
+        const name = (test: (typeof tests)[number]) => nameOf((_key, fallback) => fallback, test);
+        expect(matches('UNDO A PAYMENT').map(name).sort()).toEqual([
+            'Undo a payment', 'Undo a payment · refund-card.yaml', 'Undo a payment · refund-cash.yaml',
+        ]);
+        expect(matches('refund-cash').map(name)).toEqual(['Undo a payment · refund-cash.yaml']);
+        expect(matches('order-refund').map(name)).toEqual(['Undo a payment']);
+        expect(matches('settle-invoice').map(name)).toEqual(['settle-invoice']);
     });
 
     it('asks for the person once when a suite failed only through a test that asks itself', async () => {

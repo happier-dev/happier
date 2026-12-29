@@ -26,6 +26,7 @@ export function resultWords(t: QaTranslate, test: QaTest): string | null {
 
 /** A saved test whose name can't be read here still has a row to open. */
 export function nameOf(t: QaTranslate, test: QaTest): string {
+    if (test.duplicateTitleFile !== undefined) return `${test.title} · ${test.duplicateTitleFile}`;
     return test.title || t('plugins.qa.untitled', 'Untitled test');
 }
 

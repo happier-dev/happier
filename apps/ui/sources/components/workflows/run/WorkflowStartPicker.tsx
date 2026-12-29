@@ -20,7 +20,7 @@ import { workflowProjectTargetFromCheckout } from '@/sync/domains/workflows/work
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useWorkflowDefinitionLibrary, type WorkflowLibraryDefinition } from '../library/workflowLibraryReads';
 import { useRepositoryWorkflowCatalog } from '../library/useRepositoryWorkflowCatalog';
-import { repositoryWorkflowStatus, repositoryWorkflowTitle } from '../presentation/repositoryWorkflowPresentation';
+import { repositoryWorkflowStatus } from '../presentation/repositoryWorkflowPresentation';
 import { formatWorkflowDefinitionContentUnavailableReason, formatWorkflowDefinitionLibraryTitle, resolveWorkflowProblemPresentation, resolveWorkflowRepositoryCheckoutProblem } from '../presentation/workflowProblemPresentation';
 import {
     listWorkflowPersonInputs,
@@ -282,8 +282,9 @@ export function WorkflowStartPicker(props: WorkflowStartPickerProps): React.Reac
                 detailContent: () => <WorkflowStartPreview selection={entry} />,
             })) },
             ...(repositoryProject ? [{ kind: 'static' as const, id: 'repository', title: t('workflows.destination.repository.title'),
-                options: repository.rows.map(row => ({ id: row.workflow, label: repositoryWorkflowTitle(row.path),
-                    subtitle: `${row.path} · ${repositoryWorkflowStatus(row)}`, testID: `workflow-choice:${row.workflow}`,
+                options: repository.rows.map(row => ({ id: row.workflow, label: row.displayTitle, searchText: row.path,
+                    subtitle: [row.duplicateTitleFile, repositoryWorkflowStatus(row)].filter(Boolean).join(' · '),
+                    testID: `workflow-choice:${row.workflow}`,
                     disabled: row.status !== 'available' })) }] : []),
         ],
     }), [accountLifetime, asks, builtinSelections, library.definitions, libraryPhase, pluginSelections, props.hasOriginSession,
@@ -300,7 +301,7 @@ export function WorkflowStartPicker(props: WorkflowStartPickerProps): React.Reac
                     ?? pluginSelections.find((entry) => entry.id === id);
                 const repo = repository.rows.find(row => row.workflow === id && row.status === 'available');
                 const repositoryReference: WorkflowStartReference | null = repo && repositoryProject && repositoryLifetime?.isCurrent()
-                    ? { name: repositoryWorkflowTitle(repo.path), source: { kind: 'repo', workflow: repo.workflow }, repositoryProject } : null;
+                    ? { name: repo.displayTitle, source: { kind: 'repo', workflow: repo.workflow }, repositoryProject } : null;
                 const header = selection ? undefined : libraryRef.current.definitions.find((entry): entry is SavedWorkflowHeader =>
                     entry.definitionId === id && entry.contentStatus === 'available');
                 if (props.onSelectReference !== undefined) {

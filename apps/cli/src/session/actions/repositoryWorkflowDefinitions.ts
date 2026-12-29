@@ -145,7 +145,8 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
             entries[index] = 'failure' in file
               ? { workflow, path, status: 'invalid', failure: { ...file.failure, issues: [...file.failure.issues] } }
               : { workflow, path, status: 'available', digest: file.digest, consent: 'review_required',
-                ...(file.document.definition.purpose === undefined ? {} : { purpose: file.document.definition.purpose }) };
+                ...(file.document.definition.purpose === undefined ? {} : { purpose: file.document.definition.purpose }),
+                ...(file.document.title === undefined ? {} : { title: file.document.title }) };
           } catch (error) {
             context.signal?.throwIfAborted();
             entries[index] = { workflow, path, status: 'unavailable', errorCode: readActionErrorCodeV1(error) ?? 'source_unavailable' };

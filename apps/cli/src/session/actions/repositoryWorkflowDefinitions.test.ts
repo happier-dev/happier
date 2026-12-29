@@ -66,19 +66,29 @@ afterEach(async () => {
 describe('repository Workflow save', () => {
   const person = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
 
-  it('distinguishes tests, suites and ordinary Workflows in the checkout list', async () => {
+  it('lists authored titles and purposes alongside untitled and invalid Workflows', async () => {
     const { action, rootPath } = await fixture();
     await Promise.all(['test', 'suite'].map(purpose => writeFile(join(rootPath, `.happier/workflows/${purpose}.yaml`),
-      initial.replace('  blocks:', `  purpose: ${purpose}\n  blocks:`))));
+      initial.replace('definition:', `title: Checkout ${purpose}\ndefinition:`)
+        .replace('  blocks:', `  purpose: ${purpose}\n  blocks:`))));
+    const broken = '.happier/workflows/broken.yaml';
+    await writeFile(join(rootPath, broken), 'title: Incomplete\ndefinition: [');
     const result = await action('author', person)({ actionId: 'workflow.definition.list',
       input: { repositoryOnly: true }, context: person });
     expect(result).toMatchObject({ repoWorkflows: expect.arrayContaining([
       expect.objectContaining({ workflow, status: 'available' }),
-      expect.objectContaining({ workflow: 'repo:.happier/workflows/test.yaml', purpose: 'test', status: 'available' }),
-      expect.objectContaining({ workflow: 'repo:.happier/workflows/suite.yaml', purpose: 'suite', status: 'available' }),
+      expect.objectContaining({ workflow: 'repo:.happier/workflows/test.yaml', title: 'Checkout test', purpose: 'test', status: 'available' }),
+      expect.objectContaining({ workflow: 'repo:.happier/workflows/suite.yaml', title: 'Checkout suite', purpose: 'suite', status: 'available' }),
+      expect.objectContaining({ path: broken, status: 'invalid' }),
     ]) });
     expect(result).not.toMatchObject({ repoWorkflows: expect.arrayContaining([
       expect.objectContaining({ workflow, purpose: expect.anything() }),
+    ]) });
+    expect(result).not.toMatchObject({ repoWorkflows: expect.arrayContaining([
+      expect.objectContaining({ workflow, title: expect.anything() }),
+    ]) });
+    expect(result).not.toMatchObject({ repoWorkflows: expect.arrayContaining([
+      expect.objectContaining({ path: broken, title: expect.anything() }),
     ]) });
   });
 

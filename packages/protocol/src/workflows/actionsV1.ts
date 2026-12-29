@@ -1011,7 +1011,8 @@ const workflowRepositoryIdentityFields = () => ({ workflow: WorkflowRepositoryRe
 const workflowRepositoryReceiptFields = () => ({ ...workflowRepositoryIdentityFields(), digest: WorkflowRepositoryDigestV1Schema,
   consent: WorkflowRepositoryConsentV1Schema });
 export const WorkflowRepositoryDefinitionSummaryV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
-  z.strictObject({ ...workflowRepositoryReceiptFields(), status: z.literal('available'), purpose: z.optional(WorkflowDefinitionPurposeV1Schema) }),
+  z.strictObject({ ...workflowRepositoryReceiptFields(), status: z.literal('available'),
+    purpose: z.optional(WorkflowDefinitionPurposeV1Schema), title: z.optional(WorkflowDefinitionMetadataV1Schema.shape.title) }),
   z.strictObject({ ...workflowRepositoryIdentityFields(), status: z.literal('invalid'), failure: WorkflowDocumentParseFailureV1Schema }),
   z.strictObject({ ...workflowRepositoryIdentityFields(), status: z.literal('unavailable'), errorCode: z.string() }),
 ]));
