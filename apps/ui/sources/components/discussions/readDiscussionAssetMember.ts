@@ -91,6 +91,7 @@ async function readPublicMember(scope: ServerAccountScope, reference: RegistryAs
             // Existing short slugs address the message's own Home.
             response = await transport.request(path, { signal }, { includeAuth: false });
         }
+        if (response.status === 503) throw new RegistryFetchErrorV1({ state: 'unreachable' });
         if (!response.ok) return null;
         const mediaType = RegistryAssetMediaTypeV1Schema.safeParse(response.headers.get('content-type')?.split(';', 1)[0]);
         if (!mediaType.success) return null;

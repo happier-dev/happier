@@ -122,13 +122,14 @@ it('obeys the publication on reopen and uses an exact installed copy only when u
     const { APP_HAPPIER_COMMUNITY_SOURCE } = await import('@/registries/appRegistrySources');
     const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
     const publicReads: string[] = [];
-    let publication: 'available' | 'purged' | 'offline' = 'available';
+    let publication: number | 'offline' = 200;
     setRuntimeFetch((input, init) => {
         const url = new URL(String(input));
         if (url.origin !== new URL(APP_HAPPIER_COMMUNITY_SOURCE.url).origin) return homes.fetch(input, init);
         publicReads.push(url.pathname);
         if (publication === 'offline') return Promise.reject(new TypeError('Failed to fetch'));
-        if (publication === 'purged' || url.pathname !== publicMemberPath) {
+        if (publication !== 200) return Promise.resolve(new Response(null, { status: publication }));
+        if (url.pathname !== publicMemberPath) {
             return Promise.resolve(new Response(null, { status: 404 }));
         }
         return Promise.resolve(new Response(Uint8Array.from(Buffer.from(pngPrefix, 'base64')), {
@@ -143,12 +144,16 @@ it('obeys the publication on reopen and uses an exact installed copy only when u
     publication = 'offline';
     await expect(readDiscussionAssetMembers(scope, [sticker, { ...sticker, version: '2' }])).resolves.toEqual([exactMember, null]);
     await expect(readDiscussionAssetMembers(otherScope, [sticker])).resolves.toEqual([null]);
-    publication = 'purged';
+    publication = 503;
+    await expect(readDiscussionAssetMembers(scope, [sticker])).resolves.toEqual([exactMember]);
+    publication = 403;
+    await expect(readDiscussionAssetMembers(scope, [sticker])).resolves.toEqual([null]);
+    publication = 404;
     await expect(readDiscussionAssetMembers(scope, [sticker])).resolves.toEqual([null]);
     await expect(readDiscussionAssetMembers(otherScope, [sticker])).resolves.toEqual([null]);
     expect(publicReads).toEqual([
         publicMemberPath, publicMemberPath, publicMemberPath, publicMemberPath.replace('/versions/1/', '/versions/2/'),
-        publicMemberPath, publicMemberPath, publicMemberPath,
+        publicMemberPath, publicMemberPath, publicMemberPath, publicMemberPath, publicMemberPath,
     ]);
 });
 
