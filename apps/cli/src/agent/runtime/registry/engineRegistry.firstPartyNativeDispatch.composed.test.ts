@@ -101,13 +101,11 @@ describe('first-party native Agent production dispatch', () => {
         const openCodeEnvironment = createEnvKeyScope([openCodePathKey]);
         process.env.PATH = happyHomeDir;
         const builtInContributions = resolveBuiltInContributions();
-        // Account-configured ACP commands have no intrinsic executable. Their
-        // admitted definition/command/environment/exit journey is covered by
-        // accountConfiguredAcp.session.composed.test.ts.
-        const executableAgentIds = AGENT_IDS.filter(agentId => {
-            const pluginId = builtInContributions.agents.find(agent => agent.id === agentId)?.pluginId;
-            return pluginId && builtInContributions.systemTools?.some(tool => tool.pluginId === pluginId);
-        });
+        // The Agent's catalog binds its CLI tool. A plugin may declare other
+        // tools for its Actions or for a managed runtime.
+        const executableAgentIds = AGENT_IDS.filter(agentId =>
+            builtInContributions.agents.find(agent => agent.id === agentId)?.catalogEntry?.agentCliSystemTool,
+        );
         const processBoundaries = new Map(
             await Promise.all(executableAgentIds.map(async (agentId) => {
                 const canonicalExecutableName = builtInContributions.agents.find(

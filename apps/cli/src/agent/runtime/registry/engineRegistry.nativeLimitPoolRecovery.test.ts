@@ -307,6 +307,15 @@ it.each(cases)('moves the $scope pool on after $name, and only then', async ({ s
       base.session.getProjectKey = () => null;
       const transcript = vi.mocked(base.session.enqueueAgentMessageCommitted!);
       transcript.mockImplementation(async () => ({ persisted: true, delivered: true, committedSequence: transcript.mock.calls.length }));
+      const publishTurnMutation = vi.mocked(base.session.enqueueSessionTurnMutation!);
+      type Settlement = Extract<Parameters<typeof publishTurnMutation>[0], { action: 'complete' | 'fail' }>;
+      let nextSettlement = createDeferred<Settlement>();
+      publishTurnMutation.mockImplementation(async mutation => {
+        if (mutation.action === 'complete' || mutation.action === 'fail') {
+          nextSettlement.resolve(mutation);
+          nextSettlement = createDeferred<Settlement>();
+        }
+      });
       const metadata = { ...createMetadata(), path: cwd, happyHomeDir: cwd };
       const ready = createDeferred<() => void>();
       const launch = environment();
@@ -349,19 +358,19 @@ it.each(cases)('moves the $scope pool on after $name, and only then', async ({ s
       void running.catch(error => ready.reject(error));
       const stop = await ready.promise;
       close = async () => { close = undefined; stop(); await running; };
-      const settled = () => vi.mocked(base.session.enqueueSessionTurnMutation!).mock.calls
-        .flatMap(([mutation]) => mutation.action === 'complete' || mutation.action === 'fail' ? [mutation] : []);
       let seq = 0;
       return { transcript, async send(text: string) {
+        const settlement = nextSettlement.promise;
         seq += 1;
         base.permissionModeState.messageQueue.push({ text, localId: `pool-input-${resume ?? 'first'}-${seq}`, userMessageSeq: seq }, { permissionMode: 'default' });
-        await expect.poll(() => settled().length).toBe(seq);
-        return settled().at(-1);
+        return await Promise.race([settlement, running.then(() => {
+          throw new Error('Session stopped before publishing a turn settlement');
+        })]);
       } };
     }
     const primary = await open();
     await primary.send('Other');
-    await primary.send('Still here');
+    expect(await primary.send('Still here')).toMatchObject({ action: 'complete' });
     expect(pool.activeProfileId).toBe('primary');
 
     spent = true;
