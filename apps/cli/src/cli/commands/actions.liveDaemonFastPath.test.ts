@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { projectPath } from '@/projectPath';
+import packageJson from '../../../package.json' with { type: 'json' };
 
 const execFileAsync = promisify(execFile);
 
@@ -34,7 +35,7 @@ describe('P2a CLI cold Action live-daemon fast-path & parity', () => {
     process.exitCode = undefined;
   });
 
-  it('forwards qualifying signed root actions (plugins.list, machines.list) to a live own daemon without loading createCliActionExecutorFromCredentials or monolithic actionSpecs', async () => {
+  it('forwards qualifying signed root actions, invoked by id or typed as a command, to a live own daemon without loading createCliActionExecutorFromCredentials or monolithic actionSpecs', async () => {
     const entry = resolve(import.meta.dirname, 'actions.ts');
     const persistenceEntry = resolve(import.meta.dirname, '../../persistence.ts');
     const script = `
@@ -66,6 +67,7 @@ describe('P2a CLI cold Action live-daemon fast-path & parity', () => {
           executedActions.push(body.actionId);
           if (body.actionId === 'plugins.list') return res.end(JSON.stringify({ ok: true, result: { plugins: [] } }));
           if (body.actionId === 'machines.list') return res.end(JSON.stringify({ ok: true, result: { items: [] } }));
+          if (body.actionId === 'session.list') return res.end(JSON.stringify({ ok: true, result: { sessions: [], nextCursor: null, hasNext: false } }));
         }
         res.writeHead(404).end('{}');
       });
@@ -85,12 +87,14 @@ describe('P2a CLI cold Action live-daemon fast-path & parity', () => {
           pid: process.pid,
           httpPort: server.address().port,
           startedAt: Date.now(),
-          startedWithCliVersion: 'test-cli',
+          startedWithCliVersion: ${JSON.stringify(packageJson.version)},
           controlToken,
           accountId,
           machineId: 'mach_p2a_1',
         });
         const { handleActionsCommand } = await import(pathToFileURL(${JSON.stringify(entry)}).href);
+        const { runCompiledActionCliCommand } = await import(pathToFileURL(${JSON.stringify(resolve(import.meta.dirname, '../actions/executeCommand.ts'))}).href);
+        const { findCompiledActionCliCommand, listCompiledActionCliCommandsForRootAsync } = await import(pathToFileURL(${JSON.stringify(resolve(import.meta.dirname, '../actions/compiledCommands.ts'))}).href);
         const token = 'e30.' + Buffer.from(JSON.stringify({
           sub: accountId,
           tokenEpoch: 1,
@@ -108,6 +112,13 @@ describe('P2a CLI cold Action live-daemon fast-path & parity', () => {
         try {
           await handleActionsCommand(['invoke', 'plugins.list', '--json'], { readCredentialsFn: async () => creds });
           await handleActionsCommand(['invoke', 'machines.list', '--json'], { readCredentialsFn: async () => creds });
+          for (const path of [['machines', 'list'], ['session', 'list']]) {
+            await runCompiledActionCliCommand({
+              command: findCompiledActionCliCommand(path, await listCompiledActionCliCommandsForRootAsync(path)),
+              argv: [...path, '--json'],
+              deps: { readCredentialsFn: async () => creds },
+            });
+          }
         } finally {
           process.stdout.write = origWrite;
         }
@@ -134,8 +145,10 @@ describe('P2a CLI cold Action live-daemon fast-path & parity', () => {
     expect(parsed.envelopes).toEqual([
       expect.objectContaining({ ok: true, kind: 'actions_invoke', data: { plugins: [] } }),
       expect.objectContaining({ ok: true, kind: 'actions_invoke', data: { items: [] } }),
+      expect.objectContaining({ ok: true, kind: 'machines_list', data: { machines: [] } }),
+      expect.objectContaining({ ok: true, kind: 'session_list', data: { sessions: [], nextCursor: null, hasNext: false } }),
     ]);
-    expect(parsed.executedActions).toEqual(['plugins.list', 'machines.list']);
+    expect(parsed.executedActions).toEqual(['plugins.list', 'machines.list', 'machines.list', 'session.list']);
     expect(parsed.executorFromCredsLoads).toBe(0);
     expect(parsed.createCliActionExecutorLoads).toBe(0);
     expect(parsed.monolithicActionSpecsLoads).toBe(0);
@@ -155,7 +168,7 @@ describe('P2a CLI cold Action live-daemon fast-path & parity', () => {
     expect(executorSrc).not.toContain('requestDaemonSignedRootActionExecution');
   });
 
-  it('refuses cross-account daemon dispatch on the fast path for BOTH ordinary (present_user) AND pairedTerminal callers', async () => {
+  it('refuses the daemon of another Account or CLI version on the fast path for BOTH ordinary (present_user) AND pairedTerminal callers', async () => {
     const fastPathEntry = resolve(import.meta.dirname, '../../session/actions/liveDaemonSignedRootAction.ts');
     const persistenceEntry = resolve(import.meta.dirname, '../../persistence.ts');
     const script = `
@@ -203,7 +216,7 @@ describe('P2a CLI cold Action live-daemon fast-path & parity', () => {
           pid: process.pid,
           httpPort: server.address().port,
           startedAt: Date.now(),
-          startedWithCliVersion: 'test-cli',
+          startedWithCliVersion: ${JSON.stringify(packageJson.version)},
           controlToken,
           accountId: 'acc_B',
           machineId: 'mach_B',
@@ -222,7 +235,7 @@ describe('P2a CLI cold Action live-daemon fast-path & parity', () => {
           pid: process.pid,
           httpPort: server.address().port,
           startedAt: Date.now(),
-          startedWithCliVersion: 'test-cli',
+          startedWithCliVersion: ${JSON.stringify(packageJson.version)},
           controlToken,
           machineId: 'mach_legacy',
         });
@@ -236,7 +249,7 @@ describe('P2a CLI cold Action live-daemon fast-path & parity', () => {
           pid: process.pid,
           httpPort: server.address().port,
           startedAt: Date.now(),
-          startedWithCliVersion: 'test-cli',
+          startedWithCliVersion: ${JSON.stringify(packageJson.version)},
           controlToken,
           accountId: 'acc_A',
           machineId: 'mach_A',
@@ -246,8 +259,24 @@ describe('P2a CLI cold Action live-daemon fast-path & parity', () => {
           readCredentials: async () => ordinaryAccountA, externalActionClient: true,
         });
 
+        // Case 4: an updated CLI beside a daemon that still runs the version before
+        writeDaemonState({
+          pid: process.pid,
+          httpPort: server.address().port,
+          startedAt: Date.now(),
+          startedWithCliVersion: '0.0.0-before',
+          controlToken,
+          accountId: 'acc_A',
+          machineId: 'mach_A',
+        });
+        const ordinaryOtherVersion = await tryExecuteLiveDaemonSignedRootAction({
+          spec, input: {}, requestId: 'req-5', credentials: ordinaryAccountA,
+          readCredentials: async () => ordinaryAccountA, externalActionClient: true,
+        });
+
         console.log(JSON.stringify({
           ordinaryForeign,
+          ordinaryOtherVersion,
           terminalForeign,
           ordinaryNoAccount,
           ordinaryOwn,
@@ -265,6 +294,7 @@ describe('P2a CLI cold Action live-daemon fast-path & parity', () => {
     expect(parsed.terminalForeign).toMatchObject({ kind: 'fallback' });
     expect(parsed.ordinaryNoAccount).toMatchObject({ kind: 'fallback' });
     expect(parsed.ordinaryOwn).toEqual({ kind: 'handled', result: { ok: true, result: { plugins: [] } } });
+    expect(parsed.ordinaryOtherVersion).toMatchObject({ kind: 'fallback' });
     expect(parsed.daemonRootCalls).toBe(1);
   }, 120_000);
 
@@ -372,7 +402,7 @@ describe('P2a CLI cold Action live-daemon fast-path & parity', () => {
           pid: process.pid,
           httpPort: server.address().port,
           startedAt: Date.now(),
-          startedWithCliVersion: 'test-cli',
+          startedWithCliVersion: ${JSON.stringify(packageJson.version)},
           controlToken,
           machineId: 'mach_legacy',
         });
@@ -386,7 +416,7 @@ describe('P2a CLI cold Action live-daemon fast-path & parity', () => {
           pid: process.pid,
           httpPort: server.address().port,
           startedAt: Date.now(),
-          startedWithCliVersion: 'test-cli',
+          startedWithCliVersion: ${JSON.stringify(packageJson.version)},
           controlToken,
           accountId: foreignAccountId,
           machineId: 'mach_foreign',
@@ -401,7 +431,7 @@ describe('P2a CLI cold Action live-daemon fast-path & parity', () => {
           pid: process.pid,
           httpPort: server.address().port,
           startedAt: Date.now(),
-          startedWithCliVersion: 'test-cli',
+          startedWithCliVersion: ${JSON.stringify(packageJson.version)},
           controlToken,
           accountId: ownerAccountId,
           machineId: 'mach_own',
@@ -591,7 +621,7 @@ describe('P2a CLI cold Action live-daemon fast-path & parity', () => {
           pid: process.pid,
           httpPort: server.address().port,
           startedAt: Date.now(),
-          startedWithCliVersion: 'test-cli',
+          startedWithCliVersion: ${JSON.stringify(packageJson.version)},
           controlToken,
           accountId,
           machineId: 'mach_p2a_parity',
@@ -642,7 +672,7 @@ describe('P2a CLI cold Action live-daemon fast-path & parity', () => {
           pid: process.pid,
           httpPort: server.address().port,
           startedAt: Date.now(),
-          startedWithCliVersion: 'test-cli',
+          startedWithCliVersion: ${JSON.stringify(packageJson.version)},
           controlToken,
           accountId: 'acc_foreign_daemon',
           machineId: 'mach_foreign',
@@ -759,7 +789,7 @@ describe('P2a CLI cold Action live-daemon fast-path & parity', () => {
           pid: process.pid,
           httpPort: server.address().port,
           startedAt: Date.now(),
-          startedWithCliVersion: 'test-cli',
+          startedWithCliVersion: ${JSON.stringify(packageJson.version)},
           controlToken,
           accountId,
           machineId: 'mach_p2a_fb',

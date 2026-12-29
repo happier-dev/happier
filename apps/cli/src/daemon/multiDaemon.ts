@@ -178,6 +178,7 @@ export async function readDaemonStateForServerId(serverId: string): Promise<Read
 export async function resolveLiveDaemonControlTargetForServer(serverId: string): Promise<Readonly<{
   pid: number;
   httpPort: number;
+  startedWithCliVersion?: string;
   controlToken?: string;
   machineId?: string;
   accountId?: string;
@@ -189,6 +190,7 @@ export async function resolveLiveDaemonControlTargetForServer(serverId: string):
   return {
     pid: state.pid,
     httpPort: state.httpPort,
+    startedWithCliVersion: state.startedWithCliVersion,
     ...(state.controlToken ? { controlToken: state.controlToken } : {}),
     ...(state.machineId ? { machineId: state.machineId } : {}),
     ...(state.accountId ? { accountId: state.accountId } : {}),

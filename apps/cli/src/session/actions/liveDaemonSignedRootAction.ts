@@ -366,7 +366,8 @@ export async function tryExecuteLiveDaemonSignedRootAction(
     serverId: approvalServerId,
     target: daemonControlTarget,
   };
-  if (!daemonControlTarget) {
+  // Between an update and the daemon's restart, only this process knows the input it just parsed.
+  if (!daemonControlTarget || daemonControlTarget.startedWithCliVersion !== configuration.currentCliVersion) {
     return { kind: 'fallback', liveDaemonTargetProbe };
   }
 

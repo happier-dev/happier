@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
+import packageJson from '../../../package.json' with { type: 'json' };
 
 describe('Action command loading', () => {
   it('loads no process launch implementation when importing CLI dispatch', async () => {
@@ -159,7 +160,7 @@ describe('Action command loading', () => {
       try {
         const { writeDaemonState } = await import(pathToFileURL(${JSON.stringify(resolve(repo, 'apps/cli/src/persistence.ts'))}).href);
         writeDaemonState({ pid: process.pid, httpPort: server.address().port,
-          startedAt: Date.now(), startedWithCliVersion: 'test-cli', controlToken: 'test-control-token' });
+          startedAt: Date.now(), startedWithCliVersion: ${JSON.stringify(packageJson.version)}, controlToken: 'test-control-token' });
         const { handleActionsCommand } = await import(pathToFileURL(${JSON.stringify(entry)}).href);
         const token = 'e30.' + Buffer.from(JSON.stringify({ sub: 'plugin-census-fixture', tokenEpoch: 0 })).toString('base64url') + '.signature';
         await handleActionsCommand(['invoke', id, '--input-json', '{}', '--json'], {
@@ -240,7 +241,7 @@ describe('Action command loading', () => {
       '--input-type=module', '-e', script,
     ], { cwd: repo, env: { ...process.env, TSX_TSCONFIG_PATH: resolve(repo, 'apps/cli/tsconfig.json') } });
     expect(JSON.parse(stdout.trim())).toEqual({
-      target: { pid: expect.any(Number), httpPort: expect.any(Number), controlToken: 'target-load-control' },
+      target: { pid: expect.any(Number), httpPort: expect.any(Number), startedWithCliVersion: 'test-cli', controlToken: 'target-load-control' },
       serviceCommandLoads: 0,
       daemonControlClientLoads: 0,
       firstPartyRuntimeBarrelLoads: 0,

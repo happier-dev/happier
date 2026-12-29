@@ -39,6 +39,7 @@ import {
 import { describeNoActiveHome, getServerProfile, resolveServerProfileHomeIdentityId, type ServerProfile } from '@/server/serverProfiles';
 import type { ServerFeaturesSnapshotStore } from '@/features/serverFeaturesSnapshotStore';
 import type { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
+import type { LiveDaemonSignedRootFastPathResult, LiveDaemonTargetProbe } from '@/session/actions/liveDaemonSignedRootAction';
 
 import type { CompiledActionCliCommand } from './compileSingleCommand';
 import { isWorkflowActionCliCommand, readActionCliExecutionTarget } from './executionTarget';
@@ -603,12 +604,16 @@ export async function runParsedActionCliCommand(params: Readonly<{
       input = Object.freeze(validated.data as Record<string, unknown>);
       context = { command, json, input, callerInput };
     }
-    const executor = await deps.createExecutorFn(fixedServer
-      ? { ...executorOptions, ...fixedServer }
-      : executorOptions);
+    let liveDaemonTargetProbe: LiveDaemonTargetProbe | undefined;
+    let executorPromise: Promise<Executor> | undefined;
+    const readExecutor = () => executorPromise ??= Promise.resolve(deps.createExecutorFn({
+      ...executorOptions,
+      ...(liveDaemonTargetProbe ? { initialLiveDaemonTargetProbe: liveDaemonTargetProbe } : {}),
+      ...fixedServer,
+    }));
     resolvedOperationServerId = serverIdentityId ?? fixedServer?.serverId ?? configuration.activeServerId;
     followUpUseSharedTransport = true;
-    followUpExecute = (actionId, actionInput, signal) => executor.execute(actionId, actionInput, {
+    followUpExecute = async (actionId, actionInput, signal) => (await readExecutor()).execute(actionId, actionInput, {
       surface: bridgeSessionId ? 'agent' : 'cli',
       actionRequestId: randomUUID(),
       defaultSessionId: bridgeSessionId ?? (typeof input.sessionId === 'string' ? input.sessionId : null),
@@ -621,7 +626,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
     // typed presenter both receive the immutable Session id. The Action binder
     // stays pure and cannot accidentally become another Session resolver.
     if (typeof input.sessionId === 'string') {
-      const resolved = await executor.resolveSessionTarget(input.sessionId);
+      const resolved = await (await readExecutor()).resolveSessionTarget(input.sessionId);
       if (!resolved.ok) {
         await reportFailure({
           json,
@@ -641,14 +646,14 @@ export async function runParsedActionCliCommand(params: Readonly<{
       context = { command, json, input, callerInput };
     }
     if (params.agentBridgeSessionId) {
-      const resolved = await executor.resolveSessionTarget(params.agentBridgeSessionId);
+      const resolved = await (await readExecutor()).resolveSessionTarget(params.agentBridgeSessionId);
       if (!resolved.ok) throw Object.assign(new Error(resolved.code), { code: resolved.code });
       bridgeSessionId = resolved.sessionId;
     }
     if (prepareInput) {
       input = await prepareSavedSecretsCliInput({ actionId: command.actionId, input, signal: requestSignal,
         secretInput: command.spec,
-        execute: (actionId, readInput) => executor.execute(actionId, readInput, {
+        execute: async (actionId, readInput) => (await readExecutor()).execute(actionId, readInput, {
           surface: bridgeSessionId ? 'agent' : 'cli', actionRequestId: randomUUID(),
           defaultSessionId: bridgeSessionId ?? null,
           ...(requestSignal ? { signal: requestSignal } : {}),
@@ -661,7 +666,24 @@ export async function runParsedActionCliCommand(params: Readonly<{
       input = validated.data as Readonly<Record<string, unknown>>;
       context = { command, json, input, callerInput };
     }
-    result = await executor.execute(command.actionId, input, {
+    // The running background service has the Action code loaded already, so a read starts there first.
+    let live: LiveDaemonSignedRootFastPathResult | null = null;
+    if (!executorPromise && !command.binding.observation && deps.createExecutorFn === DEFAULT_DEPS.createExecutorFn) {
+      const { tryExecuteLiveDaemonSignedRootAction } = await import('@/session/actions/liveDaemonSignedRootAction');
+      live = await tryExecuteLiveDaemonSignedRootAction({
+        spec: command.spec, input, requestId: invocationId, credentials,
+        readCredentials: executorOptions.readCredentials,
+        externalActionClient: true,
+        ...fixedServer,
+        ...(serverIdentityId ? { serverIdentityId } : {}),
+        ...(machineId !== null ? { machineId } : {}),
+        ...(executionTarget ? { externalActionTarget: executionTarget } : {}),
+        ...(executorOptions.onApprovalRequested ? { onApprovalRequested: executorOptions.onApprovalRequested } : {}),
+        ...(requestSignal ? { signal: requestSignal } : {}),
+      });
+      if (live.kind === 'fallback') liveDaemonTargetProbe = live.liveDaemonTargetProbe;
+    }
+    result = live?.kind === 'handled' ? live.result : await (await readExecutor()).execute(command.actionId, input, {
       surface: bridgeSessionId ? 'agent' : 'cli',
       actionRequestId: invocationId,
       defaultSessionId: bridgeSessionId ?? (typeof input.sessionId === 'string' ? input.sessionId : null),
