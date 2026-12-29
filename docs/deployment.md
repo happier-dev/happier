@@ -3547,10 +3547,10 @@ an uncertain effect remains an unknown outcome. Replaying a successful teardown 
 and content Artifact without a second provider deletion. A missing or unknown
 creation result cannot authorize cleanup.
 For a Workflow that creates a temporary Neon branch from an Environment data
-link, the create Action can carry `correlation: {runId}`. The same Run can call
-the paired branch-delete Action in `alwaysAtEnd` with
-`correlation: {runId, invocationId}`, where the invocation ID is the create
-record. If the delete asks for confirmation, approval replays it under the
+link, the host fills in `correlation: {runId, invocationId}` from the admitted
+Run when the create Action has none, and the result returns it. The same Run can
+call the paired branch-delete Action in `alwaysAtEnd` with that result's
+`correlation`. If the delete asks for confirmation, approval replays it under the
 original Run. The host opens the create record and checks that the requested
 branch is distinct from the original parent and the current link branch. This leaves the
 source link, its revision, and any active deployment intact. Retry can report
