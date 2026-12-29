@@ -177,7 +177,9 @@ it('keeps the active Machine filter clearable when only an included skill remain
     const noMatch = page.findAllByTestId('store.installed.noMatch').find(node => 'primaryAction' in node.props);
     expect(noMatch?.props.primaryAction.label).toBe(t('storeInstalled.clear'));
     await act(async () => noMatch!.props.primaryAction.onPress());
-    expect(page.findByTestId('store.installed.empty')).not.toBeNull();
+    expect(page.findByTestId('store.installed.empty')).toBeNull();
+    expect(page.findByTestId('store.installed.search')).not.toBeNull();
+    expect(page.getTextContent()).toContain('bundled');
 });
 
 it('summarizes all-Machine membership once and keeps a subset explicit in the actual Installed rows', async () => {
