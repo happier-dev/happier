@@ -656,7 +656,6 @@ describe('spawnRegularProcessAndWaitForWebhook', () => {
                   const markerBeforeStop = (await listSessionMarkers()).find(current => current.pid === pid);
                   expect(observed.processStartTimeMs).toBeTypeOf('number');
                   expect(markerBeforeStop?.processStartTimeMs).toBe(observed.processStartTimeMs);
-                  if (typeof observed.processStartTimeMs !== 'number') throw new Error('The accepted marker lacks its real OS generation');
                   let duringExitProbe = () => {};
                   const stop = createStopSession({ trackedSessionsByKey,
                     areTrackedRunnersExited: async ({ runners }) => {
@@ -668,7 +667,10 @@ describe('spawnRegularProcessAndWaitForWebhook', () => {
                       runners, timeoutMs: configuration.daemonSpawnExistingSessionWaitForExitMs,
                       pollIntervalMs: configuration.daemonSpawnExistingSessionWaitForExitPollIntervalMs, onExitObserved: onChildExited }),
                   });
-                  trackedSessionsByKey.set(tracked.trackingKey, { ...observed, processStartTimeMs: observed.processStartTimeMs + 1 });
+                  // Without either identity witness, Stop cannot prove that the live PID belongs to this runner.
+                  trackedSessionsByKey.set(tracked.trackingKey, {
+                    ...observed, processStartTimeMs: undefined, processCommandHash: undefined,
+                  });
                   expect(await stop('session-1')).toEqual({ status: 'incomplete', reason: requestedHost === 'plain'
                     ? 'runner_signal_incomplete' : 'missing_attachment_identity' });
                   expect(process.kill(pid, 0)).toBe(true);
@@ -2059,7 +2061,8 @@ describe('spawnRegularProcessAndWaitForWebhook', () => {
       if (request.method !== 'GET') writes.push(request.url ?? '');
       if (request.method === 'GET' && request.url === '/v2/sessions/session-1') {
         response.end(JSON.stringify({ session: rawSession }));
-      } else if (request.method === 'GET' && request.url === '/v2/sessions/session-1/pending') {
+      } else if (request.method === 'GET'
+        && request.url === `/v2/sessions/session-1/pending?activationRequestId=${encodeURIComponent(requestId)}`) {
         response.end(JSON.stringify({ pending: queue }));
       } else if (request.method === 'GET' && request.url === '/v1/account/encryption/currentness') {
         response.end(JSON.stringify({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));

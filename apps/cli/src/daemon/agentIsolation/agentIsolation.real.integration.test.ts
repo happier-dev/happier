@@ -43,10 +43,9 @@ const sudoBinary = '/usr/bin/sudo';
 describe.skipIf(process.platform !== 'linux' || process.env.HAPPIER_RUN_REAL_UID_INTEGRATION !== '1')('real Linux member preflight → RunAs → MCP', () => {
     beforeAll(async () => {
         expect(process.getuid?.()).toBeGreaterThan(0);
-        // Vitest's isolated PATH deliberately excludes privileged host tools.
+        // The isolated PATH includes setfacl. Use sudo by its absolute path.
         await execute(sudoBinary, ['-n', 'true']);
-        await execute('/usr/bin/setfacl', ['--version']);
-        await symlink('/usr/bin/setfacl', join(process.env.HAPPIER_TEST_HOME_ROOT!, 'bin', 'setfacl'));
+        await execute('setfacl', ['--version']);
     });
 
     it.each([

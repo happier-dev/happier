@@ -159,6 +159,7 @@ describe('plugin interaction caller attribution', () => {
             requestId: siblingId,
             kind: 'approval',
             status: 'declined',
+            personRefused: true,
         });
     });
 
@@ -203,6 +204,7 @@ describe('plugin interaction caller attribution', () => {
             requestId,
             kind: 'approval',
             status: 'declined',
+            personRefused: true,
         });
     });
 
@@ -294,6 +296,7 @@ describe('plugin interaction caller attribution', () => {
             requestId,
             kind: 'approval',
             status: 'declined',
+            personRefused: true,
         });
     });
 

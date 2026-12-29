@@ -4619,7 +4619,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
       expect.objectContaining({ meta: expect.objectContaining({
         runtimeIssueHasNativeReason: true,
         runtimeIssueV1: expect.objectContaining({
-          failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus: 400 },
+          failureCause,
         }),
       }) }),
     );
