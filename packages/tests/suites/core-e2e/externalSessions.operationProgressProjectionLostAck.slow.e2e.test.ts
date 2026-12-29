@@ -11,6 +11,7 @@ import {
   projectExternalSessionOperationProgressV1,
   projectExternalSessionOperationSharedPresentationV1,
   SessionMetadataTuplePatchV1Schema,
+  V2SessionRecordSchema,
 } from '@happier-dev/protocol';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -301,7 +302,7 @@ describe('core e2e: External Sessions operation projection lost acknowledgement'
     if (!credentials) throw new Error('Expected the daemon fixture credentials');
     const committedOwnerMetadata = tryDecryptSessionOwnerMetadata({
       accountEncryptionMode: 'e2ee',
-      rawSession: committedSession,
+      rawSession: V2SessionRecordSchema.parse(committedSession),
       credentials,
     });
     if (!committedOwnerMetadata) throw new Error('Expected readable owner metadata');
