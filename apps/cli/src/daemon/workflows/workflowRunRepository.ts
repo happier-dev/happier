@@ -7,7 +7,7 @@ import { isResolvedSessionProjectFilesV1 } from '@happier-dev/protocol/machines/
 import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
 import type { SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
-import type { prepareEnrolledSessionProjectFiles } from '@/session/creation/prepareEnrolledSessionProjectFiles';
+import type { prepareEnrolledSessionProjectFiles as ProjectFilesOpener } from '@/session/creation/prepareEnrolledSessionProjectFiles';
 
 export function workflowRunRepositoryFiles(projectFiles: SessionProjectFilesV1 | undefined) {
   return projectFiles?.kind === 'git_clone' && isResolvedSessionProjectFilesV1(projectFiles) ? projectFiles : undefined;
@@ -33,7 +33,7 @@ export async function prepareWorkflowRunRepository(input: Readonly<{
   attempt?: number;
   invokeReviewedChild: HostReviewedChildPortV1['invoke'];
   signal?: AbortSignal;
-}>): ReturnType<typeof prepareEnrolledSessionProjectFiles> {
+}>): ReturnType<typeof ProjectFilesOpener> {
   const [{ prepareEnrolledSessionProjectFiles }, { createManagedSessionDirectories }] = await Promise.all([
     import('@/session/creation/prepareEnrolledSessionProjectFiles'),
     import('@/session/creation/managedSessionDirectories'),
