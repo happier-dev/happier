@@ -12,6 +12,13 @@ export { ANALYTICS_CAMPAIGN_KEYS, campaignKeys, campaignLabel, sanitizeAnalytics
 export type AnalyticsScalar = string | number | boolean;
 export type AnalyticsProperties = Readonly<Record<string, unknown>>;
 
+export type AnalyticsVersionContext = Readonly<
+  | { kind: 'test'; testId: string; round: number; allocationRevision: number; version: string; visitorId: string;
+      outcome?: 'assigned' | 'shown' | 'couldnt_show' }
+  | { kind: 'flag'; key: string; revision: number; version: string }
+>;
+export type AnalyticsCaptureOptions = Readonly<{ actorId?: string; versionContext?: readonly AnalyticsVersionContext[] }>;
+
 export type AnalyticsEventPayload = Readonly<{
   id?: string;
   at?: number;
@@ -22,6 +29,7 @@ export type AnalyticsEventPayload = Readonly<{
   utm_medium?: string;
   utm_campaign?: string;
   actorId?: string;
+  versionContext?: readonly AnalyticsVersionContext[];
   serviceName?: string;
   serviceVersion?: string;
   properties?: Record<string, AnalyticsScalar>;
@@ -58,11 +66,11 @@ export type AnalyticsClientOptions = Readonly<{
 
 export type AnalyticsClient = Readonly<{
   /** `actorId` names the person for this event only, for a server that handles many people at once. */
-  capture(name: string, properties?: AnalyticsProperties, options?: Readonly<{ actorId?: string }>): void;
-  pageview(path?: string, properties?: AnalyticsProperties): void;
-  screen(name: string, properties?: AnalyticsProperties): void;
-  identify(actorId: string, properties?: AnalyticsProperties): void;
-  group(type: string, key: string, properties?: AnalyticsProperties): void;
+  capture(name: string, properties?: AnalyticsProperties, options?: AnalyticsCaptureOptions): void;
+  pageview(path?: string, properties?: AnalyticsProperties, options?: AnalyticsCaptureOptions): void;
+  screen(name: string, properties?: AnalyticsProperties, options?: AnalyticsCaptureOptions): void;
+  identify(actorId: string, properties?: AnalyticsProperties, options?: AnalyticsCaptureOptions): void;
+  group(type: string, key: string, properties?: AnalyticsProperties, options?: AnalyticsCaptureOptions): void;
   flush(): Promise<void>;
   optIn(): void;
   optOut(): void;
@@ -319,14 +327,14 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
     name: string,
     actorId?: string,
     properties?: AnalyticsProperties,
-    extra?: Pick<AnalyticsEventPayload, 'path' | 'referrer' | 'utm_source' | 'utm_medium' | 'utm_campaign' | 'properties'>,
+    extra?: Pick<AnalyticsEventPayload, 'path' | 'referrer' | 'utm_source' | 'utm_medium' | 'utm_campaign' | 'properties' | 'versionContext'>,
   ): boolean {
     if (trackingDisabled() || !name) return false;
     if (queue.length + (sending?.length ?? 0) >= maxBuffered) {
       if (!inFlight) void flush();
       return false;
     }
-    const { properties: campaignDetails, ...fields } = extra ?? {};
+    const { properties: campaignDetails, versionContext, ...fields } = extra ?? {};
     const scalars = extractScalars({ ...properties, ...options.metadata });
     const eventProperties = campaignDetails ? { ...campaignDetails, ...scalars } : scalars;
     const at = Date.now();
@@ -334,6 +342,7 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
     queue.push({
       id, at, name,
       ...fields,
+      ...(versionContext?.length ? { versionContext: versionContext.map(context => ({ ...context })) } : {}),
       ...(actorId !== undefined ? { actorId } : {}),
       ...(options.serviceName ? { serviceName: options.serviceName } : {}),
       ...(options.serviceVersion ? { serviceVersion: options.serviceVersion } : {}),
@@ -389,26 +398,26 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
   }
 
   return {
-    capture: (name, properties, event) => void enqueue(name, event?.actorId ?? distinctId, properties),
-    pageview(path, properties) {
+    capture: (name, properties, event) => void enqueue(name, event?.actorId ?? distinctId, properties, { versionContext: event?.versionContext }),
+    pageview(path, properties, event) {
       const { pathname, campaign } = readPageviewAttribution(path, typeof location === 'undefined' ? undefined : location, !hasPageview);
       const { utm_source, utm_medium, utm_campaign, ...details } = campaign ?? {};
       const referrer = hasPageview ? undefined : browserReferrerHost(browserDocument?.referrer);
       const attributes = hasPageview ? { ...properties, navigationType: 'spa' } : properties;
-      if (enqueue('$pageview', distinctId, attributes, { path: pathname, referrer, utm_source, utm_medium, utm_campaign,
+      if (enqueue('$pageview', event?.actorId ?? distinctId, attributes, { versionContext: event?.versionContext, path: pathname, referrer, utm_source, utm_medium, utm_campaign,
         ...(Object.keys(details).length ? { properties: details } : {}),
       }) && browserDocument) {
         hasPageview = true;
       }
     },
-    screen: (name, properties) => void enqueue('$screen', distinctId, { ...properties, $screen_name: name }),
-    identify(id, properties) {
+    screen: (name, properties, event) => void enqueue('$screen', event?.actorId ?? distinctId, { ...properties, $screen_name: name }, { versionContext: event?.versionContext }),
+    identify(id, properties, event) {
       if (trackingDisabled() || !id) return;
       distinctId = id;
-      enqueue('$identify', id, properties);
+      enqueue('$identify', id, properties, { versionContext: event?.versionContext });
     },
-    group: (type, key, properties) =>
-      void enqueue('$group', distinctId, { ...properties, $group_type: type, $group_key: key }),
+    group: (type, key, properties, event) =>
+      void enqueue('$group', event?.actorId ?? distinctId, { ...properties, $group_type: type, $group_key: key }, { versionContext: event?.versionContext }),
     flush,
     optIn: () => { if (consent !== 'disposed') consent = 'allowed'; },
     optOut,

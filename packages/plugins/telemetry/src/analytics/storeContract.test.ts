@@ -35,13 +35,7 @@ const events: AnalyticsEventV1[] = [
     { id: 'future', at: now, name: 'excluded' },
 ];
 
-type StoreFixture = {
-    store: AnalyticsStore;
-    published: string[];
-    seedVersionEvents(partition: string, events: readonly AnalyticsEventV1[]): Promise<void>;
-    dispose(): Promise<void>;
-    statelessDuplicateIngest?: boolean;
-};
+type StoreFixture = { store: AnalyticsStore; published: string[]; dispose(): Promise<void>; statelessDuplicateIngest?: boolean };
 function storeContract(open: () => Promise<StoreFixture>) {
     let fixture: StoreFixture;
     let partition: string;
@@ -114,7 +108,7 @@ function storeContract(open: () => Promise<StoreFixture>) {
     });
 
     it('attributes accepted events across midnight and sign-in once per test and excludes the exact cutoff', async () => {
-        const { store, seedVersionEvents } = fixture;
+        const { store } = fixture;
         const midnight = Date.UTC(2026, 11, 2);
         const first = midnight - 10;
         const context = (testId: string, visitorId: string, version: string, outcome?: 'assigned' | 'shown' | 'couldnt_show', allocationRevision = 1) =>
@@ -124,7 +118,7 @@ function storeContract(open: () => Promise<StoreFixture>) {
         const original = context('checkout', 'other', 'A', 'assigned');
         const order = { id: 'order', at: first + 19, name: 'buy', actorId: 'signed-in',
             properties: { amount: 12, paid: true }, versionContext: [a(), b()] };
-        await seedVersionEvents(partition, [
+        await store.ingest(partition, [
             { id: 'assign', at: first, name: '$version', actorId: 'anonymous', versionContext: [a('assigned'), b('assigned')] },
             { id: 'show', at: first + 1, name: '$version', actorId: 'anonymous', versionContext: [a('shown'), b('shown')] },
             { id: 'other', at: first + 1, name: '$version', actorId: 'untouched', versionContext: [original] },
@@ -134,8 +128,8 @@ function storeContract(open: () => Promise<StoreFixture>) {
             { ...order, id: 'wrong-scalar', properties: { amount: 200, paid: 1 } },
             { ...order, id: 'new-revision', versionContext: [context('checkout', 'v1', 'B', undefined, 2)] },
         ]);
-        await seedVersionEvents(partition, [order]);
-        await seedVersionEvents(other, [order]);
+        await store.ingest(partition, [order]);
+        await store.ingest(other, [order]);
         const input = {
             partition, testId: 'checkout', round: 1, allocationRevision: 1,
             enrollmentStartsAt: first - 2, enrollmentEndsAt: midnight, evidenceEndsAt: midnight + 50,
@@ -159,10 +153,17 @@ function storeContract(open: () => Promise<StoreFixture>) {
         const early = await store.queryVersionComparison({ ...input, readAt: midnight });
         expect(early.cohorts[0]?.versions).toMatchObject([{ waiting: 1 }, { waiting: 1 }]);
         expect(early.case).toBe('last-visitors');
+
+        expect(await store.deleteActor(partition, 'signed-in')).toEqual({ deleted: 7 });
+        expect(await store.exportEvents({ partition, since: first - 2, until: input.evidenceEndsAt, limit: 20 }))
+            .toMatchObject({ events: [{ id: 'other' }] });
+        expect(await store.exportEvents({ partition: other, since: first - 2, until: input.evidenceEndsAt, limit: 20 }))
+            .toMatchObject({ events: [{ id: 'order' }] });
+        expect(checkout.goals[0]?.versions[1]).toMatchObject({ value: 12 });
     });
 
     it('keeps the better rate across many assignment days even with fewer orders', async () => {
-        const { store, seedVersionEvents } = fixture;
+        const { store } = fixture;
         const days = 56;
         const from = Date.UTC(2026, 11, 2) - days * dayMs;
         const versions = [{ version: 'A', share: 5000, needed: 100 }, { version: 'B', share: 3000, needed: 100 },
@@ -184,7 +185,7 @@ function storeContract(open: () => Promise<StoreFixture>) {
                 }
             }
         }
-        await seedVersionEvents(partition, samples);
+        await store.ingest(partition, samples);
         const result = await store.queryVersionComparison({
             partition, testId: 'purchase', round: 1, allocationRevision: 1, enrollmentStartsAt: from,
             enrollmentEndsAt: from + days * dayMs, evidenceEndsAt: from + (days + 1) * dayMs,
@@ -197,6 +198,42 @@ function storeContract(open: () => Promise<StoreFixture>) {
         expect(result.versions.map(({ assigned }) => assigned)).toEqual([280, 168, 112]);
         expect(result.goals[0]?.versions.map(({ value }) => value)).toEqual([28 / 280, 93 / 168, 70 / 112]);
     });
+
+    it('erases a signed-in actor and linked anonymous arrivals through the ingest route', async () => {
+        const { store } = fixture;
+        const otherPartition = `${partition}:other`;
+        const pin = { kind: 'test' as const, testId: 'purchase', round: 1, allocationRevision: 1, version: 'A', visitorId: 'visitor' };
+        const actor = { id: 'signed', at: start, name: '$identify', actorId: 'person', versionContext: [pin] };
+        const anonymous = { id: 'assign', at: start + 1, name: '$version', actorId: 'anon',
+            versionContext: [{ ...pin, outcome: 'assigned' as const }] };
+        const otherTest = { id: 'other-test', at: start + 2, name: 'buy', actorId: 'another',
+            versionContext: [{ ...pin, testId: 'other' }] };
+        const receiver = await startOtlpReceiver({
+            port: 0, context: {}, normalizeStatement: createPostgresqlObservationNormalizer(),
+            onBatch: async () => ({ accepted: true }),
+            analytics: {
+                admit: () => ({ accepted: true, context: { partition, browser: false, isAssigned: () => true } }),
+                allowsOrigin: () => false,
+                ingest: (scope, batch) => store.ingest(scope, batch),
+            },
+        });
+        try {
+            const response = await fetch(`${receiver.url}/v1/analytics/events`, {
+                method: 'POST', headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ events: [actor, anonymous, otherTest] }),
+            });
+            expect(response.status).toBe(200);
+            await store.ingest(otherPartition, [anonymous]);
+            expect(await store.deleteActor(partition, 'person')).toEqual({ deleted: 2 });
+            expect(await store.exportEvents({ ...window(), limit: 20 })).toMatchObject({ events: [{ id: otherTest.id }] });
+            expect(await store.exportEvents({ ...window(), partition: otherPartition, limit: 20 }))
+                .toMatchObject({ events: [{ id: anonymous.id }] });
+            expect(await store.deleteActor(partition, 'person')).toEqual({ deleted: 0 });
+        } finally {
+            await receiver.close();
+            await store.clear(otherPartition);
+        }
+    }, 30_000);
 
     it('counts a retried idempotency-keyed HTTP batch once before any store compaction', async () => {
         const { store } = fixture;
@@ -851,19 +888,7 @@ describe('SQLite AnalyticsStore contract', () => {
             for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
             const published: string[] = [];
             const store = createSqliteAnalyticsStore(fixture.db, partition => published.push(partition));
-            return {
-                store, published,
-                async seedVersionEvents(partition, events) {
-                    await fixture.db.transaction(async tx => {
-                        for (const event of events) {
-                            await tx.execute(`INSERT INTO analyticsEvents(partition,id,at,name,actorId,properties,versionContext)
-                                VALUES(?,?,?,?,?,?,?) ON CONFLICT(partition,id) DO NOTHING`, [partition, event.id, event.at,
-                                event.name, event.actorId ?? null, JSON.stringify(event.properties ?? {}), JSON.stringify(event.versionContext)]);
-                        }
-                    });
-                },
-                async dispose() { await store.close(); await fixture.dispose(); },
-            };
+            return { store, published, async dispose() { await store.close(); await fixture.dispose(); } };
         } catch (error) {
             await fixture.dispose();
             throw error;
@@ -876,25 +901,33 @@ describe.skipIf(!liveUrl)('ClickHouse AnalyticsStore contract', () => {
     storeContract(async () => {
         const published: string[] = [];
         const store = await createClickHouseAnalyticsStore({ url: liveUrl!, publish: partition => published.push(partition) });
-        return {
-            store, published, statelessDuplicateIngest: true,
-            async seedVersionEvents(partition, events) {
-                await store.lastSampleAt(partition); // Initialize the actual analytics schema.
-                const rows = events.map(event => JSON.stringify({
-                    partition, id: event.id, at: event.at, name: event.name, actor_id: event.actorId ?? '',
-                    properties: Object.fromEntries(Object.entries(event.properties ?? {}).map(([k, v]) => [k, JSON.stringify(v)])),
-                    version_context: JSON.stringify(event.versionContext),
-                })).join('\n');
-                const query = `INSERT INTO analytics_events (partition,id,at,name,actor_id,properties,version_context)
-                    SELECT partition,id,fromUnixTimestamp64Milli(at),name,actor_id,properties,version_context
-                    FROM input('partition String,id String,at Int64,name String,actor_id String,properties Map(String,String),version_context String')
-                    FORMAT JSONEachRow\n${rows}`;
-                const response = await fetch(liveUrl!, { method: 'POST', body: query });
-                expect(response.ok, await response.text()).toBe(true);
-            },
-            dispose: () => store.close(),
-        };
+        return { store, published, statelessDuplicateIngest: true, dispose: () => store.close() };
     });
+
+    it('keeps new linked arrivals after a person erasure starts', async () => {
+        const partition = `erasure:${randomUUID()}`;
+        const writer = createClickHouseAnalyticsStore({ url: liveUrl! });
+        const context = [{ kind: 'test', testId: 'purchase', round: 1, allocationRevision: 1,
+            visitorId: 'visitor', version: 'candidate' }] as const;
+        const fetchWithArrival: typeof globalThis.fetch = async (input, init) => {
+            if (String(init?.body).includes('SELECT DISTINCT toJSONString(')) {
+                await writer.ingest(partition, [{ id: 'later', name: 'purchase', at: start, versionContext: [...context] }]);
+            }
+            return globalThis.fetch(input, init);
+        };
+        const store = createClickHouseAnalyticsStore({ url: liveUrl!, fetch: fetchWithArrival });
+        try {
+            await writer.ingest(partition, [
+                { id: 'identified', name: 'purchase', at: start, actorId: 'actor', versionContext: [...context] },
+                { id: 'earlier', name: 'purchase', at: start, versionContext: [...context] },
+            ]);
+            expect(await store.deleteActor(partition, 'actor')).toEqual({ deleted: 2 });
+            expect([...await store.existingEventIds(partition, ['identified', 'earlier', 'later'])]).toEqual(['later']);
+        } finally {
+            await writer.clear(partition);
+            await Promise.all([store.close(), writer.close()]);
+        }
+    }, 30_000);
 
     it('deduplicates concurrent multi-replica ingests via ReplacingMergeTree + FINAL', async () => {
         const partition = `replica:${randomUUID()}`;

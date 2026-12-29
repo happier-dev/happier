@@ -38,6 +38,39 @@ describe('@happier-dev/analytics', () => {
     client.dispose();
   });
 
+  it('carries version context with each event and retains the signed-in actor', async () => {
+    const batches: unknown[][] = [];
+    const fetch = vi.fn<typeof globalThis.fetch>(async (_input, init) => {
+      const body = JSON.parse(String(init?.body)) as { events: unknown[] };
+      batches.push(body.events);
+      return new Response(null, { status: 204 });
+    });
+    const client = createAnalyticsClient({
+      url: 'https://t.example.dev/v1/analytics/events', key: 'pub_test', fetch, flushOnPageHide: false,
+    });
+    const pin = { kind: 'test', testId: 'buy', round: 1, allocationRevision: 3, version: 'B', visitorId: 'v1' } as const;
+    const flag = { kind: 'flag', key: 'menu', version: 'new', revision: 1 } as const;
+    try {
+      client.capture('$version', undefined, { versionContext: [{ ...pin, outcome: 'assigned' }] });
+      client.identify('member', undefined, { versionContext: [pin] });
+      client.capture('buy', { amount: 12 }, { versionContext: [pin, flag] });
+      client.capture('server-purchase', undefined, { actorId: 'another-member' });
+      client.capture('ping');
+      await client.flush();
+      expect(batches[0]).toEqual([
+        expect.objectContaining({ name: '$version', versionContext: [{ ...pin, outcome: 'assigned' }] }),
+        expect.objectContaining({ name: '$identify', actorId: 'member', versionContext: [pin] }),
+        expect.objectContaining({ name: 'buy', actorId: 'member', versionContext: [pin, flag], properties: { amount: 12 } }),
+        expect.objectContaining({ name: 'server-purchase', actorId: 'another-member' }),
+        expect.objectContaining({ name: 'ping', actorId: 'member' }),
+      ]);
+      expect(batches[0]?.[3]).not.toHaveProperty('versionContext');
+      expect(batches[0]?.[4]).not.toHaveProperty('versionContext');
+    } finally {
+      client.dispose();
+    }
+  });
+
   it.each(['503', 'network error'])('replays the same pageviews after collector failure (%s)', async failure => {
     type Captured = { id: string; path: string; at: number };
     const accepted: Captured[] = [];

@@ -38,6 +38,7 @@ const eventColumns = {
     path: 'Nullable(String)',
     referrer: 'Nullable(String)',
     actor_id: 'String',
+    version_context: 'String',
     service_name: 'LowCardinality(Nullable(String))',
     service_version: 'LowCardinality(Nullable(String))',
     utm_source: 'LowCardinality(Nullable(String))',
@@ -51,7 +52,6 @@ const eventColumns = {
 } as const;
 const createTable = `CREATE TABLE IF NOT EXISTS analytics_events (
     ${Object.entries(eventColumns).map(([name, type]) => `${name} ${type}`).join(',\n    ')},
-    version_context String,
     inserted_at DateTime64(9, 'UTC'),
     version UInt64
 ) ENGINE = ReplacingMergeTree(version)
@@ -157,6 +157,7 @@ function eventRow(partition: string, event: AnalyticsEventV1, position: number) 
     return {
         partition, id: event.id, at: event.at, name: event.name, path: event.path ?? null,
         referrer: event.referrer ?? null, actor_id: event.actorId ?? '',
+        version_context: event.versionContext?.length ? JSON.stringify(event.versionContext) : '',
         service_name: event.serviceName ?? null, service_version: event.serviceVersion ?? null,
         utm_source: event.utm_source ?? null, utm_medium: event.utm_medium ?? null, utm_campaign: event.utm_campaign ?? null,
         device: event.device ?? null, browser: event.browser ?? null, os: event.os ?? null, position,
@@ -171,6 +172,20 @@ type CatalogNames = { events: { name: string; count: number }[]; hasMore: boolea
 type CatalogProperties = { propertyKeys: string[]; hasMore: boolean };
 
 type InsertObservation = Readonly<{ queryId: string; writeBefore?: number; failure?: unknown }>;
+
+type ActorErasurePreparation = (findStoredEvents: (ids: readonly string[]) => Promise<ReadonlySet<string>>) => Promise<void>;
+
+const erasureScope = 'partition = {partition:String} AND inserted_at < fromUnixTimestamp64Nano({beforeNs:Int64})';
+const erasureActor = `${erasureScope} AND actor_id = {actorId:String}`;
+const testVisitorIdentity = (ctx: string) => `toJSONString((JSONExtractString(${ctx}, 'testId'), JSONExtractString(${ctx}, 'visitorId')))`;
+const actorVisitorLinks = `
+    SELECT DISTINCT ${testVisitorIdentity('ctx')} AS identity
+    FROM (SELECT version_context FROM analytics_events FINAL WHERE ${erasureActor} AND version_context != '')
+    ARRAY JOIN JSONExtractArrayRaw(version_context) AS ctx
+    WHERE JSONExtractString(ctx, 'kind') = 'test'`;
+const hasVisitorLink = (identities: string) =>
+    `arrayExists(ctx -> JSONExtractString(ctx, 'kind') = 'test' AND
+        ${testVisitorIdentity('ctx')} IN ${identities}, JSONExtractArrayRaw(version_context))`;
 
 function httpError(status?: number, clickhouseCode?: string | null) {
     if (status === undefined || status >= 500) {
@@ -205,11 +220,12 @@ export function createClickHouseAnalyticsStore(options: {
     ingestTimeoutMs?: number;
     publish?: (partition: string) => void;
     fetch?: typeof globalThis.fetch;
-}): Omit<AnalyticsStore, 'ingest'> & {
+}): Omit<AnalyticsStore, 'ingest' | 'deleteActor'> & {
     queryLivePartitionCounts(partitions: readonly string[], until: number, signal?: AbortSignal): Promise<
         readonly { partition: string; events: number; pageviews: number }[]>;
     eventIdLookupParameter: Readonly<{ maxBytes: number; measureBytes(ids: readonly string[]): number }>;
-    existingEventIds(partition: string, ids: readonly string[], actorId?: string): Promise<ReadonlySet<string>>;
+    existingEventIds(partition: string, ids: readonly string[]): Promise<ReadonlySet<string>>;
+    deleteActor(partition: string, actorId: string, prepare?: ActorErasurePreparation): Promise<{ deleted: number }>;
     ingest(partition: string, events: readonly AnalyticsEventV1[], queryId?: string, writeBefore?: number): Promise<{ accepted: number }>;
     quiescentInsertIds(inserts: readonly InsertObservation[]): Promise<ReadonlySet<string>>;
     hasQuiescentInserts(inserts: readonly InsertObservation[]): Promise<boolean> } {
@@ -446,17 +462,18 @@ export function createClickHouseAnalyticsStore(options: {
         return pending;
     }
 
+    async function lookupEventIds(where: string, params: Bindings, ids: readonly string[]): Promise<ReadonlySet<string>> {
+        if (!ids.length) return new Set();
+        const rows = await lookup<{ id: string }>(
+            `SELECT DISTINCT id FROM analytics_events WHERE id IN {ids:Array(String)} AND (${where})`,
+            { ...params, ids },
+        );
+        return new Set(rows.map(row => row.id));
+    }
+
     return {
         eventIdLookupParameter,
-        async existingEventIds(partition: string, ids: readonly string[], actorId?: string): Promise<ReadonlySet<string>> {
-            if (!ids.length) return new Set();
-            const filter = actorId === undefined ? '' : ' AND actor_id = {actorId:String}';
-            const rows = await lookup<{ id: string }>(
-                `SELECT DISTINCT id FROM analytics_events WHERE partition = {partition:String} AND id IN {ids:Array(String)}${filter}`,
-                actorId === undefined ? { partition, ids } : { partition, ids, actorId },
-            );
-            return new Set(rows.map(row => row.id));
-        },
+        existingEventIds: (partition, ids) => lookupEventIds('partition = {partition:String}', { partition }, ids),
         ingest,
         async quiescentInsertIds(inserts) {
             const pending = await pendingInserts(inserts);
@@ -808,13 +825,30 @@ export function createClickHouseAnalyticsStore(options: {
                 } : {}),
             })), rows.length > input.limit);
         },
-        async deleteActor(partition, actorId) {
+        async deleteActor(partition, actorId, prepare) {
             return serializeClear(async () => {
-                const params = { partition, actorId };
-                const where = 'partition = {partition:String} AND actor_id = {actorId:String}';
-                const [row] = await query<{ deleted: number }>(`SELECT count() AS deleted FROM analytics_events FINAL WHERE ${where}`, params);
-                const deleted = row?.deleted ?? 0;
-                await request(`ALTER TABLE analytics_events DELETE WHERE ${where} SETTINGS mutations_sync = 1`, params);
+                // INSERT uses this same store clock. Set the boundary before checking admitted writes,
+                // so a new admission can never appear inside the erasure after that check.
+                const [clock] = await lookup<{ beforeNs: string }>('SELECT toString(toUnixTimestamp64Nano(now64(9))) AS beforeNs', {});
+                if (typeof clock?.beforeNs !== 'string' || !/^\d+$/u.test(clock.beforeNs)) throw httpError();
+                const params = { partition, actorId, beforeNs: clock.beforeNs };
+                await prepare?.(ids => lookupEventIds(
+                    `${erasureScope} AND (actor_id = {actorId:String} OR ${hasVisitorLink(`(${actorVisitorLinks})`)})`,
+                    params, ids,
+                ));
+                const links = await query<{ identity: string }>(actorVisitorLinks, params);
+                async function erase(where: string, bindings: Bindings) {
+                    const [row] = await query<{ deleted: number }>(`SELECT count() AS deleted FROM analytics_events FINAL WHERE ${where}`, bindings);
+                    await request(`ALTER TABLE analytics_events DELETE WHERE ${where} SETTINGS mutations_sync = 1`, bindings);
+                    return row?.deleted ?? 0;
+                }
+                let deleted = 0;
+                // Record the identities before mutating, and retain the actor rows until linked erasure finishes.
+                for (const ids of queryIdLookupSlices(links.map(({ identity }) => identity))) {
+                    deleted += await erase(`${erasureScope} AND actor_id != {actorId:String}
+                        AND ${hasVisitorLink('{ids:Array(String)}')}`, { ...params, ids });
+                }
+                deleted += await erase(erasureActor, params);
                 if (deleted) options.publish?.(partition);
                 return { deleted };
             });

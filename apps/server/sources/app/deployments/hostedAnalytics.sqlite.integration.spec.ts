@@ -101,7 +101,7 @@ async function fixture(verified = true, existingOwnerId?: string) {
 }
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
-type Row = { partition: string; id: string; actor_id: string; name: string; at: number };
+type Row = { partition: string; id: string; actor_id: string; name: string; at: number; version_context?: string; insertedAtNs?: number };
 async function prepareAnalyticsMove(f: Fixture, accountId: string, teamId: string) {
     // Prepare the successor's Environment custody before invoking the ordinary Source Move.
     const content = await inTx(tx => createHostedDeploymentStoredContentInTx(tx, accountId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, {
@@ -138,6 +138,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
     let onClear: ((signal: AbortSignal) => Response) | undefined;
     let terminalInsertIds: Set<string>;
     let clickhouseNowSeconds: number;
+    let clickhouseInsertOrder: number;
     let runningInsertIds: Set<string>;
     let lastInsertId: string;
     let onReadExisting: (() => Promise<void>) | undefined;
@@ -164,6 +165,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         onClear = undefined;
         terminalInsertIds = new Set();
         clickhouseNowSeconds = Math.floor(Date.now() / 1000);
+        clickhouseInsertOrder = 0;
         runningInsertIds = new Set();
         lastInsertId = '';
         onReadExisting = undefined;
@@ -215,12 +217,16 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         vi.stubGlobal('fetch', async (input: URL, init: RequestInit) => {
             const sql = String(input.searchParams.get('query') ?? init.body).trim();
             const partition = input.searchParams.get('param_partition');
+            if (sql.startsWith('SELECT toString(toUnixTimestamp64Nano(now64(9))) AS beforeNs')) {
+                return new Response(JSON.stringify({ beforeNs: String(++clickhouseInsertOrder) }));
+            }
             if (sql.startsWith('CREATE TABLE') || sql.startsWith('ALTER TABLE') && !sql.includes('DELETE WHERE')) {
                 if (sql.startsWith('ALTER TABLE') && sql.includes('MODIFY TTL')) ttlSql.push(sql);
                 return new Response();
             }
             if (sql.startsWith('INSERT INTO')) {
                 expect(input.searchParams.get('max_execution_time')).toBe('30');
+                const insertedAtNs = ++clickhouseInsertOrder;
                 lastInsertId = input.searchParams.get('query_id') ?? '';
                 expect(lastInsertId).toMatch(/^[a-f0-9-]{36}$/u);
                 expect(init.signal).toBeDefined();
@@ -237,7 +243,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 for (const row of batch) {
                     expect(row.partition).toBe(partition);
                     const key = JSON.stringify([row.partition, row.id]);
-                    if (!rows.has(key)) rows.set(key, row);
+                    if (!rows.has(key)) rows.set(key, { ...row, insertedAtNs });
                 }
                 await onInsertStored?.();
                 if (loseInsertResponse) throw new Error('connection lost after ClickHouse stored the batch');
@@ -281,11 +287,31 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             }
             expect(sql).toContain('partition = {partition:String}');
             expect(partition).toMatch(/^hosted:/u);
-            const selected = [...rows.entries()].filter(([, row]) => row.partition === partition);
+            const beforeNs = input.searchParams.get('param_beforeNs');
+            const selected = [...rows.entries()].filter(([, row]) => row.partition === partition
+                && (beforeNs === null || (row.insertedAtNs ?? 0) < Number(beforeNs)));
+            const actor = input.searchParams.get('param_actorId');
+            const linksFor = (row: Row) => {
+                const contexts = JSON.parse(row.version_context || '[]') as { kind: string; testId?: string; visitorId?: string }[];
+                return contexts.filter(context => context.kind === 'test')
+                    .map(context => JSON.stringify([context.testId, context.visitorId]));
+            };
+            const actorLinks = () => new Set(selected.flatMap(([, row]) => row.actor_id === actor ? linksFor(row) : []));
+            if (sql.startsWith('SELECT DISTINCT toJSONString(')) {
+                return new Response([...actorLinks()].map(identity => JSON.stringify({ identity })).join('\n'));
+            }
+            const erases = (row: Row) => {
+                if (sql.includes('actor_id != {actorId:String}')) {
+                    const ids = parseClickHouseStringArrayParam(input.searchParams.get('param_ids'));
+                    return row.actor_id !== actor && linksFor(row).some(id => ids.includes(id));
+                }
+                return actor === null || row.actor_id === actor;
+            };
             if (sql.includes('SELECT DISTINCT id FROM analytics_events')) {
                 const ids = new Set(parseClickHouseStringArrayParam(input.searchParams.get('param_ids')));
-                const actor = input.searchParams.get('param_actorId');
-                const existing = selected.filter(([, row]) => ids.has(row.id) && (actor === null || row.actor_id === actor))
+                const linked = sql.includes('arrayExists(') ? actorLinks() : new Set<string>();
+                const existing = selected.filter(([, row]) => ids.has(row.id)
+                    && (erases(row) || linksFor(row).some(id => linked.has(id))))
                     .map(([, row]) => JSON.stringify({ id: row.id }));
                 await onReadExisting?.();
                 return new Response(existing.join('\n'));
@@ -293,13 +319,13 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             if (sql.includes('DELETE WHERE')) {
                 if (failClear) return new Response('', { status: 503 });
                 if (onClear && init.signal) return onClear(init.signal);
-                const actor = input.searchParams.get('param_actorId');
-                for (const [key, row] of selected) if (actor === null || row.actor_id === actor) rows.delete(key);
+                for (const [key, row] of selected) if (erases(row)) rows.delete(key);
                 return new Response();
             }
             if (onAnalyticsRead && init.signal && input.searchParams.get('readonly') === '2') {
                 return onAnalyticsRead(init.signal);
             }
+            if (sql.includes('SELECT * FROM grouped ORDER BY at, version')) return new Response();
             if (sql.includes('windowFunnel(')) {
                 expect(input.searchParams.get('param_step0_event')).toBe('pageview');
                 expect(input.searchParams.get('param_step1_event')).toBe('purchase');
@@ -354,7 +380,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             if (sql.includes('SELECT toUnixTimestamp64Milli(analytics_events.at)')) {
                 return new Response(selected.length ? JSON.stringify({ at: 1 }) : '');
             }
-            if (sql.includes('count()')) return new Response(JSON.stringify({ deleted: selected.filter(([, row]) => row.actor_id === input.searchParams.get('param_actorId')).length }));
+            if (sql.includes('count()')) return new Response(JSON.stringify({ deleted: selected.filter(([, row]) => erases(row)).length }));
             throw new Error('Unexpected ClickHouse query in test');
         });
     });
@@ -1263,6 +1289,57 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(await usage(f)).toMatchObject({ settled: 3 });
         expect((await send(sibling, 'another-visitor', 'over-limit')).json())
             .toMatchObject({ code: 'hosted_analytics_events_limit', current: 3 });
+    });
+
+    it('waits for a pre-erasure linked insert and preserves its spent allowance', async () => {
+        vi.stubEnv('HAPPIER_TELEMETRY_ANALYTICS_NO_ORIGIN_IP_BURST', '10');
+        await start();
+        const f = await fixture(false);
+        const sibling = await fixture(false, f.ownerId);
+        const versionContext = [{ kind: 'test', testId: 'purchase', round: 1, allocationRevision: 1,
+            visitorId: 'anonymous-purchase', version: 'candidate' }];
+        const send = (target: Fixture, id: string, visitor: string, context?: typeof versionContext) => app.inject({
+            method: 'POST', url: `${endpoint}?key=${target.key}`,
+            payload: { events: [{ id, name: 'purchase', actorId: visitor, versionContext: context }] },
+        });
+        expect((await send(f, 'identified', actorId, versionContext)).statusCode).toBe(200);
+        expect((await send(f, 'unrelated', 'someone-else')).statusCode).toBe(200);
+
+        let release!: () => void;
+        let started!: () => void;
+        const held = new Promise<void>(resolve => { release = resolve; });
+        const inFlight = new Promise<void>(resolve => { started = resolve; });
+        loseInsertResponse = true;
+        onInsert = async () => {
+            started();
+            await held;
+            onReadExisting = async () => { throw new Error('connection lost during write verification'); };
+        };
+        const arriving = send(f, 'linked-late', 'anonymous-purchase', versionContext);
+        let eraseWhileInFlight: Awaited<ReturnType<typeof query>>;
+        try {
+            await inFlight;
+            eraseWhileInFlight = await query(f, f, 'deleteActor');
+            expect([...rows.values()].map(row => row.id).sort()).toEqual(['identified', 'unrelated']);
+        } finally {
+            release();
+            await arriving;
+        }
+        expect(eraseWhileInFlight.statusCode, eraseWhileInFlight.body).toBe(503);
+        expect(eraseWhileInFlight.json()).toMatchObject({ code: 'analytics_store_unavailable' });
+        expect((await arriving).statusCode).toBe(503);
+        expect([...rows.values()].map(row => row.id).sort()).toEqual(['identified', 'linked-late', 'unrelated']);
+
+        onInsert = undefined;
+        onReadExisting = undefined;
+        loseInsertResponse = false;
+        terminalInsertIds.add(lastInsertId);
+        expect((await query(f, f, 'deleteActor')).json()).toEqual({ ok: true, result: { deleted: 2 } });
+        expect([...rows.values()].map(row => row.id)).toEqual(['unrelated']);
+        const overLimit = await send(sibling, 'over-limit', 'someone-else');
+        expect(overLimit.statusCode, overLimit.body).toBe(429);
+        expect(overLimit.json()).toMatchObject({ code: 'hosted_analytics_events_limit', current: 3 });
+        expect(await usage(f)).toMatchObject({ settled: 3 });
     });
 
     it('refuses oversized public payloads without reserving or writing any events', async () => {

@@ -101,6 +101,11 @@ export function createAnalyticsEventNormalizer(options?: Readonly<{ visitorSaltS
                 properties,
                 device: dimensions.device ?? (vital && isWebVitalDevice(properties?.device) ? properties.device : undefined),
                 actorId: event.actorId ?? pseudonym ?? null,
+                versionContext: event.name === '$version' ? event.versionContext : event.versionContext?.map(entry => {
+                    if (entry.kind === 'flag' || entry.outcome === undefined) return entry;
+                    const { outcome: _outcome, ...context } = entry;
+                    return context;
+                }),
                 serviceVersion: event.serviceVersion ?? appVersion,
             }];
         });

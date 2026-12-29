@@ -42,7 +42,7 @@ const minute = 60_000;
 const liveMinutes = 30;
 const fields = ['id', 'at', 'name', 'path', 'referrer', 'actorId', 'serviceName', 'serviceVersion',
     'utm_source', 'utm_medium', 'utm_campaign', 'device', 'browser', 'os'] as const;
-const eventInsert = captureUpsert('analyticsEvents', ['partition', ...fields, 'properties'],
+const eventInsert = captureUpsert('analyticsEvents', ['partition', ...fields, 'properties', 'versionContext'],
     'ON CONFLICT(partition, id) DO NOTHING');
 const columnByDimension = {
     event: 'name', path: 'path', referrer: 'referrer', utm_source: 'utm_source', utm_medium: 'utm_medium',
@@ -210,7 +210,8 @@ export function createSqliteAnalyticsStore(
             function* rows() {
                 for (const event of events) {
                     yield [partition, ...fields.map(field => event[field] ?? null),
-                        event.properties ? JSON.stringify(event.properties) : null];
+                        event.properties ? JSON.stringify(event.properties) : null,
+                        event.versionContext?.length ? JSON.stringify(event.versionContext) : null];
                 }
             }
             const accepted = await database.transaction(tx => writeCaptureRows(tx, eventInsert, rows()));
@@ -519,17 +520,29 @@ export function createSqliteAnalyticsStore(
     };
 
     async function remove(partition: string, actorId?: string) {
-        const where = actorId === undefined ? 'partition = ?' : 'partition = ? AND actorId = ?';
-        const params = actorId === undefined ? [partition] : [partition, actorId];
         const changed = await database.transaction(async tx => {
-            let total = 0;
-            let changes: number;
-            do {
-                ({ changes } = await tx.execute(`DELETE FROM analyticsEvents WHERE rowid IN
-                    (SELECT rowid FROM analyticsEvents WHERE ${where} LIMIT ?)`, [...params, limits.maximumAffectedRows]));
-                total += changes;
-            } while (changes === limits.maximumAffectedRows);
-            return total;
+            async function deleteMatching(where: string, params: readonly DaemonDatabaseValue[]) {
+                let total = 0;
+                let changes: number;
+                do {
+                    ({ changes } = await tx.execute(`DELETE FROM analyticsEvents WHERE rowid IN
+                        (SELECT rowid FROM analyticsEvents WHERE ${where} LIMIT ?)`, [...params, limits.maximumAffectedRows]));
+                    total += changes;
+                } while (changes === limits.maximumAffectedRows);
+                return total;
+            }
+            if (actorId === undefined) return deleteMatching('partition = ?', [partition]);
+            // Retain the actor's rows as the source of linkage until the anonymous rows are erased.
+            const linked = await deleteMatching(`partition = ? AND actorId IS NOT ? AND EXISTS (
+                SELECT 1 FROM json_each(analyticsEvents.versionContext) candidate
+                WHERE candidate.value ->> 'kind' = 'test'
+                    AND (candidate.value ->> 'testId', candidate.value ->> 'visitorId') IN (
+                    SELECT known.value ->> 'testId', known.value ->> 'visitorId'
+                    FROM analyticsEvents AS identified, json_each(identified.versionContext) known
+                    WHERE identified.partition = ? AND identified.actorId = ? AND known.value ->> 'kind' = 'test'
+                )
+            )`, [partition, actorId, partition, actorId]);
+            return linked + await deleteMatching('partition = ? AND actorId = ?', [partition, actorId]);
         });
         if (changed) publish(partition);
         return changed;

@@ -162,9 +162,13 @@ function addSubmittedEventClaim(
     else submissions.set(submission, [event]);
 }
 
+type ErasureClaimScope =
+    | Readonly<{ kind: 'partition' }>
+    | Readonly<{ kind: 'actor'; findStoredEvents(ids: readonly string[]): Promise<ReadonlySet<string>> }>;
+
 async function observeSubmittedEventClaims(
     clickhouse: AnalyticsStore, partition: string, submissions: ReadonlyMap<string, EventClaim[]>,
-    erasure?: Readonly<{ actorId?: string }>,
+    erasure?: ErasureClaimScope,
 ): Promise<{ refunded: ClaimRow[]; confirmed: ClaimRow[] }> {
     const refunded: ClaimRow[] = [];
     const confirmed: ClaimRow[] = [];
@@ -173,19 +177,19 @@ async function observeSubmittedEventClaims(
     const observeBatch = async (batch: readonly SubmittedEvents[]) => {
         if (!batch.length) return;
         try {
-            // Partition erasure has already waited for all admitted inserts. Actor erasure only
-            // settles rows it sees for that person, so a missing row never proves a refund here.
+            // Both erasure paths have checked admitted writes. For actor erasure, a missing
+            // row can be outside the actor's scope and cannot prove that a charge should be refunded.
             const quiescent = erasure ? undefined : await clickhouse.quiescentInsertIds(batch.map(({ insert }) => insert));
             const eligible = quiescent ? batch.filter(({ insert }) => quiescent.has(insert.queryId)) : batch;
             if (!eligible.length) return;
-            const written = await clickhouse.existingEventIds(
-                partition, eligible.flatMap(({ claims }) => claims.map(claim => claim.eventId)), erasure?.actorId,
-            );
+            const ids = eligible.flatMap(({ claims }) => claims.map(claim => claim.eventId));
+            const written = erasure?.kind === 'actor'
+                ? await erasure.findStoredEvents(ids) : await clickhouse.existingEventIds(partition, ids);
             if (erasure) {
                 for (const { claims } of eligible) {
                     for (const claim of claims) {
                         if (written.has(claim.eventId)) confirmed.push(claim);
-                        else if (erasure.actorId === undefined) refunded.push(claim);
+                        else if (erasure.kind === 'partition') refunded.push(claim);
                     }
                 }
                 return;
@@ -234,14 +238,14 @@ async function observeSubmittedEventClaims(
 }
 
 async function settleAnalyticsClaimsBeforeErasing(
-    clickhouse: AnalyticsStore, partition: string, environmentId: string, rows: readonly ClaimRow[], actorId?: string,
+    clickhouse: AnalyticsStore, partition: string, environmentId: string, rows: readonly ClaimRow[], scope: ErasureClaimScope,
 ): Promise<void> {
     const submissions = new Map<string, EventClaim[]>();
     for (const row of rows) {
         const { submission, eventId } = readSubmittedClaim(row.value);
         if (eventId !== undefined) addSubmittedEventClaim(submissions, submission, { ...row, eventId });
     }
-    const { refunded, confirmed } = await observeSubmittedEventClaims(clickhouse, partition, submissions, { actorId });
+    const { refunded, confirmed } = await observeSubmittedEventClaims(clickhouse, partition, submissions, scope);
     await settleSubmittedClaims(environmentId, refunded, confirmed, new Date());
 }
 
@@ -344,23 +348,30 @@ export type HostedAnalyticsEnvironmentScope = Readonly<{
     telemetryMachineId: string | null;
 }>;
 
+async function readAnalyticsErasureCustody(partition: string) {
+    const inflightPrefix = hostedAnalyticsInFlightPrefix(partition);
+    const quiescencePrefix = hostedAnalyticsQuiescencePrefix(partition);
+    const pending = await db.simpleCache.findMany({
+        where: { OR: [{ key: { startsWith: inflightPrefix } }, { key: { startsWith: quiescencePrefix } }] },
+        select: { key: true, value: true, createdAt: true },
+    });
+    return {
+        inflightPrefix,
+        quiescencePrefix,
+        claims: pending.filter(({ key }) => key.startsWith(inflightPrefix)),
+        submissions: pending.filter(({ key }) => key.startsWith(quiescencePrefix)).map(({ value }) => submittedInsert(value)),
+    };
+}
+
 /** Account retirement and Environment removal both consume admitted write custody before clearing a partition. */
 function createHostedAnalyticsPartitionEraser(env: NodeJS.ProcessEnv) {
     const { url } = readHostedAnalyticsIngestConfiguration(env);
     const store = url ? createClickHouseAnalyticsStore({ url }) : undefined;
     return async (partition: string, environmentId: string, markerKey: string): Promise<boolean> => {
         if (!store) return false;
-        const inflightPrefix = hostedAnalyticsInFlightPrefix(partition);
-        const quiescencePrefix = hostedAnalyticsQuiescencePrefix(partition);
-        const pending = await db.simpleCache.findMany({
-            where: { OR: [{ key: { startsWith: inflightPrefix } }, { key: { startsWith: quiescencePrefix } }] },
-            select: { key: true, value: true, createdAt: true },
-        });
-        const submitted = pending.filter(({ key }) => key.startsWith(quiescencePrefix))
-            .map(({ value }) => submittedInsert(value));
-        if (!await store.hasQuiescentInserts(submitted)) return false;
-        await settleAnalyticsClaimsBeforeErasing(store, partition, environmentId,
-            pending.filter(({ key }) => key.startsWith(inflightPrefix)));
+        const { inflightPrefix, quiescencePrefix, claims, submissions } = await readAnalyticsErasureCustody(partition);
+        if (!await store.hasQuiescentInserts(submissions)) return false;
+        await settleAnalyticsClaimsBeforeErasing(store, partition, environmentId, claims, { kind: 'partition' });
         await store.clear(partition);
         await inTx(async tx => {
             await tx.simpleCache.deleteMany({
@@ -838,12 +849,15 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
                 case 'properties': return await run(schemas.properties.input, input => clickhouse.listCatalog({ ...input, kind: 'properties', signal }));
                 case 'export': return await run(schemas.export.input, input => clickhouse.exportEvents({ ...input, signal }));
                 case 'deleteActor': return await run(schemas.deleteActor.input, async ({ partition, actorId, environmentId }) => {
-                    const pending = await db.simpleCache.findMany({
-                        where: { key: { startsWith: hostedAnalyticsInFlightPrefix(partition) } },
-                        select: { key: true, value: true, createdAt: true },
+                    const result = await clickhouse.deleteActor(partition, actorId, async findStoredEvents => {
+                        const { claims, submissions } = await readAnalyticsErasureCustody(partition);
+                        if (!await clickhouse.hasQuiescentInserts(submissions)) {
+                            throw new HostedAnalyticsQueryRefusal('analytics_store_unavailable', 503);
+                        }
+                        await settleAnalyticsClaimsBeforeErasing(clickhouse, partition, environmentId, claims, {
+                            kind: 'actor', findStoredEvents,
+                        });
                     });
-                    await settleAnalyticsClaimsBeforeErasing(clickhouse, partition, environmentId, pending, actorId);
-                    const result = await clickhouse.deleteActor(partition, actorId);
                     if (result.deleted > 0) publishCommittedChange(environmentId);
                     return result;
                 });
