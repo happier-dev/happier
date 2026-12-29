@@ -7,6 +7,7 @@ import {
 } from '@happier-dev/plugin-sdk/database';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { fitDatabaseOperationResult } from '@happier-dev/databases/result-envelope';
+import { databaseStatementDiagnostic } from '@happier-dev/databases/statements';
 import { bigQueryBytesForUsdLimit, bigQueryBytesToUsd, readBigQueryOnDemandUsdPerTiB } from '@happier-dev/plugin-sdk/usage';
 
 type Endpoint = Readonly<{ project: string; location: string; token: string }>;
@@ -16,7 +17,7 @@ type ProviderPage = Readonly<{
 }>;
 
 class BigQueryRefusal extends Error {
-    constructor(readonly code: string, readonly httpStatus?: number, readonly missingJob?: string) {
+    constructor(readonly code: string, readonly httpStatus?: number, readonly missingJob?: string, readonly diagnostic?: string) {
         super('BigQuery refused the request.');
     }
 }
@@ -73,7 +74,7 @@ async function call(endpoint: Endpoint, path: string, options: {
         const jobPrefix = 'Not found: Job ';
         const missingJob = response.status === 404 && reason === 'notFound' && message.startsWith(jobPrefix)
             ? message.slice(jobPrefix.length) : undefined;
-        throw new BigQueryRefusal(reason, response.status, missingJob);
+        throw new BigQueryRefusal(reason, response.status, missingJob, message);
     }
     return payload;
 }
@@ -122,7 +123,7 @@ function quoteOnDemandFromRate(rate: number | undefined, onDemand: boolean, esti
 
 function readJobRefusal(payload: Record<string, unknown>) {
     const errorResult = object(payload.status).errorResult;
-    return errorResult ? new BigQueryRefusal(vendorReason(errorResult)) : undefined;
+    return errorResult ? new BigQueryRefusal(vendorReason(errorResult), undefined, undefined, text(object(errorResult).message)) : undefined;
 }
 
 function requireSuccessfulJob(payload: Record<string, unknown>) {
@@ -326,7 +327,7 @@ function describePage(endpoint: Endpoint, input: DatabaseReadStatementInputV1,
     const fields = object(payload.schema).fields;
     if (!Array.isArray(fields)) {
         const diagnostic = sequence(payload.errors)[0];
-        throw new BigQueryRefusal(diagnostic ? vendorReason(diagnostic) : 'invalid_response');
+        throw new BigQueryRefusal(diagnostic ? vendorReason(diagnostic) : 'invalid_response', undefined, undefined, text(object(diagnostic).message));
     }
     const columns = (fields as unknown[]).map(columnOf);
     if (!columns.length) throw new BigQueryRefusal('invalid_response');
@@ -361,10 +362,11 @@ async function requestCancellation(address: Endpoint, jobId: string): Promise<Da
     return { ok: false, status: 'cancelled', code: 'database_cancelled', reason };
 }
 
-function failed(error: unknown, signal?: AbortSignal): DatabaseFailureV1 {
+function failed(error: unknown, signal?: AbortSignal, address?: Endpoint): DatabaseFailureV1 {
     if (signal?.aborted) return { ok: false, status: 'cancelled', code: 'database_cancelled' };
     if (error instanceof BigQueryRefusal) return { ok: false, status: 'failed', code: 'database_engine_error',
-        cause: { source: 'engine', code: error.code, message: error.message } };
+        cause: { source: 'engine', code: error.code, message: (error.code === 'invalidQuery' && error.diagnostic && address &&
+            databaseStatementDiagnostic(error.diagnostic, [address.token])) || error.message } };
     return { ok: false, status: 'unavailable', code: 'database_target_unavailable', reason: 'BigQuery did not return a readable response.' };
 }
 
@@ -486,7 +488,7 @@ export const bigQueryEngine = {
                     ? { ...result, cost: acceptedBill } : result;
             } catch (error) {
                 const result = signal?.aborted && submittedJob
-                    ? await requestCancellation(address, submittedJob) : failed(error, signal);
+                    ? await requestCancellation(address, submittedJob) : failed(error, signal, address);
                 return acceptedBill && (acceptedBill.billingPending || acceptedBill.billingObservation)
                     ? { ...result, cost: acceptedBill } : result;
             }

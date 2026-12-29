@@ -98,6 +98,7 @@
   "plugins.database.connect.checkoutUnavailable": "此檢出目錄目前在其機器上無法使用",
   "plugins.database.connect.forget": "忘記資料庫",
   "plugins.database.connect.name": "連線名稱",
+  "plugins.database.connect.enginePluginUnavailable": "請在這部電腦的「設定 → 外掛程式」中安裝或重新啟用 {plugin} 外掛程式。",
   "plugins.database.connect.namePlaceholder": "資料庫本身的名稱",
   "plugins.database.connect.machineDescription": "選擇或新增資料庫位址。由此頁面所選的機器進行連線。",
   "plugins.database.connect.openFile": "開啟 SQLite 檔案",

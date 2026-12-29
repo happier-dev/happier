@@ -10,9 +10,9 @@ import type { SecretsService } from '@happier-dev/plugin-sdk/secrets';
 import type {
     DatabaseAgentAccessV1, DatabaseDescribeInputV1, DatabaseDescriptorV1, DatabaseManagedDeploymentTargetV1, DatabaseOperationClassV1, DatabaseTargetV1,
 } from '@happier-dev/plugin-sdk/database';
-import { databaseEngineCapabilities } from './capabilities.js';
+import { databaseEngineCapabilities, databaseEngineMayWrite } from './capabilities.js';
 import {
-    admitConnection, connectionAdministration, connectionOriginMachine, DatabaseConnectionRefV1Schema, databaseConnectionId, ONE_TIME_CONNECTION_AGENT_ACCESS,
+    admitConnection, connectionAdministration, connectionOriginMachine, DatabaseConnectionRefV1Schema, databaseConnectionId,
     originPlacement, ownedConnection, projectConnectionDescriptor, requireDatabaseConnectionCollection, sharedTeamIds,
     type ConnectionOrigin, type ConnectionResolution, type DatabaseConnectionRefV1, type DatabaseConnectionV1,
 } from './connectionRecords.js';
@@ -22,6 +22,8 @@ import type { PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
 import { DATABASE_CONNECTION_SHARED_SECRET_ID, DATABASE_CONNECTION_SHARED_SECRET_PURPOSE } from './actionIdsDatabaseConnections.js';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
 import { DatabaseConnectionShareReadOnlyResultSchema } from './databaseConnectionShareResult.js';
+
+import { ONE_TIME_CONNECTION_AGENT_ACCESS } from './targetIdentity.js';
 
 export * from './connectionRecords.js';
 
@@ -315,11 +317,12 @@ async function openOneTimeConnection(target: Extract<DatabaseTargetV1, { kind: '
     const connection = await openDatabaseConnection({ connectionString, access, databaseEngines: context.databaseEngines, signal: context.signal, verify });
     const found = findDatabaseConnectionDescriptor(connectionString, context.databaseEngines);
     const { databaseName, engineVersion } = connection;
+    const capabilities = databaseEngineCapabilities(connection.engine, context.databaseEngines);
     const descriptor: DatabaseDescriptorV1 = {
         target, label: found?.databaseName ?? found?.endpointLabel ?? connection.engine, engine: connection.engine,
         origin: { label: 'One-time connection' },
-        capabilities: [...databaseEngineCapabilities(connection.engine, context.databaseEngines)],
-        placement, access: summarizeDatabaseAccessV1({ person: { mayWrite: true, editingOff: false },
+        capabilities: [...capabilities],
+        placement, access: summarizeDatabaseAccessV1({ person: { mayWrite: databaseEngineMayWrite(capabilities), editingOff: false },
             agentAccess: ONE_TIME_CONNECTION_AGENT_ACCESS, requester: 'person' }),
         ...(databaseName ? { databaseName } : {}), ...(engineVersion ? { engineVersion } : {}),
     };

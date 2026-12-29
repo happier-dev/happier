@@ -98,6 +98,7 @@
   "plugins.database.connect.checkoutUnavailable": "Aquest checkout no està disponible a la seva màquina ara mateix",
   "plugins.database.connect.forget": "Oblida la base de dades",
   "plugins.database.connect.name": "Nom de la connexió",
+  "plugins.database.connect.enginePluginUnavailable": "A Configuració → Connectors, instal·la o torna a activar el connector {plugin} en aquest ordinador.",
   "plugins.database.connect.namePlaceholder": "El nom propi de la base de dades",
   "plugins.database.connect.machineDescription": "Tria o afegeix l’adreça de la base de dades. S’hi connecta la Machine triada en aquesta pàgina.",
   "plugins.database.connect.openFile": "Obre el fitxer SQLite",

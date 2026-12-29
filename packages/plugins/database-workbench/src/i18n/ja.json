@@ -98,6 +98,7 @@
   "plugins.database.connect.checkoutUnavailable": "このチェックアウトは現在そのマシンで利用できません",
   "plugins.database.connect.forget": "データベースの接続情報を削除",
   "plugins.database.connect.name": "接続名",
+  "plugins.database.connect.enginePluginUnavailable": "このコンピューターの「設定」→「プラグイン」で、{plugin} プラグインをインストールするか、再度有効にしてください。",
   "plugins.database.connect.namePlaceholder": "データベース自体の名前",
   "plugins.database.connect.machineDescription": "データベースのアドレスを選択または追加します。このページで選んだマシンが接続します。",
   "plugins.database.connect.openFile": "SQLite ファイルを開く",

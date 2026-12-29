@@ -22,6 +22,8 @@ import { PluginUiHostPresentationScope } from '@happier-dev/plugin-ui/advanced';
 import { useEntityDragDropRuntime } from '@/components/ui/treeDragDrop/entityDragDropHooks';
 import { getInstalledPluginUiClientExecutableComposition, resolvePluginUiClientDragSourceRegistration, resolvePluginUiClientDropTargetRegistration } from '@/components/plugins/reactNative/clientExecutableContributions';
 import { readPluginUiAccountExecutableOrigin, type PluginUiAccountExecutableOrigin } from '@/components/plugins/reactNative/executableModuleHost';
+import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { buildPluginDetailRoute, buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { isUiAccountActionForeignMachine } from '@/sync/ops/actions/accountActionDeps';
 import { useAppShellPluginUiProjectionSubscription } from '@/components/appShell/plugins/AppShellPluginUiProjection';
@@ -981,6 +983,13 @@ function renderPluginPassiveDocument(input: PassiveDocumentProps): React.ReactNo
     return <React.Suspense fallback={null}><LazyPluginPassiveDocumentFrame {...input} /></React.Suspense>;
 }
 
+function PluginDependencyRecovery({ pluginId, reason }: Readonly<{ pluginId: string; reason: string }>) {
+    const router = useRouter();
+    return <SurfaceStateCard kind="unavailable" size="line" title={reason}
+        testID="plugin-surface-manage-plugin" action={{ label: t('settingsPlugins.managePlugin'),
+            onPress: () => { router.push(buildPluginDetailRoute('settings', pluginId) as never); } }} />;
+}
+
 function PluginReactNativeSurfaceHost(props: Readonly<{
     openableSqliteTarget?: BoundPluginSurfaceController['openableSqliteTarget'];
     openableContentViewer?: boolean;
@@ -1463,15 +1472,20 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
                 ...(hostStateSize === undefined ? {} : { stateSize: hostStateSize }),
                 ...(hostQuietStateActions ? { stateActions: 'quiet' as const } : {}),
                 readMachineResourceRecovery,
-                ...(presentsActionFailureRecovery ? {
-                    renderActionFailureRecovery: failure => {
-                        const remediation = failure.remediation;
-                        if (remediation?.kind !== 'openSettings' || remediation.path !== MACHINES_ADD_ROUTE) return undefined;
-                        const recovery = readMachineResourceRecovery();
-                        return recovery ? <SurfaceStateCard kind="unavailable" size="line" title={recovery.description}
-                            testID="plugin-surface-machine-required" action={recovery.action} /> : undefined;
-                    },
-                } : {}),
+                renderActionFailureRecovery: failure => {
+                    const remediation = failure.remediation;
+                    if (remediation?.kind !== 'openSettings') return undefined;
+                    const pluginPath = SETTINGS_ROUTES.plugins + '/';
+                    if (failure.errorCode === 'plugin_service_unavailable' && remediation.path.startsWith(pluginPath)) {
+                        const plugin = PluginIdSchema.safeParse(remediation.path.slice(pluginPath.length));
+                        const reason = failure.message ?? failure.error;
+                        if (plugin.success && reason) return <PluginDependencyRecovery pluginId={plugin.data} reason={reason} />;
+                    }
+                    if (!presentsActionFailureRecovery || remediation.path !== MACHINES_ADD_ROUTE) return undefined;
+                    const recovery = readMachineResourceRecovery();
+                    return recovery ? <SurfaceStateCard kind="unavailable" size="line" title={recovery.description}
+                        testID="plugin-surface-machine-required" action={recovery.action} /> : undefined;
+                },
                 ...(detailsPaneBinding === null ? {} : { detailsPane: detailsPaneBinding }),
                 ...(paneHeaderBinding === null ? {} : { paneHeader: paneHeaderBinding }),
             },

@@ -24,7 +24,7 @@ import { encodeWorkbenchSubPath, type WorkbenchPlace, type WorkbenchTargetDispla
 import type { WorkbenchClient } from '../models.js';
 import { WorkbenchOperationError } from '../operationError.js';
 import { databaseOperationActions } from '../../operationActions.js';
-import { isOneTimeConnectionTarget, workbenchTargetKey } from '../../targetIdentity.js';
+import { isOneTimeConnectionTarget, ONE_TIME_CONNECTION_AGENT_ACCESS, workbenchTargetKey } from '../../targetIdentity.js';
 import type { OneTimeConnection } from './oneTimeConnection.js';
 import { pendingOneTimeConnectionDemand } from '../../connectionDemand.js';
 
@@ -305,6 +305,12 @@ export function createHostWorkbenchClient(
       }
     },
     async access(target, signal) {
+      if (isOneTimeConnectionTarget(target)) {
+        const demand = await waitForConnectionDemand(target, signal);
+        const access = demand?.snapshot.descriptor.access;
+        if (!access) throw new PluginError({ code: 'database_target_unavailable' });
+        return { setBy: 'connectionOwner', agentAccess: ONE_TIME_CONNECTION_AGENT_ACCESS, access };
+      }
       const result: unknown = await hostApi.executeAction(
         databaseActionLocalIdV1(DATABASE_ACCESS_READ_ACTION_ID_V1),
         projectNativeJsonValueForTransport({ target }),

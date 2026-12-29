@@ -77,6 +77,21 @@ function selectDatabaseConnection(address: string | URL, databaseEngines?: Datab
     return { engine: connection.engine, capabilities: builtinDatabaseCapabilities(connection.engine), contributed: false, connection } as const;
 }
 
+// Names for the Connect recovery shown when an optional engine plugin is missing.
+const optionalEnginePluginNames: ReadonlyMap<string, string> = new Map([
+    ['duckdb', 'DuckDB'], ['clickhouse', 'ClickHouse'], ['bigquery', 'BigQuery'],
+]);
+
+function missingDatabaseEngine(connectionString: string): PluginError {
+    const scheme = databaseConnectionScheme(connectionString);
+    const enginePluginName = optionalEnginePluginNames.get(scheme);
+    return new PluginError({ code: 'plugin_service_unavailable', ...(enginePluginName ? {
+        message: `In Settings → Plugins, install or re-enable the ${enginePluginName} plugin on this computer.`,
+        details: { enginePluginName },
+        remediation: { kind: 'openSettings', path: `/settings/plugins/happier.database.${scheme}` },
+    } : {}) });
+}
+
 type DatabaseConnectionDescriptor = Readonly<{
     engine: DatabaseEngineIdV1; capabilities: readonly DatabaseCapabilityV1[];
     endpointLabel?: string; databaseName?: string;
@@ -102,7 +117,7 @@ export function findDatabaseConnectionDescriptor(connectionString: string | URL,
 /** No driver load or connection open is needed to select a contributed scheme. */
 export function describeDatabaseConnection(connectionString: string, databaseEngines?: DatabaseEnginesServiceV1): DatabaseConnectionDescriptor {
     const descriptor = findDatabaseConnectionDescriptor(connectionString, databaseEngines);
-    if (!descriptor) throw new PluginError({ code: 'plugin_service_unavailable' });
+    if (!descriptor) throw missingDatabaseEngine(connectionString);
     return descriptor;
 }
 
@@ -140,7 +155,7 @@ export async function openDatabaseConnection(input: Readonly<{
         : undefined;
     const connectionString = bound?.connectionString ?? input.connectionString;
     const descriptor = selectDatabaseConnection(connectionString, bound ? undefined : input.databaseEngines);
-    if (!descriptor) throw new PluginError({ code: 'plugin_service_unavailable' });
+    if (!descriptor) throw missingDatabaseEngine(connectionString);
     await admitComputerUse(descriptor, connectionString, input.databaseEngines);
     if (descriptor.contributed) return descriptor.service.open(descriptor.engine, {
         connectionString, access: input.access, signal: input.signal, verify: input.verify,

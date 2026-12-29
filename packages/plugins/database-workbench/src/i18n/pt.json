@@ -98,6 +98,7 @@
   "plugins.database.connect.checkoutUnavailable": "Este checkout não está disponível na sua máquina agora",
   "plugins.database.connect.forget": "Esquecer banco de dados",
   "plugins.database.connect.name": "Nome da conexão",
+  "plugins.database.connect.enginePluginUnavailable": "Em Configurações → Plugins, instale ou reative o plugin {plugin} neste computador.",
   "plugins.database.connect.namePlaceholder": "O próprio nome do banco de dados",
   "plugins.database.connect.machineDescription": "Escolha ou adicione o endereço do banco de dados. A máquina escolhida nesta página se conecta a ele.",
   "plugins.database.connect.openFile": "Abrir arquivo SQLite",

@@ -106,7 +106,10 @@ describe('installed ClickHouse engine through Workbench', () => {
                     response.end('["1"]\n["UInt8"]\n["1"]\n');
                 } else if (sql === 'SELECT failing') {
                     response.setHeader('X-ClickHouse-Exception-Tag', 'fixture-tag');
-                    response.end('["value"]\n["UInt64"]\n["1"]\n__exception__\nfixture-tag\nCode: 395. Private native message\n');
+                    response.end('["value"]\n["UInt64"]\n["1"]\n__exception__\nfixture-tag\nCode: 47. DB::Exception: Unknown expression identifier `nam`. (UNKNOWN_IDENTIFIER)\nStack trace: /private/vendor/stack\n');
+                } else if (sql === 'SELECT nam') {
+                    response.writeHead(404, { 'X-ClickHouse-Exception-Code': '47' });
+                    response.end("Code: 47. DB::Exception: Unknown expression identifier `nam`. In scope SELECT 'fixture-secret'. (UNKNOWN_IDENTIFIER)\n");
                 } else if (sql === 'SELECT waiting') {
                     response.once('close', disconnected.resolve);
                     waiting.resolve();
@@ -196,6 +199,8 @@ describe('installed ClickHouse engine through Workbench', () => {
                     await expect(testkit.invokeAction(describeId, { ...describe, oneTimeConnection }, invocation))
                         .resolves.toMatchObject(expected);
                     expect(await testkit.invokeAction(describeId, describe, invocation)).toMatchObject(expected);
+                    await expect.soft(testkit.invokeAction(describeId, describe, invocation)).resolves
+                        .toMatchObject({ descriptor: { access: { canWrite: false } } });
                     expect(submitted).toEqual(['SELECT 1']);
                     const runId = databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1);
                     const read = {
@@ -219,8 +224,11 @@ describe('installed ClickHouse engine through Workbench', () => {
                         .rejects.toMatchObject({ code: 'database_target_unavailable' });
                     expect(submitted).toEqual(['SELECT 1', read.statement.sql, read.statement.sql]);
                     const failed = await testkit.invokeAction(runId, { ...read, statement: { sql: 'SELECT failing', parameters: [] } }, invocation);
-                    expect(failed).toMatchObject({ ok: false, status: 'failed', cause: { code: '395' } });
-                    expect(JSON.stringify(failed)).not.toContain('Private native message');
+                    expect(failed).toMatchObject({ ok: false, status: 'failed', cause: { code: '47', message: expect.stringContaining('Unknown expression identifier `nam`') } });
+                    expect(JSON.stringify(failed)).not.toContain('/private/vendor/stack');
+                    const refused = await testkit.invokeAction(runId, { ...read, statement: { sql: 'SELECT nam', parameters: [] } }, invocation);
+                    expect(refused).toMatchObject({ ok: false, cause: { code: '47', message: expect.stringContaining('Unknown expression identifier `nam`') } });
+                    expect(JSON.stringify(refused)).not.toContain('fixture-secret');
                     const savedSql = 'SELECT number AS value, toString(number) AS value FROM numbers(2) /* saved */';
                     const scope = { kind: 'worktree', installationId: placement.installationId, accountId: placement.accountId,
                         projectKey: 'project', workspace: { serverId: placement.serverId, machineId: placement.machineId,

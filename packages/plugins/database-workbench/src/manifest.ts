@@ -87,7 +87,7 @@ const admitDatabaseOperation: DatabaseOperationAdmission = async ({ input, conte
     if (access === 'read' && input.subscriptionId && input.target.ownerAccountId === context.requesterAccount?.accountId
         && resolveDatabaseRequesterKindV1(context) === 'person') return undefined;
     const admitted = await admitConnection(input.target, access, connectionActionContext(context));
-    return { access: summarizeDatabaseAccessV1(admitted.facts) };
+    return admitted.value ? { access: summarizeDatabaseAccessV1(admitted.facts) } : undefined;
 };
 
 const runtime = createDatabaseRuntime({
@@ -234,6 +234,8 @@ export const plugin = definePlugin({
                 return { setBy: 'machine', ...admitted };
             }
             const admitted = await admitConnection(input.target, 'read', connectionActionContext(context));
+            // One-time access belongs to the mounted connection demand with the admitted engine.
+            if (!admitted.value) throw new PluginError({ code: 'database_target_unavailable' });
             return { setBy: admitted.canSetAgentAccess ? 'machine' : 'connectionOwner',
                 agentAccess: admitted.agentAccess, access: summarizeDatabaseAccessV1(admitted.facts) };
         },

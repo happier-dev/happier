@@ -98,6 +98,7 @@
   "plugins.database.connect.checkoutUnavailable": "Dieser Checkout ist auf seinem Rechner gerade nicht verfügbar",
   "plugins.database.connect.forget": "Datenbankverbindung entfernen",
   "plugins.database.connect.name": "Verbindungsname",
+  "plugins.database.connect.enginePluginUnavailable": "Installiere oder aktiviere das Plugin {plugin} auf diesem Computer unter Einstellungen → Plugins.",
   "plugins.database.connect.namePlaceholder": "Der eigene Name der Datenbank",
   "plugins.database.connect.machineDescription": "Wähle die Adresse der Datenbank oder füge sie hinzu. Der auf dieser Seite gewählte Rechner stellt die Verbindung her.",
   "plugins.database.connect.openFile": "SQLite-Datei öffnen",

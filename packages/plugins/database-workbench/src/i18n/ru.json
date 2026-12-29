@@ -98,6 +98,7 @@
   "plugins.database.connect.checkoutUnavailable": "Этот checkout сейчас недоступен на своей машине",
   "plugins.database.connect.forget": "Забыть базу данных",
   "plugins.database.connect.name": "Имя подключения",
+  "plugins.database.connect.enginePluginUnavailable": "В разделе «Настройки» → «Плагины» установите или снова включите плагин {plugin} на этом компьютере.",
   "plugins.database.connect.namePlaceholder": "Собственное имя базы данных",
   "plugins.database.connect.machineDescription": "Выберите или добавьте адрес базы данных. К ней подключается машина, выбранная на этой странице.",
   "plugins.database.connect.openFile": "Открыть файл SQLite",

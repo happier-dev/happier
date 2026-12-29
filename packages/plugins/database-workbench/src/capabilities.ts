@@ -8,6 +8,11 @@ import {
 } from '@happier-dev/plugin-sdk/database';
 import type { DatabaseEnginesServiceV1 } from '@happier-dev/plugin-sdk';
 
+/** The write affordances and write admission use the same engine declaration. */
+export function databaseEngineMayWrite(capabilities: readonly DatabaseCapabilityV1[]): boolean {
+    return capabilities.some(capability => capability.operation === 'edits.apply' && capability.available);
+}
+
 /** Saved manual records keep engine identity; availability comes from enabled declarations. */
 export function databaseEngineCapabilities(engineId: DatabaseEngineIdV1, databaseEngines?: DatabaseEnginesServiceV1): readonly DatabaseCapabilityV1[] {
     const contributed = databaseEngines?.list().filter(engine => engine.engineId === engineId) ?? [];
