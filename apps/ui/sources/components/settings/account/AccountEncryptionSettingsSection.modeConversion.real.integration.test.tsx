@@ -2001,6 +2001,17 @@ it('preserves direct and Team Saved Secret shares when switching Account encrypt
             } finally { context.dispose(); }
         };
         await withEncryptionSettings(fixture, async (toggle, alert) => {
+            setRuntimeFetch((input, init) => new URL(String(input)).pathname === '/v1/account/saved-secrets/resources/envelope-census'
+                ? Promise.resolve(Response.json({ error: 'internal' }, { status: 503 }))
+                : homeFetch(input, init));
+            try {
+                await toggle(true, { refusesFirst: true });
+                expect(migrations).toEqual([]);
+                expect(alert).toHaveBeenLastCalledWith('common.error', expect.stringContaining('settingsAccount.encryptionUpdateFailed'));
+            } finally {
+                setRuntimeFetch(homeFetch);
+            }
+
             await toggle(true, { inspectReview: async summary => {
                 expect(summary).toContain('Secret reader');
                 expect(summary).toContain('Secret Team');

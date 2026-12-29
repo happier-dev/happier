@@ -18014,7 +18014,7 @@ settingsSession: {
     encryptionUpdateFailed: "暗号化設定の更新に失敗しました",
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `${name} の暗号化キーを開けませんでした。このマシンを再ペアリングするか、マシン一覧から削除してから、もう一度お試しください。`,
     encryptionSessionOwnerUnavailable: ({ name }: { name: string }) => `セッション「${name}」を読み取れるデバイスで開いてから、もう一度暗号化設定を変更してください。`,
-    encryptionRequestTooLarge: "リクエストが大きすぎるため、この Home では暗号化を一度に切り替えられません。実行履歴が多い場合は、完了した実行を開き、メニューから「実行履歴を削除」を選んでから、もう一度お試しください。または、ワークフロー → 実行の設定で「実行履歴を無期限に保持」をオフにし、古い実行の保存期間が過ぎてから、もう一度お試しください。",
+    encryptionRequestTooLarge: "この Home では、1 回のリクエストのサイズまたは時間の制限内で暗号化を切り替えられませんでした。",
     encryptionConfirmInApp: "アプリのアカウント設定を開き、そこで暗号化を切り替えてください。",
     encryptionRetainedFinishedRunsPlain: ({ count }: { count: number }) => `以前に完了した ${count} 件の実行は暗号化されず、この Home で引き続き読み取れます。`,
     encryptionRetainedFinishedRunsEncrypted: ({ count }: { count: number }) => `以前に完了した ${count} 件の実行は暗号化されたままで、鍵を持つデバイスでのみ開けます。`,

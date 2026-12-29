@@ -13,6 +13,7 @@ import { createPasswordCredentialMutationDigestV1, createPasswordCredentialTarge
 import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, encodePasswordCredentialFieldV1, type PlainAccountPasswordCredentialV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 import type { FeaturesResponse } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
+import type { PendingExternalAuth } from '@/auth/storage/tokenStorage';
 import { buildContentKeyBinding } from '@/auth/oauth/contentKeyBinding';
 import { encodeBase64 } from '@/encryption/base64';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
@@ -1510,16 +1511,16 @@ describe('first Account key external auth', () => {
 
         expect(result.returnTo).toBe('/settings/account');
         if (family === 'profile-rows') {
-            expect(result.migration.profileRows).toEqual({ rows: [], referenceGuardRevision: 11,
+            expect(result.migration?.profileRows).toEqual({ rows: [], referenceGuardRevision: 11,
               transferControl: { status: 'absent' } });
         }
         if (family === 'project-rows') {
-            expect(result.migration.projectRows).toMatchObject({ rows: [{ revision: 4, content: fixture.request.projectRows!.items[0]!.content }] });
+            expect(result.migration?.projectRows).toMatchObject({ rows: [{ revision: 4, content: fixture.request.projectRows!.items[0]!.content }] });
             expect(mocks.reconfigureAuthoringMemory).toHaveBeenCalledWith(fixture.proposedCredentials, 'e2ee');
             expect(mocks.reconfigureSessionDraftRepository).not.toHaveBeenCalled();
         }
         if (withMemory) {
-            expect(result.migration.authoringMemory).toEqual({ rows: [{ key: 'lastUsedProfile', revision: 4,
+            expect(result.migration?.authoringMemory).toEqual({ rows: [{ key: 'lastUsedProfile', revision: 4,
                 content: fixture.request.authoringMemory!.items[0]!.content,
             }] });
             expect(mocks.reconfigureAuthoringMemory).toHaveBeenCalledWith(fixture.proposedCredentials, 'e2ee');
@@ -1969,6 +1970,77 @@ describe('first Account key external auth', () => {
         );
         expect(persistCredentials).toHaveBeenCalledTimes(2);
         expect(mocks.clearPending).toHaveBeenCalledTimes(1);
+    });
+
+    it('reauthorizes a smaller first-key migration after the Home rolls back at its deadline', async () => {
+        const fixture = await createFixture();
+        const runs = ['mandatory', 'newest', 'second', 'oldest'].map(runId => ({
+            runId, expectedRunRevision: 1, triggerEvidenceEnvelope: null, occurrenceEvidenceEqualityTag: null,
+            executionInputEnvelope: null, resultEnvelope: null, replyContextEnvelope: null, failureDetailEnvelope: null,
+        }));
+        const request = AccountEncryptionMigrateRequestSchema.parse({
+            ...fixture.request,
+            automations: { action: 'migrate', templates: [], runs, retainedFinishedRuns: { afterRunId: 'oldest', count: 2 } },
+        });
+        const now = Date.now();
+        mocks.readPending.mockResolvedValue({
+            serverMismatch: false,
+            value: {
+                provider: 'github', proof: 'proof', secret: fixture.proposedCredentials.secret, returnTo: '/settings/account',
+                accountEncryptionFirstKey: {
+                    accountId: fixture.accountId,
+                    requestDigest: createAccountEncryptionMigrateRequestBindingDigestV1({ request, accountId: fixture.accountId, sourceMode: 'plain' }),
+                    requestJson: JSON.stringify(request),
+                    createdAt: now, expiresAt: now + 60_000, pending: 'oauth-pending', selectedFinishedRunCount: 3,
+                },
+            },
+        });
+        mocks.migrate.mockRejectedValueOnce(new HappyError('migration deadline', false, {
+            status: 413, kind: 'server', code: 'migration_too_large', details: { reason: 'transaction_deadline' },
+        }));
+        mocks.serverFetch.mockResolvedValue(Response.json({ url: 'https://github.com/login/oauth/authorize' }));
+        const review = vi.fn(async () => true);
+        const persistCredentials = vi.fn(async () => ({ kind: 'completed' }));
+        await expect(resumeAccountEncryptionFirstKeyExternalAuth({
+            provider: 'github', pending: 'oauth-pending', currentCredentials: fixture.currentCredentials,
+            persistCredentials, confirmFinishedRunHistory: review,
+        })).resolves.toMatchObject({ migration: null, authorizationUrl: 'https://github.com/login/oauth/authorize' });
+        expect(review).toHaveBeenCalledWith(4);
+        expect(mocks.clearPending).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            removeFirstKeyMigrationAttempted: expect.objectContaining({
+                accountEncryptionFirstKey: expect.objectContaining({ migrationSubmissionAttempted: true }),
+            }),
+        }));
+        expect(persistCredentials).not.toHaveBeenCalled();
+        const nextState = mocks.setPending.mock.calls.at(-1)?.[0] as PendingExternalAuth | undefined;
+        if (!nextState?.accountEncryptionFirstKey) throw new Error('Expected the new OAuth continuation');
+        const nextRequest = AccountEncryptionMigrateRequestSchema.parse(JSON.parse(nextState.accountEncryptionFirstKey.requestJson));
+        expect(nextRequest.automations).toMatchObject({
+            runs: [runs[0], runs[1]], retainedFinishedRuns: { afterRunId: 'newest', count: 4 },
+        });
+        expect(nextState.accountEncryptionFirstKey.selectedFinishedRunCount).toBe(1);
+        expect(nextState.secret).toBe(fixture.proposedCredentials.secret);
+        expect(nextRequest.externalAuthProof).toBeUndefined();
+        expect(nextRequest.keyProof?.signature).not.toBe(request.keyProof?.signature);
+        expect(nextState.accountEncryptionFirstKey.requestDigest).toBe(
+            createAccountEncryptionMigrateRequestBindingDigestV1({ request: nextRequest, accountId: fixture.accountId, sourceMode: 'plain' }),
+        );
+
+        const path = mocks.serverFetch.mock.calls[0]?.[0];
+        if (!path) throw new Error('Expected the Home to issue fresh OAuth parameters');
+        const url = new URL(path, 'https://server.example.test');
+        expect(url.pathname).toBe('/v1/auth/external/github/params');
+        expect(url.searchParams.get('requestDigest')).toBe(nextState.accountEncryptionFirstKey.requestDigest);
+
+        mocks.readPending.mockResolvedValue({ serverMismatch: false, value: nextState });
+        await expect(resumeAccountEncryptionFirstKeyExternalAuth({
+            provider: 'github', pending: 'fresh-pending', currentCredentials: fixture.currentCredentials, persistCredentials,
+        })).resolves.toMatchObject({ migration: { mode: 'e2ee' } });
+        expect(mocks.migrate.mock.calls.at(-1)?.[1]).toMatchObject({
+            automations: nextRequest.automations,
+            externalAuthProof: { provider: 'github', pending: 'fresh-pending', proof: nextState.proof },
+        });
+        expect(persistCredentials).toHaveBeenCalledWith(fixture.proposedCredentials, expect.anything());
     });
 
     it('clears retained custody after a definitive pre-commit 4xx migration rejection', async () => {

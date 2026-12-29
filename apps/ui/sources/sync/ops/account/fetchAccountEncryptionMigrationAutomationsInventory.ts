@@ -1,9 +1,7 @@
-import { AccountEncryptionMigrateAutomationsInventoryResponseSchema, AccountEncryptionMigrateBadRequestResponseSchema,
-    AccountEncryptionMigrateTooLargeResponseSchema, type AccountEncryptionMigrateAutomationsInventoryResponse } from '@happier-dev/protocol/account/encryptionMigrate';
-import { accountEncryptionMigrationTooLargeError } from '@/sync/api/account/apiAccountEncryptionMigrate';
+import { AccountEncryptionMigrateAutomationsInventoryResponseSchema,
+    type AccountEncryptionMigrateAutomationsInventoryResponse } from '@happier-dev/protocol/account/encryptionMigrate';
+import { accountEncryptionMigrationResponseError } from '@/sync/api/account/apiAccountEncryptionMigrate';
 import { serverFetch } from '@/sync/http/client';
-import { HappyError } from '@/utils/errors/errors';
-import { t } from '@/text';
 
 export const ACCOUNT_ENCRYPTION_MIGRATION_AUTOMATIONS_INVENTORY_PATH = '/v1/account/encryption/migrate/automations/inventory';
 type MigrationInventoryRequest = (path: string, init: RequestInit,
@@ -22,18 +20,10 @@ export async function fetchAccountEncryptionMigrationAutomationsInventory(params
         : ACCOUNT_ENCRYPTION_MIGRATION_AUTOMATIONS_INVENTORY_PATH;
     const response = await (params.request ?? serverFetch)(path,
         { method: 'GET', ...(params.signal ? { signal: params.signal } : {}) }, { includeAuth: true, retry: 'none' });
-    if (response.status === 400) {
-        const refusal = AccountEncryptionMigrateBadRequestResponseSchema.safeParse(await response.json().catch(() => null));
-        if (refusal.success && refusal.data.error === 'invalid-params' && refusal.data.reason === 'workflow_admission_approval_pending') {
-            throw new HappyError(t('workflows.review.prAdmissionMigrationBlocked'), false, {
-                status: response.status, kind: 'server', code: refusal.data.reason,
-            });
-        }
+    if (!response.ok) {
+        throw accountEncryptionMigrationResponseError(
+            response.status, await response.json().catch(() => null), response.headers.get('x-request-id') ?? undefined,
+        );
     }
-    if (response.status === 413) {
-        const refusal = AccountEncryptionMigrateTooLargeResponseSchema.safeParse(await response.json().catch(() => null));
-        if (refusal.success) throw accountEncryptionMigrationTooLargeError();
-    }
-    if (!response.ok) throw new Error('automations_migration_inventory_fetch_failed');
     return AccountEncryptionMigrateAutomationsInventoryResponseSchema.parse(await response.json());
 }

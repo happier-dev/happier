@@ -263,6 +263,14 @@ export function confirmEncryptionSwitch({ actionId, input, preview, context }: P
     });
 }
 
+export function confirmFirstKeyEncryptionRetry(retained: number, serverId: string | null, signal: AbortSignal): Promise<boolean> {
+    return confirmEncryptionSwitch({
+        actionId: 'settings.invoke',
+        input: { anchor: ACCOUNT_SETTINGS.settings.encryptionMode.anchor, input: { kind: 'account_encryption_mode_convert', toMode: 'e2ee' } },
+        context: { surface: 'ui', ...(serverId ? { serverId } : {}), signal },
+    }, [], false, [], retained);
+}
+
 export function confirmCloudComputersDelete(computers: readonly CloudComputerFacts[], workingSessionNames: readonly string[],
     serverId: string | null, signal?: AbortSignal): Promise<boolean> {
     return confirmActionReview({

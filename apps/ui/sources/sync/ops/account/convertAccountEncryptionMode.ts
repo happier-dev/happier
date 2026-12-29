@@ -29,7 +29,7 @@ import { holdsAccountE2eeMaterial, isDataKeyAuthCredentials, isLegacyAuthCredent
 import { sealAccountEncryptionOffStatementV1 } from '@happier-dev/protocol/account/encryptionOffStatementV1';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import { accountEncryptionMigrationResponseError, accountEncryptionMigrationTooLargeError,
-    isAccountEncryptionMigrationTransactionDeadline, migrateAccountEncryptionMode, readAccountEncryptionMigrationBlockers, readAccountEncryptionMigrationPluginDataInventory } from '@/sync/api/account/apiAccountEncryptionMigrate';
+    migrateAccountEncryptionMode, readAccountEncryptionMigrationBlockers, readAccountEncryptionMigrationPluginDataInventory } from '@/sync/api/account/apiAccountEncryptionMigrate';
 import { buildAccountEncryptionMigrateToPlainRequest } from '@/sync/ops/account/buildAccountEncryptionMigrateToPlainRequest';
 import { getConnectedServiceCredentialSealed } from '@/sync/api/account/apiConnectedServicesV2';
 import { buildAccountEncryptionMigrateToE2eeRequest, signAccountEncryptionMigrateToE2eeRequest } from '@/sync/ops/account/buildAccountEncryptionMigrateToE2eeRequest';
@@ -57,7 +57,7 @@ import { fetchAccountEncryptionMigrationArtifactInventory } from '@/sync/ops/acc
 import { fetchAccountEncryptionMigrationDiscussionInventory, readDiscussionSharesOfInventory } from '@/sync/ops/account/buildAccountEncryptionDiscussionsDirective';
 import { fetchAccountEncryptionMigrationAutomationsInventory } from '@/sync/ops/account/fetchAccountEncryptionMigrationAutomationsInventory';
 import { createAccountEncryptionMigrationAutomationConverter } from './buildAccountEncryptionMigrationAutomations';
-import { selectAccountEncryptionMigrationFinishedRuns, withAccountEncryptionMigrationFinishedRuns } from './selectAccountEncryptionMigrationFinishedRuns';
+import { reduceAccountEncryptionMigrationFinishedRunsAfterDeadline, selectAccountEncryptionMigrationFinishedRuns, withAccountEncryptionMigrationFinishedRuns } from './selectAccountEncryptionMigrationFinishedRuns';
 import { readServerHttpRequestBodyUtf8ByteLengthV1, SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import { fetchAccountEncryptionMigrationPrivateLabelInventory } from '@/sync/ops/account/fetchAccountEncryptionMigrationPrivateLabelInventory';
 import { fetchAccountEncryptionMigrationManagedMachinePresetsInventory } from '@/sync/ops/account/fetchAccountEncryptionMigrationManagedMachinePresetsInventory';
@@ -99,6 +99,8 @@ import type { AuthContextType } from '@/auth/context/AuthContext';
 import { fetchAccountSecurity } from '@/sync/api/auth/accountSecurity';
 import { readSavedSecretCatalog } from '@/sync/api/account/apiSavedSecretCatalog';
 import { isOwnedSavedSecretInSourceMode } from '@/sync/ops/account/buildAccountEncryptionSavedSecretResourcesDirective';
+import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
+import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
 import { readSavedSecretResourceRecipientReadiness } from '@/sync/ops/settings/savedSecretResourceOperations';
 import { readDiscussionAttachmentStoredContent, stageDiscussionAttachmentAccountEncryptionConversion,
     cancelDiscussionAttachmentAccountEncryptionConversion } from '@/sync/api/discussions/discussionAttachmentTransport';
@@ -219,6 +221,17 @@ function collectEncryptionAudience(
     accounts.delete(ownerAccountId);
     const audience = { accountIds: [...accounts].sort(), teamIds: [...teams].sort(), groupIds: [...groups].sort() };
     return isEmptyItemShareAudienceV1(audience) ? undefined : audience;
+}
+
+function savedSecretMigrationReadError(failure: HomeDomainFailure<string>): HappyError {
+    const code = homeDomainFailureCode(failure);
+    return new HappyError(
+        code === 'resource_changed' ? t('settingsAccount.encryptionInventoryChanged') : t('settingsAccount.encryptionUpdateFailed'),
+        failure.retryable, {
+            code, status: failure.httpStatus, requestId: failure.requestId, details: failure.details,
+            failureCause: failure.failureCause, effectAttempted: failure.effectAttempted,
+        },
+    );
 }
 
 type AccountEncryptionHistoryReview = Readonly<{
@@ -389,7 +402,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             ]);
             requireCurrentScope();
             if (!savedSecretCatalog.ok && savedSecretCatalog.failure.kind !== 'unsupported') {
-                throw new Error('Saved Secret migration census is unavailable');
+                throw savedSecretMigrationReadError(savedSecretCatalog.failure);
             }
             const savedSecretResources = savedSecretCatalog.ok ? savedSecretCatalog.resources : undefined;
             const sharedSecrets = nextMode === 'e2ee' ? savedSecretResources?.flatMap(row => {
@@ -403,6 +416,12 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             for (const { row, audience } of sharedSecrets) {
                 const census = await readSavedSecretResourceRecipientReadiness({ scope: homeScope, resourceId: row.resourceId, signal: params.signal });
                 requireCurrentScope();
+                if (!census.ok) {
+                    if ('failure' in census) throw savedSecretMigrationReadError(census.failure);
+                    if (census.code !== 'resource_changed') {
+                        throw new HappyError(t('settingsAccount.encryptionUpdateFailed'), false, { code: census.code });
+                    }
+                }
                 if (!census.ok || census.revision !== row.entry.revision) {
                     throw accountEncryptionMigrationResponseError(400, { error: 'invalid-params', reason: 'migration_inventory_changed' });
                 }
@@ -1173,6 +1192,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                             accountId, currentCredentials: credentials,
                             proposedCredentials: preparedE2eeKey!.credentials, request, linkedProviderIds,
                             returnTo: '/settings/account/security',
+                            selectedFinishedRunCount: selectedFinishedRuns.length,
                             ...(sharedReadersAwaitingEncryption ? { sharedReadersAwaitingEncryption: true } : {}),
                             target, nativeAuthKey, preparedAuthorization, signal: params.signal,
                         });
@@ -1227,15 +1247,15 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 result = await execute();
                 break;
             } catch (error) {
-                if (!finishedInventory || selectedFinishedRuns.length === 0 || !isAccountEncryptionMigrationTransactionDeadline(error)) throw error;
+                const retry = reduceAccountEncryptionMigrationFinishedRunsAfterDeadline(error, request, selectedFinishedRuns.length);
+                if (!retry) throw error;
                 retainStagedArtifactUploads = false;
-                const smallerCount = Math.floor(selectedFinishedRuns.length / 2);
-                if (!await reviewRunHistory({ retained: finishedInventory.total - smallerCount, reason: 'transaction_deadline' })) {
+                if (!await reviewRunHistory({ retained: retry.retained, reason: 'transaction_deadline' })) {
                     await cancelStagedArtifactUploads();
                     return null;
                 }
-                selectedFinishedRuns.length = smallerCount;
-                await bindFinishedRuns();
+                selectedFinishedRuns.length = retry.selectedCount;
+                request = await bindRequest({ ...baseRequest, automations: retry.request.automations }, true);
             }
         }
         if (result === 'interaction_opened') return result;

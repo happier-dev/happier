@@ -1909,12 +1909,17 @@ async function readWorkflowMigrationFinishedCensusInTx(
     tx: Tx,
     accountId: string,
     sourceMode: MigrationMode,
-    replayRunIds?: ReadonlySet<string>,
+    options?: Readonly<{ sourceOnly?: true; replayRunIds?: ReadonlySet<string> }>,
 ) {
+    const { sourceOnly, replayRunIds } = options ?? {};
     const retainedWhere = workflowRunRetainedHistoryWhere(tx);
     const where = { accountId, ...retainedWhere };
+    const otherMode = sourceMode === "e2ee" ? "plain" : "e2ee";
     const ordered = await tx.automationRun.findMany({
-        where, select: { id: true }, orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        where: sourceOnly
+            ? { AND: [where, { NOT: { workflowAcceptedSnapshotEnvelope: { startsWith: migrationSnapshotPrefix[otherMode] } } }] }
+            : where,
+        select: { id: true }, orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     });
     const extraRequiredRunIds = new Set<string>();
     if (ordered.length === 0) return { finished: [], retainedWhere, extraRequiredRunIds };
@@ -1922,7 +1927,8 @@ async function readWorkflowMigrationFinishedCensusInTx(
     const liveCauseRunIds = await readAutomationLiveCauseRunIdsTx(tx, accountId, {
         workflowCustodyState: { not: null }, workflowAcceptedSnapshotEnvelope: { not: null }, NOT: retainedWhere,
     });
-    const sourceRunIds = new Set((await tx.automationRun.findMany({
+    // Inventory only needs source content, so its ordered query can supply the candidate IDs.
+    const sourceRunIds = new Set((sourceOnly ? ordered : await tx.automationRun.findMany({
         where: { AND: [where, { workflowAcceptedSnapshotEnvelope: { startsWith: migrationSnapshotPrefix[sourceMode] } }] },
         select: { id: true },
     })).map(row => row.id));
@@ -1944,6 +1950,7 @@ async function readWorkflowMigrationFinishedCensusInTx(
         for (const row of batch) {
             const mode = classifyMigrationWorkflowSnapshot(row.workflowAcceptedSnapshotEnvelope!);
             if (mode === sourceMode) sourceRunIds.add(row.id);
+            else sourceRunIds.delete(row.id);
             if (mode === "pre-cut" || mode === null) nonCurrentRunIds.add(row.id);
             if (mode === null) extraRequiredRunIds.add(row.id);
         }
@@ -2004,7 +2011,7 @@ async function loadAutomationMigrationDirectiveRunsInTx(params: Readonly<{
     }
     const { afterRunId, count } = directive.retainedFinishedRuns;
     const submittedIds = params.replay ? new Set(directive.runs.map(run => run.runId)) : undefined;
-    const census = await readWorkflowMigrationFinishedCensusInTx(tx, accountId, params.sourceMode, submittedIds);
+    const census = await readWorkflowMigrationFinishedCensusInTx(tx, accountId, params.sourceMode, { replayRunIds: submittedIds });
     // On replay, the signed request identifies the formerly source-form rows that already converted.
     const eligible = census.finished.filter(run => run.inSourceMode || submittedIds?.has(run.id));
     const selectedCount = afterRunId === null ? 0 : eligible.findIndex(run => run.id === afterRunId) + 1;
@@ -2087,7 +2094,7 @@ export async function readAutomationAccountEncryptionMigrationInventoryInTx(para
     }
     const laterPage = transition?.beforeRunId !== undefined;
     const rows = laterPage ? [] : await loadAutomationAccountEncryptionMigrationRowsInTx(tx, accountId);
-    const census = transition && await readWorkflowMigrationFinishedCensusInTx(tx, accountId, sourceMode);
+    const census = transition && await readWorkflowMigrationFinishedCensusInTx(tx, accountId, sourceMode, { sourceOnly: true });
     const finishedIds = census ? census.finished.filter(run => run.inSourceMode).map(run => run.id) : [];
     const start = laterPage ? finishedIds.indexOf(transition.beforeRunId!) + 1 : 0;
     if (laterPage && start === 0) throw new AutomationAccountEncryptionMigrationConflictError();

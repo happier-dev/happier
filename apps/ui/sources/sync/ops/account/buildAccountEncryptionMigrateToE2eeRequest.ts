@@ -312,8 +312,8 @@ export async function buildAccountEncryptionMigrateToE2eeRequest(params: Readonl
 export async function signAccountEncryptionMigrateToE2eeRequest(params: Readonly<{
   unsignedRequest: AccountEncryptionMigrateUnsignedRequest;
   accountId: string;
-  keyProof: Parameters<typeof buildAccountEncryptionMigrateToE2eeRequest>[0]['keyProof'];
-  recipientProof: Parameters<typeof buildAccountEncryptionMigrateToE2eeRequest>[0]['recipientProof'];
+  keyProof: Pick<Parameters<typeof buildAccountEncryptionMigrateToE2eeRequest>[0]['keyProof'], 'sign'>;
+  recipientProof?: MigrationRecipientProof;
 }>): Promise<AccountEncryptionMigrateRequest> {
   const { unsignedRequest } = params;
   if (params.recipientProof?.signContinuation) {

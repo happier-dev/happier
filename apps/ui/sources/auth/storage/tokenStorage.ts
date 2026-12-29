@@ -1352,6 +1352,7 @@ export interface PendingExternalAuth {
         accountId: string;
         requestDigest: string;
         requestJson: string;
+        selectedFinishedRunCount?: number;
         sharedReadersAwaitingEncryption?: true;
         createdAt: number;
         expiresAt: number;
@@ -1791,6 +1792,8 @@ function isPendingExternalAuthFieldsValid(value: unknown): value is PendingExter
             || !AccountEncryptionMigrateRequestBindingDigestV1Schema
                 .safeParse(continuation.requestDigest).success
             || !isNonEmptyString(continuation.requestJson)
+            || (continuation.selectedFinishedRunCount !== undefined
+                && (!Number.isSafeInteger(continuation.selectedFinishedRunCount) || Number(continuation.selectedFinishedRunCount) < 0))
             || !Number.isSafeInteger(continuation.createdAt)
             || !Number.isSafeInteger(continuation.expiresAt)
             || Number(continuation.createdAt) < 0
@@ -1854,6 +1857,7 @@ const PendingExternalAuthSchema = z.strictObject({
     postAuthInvitation: zMini.optional(TeamInvitationPostAuthContinuationV1Schema),
     accountEncryptionFirstKey: z.optional(z.strictObject({
         accountId: z.string(), requestDigest: z.string(), requestJson: z.string(),
+        selectedFinishedRunCount: z.optional(z.number()),
         sharedReadersAwaitingEncryption: z.optional(z.literal(true)),
         createdAt: z.number(), expiresAt: z.number(), pending: z.optional(z.string()),
         migrationSubmissionAttempted: z.optional(z.literal(true)), rejectedCredentialTokenDigest: z.optional(z.string()),
@@ -1924,6 +1928,7 @@ function matchesAttemptedFirstKeyMigration(
             === expectedContinuation.requestDigest
         && continuation.requestJson
             === expectedContinuation.requestJson
+        && continuation.selectedFinishedRunCount === expectedContinuation.selectedFinishedRunCount
         && continuation.sharedReadersAwaitingEncryption
             === expectedContinuation.sharedReadersAwaitingEncryption
         && continuation.createdAt

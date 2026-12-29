@@ -19905,7 +19905,7 @@ const enSettingsAccount = {
   encryptionUpdateFailed: 'Failed to update encryption setting',
   encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier couldn’t open the encryption key for ${name}. Pair this Machine again or remove it from Machines, then try again.`,
   encryptionSessionOwnerUnavailable: ({ name }: { name: string }) => `Open Session “${name}” on a device that can read it, then try changing encryption again.`,
-  encryptionRequestTooLarge: "This request is too large for this Home to switch encryption in one operation. If you have a lot of Workflow Run history, open finished Runs and choose “Delete run history” from their menus, then try again. Or turn off “Keep run history forever” in Workflows → Run settings and retry after older Runs expire.",
+  encryptionRequestTooLarge: "This Home couldn’t switch encryption within the size or time limits for a single request.",
   encryptionConfirmInApp: "Open your Account settings in the App and switch encryption there.",
   encryptionRetainedFinishedRunsPlain: ({ count }: { count: number }) => count === 1 ? "One older finished Run will stay unencrypted and this Home can still read it." : `${count} older finished Runs will stay unencrypted and this Home can still read them.`,
   encryptionRetainedFinishedRunsEncrypted: ({ count }: { count: number }) => count === 1 ? "One older finished Run will stay encrypted and only devices with the key can open it." : `${count} older finished Runs will stay encrypted and only devices with the key can open them.`,

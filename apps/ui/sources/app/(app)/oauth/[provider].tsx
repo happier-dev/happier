@@ -85,6 +85,7 @@ import {
     cancelAccountPasswordEnrollmentExternalAuth,
     clearAccountPasswordEnrollmentExternalAuthCustody,
     guardAccountEncryptionFirstKeyCredentialMutation,
+    openAccountEncryptionFirstKeyExternalAuthUrl,
     readAccountPasswordEnrollmentExternalAuthCallbackContext,
     resumeAccountPasswordEnrollmentExternalAuth,
     resumeAccountEncryptionFirstKeyExternalAuth,
@@ -1626,9 +1627,20 @@ function OAuthProviderReturnBody() {
                                         },
                                     }
                                     : {}),
-                                persistCredentials:
-                                    auth.loginWithCredentials,
+                                persistCredentials: auth.loginWithCredentials,
+                                signal: controller.signal,
+                                confirmFinishedRunHistory: async retained => {
+                                    if (disposed || controller.signal.aborted) return false;
+                                    const { confirmFirstKeyEncryptionRetry } = await import('@/components/settings/account/useCloudComputersBeforeEncryption');
+                                    if (disposed || controller.signal.aborted) return false;
+                                    return confirmFirstKeyEncryptionRetry(retained, firstKeyServerId ?? null, controller.signal);
+                                },
                             });
+                        if (disposed || controller.signal.aborted) return;
+                        if (resumed.authorizationUrl) {
+                            await openAccountEncryptionFirstKeyExternalAuthUrl(resumed.authorizationUrl);
+                            return;
+                        }
                         if (!disposed && !controller.signal.aborted && resumed.sharedReadersAwaitingEncryption) {
                             presentSharedReadersEncryptionNotice();
                         }
@@ -1636,7 +1648,8 @@ function OAuthProviderReturnBody() {
                     } catch (error) {
                         await Modal.alert(
                             t('common.error'),
-                            t('errors.oauthStateMismatch'),
+                            error instanceof HappyError && error.code === 'migration_too_large'
+                                ? error.message : t('errors.oauthStateMismatch'),
                         );
                         if (
                             !(error instanceof HappyError)
