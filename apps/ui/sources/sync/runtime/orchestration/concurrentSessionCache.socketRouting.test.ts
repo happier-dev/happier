@@ -866,6 +866,21 @@ describe('concurrent session cache socket routing', () => {
         } finally { vi.useRealTimers(); }
     });
 
+    it('wakes Run inventory readers for the changed Machine on a secondary Home', async () => {
+        const { subscribeMachineUpdates } = await import('@/sync/store/domains/machines');
+        const changes = vi.fn();
+        const release = subscribeMachineUpdates(changes, { workSummary: true });
+        try {
+            await h.start();
+            await h.ready();
+            changes.mockClear();
+            h.socket().trigger('ephemeral', { type: 'machine-work-summary-changed', machineId: 'machine-b' });
+            expect(changes.mock.calls).toEqual([[h.homeB.id, ['machine-b'], { workSummaryChanged: true }]]);
+        } finally {
+            release();
+        }
+    });
+
     it('retains committed wake routing for readers of a secondary Home', async () => {
         const { subscribeHomeAccountChange } = await import('./homeAccountChange');
         const publications: Array<{ serverId: string; changeKinds?: readonly string[]; entityIds?: readonly string[] }> = [];

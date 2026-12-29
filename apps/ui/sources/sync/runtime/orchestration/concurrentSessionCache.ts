@@ -125,6 +125,7 @@ import {
     isAccountChangeUpdate,
 } from './concurrentSessionCacheUpdateClassifier';
 import { areStoredMachinesEqual } from '@/sync/store/domains/areStoredMachinesEqual';
+import { publishMachineWorkSummaryChanged } from '@/sync/store/domains/machines';
 import { indexMachineInventory } from '@/sync/store/domains/machines/machineInventory';
 import { registerExternalSessionStatusDemandTransport } from './externalSessions/externalSessionStatusDemandCoordinator';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
@@ -1918,6 +1919,10 @@ async function connectManagedServer(
                         storage.getState().applyMachineActivityUpdates([
                             { id: update.id, active: update.active, activeAt: update.activeAt },
                         ], { sourceServerId: entry.id });
+                    }
+                    if (usage.success && usage.data.type === 'machine-work-summary-changed') {
+                        publishMachineWorkSummaryChanged(entry.id, usage.data.machineId);
+                        return;
                     }
                     if (!entry.snapshotDemanded) return;
                     if (usage.success && usage.data.type === 'session-message-reply-pending-v1' && ingressAccountId) {
