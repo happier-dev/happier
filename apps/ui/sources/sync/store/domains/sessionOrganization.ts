@@ -117,7 +117,11 @@ export type SessionOrganizationDomain = {
     deleteSessionOrganizationTagOptimistic: (serverId: string, tagId: string) => string;
     upsertSessionOrganizationLabelOptimistic: (serverId: string, label: UiSessionOrganizationLabel) => string;
     deleteSessionOrganizationLabelOptimistic: (serverId: string, labelKind: UiSessionOrganizationLabel['labelKind'], scopeKey: string) => string;
-    applySessionOrganizationOrderEntriesOptimistic: (serverId: string, entries: readonly SessionOrganizationOrderEntry[]) => string;
+    applySessionOrganizationOrderEntriesOptimistic: (
+        serverId: string,
+        entries: readonly SessionOrganizationOrderEntry[],
+        scope: Pick<SessionOrganizationOrderEntry, 'scopeKind' | 'scopeKey'>,
+    ) => string;
     confirmSessionOrganizationFolderDelete: (serverId: string, recordId: string, deletedFolderIds: readonly string[], assignmentTargetFolderId: string | null, assignmentTargetFolderKey?: string | null) => void;
     reconcileSessionOrganizationTagDelete: (serverId: string, tagId: string) => void;
     rollbackSessionOrganizationOptimistic: (recordId: string) => void;
@@ -1210,13 +1214,13 @@ export function createSessionOrganizationDomain<S extends SessionOrganizationDom
             }) as Partial<S>);
             return record.id;
         },
-        applySessionOrganizationOrderEntriesOptimistic: (serverId, entries) => {
+        applySessionOrganizationOrderEntriesOptimistic: (serverId, entries, scope) => {
             const state = get();
             const afterOrderEntries = replaceOrderEntries(
                 state.sessionOrganizationOrderEntriesByScopeKey,
                 serverId,
                 entries,
-                { orderScopes: entries[0] ? [{ scopeKind: entries[0].scopeKind, scopeKey: entries[0].scopeKey }] : [] },
+                { orderScopes: [scope] },
             );
             const record = createOptimisticRecord({
                 serverId,
