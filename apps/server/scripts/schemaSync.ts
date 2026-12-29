@@ -534,7 +534,7 @@ function annotateMySqlPluginAvailabilityFields(schemaBody: string): string {
                 .replace(/^(\s*desiredVersion\s+String\?)(?![^\n]*@db\.)/m, "$1 @db.VarChar(256)"),
         )
         .replace(
-            /^model\s+AccountPluginDeclarationBody\s+\{[\s\S]*?^\}\s*$/gm,
+            /^model\s+(?:Account|Shared)PluginDeclarationBody\s+\{[\s\S]*?^\}\s*$/gm,
             (model) => model
                 .replace(/^(\s*pluginId\s+String)(?![^\n]*@db\.)/m, "$1 @db.VarChar(256)")
                 .replace(/^(\s*declarationDigest\s+String)(?![^\n]*@db\.)/m, "$1 @db.VarChar(71)"),

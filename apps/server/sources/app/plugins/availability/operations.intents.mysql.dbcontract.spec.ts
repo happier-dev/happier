@@ -6,6 +6,7 @@ import { db, getDbProviderFromEnv, initDbMysql } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 import { createPluginAvailabilityOperations } from "./operations";
+import { sharedDeclarationStorageCases } from './sharedDeclaration.testkit';
 import { resolveCurrentClaimablePluginMachineMaterializationTx } from "./claimableMaterializations";
 import { compactReleaseLessDeclarations, createReleaseLessDeclarationV1, mergeReleaseLessDeclarationV2, readCurrentMachinePluginDeclarationsV1, readCurrentPluginDeclarationV1,
     resolveCurrentPluginDeclarationsTx } from "./currentDeclaration";
@@ -41,6 +42,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "mysql")("Avai
         await db.$connect();
     });
     afterAll(async () => { await db.$disconnect(); });
+
+    sharedDeclarationStorageCases('mysql');
 
     it("lists declaration digests from the body-free summary and rejoins digest claims without bodies", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });

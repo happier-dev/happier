@@ -4703,6 +4703,23 @@ Complete inline and version-4 rows can coexist. Activate only version-4-capable
 servers after the check, and keep older binaries off the database once a
 version-4 row has been written.
 
+For reserved `happier.*` plugin IDs, the provider migration keeps one manifest
+per plugin ID and declaration digest in `SharedPluginDeclarationBody`.
+`AccountPluginDeclarationBody` continues to record which digests each Account
+holds. Its reserved rows use `{}` as the stored manifest. Reads still require
+the Account's selected declaration and its usage row. Other plugin IDs continue
+to store their manifests in the Account's child table. Inline V2 and V3 rows
+keep their manifest in the intent until a claim changes them. The last Account
+to drop a digest removes the shared manifest. One left behind by a deleted
+Account goes with the next write for that plugin.
+
+Stop binaries that read reserved bodies from the Account child table before
+applying `20261229030000_share_reserved_plugin_declaration_bodies`. Returning to
+such a binary requires restoring a pre-migration database. The wire contract
+stays the same. If the step is interrupted, SQLite and PostgreSQL finish it at
+the next start. MySQL keeps completed statements and refuses the next start;
+every statement can run again after `prisma migrate resolve --rolled-back`.
+
 ## Availability digest-only declaration claims (unreleased 0.3)
 
 The existing Collection-writer claim accepts either its unchanged closed full

@@ -5057,10 +5057,21 @@ model AccountPluginDeclarationBody {
     accountId         String
     pluginId          String @db.VarChar(256)
     declarationDigest String @db.VarChar(71)
+    /// Reserved plugin usage stores the fixed empty JSON object; its body is in SharedPluginDeclarationBody.
     manifest          Json
     intent            AccountPluginIntent @relation(fields: [accountId, pluginId], references: [accountId, pluginId], onDelete: Cascade)
 
     @@id([accountId, pluginId, declarationDigest])
+    @@index([pluginId, declarationDigest], map: "AccountPluginDeclarationBody_usage_idx")
+}
+
+/// Immutable manifest shared by Accounts of this Home for a reserved plugin.
+model SharedPluginDeclarationBody {
+    pluginId          String @db.VarChar(256)
+    declarationDigest String @db.VarChar(71)
+    manifest          Json
+
+    @@id([pluginId, declarationDigest])
 }
 
 /// Immutable accepted portable release facts. Its database ID is deliberately internal;

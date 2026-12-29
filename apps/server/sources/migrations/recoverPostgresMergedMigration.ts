@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
-const mergedFolder = /^2026122000\d{4}_v03_consolidated(?:_part|_contract)?$/u;
+const mergedFolder = /^(?:2026122000\d{4}_v03_consolidated(?:_part|_contract)?|20261229030000_share_reserved_plugin_declaration_bodies)$/u;
 const rollbackWitness = /^-- happier:postgres-rollback-witness ([a-zA-Z][a-zA-Z_0-9]*)\n/u;
 
 // Reuse the packaged PostgreSQL Prisma migration engine's advisory lock. In a separate

@@ -1,8 +1,8 @@
 import { markPluginAvailabilityChanges } from '@/app/changes/markAccountChanged';
 import { TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
-import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
 import { planMachineDeclarationRemoval } from './currentDeclaration';
+import { applyPluginDeclarationWritesTx } from './declarationWriteRows';
 import { readIntentRows } from './intentReadRows';
 import { updateIntentDeclarationReferences } from './intentWriteRows';
 
@@ -26,9 +26,7 @@ export async function removeMachinePluginDeclarationsInTx(
     if (await updateIntentDeclarationReferences(tx, accountId, removals) !== removals.length) {
         throw new TransactionReplayRequiredError('plugin-intent-changed');
     }
-    const retired = removals.flatMap(({ pluginId, retired: digests }) => digests.map(declarationDigest => ({ pluginId, declarationDigest })));
-    for (const bodies of portableQueryChunks({ values: retired, bindingsPerValue: 2, fixedBindings: 1 })) {
-        await tx.accountPluginDeclarationBody.deleteMany({ where: { accountId, OR: [...bodies] } });
-    }
+    await applyPluginDeclarationWritesTx(tx, accountId, removals.filter(({ retired }) => retired.length > 0)
+        .map(({ pluginId, retired }) => ({ pluginId, clear: false, change: { retired, inserted: [] } })));
     await markPluginAvailabilityChanges(tx, accountId, removals.map(({ pluginId }) => ({ pluginDomain: 'availability', pluginId })));
 }

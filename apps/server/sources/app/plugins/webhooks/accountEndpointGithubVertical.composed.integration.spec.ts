@@ -2,6 +2,7 @@ import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happi
 import { readIndexedBundledDeclarationManifest } from '../../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { createHmac, generateKeyPairSync, randomUUID } from "node:crypto";
 import { dirname, resolve } from "node:path";
+import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { Redis } from "ioredis";
 import { Server as SocketServer } from "socket.io";
@@ -67,6 +68,10 @@ import { auth } from "@/app/auth/auth";
 import { eventRouter } from "@/app/events/connectionEventRouter";
 import { automationAccountCurrentnessSelect, deriveAutomationAccountCurrentnessWitness } from "@/app/automations/automationAccountCurrentness";
 import { db } from "@/storage/db";
+import { PluginManifestV2Schema } from "@happier-dev/protocol/plugins/manifest/v2";
+import { compactReleaseLessDeclarations, createReleaseLessDeclarationV1, resolveCurrentPluginDeclarationTx } from "@/app/plugins/availability/currentDeclaration";
+import { inTx } from "@/storage/inTx";
+import { splitMigrationStatements } from "@/migrations/missingMigrationReconciliation";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createAutomationWorkflowRecipeFixture } from "@/testkit/automationWorkflowRecipe";
 import { registerAutomationV3Routes } from "@/app/api/routes/automations/registerAutomationV3Routes";
@@ -1292,8 +1297,45 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
         }
     });
 
-    it.each(["full", "light"])("admits a signed GitHub delivery through the %s-server public route without Redis", async (flavor) => {
+    it.each([
+        { flavor: "full", migrated: false },
+        { flavor: "light", migrated: false },
+        { flavor: "light", migrated: true },
+    ])("admits and routes a signed GitHub delivery on $flavor without Redis (migrated $migrated)", async ({ flavor, migrated }) => {
         const accountId = await seedAccount();
+
+        if (migrated) {
+            const pluginId = MANIFEST.pluginId;
+            const declaration = createReleaseLessDeclarationV1(PluginManifestV2Schema.parse(MANIFEST.normalizedManifest));
+            const { manifests, ...references } = compactReleaseLessDeclarations({
+                schemaVersion: 2, legacyDeclaration: declaration,
+                machines: [MACHINE_ID, "another-machine"].map(machineId =>
+                    ({ machineId, machineInstallationId: MACHINE_INSTALLATION_ID, declaration })),
+            }, pluginId);
+            // Old V4 writes retained the complete body in the usage row. Seed the
+            // old on-disk representation and run the real migration SQL.
+            await db.accountPluginIntent.updateMany({ where: { accountId, pluginId },
+                data: { desiredVersion: null, releaseLessDeclaration: { ...references, schemaVersion: 4 } } });
+            await db.accountPluginRelease.deleteMany({ where: { accountId, pluginId } });
+            await db.pluginMachineMaterialization.updateMany({ where: { accountId, pluginId }, data: {
+                sourceClass: "bundledFirstParty", portableRelease: false, archiveDigestSha256: null,
+            } });
+            await db.accountPluginDeclarationBody.create({ data: {
+                accountId, pluginId, declarationDigest: declaration.manifestDigestSha256,
+                manifest: JSON.parse(JSON.stringify(manifests[declaration.manifestDigestSha256]!)),
+            } });
+            const migration = await readFile(new URL("../../../../prisma/sqlite/migrations/20261229030000_share_reserved_plugin_declaration_bodies/migration.sql", import.meta.url), "utf8");
+            await db.$transaction(async tx => {
+                for (const statement of splitMigrationStatements(migration)) await tx.$executeRawUnsafe(statement);
+            });
+            for (const machineId of [MACHINE_ID, "another-machine"]) {
+                const current = await inTx(tx => resolveCurrentPluginDeclarationTx({
+                    tx, accountId, pluginId, machineId, machineInstallationId: MACHINE_INSTALLATION_ID, version: MANIFEST.version,
+                }));
+                expect(current).toMatchObject({ declarationDigestSha256: declaration.manifestDigestSha256,
+                    manifest: declaration.manifest });
+            }
+        }
 
         const ensured = await ensureGithubEndpoint(accountId, "ensure-github-account-endpoint-1");
         expect(ensured.readiness).toBe("providerConfirmationRequired");
