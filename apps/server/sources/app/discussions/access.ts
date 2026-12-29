@@ -758,6 +758,37 @@ function projectDiscussionAudienceFromFacts(row: DiscussionAccessFacts, itemRead
         || isActiveHomeAccountStatus(row.ownerAccount.status) && (!itemReaders || itemReaders.includes(accountId)));
 }
 
+/** Startup candidate for a direct grant whose recipient has yet to receive a copy. */
+export async function hasDiscussionEnvelopeRepairCandidatesInTx(tx: Tx, accountId: string): Promise<boolean> {
+    const rows = await tx.$queryRaw<{ candidate: number }[]>(sql.sql`
+        SELECT 1 AS candidate
+        FROM (
+            SELECT grant_row.${name('id')}
+            FROM ${name('Discussion')} owned
+            JOIN ${name('DiscussionGrant')} grant_row ON grant_row.${name('discussionId')} = owned.${name('id')}
+            WHERE owned.${name('ownerAccountId')} = ${accountId}
+            UNION ALL
+            SELECT invitation.${name('id')}
+            FROM ${name('DiscussionGrant')} invitation
+            WHERE invitation.${name('createdByAccountId')} = ${accountId}
+        ) candidate_grants
+        JOIN ${name('DiscussionGrant')} g ON g.${name('id')} = candidate_grants.${name('id')}
+        JOIN ${name('Discussion')} d ON d.${name('id')} = g.${name('discussionId')}
+        JOIN ${name('Account')} recipient ON recipient.${name('id')} = g.${name('accountId')}
+        WHERE g.${name('principalKind')} = 'account'
+            AND d.${name('encryptionMode')} = 'e2ee'
+            AND g.${name('accountId')} <> d.${name('ownerAccountId')}
+            AND (recipient.${name('contentPublicKey')} IS NOT NULL OR recipient.${name('xWingContentPublicKey')} IS NOT NULL)
+            AND NOT EXISTS (
+                SELECT 1 FROM ${name('DiscussionKeyEnvelope')} envelope
+                WHERE envelope.${name('discussionId')} = d.${name('id')}
+                    AND envelope.${name('recipientAccountId')} = recipient.${name('id')}
+            )
+        LIMIT 1
+    `);
+    return rows.length > 0;
+}
+
 /**
  * Demand for the existing recipient preparer: the people a Discussion was shared with. Whoever only reads the
  * commented item opens the comment with the item's key. This is projected

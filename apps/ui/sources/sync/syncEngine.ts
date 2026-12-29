@@ -10419,7 +10419,7 @@ class Sync {
                   return;
               }
               const candidates = { ...repairProfile.candidates, ...repairProfile.changes };
-              if (candidates.artifacts || candidates.tasks || candidates.savedSecrets || candidates.machinePresets || candidates.collections) {
+              if (candidates.artifacts || candidates.tasks || candidates.discussions || candidates.savedSecrets || candidates.machinePresets || candidates.collections) {
                   // An already queued live wake has broader authority than this bootstrap snapshot.
                   if (this.pendingResourceEnvelopeRepair === undefined) {
                       this.pendingResourceEnvelopeRepair = { scope: context.scope, candidates };

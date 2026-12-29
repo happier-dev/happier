@@ -144,6 +144,7 @@ async function readRecipientRepairAudienceInTx(tx: Tx, accountId: string): Promi
             UNION ${directSharers("TaskGrant", "UserKVStore", "taskId", sql`r.${id("accountId")}`,
                 sql`AND r.${id("value")} IS NOT NULL`)}
             UNION ${directSharers("DiscussionGrant", "Discussion", "discussionId", sql`r.${id("ownerAccountId")}`)}
+            UNION ${directSharers("DiscussionGrant", "Discussion", "discussionId", sql`g.${id("createdByAccountId")}`)}
             UNION ${directSharers("SavedSecretAccountGrant", "SavedSecretResource", "resourceId", sql`r.${id("ownerAccountId")}`)}
             UNION ${directSharers("PluginCollectionGrant", "PluginCollectionRow", "rowDbId", sql`r.${id("accountId")}`,
                 sql`AND r.${id("deletedAt")} IS NULL`)}

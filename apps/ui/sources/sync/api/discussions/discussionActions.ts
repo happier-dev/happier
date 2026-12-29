@@ -879,16 +879,49 @@ async function openCommentedArtifact(account: LazyActionAccountContext, artifact
     return dataKey && opened ? { mode: 'e2ee' as const, dataKey, ownerAccountId: opened.sealedFor?.ownerAccountId } : null;
 }
 
+function discussionAccountOptions(account: LazyActionAccountContext) {
+    return {
+        scope: { serverId: account.serverId, accountId: account.accountId },
+        serverIdentityId: account.serverIdentityId,
+        request: lendHttpConditionalTransportScope((path: string, init?: RequestInit) => account.request(path, init, { retry: 'none' }), account.request),
+        encryption: null,
+        assertCurrent: () => account.assertCurrent(),
+        resolveEncryption: () => resolveAccountContextEncryption(account),
+    };
+}
+
+/** Only visit Discussions this Account recorded sharing, using the same delivery as an exact open. */
+export async function prepareOwedDiscussionRecipientKeys(scope: ServerAccountScope, isCurrent: () => boolean): Promise<void> {
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    if (!isCurrent()) return;
+    const account = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
+    try {
+        const record = await openItemShareRecord(account, 'discussion');
+        if (record.mode !== 'e2ee') return;
+        const shares = await record.store.read();
+        const options: AdapterOptions = { ...discussionAccountOptions(account), availability: 'available', readShares: async () => shares };
+        for (const { id } of shares.items) {
+            if (!isCurrent()) return;
+            try {
+                const row = await getRawDiscussion(options, id);
+                if (row.recipientKeyPreparationRequired !== true) continue;
+                const key = await resourceKey(options, row, 'bulk');
+                if (isCurrent() && key?.mode === 'e2ee') await deliverRecordedShares(options, row, key);
+            } catch {
+                // A missing or temporarily unavailable Discussion leaves the other shares eligible for repair.
+            }
+        }
+    } finally { account.dispose(); }
+}
+
 export async function executeDiscussionActionInAccountContext(account: LazyActionAccountContext, availability: SessionCollaborationAvailability,
     args: Parameters<DiscussionAction>[0], attachmentSources?: readonly PreparedAttachmentSource[], mutationKeyContext?: DiscussionMutationKeyContext) {
     account.assertCurrent();
-    const scope = { serverId: account.serverId, accountId: account.accountId };
-    const request = lendHttpConditionalTransportScope((path: string, init?: RequestInit) => account.request(path, init, { retry: 'none' }), account.request);
-    return createDiscussionActionAdapter({ scope, serverIdentityId: account.serverIdentityId, request, encryption: null, availability, attachmentSources, mutationKeyContext,
-        assertCurrent: () => account.assertCurrent(),
+    const options = discussionAccountOptions(account);
+    return createDiscussionActionAdapter({ ...options, availability, attachmentSources, mutationKeyContext,
         accountE2eeCustody: readAccountE2eeCustody(account.credentials),
         readSourceArtifactRecipients: createArtifactAccessApi(account.credentials, { serverId: account.serverId, request: account.request }).readRecipients,
-        createTaskOptions: () => createUiTaskResourceOptions({ ...scope, credentials: account.credentials,
+        createTaskOptions: () => createUiTaskResourceOptions({ ...options.scope, credentials: account.credentials,
             request: account.request, signal: args.signal, requireCurrent: () => account.assertCurrent(),
             resolveEncryption: async () => (await account.resolveAccountEncryption(args.signal)).encryption }),
         readShares: async () => {
@@ -896,7 +929,6 @@ export async function executeDiscussionActionInAccountContext(account: LazyActio
             return record.mode === 'e2ee' ? await record.store.read() : null;
         },
         openCommentedArtifact: (artifactId, signal) => openCommentedArtifact(account, artifactId, signal),
-        resolveEncryption: () => resolveAccountContextEncryption(account),
         resolveCreationCrypto: async () => {
             const { accountMode, encryption } = await account.resolveAccountEncryption();
             account.assertCurrent();

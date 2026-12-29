@@ -24,6 +24,7 @@ import { readTeamOperationAuthenticationFromRequest } from "@/app/teams/actorCon
 
 import { hasArtifactEnvelopeRepairCandidatesInTx } from "@/app/artifacts/artifactAccessService";
 import { hasReleasedEncryptedContentInTx } from '@/app/artifacts/artifactAccountEncryptionMigrationInventory';
+import { hasDiscussionEnvelopeRepairCandidatesInTx } from "@/app/discussions/access";
 import { hasTaskEnvelopeRepairCandidatesInTx } from "@/app/todos/taskAccessService";
 import { hasOwnedCollectionEnvelopeRepairCandidatesInTx } from "@/app/plugins/data/collections/sharingRecipientCensus";
 import { hasSavedSecretEnvelopeRepairCandidatesInTx } from "@/app/account/savedSecrets/savedSecretRecipientAudience";
@@ -44,7 +45,9 @@ async function readEnvelopeRepairCandidatesInTx(tx: Tx, accountId: string, plain
     } }, select: { id: true } });
     const sessionMetadataUpgrades = await hasSessionMetadataPrivacyUpgradeCandidatesInTx(tx, accountId);
     const collections = !plainAccount && await hasOwnedCollectionEnvelopeRepairCandidatesInTx(tx, accountId);
+    const discussions = !plainAccount && await hasDiscussionEnvelopeRepairCandidatesInTx(tx, accountId);
     return { artifacts, tasks, savedSecrets, teamLabels, machinePresets: presetTeam !== null, sessionMetadataUpgrades, collections,
+        ...(discussions ? { discussions: true } : {}),
         ...(plainAccount ? { releasedContent: await hasReleasedEncryptedContentInTx(tx, accountId) } : {}) };
 }
 

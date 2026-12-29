@@ -238,8 +238,9 @@ chosen Accounts, Teams and Groups. The kinds so far are `saved_secret`,
   people at creation, inviting, sharing and removing write the entry; Sessions and models hold no
   key and are not recorded. A title without an id admits nobody: it opens as before, and sharing
   the Discussion seals the id into it first, through the ordinary rename. When somebody still
-  waits, opening the Discussion delivers to the people in the opener's own record only. The thread
-  of a Happier Task has no key of its own and follows its Task.
+  waits for their first key, the Home's Team change wakes Happier on the sharer's Account. The App
+  uses the same delivery as opening the Discussion and prepares keys only for people in the
+  sharer's own record. The thread of a Happier Task has no key of its own and follows its Task.
 - **Collection items** of a plugin, such as a saved query or a connection in Database Workbench,
   use the `collection` document. An entry's id joins the plugin, the Collection and the row. The
   encrypted content names its row under `$sealedFor` (owner, plugin, Collection, row), beside the

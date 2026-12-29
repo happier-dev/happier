@@ -251,8 +251,9 @@ details; this list is the overview.
   your recovery key.** If the first request already created it and you replaced your
   recovery key before retrying, open the existing Discussion from the list.
 - **The person who shared a Discussion gives its key to later members.** Somebody who joins a
-  Team after a Discussion was shared with it can open the Discussion once the person who shared
-  it has opened it again. After an owner transfer, or when an admin who shared it leaves, later
+  Team after a Discussion was shared with it, or signs in after receiving an invitation, can
+  read it once the person who shared it has Happier open on the same Home. After an owner transfer,
+  or when an admin who shared it leaves, later
   members wait until somebody who can share it shares it once more. At the first share of a
   Discussion whose title doesn't say yet which one it is, such as a review through a link, the
   Home can put another of your Discussions without such a title in its place.
