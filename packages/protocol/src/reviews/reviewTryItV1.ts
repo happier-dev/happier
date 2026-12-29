@@ -115,8 +115,10 @@ export type ReviewTryItRecordingV1 = z.infer<typeof ReviewTryItRecordingV1Schema
 export const ReviewTryItActionV1Schema = lazyZodSchema(() => z.strictObject({
   requestId: Id,
   actionId: Id,
-  /** Absent for an effect that filled a secret. */
+  /** Review-safe projection of the request. */
   input: z.optional(StrictJsonValueSchema),
+  /** The Review omits this request operand. An unobserved field has no confirmed protection status. */
+  withheldOperand: z.optional(z.strictObject({ protection: z.enum(['protected', 'unobserved']) })),
   status: z.enum(['succeeded', 'failed', 'canceled']),
   errorCode: z.optional(Id),
 }));
@@ -144,6 +146,12 @@ export const ReviewTryItReportV1Schema = lazyZodSchema(() => z.strictObject({
   scenarios: z.array(z.strictObject({ scenarioId: Id, title: Id })),
   steps: z.array(ReviewTryItStepResultV1Schema),
   recordings: z.array(ReviewTryItRecordingV1Schema),
+  /** Transcript address for this tester's exact admitted turn. Contains no message content. */
+  sourceTurn: z.optional(z.strictObject({
+    sessionId: Id, invocationRecordId: Id,
+    startSeqInclusive: z.number().check(z.int(), z.nonnegative()),
+    endSeqInclusive: z.number().check(z.int(), z.nonnegative()),
+  }).check(z.refine(turn => turn.startSeqInclusive <= turn.endSeqInclusive))),
   /** What this check couldn't see, in the tester's words. */
   notCovered: z.array(Id),
 }));

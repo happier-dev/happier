@@ -797,7 +797,8 @@ function renderSessionStepPrompt(
 Open ${tryIt.app.url} on each listed viewId with this Session as browserSessionId. Use the managed browser and set the listed viewport preset before testing. If a requested size is unavailable, explain the missing coverage.
 ${tryIt.signIn ? `Use Browser profile ${JSON.stringify(tryIt.signIn.profileId)}. Follow the Browser's ordinary sign-in and approval controls.\n` : ''}Use ${BROWSER_RECORDING_ACTION_IDS_V1.start} on each tested view${tryIt.signIn ? ', passing the selected Browser profile as profileId' : ' with profileId omitted'}, and ${BROWSER_RECORDING_ACTION_IDS_V1.stop} after the final step, passing that view's browserSessionId and viewId as expectedView. Keep the Browser open until you return the report and keep workspace files read-only.
 Use browser.automation.check for each expectation. If the check is unavailable, use waitFor or queryElements and describe the outcome. Include the automation request IDs for your steps.
-Name each scenario, each step and its target. Use not_run or could_not_do for steps you could not verify. Do not copy secrets into the report. Link a finding using its tryItStep address.` : '';
+Name each scenario, each step and its target. Use not_run or could_not_do for steps you could not verify. Do not copy secrets into the report. Link a finding using its tryItStep address.
+Do not repeat values you entered in the report’s words.` : '';
   return instruction ? `${text}${reviewGuidance}${tryItGuidance}\n\n${instruction}` : text;
 }
 

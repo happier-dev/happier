@@ -1,14 +1,21 @@
-import { BrowserAutomationActionResultV1Schema, BrowserAutomationTimelineEntryV1Schema, isBrowserAutomationMutatingActionKind } from '@happier-dev/protocol/browser/automation/v1';
+import { BrowserAutomationActionResultV1Schema, BrowserAutomationTimelineEntryV1Schema, BrowserCheckPayloadV1Schema, isBrowserAutomationMutatingActionKind, readBrowserPrintablePressKey } from '@happier-dev/protocol/browser/automation/v1';
 import { redactBrowserAutomationActionResultDetails, redactBrowserAutomationTimelineDetails } from '@happier-dev/protocol/browser/automation/redaction';
 import type { BrowserAutomationActionResultV1, BrowserAutomationActionStatusV1, BrowserAutomationTimelineEntryV1 } from '@happier-dev/protocol';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import type { ReviewTryItActionV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
+import type { BrowserCheckExpectationV1, BrowserCheckOutcomeV1 } from '@happier-dev/protocol/browser/automation/v1';
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
 
 import type { BrowserAutomationAdapter, BrowserAutomationAdapterExecutionContext, BrowserAutomationAdapterExecuteResult, BrowserAutomationExecutionRequest } from './adapters/types';
 
+export type BrowserAutomationReviewCheck = Pick<BrowserCheckOutcomeV1, 'met'>
+  & Partial<Pick<BrowserCheckOutcomeV1, 'expected' | 'observed' | 'reason'>>
+  & { kind?: BrowserCheckExpectationV1['kind'] };
+
 export type BrowserAutomationActionOutcome = Readonly<{
   result: BrowserAutomationActionResultV1;
   timelineEntry: BrowserAutomationTimelineEntryV1;
+  protectedOperand?: true;
   interruptionCompletion?: 'stopped' | 'uncertain';
 }>;
 
@@ -33,34 +40,62 @@ function hasPrivateInteractionContent(request: BrowserAutomationExecutionRequest
 }
 
 export function readBrowserAutomationReviewInput(request: BrowserAutomationExecutionRequest) {
+  return readBrowserAutomationReviewEvidence(request).input;
+}
+
+export function readBrowserAutomationReviewEvidence(
+  request: BrowserAutomationExecutionRequest,
+  protectedOperand?: true,
+): Pick<ReviewTryItActionV1, 'input' | 'withheldOperand'> {
+  const withhold = (operand: unknown): NonNullable<ReviewTryItActionV1['withheldOperand']> => ({
+    protection: protectedOperand || redactTranscriptSecrets(operand) !== operand ? 'protected' : 'unobserved',
+  });
   if (hasPrivateInteractionContent(request) || request.dialogResponse
-    || request.actionKind === 'type' || request.actionKind === 'setValue'
-    || request.actionKind === 'upload') return undefined;
+    || request.actionKind === 'upload') return {};
+  if (request.actionKind === 'type' || request.actionKind === 'setValue') {
+    return { withheldOperand: withhold(request.actionKind === 'type' ? request.payload.text : request.payload.value) };
+  }
   const { targetLabel: _label, url, ...parameters } = request.payload;
+  if (request.actionKind === 'press') {
+    const key = readBrowserPrintablePressKey(parameters);
+    if (key !== undefined) return { withheldOperand: withhold(key) };
+  }
   if (request.actionKind === 'check') {
+    const parsedCheck = BrowserCheckPayloadV1Schema.safeParse(parameters);
+    const expect = parsedCheck.success ? parsedCheck.data.expect : undefined;
+    if (protectedOperand || expect && 'value' in expect && redactTranscriptSecrets(expect.value) !== expect.value) {
+      return { withheldOperand: { protection: 'protected' } };
+    }
+    if (expect?.kind === 'value' || expect?.kind === 'url') {
+      return { withheldOperand: withhold(expect.value) };
+    }
+    // Text shown by the page stays as page evidence, including in checks and locators, while entered operands are withheld.
     const payload = redactTranscriptSecrets(redactBrowserAutomationActionResultDetails(parameters));
-    if (JSON.stringify(payload) !== JSON.stringify(parameters)) return undefined;
+    if (JSON.stringify(payload) !== JSON.stringify(parameters)) return {};
     const parsed = StrictJsonValueSchema.safeParse({ ...request, payload });
-    return parsed.success ? parsed.data : undefined;
+    return parsed.success ? { input: parsed.data } : {};
   }
   if (request.actionKind === 'navigate') {
     // Even an ordinary word in a reset URL path can be a credential.
     const destination = typeof url === 'string' ? URL.parse(url) : null;
-    return destination && (destination.protocol === 'https:' || destination.protocol === 'http:')
-      ? { url: destination.origin } : undefined;
+    if (!destination || (destination.protocol !== 'https:' && destination.protocol !== 'http:')) return {};
+    return { input: { url: destination.origin },
+      ...(destination.href === `${destination.origin}/` ? {} : { withheldOperand: withhold(url) }) };
   }
   const parsed = StrictJsonValueSchema.safeParse(redactTranscriptSecrets(
     redactBrowserAutomationTimelineDetails(parameters),
   ));
-  return parsed.success ? parsed.data : undefined;
+  return {
+    ...(parsed.success ? { input: parsed.data } : {}),
+    ...(request.actionKind === 'select' ? { withheldOperand: withhold(request.payload.value) } : {}),
+  };
 }
 
 function targetSummaryFor(request: BrowserAutomationExecutionRequest): Record<string, unknown> {
   if (hasPrivateInteractionContent(request)) return { actionKind: request.actionKind };
-  return redactDetails({
-    actionKind: request.actionKind,
-    ...(request.payload && typeof request.payload === 'object' ? request.payload : {}),
-  });
+  const { key, ...payload } = request.payload;
+  const printable = request.actionKind === 'press' && readBrowserPrintablePressKey(request.payload) !== undefined;
+  return redactDetails({ actionKind: request.actionKind, ...payload, ...(printable || key === undefined ? {} : { key }) });
 }
 
 export async function executeBrowserAutomationAction(input: Readonly<{
@@ -93,13 +128,14 @@ export async function executeBrowserAutomationAction(input: Readonly<{
   // A page can change while a read awaits Chromium. Keep its data out of both the reply and the timeline.
   const requestedGeneration = input.request.navigationGeneration;
   if (!mutating && requestedGeneration !== undefined && navigationGenerationBefore !== navigationGenerationAfter) {
-    const { status, errorCode, fidelity, trustedInput, interruptionCompletion } = adapterResult;
+    const { status, errorCode, fidelity, trustedInput, interruptionCompletion, protectedOperand } = adapterResult;
     adapterResult = {
       status: status === 'succeeded' ? 'failed' : status,
       errorCode: status === 'succeeded' ? 'stale_navigation' : errorCode,
       fidelity,
       trustedInput,
       interruptionCompletion,
+      protectedOperand,
     };
   }
 
@@ -152,5 +188,9 @@ export async function executeBrowserAutomationAction(input: Readonly<{
     ...(adapterResult.errorCode ? { reasonCode: adapterResult.errorCode } : {}),
   });
 
-  return { result, timelineEntry, ...(adapterResult.interruptionCompletion ? { interruptionCompletion: adapterResult.interruptionCompletion } : {}) };
+  return {
+    result, timelineEntry,
+    ...(adapterResult.interruptionCompletion ? { interruptionCompletion: adapterResult.interruptionCompletion } : {}),
+    ...(adapterResult.protectedOperand ? { protectedOperand: true } : {}),
+  };
 }

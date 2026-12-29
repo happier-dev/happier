@@ -509,6 +509,24 @@ async function runSdkStreamUntilEof() {
     };
   }
 
+  async function callRecordedSessionMcpTool(tool) {
+    const outcome = await callSessionMcpTool(tool);
+    if (outcome) {
+      const toolUseId = `toolu_${randomUUID()}`;
+      const name = `mcp__${tool.server ?? 'happier'}__${tool.name}`;
+      const assistant = createAssistantMessage([
+        { type: 'tool_use', id: toolUseId, name, input: tool.arguments ?? {} },
+      ]);
+      assistant.message.id = toolUseId;
+      assistant.message.stop_reason = 'tool_use';
+      emitSdk(assistant);
+      emitSdk(createUserMessage([{
+        type: 'tool_result', tool_use_id: toolUseId, content: outcome.content, is_error: outcome.isError === true,
+      }]));
+    }
+    return outcome;
+  }
+
   function createAssistantMessage(content) {
     return {
       type: 'assistant',
@@ -750,19 +768,7 @@ async function runSdkStreamUntilEof() {
 
     const sessionTool = drivesSessionMcp ? readSessionMcpToolCommand(submittedPrompt) : undefined;
     if (sessionTool) {
-      const outcome = await callSessionMcpTool(sessionTool);
-      if (outcome) {
-        const toolUseId = `toolu_${randomUUID()}`;
-        const name = `mcp__${sessionTool.server ?? 'happier'}__${sessionTool.name}`;
-        const assistant = createAssistantMessage([
-          { type: 'tool_use', id: toolUseId, name, input: sessionTool.arguments ?? {} },
-        ]);
-        assistant.message.stop_reason = 'tool_use';
-        emitSdk(assistant);
-        emitSdk(createUserMessage([{
-          type: 'tool_result', tool_use_id: toolUseId, content: outcome.content, is_error: outcome.isError === true,
-        }]));
-      }
+      await callRecordedSessionMcpTool(sessionTool);
       emitSdk(createResultSuccess());
       continue;
     }
@@ -772,7 +778,7 @@ async function runSdkStreamUntilEof() {
       try {
         const { tryLedger } = require('./ledgerTryItClaude.cjs');
         const address = JSON.parse(fs.readFileSync(ledgerTryIt, 'utf8'));
-        const reply = await tryLedger({ prompt: submittedPrompt, address, callSessionMcpTool });
+        const reply = await tryLedger({ prompt: submittedPrompt, address, callSessionMcpTool: callRecordedSessionMcpTool });
         emitSdk(createAssistantMessage([{ type: 'text', text: JSON.stringify(reply) }]));
         emitSdk(createResultSuccess());
         continue;

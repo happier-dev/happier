@@ -2,7 +2,7 @@ const { randomUUID } = require('node:crypto');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
-async function tryLedger({ prompt, address: { sessionId, serverId, machineId }, callSessionMcpTool }) {
+async function tryLedger({ prompt, address: { sessionId, serverId, machineId, operand = 'AC/DC?', omitFinding = false }, callSessionMcpTool }) {
   const targets = prompt.match(/^Try only these targets in this Session's Browser: (.+)\.$/m);
   const app = prompt.match(/^Open (\S+) on each listed viewId/m);
   if (!targets || !app) throw new Error('Review prompt did not identify its app and Browser view');
@@ -40,13 +40,15 @@ async function tryLedger({ prompt, address: { sessionId, serverId, machineId }, 
     mimeType: 'video/mp4', retentionClass: 'preSend', mediaTarget: { sessionId, messageLocalId: randomUUID() },
   });
   if (recording.status !== 'started') throw new Error('Ledger recording did not start');
-  async function automate(kind, payload) {
-    const automationRequestId = randomUUID();
-    const run = id => action(`browser.automation.${kind}`, {
-      v: 1, automationRequestId: id, ...view, navigationGeneration: generation,
+  function automationInput(kind, payload, automationRequestId) {
+    return {
+      v: 1, automationRequestId, ...view, navigationGeneration: generation,
       requestedBy: 'agent', requesterRef: { kind: 'session', id: sessionId },
       actionKind: kind, payload, timeoutMs: 15_000,
-    });
+    };
+  }
+  async function automate(kind, payload, automationRequestId = randomUUID()) {
+    const run = id => action(`browser.automation.${kind}`, automationInput(kind, payload, id));
     let id = automationRequestId;
     let result = await run(id);
     // The document can commit after the navigation Action responds. Reobserve the reported generation.
@@ -84,17 +86,44 @@ async function tryLedger({ prompt, address: { sessionId, serverId, machineId }, 
     recordingId: recording.recording.recordingId, expectedView: view, navigationGenerationEnd: generation,
   });
   if (stopped.status !== 'finalized' || !stopped.recording.mediaRef) throw new Error('Ledger recording did not finalize');
+  const round = prompt.match(/"text":"Review [^,]+, round (\d+)\\n/)?.[1];
+  if (!round) throw new Error('Review prompt did not identify its round');
+  const pin = '4729';
+  const keyedPin = [];
+  for (const [index, key] of [...pin].entries()) {
+    keyedPin.push(await automate('press', { locator: '#invoice-status', key }, `ledger-pin-key-${index + 1}`));
+  }
+  const exactPin = await automate('check', { locator: '#invoice-status', expect: { kind: 'value', value: pin } });
+  if (exactPin.result.check?.met !== true) throw new Error('Ledger did not enter the PIN character by character');
+  const cleared = await automate('setValue', { locator: '#invoice-status', value: '' });
+  const text = round === '1' ? operand : `${operand} (retry)`;
+  const typed = await automate('type', { locator: '#invoice-status', text }, 'ledger-exact-input');
+  const refused = await callSessionMcpTool({
+    id: randomUUID(), name: 'action_execute', arguments: {
+      actionId: 'browser.automation.type',
+      input: { ...automationInput('type', { locator: '#invoice-status', text: 'OTHER CALL' }, typed.automationRequestId), timeoutMs: 0 },
+    },
+  });
+  if (refused?.isError !== true) throw new Error('Ledger accepted the malformed call with a repeated request ID');
+  const exact = await automate('check', { locator: '#invoice-status', expect: { kind: 'value', value: text } });
+  if (exact.result.check?.met !== true) throw new Error('Ledger did not retain the exact typed operand');
+  const privateAddress = await automate('navigate', { url: new URL('/reset/bluebird?token=redkite#results', url).href });
   const scenarioId = 'saved-filters';
   return {
     reviewOutcome: 'complete',
     summary: 'The saved filter disappears when Ledger is reopened.',
-    findings: [{ id: 'lost-filter', title: 'Saved filter disappears', summary: 'Reloading resets the saved Open filter.',
+    findings: omitFinding ? [] : [{ id: 'lost-filter', title: 'Saved filter disappears', summary: 'Reloading resets the saved Open filter.',
       category: 'correctness', severity: 'high', tryItStep: { scenarioId, stepId: 'reload', targetId } }],
     tryIt: { scenarios: [{ scenarioId, title: 'Saved filters', steps: [
       { stepId: 'save', title: 'Save the Open filter', targetId,
         verdict: 'passed', requestIds: first.map(step => step.automationRequestId) },
       { stepId: 'reload', title: 'Reload Ledger', targetId,
         verdict: 'failed', requestIds: second.map(step => step.automationRequestId) },
+    ] }, { scenarioId: 'exact-input', title: 'Enter form values', steps: [
+      { stepId: 'private-pin', title: 'Enter the PIN', targetId, verdict: 'passed',
+        requestIds: [...keyedPin, exactPin, cleared].map(step => step.automationRequestId) },
+      { stepId: 'private-input', title: 'Enter form values', targetId,
+        verdict: 'passed', requestIds: [typed.automationRequestId, exact.automationRequestId, privateAddress.automationRequestId] },
     ] }], notCovered: [] },
   };
 }

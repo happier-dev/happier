@@ -34,6 +34,15 @@ export function isBrowserSensitiveTextStyle(style: string): boolean {
 /** Page adapter shared by serialized active-tab capture and the native presence probe. */
 export function isSensitiveElement(element: Element): boolean {
     if (!(element instanceof Element)) return false;
+    let marked = false;
+    for (let ancestor: Element | null = element; ancestor;
+        ancestor = ancestor.parentElement ?? (ancestor.getRootNode?.() as Partial<ShadowRoot> | undefined)?.host ?? null) {
+        const target = ancestor;
+        if (browserSensitiveFieldMarkers.some(marker => target.hasAttribute(marker))) {
+            marked = true;
+            break;
+        }
+    }
     if (isBrowserSensitiveField({
         tag: element.tagName.toLowerCase(),
         type: element.getAttribute('type') ?? undefined,
@@ -42,7 +51,7 @@ export function isSensitiveElement(element: Element): boolean {
         id: element.getAttribute('id') ?? undefined,
         label: element.getAttribute('aria-label') ?? undefined,
         editable: (element instanceof HTMLElement && element.isContentEditable) || element.getAttribute('role') === 'textbox',
-        marked: browserSensitiveFieldMarkers.some(marker => element.hasAttribute(marker)),
+        marked,
     })) return true;
 
     try {

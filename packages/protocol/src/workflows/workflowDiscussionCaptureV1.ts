@@ -65,11 +65,22 @@ export const WorkflowReviewCaptureResultV1Schema = lazyZodSchema(() => z.strictO
     scenario: reviewCaptureScenario(),
     name: z.string(),
     definition: z.nullable(WorkflowDefinitionV1Schema),
+    /** Ephemeral values for the person to review before setting defaults on the kept definition. */
+    proposedOperands: z.optional(z.array(z.strictObject({
+      stepId: reviewCaptureId(), occurrence: reviewCaptureOrdinal(), requestId: reviewCaptureId(),
+      inputName: reviewCaptureId(), value: z.string(),
+      inputValue: z.optional(StrictJsonValueSchema),
+    }))),
     unresolved: z.array(z.strictObject({
       stepId: z.optional(reviewCaptureId()), occurrence: z.optional(reviewCaptureOrdinal()),
       name: z.string(),
-      reason: z.enum(['unsupported_target', 'missing_steps', 'needs_agent', 'needs_saved_secret']),
+      reason: z.enum(['unsupported_target', 'missing_steps', 'needs_agent', 'needs_saved_secret',
+        'protected_operand', 'session_operand_unavailable', 'needs_check']),
       suggestedInput: z.optional(z.string()),
+      /** Zero-based position in the Review step's recorded Actions. */
+      actionIndex: z.optional(z.number().check(z.int(), z.nonnegative())),
+      /** Expectation from the Review when there is no replayable proof. */
+      expected: z.optional(z.string()),
     })),
   })),
 }));

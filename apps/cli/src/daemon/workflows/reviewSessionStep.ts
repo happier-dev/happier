@@ -1,3 +1,6 @@
+import { isWorkflowSessionTurnForInput } from '@happier-dev/session-core/transcript';
+import { fetchSessionTurnsProjection } from '@/session/transport/http/sessionsHttp';
+import type { ReviewTryItReportV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ReviewCommentActionExecutor } from '@/agent/reviews/comments/executor';
@@ -116,6 +119,17 @@ export async function materializeAuthorizedWorkflowSessionReview(
   if (!agentId) return { kind: 'failed', code: 'review_engine_unavailable' };
   return await materializeWorkflowSessionReview({ ...input, context, comments: services.comments,
     readTryItView: deps.readTryItView,
+    readTryItTurn: async () => {
+      const projection = await fetchSessionTurnsProjection({
+        token: deps.credentials.token, sessionId: input.sessionId, signal: context.signal,
+      }).catch(() => null);
+      context.signal?.throwIfAborted();
+      const anchors = projection?.turns.find(turn => isWorkflowSessionTurnForInput(turn, input.localInputId))?.transcriptAnchors;
+      if (anchors?.startSeqInclusive === undefined || anchors.endSeqInclusive == null) return undefined;
+      return { sessionId: input.sessionId,
+        invocationRecordId: input.params.invocationRecordId ?? input.params.invocation.logicalInvocationRecordId,
+        startSeqInclusive: anchors.startSeqInclusive, endSeqInclusive: anchors.endSeqInclusive };
+    },
     workspace: { machineId: owner.machineId, path: input.params.workspace.directory }, agentId,
     executeCapturedFile: async request => {
       const result = await deps.actionExecutor.execute('scm.diff.file', request, context);
@@ -135,6 +149,7 @@ export async function materializeWorkflowSessionReview(input: RetainedWorkflowSe
   comments: NonNullable<ActionExecutorDeps['reviewCommentAction']>;
   reviewRecords?: ReviewRecordPortV1;
   readTryItView?: ReadReviewTryItViewFacts;
+  readTryItTurn?: () => Promise<ReviewTryItReportV1['sourceTurn']>;
   executeCapturedFile?: (request: ScmDiffFileActionRequest) => Promise<unknown>;
   executeCapturedComparison?: (request: ScmComparisonCaptureActionInput) => Promise<unknown>;
   workspace: ReviewCommentWorkspaceV1;
@@ -172,6 +187,8 @@ export async function materializeWorkflowSessionReview(input: RetainedWorkflowSe
       invocationRecordId: input.params.invocationRecordId ?? input.params.invocation.logicalInvocationRecordId,
       sessionId: input.sessionId, tryIt: step.tryIt, read: input.readTryItView }),
   });
+  const sourceTurn = tryIt?.tryIt.steps.some(step => step.actions.some(action => action.withheldOperand?.protection === 'unobserved'))
+    ? await input.readTryItTurn?.() : undefined;
   const service = createReviewRunCommentService({ cwd: input.workspace.path, scope: { workspace: input.workspace },
     ...(input.reviewRecords ? { reviewRecords: input.reviewRecords } : {}),
     execute: Object.assign((...[actionId, value, options]: Parameters<ReviewCommentActionExecutor>) => input.comments({ actionId, input: value,
@@ -222,7 +239,7 @@ export async function materializeWorkflowSessionReview(input: RetainedWorkflowSe
     reviewRound, reviewedFingerprint: null, commentIds: [...materialized.commentIds],
     perEngineOutcome: [{ key: step.reviewerId, outcome: reviewOutcome === 'failed' ? 'failed' : 'completed',
       reviewOutcome, quality: content.quality, materialization,
-      ...(tryIt ? { tryIt: tryIt.tryIt } : {}),
+      ...(tryIt ? { tryIt: { ...tryIt.tryIt, ...(sourceTurn ? { sourceTurn } : {}) } } : {}),
       ...outputLimit, ...(questionSummary ? { questionSummary } : {}), finishedAt: Date.now() }],
   } satisfies z.infer<typeof ReviewStartTerminalValueV1Schema>) };
 }

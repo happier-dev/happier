@@ -2,8 +2,9 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { BrowserAutomationActionRequestV1Schema } from '@happier-dev/protocol/browser/automation/v1';
 import type { ReviewTryItReportV1, ReviewTryItStepResultV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
-import { captureWorkflowReviewV1 } from '@happier-dev/protocol/workflows/workflowReviewCaptureV1';
+import { captureWorkflowReviewV1, readReviewReplayOperand, type ReviewCapturedRequest } from '@happier-dev/protocol/workflows/workflowReviewCaptureV1';
 
 import { momentKey, ReviewTestSheetView, type ReviewTestClient, type ReviewTestSheetProps } from '@/components/reviews/keepTest/ReviewTestSheet';
 import type { ReviewTestTrial, ReviewTestTrials, ReviewTestTry, ReviewTestTryStep } from '@/components/reviews/keepTest/useReviewTestTrials';
@@ -25,6 +26,10 @@ const recorded = (actionKind: string, payload: Record<string, string | number | 
   requestId: `${actionKind}:${JSON.stringify(payload)}`, actionId: `browser.automation.${actionKind}`, status: 'succeeded',
   input: { v: 1, automationRequestId: 'specimen', browserSessionId: 'tester', viewId: 'tester', navigationGeneration: 1, requestedBy: 'agent',
     requesterRef: { kind: 'session', id: 'tester' }, actionKind, timeoutMs: 1000, payload } });
+const foundAgain = (actionKind: string, payload: Parameters<typeof recorded>[1]): ReviewCapturedRequest => {
+  const request = BrowserAutomationActionRequestV1Schema.parse(recorded(actionKind, payload).input);
+  return { request, operand: readReviewReplayOperand(request) ?? null };
+};
 const check = (locator: string, value: string) => recorded('check', { locator, expect: { kind: 'text', match: 'contains', value } });
 /** What the tester's browser recorded for the Ledger story; a step left out here has nothing that can be replayed. */
 const RECORDED: Readonly<Record<string, readonly Action[]>> = {
@@ -53,6 +58,24 @@ const withActions = (report: ReviewTryItReportV1): ReviewTryItReportV1 => ({ ...
 /** A field the tester's host didn't recognise: what was typed there is kept back. */
 const typedUnknown = (report: ReviewTryItReportV1): ReviewTryItReportV1 => ({ ...report, steps: report.steps.map(step => step.stepId !== 'rename-3' ? step
   : { ...step, actions: [{ requestId: 'typed', actionId: 'browser.automation.type', status: 'succeeded' }] }) });
+/** What the Review holds of typed text is only that something was left out, and whether the page protected it. */
+const typedWithheld = (protection: 'protected' | 'unobserved') => (report: ReviewTryItReportV1): ReviewTryItReportV1 => ({ ...report, steps: withoutKeys(report).steps.map(step => step.stepId !== 'rename-3' ? step
+  : { ...step, actions: [{ requestId: 'typed', actionId: 'browser.automation.type', status: 'succeeded', withheldOperand: { protection } }] }) });
+const pressedKeys = (protection: 'protected' | 'unobserved', keys = '7391') => (report: ReviewTryItReportV1): ReviewTryItReportV1 => ({ ...report, steps: withoutKeys(report).steps.map(step => step.stepId !== 'rename-3' ? step
+  : { ...step, title: 'Enter the PIN', actions: [...keys].map((_, index) => ({ requestId: String(index), actionId: 'browser.automation.press', status: 'succeeded', withheldOperand: { protection } })) }) });
+/** The tester says what went wrong, or what it came to, and no check of the page was recorded. */
+const unchecked = (report: ReviewTryItReportV1): ReviewTryItReportV1 => { const all = withoutKeys(report); return { ...all, steps: all.steps.map(step => ({ ...step, verification: 'self_reported',
+  actions: [...step.actions.filter(action => action.actionId !== BROWSER_AUTOMATION_CHECK_ACTION_ID_V1), ...(step.verdict === 'failed' ? [recorded('click', { locator: 'text=Big dining' })] : [])] })) }; };
+const saidOnly = (report: ReviewTryItReportV1): ReviewTryItReportV1 => { const all = withoutKeys(report); const said = unchecked(report);
+  return { ...all, steps: all.steps.map((step, index) => step.verdict === 'failed' ? said.steps[index]! : step) }; };
+/** One step that opens, types and expects something, and fails: everything a row can say. */
+const inOneStep = (report: ReviewTryItReportV1): ReviewTryItReportV1 => { const all = withoutKeys(report); return { ...all, steps: all.steps.map(step => step.stepId !== 'rename-4' ? step
+  : { ...step, title: 'Rename it in its settings', verdict: 'failed', verification: 'checked', expected: 'It keeps its 6 transactions', actions: [check('nav', 'Dinners out'), recorded('type', { locator: 'label=Name', text: 'Dinners out' }),
+    recorded('navigate', { url: 'http://localhost:5173/filters/1/settings' })] }) }; };
+/** Nor did the tester say what to expect. */
+const unsaid = (report: ReviewTryItReportV1): ReviewTryItReportV1 => ({ ...report, steps: unchecked(report).steps.map(({ expected: _, ...step }) => step) });
+const twoSecrets = (report: ReviewTryItReportV1): ReviewTryItReportV1 => ({ ...report, steps: report.steps.map(step => step.scenarioId !== 'share' ? step
+  : { ...step, actions: [...RECORDED['share-2']!, check('main', 'Shared')] }) });
 /** The same run with buttons pressed where the tester used keys: every step can be replayed. */
 const withoutKeys = (report: ReviewTryItReportV1): ReviewTryItReportV1 => ({ ...report, steps: report.steps.map(step => {
   const actions = step.actions.filter(action => action.input !== undefined);
@@ -65,6 +88,10 @@ const onSimulator = (report: ReviewTryItReportV1): ReviewTryItReportV1 => ({ ...
 type Answer = 'saved' | 'pending' | Refusal;
 type Refusal = keyof typeof REFUSALS;
 type Scene = Readonly<{ testers: readonly TryItTester[]; onlyKey?: string; account?: true; pictures?: false; capture?: 'loading' | Refusal; answer?: Answer;
+  /** The tester's Session still has the text that was typed. */
+  found?: string;
+  /** It was pressed key by key. */
+  keys?: true;
   /** What trying a test comes to, by its place in the list; it passes where nothing is said. */
   tried?: readonly Tried[] }>;
 type Tried = 'passed' | 'running' | 'waits' | 'reviewed' | 'elsewhere' | 'gone' | 'unopened' | 'refused';
@@ -74,7 +101,19 @@ const SCENES: Readonly<Record<string, Scene>> = {
   failed: { testers: testers({}) },
   undecided: { testers: testers({ story: 'passed' }), onlyKey: 'rename' },
   withheld: { testers: testers({ story: 'passed' }, typedUnknown), onlyKey: 'rename' },
+  unproven: { testers: testers({}, saidOnly), onlyKey: 'rename' },
+  unchecked: { testers: testers({ story: 'passed' }, unchecked), onlyKey: 'save' },
+  unsaid: { testers: testers({ story: 'passed' }, unsaid), onlyKey: 'save' },
+  facts: { testers: testers({}, inOneStep), onlyKey: 'rename', tried: ['reviewed'] },
+  text: { testers: testers({ story: 'passed' }, typedWithheld('unobserved')), onlyKey: 'rename', found: 'Dinners out & takeaway' },
+  pin: { testers: testers({ story: 'passed' }, pressedKeys('unobserved')), onlyKey: 'rename', found: '7391', keys: true },
+  spaces: { testers: testers({ story: 'passed' }, pressedKeys('unobserved', '73 91')), onlyKey: 'rename', found: '73 91', keys: true },
+  'space-only': { testers: testers({ story: 'passed' }, pressedKeys('unobserved', ' ')), onlyKey: 'rename', found: ' ', keys: true },
+  'pin-protected': { testers: testers({ story: 'passed' }, pressedKeys('protected')), onlyKey: 'rename' },
+  protected: { testers: testers({ story: 'passed' }, typedWithheld('protected')), onlyKey: 'rename' },
+  unreadable: { testers: testers({ story: 'passed' }, typedWithheld('unobserved')), onlyKey: 'rename' },
   secret: { testers: testers({ story: 'blocked' }), onlyKey: 'share' },
+  secrets: { testers: testers({ story: 'blocked' }, twoSecrets), onlyKey: 'share' },
   account: { testers: testers({ story: 'passed' }), onlyKey: 'save', account: true },
   'no-pictures': { testers: testers({ story: 'passed', recording: 'unavailable' }), pictures: false },
   taken: { testers: testers({ story: 'passed' }), onlyKey: 'save', answer: 'taken' },
@@ -148,7 +187,8 @@ function specimenClient(scene: Scene): ReviewTestClient {
     capture: async request => {
       if (scene.capture === 'loading') return never();
       if (scene.capture) return refuse(scene.capture);
-      const { drafts } = captureWorkflowReviewV1({ kind: 'review', ...request }, scene.testers[0]!.report);
+      const { drafts } = captureWorkflowReviewV1({ kind: 'review', ...request }, scene.testers[0]!.report, new Map(scene.testers[0]!.report.steps.flatMap(step =>
+        step.actions.flatMap(action => action.withheldOperand && scene.found ? [[action, scene.keys ? foundAgain('press', { key: scene.found[Number(action.requestId)]! }) : foundAgain('type', { locator: 'label=Name', text: scene.found })] as const] : []))));
       return { drafts, prepareEditorEntry: () => null };
     },
     allocate: async () => 'specimen-test',

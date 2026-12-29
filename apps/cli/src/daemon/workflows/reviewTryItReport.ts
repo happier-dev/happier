@@ -5,14 +5,15 @@ import {
 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 import { reviewTryItViewIdV1 } from '@happier-dev/protocol/reviews/reviewTryItViewIdV1';
 import type { ReviewRoundBindingV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
-import type { BrowserCheckOutcomeV1 } from '@happier-dev/protocol/browser/automation/v1';
+import type { BrowserAutomationReviewCheck } from '../browser/automation/actions';
+import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
 
 export type ReviewTryItViewFacts = Readonly<{
   viewport?: ReviewTryItTargetV1['viewport'];
   actions: readonly (ReviewTryItActionV1 & Readonly<{
-    check?: BrowserCheckOutcomeV1;
+    check?: BrowserAutomationReviewCheck;
     timelineEntryId?: string;
     ambiguousRequestId?: true;
     onCurrentNavigation?: true;
@@ -82,7 +83,7 @@ export function joinReviewTryItReport(input: Readonly<{
     const timelineEntryIds: string[] = [];
     const missing: string[] = [];
     let ambiguous = false;
-    let check: BrowserCheckOutcomeV1 | undefined;
+    let check: BrowserAutomationReviewCheck | undefined;
     for (const id of requestIds) {
       const fact = visibleActions?.get(id);
       if (claimsByRequest.get(id) === null || fact?.ambiguousRequestId) {
@@ -107,7 +108,7 @@ export function joinReviewTryItReport(input: Readonly<{
       continue;
     }
     linkableAddresses.add(key);
-    const reason = [step.reason, ...(missing.length ? [`Browser evidence unavailable for request IDs: ${missing.join(', ')}.`] : [])]
+    const reason = [step.reason, check?.kind ? check.reason : undefined, ...(missing.length ? [`Browser evidence unavailable for request IDs: ${missing.join(', ')}.`] : [])]
       .filter(Boolean).join(' ');
     const moments = (recordingsByTarget.get(address.targetId) ?? []).flatMap(({ recordingId, chapters }) =>
       timelineEntryIds.flatMap(chapterId => {
@@ -117,8 +118,10 @@ export function joinReviewTryItReport(input: Readonly<{
         linkedChapters.set(recordingId, linked);
         return [{ recordingId, chapterId }];
       }));
-    const expected = check?.expected ?? step.expected;
-    const observed = check?.observed ?? step.observed;
+    const protectedCheck = actions.some(action => action.actionId === BROWSER_AUTOMATION_CHECK_ACTION_ID_V1
+      && action.withheldOperand?.protection === 'protected');
+    const expected = protectedCheck ? undefined : check?.expected ?? step.expected ?? check?.kind;
+    const observed = protectedCheck ? undefined : check?.observed ?? step.observed;
     steps.push({ ...address, ...redactTranscriptSecrets({ title: step.title,
       ...(expected === undefined ? {} : { expected }), ...(observed === undefined ? {} : { observed }),
       ...(reason ? { reason } : {}) }),

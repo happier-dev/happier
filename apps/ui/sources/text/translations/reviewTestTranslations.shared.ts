@@ -77,6 +77,31 @@ export type ReviewTestCopy = Readonly<{
     saveAnyway: string;
     stop: string;
     openRun: string;
+    /** Stand like `check` before the exact text that the test types, chooses, opens or looks for. */
+    types: string;
+    chooses: string;
+    goesTo: string;
+    expects: string;
+    /** The key by its name, where an exact text has nothing else to see; `noText` where it is empty. */
+    spaceKey: string;
+    noText: string;
+    whyText: string;
+    keepText: string;
+    keepTextLine: string;
+    whyProtected: string;
+    whyUnreadable: string;
+    whyCheck: string;
+    whyNoCheck: string;
+    withAgentCheck: string;
+    withAgentCheckLine: (params: Readonly<{ expected: string }>) => string;
+    /** Nobody said what to expect: the person who gives the check to an agent does. */
+    writeCheckLine: string;
+    mustHold: string;
+    mustHoldExample: string;
+    skipCheck: string;
+    skipCheckLine: string;
+    agentChecks: string;
+    notChecked: string;
 }>;
 
 export function createReviewTestTranslations(copy: ReviewTestCopy) {

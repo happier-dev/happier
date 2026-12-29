@@ -218,12 +218,27 @@ export const BrowserCheckPayloadV1Schema = lazyZodSchema(() => {
 });
 export type BrowserCheckExpectationV1 = z.infer<typeof BrowserCheckPayloadV1Schema>['expect'];
 
+const BrowserCheckReasonV1Schema = lazyZodSchema(() => z.enum([
+  'no matching element', 'no visible matching element', 'protected element',
+  'element has no value', 'element has no checked', 'the value was different',
+]));
+export type BrowserCheckReasonV1 = z.infer<typeof BrowserCheckReasonV1Schema>;
+
 export const BrowserCheckOutcomeV1Schema = lazyZodSchema(() => z.strictObject({
   met: z.boolean(),
   expected: z.string(),
   observed: z.string(),
+  reason: z.optional(BrowserCheckReasonV1Schema),
 }));
 export type BrowserCheckOutcomeV1 = z.infer<typeof BrowserCheckOutcomeV1Schema>;
+
+/** A printable key with no shortcut modifiers enters a character, just like Type. */
+export function readBrowserPrintablePressKey(payload: Readonly<Record<string, unknown>>): string | undefined {
+  const { key, modifiers } = payload;
+  return typeof key === 'string' && [...key].length === 1 && !/\p{C}/u.test(key)
+    && (modifiers === undefined || Array.isArray(modifiers) && modifiers.every(modifier => modifier === 'shift'))
+    ? key : undefined;
+}
 
 export const BrowserAutomationActionRequestV1Schema = lazyZodSchema(() => z.strictObject({
     v: z.literal(1),

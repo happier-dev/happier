@@ -21,7 +21,7 @@ import { BrowserSidecarCdpTransportError, isBrowserSidecarCdpCommandNotDispatche
 import { browserCdpOperationFailure } from '../cdpOperationFailure';
 import { redactSidecarContextUrl } from '../../sidecar/diagnostics/redaction';
 import type { BrowserAutomationAdapterExecuteResult, BrowserAutomationAdapterExecutionContext } from './types';
-import { BrowserInteractionResultV1Schema, BrowserReviewedFormV1Schema, type BrowserReviewedFormV1 } from '@happier-dev/protocol/browser/automation/v1';
+import { readBrowserPrintablePressKey, BrowserInteractionResultV1Schema, BrowserReviewedFormV1Schema, type BrowserReviewedFormV1 } from '@happier-dev/protocol/browser/automation/v1';
 import type { BrowserAutomationViewRef } from '../owners';
 import { holdSentFormsExpression, readReviewedFormExpression, readSentFormExpression, releaseHeldFormExpression, reviewedClickExpression, reviewedOutcomeExpression } from './reviewedForm';
 import {
@@ -55,8 +55,9 @@ function cdpModifiers(value: unknown): number | null {
   return mask;
 }
 
-function pressText(key: string, modifiers: number): string {
-  return modifiers & ~8 ? '' : key === 'Enter' ? '\r' : key.length === 1 ? key : '';
+function pressText(payload: Readonly<Record<string, unknown>>, modifiers: number): string {
+  if (modifiers & ~8) return '';
+  return payload.key === 'Enter' ? '\r' : readBrowserPrintablePressKey(payload) ?? '';
 }
 
 /**
@@ -138,9 +139,20 @@ function activeTargetExpression(locator: ParsedLocator): string {
     const activeTarget = rect ? { ...rect, ...(label ? { label } : {}) } : undefined;`;
 }
 
+const protectedOperandExpression = `const protectedOperand = (${synthesizeBrowserCheckPrivacyPredicate()})(el);`;
+
+// Text sent without a locator enters the focused field. The field rule reads one
+// document, so a field inside a frame counts as protected.
+const focusedFieldProtectedExpression = `(() => {
+    let el = document.activeElement;
+    while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+    if (!el) return false;
+    return el.tagName === 'IFRAME' || el.tagName === 'FRAME' || (${synthesizeBrowserCheckPrivacyPredicate()})(el);
+  })()`;
+
 // Resolves a selector to a rendered fragment's center and optionally focuses it.
 // An ambiguous edit locator is refused before focus. Never carries field values.
-function elementCenterExpression(selector: string | ParsedLocator, prepareInput: boolean, requireFocus: boolean, visible: boolean): string {
+function elementCenterExpression(selector: string | ParsedLocator, prepareInput: boolean, requireFocus: boolean, visible: boolean, observeOperand: boolean): string {
   const locator = parseLocator(selector);
   return `(() => {
     const target = ${synthesizeLocatorTargetExpression(locator, !visible, !visible)};
@@ -155,7 +167,9 @@ function elementCenterExpression(selector: string | ParsedLocator, prepareInput:
     ${prepareInput ? "if (typeof el.focus === 'function') { try { el.focus(); } catch {} }" : ''}
     ${requireFocus ? 'if (document.activeElement !== el) return null;' : ''}
     ${activeTargetExpression(locator)}
-    return { x: pointRect.left + pointRect.width / 2, y: pointRect.top + pointRect.height / 2, activeTarget };
+    ${observeOperand ? protectedOperandExpression : ''}
+    return { x: pointRect.left + pointRect.width / 2, y: pointRect.top + pointRect.height / 2, activeTarget
+      ${observeOperand ? ', protectedOperand' : ''} };
   })()`;
 }
 
@@ -168,11 +182,12 @@ function fieldEditExpression(selector: string | ParsedLocator, value: string, ac
     const el = target.element;
     const r = el.getBoundingClientRect();
     ${activeTargetExpression(locator)}
+    ${protectedOperandExpression}
     const value = ${JSON.stringify(value)};
     const result = (() => {
       ${action === 'setValue' ? setValueBody : selectOptionBody}
     })();
-    return { result, activeTarget };
+    return { result, activeTarget, protectedOperand };
   })()`;
 }
 
@@ -717,7 +732,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
             const mask = cdpModifiers(query.payload.modifiers);
             if (mask === null) return { ok: false, errorCode: 'unsupported_action' };
             if (query.payload.reviewForm === 'press') {
-              const text = pressText(typeof query.payload.key === 'string' ? query.payload.key : '', mask);
+              const text = pressText(query.payload, mask);
               if (text === '\r' || text === ' ') return inspectSentForm(handle, query, readSentFormExpression(text === '\r' ? 'Enter' : 'Space', selector ?? undefined));
             } else if (query.payload.button !== 'right' && query.payload.button !== 'middle') {
               const coordinates = query.payload.x !== undefined || query.payload.y !== undefined;
@@ -797,17 +812,17 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
             ? expectation ? checkLocatorExpression(selector, expectation) : waitForLocatorExpression(selector, query.payload.condition)
             : null;
           if (!expression) return { ok: false, errorCode: 'unsupported_action' };
-          let lastCheck: Record<string, unknown> | null = null;
+          let lastCheck: Extract<BrowserAutomationCdpPageQueryResult, { ok: true }> | null = null;
           while (true) {
             if (lastCheck && query.deadlineMs !== undefined && Date.now() >= query.deadlineMs) {
-              return { ok: true, data: { check: lastCheck } };
+              return lastCheck;
             }
             let value: unknown;
             try {
               value = evaluateValue(await evaluate(handle, expression, query));
             } catch (error) {
               const failure = browserCdpOperationFailure(query, error);
-              return lastCheck && failure.errorCode === 'timed_out' ? { ok: true, data: { check: lastCheck } } : failure;
+              return lastCheck && failure.errorCode === 'timed_out' ? lastCheck : failure;
             }
             if (query.signal?.aborted) return browserCdpOperationFailure(query);
             if (expectation) {
@@ -818,8 +833,11 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
               if (observationData?.errorCode === 'selector_ambiguous') return { ok: false, errorCode: 'selector_ambiguous' };
               const check = record(observationData?.check);
               if (!check) return { ok: false, errorCode: 'runtime_unavailable' };
-              if (check.met === true || query.deadlineMs === undefined) return { ok: true, data: { check } };
-              lastCheck = check;
+              lastCheck = {
+                ok: true, data: { check },
+                ...(lastCheck?.protectedOperand || observationData?.protectedOperand === true ? { protectedOperand: true } : {}),
+              };
+              if (check.met === true || lastCheck.protectedOperand || query.deadlineMs === undefined) return lastCheck;
             } else {
               if (query.deadlineMs !== undefined && Date.now() >= query.deadlineMs) return browserCdpOperationFailure(query);
               const match = value === true ? { present: true } : record(value);
@@ -915,14 +933,17 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       if (target.success) command.onActiveTarget?.(target.data);
     };
 
-    const resolveTargetPoint = async (locator: string | ParsedLocator, prepareInput: boolean, requireFocus = false, visible = false) => {
-      const value = evaluateValue(await readAndCheck(elementCenterExpression(locator, prepareInput, requireFocus, visible), prepareInput));
+    const resolveTargetPoint = async (locator: string | ParsedLocator, prepareInput: boolean, requireFocus = false, visible = false, observeOperand = false) => {
+      const value = evaluateValue(await readAndCheck(elementCenterExpression(locator, prepareInput, requireFocus, visible, observeOperand), prepareInput));
       const point = readPoint(value);
       if (!point) return { ok: false, errorCode: record(value)?.errorCode === 'selector_ambiguous'
         ? 'selector_ambiguous' : 'selector_not_found' } as const;
       publishActiveTarget(value);
-      return { ok: true, point } as const;
+      return { ok: true, point, protectedOperand: record(value)?.protectedOperand === true } as const;
     };
+    const observeOperand = async (target: Readonly<{ protectedOperand: boolean }> | null) =>
+      (target ? target.protectedOperand : evaluateValue(await readAndCheck(focusedFieldProtectedExpression)) === true)
+        ? { protectedOperand: true as const } : {};
     const reviewsForms = command.payload.reviewForm === true;
     const asStop = (review: BrowserAutomationCdpPageQueryResult): BrowserAutomationCdpInputResult | null =>
       !review.ok ? review : review.interactionResult ? { ...review, ok: false, errorCode: 'policy_denied' } : null;
@@ -1029,11 +1050,16 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
         }
         case 'type': {
           // Optionally focus a target selector first, then insert text at the focused element.
-          const target = selector ? await resolveTargetPoint(selector, true, true, true) : null;
+          const target = selector ? await resolveTargetPoint(selector, true, true, true, true) : null;
           if (target && !target.ok) return target;
           const text = typeof command.payload.text === 'string' ? command.payload.text : '';
-          await send('Input.insertText', { text }, target?.point);
-          return { ok: true };
+          const protection = await observeOperand(target);
+          try {
+            await send('Input.insertText', { text }, target?.point);
+            return { ok: true, ...protection };
+          } catch (error) {
+            return { ...browserCdpOperationFailure(command, error), ...protection };
+          }
         }
         case 'setValue':
         case 'select': {
@@ -1042,9 +1068,10 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
           const outcome = record(evaluateValue(await read(fieldEditExpression(selector, value, command.actionKind), true)));
           publishActiveTarget(outcome);
           const result = outcome?.result;
-          if (result === true) return { ok: true };
+          const protection = outcome?.protectedOperand === true ? { protectedOperand: true as const } : {};
+          if (result === true) return { ok: true, ...protection };
           if (result === 'selector_ambiguous' || result === 'selector_not_found' || result === 'field_value_rejected') {
-            return { ok: false, errorCode: result };
+            return { ok: false, errorCode: result, ...protection };
           }
           return { ok: false, errorCode: 'runtime_unavailable' };
         }
@@ -1121,10 +1148,9 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
           return { ok: true };
         }
         case 'press': {
-          if (selector) {
-            const target = await resolveTargetPoint(selector, true, true, true);
-            if (!target.ok) return target;
-          }
+          const printable = readBrowserPrintablePressKey(command.payload);
+          const target = selector ? await resolveTargetPoint(selector, true, true, true, printable !== undefined) : null;
+          if (target && !target.ok) return target;
           const key = typeof command.payload.key === 'string' ? command.payload.key : '';
           if (!key) return { ok: false, errorCode: 'unsupported_action' };
           const mask = cdpModifiers(command.payload.modifiers);
@@ -1136,12 +1162,13 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
           const keyParams = { key, ...modifiers, ...(virtualCode === undefined ? {} : { windowsVirtualKeyCode: virtualCode }) };
           // CDP needs the character on keyDown to run the keypress/default-action
           // path (Enter activation/submission and Space activation/editing).
-          const text = pressText(key, mask);
+          const text = pressText(command.payload, mask);
           const stopped = text === '\r' ? await stopBeforeSending('Enter') : text === ' ' ? await stopBeforeSending('Space') : null;
           if (stopped) return stopped;
+          const protection = printable === undefined ? {} : await observeOperand(target);
           await send('Input.dispatchKeyEvent', { type: 'keyDown', ...keyParams, ...(text ? { text } : {}) });
           await send('Input.dispatchKeyEvent', { type: 'keyUp', ...keyParams });
-          return { ok: true };
+          return { ok: true, ...protection };
         }
         case 'scroll': {
           const deltaX = typeof command.payload.deltaX === 'number' ? command.payload.deltaX : 0;
@@ -1190,11 +1217,12 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       if (held === undefined) cleanupFailed = true;
       else if (held) result = held;
     }
+    const protection = result.protectedOperand ? { protectedOperand: true as const } : {};
     if (command.signal?.aborted && result.interactionResult?.kind !== 'submission') {
-      return { ok: false, errorCode: 'user_canceled', interruptionCompletion: uncertainEffect || cleanupFailed ? 'uncertain' : 'stopped' };
+      return { ok: false, errorCode: 'user_canceled', interruptionCompletion: uncertainEffect || cleanupFailed ? 'uncertain' : 'stopped', ...protection };
     }
     return uncertainEffect || cleanupFailed
-      ? { ok: false, errorCode: 'runtime_unavailable', interruptionCompletion: 'uncertain' }
+      ? { ok: false, errorCode: 'runtime_unavailable', interruptionCompletion: 'uncertain', ...protection }
       : result;
   }
 

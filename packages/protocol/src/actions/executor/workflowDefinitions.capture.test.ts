@@ -1,3 +1,5 @@
+import { reviewTryItViewIdV1 } from '../../reviews/reviewTryItViewIdV1.js';
+import { projectSessionSummaryV1 } from '../../sessions/control/listResult.js';
 import { describe, expect, it } from 'vitest';
 import { createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from '../actionExecutor.js';
 import { ActionRequestAttributionV1Schema } from '../actionRequestAttributionV1.js';
@@ -29,7 +31,8 @@ const review = message('review', 3, 'A review result', 'reviewer', 'answer');
 
 function harness(messages = [question, answer, review], responseHome = discussion.serverId,
   currentMessageSeq = (_readNumber: number) => Math.max(20, ...messages.map(message => message.seq)),
-  featureEnabled = true, reviewRecords?: ActionExecutorDeps['reviewRecords'], homeDomainAction?: ActionExecutorDeps['homeDomainAction']) {
+  featureEnabled = true, reviewRecords?: ActionExecutorDeps['reviewRecords'], homeDomainAction?: ActionExecutorDeps['homeDomainAction'],
+  sessionReads?: Pick<ActionExecutorDeps, 'sessionStatusGet' | 'sessionTranscriptGet'>) {
   const unused = (): never => { throw new Error('capture_must_not_write_or_run'); };
   const definitions = createWorkflowDefinitionActions({ artifactStore: { read: unused, list: unused,
     create: unused, update: unused, delete: unused }, encodeListCursor: unused, assertDefinitionWriteAllowed: unused });
@@ -52,7 +55,7 @@ function harness(messages = [question, answer, review], responseHome = discussio
     return { v: 1, serverId: responseHome, discussionId: discussion.discussionId, messages: selected,
       hasMoreOlder: read.messageId === undefined && selected.length < eligible.length, messageSeq, incomplete: false };
   };
-  const executor = createActionExecutor({ workflowAction, discussionAction, reviewRecords, homeDomainAction } as unknown as ActionExecutorDeps);
+  const executor = createActionExecutor({ workflowAction, discussionAction, reviewRecords, homeDomainAction, ...sessionReads } as unknown as ActionExecutorDeps);
   return Object.assign((input: unknown, surface: 'ui' | 'mcp' | 'agent' = 'ui', runtimeAccountId = 'account') => executor.execute('workflow.definition.capture', input,
     { surface, serverId: 'home', runtimeAccountId, ...(surface === 'agent' ? { actionCaller: { kind: 'plugin', pluginId: 'example.patterns' } } : {}) }),
     { executor, workflowAction, reads, costs: () => ({ featureReads, ingressReads }) });
@@ -90,6 +93,132 @@ describe('capturing a Review test through the Action owner', () => {
     expect(records.readTransportCounts().reads).toBe(0);
   });
 
+  it('opens only the selected tester turn and offers exact values only to its authorized reader', async () => {
+    const records = createInMemoryReviewRecordPortV1();
+    const testers = ['tester', 'other-tester'];
+    const { reviewRound } = await records.start({ reviewId: 'review', title: 'Review', subjectKind: 'repository',
+      sourceKind: 'workflow', reviewerIds: testers, startedAt: 1 });
+    const scenario = { scenarioId: 'pay', targetId: 'app', attempt: 2 };
+    const source = (tester: string) => ({ sessionId: tester, invocationRecordId: `${tester}-retry`,
+      startSeqInclusive: 6, endSeqInclusive: 9 });
+    await records.settle({ ...reviewRound, outcome: 'completed', finishedAt: 2, runs: [], reviewerOutcomes: testers.map(key => ({
+      key, outcome: 'completed' as const, materialization: { kind: 'complete' as const }, tryIt: ReviewTryItReportV1Schema.parse({
+        v: 1, sourceTurn: source(key), targets: [{ targetId: 'app', kind: 'browser' }], recordings: [], notCovered: [],
+        scenarios: [{ scenarioId: 'pay', title: 'Pay' }],
+        steps: [{ ...scenario, stepId: 'type', occurrence: 1, title: 'Enter name', verdict: 'passed', moments: [],
+          actions: [
+            { requestId: 'reused', actionId: 'browser.automation.type', status: 'succeeded', withheldOperand: { protection: 'unobserved' } },
+            { requestId: 'check', actionId: 'browser.automation.check', status: 'succeeded', withheldOperand: { protection: 'unobserved' } },
+            { requestId: 'navigate', actionId: 'browser.automation.navigate', status: 'succeeded', withheldOperand: { protection: 'unobserved' } },
+          ] }],
+      }),
+    })) });
+    let sessionState = 'available';
+    const statuses: string[] = [];
+    const pages: string[] = [];
+    const capture = harness(undefined, undefined, undefined, true, () => records, undefined, {
+      sessionStatusGet: async ({ context, sessionId }) => {
+        statuses.push(sessionId);
+        return context?.runtimeAccountId !== 'account' || sessionState === 'deleted'
+          ? { ok: false, code: 'session_not_found' }
+          : { ok: true, session: projectSessionSummaryV1({
+            row: { id: sessionId, createdAt: 1, updatedAt: 1, active: false, activeAt: 1,
+              archivedAt: sessionState === 'archived' ? 100 : null },
+            metadata: null, encryption: null,
+          }) };
+      },
+      sessionTranscriptGet: async ({ context, sessionId, cursor, direction }) => {
+        expect(context.runtimeAccountId).toBe('account');
+        expect(direction).toBe('before');
+        pages.push(`${sessionId}:${cursor}`);
+        if (sessionState === 'unreadable' && cursor === '9') return { ok: false, errorCode: 'denied', errorMessage: 'denied' };
+        const item = (seq: number, invocation: string, actionKind: string, automationRequestId: string, payload: unknown) =>
+          ({ id: String(seq), seq, createdAt: seq, semanticRole: 'tool' as const, role: 'tool' as const, kind: 'tool_call',
+            raw: { role: 'agent', content: { type: 'acp', data: { type: 'tool-call', callId: String(seq), name: 'agent-specific',
+              input: { actionId: `browser.automation.${actionKind}`, input: { v: 1, browserSessionId: sessionId, automationRequestId,
+                viewId: reviewTryItViewIdV1(reviewRound, sessionId, 'app', invocation),
+                requestedBy: 'agent', requesterRef: { kind: 'session', id: sessionId }, navigationGeneration: 1,
+                actionKind, timeoutMs: 2000, payload } } } } },
+          });
+        const text = sessionState === 'masked' ? '[redacted]' : sessionId === 'tester' ? 'AC/DC?' : 'Other tester';
+        const { invocationRecordId } = source(sessionId);
+        return { ok: true, sessionId, items: cursor === '10'
+          ? [
+            ...(sessionState === 'refused' ? [{ id: 'refused-result', seq: 9, createdAt: 9, semanticRole: 'tool' as const,
+              role: 'tool' as const, kind: 'tool_result', raw: { role: 'agent', content: { type: 'acp', data: {
+                type: 'tool-result', callId: '9', isError: false, output: { ok: false, errorCode: 'permission_denied', error: 'Denied' },
+              } } } }] : []),
+            ...(sessionState === 'conflicting' || sessionState === 'refused' || sessionState === 'malformed'
+              ? [item(9, invocationRecordId, 'type', 'reused', { locator: '#name', text: sessionState === 'malformed' ? 123 : 'OTHER CALL' })]
+              : [item(9, 'prior-attempt', 'type', 'reused', { locator: '#name', text: 'WRONG RETRY' })]),
+            ...(sessionState === 'conflicting-check'
+              ? [item(9, invocationRecordId, 'check', 'check', { locator: '#name', expect: { kind: 'text', match: 'equals', value: 'OTHER CHECK' } })] : []),
+          ]
+          : [item(8, invocationRecordId, 'navigate', 'navigate', { url: sessionState === 'masked' ? '[redacted]' : 'https://ledger.test/reset?a=b' }),
+            item(7, invocationRecordId, 'check', 'check', { locator: '#name', expect: { kind: 'value', value: text } }),
+            item(6, invocationRecordId, 'type', 'reused', { locator: '#name', text }),
+            item(5, invocationRecordId, 'type', 'reused', { locator: '#name', text: 'OUTSIDE TURN' })],
+        hasMore: true, nextCursor: cursor === '10' ? '9' : '5',
+        diagnostics: { rawRowsScanned: 2, pagesFetched: 1, scanLimitReached: false, payloadTruncations: 0 } };
+      },
+    });
+    const request = (reviewerId: string) => ({ kind: 'review', reviewId: 'review', roundOrdinal: 1, reviewerId, scenarios: [scenario] });
+    for (const [tester, value] of [['tester', 'AC/DC?'], ['other-tester', 'Other tester']]) {
+      const result = await capture(request(tester));
+      expect(statuses.at(-1)).toBe(tester);
+      expect(pages.at(-1)).toBe(tester + ':9');
+      expect(result).toMatchObject({ ok: true, result: { drafts: [{
+        unresolved: [], proposedOperands: [
+          { stepId: 'type', occurrence: 1, requestId: 'reused', value, inputName: 'step_1_operand' },
+          { stepId: 'type', occurrence: 1, requestId: 'check', value, inputName: 'step_2_operand',
+            inputValue: expect.objectContaining({ kind: 'value', value }) },
+          { stepId: 'type', occurrence: 1, requestId: 'navigate', value: 'https://ledger.test/reset?a=b', inputName: 'step_3_operand' },
+        ],
+        definition: { inputs: expect.arrayContaining([expect.objectContaining({ name: 'step_1_operand' })]) },
+      }] } });
+      if (result.ok) expect(JSON.stringify((result.result as { drafts: [{ definition: unknown }] }).drafts[0].definition)).not.toContain(value);
+    }
+    expect(pages).toEqual(['tester:10', 'tester:9', 'other-tester:10', 'other-tester:9']);
+    const unavailable = { ok: true, result: { drafts: [{ proposedOperands: [],
+      unresolved: expect.arrayContaining([{ stepId: 'type', occurrence: 1, name: 'Enter name', reason: 'session_operand_unavailable', actionIndex: 0 }]) }] } };
+    expect(await capture(request('tester'), 'ui', 'guest')).toMatchObject(unavailable);
+    for (const state of ['archived', 'deleted', 'unreadable', 'masked']) {
+      sessionState = state;
+      expect(await capture(request('tester'))).toMatchObject(unavailable);
+    }
+    expect(pages.slice(4)).toEqual(['tester:10', 'tester:9', 'tester:10', 'tester:9']);
+
+    for (const state of ['refused', 'malformed']) {
+      sessionState = state;
+      expect.soft(await capture(request('tester')), state).toMatchObject({ ok: true, result: { drafts: [{
+        unresolved: [], proposedOperands: [
+          { requestId: 'reused', value: 'AC/DC?', inputName: 'step_1_operand' },
+          { requestId: 'check', inputValue: { kind: 'value', value: 'AC/DC?' }, inputName: 'step_2_operand' },
+          { requestId: 'navigate', inputName: 'step_3_operand' },
+        ],
+      }] } });
+    }
+    sessionState = 'conflicting';
+    const conflict = await capture(request('tester'));
+    expect.soft(conflict).toMatchObject({ ok: true, result: { drafts: [{
+      unresolved: [{ stepId: 'type', occurrence: 1, name: 'Enter name', reason: 'session_operand_unavailable' }],
+      proposedOperands: [
+        { requestId: 'check', inputValue: { kind: 'value', value: 'AC/DC?' }, inputName: 'step_1_operand' },
+        { requestId: 'navigate', inputName: 'step_2_operand' },
+      ],
+    }] } });
+    expect.soft(JSON.stringify(conflict)).not.toContain('OTHER CALL');
+
+    sessionState = 'conflicting-check';
+    expect(await capture(request('tester'))).toMatchObject({ ok: true, result: { drafts: [{
+      unresolved: [
+        { stepId: 'type', occurrence: 1, name: 'Enter name', reason: 'session_operand_unavailable', actionIndex: 1 },
+        { name: 'Pay', reason: 'needs_check' },
+      ],
+      proposedOperands: [{ requestId: 'reused' }, { requestId: 'navigate' }],
+    }] } });
+  });
+
   it('reads the authorized round once for either 2 or 20 exact scenarios', async () => {
     const scenarios = Array.from({ length: 20 }, (_, index) => ({ scenarioId: `scenario-${index}`, targetId: 'target', row: 'row', attempt: 2 }));
     const recordedAddress = { v: 1, automationRequestId: 'prior-request', browserSessionId: 'old-browser-session',
@@ -101,7 +230,7 @@ describe('capturing a Review test through the Action owner', () => {
         { ...selection, stepId: 'focus', occurrence: 1, title: 'Focus email field', verdict: 'passed', moments: [],
           actions: [{ requestId: 'prior-focus', actionId: 'browser.automation.focus', status: 'succeeded',
             input: { ...recordedAddress, automationRequestId: 'prior-focus', actionKind: 'focus', timeoutMs: 2000, payload: { locator: '#email' } } }] },
-        { ...selection, stepId: 'check', occurrence: 1, title: 'Check confirmation', verdict: 'failed', moments: [],
+        { ...selection, stepId: 'check', occurrence: 1, title: 'Check confirmation', verdict: 'failed', verification: 'checked', moments: [],
           actions: [{ requestId: 'prior-check', actionId: 'browser.automation.check', status: 'succeeded',
             input: { ...recordedAddress, automationRequestId: 'prior-check', actionKind: 'check', payload: { locator: '#status',
               expect: { kind: 'text', match: 'equals', value: 'Confirmation' } } } }] },

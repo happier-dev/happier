@@ -3,9 +3,9 @@ import * as React from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ReviewTryItReportV1, ReviewTryItStepResultV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
-import { captureWorkflowReviewV1 } from '@happier-dev/protocol/workflows/workflowReviewCaptureV1';
+import { captureWorkflowReviewV1, readReviewReplayOperand, type ReviewCapturedRequest } from '@happier-dev/protocol/workflows/workflowReviewCaptureV1';
 import { WorkflowProgressEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import type { WorkflowBlock, WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { workflowInputTitle, type WorkflowBlock, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
 
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -14,6 +14,7 @@ import { createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture }
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { mergeChromeConfig } from '@/modal/components/customModalChrome';
 import type { CustomModalChromeConfig } from '@/modal/types';
+import { BrowserAutomationActionRequestV1Schema } from '@happier-dev/protocol/browser/automation/v1';
 import type { TryItTester } from '../tryIt/tryItReport';
 
 const actions = vi.hoisted(() => ({ calls: [] as { actionId: string; input: Record<string, unknown>; project?: unknown }[],
@@ -46,7 +47,7 @@ vi.mock('@/components/appShell/workspace/destinationRoute', async importOriginal
 }));
 
 const { ReviewTestSheet } = await import('./ReviewTestSheet');
-const { readReviewTestSteps } = await import('./reviewTestDraft');
+const { buildReviewTest, readReviewTestSteps } = await import('./reviewTestDraft');
 const { readRepositoryWorkflowEditorSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
 const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
@@ -70,16 +71,17 @@ const act_ = (kind: string, payload: JsonObject) => ({ requestId: `r-${kind}-${J
   input: recorded(kind, payload), status: 'succeeded' as const }) as ReviewTryItStepResultV1['actions'][number];
 const step = (scenarioId: string, stepId: string, title: string, stepActions: ReviewTryItStepResultV1['actions'], extra: Partial<ReviewTryItStepResultV1> = {}): ReviewTryItStepResultV1 =>
   ({ scenarioId, stepId, targetId: 'desktop', occurrence: 1, attempt: 1, title, verdict: 'passed', actions: stepActions, moments: [], ...extra });
+const sees = (text: string) => act_('check', { locator: `text=${text}`, expect: { kind: 'visible' } });
 
 const REPORT: ReviewTryItReportV1 = { v: 1, targets: [{ targetId: 'desktop', kind: 'browser' }], recordings: [], notCovered: [],
   scenarios: [{ scenarioId: 'save', title: 'Saving a filter' }, { scenarioId: 'rename', title: 'Renaming keeps the filter’s results' }, { scenarioId: 'sign-in', title: 'Signing in' }],
   steps: [
     step('save', 'save-1', 'Open Transactions', [act_('navigate', { url: 'http://localhost:5173/transactions' })]),
-    step('save', 'save-2', 'Press Save filter', [act_('tap', { locator: 'text=Save filter' })]),
+    step('save', 'save-2', 'Press Save filter', [act_('tap', { locator: 'text=Save filter' }), sees('Big dining')]),
     step('rename', 'rename-1', 'Click Rename', [act_('navigate', { url: 'http://localhost:5173/transactions' }), act_('tap', { locator: 'text=Rename' })]),
-    step('rename', 'rename-2', 'See the results', [act_('check', { locator: 'text=6 transactions', expect: { kind: 'visible' } })], { expected: '6 transactions' }),
+    step('rename', 'rename-2', 'See the results', [sees('6 transactions')], { expected: '6 transactions' }),
     step('sign-in', 'sign-in-1', 'Enter the password', [{ requestId: 'secret', actionId: 'browser.automation.secret.fill', status: 'succeeded' }]),
-    step('sign-in', 'sign-in-2', 'Press Sign in', [act_('tap', { locator: 'text=Sign in' })]),
+    step('sign-in', 'sign-in-2', 'Press Sign in', [act_('tap', { locator: 'text=Sign in' }), sees('Invoices')]),
   ] };
 const TESTER: TryItTester = { rowId: 'qa', name: 'QA', agentId: 'claude', finishedAt: 1, report: REPORT };
 
@@ -251,7 +253,7 @@ it('does not save while a step is undecided, says so, and then saves what the pe
   await vi.waitFor(() => expect(screen.findHostByTestId('review-test:saved')).not.toBeNull());
   const definition = writes()[0]!.definition;
   expect(validateWorkflowDefinition(definition).issues.filter(issue => issue.severity === 'error')).toEqual([]);
-  expect(definition).toMatchObject({ inputs: expect.arrayContaining([expect.objectContaining({ name: 'saved_secret', required: true })]) });
+  expect(definition).toMatchObject({ inputs: expect.arrayContaining([expect.objectContaining({ required: true, inputType: { hostType: 'savedSecretReference' } })]) });
   await screen.unmount();
 });
 
@@ -270,13 +272,40 @@ it('takes back what the sheet says about AI when an undecided test is chosen aga
 it('calls nothing a check that no recorded check measures', async () => {
   const report: ReviewTryItReportV1 = { ...REPORT, steps: [step('save', 'save-1', 'Press Save filter', [act_('tap', { locator: 'text=Save filter' })],
     { expected: 'The filter is listed', verification: 'self_reported' })] };
-  actions.answer = (actionId, input) => home(actionId, input, report);
+  actions.answer = (actionId, input) => {
+    if (actionId !== 'workflow.definition.capture') return home(actionId, input, report);
+    const answer = captureAnswer(input, report);
+    return { ...answer, result: { ...answer.result, drafts: answer.result.drafts.map(draft => ({ ...draft, unresolved: [{ name: draft.name, reason: 'needs_check' }] })) } };
+  };
   let chrome: CustomModalChromeConfig | null = null;
   const screen = await renderScreen(<ReviewTestSheet reviewId="review" roundOrdinal={1} testers={[{ ...TESTER, report }]} checkout={CHECKOUT} lifetime={lifetime}
     onlyKey="save" onClose={vi.fn()} setChrome={next => { chrome = mergeChromeConfig(chrome, next!); }} />);
   await vi.waitFor(() => expect(screen.findHostByTestId('review-test:loading')).toBeNull());
+  expect(screen.getTextContent()).toContain(t('reviewTests.whyNoCheck'));
+  await screen.pressByTestIdAsync('review-test:decide-check:save-1:keep');
   expect(screen.getTextContent()).not.toContain('The filter is listed');
   expect(chrome).toMatchObject({ subtitle: expect.stringContaining(t('reviewTests.noChecks')) });
+  await screen.unmount();
+});
+
+it('lets the person say what must hold when the tester didn’t, and checks nothing until they do', async () => {
+  const report: ReviewTryItReportV1 = { ...REPORT, steps: [step('save', 'save-1', 'Press Save filter', [act_('navigate', { url: 'http://localhost:5173/' }), act_('type', { locator: 'label=Name', text: 'Big dining' })])] };
+  actions.answer = (actionId, input) => {
+    if (actionId !== 'workflow.definition.capture') return home(actionId, input, report);
+    const answer = captureAnswer(input, report);
+    return { ...answer, result: { ...answer.result, drafts: answer.result.drafts.map(draft => ({ ...draft, unresolved: [{ name: draft.name, reason: 'needs_check' }] })) } };
+  };
+  const { screen } = await open([{ ...TESTER, report }], CHECKOUT, 'save');
+  await screen.pressByTestIdAsync('review-test:decide-check:save-1:agent');
+  // Writing it opens no other question of the step.
+  expect(screen.getTextContent()).not.toContain(t('reviewTests.whyText'));
+  await typeInto(screen, 'review-test:expect:save-1', ' ');
+  expect(screen.getTextContent()).toContain(t('reviewTests.needsDecision', { count: 1 }));
+  await typeInto(screen, 'review-test:expect:save-1', 'The filter is in the sidebar');
+  await tryThem(screen);
+  await screen.pressByTestIdAsync('review-test:save');
+  await vi.waitFor(() => expect(writes()).toHaveLength(1));
+  expect((writes()[0]!.definition as WorkflowDefinitionV1).blocks.at(-1)).toMatchObject({ id: 'check_1', document: { text: expect.stringContaining('The filter is in the sidebar') } });
   await screen.unmount();
 });
 
@@ -288,7 +317,7 @@ it('leaves a step open for the person when it can’t be replayed for a reason t
 
 it('replays ordinary typed text, and asks for text the tester’s host kept back', async () => {
   const typed = (extra: Partial<ReviewTryItStepResultV1['actions'][number]>) => ({ requestId: 'typed', actionId: 'browser.automation.type', status: 'succeeded' as const, ...extra });
-  const report = (action: ReturnType<typeof typed>): ReviewTryItReportV1 => ({ ...REPORT, steps: [REPORT.steps[0]!, step('save', 'save-2', 'Type the name', [action])] });
+  const report = (action: ReturnType<typeof typed>): ReviewTryItReportV1 => ({ ...REPORT, steps: [REPORT.steps[0]!, step('save', 'save-2', 'Type the name', [action, sees('Big dining')])] });
   const openTyped = async (action: ReturnType<typeof typed>) => {
     const current = report(action);
     actions.answer = (actionId, input) => home(actionId, input, current);
@@ -309,7 +338,7 @@ it('replays ordinary typed text, and asks for text the tester’s host kept back
   await vi.waitFor(() => expect(keptBack.findHostByTestId('review-test:saved')).not.toBeNull());
   const definition = writes().at(-1)!.definition;
   expect(validateWorkflowDefinition(definition).issues.filter(issue => issue.severity === 'error')).toEqual([]);
-  expect(definition).toMatchObject({ inputs: expect.arrayContaining([expect.objectContaining({ name: 'saved_secret', required: true })]) });
+  expect(definition).toMatchObject({ inputs: expect.arrayContaining([expect.objectContaining({ required: true, inputType: { hostType: 'savedSecretReference' } })]) });
   await keptBack.unmount();
 });
 
@@ -527,4 +556,177 @@ it('says that the test fails until it’s fixed only when a check covers the ste
   };
   expect(await promised({})).toBe(false);
   expect(await promised({ verification: 'checked', actions: [act_('check', { locator: 'main', expect: { kind: 'visible' } })] })).toBe(true);
+});
+
+const readDraft = (step: ReviewTryItStepResultV1, recovered?: Parameters<typeof captureWorkflowReviewV1>[2]) => captureWorkflowReviewV1({ kind: 'review', reviewId: 'review', roundOrdinal: 1, reviewerId: 'qa',
+  scenarios: [{ scenarioId: step.scenarioId, targetId: 'desktop', attempt: 1 }] }, { ...REPORT, steps: [step] }, recovered).drafts[0]!;
+
+it('puts the Saved Secret where the secret was entered, and keeps what was done around it', () => {
+  const entered = step('sign-in', 'enter', 'Sign in with the code', [act_('click', { locator: '#open' }), { requestId: 'secret', actionId: 'browser.automation.secret.fill', status: 'succeeded' },
+    act_('check', { expect: { kind: 'url', match: 'equals', value: 'https://ledger.test/invoices' } })], { verdict: 'failed', verification: 'checked', expected: 'The invoices open' });
+  const draft = readDraft(entered);
+  const { checks, definition, stepOf } = buildReviewTest({ definition: draft.definition!, steps: readReviewTestSteps(draft, [entered]), decisions: { enter: 'secret' }, address: 'https://replay.test', agentId: null });
+  const [, click, fill, check] = definition.blocks;
+  expect([click, fill, check]).toMatchObject([{ actionId: 'browser.automation.click' }, { kind: 'step', input: expect.arrayContaining([{ kind: 'input', name: 'saved_secret' }]) },
+    { actionId: 'browser.automation.check', input: { navigationGeneration: { kind: 'result', producer: { blockId: fill!.id } } } }]);
+  expect(definition.inputs).toContainEqual(expect.objectContaining({ default: { kind: 'url', match: 'equals', value: 'https://replay.test/invoices' } }));
+  // Trying it can point at the step whatever part of it stops.
+  expect(definition.blocks.slice(1).map(block => stepOf.get(block.id))).toEqual(['enter', 'enter', 'enter']);
+  expect(checks).toBe(1);
+  expect(validateWorkflowDefinition(definition).issues.filter(issue => issue.severity === 'error')).toEqual([]);
+});
+
+it('asks for each Saved Secret on its own, by the name of its step', () => {
+  const secretStep = (id: string, title: string) => step('sign-in', id, title, [{ requestId: id, actionId: 'browser.automation.secret.fill', status: 'succeeded' }]);
+  const entered = [secretStep('password', 'Enter the password'), secretStep('code', 'Enter the code')];
+  const draft = captureWorkflowReviewV1({ kind: 'review', reviewId: 'review', roundOrdinal: 1, reviewerId: 'qa', scenarios: [{ scenarioId: 'sign-in', targetId: 'desktop', attempt: 1 }] }, { ...REPORT, steps: entered }).drafts[0]!;
+  const { definition } = buildReviewTest({ definition: draft.definition!, steps: readReviewTestSteps(draft, entered), decisions: { password: 'secret', code: 'secret' }, address: '', agentId: null });
+  const secrets = definition.inputs.filter(item => item.inputType && 'hostType' in item.inputType && item.inputType.hostType === 'savedSecretReference');
+  expect(secrets.map(item => [item.name, workflowInputTitle(item)])).toEqual([['saved_secret', 'Enter the password'], ['saved_secret_2', 'Enter the code']]);
+  expect(definition.blocks.slice(1).map(block => block.kind === 'step' && block.input.at(-1))).toEqual(secrets.map(({ name }) => ({ kind: 'input', name })));
+  expect(validateWorkflowDefinition(definition).issues.filter(issue => issue.severity === 'error')).toEqual([]);
+});
+
+/** The tester says that saving did nothing, and no check was recorded. */
+const SAID = { ...REPORT, steps: REPORT.steps.map(item => item.stepId !== 'save-2' ? item
+  : { ...item, actions: item.actions.slice(0, 1), verdict: 'failed' as const, verification: 'self_reported' as const, expected: 'The filter is listed' }) };
+const saidAnswer = (actionId: string, input: Record<string, unknown>) => {
+  if (actionId !== 'workflow.definition.capture') return home(actionId, input, SAID);
+  const answer = captureAnswer(input, SAID);
+  return { ...answer, result: { ...answer.result, drafts: answer.result.drafts.map(draft => ({ ...draft, unresolved: [
+    { stepId: 'save-2', occurrence: 1, name: 'Press Save filter', reason: 'needs_check', expected: 'The filter is listed' }, { name: draft.name, reason: 'needs_check' }] })) } };
+};
+
+it('asks who checks a failure that nothing recorded proves, and gives it to an Agent', async () => {
+  actions.answer = saidAnswer;
+  const { screen } = await open([{ ...TESTER, report: SAID }], CHECKOUT, 'save');
+  expect(screen.getTextContent()).toContain(t('reviewTests.needsDecision', { count: 1 }));
+  expect(screen.getTextContent()).toContain(t('reviewTests.whyCheck'));
+  await screen.pressByTestIdAsync('review-test:decide-check:save-2:agent');
+  expect(screen.getTextContent()).toContain(t('reviewTests.agentChecks'));
+  stands['Saving a filter'] = { state: 'failed', at: 'check_2' };
+  await tryThem(screen);
+  expect(screen.getTextContent()).toContain(t('reviewTests.failsLikeReview', { step: 2 }));
+  await screen.pressByTestIdAsync('review-test:save');
+  await vi.waitFor(() => expect(writes()).toHaveLength(1));
+  const definition = writes()[0]!.definition as WorkflowDefinitionV1;
+  expect(definition.blocks.map(block => block.id)).toEqual(['open_app', 'step_1', 'step_2', 'check_2']);
+  expect(definition.blocks.at(-1)).toMatchObject({ kind: 'step', document: { text: expect.stringContaining('The filter is listed') } });
+  await screen.unmount();
+});
+
+it('doesn’t promise that the test fails when nobody checks what went wrong', async () => {
+  actions.answer = saidAnswer;
+  const { screen } = await open([{ ...TESTER, report: SAID }]);
+  await screen.pressByTestIdAsync('review-test:select:save');
+  await screen.pressByTestIdAsync('review-test:expand:save');
+  const promise = t('reviewTests.failsNow');
+  expect(screen.getTextContent()).not.toContain(promise);
+  await screen.pressByTestIdAsync('review-test:decide-check:save-2:keep');
+  expect(screen.getTextContent()).toContain(t('reviewTests.notChecked'));
+  expect(screen.getTextContent()).not.toContain(promise);
+  await screen.pressByTestIdAsync('review-test:redecide:save-2');
+  await screen.pressByTestIdAsync('review-test:decide-check:save-2:agent');
+  expect(screen.getTextContent()).toContain(promise);
+  await screen.unmount();
+});
+
+/** What the tester's own Session still says about a call. */
+const foundAgain = (kind: string, payload: JsonObject): ReviewCapturedRequest => {
+  const request = BrowserAutomationActionRequestV1Schema.parse(recorded(kind, payload));
+  return { request, operand: readReviewReplayOperand(request) ?? null };
+};
+const TYPED = step('rename', 'rename-1', 'Enter the new name', [{ requestId: 'typed', actionId: 'browser.automation.type', status: 'succeeded', withheldOperand: { protection: 'unobserved' } }]);
+const TYPED_REPORT = { ...REPORT, steps: [TYPED, REPORT.steps[3]!] };
+/** The capture finds the text in the tester's Session. */
+const foundAnswer = (actionId: string, input: Record<string, unknown>) => actionId !== 'workflow.definition.capture' ? home(actionId, input, TYPED_REPORT)
+  : { ok: true, result: captureWorkflowReviewV1(input as Parameters<typeof captureWorkflowReviewV1>[0], TYPED_REPORT,
+    new Map([[TYPED.actions[0]!, foundAgain('type', { locator: 'label=Name', text: 'AC/DC? 100%' })]])) };
+
+it('shows the exact text that goes into the file before it does, and takes it out when the person says so', async () => {
+  actions.answer = foundAnswer;
+  const { screen } = await open([{ ...TESTER, report: TYPED_REPORT }], CHECKOUT, 'rename');
+  expect(screen.findHostByTestId('review-test:text:rename-1')?.props.children).toBe('AC/DC? 100%');
+  const definition = async () => {
+    await saveUntried(screen);
+    await vi.waitFor(() => expect(writes()).toHaveLength(1));
+    return JSON.stringify(writes()[0]!.definition);
+  };
+  await screen.pressByTestIdAsync('review-test:redecide:rename-1');
+  await screen.pressByTestIdAsync('review-test:decide:rename-1:secret');
+  expect(screen.findHostByTestId('review-test:text:rename-1')).toBeNull();
+  const written = await definition();
+  expect(written).not.toContain('AC/DC');
+  expect(written).toContain('savedSecretReference');
+  await screen.unmount();
+});
+
+it('shows a text that stays in the test when a Saved Secret stands in for another one of the step', async () => {
+  const both = { ...TYPED, actions: [act_('type', { locator: 'label=Team', text: 'Northwind' }), TYPED.actions[0]!] };
+  actions.answer = (actionId, input) => home(actionId, input, { ...REPORT, steps: [both, REPORT.steps[3]!] });
+  const { screen } = await open([{ ...TESTER, report: { ...REPORT, steps: [both, REPORT.steps[3]!] } }], CHECKOUT, 'rename');
+  await screen.pressByTestIdAsync('review-test:decide:rename-1:secret');
+  expect(screen.findHostByTestId('review-test:text:rename-1')?.props.children).toBe('Northwind');
+  await screen.unmount();
+});
+
+it('writes a kept text exactly as the sheet showed it', () => {
+  const draft = readDraft(TYPED, new Map([[TYPED.actions[0]!, foundAgain('type', { locator: 'label=Name', text: 'AC/DC? 100%' })]]));
+  const { definition } = buildReviewTest({ definition: draft.definition!, steps: readReviewTestSteps(draft, [TYPED]), decisions: {}, address: '', agentId: null });
+  expect(definition.inputs).toContainEqual(expect.objectContaining({ required: false, default: 'AC/DC? 100%' }));
+  expect(validateWorkflowDefinition(definition).issues.filter(issue => issue.severity === 'error')).toEqual([]);
+});
+
+const PIN_KEYS = [...'7391'];
+const PIN = (protection: 'protected' | 'unobserved') => step('sign-in', 'pin', 'Enter the PIN', [...PIN_KEYS.map((key, index) => ({ requestId: `key-${index}`, actionId: 'browser.automation.press', status: 'succeeded' as const,
+  withheldOperand: { protection } })), act_('press', { key: 'Enter' }), sees('Invoices')]);
+
+it.each([
+  ['read again', 'unobserved', true, null],
+  ['not read again', 'unobserved', false, 'agent'],
+  ['pressed in a protected field', 'protected', false, 'secret'],
+] as const)('takes a PIN pressed key by key as one text and one secret when it was %s', (_, protection, found, open) => {
+  const pin = PIN(protection);
+  const draft = readDraft(pin, found ? new Map(PIN_KEYS.map((key, index) => [pin.actions[index]!, foundAgain('press', { key })])) : undefined);
+  const steps = readReviewTestSteps(draft, [pin]);
+  expect(steps[0]).toMatchObject({ open, takesSecret: true });
+  expect(steps[0]!.texts.filter(text => text.does === 'types').map(text => [text.value, text.continues])).toEqual(found ? [['7', false], ['3', true], ['9', true], ['1', true]] : []);
+  const { definition } = buildReviewTest({ definition: draft.definition!, steps, decisions: { pin: 'secret' }, address: '', agentId: null });
+  expect(definition.inputs.filter(item => item.inputType).map(item => item.name)).toEqual(['saved_secret', 'agent']);
+  expect(definition.blocks.slice(1).map(block => block.kind === 'action' ? block.actionId : block.kind)).toEqual(['step', 'browser.automation.press', 'browser.automation.check']);
+  expect(JSON.stringify(definition)).not.toContain('operand');
+  expect(validateWorkflowDefinition(definition).issues.filter(issue => issue.severity === 'error')).toEqual([]);
+  if (!found) return;
+  const kept = buildReviewTest({ definition: draft.definition!, steps, decisions: {}, address: '', agentId: null }).definition;
+  expect(kept.inputs.flatMap(item => item.name.endsWith('_operand') ? [item.default] : [])).toEqual(PIN_KEYS);
+});
+
+it.each([
+  ['the key Space', [' '], 'Space'],
+  ['Space among other keys', ['7', ' ', ' ', '1'], '7 Space × 2 1'],
+  ['a text of only spaces', '   ', 'Space × 3'],
+  ['an empty text', '', 'No text'],
+  ['a text of only a line break', '\n', '↵'],
+  ['a text with spaces in it', 'Dinners out', 'Dinners out'],
+] as const)('never shows a blank for what the test types: %s', async (_, entered, shown) => {
+  const kind = typeof entered === 'string' ? 'type' : 'press';
+  const texts: readonly string[] = typeof entered === 'string' ? [entered] : entered;
+  const typed = step('rename', 'rename-1', 'Fill the field', texts.map((_text, index) => ({ requestId: `entry-${index}`, actionId: `browser.automation.${kind}`, status: 'succeeded' as const,
+    withheldOperand: { protection: 'unobserved' as const } })));
+  const report = { ...REPORT, steps: [typed, REPORT.steps[3]!] };
+  actions.answer = (actionId, input) => actionId !== 'workflow.definition.capture' ? home(actionId, input, report)
+    : { ok: true, result: captureWorkflowReviewV1(input as Parameters<typeof captureWorkflowReviewV1>[0], report,
+      new Map(texts.map((text, index) => [typed.actions[index]!, foundAgain(kind, kind === 'type' ? { locator: 'label=Name', text } : { key: text })]))) };
+  const { screen } = await open([{ ...TESTER, report }], CHECKOUT, 'rename');
+  expect(screen.getTextContent().replace(/\s+/g, ' ')).toContain(`${t('reviewTests.types')} ${shown} `);
+  await screen.unmount();
+});
+
+it('asks what stands in for a protected field, and for a text that can’t be read again', () => {
+  const read = (protection: 'protected' | 'unobserved') => {
+    const typed = { ...TYPED, actions: [{ ...TYPED.actions[0]!, withheldOperand: { protection } }] };
+    return readReviewTestSteps(readDraft(typed), [typed])[0]!;
+  };
+  expect(read('protected')).toMatchObject({ open: 'secret', why: 'protected', takesSecret: true, texts: [] });
+  expect(read('unobserved')).toMatchObject({ open: 'agent', why: 'unreadable', takesSecret: true, texts: [] });
 });

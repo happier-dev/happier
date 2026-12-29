@@ -34,6 +34,34 @@ it('reads the view named in the current invocation’s prompt and never reuses t
 });
 
 describe('Try it report', () => {
+  it('keeps safe check reasons and the tester’s words except for a protected check', () => {
+    const { tryIt: report } = joinReviewTryItReport({
+      round, reviewerId, machineId: 'review-machine', tryIt,
+      answer: { tryIt: { scenarios: [{ scenarioId: 'form', title: 'Form',
+        steps: ['missing', 'different', 'protected'].map(id => ({
+          stepId: id, title: id, verdict: 'failed', targetId: 'desktop',
+          requestIds: [id], expected: 'Tester expectation', observed: 'Tester observation',
+        })) }], notCovered: [] }, findings: [] },
+      views: new Map([['desktop', { actions: ([
+        { requestId: 'missing', withheldOperand: { protection: 'unobserved' },
+          check: { met: false, kind: 'value', reason: 'no matching element' } },
+        { requestId: 'different', withheldOperand: { protection: 'unobserved' },
+          check: { met: false, kind: 'value', reason: 'the value was different' } },
+        { requestId: 'protected', withheldOperand: { protection: 'protected' },
+          check: { met: false, kind: 'text', reason: 'protected element' } },
+      ] as const).map(fact => ({ ...fact, actionId: 'browser.automation.check', status: 'succeeded' })), recordings: [] }]]),
+    });
+    expect.soft(report.steps).toMatchObject([
+      { stepId: 'missing', expected: 'Tester expectation', observed: 'Tester observation', reason: 'no matching element' },
+      { stepId: 'different', expected: 'Tester expectation', observed: 'Tester observation', reason: 'the value was different' },
+      { stepId: 'protected', reason: 'protected element' },
+    ]);
+    const protectedStep = report.steps.find(step => step.stepId === 'protected');
+    expect(protectedStep).toBeDefined();
+    expect(protectedStep?.expected).toBeUndefined();
+    expect(protectedStep?.observed).toBeUndefined();
+  });
+
   it('only credits a uniquely claimed Check and preserves its other results and findings', () => {
     const address = { scenarioId: 'ledger', targetId: 'desktop' };
     const steps = [

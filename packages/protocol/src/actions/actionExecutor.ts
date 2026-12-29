@@ -7821,7 +7821,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               return workflowAction({ actionId: workflowId,
                 input: (parsed.data as z.infer<(typeof WorkflowActionInputSchemasV1)[typeof workflowId]>), ...common,
                 captureDefinition: resolvedContext => captureWorkflowDefinitionV1(parsed.data, resolvedContext, deps,
-                  (reviewId, reviewContext) => executeHostChild('review.get', { reviewId }, reviewContext)) });
+                  (reviewId, reviewContext) => executeHostChild('review.get', { reviewId }, reviewContext), executeHostChild) });
             case 'workflow.validate':
               return workflowAction({ actionId: workflowId, input: (parsed.data as z.infer<(typeof WorkflowActionInputSchemasV1)[typeof workflowId]>), ...common });
             case WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1:

@@ -56,7 +56,7 @@ import { useTryItRecordingMedia } from '../tryIt/ReviewTryItPlayer';
 import { projectTryItExpectations, readTryItMoment, TRY_IT_VERDICT_ORDER, type TryItExpectation, type TryItResult, type TryItTester } from '../tryIt/tryItReport';
 import { TryItVerdictGlyph } from '../tryIt/tryItVerdict';
 import {
-  buildReviewTest, canKeepReviewTest, isStepChecked, readReviewTestAddress, readReviewTestSteps,
+  buildReviewTest, canKeepReviewTest, isStepChecked, isUndecided, readReviewTestAddress, readReviewTestSteps,
   type ReviewTestDecision, type ReviewTestDecisions, type ReviewTestStep,
 } from './reviewTestDraft';
 import { formatTryTime, ReviewTestPicture, ReviewTestSteps, ReviewTestTryGlyph, type ReviewTestStop } from './ReviewTestSteps';
@@ -136,17 +136,17 @@ function useReviewTestClient(lifetime: ServerAccountScopeLifetime): ReviewTestCl
 }
 
 export const momentKey = (recordingId: string, atMs: number) => `${recordingId}@${atMs}`;
-const undecidedSteps = (draft: TestDraft) => draft.steps.filter(step => step.open !== null && draft.decisions[step.key] === undefined).length;
+const undecidedSteps = (draft: TestDraft) => draft.steps.filter(step => isUndecided(step, draft.decisions)).length;
 const addressUrl = (draft: TestDraft) => readAppAddress(draft.address)?.replace(/\/$/, '') ?? null;
 const addressWrong = (draft: TestDraft) => draft.address.trim() !== '' && addressUrl(draft) === null;
 const keptSteps = (draft: TestDraft) => draft.steps.filter(step => draft.decisions[step.key] !== 'leave_out');
-/** What each run of the test measures: the recorded checks it replays. */
-const recordedChecks = (draft: TestDraft) => keptSteps(draft).reduce((total, step) => total + (step.open ? 0 : step.checks), 0);
 const filePath = (draft: TestDraft) => `${WORKFLOW_REPOSITORY_DIRECTORY_V1}/${draft.fileName}`;
 const testOf = (draft: TestDraft) => buildReviewTest({ definition: draft.captured.definition!, steps: draft.steps,
   decisions: draft.decisions, address: addressUrl(draft) ?? '', agentId: draft.result.tester.agentId });
 const definitionOf = (draft: TestDraft): WorkflowDefinitionV1 => testOf(draft).definition;
-const agentSteps = (draft: TestDraft) => Object.values(draft.decisions).filter(decision => decision === 'agent' || decision === 'secret').length;
+const agentSteps = (draft: TestDraft) => definitionOf(draft).blocks.filter(block => block.kind === 'step').length;
+/** What each run of the test measures. */
+const checksOf = (draft: TestDraft) => draft.keepable ? testOf(draft).checks : 0;
 /** The tester saw it fail, and the test says so for as long as it does: a check covers every step that failed. */
 const provesFailure = (draft: TestDraft) => {
   const failed = draft.steps.filter(item => item.step.verdict === 'failed');
@@ -287,7 +287,7 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
   const pending = selected.filter(draft => draft.saved === null);
   const done = selected.length > 0 && pending.length === 0;
   const undecided = pending.reduce((count, draft) => count + undecidedSteps(draft), 0);
-  const nothingLeft = (draft: TestDraft) => draft.steps.every(step => step.open ? draft.decisions[step.key] === 'leave_out' : step.leaves.length === 0);
+  const nothingLeft = (draft: TestDraft) => draft.steps.every(step => draft.decisions[step.key] === 'leave_out' || step.open === null && step.leaves.length === 0);
   const blocked = undecided > 0 ? t('reviewTests.needsDecision', { count: undecided })
     : selected.length === 0 ? t('reviewTests.chooseTest')
       : pending.some(nothingLeft) ? t('reviewTests.noSteps')
@@ -397,7 +397,7 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
           loading={trying} disabled={!canTry} onPress={onTry} />}
     </ModalCardFooterActions>, [attempted, blocked, canSave, canTry, done, drafts, locked, onClose, onSave, onTry, onTryAgain, onlySaved, openOnly, pending.length, phone, proven, ready, runOnly, saving, status, stop?.onPress, triedAll, trying, unproven.length]);
   const agents = selected.reduce((count, draft) => count + agentSteps(draft), 0);
-  const unchecked = selected.length > 0 && selected.every(draft => recordedChecks(draft) === 0);
+  const unchecked = selected.length > 0 && selected.every(draft => checksOf(draft) === 0);
   // A test of something that failed says that first: whether it can be saved green isn't the question.
   const failing = single && keepable[0] && provesFailure(keepable[0]) ? t(trials.of(keepable[0].id)?.outcome === 'passed' ? 'reviewTests.worksNow' : 'reviewTests.failsNow') : null;
   const chrome = React.useMemo(() => sheetChrome(done ? 'saved' : 'draft', done ? t('reviewTests.saved', { count: selected.length }) : t('reviewTests.title', { count: single ? 1 : 2 }),
@@ -411,6 +411,7 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
   const body = (draft: TestDraft) => <ReviewTestSteps steps={draft.steps} decisions={draft.decisions} disabled={locked || draft.saved !== null}
     tried={trials.of(draft.id)?.steps ?? null} stop={readStop(draft, trials.of(draft.id))} waits={trials.of(draft.id)?.waits ?? null}
     address={draft.address} onAddress={address => change(draft, { address })} pictureOf={pictureOf(draft)}
+    onExpect={(stepKey, expected) => change(draft, { steps: draft.steps.map(item => item.key === stepKey && item.needsCheck ? { ...item, needsCheck: { ...item.needsCheck, expected } } : item) })}
     onDecide={(stepKey, decision: ReviewTestDecision | undefined) => change(draft, { decisions: { ...draft.decisions, [stepKey]: decision } })} />;
   const nameField = (draft: TestDraft) => <HappierField label={t('common.name')} theme={pluginTheme}>
     <FieldTextInput testID="review-test:name" accessibilityLabel={t('common.name')} value={draft.name} editable={!locked && draft.saved === null}
@@ -455,7 +456,7 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
         <Text variant="body" emphasis="semiBold" style={styles.primary}>{draft.name}</Text>
         {draft.saved!.kind === 'repository' ? <Text variant="meta" selectable style={styles.path}>{draft.saved!.path}</Text> : null}
         <Text variant="meta" style={styles.quiet}>{joinHappierFacts(t(draft.saved!.kind === 'repository' ? 'reviewTests.notCommitted' : 'reviewTests.inWorkflows'),
-          !unchecked && recordedChecks(draft) === 0 ? t('reviewTests.noChecks') : null)}</Text>
+          !unchecked && checksOf(draft) === 0 ? t('reviewTests.noChecks') : null)}</Text>
       </View>
       {onlySaved ? null : <View style={styles.rowActions}>
         <View><TextLinkButton testID={`review-test:open:${draft.id}`} size="row" label={t('reviewTests.openTest')} accessibilityLabel={`${t('reviewTests.openTest')}: ${draft.name}`}
@@ -538,7 +539,7 @@ function TestRow(props: Readonly<{ draft: TestDraft; ruled: boolean; open: boole
   const { theme } = useUnistyles();
   const count = undecidedSteps(draft);
   const kept = keptSteps(draft);
-  const checks = recordedChecks(draft);
+  const checks = checksOf(draft);
   const locked = props.disabled || draft.saved !== null;
   return <View style={props.ruled ? styles.ruled : null} testID={`review-test:row:${draft.id}`}>
     <View style={styles.testRow}>

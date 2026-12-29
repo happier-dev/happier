@@ -67,7 +67,7 @@ export async function startSessionMcpAgent(params: Readonly<{
   daemonState: Pick<DaemonState, 'httpPort' | 'controlToken'>;
   executeAsPerson: (actionId: ActionId, input: unknown) => Promise<ActionExecuteResult>;
   repair?: Readonly<{ prompt: string; path: string; replacements: ReadonlyArray<Readonly<{ from: string; to: string }>> }>;
-  ledgerTryIt?: Readonly<{ serverId: string; machineId: string }>;
+  ledgerTryIt?: Readonly<{ serverId: string; machineId: string; operand?: string; omitFinding?: boolean }>;
 }>) {
   const invocationId = randomUUID();
   const ledgerTryItPath = params.ledgerTryIt && join(params.testDir, `ledger-try-it-${invocationId}.json`);

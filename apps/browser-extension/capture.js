@@ -27,6 +27,15 @@ export function runActiveTabCapture(mode, requestId) {
   /** Page adapter shared by serialized active-tab capture and the native presence probe. */
   function isSensitiveElement(element         )          {
       if (!(element instanceof Element)) return false;
+      let marked = false;
+      for (let ancestor                 = element; ancestor;
+          ancestor = ancestor.parentElement ?? (ancestor.getRootNode?.()                                   )?.host ?? null) {
+          const target = ancestor;
+          if (browserSensitiveFieldMarkers.some(marker => target.hasAttribute(marker))) {
+              marked = true;
+              break;
+          }
+      }
       if (isBrowserSensitiveField({
           tag: element.tagName.toLowerCase(),
           type: element.getAttribute('type') ?? undefined,
@@ -35,7 +44,7 @@ export function runActiveTabCapture(mode, requestId) {
           id: element.getAttribute('id') ?? undefined,
           label: element.getAttribute('aria-label') ?? undefined,
           editable: (element instanceof HTMLElement && element.isContentEditable) || element.getAttribute('role') === 'textbox',
-          marked: browserSensitiveFieldMarkers.some(marker => element.hasAttribute(marker)),
+          marked,
       })) return true;
 
       try {

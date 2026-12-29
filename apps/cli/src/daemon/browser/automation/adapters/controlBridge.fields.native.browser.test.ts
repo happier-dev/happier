@@ -110,6 +110,40 @@ it.skipIf(!executable)('edits exactly one visible field in managed Chromium and 
                     }
                 }
             }
+            await evaluate(`document.body.insertAdjacentHTML('beforeend',
+                '<input id="pass" type="password"><input id="code" autocomplete="one-time-code">' +
+                '<div data-private><select id="marked"><option>b</option></select></div>')`);
+            expect(await managed('type', { locator: '#pass', text: 'sample' })).toMatchObject({ ok: true, protectedOperand: true });
+            expect(await managed('setValue', { locator: '#code', value: 'sample' })).toMatchObject({ ok: true, protectedOperand: true });
+            expect(await managed('select', { locator: '#marked', value: 'b' })).toMatchObject({ ok: true, protectedOperand: true });
+            expect(await managed('type', { locator: '#single', text: 'sample' })).toEqual({ ok: true });
+            await evaluate(`document.body.insertAdjacentHTML('beforeend',
+                '<input id="shown" type="text" name="password"><input id="dots" type="text" style="-webkit-text-security:disc">' +
+                '<div data-private><p id="inside">Synthetic private words</p></div><div id="note" contenteditable="true">.</div>')`);
+            const check = (payload: Record<string, unknown>) => bridge.dispatchPageQuery({ ...view, actionKind: 'check',
+                navigationGeneration: adapter.getNavigationState(view)?.navigationGeneration ?? 0, payload } as never);
+            expect.soft(await managed('type', { locator: '#shown', text: 'sample' })).toMatchObject({ ok: true, protectedOperand: true });
+            expect.soft(await managed('setValue', { locator: '#dots', value: 'sample' })).toMatchObject({ ok: true, protectedOperand: true });
+            expect.soft(await managed('press', { locator: '#shown', key: '7' })).toMatchObject({ ok: true, protectedOperand: true });
+            expect.soft(await check({ locator: '#inside', expect: { kind: 'text', match: 'contains', value: 'Synthetic private words' } }))
+                .toMatchObject({ protectedOperand: true, data: { check: { met: false, observed: 'protected element', expected: 'text' } } });
+            // Without a locator, the text enters whichever field has focus.
+            await evaluate(`document.body.insertAdjacentHTML('beforeend', '<div id="host"></div>');
+                document.querySelector('#host').attachShadow({ mode: 'open' }).innerHTML = '<input type="password">';`);
+            for (const [field, protectedOperand] of [
+                ['document.querySelector("#pass")', true],
+                ['document.querySelector("#host").shadowRoot.querySelector("input")', true],
+                ['document.querySelector("#single")', false],
+            ] as const) {
+                await evaluate(`${field}.focus()`);
+                const expected = protectedOperand ? { ok: true, protectedOperand: true } : { ok: true };
+                expect.soft(await managed('type', { text: 'sample' }), field).toEqual(expected);
+                expect.soft(await managed('press', { key: '7' }), field).toEqual(expected);
+                expect.soft(await managed('press', { key: 'ArrowLeft' }), field).toEqual({ ok: true });
+            }
+            await managed('type', { locator: '#note', text: 'Zebra note' });
+            expect.soft(await check({ locator: '#note', expect: { kind: 'text', match: 'contains', value: 'Zebra note' } }))
+                .toMatchObject({ data: { check: { met: true, observed: expect.stringContaining('Zebra note') } } });
             console.log(JSON.stringify(observations));
             await evaluate('document.querySelectorAll("section").forEach(el => { el.hidden = false; })');
             expect(await managed('setValue', { selector: '#staging input', value: '2' })).toEqual({ ok: true });
@@ -187,7 +221,8 @@ it.skipIf(!executable)('edits exactly one visible field in managed Chromium and 
             }
 
             await evaluate('document.querySelector("iframe").contentDocument.querySelector("#framed").focus()');
-            expect(await managed('type', { text: 'native ' })).toEqual({ ok: true });
+            // The field rule reads one document, so a focused field inside a frame counts as protected.
+            expect(await managed('type', { text: 'native ' })).toEqual({ ok: true, protectedOperand: true });
             expect(await installed('type', { selector: '#framed', text: 'frame' }, true)).toEqual({ ok: true });
             expect(await installed('upload', { selector: '#file', files: [{ name: 'fixture.txt', text: 'file' }] }, true)).toEqual({ ok: true });
             expect(await evaluate('Array.from(document.querySelector("iframe").contentDocument.querySelectorAll("input"), el => el.files?.[0]?.name ?? el.value)'))

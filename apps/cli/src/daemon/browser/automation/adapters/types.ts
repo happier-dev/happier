@@ -37,6 +37,7 @@ export type BrowserAutomationAdapterExecuteResult = Readonly<{
   trustedInput: boolean;
   errorCode?: BrowserAutomationErrorCodeV1;
   resultSummary?: Readonly<Record<string, unknown>>;
+  protectedOperand?: true;
   interactionResult?: BrowserInteractionResultV1;
   diagnostics?: Readonly<Record<string, unknown>>;
   /** Acknowledged input drain/cleanup, not a promise to undo already-dispatched effects. */

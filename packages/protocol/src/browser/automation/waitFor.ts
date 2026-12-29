@@ -1,7 +1,7 @@
 import { stripBrowserDiagnosticUrlValues } from '../diagnostics/egress/url.js';
 import type { resolveBrowserPointerTarget } from './locators.js';
 import { browserContextSensitiveElementPredicate } from '../context/privacy.js';
-import type { BrowserCheckExpectationV1, BrowserCheckOutcomeV1, BrowserWaitCondition } from './v1.js';
+import type { BrowserCheckExpectationV1, BrowserCheckOutcomeV1, BrowserCheckReasonV1, BrowserWaitCondition } from './v1.js';
 
 function readWaitMatch(
   element: Element | null,
@@ -29,12 +29,12 @@ export function readBrowserCheck(
     readVisibility: (element: Element) => string;
     isSensitive: (element: Element) => boolean;
   },
-): { check: BrowserCheckOutcomeV1 } | { errorCode: 'selector_ambiguous' } {
+): { check: BrowserCheckOutcomeV1; protectedOperand?: true } | { errorCode: 'selector_ambiguous' } {
   const kind = expectation.kind;
   const expected = 'match' in expectation ? `${kind} ${expectation.match} ${expectation.value}`
     : 'value' in expectation ? `${kind} equals ${expectation.value}` : kind;
   let observed: string | number | boolean | undefined;
-  let unavailable = 'no matching element';
+  let unavailable: BrowserCheckReasonV1 = 'no matching element';
 
   if (kind === 'url') {
     observed = 'url' in page ? page.url : undefined;
@@ -57,7 +57,8 @@ export function readBrowserCheck(
     } else {
       const element = target.element;
       if (page.isSensitive(element)) {
-        unavailable = 'protected element';
+        return { check: { met: false, expected: kind, observed: 'protected element', reason: 'protected element' },
+          protectedOperand: true };
       } else if (kind === 'text') {
         observed = 'innerText' in element && typeof element.innerText === 'string'
           ? element.innerText : element.textContent ?? '';
@@ -66,7 +67,7 @@ export function readBrowserCheck(
       } else if (kind === 'checked' && 'checked' in element && typeof element.checked === 'boolean') {
         observed = element.checked;
       } else {
-        unavailable = `element has no ${kind}`;
+        unavailable = kind === 'checked' ? 'element has no checked' : 'element has no value';
       }
     }
   }
@@ -74,7 +75,8 @@ export function readBrowserCheck(
   const met = observed !== undefined && 'value' in expectation
     && ('match' in expectation && expectation.match === 'contains' && typeof observed === 'string'
       ? observed.includes(expectation.value) : observed === expectation.value);
-  return { check: { met, expected, observed: observed === undefined ? unavailable : String(observed) } };
+  return { check: { met, expected, observed: observed === undefined ? unavailable : String(observed),
+    ...(met ? {} : { reason: observed === undefined ? unavailable : 'the value was different' }) } };
 }
 
 export function readBrowserCheckUrl(expectation: Extract<BrowserCheckExpectationV1, { kind: 'url' }>, url: string) {
