@@ -714,7 +714,7 @@ export type ActionExecutorContext = Readonly<{
   /** Host-local prepared Browser ownership ends at the existing Workflow Run settlement boundary. */
   browserRequestRulesRun?: Readonly<{
     workspace: Readonly<{ directory: string; machineId: string }>;
-    retain: (finish: () => Promise<import('../../browser/requestRules/v1.js').BrowserUnansweredRequestV1 | undefined>) => void;
+    retain: (finish: () => Promise<(import('../../browser/requestRules/v1.js').BrowserUnansweredRequestV1 & { serviceName: string }) | undefined>) => void;
   }>;
   /** The existing Run receipt for a person's exact Review start, available to its native reviewer leaves. */
   reviewStartCostDecision?: Readonly<{

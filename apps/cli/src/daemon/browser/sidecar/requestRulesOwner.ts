@@ -14,7 +14,7 @@ export function createBrowserRequestRulesOwner(input: {
     return {
         async set(browserSessionId: string, rules: BrowserRequestRulesV1 | null, options: {
             readRecording: (path: string) => Promise<Uint8Array>;
-            retainForRun?: (finish: () => Promise<BrowserUnansweredRequestV1 | undefined>) => void;
+            retainForRun?: (finish: () => Promise<(BrowserUnansweredRequestV1 & { serviceName: string }) | undefined>) => void;
             signal?: AbortSignal;
         }) {
             if (input.isOpen(browserSessionId)) return fail('browser_request_rules_browser_open');
@@ -38,7 +38,9 @@ export function createBrowserRequestRulesOwner(input: {
             policies.set(browserSessionId, policy);
             options.retainForRun?.(async () => {
                 if (policies.get(browserSessionId) === policy) await input.stop(browserSessionId);
-                return policy.read().unanswered[0];
+                const missed = policy.read().unanswered[0];
+                const service = missed && materialized.services.find(entry => entry.id === missed.serviceId);
+                return service && { ...missed, serviceName: service.name };
             });
             return { ok: true as const };
         },

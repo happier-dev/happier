@@ -1379,7 +1379,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
         return miss ? {
           state: 'failed',
           reason: 'browser_request_unanswered',
-          reasonMessage: miss.serviceId + ' · ' + miss.method + ' ' + miss.address,
+          reasonMessage: miss.serviceName + ' · ' + miss.method + ' ' + miss.address,
         } satisfies WorkflowCoordinatorResult : undefined;
       };
       try {

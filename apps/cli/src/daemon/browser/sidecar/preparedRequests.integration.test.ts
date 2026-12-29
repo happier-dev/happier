@@ -175,7 +175,7 @@ describe.skipIf(!process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME)('prepared reques
                     input: Object.fromEntries(Object.entries(input).map(([field, value]) => [field, { kind: 'literal', value }])) });
             const definition: WorkflowDefinitionV1 = { version: 1, defaults: {}, inputs: [], blocks: [
                 leaf('prepare', BROWSER_REQUEST_RULES_ACTION_IDS_V1.set, { browserSessionId: workflowSession, rules: { v: 1, services: [
-                    { id: 'outside', name: 'Outside', mode: 'answers', origins: [address], recordingFile: 'prepared.har' },
+                    { id: 'outside', name: 'Payments', mode: 'answers', origins: [address], recordingFile: 'prepared.har' },
                 ] } }),
                 leaf('open', 'browser.view.open', { kind: 'openView', commandId: 'workflow-open', ...workflowView, platform: 'web',
                     engineOverride: 'managed', target: { kind: 'externalUrl', targetId: 'run', url: `http://localhost:${appPort}/` } }),
@@ -221,7 +221,7 @@ describe.skipIf(!process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME)('prepared reques
             expect(store.list().find(row => row.blockId === 'final'), JSON.stringify({ result, rows: store.list().map(row => ({ id: row.blockId, lifecycle: row.lifecycle, reason: row.reason })) })).toMatchObject({ lifecycle: 'completed' });
             expect(finalObserved).toMatchObject({ result: { value: ['loaded from guarded workspace', 'missing'] } });
             expect(result).toMatchObject({ state: 'failed', reason: 'browser_request_unanswered',
-                reasonMessage: 'outside · GET ' + address + '/final',
+                reasonMessage: 'Payments · GET ' + address + '/final',
             });
             expect(result.reason && isWorkflowNotSetUpCodeV1(result.reason)).toBe(true);
             expect(await execute({ actionId: BROWSER_REQUEST_RULES_ACTION_IDS_V1.read, context: { surface: 'cli' },
