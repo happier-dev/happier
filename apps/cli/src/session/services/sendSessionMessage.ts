@@ -2608,6 +2608,11 @@ export async function sendSessionMessage(
           resumeOnRequesterMachine = resume;
         }
       }
+      // Home selects the committed computer in the Pending write. The Session can move after our detail read.
+      const homeSelectsSessionTarget = usesAccountPending && sessionTarget.rawSession.active
+        && params.explicitMessageSend === true && params.executionAuthority === 'present_user'
+        && !params.targetMachineId && !params.pendingAdmissionMode;
+      const pendingTarget = targetMachineId && !homeSelectsSessionTarget ? { targetMachineId } : {};
       enqueueResult = await enqueuePendingQueueV2MessageViaHttp({
         executionAuthority: params.executionAuthority,
         token: params.credentials.token,
@@ -2618,7 +2623,7 @@ export async function sendSessionMessage(
               localId,
               ciphertext: content.c,
               usageTimingV1,
-              ...(targetMachineId ? { targetMachineId } : {}),
+              ...pendingTarget,
               messageRole: 'user',
               requestedAction,
               ...(queuedMessageStartsSession || resumeThroughPendingActivation && crossesStopHold ? { resumeWhenAvailable: true } : {}),
@@ -2636,7 +2641,7 @@ export async function sendSessionMessage(
               localId,
               content,
               usageTimingV1,
-              ...(targetMachineId ? { targetMachineId } : {}),
+              ...pendingTarget,
               messageRole: 'user',
               requestedAction,
               ...(queuedMessageStartsSession || resumeThroughPendingActivation && crossesStopHold ? { resumeWhenAvailable: true } : {}),

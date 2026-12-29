@@ -30,7 +30,8 @@ describe('ordinary Session Send selected pending target', () => {
     { record: 'with the model chosen for a start on somebody else\u2019s computer', runtime: { modelSelectionIntentV2: { v: 2, updatedAt: 42,
       ref: { source: 'native', agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'model' } } } },
     { record: 'retried after the Agent finishes its first turn', runtime: {}, replay: true },
-  ])('a paired terminal sends a message $record', async ({ runtime, replay }) => {
+    { record: 'while the Session moves to another computer', runtime: {}, moved: true },
+  ])('a paired terminal sends a message $record', async ({ runtime, replay, moved }) => {
     const app = fastify();
     const sessionId = 'c123456789012345678901237';
     const origin = 'http://paired-send.test';
@@ -55,7 +56,7 @@ describe('ordinary Session Send selected pending target', () => {
     app.get('/v1/account/encryption/currentness', async () => ({ mode: 'e2ee', version: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
     app.get(`/v2/sessions/${sessionId}`, async () => ({ session: createSessionRecordFixture({
-      id: sessionId, active: replay === true && !nativeSession, share: null, encryptionMode: 'e2ee', dataEncryptionKey,
+      id: sessionId, active: moved === true || replay === true && !nativeSession, share: null, encryptionMode: 'e2ee', dataEncryptionKey,
       metadata: encryptSessionPayload({ ctx, payload: sharedMetadata }), metadataLayoutVersion: 1, ownerMetadata: sealOwnerMetadata() }) }));
     const machineRow = { id: 'machine-a', kind: 'persistent' as const, managedResource: null, metadata: 'sealed', metadataVersion: 1,
       daemonState: null, daemonStateVersion: 0, dataEncryptionKey: null, installationId: 'installation', seq: 1, active: true,
@@ -67,6 +68,7 @@ describe('ordinary Session Send selected pending target', () => {
       ? serializeMachineHostFacts(machineRow, access)
       : serializeAccessibleMachineRow(machineRow, { access, owned: true, callerDataEncryptionKey: null }) }));
     const stored: string[] = [];
+    const destinationPending = new Map<string, string>();
     let committedCiphertext: string | undefined;
     // Home hands over the Agent's settled transcript, while equality still uses the original Pending request.
     app.get(`/v2/sessions/${sessionId}/pending`, async () => ({ pending: [] }));
@@ -74,7 +76,17 @@ describe('ordinary Session Send selected pending target', () => {
       ? { message: { id: 'message', seq: 1, localId: 'paired-input', content: { t: 'encrypted', c: committedCiphertext }, createdAt: 1, updatedAt: 1 } }
       : reply.code(404).send({ error: 'Message not found' }));
     app.post(`/v2/sessions/${sessionId}/pending`, async (request, reply) => {
-      const body = request.body as { localId: string; ciphertext: string; requestedAction: unknown };
+      const body = request.body as { localId: string; ciphertext: string; requestedAction: unknown; targetMachineId?: string };
+      // The detail read saw the source. Home sees the destination at the Pending write.
+      if (moved) {
+        if (body.targetMachineId !== undefined && body.targetMachineId !== 'machine-b') {
+          return reply.code(404).send({
+            error: 'session-not-found', code: 'session_input_target_unavailable',
+            failureCause: { phase: 'session.input.machine_target_mismatch', errorClass: 'UnknownThrownValue', errorCode: null, httpStatus: null },
+          });
+        }
+        destinationPending.set(body.localId, body.ciphertext);
+      }
       stored.push(body.ciphertext);
       if (replay && nativeSession) {
         expect(body.localId).toBe('paired-input');
@@ -100,6 +112,13 @@ describe('ordinary Session Send selected pending target', () => {
           capabilities: { serverIdentity: { serverIdentityId: 'srv_home' } } }) },
       }));
       const first = await send();
+      if (moved) {
+        expect(first).toMatchObject({ ok: true, admissionResult: { status: 'accepted', localId: 'paired-input' } });
+        expect([...destinationPending.keys()]).toEqual(['paired-input']);
+        expect(decryptSessionPayload({ ctx, ciphertextBase64: destinationPending.get('paired-input')! }))
+          .toMatchObject({ role: 'user', content: { type: 'text', text: 'go on' } });
+        return;
+      }
       expect(stored).toHaveLength(1);
       if (replay) {
         expect(first).toMatchObject({ ok: true, admissionResult: { status: 'accepted' } });
