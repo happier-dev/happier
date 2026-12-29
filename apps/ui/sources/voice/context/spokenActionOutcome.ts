@@ -3,6 +3,7 @@ import { SETTINGS_DECLARATION_ACTION_IDS_V1 } from '@happier-dev/protocol/action
 import { VOICE_BRIEF_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
 import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { voiceSendAskWhichSession } from '@happier-dev/protocol/actions/executor/sessionScope';
 import { ScmOperationOutcomeSchema } from '@happier-dev/protocol/scm/operationOutcome';
 import { ApprovalRequestStatusSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { SessionMessageSendActionResultV1Schema, SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -145,6 +146,12 @@ function describeUnsentMessage(errorCode: unknown): string {
   return refusedAccess ? `${notSent}. ${resolveActionExecutionFailureMessage({ ok: false, errorCode }, notSent)}` : notSent;
 }
 
+/** A recipient refusal with this recovery asks the person to identify the Session. */
+export function isVoiceSendRecipientQuestion(result: unknown): boolean {
+  const refusal = parseActionExecuteFailure(result);
+  return record(refusal?.details)?.nextStep === voiceSendAskWhichSession;
+}
+
 /** Present the saved value/decision disposition; an accepted or pending call is not completion. */
 export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry): SpokenActionOutcome | null {
   if (isHeldApprovalToolResult(entry.result)) return t('voiceSurface.approvalResultHeld');
@@ -167,6 +174,9 @@ export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry
   const unsure = `${t('session.askRecord.unsure')}. ${t('session.askRecord.unsureHint')}`;
   if (resolveVoiceExecutionSpec(entry.t, entry.args)?.id === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
     // No answer follows these, so they are said whether or not Voice waited for one.
+    if (isVoiceSendRecipientQuestion(entry.result)) {
+      return `${t('session.askRecord.notSent')}. ${t('errors.sessionNotSelected')}`;
+    }
     const sent = envelope?.ok === true ? readOwnerOutput(envelope).body : null;
     if (sent ? sent.status === 'outcomeUnknown' : isActionOutcomeUnknownErrorCodeV1(envelope?.errorCode ?? envelope?.code)) return unsure;
     if (sent?.status === 'held') {

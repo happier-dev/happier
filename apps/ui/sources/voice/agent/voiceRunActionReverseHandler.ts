@@ -122,9 +122,13 @@ export function createVoiceRunActionReverseHandler(handle: VoiceAgentHandle, con
             ? 'action_account_scope_changed' : 'outcome_uncertain');
           return { v: 1 as const, execution: receipt };
         }
-        return UiActionDispatchResultV1Schema.parse({ v: 1, execution: redactVoiceActionExecutionResultForProvider(
+        const response = UiActionDispatchResultV1Schema.parse({ v: 1, execution: redactVoiceActionExecutionResultForProvider(
           request.actionId, settled === initial ? { ...settled, ...ask } : settled,
           readVoicePrivacySettings(storage.getState().settings)) });
+        if (handle.toolTurnContext?.current === turn) {
+          turn?.onNativeActionResult?.(request.actionId, request.input, settled);
+        }
+        return response;
       });
     } catch (error) {
       return { v: 1 as const, execution: { ok: false as const, ...normalizeActionExecutorThrownError(error) } };

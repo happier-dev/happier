@@ -1,6 +1,7 @@
 import { VOICE_END_ACTION_ID_V1, VOICE_WATCH_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
-import { resolveVoiceExecutionSpec } from '@/voice/tools/voiceActionExecution';
-import { readActionReadoutDisposition, readSpokenActionOutcomeOwner } from '@/voice/context/spokenActionOutcome';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { resolveVoiceExecutionSpec, VOICE_ACTION_EXECUTE_TOOL_NAME } from '@/voice/tools/voiceActionExecution';
+import { isVoiceSendRecipientQuestion, readActionReadoutDisposition, readSpokenActionOutcomeOwner } from '@/voice/context/spokenActionOutcome';
 import { resolveVoiceToolResultHumanSummary } from '@/voice/context/resolveVoiceToolResultHumanSummary';
 import type { VoiceHostTextPlayback } from '@happier-dev/plugin-sdk/voice/client';
 import type { SpokenActionTurnOrigin } from '@/voice/tools/executeSpokenAction';
@@ -336,6 +337,9 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
     for (let turnIndex = 0; ; turnIndex += 1) {
       throwIfAborted(params.signal);
 
+      // If the App has to ask for a recipient, it also reads the earlier sends in this provider turn.
+      const nativeSendResults: LocalVoiceAgentToolResultEntry[] = [];
+      let nativeSendAskedRecipient = false;
       const response = await params.voiceAgentSessions.sendTurn(
         params.sessionId,
         nextPrompt,
@@ -345,6 +349,18 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
           ...(params.playHostText ? { playHostText: params.playHostText } : {}),
           ...(turnIndex === 0 && effectiveTurnOrigin === 'person' ? { includeSharedPicture: true } : {}),
           ...(turnIndex === 0 && params.context ? { context: params.context } : {}),
+          onNativeActionResult: (actionId, input, result) => {
+            if (actionId !== SESSION_MESSAGE_SEND_ACTION_ID_V1) return;
+            const t = VOICE_ACTION_EXECUTE_TOOL_NAME;
+            const args = { actionId, input };
+            if (isVoiceSendRecipientQuestion(result)) {
+              nativeSendAskedRecipient = true;
+              ownerPresentsOutcome = true;
+            } else if (readSpokenActionOutcomeOwner(t, args) !== actionId || readActionReadoutDisposition(result) !== 'told') {
+              return;
+            }
+            nativeSendResults.push({ t, args, result });
+          },
           onOutputEvent: async output => {
             if (output.effects.some(effect => effect.kind === 'execute_side_effect'
               && readSpokenActionOutcomeOwner(effect.action.t, effect.action.args))) ownerPresentsOutcome = true;
@@ -374,7 +390,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
 
       const actions = Array.isArray(response.actions) ? response.actions : [];
       totalActions += actions.length;
-      if (actions.length === 0) {
+      if (actions.length === 0 && !nativeSendAskedRecipient) {
         // Action-bearing text precedes execution and cannot confirm an outcome.
         // Only the follow-up informed by the real result is a spoken answer.
         const assistantText = endingReadout ?? (ownerPresentsOutcome ? '' : String(response.assistantText ?? '').trim());
@@ -382,64 +398,46 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
           assistantTurns.push(assistantText);
           await params.onAssistantTurn?.({ assistantText, actions, turnIndex });
         }
-        return {
-          disposition: 'completed',
-          assistantTurns,
-          toolResultBatches,
-          totalActions,
-        };
+        return { disposition: 'completed', assistantTurns, toolResultBatches, totalActions };
       }
 
       // Tool-result rounds continue the initiating turn, including its approval authority.
-      const actionRun = await runActionsOnce(actions, effectiveTurnOrigin);
-      const toolResults = actionRun.results;
-      toolResultBatches.push(toolResults);
+      const actionRun = actions.length > 0 ? await runActionsOnce(actions, effectiveTurnOrigin) : null;
+      const toolResults = actionRun?.results ?? [];
       const summaryPrefs = resolveVoiceToolResultPrivacyPrefs();
-      const outcomes = projectVoiceToolResultsForFollowUp(toolResults, summaryPrefs).map(entry => ({
-        owner: readSpokenActionOutcomeOwner(entry.t, entry.args),
+      const summarizeOutcome = (entry: LocalVoiceAgentToolResultEntry) => ({
         result: entry.result,
         outcome: resolveVoiceToolResultHumanSummary({
           toolName: entry.t, toolInput: entry.args, toolResult: entry.result,
           shareFilePaths: summaryPrefs.shareFilePaths, shareSessionSummary: summaryPrefs.shareSessionSummary,
           outcomeOnly: true,
         }),
-      }));
-      const spokenOutcomes = outcomes.flatMap(({ owner, result, outcome }) => typeof outcome === 'string'
-        ? [{ owner, text: outcome, disposition: readActionReadoutDisposition(result) }] : []);
+      });
+      const outcomes = projectVoiceToolResultsForFollowUp(toolResults, summaryPrefs).map(summarizeOutcome);
+      const nativeOutcomes = nativeSendAskedRecipient ? nativeSendResults.map(summarizeOutcome) : [];
+      const spokenOutcomes = [...nativeOutcomes, ...outcomes].flatMap(({ result, outcome }) => typeof outcome === 'string'
+        ? [{ text: outcome, disposition: readActionReadoutDisposition(result) }] : []);
       const delegatedReplyPositions = outcomes.flatMap(({ outcome }, index) =>
         outcome && typeof outcome !== 'string' && outcome.kind === 'delegated_reply' ? [index + 1] : []);
-      await params.onToolResults?.({
-        toolResults,
-        turnIndex,
-      });
+      if (actionRun) {
+        toolResultBatches.push(toolResults);
+        await params.onToolResults?.({ toolResults, turnIndex });
 
-      const delegatedEntireReply = endingReadout === null && outcomes.length > 0
-        && delegatedReplyPositions.length === outcomes.length;
-      if (actionRun.interruptedAfterRetainedOutcome || delegatedEntireReply) {
-        return {
-          disposition: 'completed',
-          assistantTurns,
-          toolResultBatches,
-          totalActions,
-        };
-      }
-
-      if (toolResults.length === 0) {
-        return {
-          disposition: 'completed',
-          assistantTurns,
-          toolResultBatches,
-          totalActions,
-        };
+        const delegatedEntireReply = endingReadout === null && spokenOutcomes.length === 0 && outcomes.length > 0
+          && delegatedReplyPositions.length === outcomes.length;
+        if (actionRun.interruptedAfterRetainedOutcome || delegatedEntireReply || toolResults.length === 0) {
+          return { disposition: 'completed', assistantTurns, toolResultBatches, totalActions };
+        }
       }
 
       let afterReadout = false;
       ownerPresentsOutcome = endingReadout !== null;
       if (spokenOutcomes.length > 0) {
-        const text = spokenOutcomes.map(outcome => outcome.text).join(' ');
+        const text = spokenOutcomes.map(({ text }, index) =>
+          index < spokenOutcomes.length - 1 && !/[.!?。！？]$/.test(text) ? `${text}.` : text).join(' ');
         if (endingReadout !== null) {
           endingReadout += ` ${text}`;
-        } else if (params.onActionReadout && spokenOutcomes.every(outcome => outcome.disposition === 'told')
+        } else if (actionRun && params.onActionReadout && spokenOutcomes.every(outcome => outcome.disposition === 'told')
           && !outcomes.some(({ result }) => isVoiceActionApprovalPending(result))) {
           throwIfAborted(params.signal);
           afterReadout = await params.onActionReadout(text);
@@ -450,6 +448,13 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
         }
       }
 
+      if (!actionRun) {
+        if (endingReadout !== null) {
+          assistantTurns.push(endingReadout);
+          await params.onAssistantTurn?.({ assistantText: endingReadout, actions, turnIndex });
+        }
+        return { disposition: 'completed', assistantTurns, toolResultBatches, totalActions };
+      }
       nextPrompt = buildToolResultsFollowUpPrompt(toolResults, resolveVoiceToolResultPrivacyPrefs(), afterReadout);
       if (delegatedReplyPositions.length > 0) {
         // The delegated reply has its own playback. Let the model answer the remaining results.

@@ -583,6 +583,79 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
     expect(targetPendingRequests()).toHaveLength(carrier ? 0 : 1);
   });
 
+  it.each([
+    { scenario: 'asks for the recipient', firstAccepted: false },
+    { scenario: 'reports the accepted send before asking for the other recipient', firstAccepted: true },
+  ])('$scenario instead of speaking a false native send confirmation', async ({ firstAccepted }) => {
+    await prepareSession();
+    const storage = await getStorage();
+    const state = storage.getState();
+    const cedar = createSessionFixture({ ...state.sessions.s1, metadata: { ...state.sessions.s1.metadata!,
+      name: 'Cedar', summary: { text: 'Cedar', updatedAt: 1 } } });
+    storage.__setState({ sessions: { ...state.sessions, s1: cedar } });
+    replaceLocalVoiceSessionHttpSeed('s1',
+      SessionCurrentProjectionRecordV1Schema.parse(createPlainSessionByIdResponseFixture(cedar).session));
+    const [{ createVoiceRunActionReverseHandler }, { beginLocalVoiceSpokenDecisionLedger }] = await Promise.all([
+      import('@/voice/agent/voiceRunActionReverseHandler'),
+      import('@/sync/ops/actions/voiceActionApprovalAuthority'),
+    ]);
+    const active = beginLocalVoiceSpokenDecisionLedger();
+    const receive = async (id: string, input: unknown) => {
+      const handle = voiceAgentSessions.readVoiceAgentHandle(VOICE_AGENT_GLOBAL_SESSION_ID);
+      if (!handle) throw new Error('Expected the admitted Voice Run');
+      return createVoiceRunActionReverseHandler(handle, VOICE_AGENT_GLOBAL_SESSION_ID)({
+        v: 1, actionId: 'session.message.send', input,
+        voiceRun: { runId: handle.voiceAgentId, sessionId: handle.rpcSessionId,
+          turnId: 'native-turn', occurrenceId: id, actionRequestId: id },
+      }, { signal: new AbortController().signal });
+    };
+    const incumbent = sessionRpcWithServerScope.getMockImplementation()!;
+    const falseConfirmation = 'I sent that message to Marigold Ridge.';
+    const nativeSpeech: string[] = [];
+    const presented = vi.fn();
+    sessionRpcWithServerScope.mockImplementation(async request => {
+      if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START_V2 && wireTurns.length === 0) {
+        if (firstAccepted) {
+          const sent = await receive('native-send-accepted', { sessionTitle: null, message: 'Check the build.' });
+          expect(sent.execution).toMatchObject({ ok: true, result: { status: 'accepted' } });
+        }
+        const first = await receive('native-send-unmatched', { sessionTitle: 'marigoldridge', message: 'The orange card is ready' });
+        expect(first.execution).toMatchObject({ ok: false, errorCode: 'session_not_found' });
+        const retry = await receive('native-send-retry', { sessionTitle: null, sessionId: 's1', message: 'The orange card is ready' });
+        expect(retry.execution).toMatchObject({ ok: false, errorCode: 'voice_tool_requires_user_input' });
+      }
+      return incumbent(request);
+    });
+    try {
+      turns.push(streamId => [
+        { t: 'voice_output', output: { v: 1, kind: 'speech_segment', turnId: streamId, seq: 0,
+          segmentId: 'native-send-speech', text: falseConfirmation } },
+        finalEvent(streamId, 1, falseConfirmation),
+      ]);
+      const result = await run(firstAccepted
+        ? 'Tell this Session to check the build. Tell Marigold Ridge the orange card is ready.'
+        : 'Tell Marigold Ridge the orange card is ready.', {
+        onAssistantTurn: presented,
+        onOutputEvent: ({ effects }) => {
+          for (const effect of effects) {
+            if (effect.kind === 'speak' || effect.kind === 'persist_final') nativeSpeech.push(effect.text);
+          }
+        },
+      });
+      expect(targetPendingRequests()).toHaveLength(firstAccepted ? 1 : 0);
+      expect(nativeSpeech).toEqual([]);
+      const question = `${t('session.askRecord.notSent')}. ${t('errors.sessionNotSelected')}`;
+      const readout = firstAccepted ? `${t('session.askRecord.sentTo')} Cedar. ${question}` : question;
+      expect(result.assistantTurns).toEqual([readout]);
+      expect(presented).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ assistantText: readout }));
+
+      queueFinal('What else would you like to do?');
+      expect((await run('Never mind.')).assistantTurns).toEqual(['What else would you like to do?']);
+    } finally {
+      active.dispose();
+    }
+  });
+
   it('asks after an invented target ID and sends once when the person answers in the same conversation', async () => {
     await prepareSession();
     queueSend('first-target-send', 'Reply MAPLE.', { reply: 'none' });

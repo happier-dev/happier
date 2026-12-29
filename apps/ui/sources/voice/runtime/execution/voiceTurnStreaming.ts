@@ -212,7 +212,8 @@ export function createVoiceTurnStreaming(args: Readonly<{
                 });
             const toolTurn = { turnOrigin: options?.turnOrigin,
                 ...(options?.personTurnSeq !== undefined ? { personTurnSeq: options.personTurnSeq } : {}),
-                ...(options?.playHostText ? { playHostText: options.playHostText } : {}) };
+                ...(options?.playHostText ? { playHostText: options.playHostText } : {}),
+                ...(options?.onNativeActionResult ? { onNativeActionResult: options.onNativeActionResult } : {}) };
             if (handle.toolTurnContext) handle.toolTurnContext.current = toolTurn;
             let response: Awaited<ReturnType<typeof send>>;
             try {
