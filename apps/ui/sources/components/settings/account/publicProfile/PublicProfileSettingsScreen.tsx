@@ -51,6 +51,7 @@ const CapturedPublicProfileSettingsScreen = React.memo(
     const feature = useFeatureDecision('account.publicProfiles', {
       scopeKind: 'runtime',
     });
+    const publicationEnabled = feature?.state === 'enabled';
     const friendsEnabled = useFriendsEnabled();
     const profileUsername = useProfile((profile) => profile.username ?? null, ['username']);
     const activeServer = useActiveServerSnapshot();
@@ -160,8 +161,8 @@ const CapturedPublicProfileSettingsScreen = React.memo(
       );
     }
     // A service without public profiles (or one too old to answer) says so; a switched-off service
-  // still lets an owner withdraw a page that is already public.
-    if (!live && feature?.state !== 'enabled') {
+    // still lets an owner withdraw a page that is already public.
+    if (!live && !publicationEnabled) {
       return (
         <ItemList style={{ paddingTop: 0 }}>
           {header}
@@ -263,7 +264,7 @@ const CapturedPublicProfileSettingsScreen = React.memo(
             }
             showChevron={false}
             rightElement={
-              record.state === 'published' && !restriction ? (
+              publicationEnabled && record.state === 'published' && !restriction ? (
                 <RoundButton
                   testID="settings-public-profile-sync"
                   size="small"
@@ -319,7 +320,7 @@ const CapturedPublicProfileSettingsScreen = React.memo(
               mode="info"
             />
           ) : null}
-          {record.policy ? (
+          {publicationEnabled && record.policy ? (
             <Item
               testID="settings-public-profile-edit"
               icon={<Icon name="eye" size={20} color={theme.colors.text.secondary} />}
@@ -346,7 +347,7 @@ const CapturedPublicProfileSettingsScreen = React.memo(
           <ItemGroup title={t('publicIdentity.profile.searchEngines')}>
             <IndexingRow
               indexable={record.policy.indexable}
-              disabled={pending !== null || Boolean(restriction)}
+              disabled={!publicationEnabled || pending !== null || Boolean(restriction)}
               onChange={(indexable) =>
                 run('update', { policy: { indexable } })
               }
@@ -355,7 +356,7 @@ const CapturedPublicProfileSettingsScreen = React.memo(
         ) : null}
 
         <ItemGroup title={t('publicIdentity.profile.pauseOrRemove')}>
-          {record.state === 'paused' ? (
+          {record.state === 'paused' && publicationEnabled ? (
             <Item
               testID="settings-public-profile-resume-row"
               title={t('publicIdentity.profile.resumeTitle')}
@@ -374,7 +375,8 @@ const CapturedPublicProfileSettingsScreen = React.memo(
                 />
               }
             />
-          ) : (
+          ) : null}
+          {record.state === 'published' ? (
             <Item
               testID="settings-public-profile-pause-row"
               title={t('publicIdentity.profile.pauseTitle')}
@@ -393,7 +395,7 @@ const CapturedPublicProfileSettingsScreen = React.memo(
                 />
               }
             />
-          )}
+          ) : null}
           <Item
             testID="settings-public-profile-unpublish-row"
             title={t('publicIdentity.profile.unpublishTitle')}

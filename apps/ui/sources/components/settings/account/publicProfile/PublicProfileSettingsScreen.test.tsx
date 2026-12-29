@@ -118,10 +118,22 @@ describe('PublicProfileSettingsScreen', () => {
     expect(harness.requestsFor('/v1/account/public-profile').filter(request => request.method === 'DELETE')).toHaveLength(1);
   });
 
+  it('withholds Resume and Edit for a paused profile while the Home has public profiles off', async () => {
+    const screen = await renderOwnerPage(false, { enabled: false, record: { ...publishedRecord, state: 'paused' } });
+
+    await vi.waitFor(() => expect(screen.findByTestId('settings-public-profile-unpublish')?.props.disabled).toBe(false));
+    expect.soft(screen.findByTestId('settings-public-profile-resume')).toBeNull();
+    expect(screen.findByTestId('settings-public-profile-edit')).toBeNull();
+  });
+
   it('lets the owner remove a page that is still published after the Home turned public profiles off', async () => {
     const screen = await renderOwnerPage(false, { enabled: false, record: publishedRecord });
 
     await vi.waitFor(() => expect(screen.findByTestId('settings-public-profile-unpublish')?.props.disabled).toBe(false));
+    expect.soft(screen.findByTestId('settings-public-profile-sync')).toBeNull();
+    expect.soft(screen.findByTestId('settings-public-profile-edit')).toBeNull();
+    expect(screen.findByTestId('settings-public-profile-indexing-switch')?.props.disabled).toBe(true);
+    expect(screen.findByTestId('settings-public-profile-pause')?.props.disabled).toBe(false);
     await act(async () => { screen.pressByTestId('settings-public-profile-unpublish'); });
 
     await vi.waitFor(() => expect(harness.requestsFor('/v1/account/public-profile').filter(request => request.method === 'DELETE')).toHaveLength(1));
