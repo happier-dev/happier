@@ -14,6 +14,9 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/execut
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 
 export type VoiceApprovalGuidance = 'tap_required' | 'spoken_decision';
+export const VOICE_SHARE_USE_APPROVAL_PREFIX = 'voice-share-use:';
+export const isVoiceShareUseApprovalId = (id: unknown): id is string =>
+  typeof id === 'string' && id.startsWith(VOICE_SHARE_USE_APPROVAL_PREFIX);
 
 /** Beside an Action's result while its request is open: who decides it, and what Voice asks aloud. */
 export type VoiceApprovalAsk = Readonly<{ voiceApprovalGuidance?: VoiceApprovalGuidance; voiceApprovalQuestion?: string; voiceApprovalFormOnCard?: true }>;
@@ -344,7 +347,8 @@ export function recordVoiceSpokenDecisionRequestsFromResult(
 /** A form that sends something, an Action that can't be undone, or one whose question says what is lost or allowed. */
 function requiresCompletedReadout(request: Readonly<Record<string, unknown>>): boolean {
   const actionId = readTrimmedId(request.actionId);
-  return request.browserForm !== undefined || findActionSpec(actionId)?.irreversible === true || asksDespiteTypedCommandV1(actionId);
+  return isVoiceShareUseApprovalId(request.artifactId)
+    || request.browserForm !== undefined || findActionSpec(actionId)?.irreversible === true || asksDespiteTypedCommandV1(actionId);
 }
 
 export function readVoiceApprovalGuidance(value: unknown): VoiceApprovalGuidance | undefined {

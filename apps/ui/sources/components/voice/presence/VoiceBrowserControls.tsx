@@ -172,18 +172,12 @@ function BrowserSharing({ feature, signal, attemptId, processor, canUseBrowserTo
     feature: Feature; signal: AbortSignal; attemptId: string; processor: string; canUseBrowserTools: boolean;
     computer: React.ReactElement; computerFirst: boolean;
 }>) {
-    const [selection, setSelection] = React.useState(() => feature.readVoiceVisualSelection(attemptId));
+    const readSelection = () => feature.readVoiceVisualSelection(attemptId);
+    const selection = React.useSyncExternalStore(feature.subscribeShare, readSelection, readSelection);
     const [choices, setChoices] = React.useState<ReadonlyMap<string, Choice>>(EMPTY_CHOICES);
     const [open, setOpen] = React.useState(false);
     const [sharing, setSharing] = React.useState(false);
     const [shareUnavailable, setShareUnavailable] = React.useState(false);
-    React.useEffect(() => {
-        if (!selection) return;
-        const clear = () => setSelection(current => current === selection ? null : current);
-        if (selection.signal.aborted) clear();
-        else selection.signal.addEventListener('abort', clear, { once: true });
-        return () => selection.signal.removeEventListener('abort', clear);
-    }, [selection]);
 
     const listChoices = React.useCallback(() => {
         const accountLifetime = captureActiveServerAccountScopeLifetime();
@@ -208,6 +202,7 @@ function BrowserSharing({ feature, signal, attemptId, processor, canUseBrowserTo
                     if (!pictureDelivery) return;
                     const picker = feature.mountVoiceBrowserPicker({
                         accountLifetime, machineId, processingDestination: session?.title ?? pictureDelivery.destination ?? processor,
+                        allowUse: canUseBrowserTools && !session,
                         ...(!session && pictureDelivery.destination ? { imageDestination: pictureDelivery.destination } : {}),
                         listViews: () => [row], readView: read,
                     }, signal);
@@ -234,8 +229,7 @@ function BrowserSharing({ feature, signal, attemptId, processor, canUseBrowserTo
                             ? await Modal.confirm(question, details, { ...dialog, toggle: { label: sharedAccessLabel('use'), description: use } })
                             : { confirmed: await Modal.confirm(question, `${details}\n\n${use}`, dialog), checked: false };
                         if (signal.aborted || !confirmed) return;
-                        if ((checked ? picker.disclose({ key: row.key, access: 'use' }) : review)?.share()) setSelection(feature.readVoiceVisualSelection(attemptId));
-                        else setShareUnavailable(true);
+                        if (!(checked ? picker.disclose({ key: row.key, access: 'use' }) : review)?.share()) setShareUnavailable(true);
                     } finally {
                         picker.cancelDisclosure();
                         if (!signal.aborted) setSharing(false);
@@ -244,7 +238,7 @@ function BrowserSharing({ feature, signal, attemptId, processor, canUseBrowserTo
             });
         }
         setChoices(nextChoices);
-    }, [attemptId, feature, processor, signal]);
+    }, [attemptId, canUseBrowserTools, feature, processor, signal]);
     const openPicker = React.useCallback((next: boolean) => {
         setOpen(next);
         if (!next) return;

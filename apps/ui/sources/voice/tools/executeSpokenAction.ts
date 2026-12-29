@@ -13,6 +13,7 @@ import {
   recordVoiceSpokenDecisionRequestsFromResult,
   resolveVoiceSpokenDecisionRequestKey,
   mayVoiceApproveBySpokenConsent,
+  isVoiceShareUseApprovalId,
   type VoiceApprovalAsk,
   type VoiceApprovalGuidance,
   type VoiceSpokenDecisionLedger,
@@ -69,13 +70,22 @@ export function announceVoiceReplyAwaited(playHostText: VoiceHostTextPlayback, t
 const isNo = (decision: unknown): boolean => decision === 'reject' || decision === 'cancel';
 
 /** A form Voice wants to send lives with this call, not with an approval record; the ordinary spoken consent settles it. */
-async function decideBrowserReview(input: unknown): Promise<VoiceBrowserActionResult | null> {
+async function decideMountedReview(input: unknown): Promise<VoiceBrowserActionResult | null> {
   const { artifactId, decision } = readRecord(input);
-  if (!isVoiceBrowserReviewId(artifactId) || (decision !== 'approve' && !isNo(decision))) return null;
+  const shareUse = isVoiceShareUseApprovalId(artifactId);
+  if (!shareUse && !isVoiceBrowserReviewId(artifactId)) return null;
+  if (decision !== 'approve' && decision !== 'reject' && decision !== 'cancel') {
+    return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+  }
   if (decision === 'approve' && !mayVoiceApproveBySpokenConsent(selectVoiceCanApproveRequests(getStorage().getState().settings), 'present_user')) {
     return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
   }
   const feature = await getRegisteredVoiceVisualFeature();
+  if (shareUse) {
+    const answer = feature?.available ? await feature.waitingRequests.decideLocal(artifactId, decision) : undefined;
+    return answer
+      ?? { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+  }
   return feature?.available ? feature.browserWork.decide(artifactId, decision === 'approve' ? 'approve' : 'reject', 'voice')
     : { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
 }
@@ -165,7 +175,7 @@ export async function executeSpokenAction(
       return { ok: false, errorCode, error: errorCode, ...(nextStep ? { details: { nextStep } } : {}) };
     }
     if (actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1) {
-      const reviewed = await decideBrowserReview(input);
+      const reviewed = await decideMountedReview(input);
       if (reviewed) return reviewed;
     }
   }

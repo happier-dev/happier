@@ -84,3 +84,19 @@ export async function readAdmittedVisualTurn(ledger: VoiceSpokenDecisionLedger, 
     const held = await turn.selection;
     return visualTurns.get(ledger) === turn ? held : null;
 }
+
+/** Consent replaced exactly this share. Continue with it without resampling a different target. */
+export function continueVoiceVisualTurnWithShareUse(
+    ledger: VoiceSpokenDecisionLedger,
+    previous: NonNullable<ReturnType<typeof readSelection>['browser'] | ReturnType<typeof readSelection>['computer']>,
+    next: typeof previous,
+): void {
+    const turn = visualTurns.get(ledger);
+    if (!turn || turn.seq !== ledger.currentPersonTurnSeq()) return;
+    turn.selection = turn.selection.then(held => {
+        if (!held || (held.browser ?? held.computer) !== previous) return held;
+        return 'marks' in next
+            ? { ...held, computer: next, picture: undefined }
+            : { ...held, browser: next };
+    });
+}

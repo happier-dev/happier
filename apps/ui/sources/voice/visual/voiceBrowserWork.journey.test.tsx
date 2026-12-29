@@ -17,6 +17,7 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/f
 import { BrowserAutomationActionRequestV1Schema } from '@happier-dev/protocol/browser/automation/v1';
 
 import { t } from '@/text';
+import { VoiceWaitingApprovals } from '@/components/voice/presence/VoiceWaitingApproval';
 import { createSessionFixture, invokeTestInstanceHandler, renderScreen } from '@/dev/testkit';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { loadBrowserAutomationMachineForTests, loadBrowserDaemonRuntimeForTests } from '@/dev/testkit/harness/browserDaemonRuntime';
@@ -164,7 +165,8 @@ async function shareDraft(custodian?: Readonly<{ accountId: string; displayName:
         navigationGeneration: page.readGeneration(), url: 'https://mail.example.test/', title: 'Mail', platform: 'web' as const };
     const picker = feature.mountVoiceBrowserPicker({
         machineId, accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
-        processingDestination: 'Voice', imageDestination: 'Voice', listViews: () => [row], readView: () => row,
+        processingDestination: 'Voice', imageDestination: 'Voice', listViews: () => [row],
+        readView: () => ({ ...row, navigationGeneration: page.readGeneration() }),
     }, new AbortController().signal);
     expect(picker?.disclose({ key: 'draft', access: 'use' })?.share()).toBe(true);
     expect(feature.readVoiceVisualSelection(getVoiceSessionAttemptId())).not.toBeNull();
@@ -254,6 +256,11 @@ async function shareDraft(custodian?: Readonly<{ accountId: string; displayName:
         /** The tab goes to another page, as its mounted Browser shows it. */
         shows(change: Partial<Pick<typeof view, 'title' | 'currentUrl' | 'navigationGeneration'>>) {
             view = { ...view, ...change };
+            publishRegisteredBrowserViews();
+        },
+        async moveSharedTab(url: string) {
+            await page.commitPage(url, DRAFT);
+            view = { ...view, currentUrl: url, navigationGeneration: page.readGeneration() };
             publishRegisteredBrowserViews();
         },
         closeTab: () => unmountBrowser(),
@@ -1988,7 +1995,7 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         }
     });
 
-    it('refuses edits in See without asking, then performs the edit when the same tab is shared with Use', async () => {
+    it('reads the whole Use question again after an early yes and accepts a later yes', async () => {
         allowSpokenApproval(true);
         expect(draft.shareAgain('see')).toBe(true);
         await draft.personSpeaks();
@@ -1996,24 +2003,180 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
             input: { payload: { locator: '#to', value: 'nora@example.test' } } });
         const send = () => draft.tool('action_execute', { actionId: 'browser.automation.click',
             input: { payload: { reviewedClick: { locator: '#send', field: { locator: '#to', value: 'nora@example.test' } } } } });
-        for (const attempt of [edit, edit, send]) {
-            expect(await attempt()).toMatchObject({ status: 'error', errorCode: 'share_use_required' });
-        }
+        const asked = await edit();
+        expect(asked, JSON.stringify(asked)).toMatchObject({ status: 'success', output: { result: { kind: 'approval_request_created' } } });
+        const { artifactId } = asked.output.result;
+        const yes = () => draft.tool('approval_request_decide', { artifactId, decision: 'approve' });
+        const question = draft.asksAloud();
+        expect(question).toContain('Mail');
+        expect(question).toContain(t('computerUse.picker.voiceShareUse'));
+        draft.startsReading();
+        await draft.personSpeaks();
+        await yes();
+        expect(draft.asksAloud()).toBe(question);
+        expect(draft.feature.readVoiceVisualSelection(getVoiceSessionAttemptId())?.access).toBe('see');
         expect(value('#to')).toBe('');
         expect(draft.sent).toEqual([]);
         expect(machineEffect).not.toHaveBeenCalled();
         expect(home.artifacts(draft.serverId).list()).toEqual([]);
         expect(draft.said).toEqual([]);
         expect(draft.announcements).toEqual([]);
-        expect(draft.asksAloud()).toBeUndefined();
         expect(draft.work.read()).toBeNull();
 
-        expect(draft.shareAgain('use')).toBe(true);
+        draft.readOut();
         await draft.personSpeaks();
+        expect(draft.feature.waitingRequests.read()).toMatchObject([{ artifactId }]);
+        await draft.personSpeaks();
+        expect(await yes()).toMatchObject({ status: 'success' });
+        expect(draft.feature.readVoiceVisualSelection(getVoiceSessionAttemptId())?.access).toBe('use');
+        expect(value('#to')).toBe('');
+        expect(await edit()).toMatchObject({ status: 'error', errorCode: 'observation_required' });
+        expect(await draft.tool('action_execute', { actionId: 'browser.automation.semanticSnapshot', input: {} })).toMatchObject({ status: 'success' });
         expect(await edit()).toMatchObject({ status: 'success' });
         expect(value('#to')).toBe('nora@example.test');
         expect(home.artifacts(draft.serverId).list()).toEqual([]);
         expect(await send()).toMatchObject({ status: 'success', output: { result: { kind: 'approval_request_created' } } });
+        expect(draft.sent).toEqual([]);
+    });
+
+    it.each(['declines', 'taps'] as const)('repeats the open Use offer when asked again before the person %s', async (answer) => {
+        allowSpokenApproval(answer !== 'taps');
+        expect(draft.shareAgain('see')).toBe(true);
+        await draft.personSpeaks();
+        let card: Awaited<ReturnType<typeof renderScreen>> | null = null;
+        try {
+            const edit = () => draft.tool('action_execute', { actionId: 'browser.automation.setValue',
+                input: { payload: { locator: '#to', value: 'nora@example.test' } } });
+            const asked = await edit();
+            expect(asked).toMatchObject({ status: 'success', output: { result: { kind: 'approval_request_created' } } });
+            const { artifactId } = asked.output.result;
+            const question = draft.asksAloud();
+            expect(question).toContain(t(answer === 'taps' ? 'voiceSurface.approvalTapRequired' : 'computerUse.picker.voiceShareUse'));
+            await draft.personSpeaks();
+            expect(await edit()).toMatchObject({ status: 'success', output: { result: { kind: 'approval_request_created', artifactId } } });
+            expect(draft.asksAloud()).toBe(question);
+            draft.readOut();
+            await draft.personSpeaks();
+            await draft.tool('approval_request_decide', { artifactId, decision: answer === 'declines' ? 'reject' : 'approve' });
+            expect(draft.feature.readVoiceVisualSelection(getVoiceSessionAttemptId())?.access).toBe('see');
+            expect(value('#to')).toBe('');
+            if (answer === 'taps') {
+                card = await renderScreen(<VoiceWaitingApprovals />);
+                const approvalCard = card;
+                await vi.waitFor(() => expect(approvalCard.findByTestId('voice-share-use-approve')).not.toBeNull());
+                await card.pressByTestIdAsync('voice-share-use-approve');
+                await vi.waitFor(() => expect(draft.feature.readVoiceVisualSelection(getVoiceSessionAttemptId())?.access).toBe('use'));
+                expect(value('#to')).toBe('');
+            }
+        } finally {
+            await card?.unmount();
+        }
+    });
+
+    it.each(['before', 'after'] as const)('offers Use for the live page when the tab changes %s the question', async (when) => {
+        allowSpokenApproval(true);
+        expect(draft.shareAgain('see')).toBe(true);
+        const edit = () => draft.tool('action_execute', { actionId: 'browser.automation.setValue',
+            input: { payload: { locator: '#to', value: 'nora@example.test' } } });
+        const offer = async () => {
+            await draft.personSpeaks();
+            const asked = await edit();
+            expect(asked).toMatchObject({ status: 'success', output: { result: { kind: 'approval_request_created' } } });
+            draft.readOut();
+            return asked.output.result.artifactId;
+        };
+        const yes = async (artifactId: string) => {
+            await draft.personSpeaks();
+            return draft.tool('approval_request_decide', { artifactId, decision: 'approve' });
+        };
+        const old = when === 'after' ? await offer() : undefined;
+        const previousPage = draft.page.readGeneration();
+        await draft.moveSharedTab('https://mail.example.test/new-draft');
+        const currentPage = draft.page.readGeneration();
+        expect(currentPage).not.toBe(previousPage);
+        if (old) {
+            expect(await yes(old)).toMatchObject({ status: 'error', errorCode: 'target_unavailable' });
+            expect(draft.feature.readVoiceVisualSelection(getVoiceSessionAttemptId())?.access).toBe('see');
+        }
+        const current = await offer();
+        expect(current).not.toBe(old);
+        expect(await yes(current)).toMatchObject({ status: 'success' });
+        expect(draft.feature.readVoiceVisualSelection(getVoiceSessionAttemptId())).toMatchObject({ access: 'use',
+            target: { navigationGeneration: currentPage } });
+        expect(value('#to')).toBe('');
+        expect(await edit()).toMatchObject({ status: 'error', errorCode: 'observation_required' });
+        expect(await draft.tool('action_execute', { actionId: 'browser.automation.semanticSnapshot', input: {} })).toMatchObject({ status: 'success' });
+        expect(await edit()).toMatchObject({ status: 'success' });
+        expect(value('#to')).toBe('nora@example.test');
+    });
+
+    it.each(['the tap', 'sharing ends'] as const)('says the target is unavailable when yes comes after %s', async (when) => {
+        allowSpokenApproval(true);
+        expect(draft.shareAgain('see')).toBe(true);
+        await draft.personSpeaks();
+        const asked = await draft.tool('action_execute', { actionId: 'browser.automation.setValue',
+            input: { payload: { locator: '#to', value: 'nora@example.test' } } });
+        expect(asked).toMatchObject({ status: 'success', output: { result: { kind: 'approval_request_created' } } });
+        const { artifactId } = asked.output.result;
+        draft.readOut();
+        if (when === 'the tap') {
+            const card = await renderScreen(<VoiceWaitingApprovals />);
+            try {
+                await card.pressByTestIdAsync('voice-share-use-approve');
+            } finally {
+                await card.unmount();
+            }
+        } else {
+            draft.stopSharing();
+        }
+        await draft.personSpeaks();
+        const answer = await draft.tool('approval_request_decide', { artifactId, decision: 'approve' });
+        expect(answer).toMatchObject({ status: 'error', errorCode: 'target_unavailable', summary: t('errors.actionTargetUnavailable') });
+        expect(draft.feature.readVoiceVisualSelection(getVoiceSessionAttemptId())?.access).toBe(when === 'the tap' ? 'use' : undefined);
+        expect(value('#to')).toBe('');
+    });
+
+    it.each(['succeeds', 'fails'] as const)('Local Voice tells the person what happened when the edit %s after Use', async (result) => {
+        allowSpokenApproval(true);
+        expect(draft.shareAgain('see')).toBe(true);
+        const { ledger, dispose } = beginLocalVoiceSpokenDecisionLedger();
+        onTestFinished(dispose);
+        const sendTurn = vi.fn<Parameters<typeof runVoiceAgentTurnWithTools>[0]['voiceAgentSessions']['sendTurn']>();
+        const voiceAgentSessions = { sendTurn };
+        const step = (id: string, actionId: string, input: unknown) => attachVoiceAgentActionEffectId({
+            t: 'action_execute', args: { actionId, input },
+        }, `${id}-${result}`);
+        const succeeds = result === 'succeeds';
+        const edit = (id: string) => step(id, 'browser.automation.setValue', { timeoutMs: 2_000, payload: {
+            locator: succeeds ? '#to' : '#missing', value: 'nora@example.test',
+        } });
+        sendTurn.mockResolvedValueOnce({ assistantText: '', actions: [edit('before-use')] }).mockResolvedValue({ assistantText: '' });
+        const ask = await runVoiceAgentTurnWithTools({
+            sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, userText: 'Fill in the recipient', durableLocalId: `ask-use-${result}`, voiceAgentSessions,
+            onAssistantTurn: () => ledger.markReadoutFinished(),
+        });
+        const asked = ask.toolResultBatches[0]?.[0]?.result;
+        expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+        expect(ask.assistantTurns.join(' ')).toContain('Mail');
+        expect(value('#to')).toBe('');
+        const artifactId = (asked as { result: { artifactId: string } }).result.artifactId;
+        const editReport = succeeds ? 'I filled in the recipient.' : 'I could not fill in the recipient.';
+        sendTurn.mockResolvedValueOnce({ assistantText: '', actions: [step('accept-use', 'approval.request.decide', { artifactId, decision: 'approve' })] })
+            .mockResolvedValueOnce({ assistantText: '', actions: [step('look-after-use', 'browser.automation.semanticSnapshot', {})] })
+            .mockResolvedValueOnce({ assistantText: '', actions: [edit('retry-in-use')] })
+            .mockResolvedValueOnce({ assistantText: editReport });
+        const heard: string[] = [];
+        const finished = await runVoiceAgentTurnWithTools({
+            sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, userText: 'Yes', durableLocalId: `answer-use-${result}`, voiceAgentSessions,
+            onAssistantTurn: ({ assistantText }) => { heard.push(assistantText); },
+        });
+        expect(finished.toolResultBatches.map(batch => batch[0]?.result)).toMatchObject([
+            { ok: true }, { ok: true }, { ok: succeeds },
+        ]);
+        expect(heard).toEqual([editReport]);
+        expect(draft.feature.readVoiceVisualSelection(getVoiceSessionAttemptId())?.access).toBe('use');
+        expect(value('#to')).toBe(succeeds ? 'nora@example.test' : '');
+        expect(machineEffect.mock.calls.filter(([input]) => BrowserAutomationActionRequestV1Schema.parse(input).actionKind === 'setValue')).toHaveLength(1);
         expect(draft.sent).toEqual([]);
     });
 

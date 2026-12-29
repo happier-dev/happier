@@ -2051,7 +2051,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       }, mount.signal)?.disclose({ key: 'form', access })?.share();
       expect(shareTab('see')).toBe(true);
       await vi.waitFor(() => expect(computerUpdates().at(-1)).toMatch(/Browser tab.*see mode.*semanticSnapshot/i));
-      expect(computerUpdates().at(-1)).toContain('sharing again with See and use');
+      expect(computerUpdates().at(-1)).toMatch(/asks to switch to Use.*wait for the person/);
       expect(computerUpdates().at(-1)).not.toContain('setValue');
       expect(shareTab('use')).toBe(true);
       await vi.waitFor(() => expect(computerUpdates().at(-1)).toMatch(/Browser tab.*use mode.*setValue.*reviewedClick/i));

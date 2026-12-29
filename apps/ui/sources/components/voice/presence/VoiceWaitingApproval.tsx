@@ -7,6 +7,7 @@ import type { StoredApprovalRequestV2 } from '@happier-dev/protocol/approvals/ap
 
 import { readApprovalPreviewSummary } from '@/components/approvals/actionApprovalPresentation';
 import { ApprovalInlineDecisionBar, ApprovalInlineFields, useInlineApprovalDecision } from '@/components/approvals/ApprovalInlineDecision';
+import { ApprovalDecisionBar } from '@/components/approvals/ApprovalDecisionBar';
 import { showApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
 import { readApprovalArtifactTitleInput, useApprovalRequestTitle } from '@/components/approvals/approvalRequestTitle';
 import { useApprovalArtifact } from '@/components/approvals/useApprovalArtifact';
@@ -59,8 +60,15 @@ const SentMessage = z.object({ message: z.string() });
 /** The requests of this call, beside Mute and End, so the person can go on talking while one waits. */
 export const VoiceWaitingApprovals = React.memo(function VoiceWaitingApprovals() {
     const scope = useStorage(state => state.profileScope);
-    return <>{useVoiceWaitingRequests(scope ?? null).map(request =>
-        <WaitingApproval key={request.artifactId} {...request} />)}</>;
+    return <>{useVoiceWaitingRequests(scope ?? null).map(request => request.local
+        ? <ApprovalPromptChrome key={request.artifactId} testID="voice-share-use-approval" tone="attention"
+            title={request.local.title} subtitle={request.local.body} subtitleNumberOfLines={5}
+            footer={<ApprovalDecisionBar size="small"
+                approve={{ label: t('computerUse.picker.accessValue'), testID: 'voice-share-use-approve', onPress: () => request.local?.decide('approve') }}
+                reject={{ testID: 'voice-share-use-decline', onPress: () => request.local?.decide('reject') }} />}>
+            {request.guidance === 'spoken_decision' ? <Text variant="meta">{t('voicePresence.needsYouHint.spoken')}</Text> : null}
+        </ApprovalPromptChrome>
+        : <WaitingApproval key={request.artifactId} {...request} />)}</>;
 });
 
 function WaitingApproval({ artifactId, actionId, scope, guidance, sending }: VoiceWaitingRequest) {

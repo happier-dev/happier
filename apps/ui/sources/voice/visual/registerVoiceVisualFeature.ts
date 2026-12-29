@@ -1,4 +1,4 @@
-import { COMPUTER_RECORDING_ACTION_IDS_V1 as recordingIds } from '@happier-dev/protocol/actions/actionIds';
+import { COMPUTER_RECORDING_ACTION_IDS_V1 as recordingIds, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { presentBrowserRecordingActionFailure, presentRecordingStopOutcome } from '@/components/browser/recording/recordingActions';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -60,11 +60,14 @@ import { presentVoiceCard } from '@/components/voice/presence/voiceCompanionSect
 import type { ComputerWatchStream } from '@/components/computer/ComputerScreenStreamScope';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
+import { t } from '@/text';
 import { selectVoiceCanApproveRequests } from '@/voice/context/voiceContextPrefs';
+import { isVoiceShareUseApprovalId, VOICE_SHARE_USE_APPROVAL_PREFIX, type VoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { readVoiceSpokenReplies } from '@/voice/settings/spokenReplies';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { VoiceRunWatchState } from './resolveVoiceRunWatchMessage';
 import { createVoiceWaitingRequests, settleAskedAction, type VoiceWaitingRequests } from './voiceWaitingRequest';
+import { continueVoiceVisualTurnWithShareUse } from './voiceVisualTurn';
 import { createVoiceBrowserWork, type VoiceBrowserActionResult, type VoiceBrowserWork } from './voiceBrowserWork';
 import { resolveOpenRequestOutcome } from '@/voice/context/spokenActionOutcome';
 
@@ -106,6 +109,13 @@ type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
         (id: string, input: unknown, requestId: string, signal?: AbortSignal, stopSignal?: AbortSignal) => Promise<VoiceBrowserActionResult>;
     /** The requests of this call that wait for the person's own tap. */
     waitingRequests: VoiceWaitingRequests;
+    offerShareUse(selection: VoiceVisualSelection | VoiceVisualComputerBinding, request: Readonly<{
+        actionId: ActionId;
+        input: unknown;
+        ledger: VoiceSpokenDecisionLedger;
+        signal?: AbortSignal;
+        stopSignal?: AbortSignal;
+    }>): Promise<VoiceBrowserActionResult> | null;
     /** What Voice is doing in the shared tab: steps, a hold, the reviewed draft and what the page showed after Send. */
     browserWork: VoiceBrowserWork;
     canStopSharedWork(): boolean;
@@ -475,6 +485,54 @@ export async function registerVoiceVisualFeature(
             observedNavigationGeneration: stayOnObservedPage ? selection?.target.navigationGeneration : undefined },
             async (id, request, context) => settleBrowserResult(await execute(id, request, context)));
     const executeBrowserControl = createFrontDoorActionExecute();
+    const offerShareUse: RegisteredVoiceVisualFeature['offerShareUse'] = (selection, request) => {
+        const privateEntry = readPrivateEntryMediaSignal();
+        const review = privateEntry.aborted ? null : registered.reviewUseOfShare(selection);
+        if (!review) return null;
+        const open = waitingRequests.read().find(item => isVoiceShareUseApprovalId(item.artifactId));
+        const asked = open && waitingRequests.readAsked(open.artifactId);
+        if (asked) return Promise.resolve(asked);
+        const artifactId = `${VOICE_SHARE_USE_APPROVAL_PREFIX}${randomUUID()}`;
+        const source = review.title || t('marks' in selection ? 'computerUse.presentation.tabFallback' : 'computerUse.presentation.sourceBrowser');
+        const title = `${source}: ${t('computerUse.picker.accessValue')}?`;
+        const destination = t(selection.imageDestination ? 'computerUse.picker.voiceShareScreenshots' : 'computerUse.picker.voiceShareTextOnly',
+            { agent: review.destination });
+        const body = `${destination} ${t('computerUse.picker.voiceShareUse')}`;
+        const lifetime = mergeAbortSignals([selection.signal, privateEntry]);
+        const { settings } = getStorage().getState();
+        const spoken = selectVoiceCanApproveRequests(settings) && readVoiceSpokenReplies(settings.voice) !== 'off';
+        return waitingRequests.follow({ ...request, subject: lifetime.signal, cardKey: VOICE_SHARE_USE_APPROVAL_PREFIX,
+            run: ({ ask }) => new Promise<ActionExecuteResult>(resolve => {
+                ask(artifactId, selection.accountScope, spoken ? { full: `${title} ${body}`, short: title } : undefined, {
+                    title, body,
+                    async decide(decision) {
+                        let result: ActionExecuteResult;
+                        if (decision !== 'approve') {
+                            result = { ok: false, errorCode: decision === 'cancel' ? 'approval_canceled' : 'approval_rejected',
+                                error: decision === 'cancel' ? 'approval_canceled' : 'approval_rejected' };
+                        } else {
+                            try {
+                                const next = lifetime.signal.aborted ? null : await review.share();
+                                if (!next) {
+                                    result = { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+                                } else {
+                                    continueVoiceVisualTurnWithShareUse(request.ledger, selection, next);
+                                    result = { ok: true, result: { artifactId, status: 'executed',
+                                        nextStep: 'Use was granted for this share. Look at the same source again, then retry only the step that needed Use. Do not replay earlier steps.' } };
+                                }
+                            } catch {
+                                result = { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' };
+                            }
+                        }
+                        lifetime.dispose();
+                        resolve(result);
+                        return !result.ok && result.errorCode === 'approval_rejected'
+                            ? { ok: true, result: { artifactId, status: 'rejected' } } : result;
+                    },
+                });
+            }),
+        });
+    };
     const controlBrowser: Parameters<typeof createVoiceBrowserWork>[0]['control'] =
         (kind, { target: { browserSessionId, viewId }, accountScope, machineId, signal }) =>
             executeBrowserControl(`browser.control.${kind}`, { kind, commandId: randomUUID(), browserSessionId, viewId }, {
@@ -905,7 +963,7 @@ export async function registerVoiceVisualFeature(
             const textOnly = mode === 'text_only';
             const draw = textOnly ? '' : ` ${buildPictureDrawingGuidance()}`;
             const actionTool = textOnly ? nativeSharedActionGuidance : `Use ${VOICE_ACTION_EXECUTE_TOOL_NAME} for the Browser and computer controls below.`;
-            const seeOnly = ' In See, page and computer input requires sharing again with See and use. If asked to change the source, offer this once for the current share. A share_use_required result means the source did not change. After it is shared with Use, look again and resume the request.';
+            const seeOnly = ' In See, try the requested step on the current share. If it asks to switch to Use, read the supplied question fully and wait for the person. A share_use_required refusal means sharing did not change. After Use is granted, look again and retry only the step that needed Use.';
             const computer = registered.readComputerShare();
             if (!computer) {
                 const browser = registered.readVoiceVisualSelection(attempt.attemptId);
@@ -983,6 +1041,7 @@ export async function registerVoiceVisualFeature(
             }
         },
         bindMountedBrowserTools,
+        offerShareUse,
         browserWork: browserWork.work,
         waitingRequests,
         readHeldComputerObservation(label, capture, requireMarks = false, addressed, delivery) {

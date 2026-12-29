@@ -65,7 +65,7 @@ import { isVoiceActionAvailableInState } from './resolveDisabledVoiceActionIds';
 import { jsonError, jsonOk, serializeVoiceActionExecuteResult, voiceToolDiscoveryResultByteBudget, type VoiceSpawnObservedSession } from './voiceActionResult';
 import { announceVoiceApprovalTap, announceVoiceReplyAwaited, executeSpokenAction, includeBrowserReview, isVoiceApprovalLookup, withSpokenActionAuthority, type SpokenActionTurnOrigin } from './executeSpokenAction';
 import { voiceHooks } from '@/voice/context/voiceHooks';
-import { createVoiceSpokenDecisionLedger, isVoiceActionApprovalPending, readLocalVoiceSpokenDecisionLedger, recordVoiceSpokenDecisionRequestsFromResult, resolveVoiceSpokenDecisionRequestKey, type VoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
+import { createVoiceSpokenDecisionLedger, isVoiceActionApprovalPending, isVoiceShareUseApprovalId, readLocalVoiceSpokenDecisionLedger, recordVoiceSpokenDecisionRequestsFromResult, resolveVoiceSpokenDecisionRequestKey, type VoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { placeMemoryHits } from './actionImpl/placeMemoryHits';
 import { bindVoiceSessionSpawnInput } from './actionImpl/bindSessionSpawnInput';
 import { readVoiceSpawnAlternative } from './actionImpl/sessionSpawnAlternative';
@@ -489,10 +489,14 @@ export function createVoiceToolHandlers(
       const held = await readTurnVisualTools(ctx);
       const execute = held?.feature.bindMountedBrowserTools(held.browser, invocationExecute, { onPageChanged: ctx?.stopFurtherEffects });
       const requestId = resolveVoiceActionRequestId(ctx);
-      const result = execute ? await execute(actionId, parameters,
+      let result = execute ? await execute(actionId, parameters,
         requestId ?? (classifyVoiceEffect(getActionSpec(actionId).sideEffectClass) === 'read_only'
           ? randomUUID() : ''), ctx?.signal, ctx?.stopSignal)
         : { ok: false as const, errorCode: 'target_unavailable', error: 'target_unavailable' };
+      if (!result.ok && result.errorCode === 'share_use_required' && held?.browser && ctx?.turnOrigin === 'person' && requestId) {
+        result = await held.feature.offerShareUse(held.browser, { actionId, input: parameters, ledger: resolveDecisionLedger(),
+          signal: ctx.signal, stopSignal: ctx.stopSignal }) ?? result;
+      }
       if (result.ok && result.voiceApprovalGuidance === 'spoken_decision' && !isVoiceBrowserReviewId(asPlainObject(result.result)?.artifactId)) {
         recordVoiceSpokenDecisionRequestsFromResult(resolveDecisionLedger(), actionId, result);
       }
@@ -568,6 +572,16 @@ export function createVoiceToolHandlers(
         return format({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' });
       }
       const result = await runComputer(actionId, recording ? { recordingId: recording.recordingId } : input ?? {});
+      if (!result.ok && result.errorCode === 'share_use_required' && held.computer && ctx?.turnOrigin === 'person' && resolveVoiceActionRequestId(ctx)) {
+        const asked = await held.feature.offerShareUse(held.computer, { actionId, input, ledger: resolveDecisionLedger(),
+          signal: ctx.signal, stopSignal: ctx.stopSignal });
+        if (asked) {
+          if (asked.ok && asked.voiceApprovalGuidance === 'spoken_decision') {
+            recordVoiceSpokenDecisionRequestsFromResult(resolveDecisionLedger(), actionId, asked);
+          }
+          return format(asked);
+        }
+      }
       if (stopsRecording && share && result.ok) feature.followComputerRecording(share, result.result);
       const settlement = result.ok && actionId === COMPUTER_INPUT_ACTION_ID ? ComputerActionResultV1Schema.safeParse(result.result) : null;
       const refusedInput = actionId !== COMPUTER_INPUT_ACTION_ID ? null
@@ -775,7 +789,8 @@ export function createVoiceToolHandlers(
       if (!heldItem?.success && waitingRequests && decidesApproval
         && (!ctx?.approvalStaysWithCaller || waitingRequests.readAsked(input?.artifactId))) {
         let title: string | null = null;
-        if (input?.decision === 'reject' || input?.decision === 'cancel') {
+        const isShareUse = isVoiceShareUseApprovalId(input?.artifactId);
+        if (!isShareUse && (input?.decision === 'reject' || input?.decision === 'cancel')) {
           // A no counts at once, so Voice names what it left and a misheard one is noticed. A decided request no longer holds what it was about.
           const [{ readShortApprovalQuestion }, { resolveDefaultActionInvocationServerId }] = await Promise.all([
             import('@/voice/context/spokenApprovalQuestion'), import('@/sync/ops/actions/defaultActionExecutor'),
@@ -787,6 +802,7 @@ export function createVoiceToolHandlers(
         const answer = invoke();
         waitingRequests.decided(input?.artifactId, answer);
         res = await answer;
+        if (isShareUse && res.ok && !isVoiceActionApprovalPending(res.result)) ctx?.stopFurtherEffects?.();
         if (title && res.ok) res = { ...res, result: { ...asPlainObject(res.result), title } };
       } else if (!heldItem?.success && waitingRequests && actionRequestId && !ctx?.approvalStaysWithCaller) {
         const gitTargetSessionId = isGit ? normalizeId(asPlainObject(actionInput)?.sessionId) || defaultSessionId : null;

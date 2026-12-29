@@ -15,17 +15,22 @@ import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAcc
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
+type LocalDecision = 'approve' | 'reject' | 'cancel';
+
 export type VoiceWaitingRequest = Readonly<{ artifactId: string; actionId: ActionId; scope: ServerAccountScope;
     /** Whether a spoken yes decides it too, or only the person's tap. */
     guidance: VoiceApprovalGuidance;
     /** The person said yes, here or on another device, and it is on its way: nothing waits for them any more. */
-    sending?: true }>;
+    sending?: true;
+    local?: Readonly<{ title: string; body: string; decide(decision: LocalDecision): void }>;
+}>;
 
 /** What is asked aloud, and the one sentence that names the request. */
 export type SpokenApprovalQuestion = Readonly<{ full: string; /** None when the sentence may not say what happens and where. */ short: string | null }>;
 
 /** Reports the approval an Action asked for. Without a question it takes only a tap. */
-export type AskVoiceApproval = (artifactId: string, scope: ServerAccountScope, spokenQuestion?: SpokenApprovalQuestion) => void;
+export type AskVoiceApproval = (artifactId: string, scope: ServerAccountScope, spokenQuestion?: SpokenApprovalQuestion,
+    local?: Readonly<{ title: string; body: string; decide(decision: LocalDecision): Promise<ActionExecuteResult> }>) => void;
 
 export type VoiceRequestEnd = Readonly<{ actionId: ActionId; input: unknown; result: ActionExecuteResult;
     /** The person said yes and has not stopped the work since, so Voice goes on with what they asked for. */
@@ -56,6 +61,7 @@ export type VoiceWaitingRequests = Readonly<{
     readAsked(artifactId: unknown): (ActionExecuteResult & VoiceApprovalAsk) | null;
     /** Voice decided this request itself. How it ended is the answer to that call, so it isn't told again. */
     decided(artifactId: unknown, answer: Promise<ActionExecuteResult>): void;
+    decideLocal(artifactId: string, decision: LocalDecision): Promise<ActionExecuteResult> | undefined;
     /** Takes back one request, or, when the person stops the work, all of them. One that was already approved still ends as it does. Answers whether the one named was taken back. */
     withdraw(artifactId?: string): Promise<ActionExecuteResult | null>;
     /** Runs an Action that may ask the person first. */
@@ -79,6 +85,7 @@ export function createVoiceWaitingRequests(host: Readonly<{
     const waiting = new Map<string, Readonly<{
         actionId: ActionId; input: unknown; target: VoiceRequest['target']; once: VoiceRequest['once'];
         answer: ActionExecuteResult & VoiceApprovalAsk;
+        decideLocal?(decision: LocalDecision, spoken: boolean): Promise<ActionExecuteResult>;
         withdraw(): Promise<ActionExecuteResult>; decided(answer: Promise<ActionExecuteResult>): void;
     }>>();
     let stops = 0;
@@ -96,6 +103,7 @@ export function createVoiceWaitingRequests(host: Readonly<{
         },
         readAsked: artifactId => waiting.get(String(artifactId))?.answer ?? null,
         decided(artifactId, answer) { waiting.get(String(artifactId))?.decided(answer); },
+        decideLocal: (artifactId, decision) => waiting.get(artifactId)?.decideLocal?.(decision, true),
         async withdraw(artifactId) {
             if (artifactId !== undefined) return await waiting.get(artifactId)?.withdraw() ?? null;
             stops++;
@@ -120,9 +128,19 @@ export function createVoiceWaitingRequests(host: Readonly<{
             let stopRetrying = () => {};
             const isGone = () => call.signal.aborted || !!stopSignal?.aborted || !!subject?.aborted || host.signal.aborted;
             return new Promise((resolve, reject) => {
-                const ask: AskVoiceApproval = (artifactId, scope, spokenQuestion) => {
+                const ask: AskVoiceApproval = (artifactId, scope, spokenQuestion, local) => {
+                    const decideLocal = local ? (decision: LocalDecision, spoken: boolean) => {
+                        if (!waiting.has(artifactId)) return Promise.resolve({ ok: false, errorCode: 'tool_cancelled', error: 'tool_cancelled' } as const);
+                        forget();
+                        decided = Promise.resolve(spoken);
+                        return local.decide(decision);
+                    } : undefined;
                     const withdraw = (): Promise<ActionExecuteResult> => withdrawn ??= takeBack();
                     const takeBack = () => {
+                        if (local) {
+                            forget();
+                            return local.decide('cancel');
+                        }
                         forget();
                         const cancel = async () => {
                             const result = await createFrontDoorActionExecute()('approval.request.decide', { artifactId, decision: 'cancel' }, {
@@ -145,12 +163,12 @@ export function createVoiceWaitingRequests(host: Readonly<{
                     const guidance = spokenQuestion === undefined ? 'tap_required' : 'spoken_decision';
                     const answer = { ok: true, result: { kind: 'approval_request_created', artifactId, actionId }, voiceApprovalGuidance: guidance,
                         ...(spokenQuestion ? { voiceApprovalQuestion: spokenQuestion.full } : {}) } as const;
-                    waiting.set(artifactId, { actionId, input, target, once, answer, withdraw, decided(result) {
+                    waiting.set(artifactId, { actionId, input, target, once, answer, withdraw, decideLocal, decided(result) {
                         // An approval that still runs ends later, and only then is there something to tell.
                         decided = result.then(({ ok, ...decision }) => ok && 'result' in decision
                             && !isVoiceActionApprovalPending(decision.result) && readRecord(decision.result).status !== 'approved', () => false);
                     } });
-                    const lives = subject ? [subject, host.signal] : [host.signal];
+                    const lives = [subject, local ? stopSignal : undefined, host.signal].filter(life => life !== undefined);
                     for (const life of lives) life.addEventListener('abort', endWith, { once: true });
                     forget = () => {
                         for (const life of lives) life.removeEventListener('abort', endWith);
@@ -160,7 +178,9 @@ export function createVoiceWaitingRequests(host: Readonly<{
                     answered = true;
                     resolve(answer);
                     if (cardKey !== undefined) {
-                        draw([...cards, { artifactId, actionId, scope, guidance, cardKey }]);
+                        draw([...cards, { artifactId, actionId, scope, guidance, cardKey,
+                            ...(local && decideLocal ? { local: { title: local.title, body: local.body,
+                                decide: decision => fireAndForget(decideLocal(decision, false), { tag: 'Voice.approval.local' }) } } : {}) }]);
                         host.present();
                     }
                 };

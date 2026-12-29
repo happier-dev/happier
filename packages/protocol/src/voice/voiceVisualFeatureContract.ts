@@ -63,6 +63,8 @@ export type VoiceVisualBrowserPickerInput = Readonly<{
     machineId: string;
     processingDestination: string;
     imageDestination?: string;
+    /** False for a share whose recipient may only look. */
+    allowUse?: boolean;
     /** Browser's mounted managed views for the supplied Account and Machine. */
     listViews(): readonly BrowserView[];
     readView(key: string): BrowserView | null;
@@ -128,7 +130,7 @@ export type VoiceVisualBrowserActionDispatch<Result> = (
 
 export type VoiceVisualMountedBrowserPicker = VoiceVisualBrowserPicker & Readonly<{ cancelDisclosure(): void }>;
 
-type RefusalCode = 'target_unavailable' | 'access_denied' | 'share_use_required' | 'invalid_tool_call' | 'tool_cancelled';
+type RefusalCode = 'target_unavailable' | 'access_denied' | 'share_use_required' | 'observation_required' | 'invalid_tool_call' | 'tool_cancelled';
 export type VoiceVisualRefusal = Readonly<{ ok: false; errorCode: RefusalCode; error: RefusalCode }>;
 
 export type VoiceVisualComputerShare = Readonly<{
@@ -354,7 +356,15 @@ export type VoiceVisualFeatureModule = Readonly<{
     createVoicePictureMarks(selectionSignal: AbortSignal): VoiceVisualPictureMarksController;
     reviewComputerShare(proposal: VoiceVisualComputerShare, input: Readonly<{
         sourceId: string; accountLifetime: AccountLifetime; signal: AbortSignal;
+        allowUse?: boolean;
+        onShared?(binding: VoiceVisualComputerBinding): void;
     }>): ComputerShareReview;
+    /** Disclose and change the access of this exact running See share. */
+    reviewUseOfShare(selection: VoiceVisualSelection | VoiceVisualComputerBinding): Readonly<{
+        title?: string;
+        destination: string;
+        share(): Promise<VoiceVisualSelection | VoiceVisualComputerBinding | null>;
+    }> | null;
     readComputerShare(): VoiceVisualComputerBinding | null;
     /** Any change of what is shared: a Computer source, a Browser tab, or nothing. */
     subscribeShare(listener: () => void): () => void;

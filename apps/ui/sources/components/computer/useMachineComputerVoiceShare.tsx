@@ -212,7 +212,12 @@ export function useMachineComputerVoiceShare(input: Readonly<{
             const reviewShare = (access: typeof availableAccess) => registered.reviewComputerShare({
                 source: { machineId: scope.machineId, target, provider }, access, processingDestination: session?.title ?? pictureDelivery.destination ?? processingDestination,
                 ...(!session && pictureDelivery.destination ? { imageDestination: pictureDelivery.destination } : {}), ...(targetTitle ? { title: targetTitle } : {}),
-            }, { sourceId, accountLifetime: readServerAccountScopeOwnerLifetime(accountLifetime), signal: lifetime.signal });
+            }, {
+                sourceId, accountLifetime: readServerAccountScopeOwnerLifetime(accountLifetime), signal: lifetime.signal,
+                allowUse: availableAccess === 'use',
+                onShared: next => subscribeToComputerSourceRetirement({ ...scope, serverId: accountLifetime.scope.serverId },
+                    next.sourceId, next.signal, next.release),
+            });
             const review = reviewShare(availableAccess === 'use' ? defaultAccess : availableAccess);
             const disclosure = review.disclosure;
             const sourceTitle = targetTitle || t('computerUse.presentation.tabFallback');
@@ -239,9 +244,7 @@ export function useMachineComputerVoiceShare(input: Readonly<{
                     .consentToTarget({ target, provider }, availableAccess, lifetime.signal);
                 if (lifetime.signal.aborted || (consent.ok && consent.value.sourceId !== sourceId)) return;
             }
-            const next = await (checked ? reviewShare('use') : review).share();
-            if (!('marks' in next) || next.signal.aborted) return;
-            subscribeToComputerSourceRetirement({ ...scope, serverId: accountLifetime.scope.serverId }, next.sourceId, next.signal, next.release);
+            await (checked ? reviewShare('use') : review).share();
         } finally {
             if (!lifetime.signal.aborted) setPending(false);
         }

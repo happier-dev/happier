@@ -95,6 +95,44 @@ it('keeps the marked picture instead of capturing over it', async () => {
     expect(dispatch).toHaveBeenCalledTimes(1);
 });
 
+it.each(['query', 'held marked capture'] as const)('allows Computer input after consent for the same running source and a fresh %s', async (observation) => {
+    const { feature, scope, attempt, pickerInput } = setup();
+    const source = { machineId: 'remote', provider: 'cua', target: { kind: 'display', displayId: 'display' } } as const;
+    const see = await feature.reviewComputerShare({ source, access: 'see', title: 'Desk', processingDestination: 'Provider' },
+        { sourceId: 'selected-source', accountLifetime: pickerInput.accountLifetime, signal: attempt.signal, allowUse: true }).share();
+    if (!('marks' in see)) throw new Error('Expected the Computer share');
+    const dispatch = vi.fn(async () => ({ ok: true as const, result: { status: 'queried' } }));
+    await expect(feature.executeComputerAction('computer.input', {}, scope, dispatch)).resolves.toMatchObject({ errorCode: 'share_use_required' });
+    const use = feature.reviewUseOfShare(see);
+    expect(use).toMatchObject({ title: 'Desk', destination: 'Provider' });
+    const upgraded = await use?.share();
+    expect(upgraded).toBe(feature.readComputerShare());
+    expect(upgraded).toMatchObject({ source, sourceId: see.sourceId, processingDestination: 'Provider', access: 'use' });
+    if (!upgraded || !('marks' in upgraded)) throw new Error('Expected the upgraded Computer share');
+    expect(see.signal.aborted).toBe(true);
+    expect(await use?.share()).toBeNull();
+    await expect(feature.executeComputerAction('computer.input', {}, scope, dispatch)).resolves.toMatchObject({ errorCode: 'observation_required' });
+    expect(dispatch).not.toHaveBeenCalled();
+    if (observation === 'query') {
+        await feature.executeComputerAction('computer.query', {}, scope, dispatch);
+    } else {
+        const geometry = { captureWidth: 40, captureHeight: 30, nativeWidth: 80, nativeHeight: 60,
+            originX: 0, originY: 0, scaleX: 2, scaleY: 2, crop: { x: 0, y: 0, width: 80, height: 60 } };
+        feature.presentComputerCapture(upgraded, { ok: true, result: { status: 'captured', sourceId: upgraded.sourceId,
+            target: source.target, provider: source.provider, captureId: 'new-picture', geometry,
+            frame: { mimeType: 'image/png', base64: 'cG5n' } } });
+        const picture = upgraded.marks.read()?.picture;
+        if (!picture) throw new Error('Expected the new picture in the share viewer');
+        upgraded.marks.update(picture, 'person', [{ id: 'button', kind: 'ellipse', rect: { x: 1, y: 2, width: 3, height: 4 },
+            color: 'red', size: 'm' }]);
+        await expect(feature.executeComputerAction('computer.capture', {}, scope, dispatch)).resolves.toMatchObject({ ok: true,
+            result: { status: 'captured', captureId: picture.id } });
+        expect(dispatch).not.toHaveBeenCalled();
+    }
+    await expect(feature.executeComputerAction('computer.input', {}, scope, dispatch)).resolves.toMatchObject({ ok: true });
+    expect(dispatch).toHaveBeenLastCalledWith(expect.objectContaining({ sourceId: 'selected-source' }), expect.anything());
+});
+
 it('moves and removes what Voice drew before on the new picture of the same page', () => {
     const { feature, disclose, scope, second } = setup({ readNavigation: () => 1, readDraft: () => null, subscribe: () => () => {} });
     expect(disclose('second')?.share()).toBe(true);

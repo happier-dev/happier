@@ -119,7 +119,7 @@ export default {
           station: 'Choose',
           icon: 'browser',
           title: 'One tab, one window or the whole screen',
-          text: 'Choose a tab, a window or a screen. With See, Happier can look. If you ask it to click or type, it offers See and use, which gives it control of only that source.',
+          text: 'Choose a tab, a window or a screen. With See, Happier can look. In supported calls, say yes after the full question or tap to let it click and type in the same source.',
           pic: pic('voice/see-picker', [820, 110, 1400, 1060], [1050, 240, 900, 880], 'Show Happier: a browser tab, a window or the whole display, with See or See and use, then Share this tab.'),
         },
         {

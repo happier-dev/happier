@@ -10,7 +10,7 @@ import { SessionSpawnNewActionResultV1Schema, type SessionSpawnNewResultV1 } fro
 
 import { t } from '@/text';
 import { describeActionExecutionPrerequisite, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { splitVoiceApprovalAsk } from '@/sync/ops/actions/voiceActionApprovalAuthority';
+import { splitVoiceApprovalAsk, isVoiceShareUseApprovalId } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { VOICE_WATCH_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
 import { VoiceAfterCallNotificationSchema } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
@@ -100,7 +100,9 @@ export function resolveOpenRequestOutcome(result: unknown, browserOnly = false):
   if (envelope?.ok !== true) return null;
   const { body, ask } = readOwnerOutput(envelope);
   const request = ActionApprovalRequestCreatedResultSchema.safeParse(body);
-  if (!request.success || browserOnly && !request.data.browserForm) return null;
+  if (!request.success) return null;
+  const shareUse = isVoiceShareUseApprovalId(request.data.artifactId);
+  if (browserOnly && !request.data.browserForm && !shareUse) return null;
   if (ask.voiceApprovalGuidance === 'tap_required') return t('voiceSurface.approvalTapRequired');
   const { browserForm } = request.data;
   if (browserForm && ask.voiceApprovalFormOnCard) return t('voiceSurface.approvalAnswerRequired');
@@ -272,6 +274,7 @@ export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry
     : SessionMessageSendActionResultV1Schema.safeParse(executed).success ? SESSION_MESSAGE_SEND_ACTION_ID_V1 : null;
   if (executedId) return resolveSpokenActionOutcome({ ...entry, t: VOICE_ACTION_EXECUTE_TOOL_NAME,
     args: { actionId: executedId, input: {} }, result: { ok: true, result: executed } });
+  if (body.status === 'executed' && isVoiceShareUseApprovalId(body.artifactId)) return null;
   const status = ApprovalRequestStatusSchema.safeParse(body.status);
   if (!status.success) return unknown;
   const decision = t(`approvals.status.${status.data}`);
