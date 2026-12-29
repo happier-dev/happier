@@ -8,6 +8,7 @@ import {
   buildSidecarSummaryContextItem,
   buildSidecarPageReferenceContextItem,
   buildSidecarScreenshotContextItem,
+  type BrowserScreenshotCaptureGeometry,
   type SidecarSummaryContextKind,
 } from '../sidecar/context/capture';
 import type { BrowserSidecarCdpCommandScope } from '../sidecar/controlAdapter';
@@ -32,6 +33,7 @@ export type BrowserContextSourceTargetRef = BrowserContextCaptureScope & Readonl
 export type BrowserContextSourceUnavailableReason =
   | 'adapter_unavailable'
   | 'capture_failed'
+  | 'sensitive_fields_present'
   | 'sensitive_origin';
 
 type BrowserContextCaptureFailure = Readonly<{
@@ -61,7 +63,7 @@ export type BrowserContextSourcePageResult =
   | BrowserContextSourceFailure;
 
 export type BrowserContextSourceScreenshotResult =
-  | Readonly<{ ok: true; profileId?: string; media: BrowserScreenshotMediaReferenceV1; viewport?: Readonly<{ width: number; height: number }>; designStyles?: BrowserScreenshotDesignStylesV1 }>
+  | Readonly<{ ok: true; profileId?: string; media: BrowserScreenshotMediaReferenceV1; designStyles?: BrowserScreenshotDesignStylesV1 }> & BrowserScreenshotCaptureGeometry
   | BrowserContextSourceFailure;
 
 export type BrowserContextSourceSummaryResult =
@@ -102,13 +104,15 @@ export type BrowserContextSourceSnapshotResult =
     }>
   | BrowserContextSourceFailure;
 
+type BrowserScreenshotCaptureOptions = Readonly<{ includeDesignStyles?: boolean; wholePage?: boolean }>;
+
 export type BrowserContextSource = Readonly<{
   /** Reads only privacy facts before any context or pixel capture. */
-  readPrivacyState?(target: BrowserContextSourceTargetRef): Promise<
+  readPrivacyState?(target: BrowserContextSourceTargetRef, purpose?: 'screenshot'): Promise<
     Readonly<{ ok: true; privacyState: BrowserContextPrivacyState | null }> | BrowserContextSourceFailure
   >;
   capturePage(target: BrowserContextSourceTargetRef): Promise<BrowserContextSourcePageResult>;
-  captureScreenshot(target: BrowserContextSourceTargetRef & Readonly<{ includeDesignStyles?: boolean }>): Promise<BrowserContextSourceScreenshotResult>;
+  captureScreenshot(target: BrowserContextSourceTargetRef & BrowserScreenshotCaptureOptions): Promise<BrowserContextSourceScreenshotResult>;
   captureSummary(
     target: BrowserContextSourceTargetRef & Readonly<{ kind: SidecarSummaryContextKind }>,
   ): Promise<BrowserContextSourceSummaryResult>;
@@ -149,7 +153,7 @@ export type BrowserContextSnapshotCaptureResult =
 
 export type BrowserContextCaptureService = Readonly<{
   capturePage(request: BrowserContextCaptureRequest): Promise<BrowserContextCaptureResult>;
-  captureScreenshot(request: BrowserContextCaptureRequest & Readonly<{ includeDesignStyles?: boolean }>): Promise<BrowserContextCaptureResult>;
+  captureScreenshot(request: BrowserContextCaptureRequest & BrowserScreenshotCaptureOptions): Promise<BrowserContextCaptureResult>;
   captureSummary(request: BrowserContextSummaryCaptureRequest): Promise<BrowserContextCaptureResult>;
   captureSelectedElement(request: BrowserContextCaptureRequest): Promise<BrowserContextCaptureResult>;
   /** BA-2: combined rich agent snapshot (AX tree + interactive elements + text + console + screenshot). */
@@ -187,9 +191,10 @@ const DEFAULT_GATE_STATE: BrowserContextCaptureGateState = {
 
 function unavailableLifecycleState(
   reason: BrowserContextSourceUnavailableReason,
-): 'adapterUnavailable' | 'captureFailed' | 'sensitiveOrigin' {
+): 'adapterUnavailable' | 'captureFailed' | 'sensitiveOrigin' | 'sensitiveFieldsPresent' {
   if (reason === 'adapter_unavailable') return 'adapterUnavailable';
   if (reason === 'sensitive_origin') return 'sensitiveOrigin';
+  if (reason === 'sensitive_fields_present') return 'sensitiveFieldsPresent';
   return 'captureFailed';
 }
 
@@ -197,6 +202,7 @@ function disabledReasonFor(failure: BrowserContextSourceFailure): string {
   if (failure.disabledReason) return failure.disabledReason;
   if (failure.reason === 'adapter_unavailable') return 'browser sidecar runtime unavailable';
   if (failure.reason === 'sensitive_origin') return 'browser context blocked for sensitive origin';
+  if (failure.reason === 'sensitive_fields_present') return 'browser context blocked by source privacy';
   return 'browser context capture failed';
 }
 
@@ -239,10 +245,12 @@ export function createBrowserContextCaptureService(input: Readonly<{
     return maskedSnapshot && state === 'sensitiveFieldsPresent' ? null : state;
   }
 
-  async function sourcePrivacyDenial(request: BrowserContextCaptureRequest, maskedSnapshot = false) {
+  type CapturePrivacyPurpose = 'context' | 'maskedSnapshot' | 'screenshot';
+
+  async function sourcePrivacyDenial(request: BrowserContextCaptureRequest, purpose: CapturePrivacyPurpose = 'context') {
     if (!input.source.readPrivacyState) return null;
-    const facts = await input.source.readPrivacyState(targetRef(request));
-    const privacy = facts.ok ? resolveBrowserContextPrivacyDenial(normalizePrivacy(facts.privacyState, maskedSnapshot)) : null;
+    const facts = await input.source.readPrivacyState(targetRef(request), purpose === 'screenshot' ? purpose : undefined);
+    const privacy = facts.ok ? resolveBrowserContextPrivacyDenial(normalizePrivacy(facts.privacyState, purpose === 'maskedSnapshot')) : null;
     if (facts.ok && !privacy) return null;
     return {
       lifecycleState: privacy?.lifecycleState ?? 'policyDenied' as const,
@@ -250,16 +258,16 @@ export function createBrowserContextCaptureService(input: Readonly<{
     };
   }
 
-  async function admissionDenial(request: BrowserContextCaptureRequest, maskedSnapshot = false) {
+  async function admissionDenial(request: BrowserContextCaptureRequest, purpose: CapturePrivacyPurpose = 'context') {
     const gate = await resolveOwnerGate(targetRef(request));
-    const privacy = resolveBrowserContextPrivacyDenial(normalizePrivacy(gate.privacyState, maskedSnapshot));
+    const privacy = resolveBrowserContextPrivacyDenial(normalizePrivacy(gate.privacyState, purpose === 'maskedSnapshot'));
     if (privacy) return { lifecycleState: privacy.lifecycleState, disabledReason: 'browser context blocked by source privacy' };
     if (!gate.featureEnabled || !gate.policyAllowed) return {
       lifecycleState: 'policyDenied' as const,
       disabledReason: !gate.featureEnabled ? 'browser.context feature disabled' : 'browser context denied by policy',
     };
     if (!gate.runtimeAvailable) return { lifecycleState: 'adapterUnavailable' as const, disabledReason: 'browser sidecar runtime unavailable' };
-    return sourcePrivacyDenial(request, maskedSnapshot);
+    return sourcePrivacyDenial(request, purpose);
   }
 
   function pageResult(request: BrowserContextCaptureRequest, denial: NonNullable<Awaited<ReturnType<typeof admissionDenial>>>): BrowserContextCaptureResult {
@@ -332,7 +340,7 @@ export function createBrowserContextCaptureService(input: Readonly<{
 
     async captureScreenshot(request) {
       if (!isOwner(request)) return { status: 'denied' };
-      const denial = await admissionDenial(request);
+      const denial = await admissionDenial(request, 'screenshot');
       if (denial) {
         return { status: 'unavailable', item: buildSidecarContextUnavailableItem({
           contextId: request.contextId, sourceViewId: request.viewId, capturedAtMs: now(),
@@ -341,12 +349,13 @@ export function createBrowserContextCaptureService(input: Readonly<{
         }) };
       }
       const capture = await input.source.captureScreenshot({ ...targetRef(request),
-        ...(request.includeDesignStyles ? { includeDesignStyles: true } : {}) });
+        ...(request.includeDesignStyles ? { includeDesignStyles: true } : {}),
+        ...(request.wholePage ? { wholePage: true } : {}) });
       if (!capture.ok) {
         return unavailableSummary(request, 'browserDomSnapshotSummary', capture);
       }
 
-      const privacy = await sourcePrivacyDenial(request);
+      const privacy = await sourcePrivacyDenial(request, 'screenshot');
       if (privacy) return { status: 'unavailable', item: buildSidecarContextUnavailableItem({
         contextId: request.contextId, sourceViewId: request.viewId, capturedAtMs: now(),
         navigationGeneration: request.navigationGeneration, kind: 'browserDomSnapshotSummary', ...privacy,
@@ -359,6 +368,9 @@ export function createBrowserContextCaptureService(input: Readonly<{
         media: capture.media,
         ...(capture.designStyles ? { designStyles: capture.designStyles } : {}),
         ...(capture.viewport ? { viewport: capture.viewport } : {}),
+        ...(capture.scroll ? { scroll: capture.scroll } : {}),
+        ...(capture.seen ? { seen: capture.seen } : {}),
+        ...(capture.wholePage === undefined ? {} : { wholePage: capture.wholePage }),
       });
       return { status: 'captured', item, ...(capture.profileId ? { profileId: capture.profileId } : {}) };
     },
@@ -423,7 +435,7 @@ export function createBrowserContextCaptureService(input: Readonly<{
       if (!isOwner(request)) return { status: 'denied' };
       // The source masks field values for every rich snapshot and omits sensitive pixels.
       // Field presence therefore no longer blocks useful structure or credential proof.
-      if (await admissionDenial(request, true)) {
+      if (await admissionDenial(request, 'maskedSnapshot')) {
         return { status: 'denied' };
       }
       if (!input.source.captureSnapshot) {
@@ -433,7 +445,7 @@ export function createBrowserContextCaptureService(input: Readonly<{
       if (!capture.ok) {
         return { status: 'unavailable', disabledReason: disabledReasonFor(capture) };
       }
-      if (await sourcePrivacyDenial(request, true)) return { status: 'denied' };
+      if (await sourcePrivacyDenial(request, 'maskedSnapshot')) return { status: 'denied' };
       // Field masking is already enforced by the capture owner. `none` describes
       // the separate egress-policy projection; it does not disable secret masking.
       const snapshot = BrowserContextSnapshotV1Schema.parse({

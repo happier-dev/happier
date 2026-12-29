@@ -66,7 +66,7 @@ const BROWSER_PAGE_TYPE_LABELS = {
   streamedBrowser: 'Browser on the Machine', simulatorPreview: 'Simulator',
 } satisfies Record<BrowserViewTargetKindV1, string>;
 
-const VIEWPORT_LABELS = { fitViewer: 'Fit the pane', preset: 'Device preview' } satisfies Record<z.infer<typeof BrowserViewportEmulationV1Schema>['kind'], string>;
+const VIEWPORT_LABELS = { fitViewer: 'Fit the pane', preset: 'Device preview', custom: 'Custom size' } satisfies Record<z.infer<typeof BrowserViewportEmulationV1Schema>['kind'], string>;
 const EXTENSION_SOURCE_LABELS = { webStore: 'Browser extension store', unpacked: 'Folder on the Machine' } satisfies Record<z.infer<typeof BrowserExtensionSourceV1Schema>['kind'], string>;
 
 export function readBrowserActionInputHintFields(schema: z.ZodMiniType,
@@ -84,6 +84,11 @@ export function readBrowserActionInputHintFields(schema: z.ZodMiniType,
     { path: 'emulation.presetId', title: 'Device', widget: 'select',
       options: BrowserViewportPresetIdV1Schema.options.map(value => ({ value, label: words(value) })),
       visibleWhen: { op: 'eq', path: 'emulation.kind', value: 'preset' } },
+    { path: 'emulation.width', title: 'Width', widget: 'integer', required: true,
+      visibleWhen: { op: 'eq', path: 'emulation.kind', value: 'custom' } },
+    { path: 'emulation.height', title: 'Height', widget: 'integer', required: true,
+      visibleWhen: { op: 'eq', path: 'emulation.kind', value: 'custom' } },
+    { path: 'wholePage', title: 'Whole page', widget: 'boolean' },
     { path: 'source.kind', title: 'Extension source', widget: 'select',
       options: BrowserExtensionSourceV1Schema._zod.def.options.map(option => {
         const value = option.shape.kind._zod.def.values[0]!;

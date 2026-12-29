@@ -199,6 +199,10 @@ export type BrowserControlActionInputById = {
         viewId: string;
         kind: 'setViewport';
         emulation: {
+            kind: 'custom';
+            width: number;
+            height: number;
+        } | {
             kind: 'fitViewer';
         } | {
             kind: 'preset';

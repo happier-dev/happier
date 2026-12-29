@@ -3,8 +3,10 @@ import { parseLocator } from '@happier-dev/protocol/browser/automation/locators'
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { RenderStyleObservationResultV1Schema, RenderStyleObservationV1Schema, type RenderStyleObservationV1 } from '@happier-dev/protocol/plugins/ui/mountedRenderV1';
 import { collectFixedRenderStyles } from '@happier-dev/protocol/plugins/ui/collectFixedRenderStyles';
+import { logger } from '@/ui/logger';
 
 import type { BrowserContextCaptureScope, BrowserContextSource, BrowserContextSourceSelectedElementResult, BrowserContextSourceTargetRef } from '../capture';
+import type { BrowserScreenshotCaptureGeometry } from '../../sidecar/context/capture';
 import type { SurfaceInputControl } from '../../../surfaces/inputControl';
 import type { SidecarSummaryContextKind } from '../../sidecar/context/capture';
 import { redactSidecarContextUrl } from '../../sidecar/diagnostics/redaction';
@@ -81,6 +83,22 @@ function evaluateValue(result: unknown): unknown {
     const r = record(result);
     const evalResult = record(r?.result);
     return evalResult ? evalResult.value : undefined;
+}
+
+// inner dimensions include scrollbars; CDP clientWidth/clientHeight exclude them.
+const SCREENSHOT_VIEWPORT = `({ width: innerWidth, height: innerHeight, x: scrollX, y: scrollY,
+    documentHeight: document.scrollingElement?.scrollHeight, timeOrigin: performance.timeOrigin, hidden: document.hidden })`;
+
+function readSize(value: Record<string, unknown> | null) {
+    const { width, height } = value ?? {};
+    return typeof width === 'number' && Number.isFinite(width) && width > 0
+        && typeof height === 'number' && Number.isFinite(height) && height > 0 ? { width, height } : undefined;
+}
+
+function readPosition(value: Record<string, unknown> | null) {
+    const { x, y } = value ?? {};
+    return typeof x === 'number' && Number.isFinite(x) && typeof y === 'number' && Number.isFinite(y)
+        ? { x, y } : undefined;
 }
 
 export async function captureCdpViewportPng(
@@ -210,12 +228,13 @@ export function createCdpBrowserContextSource(input: CdpBrowserContextSourceInpu
     }
 
     const source: BrowserContextSource = {
-        async readPrivacyState(view) {
+        async readPrivacyState(view, purpose) {
             const handle = resolve(view);
             if (!handle) return ADAPTER_UNAVAILABLE;
             try {
                 const masking = await readMasking(handle, view);
-                return { ok: true, privacyState: masking.hasSensitiveFields ? 'sensitiveFieldsPresent' : null };
+                const blocked = purpose === 'screenshot' ? masking.hasSensitiveScreenshotContent : masking.hasSensitiveFields;
+                return { ok: true, privacyState: blocked ? 'sensitiveFieldsPresent' : null };
             } catch {
                 return CAPTURE_FAILED;
             }
@@ -253,17 +272,72 @@ export function createCdpBrowserContextSource(input: CdpBrowserContextSourceInpu
             if (!handle) return ADAPTER_UNAVAILABLE;
 
             let pngBase64: string | undefined;
-            let viewport: Readonly<{ width: number; height: number }> | undefined;
+            let geometry: BrowserScreenshotCaptureGeometry;
             let designStyles: BrowserScreenshotDesignStylesV1 | undefined;
             const { signal, deadlineMs } = view;
             try {
-                pngBase64 = await captureCdpViewportPng(input.transport, handle, { signal, deadlineMs });
-                // inner dimensions include scrollbars; CDP clientWidth/clientHeight exclude them.
-                const dimensions = record(evaluateValue(await evaluate(handle,
-                    '({ width: window.innerWidth, height: window.innerHeight })', view)));
-                if (typeof dimensions?.width === 'number' && Number.isFinite(dimensions.width) && dimensions.width > 0
-                    && typeof dimensions.height === 'number' && Number.isFinite(dimensions.height) && dimensions.height > 0) {
-                    viewport = { width: dimensions.width, height: dimensions.height };
+                if (!view.wholePage) pngBase64 = await captureCdpViewportPng(input.transport, handle, { signal, deadlineMs });
+                const measured = record(evaluateValue(await evaluate(handle, SCREENSHOT_VIEWPORT, view)));
+                const viewport = readSize(measured);
+                const scroll = readPosition(measured);
+                geometry = { viewport, scroll, ...(viewport && scroll ? { seen: { ...scroll, ...viewport }, wholePage: false } : {}) };
+                if (view.wholePage) {
+                    const documentHeight = measured?.documentHeight;
+                    const timeOrigin = measured?.timeOrigin;
+                    if (!viewport || !scroll || typeof documentHeight !== 'number' || !Number.isFinite(documentHeight)
+                        || typeof timeOrigin !== 'number' || !Number.isFinite(timeOrigin)) return CAPTURE_FAILED;
+                    const move = `(x, y) => { if (performance.timeOrigin !== ${timeOrigin}) throw Error();
+                        scrollTo({ left: x, top: y, behavior: 'instant' }); }`;
+                    const visit = async (y: number) => {
+                        const result = await dispatch(handle, 'Runtime.evaluate', {
+                            expression: `(async () => {
+                                (${move})(0, ${y});
+                                // Let the scroll and IntersectionObserver delivery reach the page.
+                                await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                                return true;
+                            })()`,
+                            returnByValue: true, awaitPromise: true,
+                        }, view);
+                        if (evaluateValue(result) !== true) throw new Error('Screenshot scroll failed');
+                    };
+                    const hidden = measured?.hidden === true;
+                    try {
+                        if (hidden) {
+                            // Keep Chromium rendering this background page without activating its tab.
+                            await dispatch(handle, 'Emulation.setFocusEmulationEnabled', { enabled: true }, view);
+                        }
+                        // Walk the document that was open at capture time. A page may append
+                        // more content, including an infinite feed with no final bottom.
+                        const end = Math.max(0, documentHeight - viewport.height);
+                        for (let y = 0; y < end; y += viewport.height) await visit(y);
+                        await visit(end);
+                        if (end > 0) await visit(0);
+                        // Scrolling can load protected fields even after initial admission.
+                        if ((await readMasking(handle, view)).hasSensitiveScreenshotContent) {
+                            return { ok: false, reason: 'sensitive_fields_present' };
+                        }
+                        const content = record(record(await dispatch(handle, 'Page.getLayoutMetrics', undefined, view))?.cssContentSize);
+                        const origin = readPosition(content);
+                        const size = readSize(content);
+                        if (!origin || !size) return CAPTURE_FAILED;
+                        // Chrome's content width can exclude the scrollbar from the requested viewport.
+                        const seen = { ...origin, ...size, width: Math.max(viewport.width, size.width) };
+                        pngBase64 = stringField(await dispatch(handle, 'Page.captureScreenshot', {
+                            format: 'png', captureBeyondViewport: true, clip: { ...seen, scale: 1 },
+                        }, view), 'data');
+                        geometry = { viewport, scroll, seen, wholePage: true };
+                    } finally {
+                        // The original document's cleanup must also run when the Action is canceled.
+                        const restored = await evaluate(handle, `(${move})(${scroll.x}, ${scroll.y})`).catch(() => undefined);
+                        if (!restored || record(restored)?.exceptionDetails) {
+                            logger.warn('[browser] Could not restore page position after screenshot.');
+                        }
+                        if (hidden) {
+                            await dispatch(handle, 'Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => {
+                                logger.warn('[browser] Could not release background rendering after screenshot.');
+                            });
+                        }
+                    }
                 }
                 if (view.includeDesignStyles) {
                     const styles = BrowserScreenshotDesignStylesV1Schema.safeParse(evaluateValue(await evaluate(handle, `(() => {
@@ -299,7 +373,7 @@ export function createCdpBrowserContextSource(input: CdpBrowserContextSourceInpu
                 };
             }
             return { ok: true, ...(handle.profileId ? { profileId: handle.profileId } : {}), media: written.media,
-                ...(viewport ? { viewport } : {}), ...(designStyles ? { designStyles } : {}) };
+                ...geometry, ...(designStyles ? { designStyles } : {}) };
         },
 
         async captureSummary(view) {
@@ -495,7 +569,7 @@ export function createCdpBrowserContextSource(input: CdpBrowserContextSourceInpu
         return control ? await control.observeWhile(read) ?? CAPTURE_FAILED : read();
     }
     return {
-        readPrivacyState: view => observe(view, () => source.readPrivacyState!(view)),
+        readPrivacyState: (view, purpose) => observe(view, () => source.readPrivacyState!(view, purpose)),
         capturePage: view => observe(view, () => source.capturePage(view)),
         captureScreenshot: view => observe(view, () => source.captureScreenshot(view)),
         captureSummary: view => observe(view, () => source.captureSummary(view)),

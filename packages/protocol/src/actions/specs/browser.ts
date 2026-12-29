@@ -517,6 +517,7 @@ export const BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS = Object.freeze({
   'browser.context.capturePage': RuntimeBrowserContextActionInputSchema,
   'browser.context.captureScreenshot': lazyZodSchema(() => z.looseObject({ ...RuntimeBrowserContextActionInputSchema.shape,
     includeDesignStyles: z.optional(z.boolean()),
+    wholePage: z.optional(z.boolean()),
   })),
   'browser.context.captureSelectedElement': lazyZodSchema(() => z.looseObject({ ...RuntimeBrowserContextActionInputSchema.shape,
     pickerResult: z.optional(BrowserDiagnosticsElementPickerResultV1Schema),

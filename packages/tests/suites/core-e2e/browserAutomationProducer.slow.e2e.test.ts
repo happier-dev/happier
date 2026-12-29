@@ -25,7 +25,7 @@ type Machine = Awaited<ReturnType<Home['enrollDaemon']>>;
 type Person = Parameters<Parameters<Owner['withPersonActionClient']>[0]>[0];
 type AutomationKind = 'navigate' | 'type' | 'click' | 'waitFor' | 'semanticSnapshot';
 
-const run = createRunDirs({ runLabel: 'browser-automation-producer' });
+const run = createRunDirs({ runLabel: 'aaw-built-browser-automation-producer' });
 
 async function openLedgerView(execute: Person, machine: Machine, sessionId: string, url: string) {
   const viewId = randomUUID();
@@ -40,7 +40,7 @@ async function openLedgerView(execute: Person, machine: Machine, sessionId: stri
   }
   const opened = await action('browser.view.open', {
     kind: 'openView', commandId: randomUUID(), browserSessionId: sessionId, viewId,
-    platform: 'web', engineOverride: 'managed',
+    platform: 'web', engineOverride: 'managed', focus: false,
     target: { kind: 'externalUrl', targetId: 'ledger', url },
   });
   const provisioning = BrowserOpenViewInProgressV1Schema.safeParse(opened);
@@ -104,10 +104,13 @@ describe('core e2e: browser automation and recording through a real managed Chro
         testDir, directory: machine.workspaceDir, daemonState: machine.daemon.state, executeAsPerson,
       });
       const view = await openLedgerView(executeAsPerson, machine, session.sessionId, ledger.url);
-      await runView(view, session.sessionId);
-      await view.action('browser.view.close', {
-        kind: 'closeView', commandId: randomUUID(), browserSessionId: session.sessionId, viewId: view.viewId,
-      });
+      try {
+        await runView(view, session.sessionId);
+      } finally {
+        await view.action('browser.view.close', {
+          kind: 'closeView', commandId: randomUUID(), browserSessionId: session.sessionId, viewId: view.viewId,
+        });
+      }
     });
   }
 
@@ -134,6 +137,26 @@ describe('core e2e: browser automation and recording through a real managed Chro
       const reloaded = await automate('semanticSnapshot');
       expect(reloaded?.visibleText).toEqual(expect.stringContaining('All invoice statuses'));
       expect(reloaded?.visibleText).toEqual(expect.stringContaining('Lakeside (paid)'));
+    });
+  });
+
+  it('returns whole-page screenshot geometry through the signed-in Home Action', async () => {
+    await withLedgerView(async (view, sessionId) => {
+      const { viewId, action, automate } = view;
+      const viewport = { width: 361, height: 300 };
+      expect(await action('browser.view.setViewport', {
+        kind: 'setViewport', commandId: randomUUID(), browserSessionId: sessionId, viewId,
+        emulation: { kind: 'custom', ...viewport },
+      })).toMatchObject({ status: 'dispatched' });
+      expect(await automate('waitFor', { locator: '#filter-summary' })).toMatchObject({ present: true });
+      await expect(action('browser.context.captureScreenshot', {
+        browserSessionId: sessionId, viewId, navigationGeneration: view.navigationGeneration,
+        contextId: randomUUID(), wholePage: true,
+      })).resolves.toMatchObject({
+        kind: 'browserScreenshot', lifecycleState: 'available', wholePage: true, viewport,
+        scroll: { x: 0, y: 0 }, seen: { x: 0, y: 0, width: viewport.width },
+        media: { width: viewport.width, height: expect.any(Number) },
+      });
     });
   });
 

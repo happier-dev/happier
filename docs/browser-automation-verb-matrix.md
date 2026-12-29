@@ -758,6 +758,24 @@ agent snapshots use the masking projection above. Missing or failed CDP privacy 
 closed. Linux sandbox setup and recovery are described in
 [managed browser acquisition](./binary-runtime.md#managed-browser-acquisition-03-development).
 
+For an unattended screenshot in 0.3 development source, use
+`browser.view.open` with a fresh view ID and `focus: false`, then
+`browser.view.setViewport` with `emulation: { kind: 'custom', width, height }`.
+Wait for a page-specific locator with `browser.automation.waitFor`. Call
+`browser.context.captureScreenshot` with the same view and its observed
+navigation generation, and call `browser.view.close` in a `finally` block.
+The person's other view keeps its viewport and scroll position.
+
+`wholePage: true` walks the page's starting scroll extent once, captures from
+the top, then restores the original position. The result gives the viewport,
+original scroll position and captured rectangle in CSS pixels. The PNG's
+raster dimensions are in `media.width` and `media.height`. With `wholePage`
+omitted, the captured rectangle is the visible viewport. Empty native
+password inputs permit screenshots. A confidentiality hold, populated
+password, or other protected field still blocks capture, including protected
+content loaded during the whole-page walk. Use matching 0.3 development
+daemon and Action readers for the expanded result.
+
 Confidential Browser fill admits the person's private choice once at the Action continuation
 owner. Material delivery and Browser preparation consume that admission without rechecking
 `present_user`; the approval/current-field proof, Account and Home binding, observation hold,

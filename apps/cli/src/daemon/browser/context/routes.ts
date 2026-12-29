@@ -100,6 +100,7 @@ type ParsedContextInput = Readonly<{
   contextId: string;
   annotationId?: string;
   includeDesignStyles?: boolean;
+  wholePage?: boolean;
 }>;
 
 function parseContextInput(actionId: RuntimeActionIdV1, input: unknown): ParsedContextInput | null {
@@ -126,6 +127,7 @@ function parseContextInput(actionId: RuntimeActionIdV1, input: unknown): ParsedC
     contextId,
     ...(annotationId ? { annotationId } : {}),
     ...(typeof data.includeDesignStyles === 'boolean' ? { includeDesignStyles: data.includeDesignStyles } : {}),
+    ...(typeof data.wholePage === 'boolean' ? { wholePage: data.wholePage } : {}),
   };
 }
 
@@ -276,6 +278,7 @@ export function createBrowserContextRoutes(input: Readonly<{
             ...(scope?.signal ? { signal: scope.signal } : {}),
             ...(scope?.deadlineMs !== undefined ? { deadlineMs: scope.deadlineMs } : {}),
             ...(parsed.includeDesignStyles === undefined ? {} : { includeDesignStyles: parsed.includeDesignStyles }),
+            ...(parsed.wholePage === undefined ? {} : { wholePage: parsed.wholePage }),
           }), { record, requireCapture: true });
         case 'selectedElement':
           return mapCaptureResult(await service.captureSelectedElement(captureRequest), { record });

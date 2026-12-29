@@ -100,6 +100,14 @@ const ScreenshotSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema
     width: z.number().check(z.positive()),
     height: z.number().check(z.positive()),
   })),
+  /** Position before capture. Coordinates and bounds are in document CSS pixels. */
+  scroll: z.optional(z.strictObject({ x: z.number(), y: z.number() })),
+  seen: z.optional(z.strictObject({
+    x: z.number(), y: z.number(),
+    width: z.number().check(z.positive()),
+    height: z.number().check(z.positive()),
+  })),
+  wholePage: z.optional(z.boolean()),
 })));
 
 const TextSelectionSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(BrowserContextItemBaseV1Schema, {

@@ -40,6 +40,7 @@ import { createSidecarCdpBrowserContextSource } from '../context/cdp/productSour
 import { createTransferPathAllowanceRegistry } from '@/transfers/targets/createTransferPathAllowanceRegistry';
 import { createMachineResourcesPolicyRuntime } from '@/daemon/resources/machineResourcesPolicy';
 import { decodeSessionMediaImagePixels } from '@/session/media/imageInspection';
+import { createSurfaceInputControl } from '../../surfaces/inputControl';
 
 describe('managed browser live Session execution', () => {
     it('installs the real pinned browser archive and resolves its executable', async () => {
@@ -59,12 +60,33 @@ describe('managed browser live Session execution', () => {
         { name: 'drives a headless browser through Actions, isolates cookies, and purges after process settlement', extractDesign: false },
         { name: 'extracts Website Design tokens from a managed browser screenshot', extractDesign: true },
     ])('$name', async ({ extractDesign }) => {
-        const profileRoot = await mkdtemp(join(tmpdir(), 'happier-browser-live-'));
+        const profileRoot = await mkdtemp(join(tmpdir(), 'aaw-built-browser-live-'));
+        const viewLifetime = new AbortController();
         // Exact-target QA may reuse a canonically installed managed source/profile attachment.
         // Profile/media fixtures are still isolated and purged through their real owners.
         environment.directory = process.env.HAPPIER_HOME_DIR ?? profileRoot;
-        const server = createServer((_request, response) => {
+        const server = createServer((request, response) => {
             response.setHeader('Content-Type', 'text/html');
+            if (request.url === '/capture') {
+                response.end(`<!doctype html><meta name="viewport" content="width=device-width">
+                    <style>
+                        body { margin: 0; background: white; }
+                        header { position: fixed; inset: 0 0 auto; height: 48px; background: red; }
+                        main { height: 1250px; }
+                        #sentinel { position: absolute; top: 1100px; height: 1px; }
+                        footer { height: 200px; background: lime; }
+                    </style>
+                    <header></header><main><input type="email"><input type="password"><div id="sentinel"></div></main>
+                    <script>
+                        const observer = new IntersectionObserver(entries => {
+                            if (!entries[0].isIntersecting) return;
+                            document.body.append(document.createElement('footer'));
+                            observer.disconnect();
+                        });
+                        observer.observe(document.querySelector('#sentinel'));
+                    </script>`);
+                return;
+            }
             response.end('<!doctype html><title>Live browser</title><style>body{font-family:serif;padding:24px}</style><input id="name"><button id="submit" onclick="document.querySelector(\'#result\').textContent=document.querySelector(\'#name\').value">Submit</button><p id="result"></p>');
         });
         await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -118,9 +140,14 @@ describe('managed browser live Session execution', () => {
             const capture = runtime.contextCapture;
             const broker = createBrowserDaemonControlBroker();
             broker.registerAdapter(runtime.adapter);
+            const inputControl = createSurfaceInputControl();
+            const resolveInputControl = (target: { viewId: string }) =>
+                target.viewId.startsWith('agent_capture_') ? inputControl : undefined;
             const contextRoutes = createBrowserContextRoutes({ ownerAccountId: 'live_machine',
                 source: createSidecarCdpBrowserContextSource({ contextCapture: capture, workingDirectory: profileRoot,
-                    screenshotMediaStorage: 'daemon', pathAllowanceRegistry: createTransferPathAllowanceRegistry() }),
+                    screenshotMediaStorage: 'daemon', pathAllowanceRegistry: createTransferPathAllowanceRegistry(),
+                    resolveInputControl }),
+                resolveInputControl,
                 resolveGate: view => {
                     const profile = capture.resolveProfile?.(view);
                     return { featureEnabled: featureGate.isEnabled('browser.context'),
@@ -164,9 +191,9 @@ describe('managed browser live Session execution', () => {
                 return;
             }
             for (const browserSessionId of ['live_session_a', 'live_session_b']) {
-                const openArgs = { actionId: 'browser.view.open', context: {}, input: {
+                const openArgs = { actionId: 'browser.view.open', context: { signal: viewLifetime.signal }, input: {
                     kind: 'openView', commandId: `open_${browserSessionId}`, browserSessionId, viewId: 'view',
-                    platform: 'web', target: { kind: 'externalUrl', targetId: 'fixture', url },
+                    platform: 'web', retireOnAbort: true, target: { kind: 'externalUrl', targetId: 'fixture', url },
                 } } satisfies Parameters<typeof execute>[0];
                 if (browserSessionId === 'live_session_b') {
                     expect(await execute(openArgs)).toMatchObject({ status: 'failed', completion: 'known', error: { code: 'browser_limit_reached', retryable: true } });
@@ -187,14 +214,15 @@ describe('managed browser live Session execution', () => {
                     timeoutMs: 60_000,
                 } satisfies BrowserAutomationActionRequestV1 });
             }
-            expect(await action('waitFor', { selector: '#name' })).toMatchObject({ status: 'succeeded' });
+            const ready = await action('waitFor', { selector: '#name' });
+            expect(ready, JSON.stringify(ready)).toMatchObject({ status: 'succeeded' });
             expect(await action('type', { selector: '#name', text: 'Source-driven browser' })).toMatchObject({ status: 'succeeded' });
             expect(await action('click', { selector: '#submit' })).toMatchObject({ status: 'succeeded' });
             expect(await action('snapshot', {})).toMatchObject({ status: 'succeeded', resultSummary: {
                 visibleText: expect.stringContaining('Source-driven browser'),
             } });
-            async function evaluate(browserSessionId: string, expression: string) {
-                const handle = capture.resolvePageHandle({ browserSessionId, viewId: 'view' });
+            async function evaluate(browserSessionId: string, expression: string, viewId = 'view') {
+                const handle = capture.resolvePageHandle({ browserSessionId, viewId });
                 if (!handle) throw new Error('Live browser view not bound');
                 return capture.transport.dispatchPageCommand({ ...handle, method: 'Runtime.evaluate',
                     params: { expression, returnByValue: true } });
@@ -218,6 +246,85 @@ describe('managed browser live Session execution', () => {
                 return targets.targetInfos.filter(target => target.type === 'page').map(target => target.targetId);
             }
             const baseline = await nativePageIds();
+            const geometry = '({ width: innerWidth, height: innerHeight, x: scrollX, y: scrollY })';
+            await evaluate(view.browserSessionId, 'document.body.style.minHeight = "10000px"; scrollTo(0, 55)');
+            const personGeometry = await evaluate(view.browserSessionId, geometry);
+            expect(personGeometry).toMatchObject({ result: { value: { y: 55 } } });
+            for (const width of [361, 713]) {
+                const agentView = { ...view, viewId: `agent_capture_${width}` };
+                const context = { defaultSessionId: view.browserSessionId };
+                const generation = () => capture.getNavigationState?.(agentView)?.navigationGeneration ?? 0;
+                const captureImage = (wholePage?: boolean) => execute({
+                    actionId: 'browser.context.captureScreenshot', context,
+                    input: { ...agentView, navigationGeneration: generation(), contextId: `screenshot_${++request}`,
+                        ...(wholePage ? { wholePage } : {}) },
+                });
+                expect(await execute({ actionId: 'browser.view.open', context: { ...context, signal: viewLifetime.signal }, input: {
+                    ...agentView, kind: 'openView', commandId: `open_${width}`, platform: 'web', focus: false, retireOnAbort: true,
+                    target: { kind: 'externalUrl', targetId: 'capture', url: `${url}capture` },
+                } })).toMatchObject({ status: 'dispatched' });
+                try {
+                    const height = 300;
+                    expect(await execute({ actionId: 'browser.view.setViewport', context, input: {
+                        ...agentView, kind: 'setViewport', commandId: `size_${width}`,
+                        emulation: { kind: 'custom', width, height },
+                    } })).toMatchObject({ status: 'dispatched' });
+                    expect(await execute({ actionId: 'browser.automation.waitFor', context, input: {
+                        v: 1, ...agentView, navigationGeneration: generation(), automationRequestId: `ready_${width}`,
+                        actionKind: 'waitFor', requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'fixture_agent' },
+                        payload: { selector: '#sentinel' }, timeoutMs: 60_000,
+                    } })).toMatchObject({ status: 'succeeded' });
+                    await evaluate(view.browserSessionId, 'scrollTo(0, 120)', agentView.viewId);
+                    await expect(captureImage()).resolves.toMatchObject({
+                        kind: 'browserScreenshot', viewport: { width, height }, scroll: { x: 0, y: 120 },
+                        seen: { x: 0, y: 120, width, height }, media: { width, height },
+                    });
+                    const whole = await captureImage(true);
+                    expect(whole).toMatchObject({
+                        kind: 'browserScreenshot', wholePage: true, viewport: { width, height },
+                        seen: { x: 0, y: 0, width, height: 1450 }, media: { width, height: 1450 },
+                    });
+                    const { media } = whole as { media: { file: { path: string } } };
+                    const sharp = (await import('sharp')).default;
+                    const { data: pixels, info } = await sharp(await readFile(join(profileRoot, media.file.path)))
+                        .toColourspace('srgb').ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+                    expect(info).toMatchObject({ width, height: 1450, channels: 4 });
+                    const redColumn = Math.floor(info.width / 2);
+                    const redRows: number[] = [];
+                    for (let row = 0; row < info.height; row++) {
+                        const offset = (row * info.width + redColumn) * info.channels;
+                        if (pixels[offset] === 255 && pixels[offset + 1] === 0 && pixels[offset + 2] === 0) redRows.push(row);
+                    }
+                    expect(redRows).toEqual(Array.from({ length: 48 }, (_, row) => row));
+                    const lastPixel = ((info.height - 1) * info.width + redColumn) * info.channels;
+                    expect([...pixels.subarray(lastPixel, lastPixel + info.channels)]).toEqual([0, 255, 0, 255]);
+                    expect(await evaluate(view.browserSessionId, geometry, agentView.viewId)).toMatchObject({
+                        result: { value: { width, height, x: 0, y: 120 } },
+                    });
+                    await evaluate(view.browserSessionId, `new IntersectionObserver((entries, observer) => {
+                        if (!entries[0].isIntersecting) return;
+                        document.querySelector('input[type=password]').value = 'fixture-password';
+                        observer.disconnect();
+                    }).observe(document.querySelector('#sentinel'))`, agentView.viewId);
+                    await expect(captureImage(true)).resolves.toMatchObject({ ok: false, errorCode: 'runtime_action_disabled' });
+                    expect(await evaluate(view.browserSessionId, geometry, agentView.viewId)).toMatchObject({
+                        result: { value: { y: 120 } },
+                    });
+                    await evaluate(view.browserSessionId, "document.querySelector('input[type=password]').value = ''", agentView.viewId);
+                    await inputControl.beginConfidentialityHold();
+                    try {
+                        await expect(captureImage(true)).resolves.toMatchObject({ ok: false, errorCode: 'runtime_action_disabled' });
+                    } finally {
+                        inputControl.clearConfidentialityHold();
+                    }
+                } finally {
+                    expect(await execute({ actionId: 'browser.view.close', context, input: {
+                        ...agentView, kind: 'closeView', commandId: `close_${width}`,
+                    } })).toMatchObject({ status: 'dispatched' });
+                }
+                expect((await nativePageIds()).sort()).toEqual([...baseline].sort());
+                expect(await evaluate(view.browserSessionId, geometry)).toEqual(personGeometry);
+            }
             for (const outcome of ['extracted', 'stopped'] as const) {
                 const operation = new AbortController();
                 const captureView = { ...view, viewId: `capture_${outcome}` };
@@ -296,9 +403,10 @@ describe('managed browser live Session execution', () => {
             resourcesPolicy.stop();
             try { if (runtime?.ok) await runtime.dispose?.(); }
             finally {
+                viewLifetime.abort();
                 await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
                 await rm(profileRoot, { recursive: true, force: true });
             }
         }
-    });
+    }, 120_000);
 });

@@ -22,7 +22,7 @@ export function browserViewportChoices(): readonly BrowserViewportChoice[] {
 
 /** The applied size's choice id. */
 export function selectedBrowserViewportChoiceId(emulation: BrowserViewportEmulationV1): string {
-    return emulation.kind === 'preset' ? emulation.presetId : 'fitViewer';
+    return emulation.kind === 'preset' ? emulation.presetId : emulation.kind;
 }
 
 /** Chrome consumes the daemon's applied viewport; selecting a device uses the existing command owner. */
