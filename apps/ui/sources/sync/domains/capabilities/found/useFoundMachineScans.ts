@@ -78,11 +78,14 @@ export function useFoundMachineScans<K extends FoundKind>(
   const idsKey = machineIds.join('\u0000');
   const entries = useFoundCacheEntries(kind, machineIds);
   const [busy, setBusy] = React.useState<ReadonlySet<string>>(() => new Set());
+  const currentBusy = React.useRef(busy);
   const [failures, setFailures] = React.useState<Readonly<Record<string, Readonly<{ failure: FoundMachineFailure; cause: string | null }>>>>({});
 
   const scan = React.useCallback(
     async (machineId: string) => {
-      setBusy((prev) => new Set(prev).add(machineId));
+      if (currentBusy.current.has(machineId)) return;
+      currentBusy.current = new Set(currentBusy.current).add(machineId);
+      setBusy(currentBusy.current);
       let failure: Readonly<{ failure: FoundMachineFailure; cause: string | null }> | null = null;
       try {
         const outcome = await scanOne(machineId);
@@ -91,11 +94,10 @@ export function useFoundMachineScans<K extends FoundKind>(
         // The same typed code the Action refusal path carries (`readRpcFailureCode` owns the projection).
         failure = { failure: 'failed', cause: readRpcFailureCode(error) ?? null };
       } finally {
-        setBusy((prev) => {
-          const next = new Set(prev);
-          next.delete(machineId);
-          return next;
-        });
+        const nextBusy = new Set(currentBusy.current);
+        nextBusy.delete(machineId);
+        currentBusy.current = nextBusy;
+        setBusy(nextBusy);
         setFailures((prev) => {
           if (failure === null) {
             if (!(machineId in prev)) return prev;
