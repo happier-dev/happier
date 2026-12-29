@@ -2,6 +2,22 @@ import type { SupportedLanguage } from '../_all';
 
 /** Environment Overview: attention slot, Servers and service row copy (DEPLOY-COMPOSE P1). */
 type DeploymentOverviewTranslations = Readonly<{
+  copies: Readonly<{
+    title: string;
+    perComputer: string;
+    total: (params: { copies: number; computers: number }) => string;
+    apply: string;
+    database: string;
+    writable_volume: string;
+    host_network: string;
+    fixed_host_port: string;
+    container_name: string;
+    offline: string;
+    failed: string;
+    actionTitle: string;
+    running: (params: { running: number; wanted: number }) => string;
+    wanted: (params: { wanted: number }) => string;
+  }>;
   pendingRepositoryTitle: string;
   pendingDeploymentTitle: string;
   pendingStoredRevision: (params: { revision: number; digest: string }) => string;
@@ -154,6 +170,22 @@ type DeploymentOverviewTranslations = Readonly<{
 
 export const deploymentOverviewTranslations = {
   "en": {
+    copies: {
+      title: "Copies",
+      perComputer: "Copies on each computer",
+      total: ({ copies, computers }) => `${copies} on ${computers} computers`,
+      apply: "Apply",
+      database: "A database service uses one copy.",
+      writable_volume: "This service has a writable volume.",
+      host_network: "This service uses host networking.",
+      fixed_host_port: "This service uses a fixed host port.",
+      container_name: "This service has a fixed container name.",
+      offline: "Not answering. Applies at the next deploy, or press Apply again.",
+      failed: "Could not apply copies.",
+      actionTitle: "Set copies of a service",
+      running: ({ running, wanted }) => `${running} of ${wanted} running`,
+      wanted: ({ wanted }) => `${wanted} wanted`,
+    },
     openProject: ({ project }) => `Open ${project}`,
     stillServing: "Still serving",
     cellVersion: "Version",
@@ -291,6 +323,22 @@ export const deploymentOverviewTranslations = {
     restoreCopyHint: "Makes a copy of this environment with its latest backup, so you can check the data. The copy stays until you delete it.",
   },
   "fr": {
+    copies: {
+      title: "Copies",
+      perComputer: "Copies sur chaque ordinateur",
+      total: ({ copies, computers }) => `${copies} sur ${computers} ordinateurs`,
+      apply: "Appliquer",
+      database: "Un service de base de données utilise une seule copie.",
+      writable_volume: "Ce service a un volume accessible en écriture.",
+      host_network: "Ce service utilise le réseau de l’hôte.",
+      fixed_host_port: "Ce service utilise un port hôte fixe.",
+      container_name: "Ce service a un nom de conteneur fixe.",
+      offline: "Sans réponse. Application au prochain déploiement, ou appuyez à nouveau sur Appliquer.",
+      failed: "Impossible d’appliquer le nombre de copies.",
+      actionTitle: "Définir le nombre de copies d’un service",
+      running: ({ running, wanted }) => `${running} sur ${wanted} en cours d’exécution`,
+      wanted: ({ wanted }) => `${wanted} souhaitées`,
+    },
     openProject: ({ project }) => `Ouvrir ${project}`,
     stillServing: "Toujours en service",
     cellVersion: "Version",
@@ -428,6 +476,22 @@ export const deploymentOverviewTranslations = {
     restoreCopyHint: "Crée une copie de cet environnement avec sa dernière sauvegarde, pour vérifier les données. La copie reste jusqu’à ce que vous la supprimiez.",
   },
   "de": {
+    copies: {
+      title: "Kopien",
+      perComputer: "Kopien pro Computer",
+      total: ({ copies, computers }) => `${copies} auf ${computers} Computern`,
+      apply: "Anwenden",
+      database: "Ein Datenbankdienst verwendet eine Kopie.",
+      writable_volume: "Dieser Dienst hat ein beschreibbares Volume.",
+      host_network: "Dieser Dienst verwendet das Hostnetzwerk.",
+      fixed_host_port: "Dieser Dienst verwendet einen festen Hostport.",
+      container_name: "Dieser Dienst hat einen festen Containernamen.",
+      offline: "Keine Antwort. Wird beim nächsten Deployment angewendet, oder erneut auf Anwenden drücken.",
+      failed: "Die Kopienzahl konnte nicht angewendet werden.",
+      actionTitle: "Kopienzahl eines Dienstes festlegen",
+      running: ({ running, wanted }) => `${running} von ${wanted} laufen`,
+      wanted: ({ wanted }) => `${wanted} gewünscht`,
+    },
     openProject: ({ project }) => `${project} öffnen`,
     stillServing: "Läuft weiterhin",
     cellVersion: "Version",
@@ -565,6 +629,22 @@ export const deploymentOverviewTranslations = {
     restoreCopyHint: "Erstellt eine Kopie dieser Umgebung mit ihrer letzten Sicherung, damit du die Daten prüfen kannst. Die Kopie bleibt, bis du sie löschst.",
   },
   "es": {
+    copies: {
+      title: "Copias",
+      perComputer: "Copias en cada ordenador",
+      total: ({ copies, computers }) => `${copies} en ${computers} ordenadores`,
+      apply: "Aplicar",
+      database: "Un servicio de base de datos usa una copia.",
+      writable_volume: "Este servicio tiene un volumen con permiso de escritura.",
+      host_network: "Este servicio usa la red del anfitrión.",
+      fixed_host_port: "Este servicio usa un puerto fijo del anfitrión.",
+      container_name: "Este servicio tiene un nombre de contenedor fijo.",
+      offline: "No responde. Se aplicará en el próximo despliegue, o pulsa Aplicar de nuevo.",
+      failed: "No se pudo aplicar el número de copias.",
+      actionTitle: "Establecer las copias de un servicio",
+      running: ({ running, wanted }) => `${running} de ${wanted} en ejecución`,
+      wanted: ({ wanted }) => `${wanted} deseadas`,
+    },
     openProject: ({ project }) => `Abrir ${project}`,
     stillServing: "Sigue en servicio",
     cellVersion: "Versión",
@@ -702,6 +782,22 @@ export const deploymentOverviewTranslations = {
     restoreCopyHint: "Crea una copia de este entorno con su última copia de seguridad para que compruebes los datos. La copia se queda hasta que la elimines.",
   },
   "it": {
+    copies: {
+      title: "Copie",
+      perComputer: "Copie su ogni computer",
+      total: ({ copies, computers }) => `${copies} su ${computers} computer`,
+      apply: "Applica",
+      database: "Un servizio di database usa una copia.",
+      writable_volume: "Questo servizio ha un volume scrivibile.",
+      host_network: "Questo servizio usa la rete dell’host.",
+      fixed_host_port: "Questo servizio usa una porta fissa dell’host.",
+      container_name: "Questo servizio ha un nome di container fisso.",
+      offline: "Nessuna risposta. Si applicherà al prossimo deploy, oppure premi di nuovo Applica.",
+      failed: "Impossibile applicare il numero di copie.",
+      actionTitle: "Imposta le copie di un servizio",
+      running: ({ running, wanted }) => `${running} di ${wanted} in esecuzione`,
+      wanted: ({ wanted }) => `${wanted} desiderate`,
+    },
     openProject: ({ project }) => `Apri ${project}`,
     stillServing: "Ancora in servizio",
     cellVersion: "Versione",
@@ -839,6 +935,22 @@ export const deploymentOverviewTranslations = {
     restoreCopyHint: "Crea una copia di questo ambiente con il suo ultimo backup, così puoi controllare i dati. La copia resta finché non la elimini.",
   },
   "pt": {
+    copies: {
+      title: "Cópias",
+      perComputer: "Cópias em cada computador",
+      total: ({ copies, computers }) => `${copies} em ${computers} computadores`,
+      apply: "Aplicar",
+      database: "Um serviço de base de dados usa uma cópia.",
+      writable_volume: "Este serviço tem um volume gravável.",
+      host_network: "Este serviço usa a rede do anfitrião.",
+      fixed_host_port: "Este serviço usa uma porta fixa do anfitrião.",
+      container_name: "Este serviço tem um nome de contentor fixo.",
+      offline: "Sem resposta. Será aplicado na próxima implantação, ou prima Aplicar novamente.",
+      failed: "Não foi possível aplicar o número de cópias.",
+      actionTitle: "Definir as cópias de um serviço",
+      running: ({ running, wanted }) => `${running} de ${wanted} em execução`,
+      wanted: ({ wanted }) => `${wanted} pretendidas`,
+    },
     openProject: ({ project }) => `Abrir ${project}`,
     stillServing: "Ainda em serviço",
     cellVersion: "Versão",
@@ -976,6 +1088,22 @@ export const deploymentOverviewTranslations = {
     restoreCopyHint: "Cria uma cópia deste ambiente com o backup mais recente para você verificar os dados. A cópia fica até você excluí-la.",
   },
   "ca": {
+    copies: {
+      title: "Còpies",
+      perComputer: "Còpies a cada ordinador",
+      total: ({ copies, computers }) => `${copies} en ${computers} ordinadors`,
+      apply: "Aplica",
+      database: "Un servei de base de dades utilitza una còpia.",
+      writable_volume: "Aquest servei té un volum amb permís d’escriptura.",
+      host_network: "Aquest servei utilitza la xarxa de l’amfitrió.",
+      fixed_host_port: "Aquest servei utilitza un port fix de l’amfitrió.",
+      container_name: "Aquest servei té un nom de contenidor fix.",
+      offline: "No respon. S’aplicarà en el desplegament següent, o torna a prémer Aplica.",
+      failed: "No s’ha pogut aplicar el nombre de còpies.",
+      actionTitle: "Defineix les còpies d’un servei",
+      running: ({ running, wanted }) => `${running} de ${wanted} en execució`,
+      wanted: ({ wanted }) => `${wanted} desitjades`,
+    },
     openProject: ({ project }) => `Obre ${project}`,
     stillServing: "Encara en servei",
     cellVersion: "Versió",
@@ -1113,6 +1241,22 @@ export const deploymentOverviewTranslations = {
     restoreCopyHint: "Crea una còpia d’aquest entorn amb la seva darrera còpia de seguretat perquè en comprovis les dades. La còpia es queda fins que l’eliminis.",
   },
   "pl": {
+    copies: {
+      title: "Kopie",
+      perComputer: "Kopie na każdym komputerze",
+      total: ({ copies, computers }) => `${copies} na tylu komputerach: ${computers}`,
+      apply: "Zastosuj",
+      database: "Usługa bazy danych używa jednej kopii.",
+      writable_volume: "Ta usługa ma wolumin z możliwością zapisu.",
+      host_network: "Ta usługa korzysta z sieci hosta.",
+      fixed_host_port: "Ta usługa używa stałego portu hosta.",
+      container_name: "Ta usługa ma stałą nazwę kontenera.",
+      offline: "Brak odpowiedzi. Zmiana zostanie zastosowana przy następnym wdrożeniu lub po ponownym wybraniu Zastosuj.",
+      failed: "Nie udało się zastosować liczby kopii.",
+      actionTitle: "Ustaw liczbę kopii usługi",
+      running: ({ running, wanted }) => `Działa ${running} z ${wanted}`,
+      wanted: ({ wanted }) => `Oczekiwane: ${wanted}`,
+    },
     openProject: ({ project }) => `Otwórz ${project}`,
     stillServing: "Nadal działa",
     cellVersion: "Wersja",
@@ -1250,6 +1394,22 @@ export const deploymentOverviewTranslations = {
     restoreCopyHint: "Tworzy kopię tego środowiska z jego najnowszą kopią zapasową, aby można było sprawdzić dane. Kopia zostaje, dopóki jej nie usuniesz.",
   },
   "ru": {
+    copies: {
+      title: "Копии",
+      perComputer: "Копии на каждом компьютере",
+      total: ({ copies, computers }) => `${copies} на компьютерах (${computers})`,
+      apply: "Применить",
+      database: "Служба базы данных использует одну копию.",
+      writable_volume: "У этой службы есть том с доступом на запись.",
+      host_network: "Эта служба использует сеть хоста.",
+      fixed_host_port: "Эта служба использует фиксированный порт хоста.",
+      container_name: "У этой службы фиксированное имя контейнера.",
+      offline: "Нет ответа. Изменение применится при следующем развёртывании или повторном нажатии «Применить».",
+      failed: "Не удалось применить число копий.",
+      actionTitle: "Задать число копий службы",
+      running: ({ running, wanted }) => `Работает ${running} из ${wanted}`,
+      wanted: ({ wanted }) => `Требуется ${wanted}`,
+    },
     openProject: ({ project }) => `Открыть ${project}`,
     stillServing: "Всё ещё работает",
     cellVersion: "Версия",
@@ -1387,6 +1547,22 @@ export const deploymentOverviewTranslations = {
     restoreCopyHint: "Создаёт копию этого окружения с последней резервной копией, чтобы вы проверили данные. Копия остаётся, пока вы её не удалите.",
   },
   "ja": {
+    copies: {
+      title: "コピー数",
+      perComputer: "コンピューターごとのコピー数",
+      total: ({ copies, computers }) => `${computers} 台で合計 ${copies}`,
+      apply: "適用",
+      database: "データベースサービスはコピーを1つ使用します。",
+      writable_volume: "このサービスには書き込み可能なボリュームがあります。",
+      host_network: "このサービスはホストネットワークを使用します。",
+      fixed_host_port: "このサービスは固定のホストポートを使用します。",
+      container_name: "このサービスには固定のコンテナ名があります。",
+      offline: "応答がありません。次回のデプロイ時に適用されます。「適用」を再度押すこともできます。",
+      failed: "コピー数を適用できませんでした。",
+      actionTitle: "サービスのコピー数を設定",
+      running: ({ running, wanted }) => `${wanted} 個中 ${running} 個が稼働中`,
+      wanted: ({ wanted }) => `設定値 ${wanted}`,
+    },
     openProject: ({ project }) => `${project} を開く`,
     stillServing: "引き続き稼働中",
     cellVersion: "バージョン",
@@ -1524,6 +1700,22 @@ export const deploymentOverviewTranslations = {
     restoreCopyHint: "最新のバックアップを使ってこの環境のコピーを作成し、データを確認できます。コピーは削除するまで残ります。",
   },
   "zh-Hans": {
+    copies: {
+      title: "副本数",
+      perComputer: "每台电脑的副本数",
+      total: ({ copies, computers }) => `${computers} 台电脑共 ${copies} 个副本`,
+      apply: "应用",
+      database: "数据库服务使用一个副本。",
+      writable_volume: "此服务具有可写卷。",
+      host_network: "此服务使用主机网络。",
+      fixed_host_port: "此服务使用固定的主机端口。",
+      container_name: "此服务使用固定的容器名称。",
+      offline: "未响应。将在下次部署时应用，也可以再次点击“应用”。",
+      failed: "无法应用副本数。",
+      actionTitle: "设置服务的副本数",
+      running: ({ running, wanted }) => `正在运行 ${running} / ${wanted}`,
+      wanted: ({ wanted }) => `期望 ${wanted}`,
+    },
     openProject: ({ project }) => `打开 ${project}`,
     stillServing: "仍在运行",
     cellVersion: "版本",
@@ -1661,6 +1853,22 @@ export const deploymentOverviewTranslations = {
     restoreCopyHint: "使用最新备份创建此环境的副本，供你检查数据。副本会保留，直到你将其删除。",
   },
   "zh-Hant": {
+    copies: {
+      title: "副本數",
+      perComputer: "每部電腦的副本數",
+      total: ({ copies, computers }) => `${computers} 部電腦共 ${copies} 個副本`,
+      apply: "套用",
+      database: "資料庫服務使用一個副本。",
+      writable_volume: "此服務有可寫入的磁碟區。",
+      host_network: "此服務使用主機網路。",
+      fixed_host_port: "此服務使用固定的主機連接埠。",
+      container_name: "此服務使用固定的容器名稱。",
+      offline: "未回應。將在下次部署時套用，也可以再按一次「套用」。",
+      failed: "無法套用副本數。",
+      actionTitle: "設定服務的副本數",
+      running: ({ running, wanted }) => `執行中 ${running} / ${wanted}`,
+      wanted: ({ wanted }) => `期望 ${wanted}`,
+    },
     openProject: ({ project }) => `開啟 ${project}`,
     stillServing: "仍在執行",
     cellVersion: "版本",

@@ -18,6 +18,7 @@ import {
 } from '@happier-dev/protocol';
 import {
   DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1,
+  DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1,
   isDeploymentBackupReadActionIdV1,
   DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1,
   DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1,
@@ -85,6 +86,7 @@ export async function admitDeploymentNativeRootEnvironmentInTx(
     isDeploymentEnvironmentUpdateNativeAdmissionV1(nativeAdmission);
   const configureRoot =
     root.actionId === DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1;
+  const serviceCopiesRoot = root.actionId === DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1;
   const telemetryRoot = root.actionId === DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1;
   const nativeMemberRoot =
     root.actionId === 'deployments.restart' ||
@@ -187,7 +189,7 @@ export async function admitDeploymentNativeRootEnvironmentInTx(
     !isDeploymentBackupReadActionIdV1(root.actionId) && !receiptlessBackup
   ) {
     if (
-      !promoting && !(ingressUpdateRoot || configureRoot || telemetryRoot
+      !promoting && !(ingressUpdateRoot || configureRoot || telemetryRoot || serviceCopiesRoot
         ? !changeRefusal
         : root.actionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1
         ? canTeardownDeploymentEnvironment(environment.admission, environment.row)
@@ -210,6 +212,16 @@ export async function admitDeploymentNativeRootEnvironmentInTx(
         ),
       };
     }
+  }
+  if (serviceCopiesRoot) {
+    if (!('kind' in nativeAdmission) || nativeAdmission.kind !== 'serviceCopies' || nativeAdmission.expectedRevision !== environment.row.revision) {
+      return { ok: false, phase: 'service_copies_revision' };
+    }
+    const link = environment.row.runtimeTargetLinkId ? await tx.deploymentTargetLink.findFirst({ where: {
+      id: environment.row.runtimeTargetLinkId, environmentId: environment.row.id, targetKind: 'ownServer',
+      role: 'runtime', deletedAt: null, detachedAt: null, activeDeploymentId: { not: null },
+    }, select: { id: true } }) : null;
+    if (!link) return { ok: false, phase: 'service_copies_serving_target' };
   }
   // Deploy, Rollback and Promote place work on the runtime Link: a reinstalled member
   // is refused here, once, with its reinstall Actions instead of failing later per member.

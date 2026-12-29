@@ -755,6 +755,35 @@ export function isDeploymentMoveToRepositoryHttpEffect(binding: ExternalActionEx
     return readDeclaredPreparationScope(binding, reviewedChild)?.moveEffects.includes(effectActionId) === true;
 }
 
+/** An admitted copies operation can commit only a content CAS for the named Environment. */
+export async function isDeploymentServiceCopiesRootHttpPurposeInTx(tx: Tx, binding: ExternalActionExecutionAuthorizationBindingV1,
+    effectActionId: string, proof: Readonly<{ method: string; path: string; body?: unknown; routeInput?: unknown }>): Promise<boolean> {
+    const native = binding.deploymentNativeAdmission;
+    if (!native || !('kind' in native) || native.kind !== 'serviceCopies' || effectActionId !== native.actionId) return false;
+    const { environmentId, expectedRevision } = native;
+    const serverId = binding.serverIdentityId;
+    const candidateId = createDeploymentEnvironmentContentArtifactIdV1({ ...binding, environmentId });
+    const method = proof.method.toUpperCase();
+    const matches = (input: unknown) => proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, input);
+    const path = `/v1/deployments/environments/${encodeURIComponent(environmentId)}`;
+    if (method === 'PATCH' && proof.path === path) {
+        const body = readBodyRecord(proof.body);
+        const base = { serverId, environmentId, expectedRevision, patch: {} };
+        const withContent = { ...base, contentArtifactId: candidateId, contentHeaderVersion: 1, contentBodyVersion: 1 };
+        return (sameStrictJsonValue(body, base) || sameStrictJsonValue(body, withContent)) && matches(body);
+    }
+    if (method === 'GET' && proof.body === undefined) {
+        if (isAccountEncryptionCurrentnessHttpRead(proof) || proof.path === '/v1/features/authenticated') return true;
+        if (proof.path === `${path}?serverId=${encodeURIComponent(serverId)}` && matches({ serverId, environmentId })) return true;
+        const environment = await tx.deploymentEnvironment.findFirst({ where: { id: environmentId, deletedAt: null },
+            select: { contentArtifactId: true } });
+        const id = environment?.contentArtifactId;
+        if (id && proof.path === `/v1/artifacts/${encodeURIComponent(id)}` && matches({ id })) return true;
+    }
+    return await readDeploymentPrivateCandidatePublicationHttpPurpose(tx, environmentId, proof, candidateId,
+        DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1) === true;
+}
+
 /** Existing Source, Account-row and Artifact owners retain their mutation and content authority. */
 export async function readDeploymentMoveToRepositoryHttpPurpose(tx: Tx, binding: ExternalActionExecutionAuthorizationBindingV1,
     effectActionId: string,

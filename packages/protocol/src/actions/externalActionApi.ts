@@ -50,6 +50,7 @@ import { isProjectWorkspaceSyncOpenActionV1, isProjectWorkspaceSyncPreparationAc
 export { WorkspaceSyncAdmissionV1Schema, projectWorkspaceSyncAdmissionInputV1, deriveWorkspaceSyncRelationshipId,
   readWorkspaceSyncSourceAdmissionV1,
   type WorkspaceSyncAdmissionV1, type WorkspaceSyncAdmissionInputV1 } from '../workspaces/workspaceSyncAdmissionV1.js';
+import { DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { RestrictedSpawnBeforeActionSelectionV1Schema } from '../automations/automationActionOccurrenceV1.js';
 import { RegistryAppUpdateAdmissionV1Schema, projectRegistryAppUpdateAdmissionV1,
@@ -1599,7 +1600,7 @@ export function projectExternalActionDeploymentNativeEnvelopeAdmissionV1(input: 
 }>) {
   const native = input.actionId === 'deployments.deploy' || input.actionId === 'deployments.rollback'
     || input.actionId === 'deployments.promote' || input.actionId === 'deployments.teardown'
-    || input.actionId === 'deployments.restart' || input.actionId === 'deployments.backups.restore' || isDeploymentBackupActionIdV1(input.actionId)
+    || input.actionId === DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1 || input.actionId === 'deployments.restart' || input.actionId === 'deployments.backups.restore' || isDeploymentBackupActionIdV1(input.actionId)
     || input.actionId === DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1
     || input.actionId === DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1
     || isDeploymentDomainChildActionIdV1(input.actionId) || input.actionId === 'deployments.environments.update';
@@ -1617,6 +1618,9 @@ export function projectExternalActionDeploymentNativeEnvelopeAdmissionV1(input: 
     : isDeploymentDomainChildActionIdV1(input.actionId)
       ? !isDeploymentDomainNativeAdmissionV1(admission) || admission.actionId !== input.actionId
       : isDeploymentDomainNativeAdmissionV1(admission)) throw new TypeError('Native deployment admission mismatch');
+  if ((input.actionId === DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1) !== Boolean(admission && 'kind' in admission && admission.kind === 'serviceCopies')) {
+    throw new TypeError('Native deployment copies admission mismatch');
+  }
   if ((input.actionId === 'deployments.restart') !== (admission !== undefined && 'kind' in admission && admission.kind === 'restart')) {
     throw new TypeError('Native deployment restart admission mismatch');
   }
@@ -2183,9 +2187,13 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     context.addIssue({ code: 'custom', path: ['workspaceSyncAdmission'], message: 'Sync source facts belong to their admitted requester.' });
   }
   const native = value.deploymentNativeAdmission;
+  const serviceCopies = native && 'kind' in native && native.kind === 'serviceCopies' ? native : undefined;
   if (native && 'kind' in native && native.kind === 'promote'
     ? !isDeploymentPromoteActionIdV1(value.actionId) || native.environmentId !== value.environmentId
       || value.target.kind !== 'machine' || value.target.machineId !== value.machineId
+    : value.actionId === DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1 || serviceCopies
+    ? !serviceCopies || value.actionId !== serviceCopies.actionId
+      || serviceCopies.environmentId !== value.environmentId || value.target.kind !== 'machine' || value.target.machineId !== value.machineId
     : value.actionId === DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1 || isDeploymentTelemetryNativeAdmissionV1(native)
     ? !isDeploymentTelemetryNativeAdmissionV1(native) || value.actionId !== native.actionId
       || native.environmentId !== value.environmentId || value.target.kind !== 'machine' || value.target.machineId !== value.machineId
@@ -2333,6 +2341,7 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     && !isDeploymentMetadataEnvironmentActionIdV1(value.actionId)
     && !(qualifiedManagedQueryRead && value.deploymentReadAdmission && 'telemetryComparison' in value.deploymentReadAdmission)
     && value.actionId !== DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1
+    && value.actionId !== DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1
     && value.actionId !== DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1
     && !(native && 'kind' in native && (native.kind === 'backup' || native.kind === 'restore')
       && ('authentication' in value || value.accountId === value.custodianAccountId))

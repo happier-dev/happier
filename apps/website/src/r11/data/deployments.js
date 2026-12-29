@@ -141,6 +141,7 @@ export default {
             '<strong>Every release leaves a receipt</strong>: the commit, the image, who pressed deploy and the full logs, in one history.',
             '<strong>It ships while your laptop sleeps</strong>: Vercel, Cloudflare and Railway deploy from your Home. Compose apps deploy on the server you chose.',
             '<strong>One app on several servers</strong>: pick the servers, and follow health and rollback for each one.',
+            '<strong>Adjust live copies</strong>: change the number of copies of an eligible Compose service on each server and see how many are running.',
             '<strong>Every project in one overview</strong>: see all your running apps, on every machine and platform.',
             '<strong>Your plan, next to the price</strong>: connected Vercel and Cloudflare accounts show your own plan, with dated plan facts.',
           ],

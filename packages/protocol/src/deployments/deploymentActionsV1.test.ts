@@ -42,6 +42,43 @@ import { computeExternalActionRequestEnvelopeDigestV1, isExternalActionAuthoriza
 import { createDeploymentDomainContentArtifactIdV1, projectDeploymentNativeAdmissionV1,
   isDeploymentDomainNativeAdmissionV1 } from './deploymentCandidatePublicationV1.js';
 
+it('admits one reviewed copies request on the controller and binds its count to the installed child', async () => {
+  const actionId = 'deployments.services.copies';
+  const input = { serverId: 'home', environmentId: 'environment', service: 'web', copies: 4, expectedRevision: 7 };
+  expect(ActionIdSchema.safeParse(actionId).success).toBe(true);
+  const spec = getActionSpec(actionId);
+  expect(resolveActionApprovalRouting({ actionId, spec, input, context: { surface: 'ui', authority: 'present_user' } }))
+    .toMatchObject({ uiConfirmationRequired: true });
+  expect(spec.operation?.cancellation).toBe('supported');
+  expect(await resolveDeploymentEnvironmentExecutionMachineIdV1(actionId, input, {
+    readEnvironmentController: async () => ({ ok: true, machineId: 'controller' }),
+  })).toEqual({ ok: true, machineId: 'controller' });
+  const forAction = DeploymentActionInputSchemasV1 as Readonly<Record<string, typeof DeploymentEnvironmentUpdateInputV1Schema>>;
+  expect(forAction[actionId]?.safeParse(input).success).toBe(true);
+  expect(forAction[actionId]?.safeParse({ ...input, copies: 0 }).success).toBe(false);
+  const admission = projectDeploymentNativeAdmissionV1(actionId, input);
+  const job = DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'serviceCopies', actionId, input, targetLinkId: 'own-server',
+    deploymentId: 'serving', machineId: 'member', installationId: 'member-installation', actionOperationId: 'root-operation' });
+  const root = { rootActionId: actionId, rootInput: input };
+  expect(doesDeploymentChildInputMatchRootV1({ ...root, child: job })).toBe(true);
+  expect(doesDeploymentChildInputMatchRootV1({ ...root, child: { ...job, input: { ...input, copies: 5 } } } as typeof root & { child: typeof job })).toBe(false);
+  expect(admission).toMatchObject({ kind: 'serviceCopies', environmentId: 'environment', copies: 4 });
+  expect(DeploymentChildRoutingV1Schema.parse(projectDeploymentChildRoutingV1(job))).toEqual(job);
+  const envelope = { v: 1 as const, requestId: 'set-copies', target: { kind: 'machine' as const, machineId: 'controller' }, input };
+  const binding = ExternalActionExecutionAuthorizationBindingV1Schema.parse({
+    accountId: 'member', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 },
+    serverIdentityId: 'home', machineId: 'controller', installationId: 'controller-installation',
+    actionId, requestId: envelope.requestId, environmentId: input.environmentId, target: envelope.target,
+    admittedMachineRole: 'use', deploymentChildRoot: true, deploymentNativeAdmission: admission,
+    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+  });
+  const invocation = { actionId, machineId: 'controller', envelope };
+  expect(isExternalActionAuthorizationBoundToEnvelope(binding, invocation)).toBe(true);
+  expect(isExternalActionAuthorizationBoundToEnvelope(binding, { ...invocation, envelope: {
+    ...envelope, input: { ...input, copies: 5 },
+  } })).toBe(false);
+});
+
 it('preserves the Managed Server capacity refusal at Deployment placement boundaries', () => {
   const refusal = {
     ok: false, error: 'managed_server_limit', included: 3, current: 3,

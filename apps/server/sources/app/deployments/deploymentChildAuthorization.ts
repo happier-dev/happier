@@ -125,6 +125,24 @@ export async function readDeploymentChildAdmissionInTx(tx: Tx, binding: External
     }
     if (routing.kind === 'domainReview' && !matchesDeploymentDomainReviewRoutingV1(routing, binding)) return null;
     if (routing.kind === 'domainDns' && admittedReadContinuation) return { binding, routing };
+    if (routing.kind === 'serviceCopies') {
+        const { environmentId, service, copies, expectedRevision } = routing.input;
+        if (!sameStrictJsonValue(binding.deploymentNativeAdmission,
+            { kind: 'serviceCopies', actionId: routing.actionId, environmentId, service, copies, expectedRevision })) return null;
+        if (admittedReadContinuation) return { binding, routing };
+        const target = await tx.deploymentTargetLink.findFirst({ where: {
+            id: routing.targetLinkId, environmentId, role: 'runtime', targetKind: 'ownServer', deletedAt: null,
+            detachedAt: null, activeDeploymentId: routing.deploymentId,
+            environment: { deletedAt: null, runtimeTargetLinkId: routing.targetLinkId },
+            machines: { some: { machineId: routing.machineId, installationId: routing.installationId, state: 'active' } },
+        }, select: { id: true } });
+        if (!target) return null;
+        const destination = await resolveMachineAdmissionInTx(tx, { actorAccountId: binding.accountId,
+            machineId: routing.machineId, requiredRole: 'use' });
+        if (destination.kind !== 'admitted' || destination.installationId !== routing.installationId) return null;
+        const { kind: _kind, ...destinationCodecAdmission } = destination;
+        return { binding, routing, destinationCodecAdmission };
+    }
     if (routing.kind === 'dataRole') {
         // The receiver signs the already admitted finite effect. Only content
         // membership is read here; requester permission is not admitted again.

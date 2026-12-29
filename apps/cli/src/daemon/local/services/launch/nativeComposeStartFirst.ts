@@ -1,6 +1,7 @@
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { NativeComposeActivatedProject, NativeComposeEnvironmentProject } from './nativeComposeLifecycle';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { DeploymentServiceCopiesUnavailableV1 } from '@happier-dev/protocol/local/services/nativeRuntimeFactsV1';
 import type { MachineNativeEffectContext } from './machineNativeEffectAdmission';
 
 export type NativeComposeRoutingGeneration = Readonly<{
@@ -47,6 +48,14 @@ const record = (value: unknown): value is Record<string, unknown> => value !== n
 const unavailable = (): never => { throw new PluginError({ code: 'native_failed', message: 'Start-first is unavailable for this native configuration',
     details: { reason: 'deployment_start_first_unavailable' } }); };
 
+export function readNativeComposeEndpointCopiesRefusal(definition: Readonly<Record<string, unknown>>): DeploymentServiceCopiesUnavailableV1 | undefined {
+    if (definition.container_name !== undefined) return 'container_name';
+    if (definition.network_mode === 'host') return 'host_network';
+    if (Array.isArray(definition.ports) && definition.ports.some(port => record(port)
+        && port.published !== undefined && port.published !== '' && String(port.published) !== '0')) return 'fixed_host_port';
+    return undefined;
+}
+
 /** With no image metadata, review can decide only what Compose declares.
  * An empty map means the images are known to have no health check. */
 export function assertNativeComposeStartFirstConfiguration(model: Record<string, unknown>,
@@ -60,9 +69,7 @@ export function assertNativeComposeStartFirstConfiguration(model: Record<string,
         const invalidHealthcheck = test === undefined ? imageConfigs !== undefined
             : !Array.isArray(test) || !test.length || test[0] === 'NONE';
         if (health?.disable === true || invalidHealthcheck
-            || definition.container_name !== undefined || definition.network_mode === 'host'
-            || Array.isArray(definition.ports) && definition.ports.some(port => record(port)
-                && port.published !== undefined && port.published !== '' && String(port.published) !== '0')
+            || readNativeComposeEndpointCopiesRefusal(definition)
             || record(definition.networks) && Object.values(definition.networks).some(network => record(network)
                 && (network.ipv4_address !== undefined || network.ipv6_address !== undefined))) return unavailable();
     }

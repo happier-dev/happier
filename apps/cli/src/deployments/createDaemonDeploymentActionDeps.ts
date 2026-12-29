@@ -12,6 +12,8 @@ import { createOwnServerDataRoleBindingsForHost } from './targets/ownServer/data
 import { createDomainDnsActionsForHost } from './targets/domainDnsActionsForHost';
 import { isDeploymentDomainDnsActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { MachineContentKeyUnavailableError } from '@/api/machine/machineDataEncryptionKey';
+import { DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DeploymentServiceCopiesInputV1Schema, type DeploymentServiceCopiesResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { projectDeploymentException, projectDeploymentFailure, refuseDeploymentArtifactRead, stripDurableDeploymentReceiptTextExcerpts } from './deploymentFailure';
 import { settleDeploymentCleanup } from './settleDeploymentCleanup';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -102,7 +104,7 @@ import { createDeploymentMemberVersionProjectionV1, deploymentDomainProbeVantage
     projectDeploymentDomainHealthFactsV1 } from '@happier-dev/deployments';
 import { normalizeStrictJsonValue, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { readRpcErrorCode, RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
+import { isRpcMachineAdmissionUnavailableError, readRpcErrorCode, RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { readRpcRequestDisposition } from '@happier-dev/sync-client/rpc/rpcDisposition';
 import type { HostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { buildDeploymentChildMachineReadProof, callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
@@ -149,6 +151,7 @@ import { isDeploymentPromoteActionIdV1, isDeploymentMembershipActionIdV1,
     DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1,
     DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, isDeploymentRolloutActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { DeploymentServiceCopiesUnavailableV1Schema } from '@happier-dev/protocol/local/services/nativeRuntimeFactsV1';
 import { admitStoredComposeDefinition, readStoredComposeMoveStorageFailure } from '@/workspaces/projectSetup/nativeComposeSource';
 import { createPrepareDeploymentBindingsForHost } from './secrets/prepareDeploymentBindingsForHost';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
@@ -227,7 +230,7 @@ import { createOwnServerDomainActions, createOwnServerDomainContentWriter,
 import { createOwnServerDomainNative, createOwnServerStartFirstRoutesForHost } from './targets/ownServer/ownServerDomainNative';
 import { createContributedDomainActionsForHost, createDeploymentProviderDomainSettlementForHost } from './targets/contributedDomainActionsForHost';
 import { resolveDeploymentDefinitionRoleForHost, admitUseDeploymentDefinition, assertDeploymentHttpAuthorityForHost,
-    assertDeploymentContentAuthorityForHost, isAdmittedTelemetryFunnelUpdate } from './deploymentDefinitionAdmission';
+    assertDeploymentContentAuthorityForHost, isAdmittedTelemetryFunnelUpdate, isAdmittedDeploymentServiceCopiesUpdate } from './deploymentDefinitionAdmission';
 import { createDeploymentRestartActionForHost } from './actions/restart';
 import { createDeploymentDataSizeActionForHost } from './actions/dataSize';
 import { isDeploymentDataSizeActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -356,7 +359,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             // Create preparation spends its root; a reviewed Create keeps its
             // Action identity so the signer retains the child's role and digest.
             const root = context.externalActionExecutionAuthorization?.binding.actionId;
-            const effectActionId = child?.actionId ?? (actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 && root
+            const effectActionId = root === DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1 ? root : child?.actionId ?? (actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 && root
                 && readHostAdmittedReviewedChildV1(context)?.actionId !== actionId
                 && deploymentPreparationOperationForActionV1(root) === 'create' ? root : actionId);
             const signed = await captureRequesterCurrentnessRefusal(() => projection.createRequestHeaders({
@@ -698,7 +701,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         const identity = readInstallationIdentityIfExistsSync();
         const originalActionEnvelope = context.originalActionEnvelope;
         const target = context.externalActionTarget;
-        const isNativeDeployEffect = job.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1
+        const isCoLocatedNativeEffect = job.kind === 'serviceCopies' || job.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1
             && (job.kind === 'build' || job.kind === 'member' && job.phase === 'activate');
         const isRetainedCiChild = authorization && !readRequesterAccountActionTransportContext(authorization)
             && readRetainedVerifiedExternalActionRequester(authorization)?.openedCiDeploymentRoot !== undefined
@@ -706,7 +709,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         // Keep a co-located native effect inside the admitted receipt's operation.
         // Machine socket loss can detach observers without dropping its result.
         if (authorization && identity && originalActionEnvelope && target
-            && (isNativeDeployEffect && context.operationAcceptance?.actionId === job.actionId || isRetainedCiChild)
+            && (isCoLocatedNativeEffect && context.operationAcceptance?.actionId === job.actionId || isRetainedCiChild)
             && job.actionOperationId === context.operationAcceptance?.operationId
             && job.machineId === host.machineId && job.machineId === authorization.binding.machineId
             && job.installationId === identity.installationId && job.installationId === authorization.binding.installationId) {
@@ -1513,6 +1516,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 || resolved.buildMachineId !== undefined && resolved.buildMachineId !== host.machineId)) return failure('target_mismatch');
             const folder = definition ? await previewDeploymentFolderOnHost({
                 kind: 'folder', workspaceId: definition.workspaceId, includeEnvFiles: definition.includeEnvFiles, compose: definition.compose,
+                copiesPerComputer: definition.copiesPerComputer,
             }, context, { ...host, assertAuthority: () => assertCurrent(context) }, copy.review) : undefined;
             if (reviewedCommitment !== undefined && (reviewedCommitment !== plan.definitionCommitment
                 || !sameStrictJsonValue(creationReview?.creationDefaultsBasis ?? null, defaults.reviewBasis ?? null)))
@@ -3212,6 +3216,65 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             const recovery = actionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1 && ('detachKeepRunning' in input || 'nothingDeployed' in input)
                 ? null : await recoverInterruptedReceipt(actionId, input, context);
             if (recovery) return recovery;
+            if (actionId === DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1) {
+                const parsed = DeploymentServiceCopiesInputV1Schema.safeParse(input);
+                if (!parsed.success) return failure('invalid_parameters');
+                const request = parsed.data;
+                const acceptance = context.operationAcceptance;
+                if (acceptance?.actionId !== actionId || request.serverId !== host.serverId) return failure('target_mismatch');
+                try {
+                    const binding = context.externalActionExecutionAuthorization?.binding;
+                    const settings = { serverId: request.serverId, environmentId: request.environmentId,
+                        expectedRevision: request.expectedRevision,
+                        patch: { serviceEdit: { service: request.service, change: { kind: 'copiesPerComputer' as const, copies: request.copies } } } };
+                    if (binding) {
+                        if (!isAdmittedDeploymentServiceCopiesUpdate(context, settings)) {
+                            return refuseDeploymentAuthorization('service_copies_settings_admission');
+                        }
+                    } else await requireDefinitionManage(context);
+                    const detail = await readEnvironmentMetadata({ environmentId: request.environmentId, context });
+                    const link = detail.targetLinks.find(row => row.id === detail.environment.runtimeTargetLinkId);
+                    if (link?.targetKind !== 'ownServer' || !link.activeDeploymentId) return failure('deployment_generation_required');
+                    const servingId = link.activeDeploymentId;
+                    const saved = await storage('deployments.environments.update', settings, context);
+                    if ('ok' in saved && !saved.ok) return saved;
+                    const update = DeploymentActionOutputSchemasV1['deployments.environments.update'].parse(saved);
+                    if (!update.ok) return update;
+                    context.operationProgress?.update({ phase: 'sync', label: `Applying copies of ${request.service}` });
+                    type Member = z.infer<typeof DeploymentServiceCopiesResultV1Schema>['members'][number];
+                    const members = await mapWithConcurrency(link.members.filter(member => member.state === 'active'), 4,
+                        async ({ machineId, installationId }): Promise<Member> => {
+                            const member = { machineId, installationId };
+                            try {
+                                const result = await sendChild({ v: 1, kind: 'serviceCopies', actionId, input: request,
+                                    actionOperationId: acceptance.operationId, ...member, targetLinkId: link.id,
+                                    deploymentId: servingId }, context);
+                                if (typeof result === 'object' && result !== null && 'running' in result && typeof result.running === 'number') {
+                                    return { ...member, state: 'applied', running: result.running };
+                                }
+                                const receipt = readRecord(result);
+                                const code = typeof receipt.errorCode === 'string' ? receipt.errorCode : 'native_failed';
+                                const restriction = code === 'deployment_service_copies_unavailable'
+                                    ? DeploymentServiceCopiesUnavailableV1Schema.safeParse(readRecord(receipt.details).reason
+                                        ?? readRecord(receipt.failureCause).errorCode).data : undefined;
+                                return { ...member, state: code === 'machine_unavailable' || code === 'machine_offline' ? 'unreachable' : 'failed',
+                                    reason: restriction ?? code };
+                            } catch (error) {
+                                context.signal?.throwIfAborted();
+                                const projected = projectDeploymentException(error, { signal: context.signal, phase: 'deployment.copies' });
+                                const offline = isRpcMachineAdmissionUnavailableError(error)
+                                    || projected.errorCode === 'machine_unavailable' || projected.errorCode === 'machine_offline';
+                                return { ...member, state: offline ? 'unreachable' : 'failed', reason: projected.errorCode };
+                            }
+                        });
+                    return members.some(member => member.state !== 'applied')
+                        ? { ok: false, errorCode: 'deployment_service_copies_partial', error: 'deployment_service_copies_partial',
+                            details: { revision: update.revision, members } }
+                        : { ok: true, revision: update.revision, members };
+                } catch (error) {
+                    return projectDeploymentException(error, { signal: context.signal, phase: 'deployment.copies' });
+                }
+            }
             if (actionId === 'deployments.restart') {
                 const parsed = DeploymentActionInputSchemasV1[actionId].safeParse(input);
                 if (!parsed.success) return failure('invalid_parameters');

@@ -256,7 +256,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 title: 'Deploy to your own server',
-                detail: 'Deploy the reviewed branch to a server you already run, with your own secrets. The session shows the live site and can set up its domain when you ask.',
+                detail: 'Deploy the reviewed branch to a server you already run, with your own secrets. The session shows the live site and can set up its domain when you ask. For eligible Compose services, adjust live copies from the Environment.',
                 featureSlug: '/features/deployments',
                 featureLabel: 'Deployments',
                 shot: {

@@ -8,10 +8,15 @@ import { defaultInvestigateAction } from '@/components/inbox/detail/healthNotice
 import { InvestigationOutcomeBanner } from '@/components/inbox/detail/InvestigationOutcomeBanner';
 import { useInvestigateFailure } from '@/hooks/inbox/useInvestigateFailure';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
-import { useServerScopedMachine } from '@/sync/store/hooks';
+import { useMachineDisplayNamesById, useServerScopedMachine } from '@/sync/store/hooks';
 import { useMachinePortEntry } from '@/components/machines/localServices/MachinePortActions';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { MachineTabSubHead } from '@/components/machines/page/MachineTabSubHead';
+import { DeploymentServiceCopies, DeploymentServiceCopiesScope } from '@/components/projects/deployments/DeploymentServiceCopies';
+import { useDeploymentProjectRoute } from '@/components/projects/deployments/useDeploymentProject';
+import { useDeploymentEnvironment } from '@/components/projects/deployments/useDeploymentReads';
+import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
+import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { deploymentEnvironmentRoute } from '@/components/projects/deployments/deploymentNavigation';
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
@@ -67,6 +72,42 @@ import {
 } from './useMachineServiceDetail';
 import { useMachineServiceEnvironments, useMachineServiceSourceName } from './useMachineServiceEnvironments';
 import { useMachineServiceActions } from './useMachineServiceActions';
+
+function MachineDeploymentServiceCopies(props: Readonly<{
+  serverId: string; projectSourceId: string; environmentId: string; machineId: string;
+  offline: boolean; service: MachineServiceRowV1; active: boolean;
+}>) {
+  const { serverId, projectSourceId, environmentId, active } = props;
+  const demand = React.useMemo(() => ({ mounted: true, visible: active, focused: active }), [active]);
+  const project = useDeploymentProjectRoute(serverId, projectSourceId, demand);
+  const read = useDeploymentEnvironment(project.controller, environmentId, project.demand);
+  const detail = read.snapshot.value;
+  const runtime = detail?.runtimeTargetLink;
+  const router = useRouter();
+  const machineNames = useMachineDisplayNamesById(runtime?.machines ?? NO_IDS);
+  const approval = useActionApprovalContinuation({
+    scopeKey: JSON.stringify([serverId, project.scope?.accountId, environmentId, props.service.serviceId]),
+    serverId,
+    onExecuted: () => { void read.refresh(); },
+  });
+  const service = props.service.deployment?.service.composeService;
+  if (!project.actions || !project.scope || !detail?.content || !detail.environment.capabilities.manage || !service
+    || runtime?.targetKind !== 'ownServer' || !runtime.activeDeploymentId) return null;
+  return <BareSectionContent>
+    <DeploymentServiceCopiesScope environment={detail.environment} definition={detail.content.definition} dataServices={detail.content.template?.data}
+      serverId={serverId} accountId={project.scope.accountId} active={active} refresh={read.refresh}
+      machines={runtime.members.filter(member => member.state === 'active').map(member => ({
+        id: member.machineId, name: machineNames[member.machineId] ?? t('projects.deployments.aMachine'),
+      }))}
+      local={{ machineId: props.machineId, rows: [props.service], offline: props.offline }}
+      apply={project.actions.setServiceCopies} requestApproval={registration => {
+        approval.requestApproval(registration);
+        router.pushRetainingCurrent(buildApprovalHref(registration.artifactId, serverId));
+      }}>
+      <DeploymentServiceCopies service={service} />
+    </DeploymentServiceCopiesScope>
+  </BareSectionContent>;
+}
 
 const SERVICE_AGENT_ACTIONS = { agentActions: 'withDefault' } as const;
 
@@ -325,6 +366,9 @@ function MachineServicePresent(props: Readonly<{
       </MachineTabSubHead>
       <ItemGroup surface="none" header="none" testID="machine-service-state">
         {props.stale}
+        {environmentId && header?.manage && service.deployment ? <MachineDeploymentServiceCopies key={environmentId}
+          serverId={props.serverId} projectSourceId={header.projectSourceId} environmentId={environmentId}
+          machineId={props.machineId} offline={props.offline} service={service} active={props.active} /> : null}
         {investigateSubject && investigation.showOutcome && investigation.outcome ? <InvestigationOutcomeBanner
           outcome={investigation.outcome} serverId={props.serverId} testID="machine-service-investigate"
           onChoosePlacement={investigation.investigateWithPlacement} pending={investigation.pending}

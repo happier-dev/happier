@@ -158,6 +158,21 @@ describe('Environment update single-service definition edit', () => {
     }
   });
 
+  it('refuses copies for an unconfigured repository without publishing a definition', async () => {
+    const { detail, created, updates, deps } = await createServiceEditHarness('plain');
+    detail.content.definition = { kind: 'repository', ref: 'main' };
+    const result = await deps.deploymentAction!('deployments.environments.update', {
+      serverId: 'home', environmentId: detail.environment.id, expectedRevision: detail.environment.revision,
+      contentArtifactId: detail.environment.contentArtifactId,
+      contentHeaderVersion: detail.environment.contentHeaderVersion,
+      contentBodyVersion: detail.environment.contentBodyVersion,
+      patch: { serviceEdit: { service: 'web', change: { kind: 'copiesPerComputer', copies: 4 } } },
+    }, {});
+    expect(result).toMatchObject({ ok: false, error: 'deployment_invalid' });
+    expect(created.size).toBe(0);
+    expect(updates).toHaveLength(0);
+  });
+
   it.each(['plain', 'e2ee'] as const)('merges postgresSharedPreloadLibraries into the stored Compose service at matching expectedRevision (%s)', async mode => {
     const { detail, created, updates, artifacts, host, deps } = await createServiceEditHarness(mode, 4);
     const result = await deps.deploymentAction!('deployments.environments.update', {

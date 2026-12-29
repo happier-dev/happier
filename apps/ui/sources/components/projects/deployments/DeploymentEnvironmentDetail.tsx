@@ -102,6 +102,7 @@ import { Typography } from '@/constants/Typography';
 import type { DeploymentContentV1, DeploymentReceiptFailureV1, DeploymentSourceMethodV1, DeploymentStepV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 
+import { DeploymentServiceCopies, DeploymentServiceCopiesScope, type DeploymentServiceCopiesScopeProps } from './DeploymentServiceCopies';
 import {
   deploymentActorIsViewer,
   deploymentActorLabel,
@@ -2034,6 +2035,17 @@ export const DeploymentEnvironmentDetail = React.memo(
                     restart={!canDeploy || machineOnline === false ? null : props.restart ?? null}
                     review={review}
                     list={machineServicesList}
+                    copies={!previewActions || !detail.environment.capabilities.manage || !activeId
+                      || runtime?.targetKind !== 'ownServer' || !detail.content ? null : {
+                        environment: detail.environment, definition: detail.content.definition, dataServices: detail.content.template?.data,
+                        serverId: props.serverId, accountId: props.accountId,
+                        machines: runtime.members.filter(member => member.state === 'active')
+                          .map(member => ({ id: member.machineId, name: machineName(member.machineId) })),
+                        active: props.demand.mounted && props.demand.visible,
+                        ...(singleHostMachineId ? { local: { machineId: singleHostMachineId, rows: machineServicesList.rows,
+                          offline: machineOnline === false } } : {}),
+                        apply: previewActions.setServiceCopies, requestApproval: review.requestResult ?? (registration => review.request(registration.artifactId)), refresh: environment.refresh,
+                      }}
                     onOpenLogs={logsOffered ? openLogs : null}
                     connections={connections}
                     map={mapOffered && servicesView === 'map' ? {
@@ -2402,6 +2414,7 @@ export type DeploymentReviewHandle = Readonly<{
   /** The approval still waiting on a decision, if any. */
   pendingId: string | null;
   request: (artifactId: string) => void;
+  requestResult?: (registration: import('@/components/approvals/actionApprovalContinuation').ActionApprovalContinuation) => void;
   open: () => void;
   /** Shared with every press and modal sheet; the page owns destination navigation. */
   openRecovery?: (destination: DeploymentFailureRecoveryDestinationV1, at?: DeploymentRecoveryTarget) => void;
@@ -3297,6 +3310,7 @@ function EnvironmentServiceRows(
     restart: ReturnType<typeof createDeploymentActions>['restart'] | null;
     review: DeploymentReviewHandle;
     list: ReturnType<typeof useMachineServicesList>;
+    copies: Omit<DeploymentServiceCopiesScopeProps, 'children'> | null;
     /** Opens the Logs companion on this service (P11); null where it has nothing to show. */
     onOpenLogs: ((service: string) => void) | null;
     /** Declared Environment connections; a row names only the edges that name its service. */
@@ -3410,8 +3424,10 @@ function EnvironmentServiceRows(
       ...(command ? [{ id: 'command', label: t('machineServices.control.runCommand') }] : []),
       ...(machine ? [{ id: 'machine', label: t('projects.deployments.overviewStatus.openOnMachine', { machine: props.machineName }) }] : []),
     ];
-    if (secondaryActions.length === 0) return NO_SERVICE_ROW_ACTIONS;
-    return { secondaryActions, onSecondaryAction: (id: string) => {
+    const copies = props.copies
+      ? { accessory: <DeploymentServiceCopies service={service.name} />, accessoryWraps: true } : NO_SERVICE_ROW_ACTIONS;
+    if (secondaryActions.length === 0) return copies;
+    return { ...copies, secondaryActions, onSecondaryAction: (id: string) => {
       if (id === 'logs') props.onOpenLogs?.(service.name);
       else if (id === 'restart') void restartService(item);
       else if (id === 'machine') machine?.();
@@ -3424,7 +3440,7 @@ function EnvironmentServiceRows(
     } };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bulkRestarting, canRestart, canRunCommand, restartService, openOnMachine, props.onOpenLogs, props.machineId, props.machineName, props.serverId,
-    props.place]);
+    props.place, props.copies]);
   /** A service on the map: its name and state as its row says them; a database opens its own page. */
   const mapService = (name: string, database: DeploymentConnection | null): ConnectionMapNode => {
     const item = items.find((candidate) => candidate.service.name === name)!;
@@ -3438,7 +3454,7 @@ function EnvironmentServiceRows(
       onPress: database && map?.onOpenDatabase ? () => map.onOpenDatabase?.(name) : openOnMachine(item),
     };
   };
-  return (
+  const content = (
     <>
       {props.map ? <BareSectionContent>
         {/* A service's state word is the machine list's own, drawn in the shared kit. */}
@@ -3495,6 +3511,9 @@ function EnvironmentServiceRows(
       ))}
     </>
   );
+  return props.copies && !props.map
+    ? <DeploymentServiceCopiesScope {...props.copies}>{content}</DeploymentServiceCopiesScope>
+    : content;
 }
 
 const serviceItemKey = (item: EnvironmentServiceItem) => item.service.name;

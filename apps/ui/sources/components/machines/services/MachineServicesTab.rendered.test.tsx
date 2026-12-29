@@ -19,9 +19,10 @@ import type { PluginUiHostReadReferenceV1 } from '@happier-dev/protocol/plugins/
 import { resolvePluginUiHostReadActionIdV1 } from '@happier-dev/protocol/plugins/ui/subscriptions';
 import { readSessionInputForgeEvidenceAttachmentV1 } from '@happier-dev/protocol/sessions/messages/sessionInputForgeEvidenceV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
-import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
+import { DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 
 import { createDeferred, createMachineFixture, flattenTestStyle, flushHookEffects, renderHook, renderScreen, standardCleanup, reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit';
@@ -1757,6 +1758,87 @@ describe('MachineServicesTab rendered production wiring', () => {
             const headText = head?.findAll(node => typeof node.children?.[0] === 'string').map(node => node.children.join('')).join(' ');
             expect(headText).toContain('Railpack production · Railpack');
         });
+    });
+
+    it('shows and applies wanted copies on a deployed service page only with Environment Manage', async () => {
+        const base = createDeploymentEnvironmentDetailV1();
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const inputs: unknown[] = [];
+        for (const manage of [true, false]) {
+            const environmentId = manage ? 'copies-managed' : 'copies-viewed';
+            const environment = createDeploymentEnvironmentHeaderV1({ ...base.environment, id: environmentId,
+                serverId: serverIdentityId, controllerMachineId: machineId, owner: { kind: 'account', accountId },
+                contentArtifactId: environmentId + '-content', capabilities: { ...base.environment.capabilities, manage } });
+            const runtime = createDeploymentTargetLinkHeaderV1({
+                environmentId, contentArtifactId: environmentId + '-target', machines: [machineId],
+                members: [{ machineId, installationId: 'installation', state: 'active' }],
+            });
+            const content = { ...base.content, name: 'Copies production',
+                definition: { kind: 'repository', ref: 'main', compose: { path: 'compose.yaml',
+                    profiles: [], services: ['web'], copiesPerComputer: [{ service: 'web', copies: 2 }] } } };
+            const writer = await captureLazyActionAccountContext(serverId);
+            try {
+                for (const [artifactId, kind, body] of [
+                    [environment.contentArtifactId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, content],
+                    [runtime.contentArtifactId, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, base.targetLinks[0]!.content],
+                ] as const) {
+                    await writer.createArtifactDocument({ artifactId, header: { kind, title: content.name },
+                        body: JSON.stringify(body) });
+                }
+            } finally { writer.dispose(); }
+            homes.answer(serverId, '/v1/deployments/environments', { body: { ok: true, items: [environment], nextCursor: null } });
+            homes.answer(serverId, `/v1/deployments/environments/${environmentId}`, {
+                body: { ok: true, environment, targetLinks: [runtime] },
+            });
+            const row = service('Web', { authority: 'project', lifecyclePurpose: 'deployment',
+                serviceId: environmentId + '/web', environmentId, configuration: { replicas: 1, ports: [] }, runningCopies: 1,
+                deployment: { deploymentId: runtime.activeDeploymentId!, installationId: 'installation', service: {
+                    kind: 'deployment', machineId, environmentId, environmentInstanceId: environmentId,
+                    composeService: 'web', serviceId: environmentId + '/web',
+                } } });
+            answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] }));
+            machineTransport.rpc.mockImplementation(async () => ({ kind: 'service', service: row }));
+            if (manage) await answerExternalActionAccountForHome(homes, serverId, {
+                actionId: DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1, machineId, installationId: 'installation',
+                tokenEpoch: 0, requesterInvocation: 'required', execute: input => {
+                    inputs.push(input);
+                    return { ok: true, revision: environment.revision + 1,
+                        members: [{ machineId, installationId: 'installation', state: 'applied', running: 3 }] };
+                },
+            });
+
+            const { screen } = await mount({ params: { id: 'services', page: 'service', service: row.serviceId } });
+            try {
+                await vi.waitFor(() => {
+                    const head = screen.findHostByTestId('machine-service-head');
+                    expect(head && textOf(head)).toContain(content.name);
+                });
+                const control = 'deployment-service-copies-web';
+                if (!manage) {
+                    expect(screen.findHostByTestId(control)).toBeNull();
+                    continue;
+                }
+                await vi.waitFor(() => {
+                    const field = screen.findHostByTestId(control);
+                    expect(field && textOf(field)).toContain('1 of 2 running');
+                });
+                await screen.pressByTestIdAsync('deployment-copies-stepper-web.increment');
+                expect(inputs).toEqual([]);
+                vi.mocked(Modal.confirm).mockImplementationOnce(async () => {
+                    expect(inputs).toEqual([]);
+                    return true;
+                });
+                await screen.pressByTestIdAsync('deployment-copies-apply-web');
+                await vi.waitFor(() => expect({
+                    inputs, control: textOf(screen.findHostByTestId(control)!),
+                }).toMatchObject({
+                    inputs: [{ serverId: serverIdentityId, environmentId, service: 'web', copies: 3, expectedRevision: environment.revision }],
+                    control: expect.stringContaining('1 of 3 running'),
+                }));
+            } finally { await screen.unmount(); }
+        }
+        expect(inputs).toHaveLength(1);
     });
 
     it('qualifies a retained service detail when its pushed list refresh fails', async () => {

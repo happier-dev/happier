@@ -647,14 +647,17 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
     ensureNetworks(model, project);
     const incarnation = state.recreateContainerIds ? '/up-' + (state.incarnation = (state.incarnation || 0) + 1) : '';
     const retainedVolumeMounts = state.retainContainersForVolumeNameOnlyChanges === true;
-    const selected = retainedVolumeMounts && args.includes('--no-deps') ? args.slice(args.indexOf('--pull') + 2) : undefined;
+    const scaleIndex = args.indexOf('--scale');
+    const scale = scaleIndex < 0 ? undefined : args[scaleIndex + 1].split('=');
+    const selected = scale ? [args.at(-1)]
+        : retainedVolumeMounts && args.includes('--no-deps') ? args.slice(args.indexOf('--pull') + 2) : undefined;
     state.containers = [...state.containers.filter(row => row.Config.Labels['com.docker.compose.project'] !== project
         || selected && !selected.includes(row.Config.Labels['com.docker.compose.service'])),
         ...Object.entries(model.services).flatMap(([service, definition]) => {
         if (selected && !selected.includes(service)) return [];
         const image = imageFor(definition.image);
         if (!image || definition.build !== undefined || definition.pull_policy !== 'never') throw new Error('fixture_unpinned_image');
-        return Array.from({ length: definition.deploy?.replicas ?? 1 }, (_, replica) => {
+        return Array.from({ length: service === scale?.[0] ? Number(scale[1]) : definition.scale ?? definition.deploy?.replicas ?? 1 }, (_, replica) => {
             const volumeIdentity = (definition.volumes || []).filter(mount => mount.type === 'volume')
                 .map(mount => model.volumes[mount.source].name).join('/');
             const id = hash(project + '/' + service + '/' + definition.image + (replica ? '/'+replica : '') + volumeIdentity
@@ -666,7 +669,8 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
                 && row.Config.Labels['com.docker.compose.container-number'] === String(replica + 1));
             // Compose v5.6 retains a container when only the top-level volume
             // name changes, unless recreation is explicit.
-            const retained = retainedVolumeMounts && (!args.includes('--force-recreate') || state.retainStaleVolumeBinding === volumeIdentity)
+            const retained = args.includes('--no-recreate') ? replaced
+                : retainedVolumeMounts && (!args.includes('--force-recreate') || state.retainStaleVolumeBinding === volumeIdentity)
                 ? state.containers.find(row =>
                 row.Config.Labels['com.docker.compose.project'] === project
                 && row.Config.Labels['com.docker.compose.service'] === service

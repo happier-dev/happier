@@ -1,6 +1,10 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 
+export const DeploymentServiceCopiesUnavailableV1Schema = lazyZodSchema(() =>
+  z.enum(['container_name', 'host_network', 'fixed_host_port', 'writable_volume', 'database']));
+export type DeploymentServiceCopiesUnavailableV1 = z.infer<typeof DeploymentServiceCopiesUnavailableV1Schema>;
+
 const scalar = lazyZodSchema(() => z.nullable(z.union([z.string(), z.number()])));
 
 /** Same redacted structural configuration consumed by deployment review and service detail. */
@@ -8,6 +12,7 @@ export const DeploymentReviewServiceV1Schema = lazyZodSchema(() => z.strictObjec
   name: z.string(),
   replicas: scalar,
   replicasFromEnvironment: z.optional(z.literal(true)),
+  copiesUnavailable: z.optional(DeploymentServiceCopiesUnavailableV1Schema),
   resources: z.strictObject({ cpus: scalar, memory: scalar }),
   restartPolicy: z.nullable(z.string()),
   healthcheck: z.enum(['configured', 'absent']),
@@ -35,6 +40,7 @@ export const MachineServiceObservedAccountingV1Schema = lazyZodSchema(() => z.st
 /** The existing capture's facts; unavailable retains its last admitted observation. */
 export const MachineServiceNativeRuntimeFactsV1Schema = lazyZodSchema(() => z.strictObject({
   configuration: z.nullable(DeploymentReviewServiceV1Schema),
+  runningCopies: z.optional(z.number().check(z.int(), z.nonnegative())),
   /** Redacted effective Docker configuration, per immutable container; environment values never cross this boundary. */
   configurationDetails: z.optional(z.array(z.strictObject({
     nativeResourceId: z.string(),

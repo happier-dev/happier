@@ -4,6 +4,7 @@ import { DeploymentEnvironmentGetInputV1Schema, DeploymentReceiptGetInputV1Schem
     DeploymentDomainListInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentChildRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRoutingV1';
 import type { DeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
+import { readAdmittedDeploymentReadScopeInTx } from '@/app/deployments/deploymentReadAuthorization';
 import { readMemberDeploymentDomainContentInTx } from '@/app/deployments/deploymentDomainService';
 import { getDeploymentTargetLinkLineageV1 } from '@happier-dev/deployments/contracts/v1';
 import { EnvironmentSecretLaunchAdmissionInputV1Schema } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
@@ -68,6 +69,45 @@ export async function readDeploymentChildHttpPurposeInTx(tx: Tx, routing: Deploy
             && machine !== undefined && unwrapManagedMachineReadV1(machine).id === routing.managedId
             && sameStrictJsonValue(proof.body, input)
             && (proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, input));
+    }
+    if (routing.kind === 'serviceCopies') {
+        if (!admittedChild || proof.nativeIncumbentSource) return false;
+        const { serverId, environmentId } = routing.input;
+        const { targetLinkId, deploymentId } = routing;
+        if (method === 'POST' && proof.path === `/v1/deployments/environments/${encodeURIComponent(environmentId)}/secret-launch-admission`) {
+            const parsed = EnvironmentSecretLaunchAdmissionInputV1Schema.safeParse(proof.body);
+            if (!parsed.success) return false;
+            const body = parsed.data;
+            return body.serverId === serverId && body.environmentId === environmentId && body.targetLinkId === targetLinkId
+                && body.machineId === routing.machineId && body.installationId === routing.installationId
+                && body.materialization.kind === 'deployment' && body.materialization.deploymentId === deploymentId
+                && (proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, body));
+        }
+        if (method !== 'GET' || proof.body !== undefined) return false;
+        if (isAccountEncryptionCurrentnessHttpRead(proof) || proof.path === '/v1/features/authenticated') return true;
+        const scope = await readAdmittedDeploymentReadScopeInTx(tx, { environmentId, targetLinkId, deploymentId });
+        if (!scope) return false;
+        const artifactId = readArtifactId(proof.path);
+        if (artifactId) {
+            if (proof.routeInput !== undefined && !sameStrictJsonValue(proof.routeInput, { id: artifactId })) return false;
+            const content = scope.artifactContents.find(reference => reference.contentArtifactId === artifactId)
+                ?? await readMemberDeploymentDomainContentInTx(tx, { environmentId, targetLinkId, artifactId,
+                    machineId: routing.machineId, installationId: routing.installationId });
+            return content ? { artifactContentReference: content } : false;
+        }
+        const metadata = { serverId, environmentId };
+        if (matchesDeclaredRead(deploymentActionIds.DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, metadata)
+            && (proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, metadata))) {
+            return { metadataRead: { environmentId, contentCustody: true } };
+        }
+        const receipt = { ...metadata, deploymentId };
+        if (matchesDeclaredRead(deploymentActionIds.DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, receipt)
+            && (proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, receipt))) {
+            return { metadataRead: { environmentId, deploymentId, contentCustody: true } };
+        }
+        const list = DeploymentDomainListInputV1Schema.safeParse(proof.routeInput);
+        return list.success && list.data.serverId === serverId && list.data.environmentId === environmentId
+            && matchesDeclaredRead(deploymentActionIds.DEPLOYMENT_DOMAIN_LIST_ACTION_ID_V1, list.data);
     }
     if (routing.kind === 'dataRole') {
         if (method !== 'GET' || proof.body !== undefined || proof.nativeIncumbentSource) return false;

@@ -74,6 +74,10 @@ export { DEPLOYMENT_BACKUP_ACTION_IDS_V1, isDeploymentBackupActionIdV1, type Dep
   DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1, DEPLOYMENT_BACKUP_INVENTORY_ACTION_ID_V1, DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1,
   DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1, DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1, DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1,
 } from './deploymentActionIdsV1.js';
+import { DeploymentServiceCopiesInputV1Schema, DeploymentServiceCopiesResultV1Schema } from './deploymentServiceCopiesV1.js';
+import { DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1 } from './deploymentActionIdsV1.js';
+
+export { DeploymentServiceCopiesInputV1Schema, DeploymentServiceCopiesResultV1Schema, type DeploymentServiceCopiesInputV1 } from './deploymentServiceCopiesV1.js';
 import { DeploymentRestartInputV1Schema } from './deploymentRestartV1.js';
 import { MachineServiceControlResultV1Schema } from '../actions/specs/machine/services.js';
 export { DeploymentRestartInputV1Schema, type DeploymentRestartInputV1 } from './deploymentRestartV1.js';
@@ -1304,6 +1308,7 @@ export const DeploymentActionInputSchemasV1 = lazyDefinition(() => ({
   'deployments.environments.delete': DeploymentEnvironmentDeleteInputV1Schema,
   'deployments.deploy': DeploymentDeployActionInputV1Schema,
   'deployments.rollback': DeploymentRollbackActionInputV1Schema,
+  [DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1]: DeploymentServiceCopiesInputV1Schema,
   'deployments.restart': DeploymentRestartInputV1Schema,
   'deployments.backups.restore': DeploymentBackupRestoreInputV1Schema,
   'deployments.teardown': DeploymentTeardownActionInputV1Schema,
@@ -1383,6 +1388,7 @@ export const DeploymentActionOutputSchemasV1 = lazyDefinition(() => ({
   'deployments.environments.delete': DeploymentEnvironmentDeleteResultV1Schema,
   'deployments.deploy': DeploymentReceiptResultV1Schema,
   'deployments.rollback': DeploymentReceiptResultV1Schema,
+  [DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1]: DeploymentServiceCopiesResultV1Schema,
   'deployments.restart': MachineServiceControlResultV1Schema,
   'deployments.backups.restore': DeploymentBackupRestoreResultV1Schema,
   'deployments.teardown': DeploymentTeardownResultV1Schema,

@@ -77,6 +77,7 @@ export function createNativeComposeGenerationProof(input: Readonly<{
             proveImage(reference: string, image: DeploymentImageV1): Promise<unknown>; signal?: AbortSignal;
             /** Losing-generation identity for witnessed retirement, never readiness. */
             purpose?: 'retire';
+            allowReplicaDrift?: boolean;
             /** Restore preserves services the admitted native observation found stopped. */
             stoppedServices?: readonly string[];
             reboundVolume?: Readonly<{ physicalName: string; targetsByService: ReadonlyMap<string, readonly string[]> }>;
@@ -158,7 +159,7 @@ export function createNativeComposeGenerationProof(input: Readonly<{
                 const definition = record(current.model.services) ? current.model.services[service] : undefined;
                 const deploy = record(definition) && record(definition.deploy) ? definition.deploy : undefined;
                 const count = record(definition) ? definition.scale ?? deploy?.replicas ?? 1 : undefined;
-                if (containers.length !== count) return refuse('deployment_generation_unavailable');
+                if (!current.allowReplicaDrift && containers.length !== count) return refuse('deployment_generation_unavailable');
                 return { service, stopGracePeriodSeconds: record(containers[0]!.Config)
                     && typeof containers[0]!.Config.StopTimeout === 'number' ? containers[0]!.Config.StopTimeout : undefined,
                     replicas: containers.map(row => {
@@ -167,7 +168,19 @@ export function createNativeComposeGenerationProof(input: Readonly<{
                         return { id: row.Id, name: nativeComposeContainerDnsName(row.Id, row.Name.slice(1)), networks: Object.keys(row.NetworkSettings.Networks) };
                     }) };
             });
-            return { serviceNativeIds, serviceContainerImages, health, notStarted: [...notStarted], routingServices, ownedNetworkIds, mountedVolumeNames };
+            const numberedIds = (service: string): readonly string[] => {
+                const numbered = (byService.get(service) ?? []).map(row => {
+                    const config = record(row.Config) && record(row.Config.Labels) ? row.Config.Labels : {};
+                    const label = config['com.docker.compose.container-number'];
+                    if (typeof label !== 'string' || !/^[1-9][0-9]*$/u.test(label) || !Number.isSafeInteger(Number(label))) {
+                        return refuse('deployment_generation_unavailable');
+                    }
+                    return { id: row.Id, number: Number(label) };
+                });
+                if (new Set(numbered.map(row => row.number)).size !== numbered.length) return refuse('deployment_generation_unavailable');
+                return numbered.sort((a, b) => a.number - b.number).map(row => row.id);
+            };
+            return { serviceNativeIds, serviceContainerImages, numberedIds, health, notStarted: [...notStarted], routingServices, ownedNetworkIds, mountedVolumeNames };
         },
     };
 }

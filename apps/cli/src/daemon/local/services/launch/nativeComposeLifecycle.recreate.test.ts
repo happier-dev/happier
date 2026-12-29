@@ -15,7 +15,7 @@ import { machineNativeEffectAdmission } from './machineNativeEffectAdmission';
 describe('Environment changed-service recreation', () => {
     // The executable fixture is the Docker/OS boundary. Admission, phase rendering,
     // image archive verification and activation use their real production owners.
-    it.skipIf(process.platform === 'win32')('keeps the unchanged database generation when only the web image changes', async () => {
+    it.skipIf(process.platform === 'win32')('keeps the database generation through a web image change and live copy changes', async () => {
         const root = await mkdtemp(join(tmpdir(), 'happier-compose-recreate-'));
         const captures = new Set<ProjectNativeEffectCaptureForHost>();
         try {
@@ -26,7 +26,7 @@ describe('Environment changed-service recreation', () => {
             const io = createProjectNativeToolchainIoForHost({
                 async resolveTool() { return { executablePath: docker.executablePath, version: 'fixture' }; },
             }).createInvocation({ signal: new AbortController().signal, retainCapture(capture) { captures.add(capture); } });
-            async function activate(deploymentId: string, web: DeploymentImageV1, copiesPerComputer?: number) {
+            async function activate(deploymentId: string, web: DeploymentImageV1, copiesPerComputer?: number, exerciseLiveCopies = false) {
                 const rootPath = join(root, deploymentId);
                 await mkdir(rootPath);
                 const composePath = join(rootPath, 'compose.yaml');
@@ -68,6 +68,43 @@ describe('Environment changed-service recreation', () => {
                     // and native waits do not identify the engine again.
                     expect((await docker.readInvocations()).slice(beforeActivation)
                         .filter(invocation => invocation.args.includes('info'))).toHaveLength(0);
+                    if (exerciseLiveCopies) {
+                        const db = activated.nativeIdsForService('db');
+                        const first = activated.nativeIdsForService('web')[0];
+                        const switches: Array<{ before: readonly string[]; upstreams: readonly string[] }> = [];
+                        const changeCopies = (copies: number) => machineNativeEffectAdmission.run({
+                            operation: { operationId: `copies-${copies}`, kind: 'deployments.services.copies' },
+                            keys: rendered.keys,
+                        }, context => project.setServiceCopies({ render: rendered, context, service: 'web', copies, routes: {
+                            async switch({ candidate }) {
+                                const before = (await docker.readInvocations()).filter(call => call.args.includes('--scale')).map(call => call.args[call.args.indexOf('--scale') + 1]!);
+                                switches.push({ before, upstreams: candidate.services.find(service => service.service === 'web')!.replicas.map(replica => replica.id) });
+                                return { kind: 'switched' };
+                            },
+                        } }));
+                        expect(await changeCopies(4)).toBe(4);
+                        const grown = await project.observeActivated({ render: rendered });
+                        expect(grown.kind).toBe('active');
+                        if (grown.kind !== 'active') throw new Error(grown.kind);
+                        const grownWeb = grown.activation.nativeIdsForService('web');
+                        expect(grownWeb).toHaveLength(4);
+                        expect(grownWeb).toContain(first);
+                        expect(grown.activation.nativeIdsForService('db')).toEqual(db);
+                        expect(await changeCopies(1)).toBe(1);
+                        const shrunk = await project.observeActivated({ render: rendered });
+                        expect(shrunk.kind).toBe('active');
+                        if (shrunk.kind !== 'active') throw new Error(shrunk.kind);
+                        expect(shrunk.activation.nativeIdsForService('web')).toEqual([first]);
+                        expect(shrunk.activation.nativeIdsForService('db')).toEqual(db);
+                        expect(switches).toEqual([
+                            { before: ['web=4'], upstreams: grownWeb },
+                            { before: ['web=4'], upstreams: [first] },
+                        ]);
+                        const up = (await docker.readInvocations()).filter(call => call.args.includes('--scale'));
+                        for (const call of up) expect(call.args).toEqual(expect.arrayContaining([
+                            '--no-deps', '--no-recreate', '--no-build', '--pull', 'never', '--wait',
+                        ]));
+                    }
                     expect(await readFile(composePath, 'utf8')).toBe(document);
                     return { web: activated.nativeIdsForService('web'), db: activated.nativeIdsForService('db'),
                         review: rendered.review.services,
@@ -99,6 +136,7 @@ describe('Environment changed-service recreation', () => {
             expect(invocations.filter(invocation => invocation.args.includes('up'))).toHaveLength(3);
             expect(invocations.some(invocation => invocation.args.includes('stop') || invocation.args.includes('down')
                 || invocation.args.includes('--force-recreate') || invocation.args.includes('--no-recreate'))).toBe(false);
+            await activate('deployment-D', webB, 3, true);
         } finally {
             try { await Promise.all([...captures].map(capture => capture.release())); }
             finally { await rm(root, { recursive: true, force: true }); }

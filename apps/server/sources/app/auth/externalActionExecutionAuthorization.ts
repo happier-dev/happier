@@ -130,7 +130,7 @@ import { isDeploymentWorkspaceListHttpPurpose, isDeploymentPreparationHttpPurpos
     readDeploymentEnvironmentContentPreparationHttpPurpose, readDeploymentEnvironmentSetupHttpPurpose,
     readDeploymentDatabaseReadAccessBindingHttpPurpose,
     readDeploymentDatabaseReadAccessCandidateReadHttpPurpose,
-    isDeploymentMoveToRepositoryHttpEffect, readDeploymentMoveToRepositoryHttpPurpose,
+    isDeploymentMoveToRepositoryHttpEffect, readDeploymentMoveToRepositoryHttpPurpose, isDeploymentServiceCopiesRootHttpPurposeInTx,
     readDeclaredDeploymentPreparationHttpRead, readDeploymentPreparationHttpReadPurpose, readDeploymentReferenceHttpPurpose,
     readDeploymentReferenceServiceListInTx,
     isDeploymentCandidateMutationGuardRoute,
@@ -164,7 +164,7 @@ import { isDeploymentActionIdV1,
 import { deploymentOperationForRootActionV1, deploymentChildEffectActionIdForRootV1, isDeploymentDomainChildActionIdV1, isDeploymentBackupActionIdV1 } from '@happier-dev/protocol';
 import { isDeploymentDomainDnsActionIdV1, isDeploymentEnvironmentMetadataReadActionIdV1, isDeploymentApprovalMetadataPreparationActionIdV1, isDeploymentObservationReadActionIdV1, isDeploymentDomainAddActionIdV1,
     isDeploymentDomainMetadataReadActionIdV1, isDeploymentReceiptReadActionIdV1, DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1, DEPLOYMENT_CANCEL_ACTION_ID_V1,
-    DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1,
+    DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1, DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1,
     isDeploymentMembershipActionIdV1, DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1,
     DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1,
     DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_REFERENCE_READ_CHILD_ROLE_V1, DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1,
@@ -2862,7 +2862,7 @@ async function verifyCommon(
             return refuseChildHttp('reviewed_child_read');
         if (packet.externalActionExecution.authorization.token !== proof.authorizationToken) return refuseChildHttp('authorization_token');
         const referenceReview = routing?.kind === 'review' && proof.reviewedChild !== undefined;
-        const admittedReadReceiver = routing && (routing.kind === 'dataRole' || routing.kind === 'domainDns' || routing.kind === 'domainTemporary' || referenceReview)
+        const admittedReadReceiver = routing && (routing.kind === 'dataRole' || routing.kind === 'serviceCopies' || routing.kind === 'domainDns' || routing.kind === 'domainTemporary' || referenceReview)
             ? await db.machine.findUnique({ where: { id: routing.machineId }, select: {
                 accountId: true, installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true } }) : null;
         // The installed receiver spends the source-signed admitted packet. Its
@@ -7316,6 +7316,10 @@ export async function verifyExternalActionDomainExecutionRequest(
             if (!purpose) return refuse('deployment_restore_purpose');
             backupHttpPurpose = purpose;
         }
+    } else if (verified.binding.actionId === DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1) {
+        if (!isAdmittedRootRelay && !readsExecutionMachine
+            && !await isDeploymentServiceCopiesRootHttpPurposeInTx(db, verified.binding, verified.effectActionId, proof))
+            return refuse('deployment_preparation');
     } else if (verified.binding.actionId === 'deployments.restart') {
         // Restart consumes its native handle, not Environment, receipt or Artifact
         // content. Only transport of the exact admitted root/codec remains.

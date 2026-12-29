@@ -1,3 +1,5 @@
+import { DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import type { DeploymentServiceCopiesInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { buildDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readEnvironmentScheduleAuthoring, selectEnvironmentScheduleAuthoring } from '@/components/workflows/triggers/environmentScheduleAuthoring';
@@ -244,6 +246,8 @@ export interface DeploymentActions {
     inspectPlatformTarget(actionId: string, input: Record<string, unknown>, operation?: UiActionOperation): Promise<DeploymentUiInspectPlatformTargetResult>;
     link(input: PreparedLink | DeploymentUiLinkInput, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.targets.link'>>;
     deploy(input: DeploymentUiDeployInput, operation?: UiActionOperation, confirmation?: DeploymentStepConfirmation): Promise<DeploymentActionOutput<'deployments.deploy'>>;
+    setServiceCopies(input: Omit<DeploymentServiceCopiesInputV1, 'serverId'>, operation?: UiActionOperation):
+        Promise<DeploymentActionOutput<typeof DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1>>;
     restart(input: Omit<DeploymentRestartInputV1, 'serverId'>, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.restart'>>;
     promote(input: Omit<DeploymentPromoteIntentInputV1, 'serverId'>, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.promote'>>;
     restore(input: DeploymentUiRestoreInput, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.backups.restore'>>;
@@ -825,6 +829,11 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
             return DeploymentActionOutputSchemasV1['deployments.deploy'].parse(await invoke(
                 'deployments.deploy', { ...input, ...(needsRequestKey ? { requestKey: randomUUID() } : {}),
                     serverId: lifetime.scope.serverId }, operation, confirmation));
+        },
+        async setServiceCopies(input, operation) {
+            assertCurrent();
+            return DeploymentActionOutputSchemasV1[DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1].parse(await invoke(
+                DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1, { ...input, serverId: lifetime.scope.serverId }, operation));
         },
         /** Restart one serving service at the generation the page shows (P1 service row ⋯); no source operands. */
         async restart(input: Omit<DeploymentRestartInputV1, 'serverId'>, operation?: UiActionOperation) {

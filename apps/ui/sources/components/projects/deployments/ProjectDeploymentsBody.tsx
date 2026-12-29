@@ -423,6 +423,10 @@ const ProjectDeploymentsPage = React.memo(
         approval.requestApproval(id);
         router.pushRetainingCurrent(buildApprovalHref(id, props.serverId));
       },
+      requestResult: registration => {
+        approval.requestApproval(registration);
+        router.pushRetainingCurrent(buildApprovalHref(registration.artifactId, props.serverId));
+      },
       open: () => {
         if (approvalId) router.pushRetainingCurrent(buildApprovalHref(approvalId, props.serverId));
       },

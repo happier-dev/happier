@@ -12,6 +12,8 @@ import { normalizeAdmittedHomeServerIdV1 } from '@happier-dev/protocol/actions/e
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { TELEMETRY_FUNNEL_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DeploymentActionInputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { refuseDeploymentAuthorization } from './deploymentAuthorizationFailure';
 
 const refuse = (): never => { throw createActionExecuteFailureError({ ok: false, errorCode: 'action_forbidden', error: 'action_forbidden' }); };
@@ -46,6 +48,18 @@ export function isAdmittedTelemetryFunnelUpdate(context: ActionExecutorContext, 
         && admission.telemetryCollector.serverId === normalizeAdmittedHomeServerIdV1(input.serverId, context)
         && 'patch' in input && !!input.patch && 'telemetryFunnel' in input.patch
         && input.patch.telemetryFunnel !== undefined && Object.keys(input.patch).length === 1;
+}
+
+/** Spend the copies admission on exactly its ordinary Environment settings edit. */
+export function isAdmittedDeploymentServiceCopiesUpdate(context: ActionExecutorContext, input: DeploymentActionInputV1): boolean {
+    const binding = context.externalActionExecutionAuthorization?.binding;
+    const native = binding?.deploymentNativeAdmission;
+    if (binding?.actionId !== DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1 || !native || !('kind' in native) || native.kind !== 'serviceCopies') return false;
+    const update = DeploymentActionInputSchemasV1['deployments.environments.update'].safeParse(input);
+    return update.success && isDeepStrictEqual(update.data, {
+        serverId: update.data.serverId, environmentId: native.environmentId, expectedRevision: native.expectedRevision,
+        patch: { serviceEdit: { service: native.service, change: { kind: 'copiesPerComputer', copies: native.copies } } },
+    }) && normalizeAdmittedHomeServerIdV1(update.data.serverId, context) === binding.serverIdentityId;
 }
 
 /** Consume Home's effective grant, never the role selected by an operation projection. */

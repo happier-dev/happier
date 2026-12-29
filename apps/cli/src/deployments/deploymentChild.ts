@@ -96,6 +96,7 @@ export function createDaemonDeploymentChildExecutor(host: OwnServerDeploymentTar
             if (homeVerifiedChild && !sameStrictJsonValue(homeVerifiedChild, job)) return deploymentAuthorizationFailure('child_root_derivation_refused');
             if (job.input.serverId !== host.serverId || job.machineId !== host.machineId) return failure('target_mismatch');
             await assertCurrent(context);
+            if (job.kind === 'serviceCopies') return await ports.target.setServiceCopies(job, context);
             if (job.kind === 'snapshot') return ports.snapshot ? await ports.snapshot(job, context) : failure('unsupported_action');
             if (job.kind === 'dataRole') return ports.dataRole ? await ports.dataRole(job, context) : failure('unsupported_action');
             if (job.kind === 'domainTemporary') return failure('unsupported_action');

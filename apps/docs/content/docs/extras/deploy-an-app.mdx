@@ -345,6 +345,17 @@ number of copies of a service on each computer. If the Environment has a saved
 copy count for that service, Deploy uses that count and leaves the repository
 file untouched. Review identifies counts set by the Environment.
 
+With **Manage** access to a My server Environment, open the service or its row
+in the Environment and change **Copies**. Select **Apply** to review and save
+the count for each computer. Happier adjusts the serving Compose project using
+the images from the active release. The service shows how many copies are
+running on each computer. A failed or offline computer keeps the wanted count.
+Apply again when it is available, or let the next Deploy apply the saved count.
+
+A database service or a service with a writable volume, host networking, a
+fixed host port, or a fixed container name uses one copy. The Copies control
+shows the reason.
+
 In 0.3 development, a repository without a Compose file can use **Railpack**
 by setting **Build with** to **Automatic**. In **Prepare**, review the detected facts and set
 any needed root, framework, start command or port override. Choose a Linux

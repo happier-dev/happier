@@ -137,6 +137,8 @@ export function isDeploymentBrokerCredentialActionIdV1(id: string): id is Deploy
     return id === DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1 || id === DEPLOYMENT_BROKER_CREDENTIAL_SET_ACTION_ID_V1;
 }
 
+export const DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1 = 'deployments.services.copies';
+
 export const DEPLOYMENT_ACTION_IDS_V1 = [
   DEPLOYMENT_DOMAIN_PAGE_ACTION_ID_V1, DEPLOYMENT_DATA_PAGE_ACTION_ID_V1,
   DEPLOYMENT_DOMAIN_DNS_CREATE_ACTION_ID_V1, DEPLOYMENT_DOMAIN_DNS_VERIFY_ACTION_ID_V1,
@@ -146,7 +148,7 @@ export const DEPLOYMENT_ACTION_IDS_V1 = [
   DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1,
   DEPLOYMENT_TARGET_UNLINK_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_DELETE_ACTION_ID_V1,
   'deployments.promote',
-  'deployments.restart', DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1,
+  'deployments.restart', DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1, DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1,
   DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1,
   ...DEPLOYMENT_BACKUP_ACTION_IDS_V1,
   DEPLOYMENT_TEARDOWN_ACTION_ID_V1,
@@ -251,9 +253,9 @@ export function isDeploymentMembershipActionIdV1(value: string, admission?: Depl
 /** Map native child effects without changing the root's receipt operation. */
 export function deploymentChildEffectActionIdForRootV1(value: string, admission?: DeploymentPreparationAdmissionV1,
   requestedEffectActionId?: string):
-  DeploymentDomainChildActionIdV1 | 'deployments.deploy' | 'deployments.rollback' | 'deployments.promote' | 'deployments.teardown' | 'deployments.bindings.set' | 'deployments.backups.restore' | 'deployments.environments.update' | undefined {
+  DeploymentDomainChildActionIdV1 | 'deployments.deploy' | 'deployments.rollback' | 'deployments.promote' | 'deployments.teardown' | 'deployments.bindings.set' | 'deployments.backups.restore' | 'deployments.environments.update' | typeof DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1 | undefined {
   if (value === 'deployments.environments.update' && requestedEffectActionId === value) return value;
-  if (value === DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1) return value;
+  if (value === DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1 || value === DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1) return value;
   if (value === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1) return value;
   if (isDeploymentDomainChildActionIdV1(value)) return value;
   if ((value === DEPLOYMENT_DEPLOY_ACTION_ID_V1 || isDeploymentPromoteActionIdV1(value))
@@ -288,9 +290,9 @@ export function isDeploymentChildEffectActionIdV1(value: string):
 }
 
 /** Existing deployment roots whose installed controller may derive finite child work. */
-export function isDeploymentChildRootActionIdV1(value: string): value is 'deployments.deploy' | 'deployments.rollback' | 'deployments.promote' | 'deployments.teardown' | 'deployments.bindings.set' | 'deployments.backups.restore' | DeploymentDomainChildActionIdV1;
+export function isDeploymentChildRootActionIdV1(value: string): value is 'deployments.deploy' | 'deployments.rollback' | 'deployments.promote' | 'deployments.teardown' | 'deployments.bindings.set' | 'deployments.backups.restore' | typeof DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1 | DeploymentDomainChildActionIdV1;
 export function isDeploymentChildRootActionIdV1(value: string, admission: DeploymentPreparationAdmissionV1 | undefined):
-  value is 'deployments.deploy' | 'deployments.rollback' | 'deployments.promote' | 'deployments.teardown' | 'deployments.bindings.set' | 'deployments.backups.restore' | 'deployments.templates.instantiate' | 'deployments.environments.create' | DeploymentDomainChildActionIdV1;
+  value is 'deployments.deploy' | 'deployments.rollback' | 'deployments.promote' | 'deployments.teardown' | 'deployments.bindings.set' | 'deployments.backups.restore' | 'deployments.templates.instantiate' | 'deployments.environments.create' | typeof DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1 | DeploymentDomainChildActionIdV1;
 export function isDeploymentChildRootActionIdV1(value: string, admission?: DeploymentPreparationAdmissionV1): boolean {
   return deploymentChildEffectActionIdForRootV1(value, admission) !== undefined;
 }

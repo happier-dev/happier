@@ -1,3 +1,4 @@
+import { readDeploymentSavedServiceCopiesV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { ActionFailureCauseV1Schema, createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectDeploymentFailure, projectDeploymentReceiptFailure } from '@/deployments/deploymentFailure';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -468,6 +469,11 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         }
         const compose = sourceIntent.kind === 'stored' ? { path: 'compose.yaml', ...sourceIntent } : sourceIntent.compose;
         const railpack = sourceIntent.kind === 'repository' ? sourceIntent.railpack : undefined;
+        const copiesPerComputer = request.materialization.kind === 'restoration'
+            ? sourceIntent.kind === 'repository' ? sourceIntent.compose?.copiesPerComputer ?? railpack?.copiesPerComputer
+                : sourceIntent.kind === 'folder' ? sourceIntent.copiesPerComputer : undefined
+            : environment.content.definition.kind !== 'stored' || request.actionId === 'deployments.rollback'
+                ? await readDeploymentSavedServiceCopiesV1(environment.content.definition) : undefined;
         const materializationId = request.materialization.kind === 'review' ? request.materialization.contentArtifactId
             : request.materialization.kind === 'restoration' ? request.materialization.sourceDeploymentId : request.materialization.deploymentId;
         const runtime = await host.runtime.acquire(request, { environment, content, readReferenceEnvironment: host.readEnvironment,
@@ -557,7 +563,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         }
                     },
                     files: [compose.path], profiles: compose.profiles, services: content.services ?? compose.services, sourceKind: sourceIntent.kind,
-                    ...(sourceIntent.kind === 'repository' ? { copiesPerComputer: sourceIntent.compose?.copiesPerComputer } : {}),
+                    databaseServices: environment.content.template?.data?.map(data => data.service),
+                    copiesPerComputer,
                     ...readOwnServerAdoptedComposeIdentity(nativeOrigin, runtime.source.installationId),
                     // Review a new deployment's current policy. Execution and
                     // restoration consume only their exact captured receipt;
@@ -634,6 +641,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         generation: OwnServerDeploymentReceipt; installationId: string;
         copySource?: Readonly<{ environment: OpenedDeploymentEnvironmentDetailV1; targetLinkId: string; receipt: OwnServerDeploymentReceipt }>;
         operationKind?: OwnServerBackupRequestForHost['actionId'] | 'deployments.backups.restore';
+        operationLabel?: string;
         operationId?: string;
         servingReleaseAccess?: 'existingContainers' | 'createsContainers';
         backupDelivery?: ReturnType<typeof readEnvironmentAlertDeliveryForHost>;
@@ -647,6 +655,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         runtime: OwnServerDeploymentRuntimeAcquisition;
         readActivation(): DeploymentRestoreActivationReferenceV1;
         recordActivation(): Promise<void>;
+        refreshObservation(): Promise<void>;
         createBackupInput(operands: Pick<OwnServerNativeRestoreInput, 'execEnv' | 'readAccess'>,
             preparedRuntimeImage?: ReturnType<NativeComposeEnvironmentProject['prepareResticRuntime']>): Promise<OwnServerNativeRestoreInput>;
         prepareResticRuntime(): ReturnType<NativeComposeEnvironmentProject['prepareResticRuntime']>;
@@ -706,6 +715,18 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     preparation: { ...recovery.runtime.secrets, environmentId: environment.environment.id,
                         machineId: host.machineId, installationId: input.installationId,
                         bindings: environment.content.bindings, assertCurrent: recovery.assertCurrent, useRecordedRuntimeVariables: true } });
+                const appliedServiceExports = generationBasis.ownServer?.serviceExports;
+                async function publishObservation(project: NativeComposeActivatedProject, render: NativeComposeProjectRender) {
+                    const handles = await produceEnvironmentProjectServices({ owner: recovery.runtime.projectManagedServices,
+                        serverId: recovery.homeServerIdentityId, release: recovery.source, specIdentity: generation.deployment.id,
+                        appliedServiceExports,
+                        signal: readSignal(), isCurrent: () => project.isCurrent(),
+                        nativeEffects: { keys: render.keys, settleNative: recovery.project.settleNative },
+                        io: recovery.runtime.nativeIo, project });
+                    recovery.runtime.retainServiceReferences?.(handles, render.keys);
+                    observeServices({ environment, receipt: generation, deploymentId: generation.deployment.id, runtime: recovery.runtime,
+                        homeServerIdentityId: recovery.homeServerIdentityId, handles, installationId: input.installationId });
+                }
                 const native = { project, render, activation: currentActivation, context, io: recovery.runtime.nativeIo, onExpectedDownServicesChanged,
                     images: input.generation.content.images,
                     retainSource: () => recovery.source.commit(),
@@ -725,15 +746,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                                 ownServer: { ...generation.content.ownServer, approvedInputBasis: generationBasis,
                                     sources: replaceOwnServerDeploymentSource(generation.content.ownServer?.sources, source) } },
                             actionContext, host.writeTransition);
-                        const handles = await produceEnvironmentProjectServices({ owner: recovery.runtime.projectManagedServices,
-                            serverId: recovery.homeServerIdentityId, release: recovery.source, specIdentity: generation.deployment.id,
-                            appliedServiceExports: generationBasis.ownServer?.serviceExports,
-                            signal: readSignal(), isCurrent: () => activated.project.isCurrent(),
-                            nativeEffects: { keys: activated.render.keys, settleNative: project.settleNative },
-                            io: recovery.runtime.nativeIo, project: activated.project });
-                        recovery.runtime.retainServiceReferences?.(handles, activated.render.keys);
-                        observeServices({ environment, receipt: generation, deploymentId: generation.deployment.id, runtime: recovery.runtime,
-                            homeServerIdentityId: recovery.homeServerIdentityId, handles, installationId: input.installationId });
+                        await publishObservation(activated.project, activated.render);
                     },
                     readDatabaseUsername: (service: string) => readDatabaseUsername(service).catch((error: unknown) => {
                         throw servingVariablesError(error, changedVariables);
@@ -767,6 +780,13 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         onStopPending: () => input.onStopPending?.() };
                 };
                 return effect({ native, createInput, runtime: recovery.runtime,
+                    async refreshObservation() {
+                        const observed = await project.observeActivated({ render, signal: readSignal(), purpose: 'retire' });
+                        if (observed.kind === 'active') {
+                            await recovery.source.commit();
+                            await publishObservation(observed.activation, render);
+                        }
+                    },
                     readActivation: () => ({ deploymentId: generation.deployment.id, revision: generation.deployment.revision }),
                     async recordActivation() {
                         generation = await publishOwnServerDeploymentReceiptContentForHost(generation,
@@ -788,7 +808,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             const operationId = input.operationId ?? input.request.context.operationAcceptance?.operationId;
             if (!operationId) refuse('operation_unavailable');
             const keys = resolveNativeBackupProjectKeys(input.operationKind, render.keys);
-            return await machineNativeEffectAdmission.run({ operation: { operationId, kind: input.operationKind ?? 'deployments.backups.restore',
+            return await machineNativeEffectAdmission.run({ operation: { operationId, kind: input.operationLabel ?? input.operationKind ?? 'deployments.backups.restore',
                 signal: input.snapshot.signal }, keys, settleNative: project.settleNative }, run);
         } finally {
             await settleCleanup('Restore copy-source secret release', () => copySecrets?.release?.());
@@ -800,6 +820,45 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             await settleCleanup('Restore recovery source abort', () => recovery.source.abort());
             await settleCleanup('Restore recovery runtime release', () => recovery.releaseRuntime());
         }
+    }
+
+    async function setServiceCopies(job: import('@happier-dev/protocol').DeploymentServiceCopiesChildRpcV1, context: ActionExecutorContext) {
+        const { environmentId, service, copies } = job.input;
+        const addresses = { serverId: job.input.serverId, environmentId, targetLinkId: job.targetLinkId };
+        const snapshot = await readEnvironmentSnapshot({ input: addresses, context }, undefined);
+        const member = snapshot.link.members.find(row => row.machineId === job.machineId && row.installationId === job.installationId);
+        if (snapshot.link.targetKind !== 'ownServer' || member?.state !== 'active'
+            || snapshot.link.activeDeploymentId !== job.deploymentId) {
+            refuse('deployment_conflict');
+        }
+        const generation = await host.readReceipt({ environmentId, deploymentId: job.deploymentId, context });
+        const request: OwnServerDeploymentRuntimeRequest = { actionId: 'deployments.rollback', context,
+            input: { ...addresses, expectedRevision: snapshot.environment.environment.revision,
+                expectedTargetLinkRevision: snapshot.link.revision, requestKey: job.actionOperationId,
+                deploymentId: job.deploymentId, contentArtifactId: generation.deployment.contentArtifactId,
+                contentHeaderVersion: generation.deployment.contentHeaderVersion,
+                contentBodyVersion: generation.deployment.contentBodyVersion },
+            materialization: { kind: 'restoration', deploymentId: job.deploymentId, sourceDeploymentId: job.deploymentId } };
+        return withNativeRestoreRuntime({ request, snapshot: { ...snapshot, content: generation.content, deployment: generation.deployment },
+            generation, installationId: job.installationId, operationLabel: job.actionId,
+            operationId: job.actionOperationId, servingReleaseAccess: 'createsContainers' }, async ({ native, refreshObservation }) => {
+            const signal = native.context.operation.signal ?? snapshot.signal;
+            const docker = await native.project.readNativeDocker({ render: native.render, signal });
+            try {
+                const routes = await host.readStartFirstRoutes?.(request, { docker, installationId: job.installationId,
+                    affectedServices: [service], context: native.context, signal });
+                try {
+                    const running = await native.project.setServiceCopies({
+                        render: native.render, context: native.context, service, copies, routes, signal,
+                    });
+                    return { running };
+                } finally {
+                    await settleCleanup('Observe running service copies', refreshObservation);
+                }
+            } finally {
+                await settleCleanup('Service copies Docker port release', () => docker.dispose());
+            }
+        });
     }
 
     async function backup(request: OwnServerBackupRequestForHost) {
@@ -2335,5 +2394,5 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             } : result;
         } catch (error) { return failure(failureCode(error, request.context.signal?.aborted === true), error); }
     }
-    return Object.freeze({ review, execute, reviewMember, executeMember, stageMember, retain, restore, backup });
+    return Object.freeze({ review, execute, reviewMember, executeMember, stageMember, retain, restore, backup, setServiceCopies });
 }

@@ -2,6 +2,8 @@ import { projectNativeComposeContainers, resolveNativeComposeCandidateProjectNam
 import { projectNativeComposeReview } from '@/workspaces/projectSetup/nativeComposeReview';
 import { isNativeDefinitionRecord as record } from '@/workspaces/projectSetup/nativePackageScripts';
 import { readNativeComposePorts } from './nativeComposePorts';
+import { readNativeComposeEndpointCopiesRefusal } from './nativeComposeStartFirst';
+import { hasNativeComposeWritableVolume } from './nativeComposeStorage';
 import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readPrivateServiceContainerRelayHost } from '@/deployments/targets/ownServer/privateServiceContainerBridge';
 import { logger } from '@/ui/logger';
@@ -53,6 +55,13 @@ function readColdConfiguration(rows: readonly unknown[], target: NativeComposeLo
     const host = first.HostConfig;
     const policy = record(host.RestartPolicy) ? host.RestartPolicy : undefined;
     const healthcheck = record(first.Config.Healthcheck) ? first.Config.Healthcheck : undefined;
+    const mounts = Array.isArray(first.Mounts) ? first.Mounts.filter(record).map(mount => ({
+        type: mount.Type, read_only: mount.RW === false, target: mount.Destination,
+    })) : [];
+    const publishedPorts = Object.values(record(host.PortBindings) ? host.PortBindings : {}).flatMap(bindings =>
+        Array.isArray(bindings) ? bindings.filter(record).map(binding => ({ published: binding.HostPort })) : []);
+    const copiesUnavailable = readNativeComposeEndpointCopiesRefusal({ network_mode: host.NetworkMode, ports: publishedPorts })
+        ?? (hasNativeComposeWritableVolume({ volumes: mounts }) ? 'writable_volume' : undefined);
     // Reuse the warm native structural projector. Cold observations have no
     // activation masking lease, so mount paths remain unknown rather than copied.
     const configuration = projectNativeComposeReview({ services: { [composeService]: {
@@ -60,11 +69,9 @@ function readColdConfiguration(rows: readonly unknown[], target: NativeComposeLo
         cpus: typeof host.NanoCpus === 'number' && host.NanoCpus > 0 ? host.NanoCpus / 1_000_000_000 : undefined,
         mem_limit: typeof host.Memory === 'number' && host.Memory > 0 ? host.Memory : undefined,
         ...(healthcheck ? { healthcheck: { disable: Array.isArray(healthcheck.Test) && healthcheck.Test[0] === 'NONE' } } : {}),
-        volumes: Array.isArray(first.Mounts) ? first.Mounts.filter(record).map(mount => ({
-            type: mount.Type, read_only: mount.RW === false,
-        })) : [],
+        volumes: mounts.map(({ type, read_only }) => ({ type, read_only })),
     } } }, target.sourcePath, value => value).services[0];
-    return configuration ? { ...configuration, ports } : undefined;
+    return configuration ? { ...configuration, ports, ...(copiesUnavailable ? { copiesUnavailable } : {}) } : undefined;
 }
 
 /** Project only the exact relay origin and network IDs, discarding authored

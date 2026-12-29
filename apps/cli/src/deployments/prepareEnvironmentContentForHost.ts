@@ -1,5 +1,5 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { storedDeploymentCodeDefinitionV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
+import { readDeploymentSavedServiceCopiesV1, storedDeploymentCodeDefinitionV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import axios from '@/api/client/credentialAxios';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -31,7 +31,7 @@ import { createDeploymentEnvironmentContentArtifactIdV1,
     isDeploymentEnvironmentUpdateNativeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readHostAdmittedReviewedChildRoleV1, readHostAdmittedReviewedChildV1, readHostReviewedParentV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { MACHINE_SERVICE_ADOPT_ACTION_ID, MACHINE_SERVICE_ADOPT_CREATE_ROLE_V1 } from '@happier-dev/protocol/local/services/actionIdsV1';
-import { isAdmittedTelemetryFunnelUpdate } from './deploymentDefinitionAdmission';
+import { isAdmittedTelemetryFunnelUpdate, isAdmittedDeploymentServiceCopiesUpdate } from './deploymentDefinitionAdmission';
 import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { createSecretRecipientProof } from './secrets/proveSecretRecipient';
@@ -239,18 +239,21 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                     if (!currentReference || definitionInput !== undefined) {
                         return { ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid' };
                     }
-                    if (previousDefinition.kind === 'repository' && previousDefinition.compose
-                        && serviceEditInput.change.kind === 'copiesPerComputer') {
+                    if (previousDefinition.kind !== 'stored' && serviceEditInput.change.kind === 'copiesPerComputer') {
+                        if (previousDefinition.kind === 'repository' && !previousDefinition.compose && !previousDefinition.railpack) {
+                            return { ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid' };
+                        }
                         const { service, change: { copies } } = serviceEditInput;
-                        const compose = previousDefinition.compose;
-                        const counts = compose.copiesPerComputer ?? [];
+                        const counts = await readDeploymentSavedServiceCopiesV1(previousDefinition);
                         const existing = counts.find(entry => entry.service === service);
                         if (existing?.copies !== copies) {
                             const copiesPerComputer = existing
                                 ? counts.map(entry => entry === existing ? { service, copies } : entry)
                                 : [...counts, { service, copies }];
-                            candidate = { ...candidate, content: { ...candidate.content,
-                                definition: { ...previousDefinition, compose: { ...compose, copiesPerComputer } } } };
+                            const definition = previousDefinition.kind === 'folder' ? { ...previousDefinition, copiesPerComputer }
+                                : previousDefinition.compose ? { ...previousDefinition, compose: { ...previousDefinition.compose, copiesPerComputer } }
+                                : { ...previousDefinition, railpack: { ...previousDefinition.railpack, copiesPerComputer } };
+                            candidate = { ...candidate, content: { ...candidate.content, definition } };
                             preparedContent = { input: request.input, environment: loaded.environment };
                         }
                     } else {
@@ -382,14 +385,18 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                 const content = candidate.content;
                 const telemetryFunnelRoot = request.actionId === 'deployments.environments.update'
                     && isAdmittedTelemetryFunnelUpdate(request.context, request.input);
-                if (binding && !telemetryFunnelRoot && (binding.actionId !== request.actionId && child?.actionId !== request.actionId
+                const serviceCopiesRoot = request.actionId === 'deployments.environments.update'
+                    && isAdmittedDeploymentServiceCopiesUpdate(request.context, request.input);
+                if (binding && !telemetryFunnelRoot && !serviceCopiesRoot && (binding.actionId !== request.actionId && child?.actionId !== request.actionId
                     || !isDeploymentEnvironmentUpdateNativeAdmissionV1(native)
                     || native.environmentId !== prepared.input.environmentId)) return { ok: false,
                     errorCode: 'action_forbidden', error: 'action_forbidden (deployment.environment.ingress_admission_missing)',
                     details: { requiredFact: 'admittedEnvironmentIngress' } };
                 const candidateArtifactId = binding && isDeploymentEnvironmentUpdateNativeAdmissionV1(native)
                     ? createDeploymentEnvironmentContentArtifactIdV1({ ...binding, environmentId: native.environmentId })
-                    : binding && telemetryFunnelRoot
+                    : binding && serviceCopiesRoot
+                        ? createDeploymentEnvironmentContentArtifactIdV1({ ...binding, environmentId: prepared.input.environmentId })
+                        : binding && telemetryFunnelRoot
                         ? createDeploymentEnvironmentContentArtifactIdV1({
                             ...binding, actionId: 'deployments.environments.update', environmentId: prepared.input.environmentId,
                         })

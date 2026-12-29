@@ -256,8 +256,12 @@ export async function readEnvironmentSecretLaunchAdmissionInTx(tx: Tx, actorAcco
                 acceptedBuildMachineId: true, acceptedBuildInstallationId: true,
             },
         }) : null;
+    const servingCopies = admittedChild?.routing.kind === 'serviceCopies'
+        && admittedChild.routing.deploymentId === receipt?.id
+        && admittedChild.routing.targetLinkId === link.id
+        && admittedChild.routing.machineId === input.machineId && admittedChild.routing.installationId === input.installationId;
     if ((input.materialization.kind === 'deployment' || copySourceRead)
-        && (!receipt || (copySourceRead ? receipt.id !== admittedBackup?.deploymentId : admittedBackup
+        && (!receipt || (copySourceRead ? receipt.id !== admittedBackup?.deploymentId : admittedBackup || servingCopies
             ? receipt.id !== link.activeDeploymentId || !['succeeded', 'running_unverified'].includes(receipt.state)
             : receipt.cancelRequestedAt || !['queued', 'running'].includes(receipt.state)))) return deploymentFailure('deployment_unavailable');
     const accepted = receipt ? readDeploymentAcceptedExecution(receipt) : null;

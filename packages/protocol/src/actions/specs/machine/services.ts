@@ -43,7 +43,10 @@ export const MachineServiceRowV1Schema = lazyZodSchema(() => z.strictObject({
   /** Sanitized restoration evidence; no executable or native custody is implied. */
   failureCause: z.optional(ActionFailureCauseV1Schema),
   native: z.optional(ManagedServiceNativeStateV1Schema),
-  configuration: z.optional(z.nullable(z.pick(DeploymentReviewServiceV1Schema, { ports: true }))),
+  configuration: z.optional(z.nullable(z.extend(z.pick(DeploymentReviewServiceV1Schema, { ports: true, copiesUnavailable: true }), {
+    replicas: z.optional(DeploymentReviewServiceV1Schema.shape.replicas),
+  }))),
+  runningCopies: MachineServiceNativeRuntimeFactsV1Schema.shape.runningCopies,
   accounting: MachineServiceNativeRuntimeFactsV1Schema.shape.accounting,
   usage: z.optional(z.nullable(z.strictObject({
     sampledAt: z.number().check(z.int(), z.nonnegative()),

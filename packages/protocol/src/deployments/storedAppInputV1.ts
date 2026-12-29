@@ -19,6 +19,7 @@ import { AutomationOccurrenceKeyV1Schema } from '../automations/automationOccurr
 import { ProjectSourceOwnerV1Schema, projectSourceCreateFieldsV1 } from '../projects/sources/projectSourceIdentityV1.js';
 import { WorkspaceManifestRelativePathSchema } from '../workspaces/manifestSchema.js';
 import { DeploymentFolderReviewRevisionV1Schema } from './deploymentFolderReviewRevisionV1.js';
+import { readRecord } from '../inputs/inputRecords.js';
 import { DeploymentTextV1Schema } from './deploymentTextV1.js';
 
 /** Source syntax only; native Compose remains the effective model and merge owner. */
@@ -138,6 +139,7 @@ export const DeploymentRepositoryComposeV1Schema = lazyZodSchema(() => z.extend(
     copiesPerComputer: z.optional(DeploymentServiceCopiesPerComputerV1Schema),
 }));
 export const DeploymentRailpackOverridesV1Schema = lazyZodSchema(() => z.strictObject({
+    copiesPerComputer: z.optional(DeploymentServiceCopiesPerComputerV1Schema),
     root: z.optional(ScmRepositoryContainedSubdirV1Schema),
     framework: z.optional(z.string().check(z.regex(/^[a-z][a-z0-9_-]*$/u))),
     start: z.optional(DeploymentTextV1Schema),
@@ -179,7 +181,22 @@ export const DeploymentFolderDefinitionInputV1Schema = lazyZodSchema(() => z.str
 }));
 export const DeploymentFolderDefinitionV1Schema = lazyZodSchema(() => z.strictObject({
     kind: z.literal('folder'), ...deploymentFolderSelectionV1,
+    copiesPerComputer: z.optional(DeploymentServiceCopiesPerComputerV1Schema),
 }));
+type SavedCopiesDefinition = z.infer<typeof DeploymentStoredDefinitionV1Schema>
+    | DeploymentRepositoryDefinitionV1 | z.infer<typeof DeploymentFolderDefinitionV1Schema>;
+/** Read the explicit Environment preferences; the effective Compose model supplies the other defaults. */
+export async function readDeploymentSavedServiceCopiesV1(definition: SavedCopiesDefinition): Promise<DeploymentServiceCopiesPerComputerV1> {
+    if (definition.kind === 'folder') return definition.copiesPerComputer ?? [];
+    if (definition.kind === 'repository') return definition.compose?.copiesPerComputer ?? definition.railpack?.copiesPerComputer ?? [];
+    const source = await parseDeploymentComposeSourceV1(definition.document);
+    return Object.entries(readRecord(source.services) ?? {}).flatMap(([service, value]) => {
+        const configuration = readRecord(value);
+        const copies = DeploymentCopiesPerComputerV1Schema.safeParse(configuration?.scale ?? readRecord(configuration?.deploy)?.replicas);
+        return copies.success ? [{ service, copies: copies.data }] : [];
+    });
+}
+
 /** A new Environment and a changed one author their repository the same way. */
 export const DeploymentRepositoryDefinitionInputV1Schema = lazyZodSchema(() => z.strictObject({
     from: z.literal('repository'), ref: DeploymentTextV1Schema, compose: z.optional(DeploymentRepositoryComposeV1Schema),

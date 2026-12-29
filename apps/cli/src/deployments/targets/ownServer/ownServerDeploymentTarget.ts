@@ -270,7 +270,9 @@ export type OwnServerDeploymentTargetHostInput = Readonly<{
     reviewMember?(request: OwnServerDeploymentMemberReviewRequest): Promise<OwnServerDeploymentReview>;
     readMemberVersions?(request: OwnServerDeploymentReadContext & Readonly<{ targetLinkId: string }>,
         environment: DeploymentEnvironmentDetailV1): Promise<readonly DeploymentMachineResultV1[]>;
-    readStartFirstRoutes?(request: OwnServerDeploymentRequest, input: Readonly<{
+    readStartFirstRoutes?(request: Pick<OwnServerDeploymentRequest, 'context'> & Readonly<{
+        input: Pick<OwnServerDeploymentRequest['input'], 'environmentId' | 'targetLinkId'>;
+    }>, input: Readonly<{
         docker: ProjectNativeDockerPort; installationId: string; affectedServices: readonly string[];
         context: MachineNativeEffectContext; signal: AbortSignal;
     }>): Promise<NativeComposeStartFirstRoutes>;
@@ -326,6 +328,8 @@ export type OwnServerBackupRequestForHost = {
 }[OwnServerNativeBackupActionId];
 
 export type OwnServerDeploymentTargetForHost = Readonly<{
+    setServiceCopies(job: import('@happier-dev/protocol').DeploymentServiceCopiesChildRpcV1,
+        context: ActionExecutorContext): Promise<Readonly<{ running: number }>>;
     backup(request: OwnServerBackupRequestForHost): Promise<DeploymentBackupActionResultV1>;
     restore(request: OwnServerRestoreRequestForHost): Promise<OwnServerRestoreResultForHost>;
     review(request: OwnServerDeploymentReviewRequest): Promise<OwnServerDeploymentReview>;

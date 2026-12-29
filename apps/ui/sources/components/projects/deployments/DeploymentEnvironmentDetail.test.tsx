@@ -143,6 +143,41 @@ it('lets a refused backup press request a fresh review from its failure banner',
   expect(screen.findByTestId('project-deployments.outcome.approval')).not.toBeNull();
 });
 
+it('applies the selected copy count once and keeps a computer’s failed result beside the running count', async () => {
+  const { DeploymentServiceCopies, DeploymentServiceCopiesScope } = await import('./DeploymentServiceCopies');
+  const { MachineServiceRowV1Schema } = await import('@happier-dev/protocol/actions/specs/machine/services');
+  const { environment } = environmentDetailForHome();
+  const service = { kind: 'deployment', machineId: 'member', environmentId: environment.id,
+    environmentInstanceId: 'instance', composeService: 'web', serviceId: 'instance/web' };
+  const row = MachineServiceRowV1Schema.parse({ serviceId: service.serviceId, name: 'Web', authority: 'project',
+    lifecyclePurpose: 'deployment', generation: 'generation', state: 'running', environmentId: environment.id,
+    deployment: { deploymentId: 'serving', installationId: 'installed', service },
+    configuration: { replicas: 2, ports: [] }, runningCopies: 2,
+    capabilities: { start: false, stop: false, restart: true, logs: true, accounting: true } });
+  const members = [{ machineId: 'member', installationId: 'installed', state: 'failed', reason: 'image_unavailable' }];
+  const apply = vi.fn(async (_input: Parameters<import('./deploymentActions').DeploymentActions['setServiceCopies']>[0]) => { throw new HappyError('Copies partially applied', false, {
+    code: 'deployment_service_copies_partial', details: { revision: environment.revision + 1, members },
+  }); });
+  const refresh = vi.fn();
+  const screen = await renderScreen(<DeploymentServiceCopiesScope environment={environment}
+    definition={{ kind: 'repository', ref: 'main', compose: { path: 'compose.yaml', services: ['web'], profiles: [],
+      copiesPerComputer: [{ service: 'web', copies: 2 }] } }}
+    serverId={scope.serverId} accountId={scope.accountId} machines={[{ id: 'member', name: 'Studio' }]} active={false}
+    local={{ machineId: 'member', rows: [row], offline: false }} apply={apply}
+    requestApproval={() => {}} refresh={refresh}>
+    <DeploymentServiceCopies service="web" />
+  </DeploymentServiceCopiesScope>);
+  await screen.pressByTestIdAsync('deployment-copies-stepper-web.increment');
+  expect(apply).toHaveBeenCalledTimes(0);
+  await screen.pressByTestIdAsync('deployment-copies-apply-web');
+  expect(apply).toHaveBeenCalledTimes(1);
+  expect(apply.mock.calls[0]?.[0]).toMatchObject({ environmentId: environment.id, expectedRevision: environment.revision,
+    service: 'web', copies: 3 });
+  expect(screen.getTextContent()).toContain('2 of 3 running');
+  expect(screen.getTextContent()).toContain('image_unavailable');
+  expect(refresh).toHaveBeenCalledTimes(1);
+});
+
 it('shows the refused DNS check beside the Overview address', async () => {
   const { DeploymentLiveAddressActions } = await import('./deploymentLiveAddress');
   const screen = await renderScreen(<DeploymentLiveAddressActions
