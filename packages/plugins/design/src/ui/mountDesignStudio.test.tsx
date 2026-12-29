@@ -1174,7 +1174,7 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
   'reconnect to a confirmed edit', 'reconnect to an externally changed frame', 'a mounted agent edit after Refresh', 'an ordinary save and Refresh', 'conflicting layer order', 'refresh after replacing a photo', 'return after replacing a photo', 'a paragraph put in front of a hand-written one',
   'checkout reorders CSS', 'draft reorders CSS', 'refresh after replacing a photo beside a changed frame', 'two conflicts in a row', 'an edit beside a frame somebody else changed',
   'save text over a replaced photo', 'edit text over a replaced photo', 'save text over a photo replaced at the same path',
-  'edit text over a photo replaced at the same path', 'fill with a replacement photo', 'confirm only the reviewed checkout markup', 'type during Add viewport', 'type during Add Page', 'type beside a changed frame during Add viewport', 'opens the exact manifest in Files and shows the acknowledged checkout revision'] as const)(
+  'edit text over a photo replaced at the same path', 'fill with a replacement photo', 'confirm only the reviewed checkout markup', 'type during Add viewport', 'type during Add Page', 'a peer binds an indexed photo before Add Page', 'type beside a changed frame during Add viewport', 'opens the exact manifest in Files and shows the acknowledged checkout revision'] as const)(
   'FC1 and FC2: edits a checkout Work opened from its exact manifest (%s)', async recovery => {
   const checkChrome = recovery === 'opens the exact manifest in Files and shows the acknowledged checkout revision';
   const touchHistory = recovery === 'undo and redo after Refresh on touch';
@@ -1209,7 +1209,10 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
   const photoRecovery = samePathPhotoRecovery || savePhotoDraft || recovery === 'edit text over a replaced photo';
   const originalPhoto = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC';
   const replacementPhoto = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC';
+  const peerPhoto = recovery === 'a peer binds an indexed photo before Add Page';
   const originalAsset = createDesignPackageAssetV1('image/png', decodeBase64(originalPhoto));
+  const peerAsset = createDesignPackageAssetV1('image/png', decodeBase64(replacementPhoto));
+  const unusedAsset = createDesignPackageAssetV1('image/gif', decodeBase64('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'));
   const initialWork = repoWork('From Git', 58, '<span data-node-id="subtitle">In the checkout</span>' + extraLayer);
   const unlockRecovery = recovery === 'save a draft after an ordinary unlock';
   if (unlockRecovery) {
@@ -1224,7 +1227,7 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
     if (headline?.kind !== 'element') throw new Error('Expected the checkout headline.');
     headline.styles = { margin: '0', 'margin-top': '8px', color: 'red' };
   }
-  if (photoRecovery || fillPhoto) {
+  if (photoRecovery || fillPhoto || peerPhoto) {
     initialWork.assets.push(originalAsset.assetId);
     const tree = initialWork.frames[FRAME]!.layerTree;
     tree.roots.push('picture');
@@ -1241,8 +1244,10 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
   const otherFrame = Object.keys(initialWork.frames).find(id => id !== FRAME)!;
   if (fillPhoto) initialWork.frames = { [FRAME]: initialWork.frames[FRAME]! };
   else initialWork.frames[otherFrame] = { ...initialWork.frames[otherFrame]!, layerTree: repoWork('Launch', 58).frames[FRAME]!.layerTree };
+  if (peerPhoto) initialWork.assets.push(peerAsset.assetId, unusedAsset.assetId);
   await copyDesignWorkToRepo(checkout, { ref: REPO, title: 'Checkout Work', work: initialWork,
-    ...(photoRecovery || fillPhoto ? { media: { assets: [originalAsset] } } : {}) });
+    ...(peerPhoto ? { media: { assets: [originalAsset, peerAsset, unusedAsset] } }
+      : photoRecovery || fillPhoto ? { media: { assets: [originalAsset] } } : {}) });
   const manifestPath = join(directory, REPO.path);
   const manifestBytes = await readFile(manifestPath);
   const manifest = decodeDesignRepoManifest(manifestBytes).value;
@@ -1374,6 +1379,26 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
   expect(studio.executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.read, { ref: REPO, includeAssets: 'scene' }, expect.anything());
   await expect(pending).resolves.toMatchObject({ title: 'Checkout Work' });
   expect(studio.root.querySelector('#work')?.getAttribute('data-design-open'), studio.root.querySelector('#status')?.textContent ?? '').toBe('');
+  if (peerPhoto) {
+    const picture = () => [...studio.root.querySelectorAll(`[data-dce-placement^="${FRAME}:"]`)]
+      .flatMap(placement => [...(placement.shadowRoot?.querySelectorAll('img') ?? [])])[0]?.getAttribute('src');
+    expect(picture()).toBe(`data:image/png;base64,${originalPhoto}`);
+    const markup = (await readFile(framePath, 'utf8')).replace(originalAsset.assetId, peerAsset.assetId);
+    await writeFile(framePath, markup);
+    const readStart = readPaths.length;
+    await act(async () => button(studio.root, 'New page').click());
+    await act(async () => {
+      await expect(written).resolves.toMatchObject({ repoSaveBasis: expect.anything() });
+    });
+    await vi.waitFor(() => expect(picture()).toBeUndefined());
+    const pricing = [...studio.root.querySelectorAll<HTMLButtonElement>('.dce-pg')]
+      .find(page => page.querySelector('.t')?.textContent === 'Pricing')!;
+    await act(async () => pricing.click());
+    expect(await readFile(framePath, 'utf8')).toBe(markup);
+    expect(readPaths.slice(readStart)).not.toContain(`${dirname(REPO.path)}/${manifest.assets[unusedAsset.assetId]!.file}`);
+    await vi.waitFor(() => expect(picture()).toBe(`data:image/png;base64,${replacementPhoto}`));
+    return;
+  }
   const addPageWhileTyping = recovery === 'type during Add Page';
   const changedSibling = recovery === 'type beside a changed frame during Add viewport';
   if (addPageWhileTyping || changedSibling || recovery === 'type during Add viewport') {
