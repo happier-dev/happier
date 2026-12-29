@@ -47,7 +47,15 @@ function firstCommandWithOwnSuccess(parts: readonly ShellCommandPart[]): number 
     return parts.map(({ followedBy }) => followedBy !== undefined && followedBy !== '&&').lastIndexOf(true) + 1;
 }
 
-function readOutputOwner(parts: readonly ShellCommandPart[], prelude: RegExp): number {
+function isPlainShellMessage(line: string): boolean {
+    return /^(?:echo|printf) (?:[-\w.:/+@,]+|\u0002)$/.test(line);
+}
+
+function readOutputOwner(
+    parts: readonly ShellCommandPart[],
+    prelude: RegExp,
+    canFollow = isPlainShellMessage,
+): number {
     const owner = parts.findIndex(({ words, followedBy }) => followedBy !== '&&' || !prelude.test(words.join(' ')));
     if (owner < 0) return -1;
     for (let index = owner + 1; index < parts.length; index += 1) {
@@ -56,7 +64,7 @@ function readOutputOwner(parts: readonly ShellCommandPart[], prelude: RegExp): n
         if (incoming?.startsWith('|')) {
             // A tail filter without a file operand can only show this command's output.
             if (!/^tail(?: (?:-n )?-?\d+)?$/.test(line)) return -1;
-        } else if (!/^(?:echo|printf) (?:[-\w.:/+@,]+|\u0002)$/.test(line)) {
+        } else if (!canFollow(line)) {
             return -1;
         }
     }
@@ -328,6 +336,11 @@ type TestRunCallEvidence = Readonly<{
     output: 'none' | 'runner' | 'runner-summary';
 }>;
 
+/** Commands that print stored text can print the summary of an earlier test run. */
+function canPrintOldTestSummary(line: string): boolean {
+    return /^(?:cat|head|tail|less|more|bat|grep|rg|sed|awk|jq|gh|curl|journalctl|git (?:show|log|diff))\b/.test(line);
+}
+
 export function readTestRunCallEvidence(input: unknown): TestRunCallEvidence | null {
     const command = extractShellCommand(input);
     if (!command) return null;
@@ -340,11 +353,11 @@ export function readTestRunCallEvidence(input: unknown): TestRunCallEvidence | n
     // In an all-test chain, even the runner that stopped the chain owns its output.
     const runnerChain = firstWithSuccess === 0 && runners.every(Boolean);
     const ownsOutput = runnerChain || runner === readOutputOwner(parts, /^cd\s/);
-    // A mixed && chain can still report a runner summary. Generic diagnostics
-    // and the aggregate failure status could have come from the prelude.
+    // Other commands can share the runner's output on either side. Generic
+    // diagnostics could be theirs, so only a runner summary counts there.
     const output = ownsOutput ? 'runner'
-        : parts.slice(0, runner).every(part => part.followedBy === '&&')
-            && readOutputOwner(parts.slice(runner), /^$/) === 0
+        : parts.slice(0, runner).every(({ words, followedBy }) => followedBy === '&&' && !canPrintOldTestSummary(words.join(' ')))
+            && readOutputOwner(parts.slice(runner), /^$/, line => !canPrintOldTestSummary(line)) === 0
             ? 'runner-summary' : 'none';
     return hasRunnerStatus || output !== 'none' ? { command, hasRunnerStatus, output } : null;
 }
@@ -364,7 +377,8 @@ export function resolveTestRunCallResult(
     // a failure when the same command ran again and its own exit status is known.
     const reranSuccessfully = hasRunnerStatus && !failed && command === failedTestCommand;
     if (outputEvidence === 'none') return reranSuccessfully ? false : undefined;
-    const text = (typeof output === 'string' ? output : (JSON.stringify(output) ?? '').replace(/\\[nrt]|":"/g, '\n').replace(/\\u001b/gi, '\u001b'))
+    const text = (typeof output === 'string' ? output : (JSON.stringify(output) ?? '')
+        .replace(/\\[nr]|":"/g, '\n').replace(/\\t/g, '\t').replace(/\\u001b/gi, '\u001b'))
         .replace(/\u001b\[[\d;]*m/g, '')
         .replace(/[^\r\n]+/g, line => {
             const printed = line.replace(/^[\s"{}]+|[\s"{},]+$/g, '');
@@ -395,6 +409,10 @@ export function resolveTestRunCallResult(
             || /^[^\w\n]*(?:--- FAIL: |FAIL\t)/m.test(text)
             || /^[^\w\n]*(?:fail [1-9]\d*|failing tests:)$/m.test(text))) return true;
     if (failed) return undefined;
-    return reranSuccessfully || (outputEvidence === 'runner'
-        && /\b[1-9]\d*\s+(?:tests?\s+)?passed\b(?=\s*(?:[,;|("]|in\b|$))/im.test(text)) ? false : undefined;
+    if (reranSuccessfully) return false;
+    if (outputEvidence !== 'runner') return undefined;
+    const goPassed = /^--- PASS: \S+ \(\d+(?:\.\d+)?s\)\r?$/m.test(text)
+        && /^PASS\r?\nok[ \t]+\S+[ \t]+(?:\d+(?:\.\d+)?s|\(cached\))(?=[ \t]*(?:\r?$|"))/m.test(text);
+    return goPassed || /\b[1-9]\d*\s+(?:tests?\s+)?passed\b(?=\s*(?:[,;|("]|in\b|$))/im.test(text)
+        ? false : undefined;
 }

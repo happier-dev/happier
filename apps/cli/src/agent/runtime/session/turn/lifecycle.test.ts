@@ -685,6 +685,29 @@ describe('createSessionTurnLifecycle', () => {
             ['node --test sample.test.cjs', '# tests 1\n# pass 0\n# fail 1', 1],
             ['node --test --test-name-pattern=missing sample.test.cjs', '# tests 0\n# pass 0\n# fail 0', 0],
         ], failed: true },
+        { name: 'failed tests then a successful build', calls: [
+            ['pnpm test; pnpm build', 'Tests  1 failed | 2 passed (3)\nbuild complete', 0],
+        ], failed: true },
+        { name: 'failed tests then a build without a test summary', calls: [
+            ['pnpm test; pnpm build', 'build complete', 0],
+        ], failed: false },
+        { name: 'a replayed summary before a failed prerequisite', calls: [
+            ['cat old.log; pnpm build && node --test', '# pass 2\n# fail 1\nbuild failed', 1],
+        ], failed: false },
+        { name: 'a replayed summary in a failed prerequisite chain', calls: [
+            ['cat old.log && pnpm build && node --test', '# pass 2\n# fail 1\nbuild failed', 1],
+        ], failed: false },
+        { name: 'a verbose Go rerun of the same suite', calls: [
+            ['go test ./...', '--- FAIL: TestSum (0.00s)\nFAIL\texample.com/sum\t0.1s', 1],
+            ['go test -v ./...', '=== RUN   TestSum\n--- PASS: TestSum (0.00s)\nPASS\nok  \texample.com/sum\t0.003s', undefined],
+        ], failed: false },
+        { name: 'a verbose Go rerun that still fails in another package', calls: [
+            ['go test ./...', '--- FAIL: TestSum (0.00s)\nFAIL\texample.com/sum\t0.1s', 1],
+            ['go test -v ./...', '=== RUN   TestSum\n--- PASS: TestSum (0.00s)\nPASS\nok  \texample.com/sum\t0.003s\nFAIL\texample.com/sum/other\t0.1s', 1],
+        ], failed: true },
+        { name: 'an install and a type check then failed tests', calls: [
+            ['pnpm install && pnpm typecheck && pnpm test', 'Tests  1 failed | 2 passed (3)', 1],
+        ], failed: true },
         { name: 'lint then failed tests', calls: [
             ['pnpm lint && pnpm test', 'Tests: 1 failed, 2 passed, 3 total', 1],
         ], failed: true },
@@ -725,6 +748,7 @@ describe('createSessionTurnLifecycle', () => {
 
         const terminal = mutations.find(mutation => mutation.action === 'complete');
         expect(terminal).toBeDefined();
+        expect.soft(terminal?.automationLifecycleFacts?.testsFailed).toBe(failed ? true : undefined);
         expect(matchesAutomationSessionLifecycleFilter(
             { v: 1, all: [{ field: '/testsFailed', op: 'eq', value: true }] },
             terminal?.automationLifecycleFacts,

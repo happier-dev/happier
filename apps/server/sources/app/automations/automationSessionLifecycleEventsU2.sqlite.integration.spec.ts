@@ -513,7 +513,11 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
 
     it("admits a run only for a turn with an executed failing test", async () => {
         const current = await createSourceSession();
-        const trigger = await createLifecycleTrigger({ ...current, events: ["turnTestsFailed"] });
+        const trigger = await createLifecycleTrigger({
+            ...current,
+            events: ["turnTestsFailed"],
+            filter: { v: 1, all: [{ field: "/testsFailed", op: "eq", value: true }] },
+        });
         const directory = await mkdtemp(join(tmpdir(), "happier-test-signal-"));
         const lifecycle = createSessionTurnLifecycle({
             classifyTurnFailure: () => { throw new Error("Unexpected turn failure"); },
@@ -566,7 +570,15 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
                 'require("node:test")("sample", () => { console.log("1 failed"); });\n');
             await runTurn("turn-repaired-tests", [[runner, 1], ["node --test passing.test.cjs", 0]]);
             await runTurn("turn-passing-diagnostic", [["node --test passing.test.cjs", 0]]);
-            expect(await readFiredTurnIds(trigger.id)).toEqual([failedTurnId]);
+
+            await writeFile(join(directory, "package.json"), JSON.stringify({ scripts: { build: "node build.cjs" } }));
+            await runTurn("turn-test-before-build", [[`${runner}; npm run build`, 0]]);
+
+            await writeFile(join(directory, "previous.txt"), "# pass 2\n# fail 1\n");
+            await writeFile(join(directory, "build.cjs"), "process.exitCode = 1;\n");
+            await runTurn("turn-skipped-after-replay", [[`cat previous.txt; npm run build && ${runner}`, 1]]);
+            await runTurn("turn-skipped-in-chain", [[`cat previous.txt && npm run build && ${runner}`, 1]]);
+            expect(await readFiredTurnIds(trigger.id)).toEqual([failedTurnId, "turn-test-before-build"]);
         } finally {
             lifecycle.dispose();
             await rm(directory, { recursive: true, force: true });
