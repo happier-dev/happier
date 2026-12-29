@@ -358,7 +358,9 @@ function canonicalTargetKey(optionId: string) {
         : buildBackendTargetKeyV2(resolveReviewEngineTarget(optionId));
 }
 function setSettings(patch: Partial<Settings>) {
-    getStorage().setState((state) => ({ settings: { ...state.settings, ...patch } }));
+    // As a newer accepted answer: values set beside the accepted ones are dropped when settings are next worked out.
+    const { settings, settingsVersion, applySettingsForScope } = getStorage().getState();
+    applySettingsForScope({ serverId, accountId: 'account_1' }, { ...settings, ...patch }, (settingsVersion ?? 0) + 1);
 }
 function publishProfile(profile: ReturnType<typeof AIBackendProfileSchema.parse>) {
     publishedProfiles = [profile];
