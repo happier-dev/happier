@@ -56,9 +56,9 @@ const INTEGRATION_AT_ONCE = 5; // one such file can take nine minutes
 const KINDS = { ordinary: [80, 20], integration: [12, 3], core: [4, 1], agents: [4, 1], stress: [2, 1], database: [1000, 1000], large: [2, 3] };
 
 /** Runs a shell command and returns its output, also when it fails. The two streams come mixed, but only in whole lines. */
-function sh(command, { cwd = root, env, minutes = 15, onLine, signal } = {}) {
+function sh(command, { cwd = root, env, minutes = 15, onLine } = {}) {
   return new Promise(done => {
-    const child = spawn('timeout', ['-k', '10', `${minutes}m`, 'sh', '-c', command], { cwd, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'], signal });
+    const child = spawn('timeout', ['-k', '10', `${minutes}m`, 'sh', '-c', command], { cwd, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
     const said = [];
     for (const stream of [child.stdout, child.stderr]) createInterface({ input: stream }).on('line', onLine ?? (line => said.push(line)));
     child.on('close', code => {
@@ -488,23 +488,19 @@ export default async function* nodeReport(events) {
 // The contracts with the database need one: this command starts it in Docker and fills it.
 const RUN_DATABASE_TESTS = 'node packages/tests/scripts/run-extended-db-docker.mjs --db postgres --mode contract --contract-report "$TMPDIR/report" "$@"; code=$?; cat "$TMPDIR/report"; exit $code';
 /** Runs a command at a revision on whichever worker has room. Waiting for one has no limit, the run itself has. The types of
- *  an app have none (0): the slowest worker needs far longer than the others, and a reading that was cut off is worth nothing.
- *  With `patience`, one that has no place after so many minutes ends, and the next round asks for the newest state. */
-async function launch(sha, folder, command, { minutes = 15, options = '', patience } = {}) {
+ *  an app have none (0): the slowest worker needs far longer than the others, and a reading that was cut off is worth nothing. */
+async function launch(sha, folder, command, { minutes = 15, options = '' } = {}) {
   const [asked, said] = [Date.now(), []];
   let [placed, checking] = [];
-  const waits = new AbortController();
-  const tired = patience && setTimeout(() => waits.abort(), patience * MINUTE);
-  const { code } = await sh(`apps/stack/bin/hstack-exec --base=${sha} --cwd=${folder} ${options} -- ${minutes ? `timeout -k 10 ${minutes}m ` : ''}${command}`, { minutes: 1440, signal: waits.signal, onLine: line => {
+  const { code } = await sh(`apps/stack/bin/hstack-exec --base=${sha} --cwd=${folder} ${options} -- ${minutes ? `timeout -k 10 ${minutes}m ` : ''}${command}`, { minutes: 1440, onLine: line => {
     said.push(line);
-    if (runningOn(line)) { placed = Date.now(); clearTimeout(tired); }
+    if (runningOn(line)) placed = Date.now();
     const first = COMPILED.exec(line);
     if (first) checking ??= Date.now() - first[3];
   } });
-  clearTimeout(tired);
   const output = said.join('\n');
   const seconds = (from, to) => from && to && Math.max(0, Math.round((to - from) / 1000));
-  return { ...result({ code, output }, minutes, runningOn(output)), tired: waits.signal.aborted, waited: seconds(asked, placed), prepared: seconds(placed, checking) };
+  return { ...result({ code, output }, minutes, runningOn(output)), waited: seconds(asked, placed), prepared: seconds(placed, checking) };
 }
 /** What the compiler runner says after each project: its name, its memory, its time. */
 const COMPILED = /^\[typescript\] \{"project":"([^"]+)".*"maxRssKiB":(\d+).*"elapsedMs":(\d+)/mu;
@@ -575,7 +571,7 @@ function startsLoad({ entry, sha, tell, read }, { code, reports, reason }) {
 /** Runs edited test files, the last landed first, then red and interrupted ones again. What a round has no room for waits in
  *  `entry.open`, so a restart loses only what was running. `only` takes the tests of one of the KINDS, `busy` holds
  *  what the other loops run now. */
-export async function tests({ entry, sha, tell, only, busy = new Set(), patience = 30 }) {
+export async function tests({ entry, sha, tell, only, busy = new Set() }) {
   if (!entry.sha) {
     Object.assign(entry, { sha, notRun: ['tests: not run yet, they start with the next change'] });
     return tell();
@@ -747,7 +743,7 @@ export async function tests({ entry, sha, tell, only, busy = new Set(), patience
     return next;
   };
   // Ordinary tests share these runs, behind the question whether the start files load, and wait like everybody. Each other group
-  // has its own place and lets all others go first.
+  // has its own place in the same line. Only scheduled repeats let the others go first.
   const together = groups.filter(({ quickly }) => quickly).map(one => [one.folder, command(one), run => finish(one, run), one.group]);
   if ((only ?? 'ordinary') === 'ordinary' && entry.startsSeen !== sha && !busy.has(ENTRY_LOADS) && known.has(ENTRY_LOADS)) {
     chosen.push(ENTRY_LOADS);
@@ -761,11 +757,11 @@ export async function tests({ entry, sha, tell, only, busy = new Set(), patience
   const alone = async one => { // what its first setup leaves out goes to the next one; what needs more memory runs again with more
     while (one) {
       tell({ now: [one.folder] });
-      const options = one.large ? '--large --queue-first' : '--queue-last';
+      const repeats = one.group.every(file => entry.open[file]?.reason === AGAIN);
+      const options = one.large ? '--large --queue-first' : repeats ? '--queue-last' : '';
       const run = await (one.kind === 'database'
         ? launch(sha, '.', `sh -c ${quote(RUN_DATABASE_TESTS)} sh ${one.group.map(file => `--contract-file ${quote(posix.relative(one.folder, file))}`).join(' ')}`, { minutes: LONGEST, options: `--required-tools=docker ${options}` })
-        : launch(sha, one.folder, command(one), { minutes: 45, options, patience: one.large ? undefined : patience }));
-      if (run.tired) return; // its files keep their turn
+        : launch(sha, one.folder, command(one), { minutes: 45, options }));
       one = !one.large && noMemory(run) ? { ...one, large: true } : finish(one, run);
     }
   };
@@ -928,6 +924,13 @@ export function untried({ open = {} } = {}) {
   const since = Object.values(open).filter(({ reason }) => reason === WAITS).map(one => one.since);
   return since.length ? `${since.length} edited test files are waiting to be checked, red or green is not known, three quarters of a round are the last landed and a quarter the oldest; the oldest landed ${clock(since.reduce((a, b) => Math.min(a, b)))}` : '';
 }
+/** What the next rounds take, by why it waits. */
+function waitingFor({ open = {}, ran = {} } = {}) {
+  const kinds = Object.entries(open).filter(([, { next }]) => next === 'round')
+    .map(([file, { reason }]) => reason === AGAIN ? 'repeat' : reason !== WAITS ? 'unfinished' : ran[file] ? 'changed' : 'never');
+  const count = kind => kinds.filter(one => one === kind).length;
+  return `${count('never')} test files that never ran, ${count('changed')} changed since their last run, ${count('unfinished')} whose last run gave no result, ${count('repeat')} scheduled repeats`;
+}
 const elsewhere = ({ open = {} } = {}) => Object.entries(open).filter(([, { reason }]) => ELSEWHERE[reason]);
 const clock = time => `${new Date(time).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 
@@ -975,7 +978,7 @@ export function render(state, { running = {}, landing, note, restart }) {
   const out = ['# What has landed on v0.3: generated files, types, tests', '', ...state.still ? [`**Generated files: ${standsStill(state.still)}`.replace(', ', '**, '), ''] : [], ...note ? [note, ''] : []];
   out.push('The follower runs edited or added test files and retries red or interrupted ones. It says nothing about the other tests: whole runs of every package are on GitHub, workflow "CI — Tests" (.github/workflows/tests.yml).', '');
   const red = name => Object.values(state[name]?.failures ?? {}).filter(failure => !borrowed(state[name], failure)).length;
-  out.push(`Red now: ${red('types')} type errors, ${red('tests')} tests. Waiting to be checked, red or green not known: ${Object.values(state.tests?.open ?? {}).filter(({ next }) => next === 'round').length} test files.`, '');
+  out.push(`Red now: ${red('types')} type errors, ${red('tests')} tests. Waiting to be checked: ${waitingFor(state.tests)}.`, '');
   const active = Object.entries(running).map(([name, { since, now }]) => `${name}${now?.size ? ` of ${[...now].map(([folder, start]) => `${folder} since ${clock(start)}`).join(', ')}` : ` since ${clock(since)}`}`);
   if (active.length) out.push(`Running now: ${active.join('; ')}. Everything below is what was finished before.`, '');
   const gaps = [];

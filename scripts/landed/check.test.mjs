@@ -1072,7 +1072,7 @@ test('a round takes the tests of Runs, the last landed files and some of the old
   assert.ok(first.ran['packages/a/src/first9.test.ts'], 'the one that waits longest has its turn');
   assert.ok(first.ran[run], 'a changed test of Runs does not wait for its turn');
   assert.equal(Object.keys(first.ran).length, 80);
-  assert.match(first.page, /^Red now: 0 type errors, 0 tests\. Waiting to be checked, red or green not known: 8 test files\.$/mu);
+  assert.match(first.page, /^Red now: 0 type errors, 0 tests\. Waiting to be checked: 8 test files that never ran, 0 changed since their last run, 0 whose last run gave no result, 0 scheduled repeats\.$/mu);
   assert.match(first.page, /not run: tests: 8 edited test files are waiting to be checked, [^\n]*; the oldest landed \d{4}-[^\n]* UTC/u);
   assert.match(untried(first), /^8 edited test files /u);
   // What a restart reads is what the follower wrote.
@@ -1097,8 +1097,8 @@ printf '#!/bin/sh\\n[ "$3" = 15m ] && exit 124\\nshift 3; exec "$@"\\n' >"$copy/
   assert.deepEqual(Object.keys(ran).sort(), ['packages/a/src/long.test.ts', 'scripts/git/long.test.mjs'], page);
 });
 
-test('ordinary tests have one place in the line, the others let every run go first, and what needs more memory runs again with more', async t => {
-  const { repo, write, commit, file, tests } = await repositoryWithTests(t);
+test('ordinary tests have one place in the line, the others wait in the same line, scheduled repeats behind it, and what needs more memory runs again with more', async t => {
+  const { repo, entry, write, commit, file, tests } = await repositoryWithTests(t);
   const launcher = readFileSync(join(repo, 'apps/stack/bin/hstack-exec'), 'utf8');
   write('apps/stack/bin/hstack-exec', launcher.replace('echo run', 'case "$2 $*" in --cwd=packages/a*--large*) ;; --cwd=packages/a*) echo "$*" >>asked; echo OUT OF MEMORY; exit 137 ;; esac\necho run'));
   write('packages/a/package.json', JSON.stringify({ name: 'a', scripts: { 'test:integration:local': 'vitest run -c one.config.ts' } }));
@@ -1108,8 +1108,12 @@ test('ordinary tests have one place in the line, the others let every run go fir
   commit('test: add an ordinary one and one that needs more', 'TWO');
   const { ran, page } = await tests();
   assert.deepEqual(Object.keys(ran).sort(), ['packages/a/src/big.integration.test.ts', 'packages/a/src/one.test.ts'], page);
-  const asked = readFileSync(join(repo, 'asked'), 'utf8').trim().split('\n').map(line => line.split(' -- ')[0]);
-  assert.deepEqual(asked.map(line => (line.match(/--(?:queue-last|queue-first|large)/gu) ?? []).join(' ')).sort(), ['', '--large --queue-first', '--queue-last']);
+  const lines = () => readFileSync(join(repo, 'asked'), 'utf8').trim().split('\n').map(line => line.split(' -- ')[0]);
+  const asked = lines();
+  assert.deepEqual(asked.map(line => (line.match(/--(?:queue-\w+|large)/gu) ?? []).join(' ')).sort(), ['', '', '--large --queue-first']);
+  entry.open['packages/a/src/big.integration.test.ts'] = { reason: 'they run again, as each night or after a change beside them', next: 'round', tried: 1 };
+  assert.match((await tests()).page, /^Red now/mu);
+  assert.match(lines()[asked.length], / --queue-last/u);
 });
 
 test('the tests of the engines and of Runs run again after a change beside them, and all of them at night', async t => {
@@ -1185,27 +1189,6 @@ test('a test that waits for Docker holds up no other kind, and nothing runs twic
   await waiting;
   assert.deepEqual(Object.keys(entry.open), ['apps/server/sources/rows.dbcontract.spec.ts']);
   assert.equal(readFileSync(join(repo, 'asked'), 'utf8').match(/^--base=/gmu).length, 3);
-});
-
-test('a run that waits long behind all others ends, and the next round asks for the newest state', async t => {
-  const { repo, entry, write, commit, file } = await repositoryWithTests(t);
-  const launcher = readFileSync(join(repo, 'apps/stack/bin/hstack-exec'), 'utf8');
-  write('packages/a/package.json', JSON.stringify({ name: 'a', scripts: { 'test:integration:local': 'vitest run -c one.config.ts' } }));
-  write('packages/a/one.config.ts', "export default { test: { include: ['src/*.integration.*'] } };\n");
-  file('one.integration', "it('is one', () => expect(value).toBe(1));");
-  commit('test: add one', 'TWO');
-  const { tests: round } = await import(pathToFileURL(join(repo, 'scripts/landed/check.mjs')));
-  const newest = () => execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
-  const one = patience => round({ entry, sha: newest(), tell: () => {}, only: 'integration', patience });
-  const path = 'packages/a/src/one.integration.test.ts';
-  writeFileSync(join(repo, 'apps/stack/bin/hstack-exec'), "#!/bin/sh\necho '[hstack-exec] every worker is full; waiting' >&2\nexec sleep 60\n");
-  await one(0.01);
-  assert.deepEqual([entry.ran[path], entry.open[path].reason, entry.open[path].tried], [undefined, 'waits for its turn', undefined]);
-  writeFileSync(join(repo, 'apps/stack/bin/hstack-exec'), launcher);
-  write('notes.md', 'x\n');
-  commit('docs: unrelated', 'TWO');
-  await one(10);
-  assert.deepEqual([entry.ran[path], entry.open], [newest(), {}]);
 });
 
 test('a green result from GitHub counts for what landed before it and did not change since, and takes older red rows along', async t => {
