@@ -189,7 +189,7 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
   if (read && (!privateDraft || draftState.record !== record)) {
     setDraftState({ record, draft: reconcilePublicProfileDraft(privateDraft, draftState.record, record) });
   }
-  const acknowledgeDraft = React.useCallback((next: PublicProfileOwnerRecordV1 | null, submitted: PublicProfileDraft) => {
+  const acknowledgeDraft = React.useCallback((next: PublicProfileOwnerRecordV1 | null, submitted?: PublicProfileDraft) => {
     setDraftState(current => ({
       record: next, draft: reconcilePublicProfileDraft(current.draft, current.record, next, submitted),
     }));
@@ -541,7 +541,7 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
   }, [execution]);
   const undo = React.useCallback(async () => {
     const prior = undoable?.inverse;
-    if (!prior || !draft) return;
+    if (!prior) return;
     const reconcileUndo = () => {
       setUndoable(null);
       return reload();
@@ -554,9 +554,7 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
         return;
       }
       setUndoable(null);
-      const undoNotice = settlePublicProfileMutation(outcome.result, record => {
-        acknowledgeDraft(record, draft);
-      });
+      const undoNotice = settlePublicProfileMutation(outcome.result, record => acknowledgeDraft(record));
       if (undoNotice) setNotice(undoNotice);
       else setNotice(t('publicIdentity.editor.undone'), 'success');
       // The same publication push settles Undo's edition without a second read.
@@ -565,7 +563,7 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
     } finally {
       setSubmitting(false);
     }
-  }, [undoable, draft, execution, acknowledgeDraft, reload]);
+  }, [undoable, execution, acknowledgeDraft, reload]);
 
   if (state.kind === 'failed') {
     return (

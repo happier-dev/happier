@@ -3,7 +3,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
-import { DEFAULT_PUBLIC_PROFILE_POLICY_V1 } from '@happier-dev/protocol/account/publicProfile';
+import { DEFAULT_PUBLIC_PROFILE_POLICY_V1, mergePublicProfilePolicy } from '@happier-dev/protocol/account/publicProfile';
 import { DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, PublicProfileOwnerReadV1Schema, PublicProfileOwnerRecordV1Schema, PublicProfilePublishBodyV1Schema, PublicProfileUpdateBodyV1Schema,
   type PublicProfileOwnerRecordV1 } from '@happier-dev/protocol/account/publicProfilePublication';
 import { projectPublicProfileMetadata, projectPublicProfileSnapshot } from '@happier-dev/protocol/account/projectPublicProfile';
@@ -586,18 +586,26 @@ it.each(['lost', 'refused'] as const)('settles an Apply with a %s reply without 
   } finally { await screen.unmount(); }
 });
 
-it('Apply and its Undo execute through the prepared Action without another disclosure sheet', async () => {
-  const { screen, writes } = await openEditor(true);
+it('restores applied placement without submitting a private Bio edit or opening another review', async () => {
+  const policy = mergePublicProfilePolicy(DEFAULT_PUBLIC_PROFILE_POLICY_V1, { fields: { bio: true } });
+  const { screen, writes, visitorMetadata } = await openEditor(true, undefined, false, true, policy, 'Original bio');
   try {
     await screen.pressByTestIdAsync('public-profile-editor-submit');
     await vi.waitFor(() => expect(writes).toHaveLength(1));
     expect(screen.findByTestId('public-profile-review')).toBeNull();
     // A transport admission precedes the acknowledged result that offers Undo.
     await vi.waitFor(() => expect(screen.findByTestId('public-profile-editor-undo')).not.toBeNull());
+    await screen.pressByTestIdAsync('public-profile-editor-details');
+    const bio = () => screen.findByTestId('public-profile-details-bio');
+    await act(async () => bio()?.props.onChangeText('Unapplied bio edit'));
+    expect(bio()?.props.value).toBe('Unapplied bio edit');
+
     await screen.pressByTestIdAsync('public-profile-editor-undo');
-    await vi.waitFor(() => expect(writes).toHaveLength(2));
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('publicIdentity.editor.undone')));
     expect(screen.findByTestId('public-profile-review')).toBeNull();
     expect(writes[1]).toMatchObject({ layout: { v: 1, items: [] } });
+    expect(visitorMetadata()?.bio).toBe('Original bio');
+    expect(bio()?.props.value).toBe('Unapplied bio edit');
   } finally { await screen.unmount(); }
 });
 
