@@ -16,7 +16,7 @@ import {
   ExternalActionExecutionAuthorizationRequestV1Schema,
 } from '@happier-dev/protocol/actions/externalActionApi';
 import * as React from 'react';
-import { Dimensions } from 'react-native';
+import { Animated, Dimensions, Platform } from 'react-native';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { act } from 'react-test-renderer';
@@ -27,6 +27,7 @@ import { CurrentUiContextSnapshotV1Schema } from '@happier-dev/protocol/plugins/
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
 import {
   createHomeGovernanceHarness,
   createAccountTokenForTests,
@@ -1331,11 +1332,21 @@ describe('reachable preset detail', () => {
     const read = createDeferred<void>();
     harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: setupOnly }, respondAfter: read.promise });
     harness.answer(serverId, '/v1/machines/managed/actions/list', { body: { machines: [] } });
+    const previousPlatform = Platform.OS;
+    const loop = vi.spyOn(Animated, 'loop');
+    Platform.OS = 'ios';
+    setReducedMotionPreferenceOverride(true);
+    onTestFinished(() => {
+      Platform.OS = previousPlatform;
+      setReducedMotionPreferenceOverride(null);
+      loop.mockRestore();
+    });
     const screen = await renderSettingsView(<MachinePresetView serverId={serverId} presetId={setupOnly.id} />);
     try {
       await waitForHomeGovernance(() => expect(screen.findByTestId('machine-preset.loading')).not.toBeNull());
       // The preset's own header holds its place, not a generic "Machine presets" page that the preset then replaces.
       expect(screen.findByTestId('machine-preset.detail.header-held')).not.toBeNull();
+      expect(loop).not.toHaveBeenCalled();
       expect(screen.findByTestId('machine-preset.read-state')).toBeNull();
       read.resolve();
       await waitForHomeGovernance(() => expect(screen.tree.findByType(MachinePresetDetail).props.model.name)

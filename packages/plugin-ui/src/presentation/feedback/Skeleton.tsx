@@ -174,6 +174,7 @@ export function HappierSkeletonTitle(props: Readonly<{
    */
   line?: 'title' | 'meta' | 'whole';
   index?: number;
+  reducedMotion?: boolean;
   testID?: string;
 }>) {
   const palette = useOptionalHappierUiPalette(props.theme);
@@ -182,7 +183,7 @@ export function HappierSkeletonTitle(props: Readonly<{
   return (
     <View style={{ height: props.lineHeight, justifyContent: 'center', flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
       <HappierSkeletonBlock color={palette?.skeleton ?? props.theme.colors.control} width={width}
-        height={SKELETON_BAR.height} radius={SKELETON_BAR.radius} {...(props.testID === undefined ? {} : { testID: props.testID })} />
+        height={SKELETON_BAR.height} radius={SKELETON_BAR.radius} reducedMotion={props.reducedMotion} {...(props.testID === undefined ? {} : { testID: props.testID })} />
     </View>
   );
 }

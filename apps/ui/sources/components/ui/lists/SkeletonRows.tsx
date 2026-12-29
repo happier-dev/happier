@@ -37,7 +37,8 @@ export const SkeletonRows = React.memo(function SkeletonRows(props: SkeletonRows
 export const SkeletonTitle = React.memo(function SkeletonTitle(props: Readonly<{ lineHeight: number; line?: 'title' | 'meta' | 'whole'; testID?: string }>) {
     const { theme } = useUnistyles();
     const pluginTheme = usePluginUiTheme(theme);
-    return <HappierSkeletonTitle theme={pluginTheme} lineHeight={props.lineHeight} {...(props.line === undefined ? {} : { line: props.line })}
+    const reducedMotion = useReducedMotionPreference();
+    return <HappierSkeletonTitle theme={pluginTheme} lineHeight={props.lineHeight} reducedMotion={reducedMotion} {...(props.line === undefined ? {} : { line: props.line })}
         {...(props.testID === undefined ? {} : { testID: props.testID })} />;
 });
 
