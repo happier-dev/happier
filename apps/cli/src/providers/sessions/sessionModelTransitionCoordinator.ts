@@ -463,6 +463,8 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   readReplacementPersonalModelSelection: () => SessionModelSelection | undefined;
   /** Pending command or Team model intent that needs the next prompt's transition custody. */
   readArmedSelection: () => SessionModelRef | null;
+  /** Saved native picker intent for an owner resend, independent of next-prompt arming. */
+  readSavedNativeSelection: () => ProviderBoundModelRef | null;
   /** Restore applied intent through this same command queue; callers never guess the active route. */
   unarm: (callerInputConstraints?: CallerInputConstraintsV1) => Promise<SessionModelTransitionResultV1>;
   readAppliedTarget: () => Promise<SessionAppliedModelTransitionTarget>;
@@ -2701,6 +2703,12 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       return { v: 1, ref: activeTarget.selection, updatedAt: params.readModelSelectionIntent()?.updatedAt ?? 0 };
     },
     readArmedSelection,
+    readSavedNativeSelection: (): ProviderBoundModelRef | null => {
+      const intent = params.readModelSelectionIntent();
+      return intent?.v === 1 && intent.ref.agentTargetKey === params.agentTargetKey && intent.ref.providerConnectionId === null
+        ? intent.ref
+        : null;
+    },
     readAppliedTarget,
     readChildStartTarget,
     markStartupSettled,

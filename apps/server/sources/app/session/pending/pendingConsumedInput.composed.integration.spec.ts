@@ -4,6 +4,8 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { AgentSessionRuntimeEventV1Schema, deriveAccountMachineKeyFromRecoverySecret, renderSessionInputContextPromptV1, type AgentSessionRuntimeEvent } from '@happier-dev/protocol';
 import { withSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
+import { resolveModelSelectionIntentFromSessionMetadata } from '@happier-dev/agents/session/state/metadataReaders';
+import { createModelIntentMetadataCasCandidate } from '@happier-dev/agents/session/state/metadataWriters';
 import { decodeBase64 } from 'privacy-kit';
 import Fastify from 'fastify';
 import axios from 'axios';
@@ -40,6 +42,7 @@ import { createNativeAgentSessionOperations } from '../../../../../cli/src/agent
 import { createPluginSessionMediaHostAdapter } from '../../../../../cli/src/agent/runtime/registry/engineRegistry/nativeAgentSessionMedia';
 import { bindSessionProviderInputOutcome, createSessionProviderInputOutcomeNormalizer, createSessionProviderInputOutcomeBinding } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { ApiSessionClient } from '../../../../../cli/src/api/session/sessionClient';
+import { createSessionModelTransitionCoordinator } from '../../../../../cli/src/providers/sessions/sessionModelTransitionCoordinator';
 import { createSessionSocketTransport } from '../../../../../cli/src/api/session/connection/createSessionSocketTransport';
 import { createInitialHostRuntimeActivityMutation } from '../../../../../cli/src/agent/runtime/session/activity/createHostRuntimeActivityProjection';
 import { createTestMetadata } from '../../../../../cli/src/testkit/backends/sessionMetadata';
@@ -990,16 +993,24 @@ describe('consumed ACP input → host turn → Pending', () => {
         if (scenario === 'metadata-only-hard-cap') vi.stubEnv('HAPPIER_ACP_TURN_HARD_CAP_TIMEOUT_MS', '250');
         const authentication = createPresentUserSessionAccessAuthentication();
         const accountSecret = new Uint8Array(32).fill(7);
-        const sessionKey = new Uint8Array(32).fill(11);
         const metadata = createTestMetadata({ path: harness.baseDir });
-        const sealInput = (text: string) => encodeBase64(encrypt(sessionKey, 'dataKey', { role: 'user', content: { type: 'text', text } }));
-        const owner = await db.account.create({ data: createSignedAccountContentBinding(tweetnacl.box.keyPair.fromSecretKey(accountSecret).publicKey) });
-        const session = await db.session.create({ data: { tag: randomUUID(), accountId: owner.id,
-            metadata: encodeBase64(encrypt(sessionKey, 'dataKey', metadata)) } });
-        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: '{}' } });
-        await db.accessKey.create({ data: { accountId: owner.id, machineId: machine.id, sessionId: session.id, data: 'encrypted' } });
+        const owner = await db.account.create({ data: createSignedAccountContentBinding(
+            tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(accountSecret)).publicKey) });
         const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const credentials = { token, encryption: { type: 'legacy' as const, secret: accountSecret } };
+        const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'session', credentials, mode: 'e2ee' });
+        if (resource.mode !== 'e2ee') throw new Error('Expected encrypted fixture');
+        const sessionKey = resource.dataKey;
+        const sealInput = (text: string) => encodeBase64(encrypt(sessionKey, 'dataKey', { role: 'user', content: { type: 'text', text } }));
+        const session = await db.session.create({ data: { tag: randomUUID(), accountId: owner.id,
+            metadata: encodeBase64(encrypt(sessionKey, 'dataKey', metadata)) } });
+        if (scenario === 'retired-model') {
+            expect(await inTx(tx => writeSessionDataKeyEnvelopeInTx(tx, { sessionId: session.id,
+                recipientAccountId: owner.id, encryptedDataKey: decodeBase64(resource.dataEncryptionKey),
+                markRecipientChanged: false }))).toMatchObject({ ok: true });
+        }
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: '{}' } });
+        await db.accessKey.create({ data: { accountId: owner.id, machineId: machine.id, sessionId: session.id, data: 'encrypted' } });
         const client = new ApiSessionClient(token, {
             id: session.id, seq: 0, encryptionMode: 'e2ee', encryptionKey: sessionKey, encryptionVariant: 'dataKey',
             metadata, metadataVersion: 0, agentState: null, agentStateVersion: 0,
@@ -1024,7 +1035,14 @@ describe('consumed ACP input → host turn → Pending', () => {
         const retired = { agentTargetKey: target, providerConnectionId: null, modelId: 'retired' } as const;
         const chosen = { ...retired, modelId: 'local' };
         const later = { ...retired, modelId: 'other' };
-        let armed: typeof chosen | null = null;
+        const persistModelChoice = async (selection: typeof retired | typeof chosen) => {
+            const candidate = createModelIntentMetadataCasCandidate({ selection });
+            await client.updateMetadata(candidate.update);
+            const { accepted, updatedAt } = candidate.readState();
+            expect(accepted).toBe(true);
+            expect(resolveModelSelectionIntentFromSessionMetadata(client.getMetadataSnapshot(), target))
+                .toMatchObject({ selection, updatedAt });
+        };
         const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(
             mode => JSON.stringify(mode), { batcher: combinePermissionModeQueuedPrompts });
         const pendingUrl = origin + '/v2/sessions/' + session.id + '/pending';
@@ -1052,10 +1070,32 @@ describe('consumed ACP input → host turn → Pending', () => {
         };
         const request = { actorUserId: owner.id, sessionId: session.id, localId, authentication };
         if (scenario === 'retired-model') {
+            // Recover a saved picker choice in a runner without the picker's in-memory command.
+            // This coordinator is only used to read the retry choice; the native ACP session below applies it.
+            const unexpectedTransition = async (): Promise<never> => { throw new Error('Expected a model read only'); };
+            const coordinator = createSessionModelTransitionCoordinator({
+                runId: session.id, agentTargetKey: target, initialActiveTargetConfirmed: true,
+                initialActiveTarget: {
+                    selection: retired, policy: 'live', providerBinding: null,
+                    sessionBindingMetadata: null, runtimeBindingBasis: null, revalidateBeforeEffect: async () => true,
+                },
+                readModelSelectionIntent: () => {
+                    const intent = resolveModelSelectionIntentFromSessionMetadata(client.getMetadataSnapshot(), target);
+                    return intent?.selection ? { v: 1, ref: intent.selection, updatedAt: intent.updatedAt } : null;
+                },
+                isCurrentRun: () => true, checkCurrentPublisherAuthority: () => client.checkCurrentPublisherAuthority(),
+                authorize: unexpectedTransition, publishIntent: unexpectedTransition, applyRuntime: unexpectedTransition,
+                publishActive: unexpectedTransition, revokeActiveSelectionProof: unexpectedTransition,
+                fencePromptAdmission: unexpectedTransition, clearPromptAdmission: unexpectedTransition,
+                transferPromptAdmission: unexpectedTransition,
+            });
+            await persistModelChoice(retired);
             registerPermissionModeMessageQueueBinding({ session: client, queue, agentTargetKey: target,
                 getCurrentPermissionMode: () => 'default', getCurrentPermissionModeUpdatedAt: () => 10, setCurrentPermissionMode() {},
                 inFlightSteer: {
-                    readActiveModelSelection: () => retired, readArmedModelSelection: () => armed,
+                    readActiveModelSelection: coordinator.readEffectiveModelSelection,
+                    readArmedModelSelection: coordinator.readArmedSelection,
+                    readSavedNativeModelSelection: coordinator.readSavedNativeSelection,
                     isTurnInFlight: () => false, supportsInFlightSteer: () => false,
                     steerText: async () => {}, registerProviderAcceptedEffect() {},
                 },
@@ -1226,23 +1266,33 @@ describe('consumed ACP input → host turn → Pending', () => {
                 });
                 expect(await readAttempts()).toEqual([['retired', promptText(localId)]]);
                 await enqueueModel(retryLocalId, later);
-                armed = chosen;
-                expect((await axios.patch(pendingUrl + '/' + localId + '/action', {
-                    requestedAction: { v: 1, kind: 'send_now' },
-                }, { headers })).data).toMatchObject({ didUpdate: true });
-                const rearmed = await pending(localId);
-                const retryMode = await dispatch('retired-model-retry', localId);
-                await waitForCondition(async () => (await readAttempts()).length >= 2,
-                    { timeoutMs: 5_000, intervalMs: 10, label: 'the retained input reaches the ACP agent a second time' });
-                expect(await readAttempts()).toEqual([['retired', promptText(localId)], ['local', promptText(localId)]]);
-                expect(retryMode).toBe('default');
-                expect(rearmed).toMatchObject({ requestedAction: { sentAgainAfterRefusal: true }, content: refused?.content });
+                const sendAgain = async () => {
+                    expect((await axios.patch(pendingUrl + '/' + localId + '/action', {
+                        requestedAction: { v: 1, kind: 'send_now' },
+                    }, { headers })).data).toMatchObject({ didUpdate: true });
+                    expect(await pending(localId)).toMatchObject({
+                        requestedAction: { sentAgainAfterRefusal: true }, content: refused?.content,
+                    });
+                };
+                await sendAgain();
+                expect(await dispatch('retired-model-unchanged', localId)).toBe('default');
+                await waitForModelRefusal();
+                const unchangedAttempts = [['retired', promptText(localId)], ['retired', promptText(localId)]];
+                expect(await readAttempts()).toEqual(unchangedAttempts);
+
+                await persistModelChoice(chosen);
+                await sendAgain();
+                expect(await dispatch('retired-model-retry', localId)).toBe('default');
+                await waitForCondition(async () => (await readAttempts()).length >= 3,
+                    { timeoutMs: 5_000, intervalMs: 10, label: 'the retained input reaches the ACP agent after the choice' });
+                const correctedAttempts = [...unchangedAttempts, ['local', promptText(localId)]];
+                expect(await readAttempts()).toEqual(correctedAttempts);
                 await waitForCondition(async () => (await pending(localId)) === null,
                     { timeoutMs: 5_000, intervalMs: 10, label: 'the same retained input settles' });
                 expect(await dispatch('retired-model-later', retryLocalId)).toBe('read-only');
                 await waitForCondition(async () => (await pending(retryLocalId)) === null,
                     { timeoutMs: 5_000, intervalMs: 10, label: 'the queued follower settles' });
-                expect(await readAttempts()).toEqual([['retired', promptText(localId)], ['local', promptText(localId)], ['other', promptText(retryLocalId)]]);
+                expect(await readAttempts()).toEqual([...correctedAttempts, ['other', promptText(retryLocalId)]]);
                 return;
             }
             await runtime.sendTurnPrompt('reply', { localId, turnId: `turn-${localId}` });

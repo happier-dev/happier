@@ -2626,6 +2626,7 @@ async function runHostedSessionRuntime(
     isActivePromptModelSelection: selection =>
       modelTransitionCoordinator?.isActivePromptModelSelection(selection) === true,
     readArmedModelSelection: () => modelTransitionCoordinator?.readArmedSelection() ?? null,
+    readSavedNativeModelSelection: () => modelTransitionCoordinator?.readSavedNativeSelection() ?? null,
     supportsInFlightSteer: () => runtimeForInFlightSteer?.supportsInFlightSteer?.() === true,
     isProviderNativeCommand: (prompt) => runtimeForInFlightSteer?.isProviderNativeCommand?.(prompt) === true,
     isLocallyAnsweredCommand: (prompt) =>

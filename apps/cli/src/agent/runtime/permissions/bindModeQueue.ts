@@ -92,6 +92,8 @@ export type InFlightSteerController = Readonly<{
   isActivePromptModelSelection?: (selection: SessionModelRef) => boolean;
   /** The Session transition owner's model for the next ordinary prompt. */
   readArmedModelSelection?: () => SessionModelRef | null;
+  /** Saved native picker intent, consulted only when the owner sends refused input again. */
+  readSavedNativeModelSelection?: () => SessionModelRef | null;
   /**
    * Whether the runtime is currently processing a turn (i.e. can accept steer input).
    */
@@ -392,7 +394,9 @@ export function registerPermissionModeMessageQueueBinding(opts: {
           && receipt.success && receipt.data.sessionRelationship === 'owner' && !receipt.data.sentByEmbedVisitor
           && !message.callerInputConstraints && !receipt.data.callerInputConstraints
           && authority && !authority.sourceSession && isTypedByPerson(authority, receipt.data)) {
-          const current = opts.inFlightSteer?.readArmedModelSelection?.() ?? opts.inFlightSteer?.readActiveModelSelection?.();
+          const current = opts.inFlightSteer?.readArmedModelSelection?.()
+            ?? opts.inFlightSteer?.readSavedNativeModelSelection?.()
+            ?? opts.inFlightSteer?.readActiveModelSelection?.();
           if (current && current.agentTargetKey === requested.agentTargetKey) return current;
         }
         return requested;

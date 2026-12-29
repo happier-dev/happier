@@ -5,6 +5,7 @@ import { configuration } from '@/configuration';
 import type { Metadata, PermissionMode, UserMessage } from '@/api/types';
 import { registerPermissionModeMessageQueueBinding } from './bindModeQueue';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
+import { createSessionModelTransitionCoordinator } from '@/providers/sessions/sessionModelTransitionCoordinator';
 import { RuntimeInputRejectionError } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { createManualCompactionQueue } from '@/agent/runtime/queueSpecialCommands';
 import type {
@@ -1464,6 +1465,43 @@ describe('registerPermissionModeMessageQueueBinding', () => {
         mode: { permissionMode: 'default' },
       },
     ]);
+  });
+
+  it('steers ordinary input while the saved native default has a different opened model id', async () => {
+    const harness = createSessionHarness();
+    const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(() => 'mode');
+    const active = { agentTargetKey: 'agent:happier.agent.opencode/opencode', providerConnectionId: null, modelId: 'opened-model' } as const;
+    const unexpectedTransition = async (): Promise<never> => { throw new Error('Expected to steer the running turn'); };
+    const coordinator = createSessionModelTransitionCoordinator({
+      runId: 'receiver', agentTargetKey: active.agentTargetKey, initialActiveTargetConfirmed: true,
+      initialActiveTarget: {
+        selection: active, policy: 'live', providerBinding: null,
+        sessionBindingMetadata: null, runtimeBindingBasis: null, revalidateBeforeEffect: async () => true,
+      },
+      readModelSelectionIntent: () => ({ v: 1, ref: { ...active, modelId: 'default' }, updatedAt: 1 }),
+      isCurrentRun: () => true, checkCurrentPublisherAuthority: unexpectedTransition,
+      authorize: unexpectedTransition, publishIntent: unexpectedTransition, applyRuntime: unexpectedTransition,
+      publishActive: unexpectedTransition, revokeActiveSelectionProof: unexpectedTransition,
+      fencePromptAdmission: unexpectedTransition, clearPromptAdmission: unexpectedTransition,
+      transferPromptAdmission: unexpectedTransition,
+    });
+    const steerText = vi.fn(async () => {});
+    registerPermissionModeMessageQueueBinding({
+      session: harness.session, agentTargetKey: active.agentTargetKey, queue,
+      getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => {},
+      inFlightSteer: {
+        readActiveModelSelection: coordinator.readEffectiveModelSelection,
+        readArmedModelSelection: coordinator.readArmedSelection,
+        readSavedNativeModelSelection: coordinator.readSavedNativeSelection,
+        isTurnInFlight: () => true, supportsInFlightSteer: () => true, steerText,
+        registerProviderAcceptedEffect: () => {},
+      },
+    });
+    harness.emit({ role: 'user', localId: 'nudge', content: { type: 'text', text: 'continue this turn' }, meta: {} });
+    expect(queue.size()).toBe(0);
+    await vi.waitFor(() => expect(steerText).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('continue this turn'), expect.objectContaining({ localId: 'nudge' }),
+    ));
   });
 
   it('passes the user message local id when steering an in-flight turn', async () => {
