@@ -13,6 +13,8 @@ const draftSchema = z.object({
     })),
 });
 
+const emptyDraft = { selecting: false, parts: [] };
+
 type DraftUpdate = Readonly<{ selecting: boolean; parts?: readonly DesignMixPart[] }>;
 
 /** The parts selected for a Mix, one draft for a Panel's card and its Details, kept across hosted mounts. */
@@ -22,12 +24,12 @@ export function designPanelMixDraft(host: Pick<PluginUiHostApi, 'deviceState'>, 
     return {
         async read() {
             const result = await host.deviceState?.({ operation: 'read', ...scope }, options).catch(() => undefined);
-            return result?.status === 'ready' ? draftSchema.safeParse(result.value).data : undefined;
+            return result?.status === 'ready' ? draftSchema.safeParse(result.value === null ? emptyDraft : result.value).data : undefined;
         },
         async update({ selecting, parts }: DraftUpdate): Promise<PluginUiDeviceStateResultV1> {
             if (!host.deviceState) return { status: 'unavailable', reason: 'scope_unavailable' };
             return host.deviceState({
-                operation: 'update', ...scope, initial: { selecting: false, parts: [] },
+                operation: 'update', ...scope, initial: emptyDraft,
                 set: { selecting, ...(parts ? { parts: parts.map(part => ({ ...part })) } : {}) },
             }, options).catch((): PluginUiDeviceStateResultV1 => ({ status: 'unavailable', reason: 'storage_unavailable' }));
         },

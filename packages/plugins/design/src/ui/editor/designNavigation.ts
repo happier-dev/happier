@@ -300,6 +300,7 @@ export function designMixApplyInput(
     const protectedLayers = new Set<string>();
     for (const { layerId } of destinationGroup.parts) {
         if (!Object.hasOwn(tree.nodes, layerId)) return null;
+        protectedLayers.add(layerId);
         for (let parent = designLayerLocation(tree, layerId)?.parentId; parent; parent = designLayerLocation(tree, parent)?.parentId) {
             protectedLayers.add(parent);
         }

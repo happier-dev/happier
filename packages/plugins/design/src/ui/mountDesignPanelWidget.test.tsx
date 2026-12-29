@@ -2102,6 +2102,7 @@ describe('Design Panel journeys from the mounted card', () => {
                     applied.push(input);
                     return native.invoke(id, input as Parameters<typeof native.invoke>[1]);
                 }
+                if (id === DESIGN_ACTION_IDS.mixHandoff) return native.invoke(id, input as Parameters<typeof native.invoke>[1]);
                 if (id === 'artifact.get') reads.push(input);
                 return native.executeNative(id, input);
             }) as NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['executeAction']>,
@@ -2452,6 +2453,96 @@ describe('Design Panel journeys from the mounted card', () => {
         await comeBack();
         expect(picking(card)).toBe(false);
         expect(picks(card)).toHaveLength(0);
+    });
+
+    it.each(['add', 'remove'] as const)('retries a refused part %s without losing a later Details choice', async edit => {
+        const { native, hostApi, openSurface } = await mixedDesigns();
+        native.rows.get('destination')!.frames[frameId]!.layerTree = importDesignHtml('<header>A plan</header><main>More of the plan</main>');
+        let refuseNextPick = false;
+        const host = {
+            ...hostApi,
+            async deviceState(request, options) {
+                if (refuseNextPick && request.operation === 'update' && request.set.parts) {
+                    refuseNextPick = false;
+                    return { status: 'unavailable', reason: 'storage_unavailable' } as const;
+                }
+                return hostApi.deviceState!(request, options);
+            },
+        } satisfies typeof hostApi;
+        const card = await mountJourney(runId, host);
+        await card.click('Select parts');
+        await card.pick(['ArrowDown', ' ']);
+        await card.pick(['ArrowRight']);
+        if (edit === 'remove') await card.pick([' ']);
+        await card.click('Open in Details');
+        const details = await mountJourney(runId, host, openSurface.mock.lastCall![1]);
+
+        refuseNextPick = true;
+        await card.pick([' ']);
+        await act(async () => findVariantTab(details.element, 2)!.click());
+        await details.pick(['ArrowDown', ' ']);
+        expect(selectedIn(details, 2)).toContain('1 selected');
+        await comeBack();
+        const retry = card.element.querySelector<HTMLButtonElement>('[role="alert"] button');
+        expect(retry?.textContent?.trim()).toBe('Retry');
+        await act(async () => retry!.click());
+
+        const expected = edit === 'add' ? '2 selected' : '1 selected';
+        expect(selectedIn(card, 1)).toContain(expected);
+        expect(selectedIn(card, 2)).toContain('1 selected');
+        await comeBack();
+        const reopened = await mountJourney(runId, host, openSurface.mock.lastCall![1]);
+        for (const surface of [details, reopened]) {
+            expect(selectedIn(surface, 1)).toContain(expected);
+            expect(selectedIn(surface, 2)).toContain('1 selected');
+        }
+    });
+
+    it.each(['Apply', 'Explore'] as const)('clears the used choices after %s while the last selection write is pending', async use => {
+        const { native, hostApi } = await mixedDesigns();
+        const pending = Promise.withResolvers<void>();
+        let delayNextPick = false;
+        const snapshot: ComposerSnapshotV1 = {
+            revision: 1, text: '', ref: { kind: 'session', sessionId: targetSession.sessionId },
+            references: [], attachments: [], layout: 'wrap',
+            capabilities: { text: true, references: true, attachments: true, submit: true },
+            state: { focused: false, editable: true, submittable: true, submitting: false, running: false },
+        };
+        const applyComposer = vi.fn<NonNullable<typeof hostApi.applyComposer>>(async () => ({ status: 'applied', revision: 2 }));
+        const host = {
+            ...hostApi,
+            async deviceState(request, options) {
+                if (delayNextPick && request.operation === 'update' && request.set.parts) {
+                    delayNextPick = false;
+                    await pending.promise;
+                }
+                return hostApi.deviceState!(request, options);
+            },
+            applyComposer,
+            readComposer: async () => ({ status: 'ready', snapshot }),
+            focusComposer: async () => ({ status: 'focused' }),
+        } satisfies typeof hostApi;
+        const card = await mountJourney(runId, host);
+        await card.click('Select parts');
+        await card.pick(['ArrowDown', ' ']);
+        await act(async () => findVariantTab(card.element, 2)!.click());
+        delayNextPick = true;
+        await card.pick(['ArrowDown', ' ']);
+        if (use === 'Apply') {
+            await card.click('Mix');
+            await card.click('Apply to Pricing');
+            expect(native.revisions.get('destination')?.bodyVersion).toBe(2);
+        } else {
+            await card.click('Explore again');
+            const change = applyComposer.mock.lastCall?.[1].operations.find(operation => operation.kind === 'attachment.add');
+            expect(change?.value).toMatchObject({ value: { parts: [{ ref: pinned('destination').ref }, { ref: pinned('first').ref }] } });
+        }
+        await act(async () => pending.resolve());
+        const reopened = await mountJourney(runId, host);
+        for (const surface of [card, reopened]) {
+            expect(selectedIn(surface, 1) + selectedIn(surface, 2)).not.toContain('selected');
+        }
+        expect(picking(reopened)).toBe(false);
     });
 
     it('keeps new Details picks when retrying a refused cancellation on the card', async () => {
@@ -3675,6 +3766,35 @@ describe('Design Panel journeys from the mounted card', () => {
     });
 
     it.each([
+        ['data-component', 1], ['data-component', 2], ['data-name', 1], ['data-name', 2],
+    ] as const)('keeps two selected titles matched by %s with variant %s picked first', async (attribute, first) => {
+        const { native, hostApi, applied } = await mixedDesigns();
+        for (const [artifact, text] of [['destination', 'Yearly title'], ['first', 'Monthly title']] as const) {
+            native.rows.get(artifact)!.frames[frameId]!.layerTree = importDesignHtml(`<header ${attribute}="title">${text}</header>`);
+        }
+        const card = await mountJourney(runId, hostApi);
+        for (const index of [first, 3 - first]) {
+            await act(async () => findVariantTab(card.element, index)!.click());
+            if (index === first) await card.click('Select parts');
+            await card.pick(['ArrowDown', ' ']);
+        }
+        await card.click('Mix');
+        const drawing = card.element.querySelector('.dpc-live .dpc-host')?.shadowRoot;
+        const expected = first === 1 ? ['Yearly title', 'Monthly title'] : ['Monthly title', 'Yearly title'];
+        expect([...drawing?.querySelectorAll('header') ?? []].map(node => node.textContent)).toEqual(expected);
+        await card.click('Implement');
+        const sent = DesignFrameV1Schema.parse((await deliveredFrame(native)).bundle.destination.frame);
+        const destination = first === 1 ? 'destination' : 'first';
+        const chosen = native.rows.get(destination)!.frames[frameId]!.layerTree.roots[0]!;
+        expect(sent.layerTree.roots[0]).toBe(chosen);
+        await card.click(first === 1 ? 'Apply to Pricing' : 'Apply to First');
+        expect(applied).toEqual([expect.objectContaining({ variants: [expect.objectContaining({
+            selections: [expect.objectContaining({ target: { kind: 'insert', parentId: null, index: 1 } })],
+        })] })]);
+        expect(native.rows.get(destination)!.frames[frameId]!.layerTree).toEqual(sent.layerTree);
+    });
+
+    it.each([
         { applyFirst: false, otherPicks: [2, 3], keepChild: false },
         { applyFirst: true, otherPicks: [3, 2], keepChild: false },
         { applyFirst: false, otherPicks: [2, 3], keepChild: true },
@@ -3744,7 +3864,7 @@ describe('Design Panel journeys from the mounted card', () => {
         };
         await page.click('Select parts');
         if (keepChild) await page.pick(['ArrowDown', 'ArrowRight', 'ArrowDown', ' ']);
-        else await page.pick(['ArrowDown', ' ']);
+        else await page.pick(['ArrowDown', 'ArrowRight', ' ']);
         for (const index of otherPicks) {
             await open(index);
             await page.pick(['ArrowDown', ' ']);
@@ -3832,6 +3952,9 @@ describe('Design Panel journeys from the mounted card', () => {
         const native = await createDesignMixFixture({ team: true, targetSession });
         onTestFinished(native.dispose);
         native.titles.set('destination', 'Pricing');
+        for (const [artifact, text] of [['destination', 'Chosen yearly'], ['first', 'Chosen monthly']] as const) {
+            native.rows.get(artifact)!.frames[frameId]!.layerTree = importDesignHtml(`<header data-component="title">${text}</header>`);
+        }
         const original = native.rows.get('destination');
         const outcome = { variants: ['destination', 'first'].map((artifactId, index) => {
             const source = pinned(artifactId);
@@ -3928,6 +4051,10 @@ describe('Design Panel journeys from the mounted card', () => {
             else expect(page.element.textContent).toContain('Back to parts');
             expect(native.proposals).toHaveLength(1);
         } else {
+            const saved = native.rows.get('destination')!.frames[frameId]!.layerTree;
+            expect(saved.roots[0]).toBe(original!.frames[frameId]!.layerTree.roots[0]);
+            expect(Object.values(saved.nodes).flatMap(node => node.kind === 'text' ? [node.text] : []).sort())
+                .toEqual(['Chosen monthly', 'Chosen yearly']);
             expect(displayed).toMatchObject({ revision: native.revisions.get('destination') });
             await page.click('Implement');
             expect(native.sends).toHaveLength(1);
