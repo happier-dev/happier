@@ -965,6 +965,53 @@ describe('daemon Home startup verification', () => {
     expect(publish).not.toHaveBeenCalled();
   });
 
+  it.each([2_000, 5_000, 9_000])(
+    'settles startup with the accepted sign-in after two Home reads at %i ms each',
+    async delayMs => {
+      vi.useFakeTimers();
+      const exactProfile = { ...profile, homeConnectionDescriptorAuthority: 'exact' as const };
+      const answer = async <T>(value: T): Promise<T> => {
+        await new Promise<void>(resolve => setTimeout(resolve, delayMs));
+        return value;
+      };
+      vi.stubGlobal('fetch', vi.fn(async () => await answer(features())));
+      axiosGet.mockImplementation(async () => await answer({ status: 200 }));
+
+      const started = Date.now();
+      const preparation = prepareDaemonHomeIrohTransport({
+        runtime: null, profile: exactProfile, token: 'home-token',
+        readProfile: async () => exactProfile, publishRuntimeOrigin: () => () => undefined,
+      });
+      await vi.advanceTimersByTimeAsync(delayMs * 2);
+      const transport = await preparation;
+      try {
+        let startupElapsedMs: number | undefined;
+        const startup = transport.verifyAuthenticated('home-token', { reuseStartupVerification: true })
+          .then(result => {
+            startupElapsedMs = Date.now() - started;
+            return result;
+          });
+        await vi.advanceTimersByTimeAsync(delayMs * 2);
+        await expect(startup).resolves.toEqual({ status: 'ready' });
+        expect(startupElapsedMs).toBe(delayMs * 2);
+
+        let renewedElapsedMs: number | undefined;
+        const beforeRenewedVerification = Date.now();
+        const renewed = transport.verifyAuthenticated('renewed-token', { reuseStartupVerification: true })
+          .then(result => {
+            renewedElapsedMs = Date.now() - beforeRenewedVerification;
+            return result;
+          });
+        await vi.advanceTimersByTimeAsync(delayMs * 2);
+        await expect(renewed).resolves.toEqual({ status: 'ready' });
+        expect(renewedElapsedMs).toBe(delayMs * 2);
+        expect(axiosGet.mock.lastCall?.[1].headers.Authorization).toBe('Bearer renewed-token');
+      } finally {
+        await transport.release();
+      }
+    },
+  );
+
   it('retries transient authenticated verification after preparing a pre-auth transport', async () => {
     vi.useFakeTimers();
     vi.stubGlobal('fetch', vi.fn(async () => features()));

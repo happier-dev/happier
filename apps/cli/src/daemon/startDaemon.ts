@@ -783,7 +783,7 @@ export async function startDaemon(
       verifyServerTransport: async ({ credentials }) => {
         attemptedSignIn = credentials;
         if (!preparedIrohState.home) return;
-        const readiness = await preparedIrohState.home.verifyAuthenticated(credentials.token);
+        const readiness = await preparedIrohState.home.verifyAuthenticated(credentials.token, { reuseStartupVerification: true });
         if (readiness.status !== 'ready') {
           observeProtectedHomeRefusal(readiness);
           if (isWaitingForSavedHttpHome(readiness)) return;

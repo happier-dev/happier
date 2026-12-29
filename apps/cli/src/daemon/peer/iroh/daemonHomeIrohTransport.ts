@@ -64,7 +64,7 @@ export type DaemonHomeTransport = Readonly<{
   selectionReason?: 'client_certificate_missing';
   release(): Promise<void>;
   reacquire(mode?: 'closed'): Promise<ReadinessProbeResult>;
-  verifyAuthenticated(token: string): Promise<ReadinessProbeResult>;
+  verifyAuthenticated(token: string, options?: { reuseStartupVerification?: true }): Promise<ReadinessProbeResult>;
 }>;
 
 /** A plain http Home that published no descriptor and was reached before. */
@@ -197,6 +197,7 @@ function withReacquisition(
   let releaseInFlight: Promise<void> | null = null;
   let reacquireInFlight: Promise<ReadinessProbeResult> | null = null;
   let authenticatedToken = input.token;
+  const startupAuthenticatedIdentity = initial.authenticatedHomeServerIdentityId;
   let acceptedDescriptorRevision = input.profile.homeConnectionDescriptor?.revision ?? null;
   // Later tries of a long outage keep to the connection owner's pauses alone.
   let lastAttemptReady = true;
@@ -331,12 +332,19 @@ function withReacquisition(
       return await releaseInFlight;
     },
     reacquire: mode => reacquire(undefined, mode),
-    async verifyAuthenticated(token) {
+    async verifyAuthenticated(token, options) {
       if (released || closing) return { status: 'server_unreachable', errorMessage: 'Home transport is released' };
       if (isSavedHttpHome(input.profile)) {
         // Startup continues without this Home; the connection owner keeps asking who answers.
         authenticatedToken = token;
         return await reacquire(token);
+      }
+      // Carrier selection already checked identity and authenticated this sign-in
+      // unless startup had to wait for renewal or establish a new sign-in.
+      if (options?.reuseStartupVerification && active === initial && !readinessSignal.aborted
+        && token === input.token && startupAuthenticatedIdentity
+        && startupAuthenticatedIdentity === input.profile.homeConnectionDescriptor?.homeServerIdentityId) {
+        return { status: 'ready' };
       }
       const readiness = await waitForDaemonHomeReadiness(() => reacquire(token), readinessSignal, input.observeUnavailable);
       if (readiness.status === 'ready') authenticatedToken = token;
