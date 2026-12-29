@@ -635,6 +635,32 @@ export type BundledPluginTranslationKey =
     | 'plugins.analytics-views.actions.read-series'
     | 'plugins.analytics-views.actions.update'
     | 'plugins.analytics-views.widget.description'
+    | 'plugins.analyticsViews.page.asOf'
+    | 'plugins.analyticsViews.page.askAgent'
+    | 'plugins.analyticsViews.page.askPrompt'
+    | 'plugins.analyticsViews.page.choose'
+    | 'plugins.analyticsViews.page.collectorElsewhere'
+    | 'plugins.analyticsViews.page.databaseQuery'
+    | 'plugins.analyticsViews.page.deprecatedQuery'
+    | 'plugins.analyticsViews.page.draftQuery'
+    | 'plugins.analyticsViews.page.editChart'
+    | 'plugins.analyticsViews.page.error'
+    | 'plugins.analyticsViews.page.incomplete'
+    | 'plugins.analyticsViews.page.loadMore'
+    | 'plugins.analyticsViews.page.loadMoreFailed'
+    | 'plugins.analyticsViews.page.moreAtSource'
+    | 'plugins.analyticsViews.page.openFailed'
+    | 'plugins.analyticsViews.page.opening'
+    | 'plugins.analyticsViews.page.productAnalytics'
+    | 'plugins.analyticsViews.page.refresh'
+    | 'plugins.analyticsViews.page.revision'
+    | 'plugins.analyticsViews.page.schedule'
+    | 'plugins.analyticsViews.page.scheduleFailed'
+    | 'plugins.analyticsViews.page.sideChatFailed'
+    | 'plugins.analyticsViews.page.success'
+    | 'plugins.analyticsViews.page.toDate'
+    | 'plugins.analyticsViews.page.verifiedQuery'
+    | 'plugins.analyticsViews.page.warning'
     | 'plugins.analyticsViews.text.addThisDataViewToTheBoardQuestion'
     | 'plugins.analyticsViews.text.createThisDataViewQuestion'
     | 'plugins.analyticsViews.text.dataView'
@@ -12555,6 +12581,32 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.analytics-views.actions.read-series",
   "plugins.analytics-views.actions.update",
   "plugins.analytics-views.widget.description",
+  "plugins.analyticsViews.page.asOf",
+  "plugins.analyticsViews.page.askAgent",
+  "plugins.analyticsViews.page.askPrompt",
+  "plugins.analyticsViews.page.choose",
+  "plugins.analyticsViews.page.collectorElsewhere",
+  "plugins.analyticsViews.page.databaseQuery",
+  "plugins.analyticsViews.page.deprecatedQuery",
+  "plugins.analyticsViews.page.draftQuery",
+  "plugins.analyticsViews.page.editChart",
+  "plugins.analyticsViews.page.error",
+  "plugins.analyticsViews.page.incomplete",
+  "plugins.analyticsViews.page.loadMore",
+  "plugins.analyticsViews.page.loadMoreFailed",
+  "plugins.analyticsViews.page.moreAtSource",
+  "plugins.analyticsViews.page.openFailed",
+  "plugins.analyticsViews.page.opening",
+  "plugins.analyticsViews.page.productAnalytics",
+  "plugins.analyticsViews.page.refresh",
+  "plugins.analyticsViews.page.revision",
+  "plugins.analyticsViews.page.schedule",
+  "plugins.analyticsViews.page.scheduleFailed",
+  "plugins.analyticsViews.page.sideChatFailed",
+  "plugins.analyticsViews.page.success",
+  "plugins.analyticsViews.page.toDate",
+  "plugins.analyticsViews.page.verifiedQuery",
+  "plugins.analyticsViews.page.warning",
   "plugins.analyticsViews.text.addThisDataViewToTheBoardQuestion",
   "plugins.analyticsViews.text.createThisDataViewQuestion",
   "plugins.analyticsViews.text.dataView",
