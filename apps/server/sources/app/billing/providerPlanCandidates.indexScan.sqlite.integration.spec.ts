@@ -266,12 +266,17 @@ describe("PDH2-BILLING-INDEX: Billing reconciliation avoids correlated-OR full A
             },
         });
 
-        const discoverPaidAccounts = async (): Promise<Map<string, DiscoveredPolarAccountProduct[]>> =>
-            new Map([
+        const discoverPaidAccounts = async () => ({
+            planProducts: [
+                { productId: "prod_plus_m", planId: "plus", interval: "month" as const },
+                { productId: "prod_pro_m", planId: "pro", interval: "month" as const },
+            ],
+            accounts: new Map<string, DiscoveredPolarAccountProduct[]>([
                 [paidCurrentMatchingPolar.id, [{ productId: "prod_plus_m", planId: "plus", interval: "month", subscriptionId: "sub-plus", renews: true, voiceBillingBlocked: false }]],
                 [paidPolarSwitched.id, [{ productId: "prod_pro_m", planId: "pro", interval: "month", subscriptionId: "sub-pro", renews: true, voiceBillingBlocked: false }]],
                 [newCheckoutDiscovered.id, [{ productId: "prod_plus_m", planId: "plus", interval: "month", subscriptionId: "sub-plus", renews: true, voiceBillingBlocked: false }]],
-            ]);
+            ]),
+        });
 
         const expectedLocalFull = await readCanonicalLocalGrantReferenceIds(now);
         const expectedLocalIncremental = await readCanonicalLocalGrantReferenceIds(now, lastScan);

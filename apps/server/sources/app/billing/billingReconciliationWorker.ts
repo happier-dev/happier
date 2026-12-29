@@ -135,7 +135,8 @@ export function startBillingReconciliationWorker(input: Readonly<{
         const vault = polar ? readBackupVaultConfig(env) : null;
         const plans = polar ? readPlansConfig(env, now) : null;
         const accountProducts = new Map<string, MappedPolarAccountPlanProduct | null>();
-        for (const product of plans?.ok ? listMappedPolarAccountPlanProducts(plans.config) : []) {
+        const planProducts = plans?.ok ? listMappedPolarAccountPlanProducts(plans.config) : [];
+        for (const product of planProducts) {
             accountProducts.set(product.productId, product);
         }
         for (const productId of vault?.ok ? listBackupVaultPolarProductIds(vault.config) : []) {
@@ -147,6 +148,7 @@ export function startBillingReconciliationWorker(input: Readonly<{
                 const subscriptions = await polar.listSubscriptionOwnersForProducts(
                     [...accountProducts.keys()], "reference_id", LIVE_SUBSCRIPTION_STATUSES, shouldStop,
                 );
+                if (shouldStop()) return null;
                 for (const subscription of subscriptions) {
                     const { productId, ownerId } = subscription;
                     const product = accountProducts.get(productId);
@@ -159,8 +161,9 @@ export function startBillingReconciliationWorker(input: Readonly<{
                 sweepComplete = false;
                 log({ module: "billing", level: "warn" }, "Daily Account product discovery deferred",
                     error instanceof Error ? error.name : "Error");
+                return null;
             }
-            return accounts;
+            return { accounts, planProducts };
         } : undefined;
         for await (const id of readDueAccountBillingIds(now, polar !== null, discoverPaidAccounts)) {
             if (shouldStop()) return false;

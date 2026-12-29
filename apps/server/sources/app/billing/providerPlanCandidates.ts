@@ -133,6 +133,11 @@ export async function readNextLocalPlanGrantBoundary(now: Date): Promise<number 
 export type DiscoveredPolarAccountProduct = (MappedPolarAccountPlanProduct | Readonly<{ productId: string; planId: null }>)
     & ReturnType<typeof readPolarPlanSubscriptionState>;
 
+type PolarAccountDiscovery = Readonly<{
+    accounts: Map<string, DiscoveredPolarAccountProduct[]>;
+    planProducts: readonly MappedPolarAccountPlanProduct[];
+}>;
+
 const DUE_ACCOUNT_BILLING_SELECT = {
     id: true,
     plan: true,
@@ -157,7 +162,7 @@ async function selectDueAccountBillingIds(
     accounts: readonly DueAccountBillingRow[],
     nowMs: number,
     canVerifyPolar: boolean,
-    discovered: Map<string, DiscoveredPolarAccountProduct[]>,
+    discovered: PolarAccountDiscovery | null,
 ): Promise<string[]> {
     if (accounts.length === 0) return [];
     const rows = await db.simpleCache.findMany({
@@ -169,9 +174,17 @@ async function selectDueAccountBillingIds(
     const now = new Date(nowMs);
     const accountIds = new Set(accounts.filter(({ id, planSource, planEndsAt, planRenews, customerReferralRewards }) => {
         const snapshot = parseProviderPlanSnapshot(byKey.get(keyFor(id)));
-        const products = discovered.get(id);
+        const products = discovered?.accounts.get(id);
+        discovered?.accounts.delete(id);
+        // Missing from a complete listing is a reason to read the Account's subscriptions.
+        // Only the Account readback can end a subscription in the local billing state.
+        if (discovered && snapshot?.verified && snapshot.candidates.some(candidate =>
+            candidate.source === "polar" && candidate.subscriptionId
+            && (candidate.endsAtMs === null || candidate.endsAtMs > nowMs)
+            && discovered.planProducts.some(product => product.planId === candidate.planId
+                && product.interval === (candidate.interval ?? "month"))
+            && !products?.some(product => product.subscriptionId === candidate.subscriptionId))) return true;
         if (products) {
-            discovered.delete(id);
             const currentPolarPlan = planSource === "polar" && (planEndsAt === null || planEndsAt.getTime() > nowMs);
             const storeOrTeamPlan = planSource === "team" || isProductionStorePlan({ source: planSource ?? "" })
                 || isSandboxPlanSource(planSource);
@@ -220,7 +233,7 @@ async function readPaidAccountBillingPage(
     after: PaidAccountBillingCursor | undefined,
     nowMs: number,
     canVerifyPolar: boolean,
-    discovered: Map<string, DiscoveredPolarAccountProduct[]>,
+    discovered: PolarAccountDiscovery | null,
 ) {
     // Ordered by (plan, id) so both SQLite and PostgreSQL seek Account_plan_planEndsAt_idx
     // instead of scanning all free (plan IS NULL) Accounts.
@@ -271,7 +284,7 @@ async function* readPendingAlwaysOnAddOnAccountIds(): AsyncGenerator<string> {
 /** Select each Account for one provider reconciliation even when several billing facts are due. */
 export async function* readDueAccountBillingIds(
     now: Date, canVerifyPolar: boolean,
-    discoverPaidAccounts?: () => Promise<Map<string, DiscoveredPolarAccountProduct[]>>,
+    discoverPaidAccounts?: () => Promise<PolarAccountDiscovery | null>,
 ): AsyncGenerator<string> {
     const visitedAccountIds = new Set<string>();
     if (canVerifyPolar) {
@@ -293,8 +306,8 @@ export async function* readDueAccountBillingIds(
         }
     }
 
-    const discovered = await discoverPaidAccounts?.() ?? new Map<string, DiscoveredPolarAccountProduct[]>();
-    for (const id of visitedAccountIds) discovered.delete(id);
+    const discovered = await discoverPaidAccounts?.() ?? null;
+    for (const id of visitedAccountIds) discovered?.accounts.delete(id);
     // Arm 1: Accounts with a non-null plan via Account_plan_planEndsAt_idx.
     let afterPaid: PaidAccountBillingCursor | undefined;
     const nowMs = now.getTime();
@@ -333,7 +346,7 @@ export async function* readDueAccountBillingIds(
     } while (afterGrantAccountId);
 
     // Discovery can find a first checkout before the Home has a plan to page.
-    const candidates = [...discovered.keys()].filter((id) => !visitedAccountIds.has(id));
+    const candidates = [...(discovered?.accounts.keys() ?? [])].filter((id) => !visitedAccountIds.has(id));
     for (const ids of portableQueryChunks({ values: candidates, bindingsPerValue: 1 })) {
         const accounts = await db.account.findMany({ where: { id: { in: [...ids] } }, select: { id: true } });
         for (const { id } of accounts) {

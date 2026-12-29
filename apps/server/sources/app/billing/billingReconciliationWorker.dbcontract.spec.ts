@@ -200,6 +200,8 @@ it("recovers missed subscription changes without rereading an unchanged Polar su
     const dayStart = Math.floor(Date.now() / DAY_MS) * DAY_MS;
     const at = (hour: number) => new Date(dayStart + hour * DAY_MS / 24);
     const periodEnd = new Date(dayStart + 30 * DAY_MS);
+    const ended = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+    const unreadable = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
     const returning = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
     const current = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
     const switching = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
@@ -217,12 +219,15 @@ it("recovers missed subscription changes without rereading an unchanged Polar su
         ...scenario,
         account: await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } }),
     })));
-    const ids = [returning.id, current.id, switching.id, store.id, formerTeamMember.id, ...subscribers.map(({ account }) => account.id)];
+    const ids = [returning.id, current.id, switching.id, store.id, formerTeamMember.id, ended.id, unreadable.id, ...subscribers.map(({ account }) => account.id)];
     const states = new Map(subscribers.map(({ account, before }) => [account.id, before]));
     const subscriptionIds = new Map(ids.map(id => [id, randomUUID()]));
     const live = new Map(ids.map(id => [id, plusProductId]));
     const storePeriodEnd = new Date(periodEnd.getTime() + DAY_MS);
     const reads: string[] = [];
+    let failSubscriberRead = false;
+    let failDiscovery = false;
+    let failedDiscoveryPages = 0;
     const fetchImpl: typeof fetch = async (input) => {
         const url = new URL(String(input));
         if (url.hostname === "api.revenuecat.com") {
@@ -237,14 +242,22 @@ it("recovers missed subscription changes without rereading an unchanged Polar su
         const ref = url.searchParams.get("metadata[reference_id]");
         const productIds = url.searchParams.getAll("product_id");
         const owners = url.pathname !== "/v1/subscriptions/" ? [] : ref ? [ref] : ids.filter(id => productIds.includes(live.get(id) ?? ""));
-        if (ref && url.pathname === "/v1/subscriptions/") reads.push(ref);
+        const isAccountDiscovery = url.pathname === "/v1/subscriptions/" && productIds.includes(plusProductId);
+        if (failDiscovery && isAccountDiscovery && url.searchParams.get("page") === "2") {
+            failedDiscoveryPages++;
+            return new Response(null, { status: 503 });
+        }
+        if (ref && url.pathname === "/v1/subscriptions/") {
+            reads.push(ref);
+            if (ref === unreadable.id && failSubscriberRead) return new Response(null, { status: 503 });
+        }
         const items = owners.filter(id => live.has(id)).map(id => ({
             id: subscriptionIds.get(id), status: states.get(id)?.status ?? "active",
             cancel_at_period_end: states.get(id)?.ending ?? false,
             product_id: live.get(id), recurring_interval: "month", recurring_interval_count: 1,
             current_period_end: periodEnd.toISOString(), metadata: { reference_id: id },
         }));
-        return Response.json({ items, pagination: { max_page: 1, total_count: items.length } });
+        return Response.json({ items, pagination: { max_page: failDiscovery && isAccountDiscovery ? 2 : 1, total_count: items.length } });
     };
     const polar = createPolarClient({ accessToken: env.POLAR_ACCESS_TOKEN, baseUrl: "https://api.polar.sh", webhookSecret: null }, fetchImpl);
     const { createRevenueCatClient } = await import("./revenueCatClient");
@@ -296,8 +309,26 @@ it("recovers missed subscription changes without rereading an unchanged Polar su
         vi.setSystemTime(at(3));
         live.set(returning.id, plusProductId);
         live.set(switching.id, memberProductId);
+        live.delete(ended.id);
+        live.delete(unreadable.id);
+        failSubscriberRead = true;
+        const startWorker = () => startBillingReconciliationWorker({ env: { ...mappedEnv, REVENUECAT_SECRET_KEY: "fixture" }, fetchImpl });
         reads.length = 0;
-        worker = startBillingReconciliationWorker({ env: { ...mappedEnv, REVENUECAT_SECRET_KEY: "fixture" }, fetchImpl });
+        failDiscovery = true;
+        worker = startWorker();
+        await vi.waitFor(async () => {
+            expect(failedDiscoveryPages).toBe(1);
+            expect(await readGlobalLockExpiryMs(lockKey)).toBeNull();
+        }, { timeout: 10_000 });
+        await worker.stop();
+        expect(reads.filter(id => id === ended.id || id === unreadable.id)).toEqual([]);
+        await expect(db.account.findUniqueOrThrow({ where: { id: ended.id } })).resolves.toMatchObject({
+            planEndsAt: periodEnd, planRenews: true,
+        });
+
+        failDiscovery = false;
+        reads.length = 0;
+        worker = startWorker();
         await vi.waitFor(async () => expect(await readGlobalLockExpiryMs(lockKey)).toBe(dayStart + DAY_MS), { timeout: 10_000 });
         expect(await readReturning()).toMatchObject({ plan: "plus", planSource: "polar", planEndsAt: periodEnd, planRenews: true });
         await expect(db.account.findUniqueOrThrow({ where: { id: switching.id } })).resolves.toMatchObject({
@@ -325,7 +356,16 @@ it("recovers missed subscription changes without rereading an unchanged Polar su
         await expect(db.account.findUniqueOrThrow({ where: { id: formerTeamMember.id } })).resolves.toMatchObject({
             planSource: "team", planEndsAt: at(2),
         });
-        expect(reads.slice().sort()).toEqual([returning.id, switching.id, store.id, ...subscribers.map(({ account }) => account.id)].sort());
+        const endedAccount = await db.account.findUniqueOrThrow({ where: { id: ended.id } });
+        expect.soft(endedAccount.planRenews).toBe(false);
+        expect.soft(endedAccount.planEndsAt?.getTime()).toBeGreaterThanOrEqual(at(3).getTime());
+        expect.soft(endedAccount.planEndsAt?.getTime()).toBeLessThanOrEqual(Date.now());
+        await expect(db.account.findUniqueOrThrow({ where: { id: unreadable.id } })).resolves.toMatchObject({
+            planSource: "polar", planEndsAt: periodEnd, planRenews: true,
+        });
+        expect(reads.slice().sort()).toEqual([
+            returning.id, switching.id, store.id, ended.id, unreadable.id, ...subscribers.map(({ account }) => account.id),
+        ].sort());
     } finally {
         await worker?.stop();
         vi.useRealTimers();
