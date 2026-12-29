@@ -47,7 +47,10 @@ export function pagesProjectPath(name: string): string {
 export async function readPagesProject(io: DeploymentContext, accountId: string, name: string, expectedId?: string) {
   const reply = await request(io, accountId, pagesProjectPath(name), 'link');
   if ('code' in reply) refuseCloudflareRole(reply);
-  const project = reply.value;
+  return parsePagesProject(reply.value, name, expectedId);
+}
+
+export function parsePagesProject(project: unknown, name: string, expectedId?: string) {
   if (!isObject(project) || typeof project.id !== 'string' || !project.id || project.name !== name
     || typeof project.production_branch !== 'string' || !project.production_branch) invalid();
   if (expectedId !== undefined && project.id !== expectedId) {

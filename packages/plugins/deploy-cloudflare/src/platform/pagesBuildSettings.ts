@@ -2,7 +2,7 @@ import { deploymentCreateBuildCommandPath as buildCommandPath, deploymentCreateO
   DeploymentTargetPreparationBaseV1ProtocolSchema as preparation, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 import { cloudflareAccountIo, refuseCloudflareRole, request, type CloudflareAccountIo } from './deploymentHttp.js';
-import { pagesCommon, pagesProjectPath, readPagesProject, relativeDirectory } from './pagesPrepare.js';
+import { pagesCommon, pagesProjectPath, parsePagesProject, readPagesProject, relativeDirectory } from './pagesPrepare.js';
 
 export const pagesBuildFieldHints = [
   { path: buildCommandPath, title: { key: 'bundledPlugins.deployCloudflare.text.buildCommand', fallback: 'Build command' }, widget: 'text' },
@@ -59,6 +59,11 @@ export const pagesBuildSettingsActions = {
       await readPagesProject(io, input.providerAccountId, input.projectName, input.providerResourceId);
       const reply = await request(io, input.providerAccountId, pagesProjectPath(input.projectName), 'link', ['write', 'PATCH'], { build_config: build });
       if ('code' in reply) refuseCloudflareRole(reply);
-      return { [buildCommandPath]: build.build_command, [outputDirectoryPath]: build.destination_dir };
+      const { settings } = parsePagesProject(reply.value, input.projectName, input.providerResourceId);
+      const buildCommand = settings.buildCommand ?? '';
+      if (buildCommand !== build.build_command || settings.buildOutputDirectory !== build.destination_dir) {
+        throw new PluginError({ code: 'provider_response_invalid', details: { phase: 'link' } });
+      }
+      return { [buildCommandPath]: buildCommand, [outputDirectoryPath]: settings.buildOutputDirectory };
     } },
 } as const;

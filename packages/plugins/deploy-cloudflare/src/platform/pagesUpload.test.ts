@@ -28,7 +28,7 @@ function result(exitCode = 0): PluginProcessResult {
   return { termination: { observed: { kind: 'exit', exitCode }, requestedBy: { kind: 'none' } }, stdout: new Uint8Array(),
     stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false };
 }
-async function fixture(mode: 'success' | 'buildFailure' | 'cancel' | 'lostCreate' | 'malformedCreate' | 'denied' | 'cached' | 'observeLost' | 'observeDenied' | 'monorepo' | 'acceptedQueued' | 'assetRejected' | 'hash503' | 'preview' | 'editedBuild' = 'success', preparedBundle = workerBundle, missingAssetCount = 0, largeAssetBytes = 0) {
+async function fixture(mode: 'success' | 'buildFailure' | 'cancel' | 'lostCreate' | 'malformedCreate' | 'denied' | 'cached' | 'observeLost' | 'observeDenied' | 'monorepo' | 'acceptedQueued' | 'assetRejected' | 'hash503' | 'preview' | 'editedBuild' | 'ignoredBuildUpdate' = 'success', preparedBundle = workerBundle, missingAssetCount = 0, largeAssetBytes = 0) {
   const extraAssets = Array.from({ length: missingAssetCount }, (_, index) => ({
     path: `asset-${index}.txt`, hash: index.toString(16).padStart(32, '0'), contentType: 'text/plain',
   }));
@@ -46,7 +46,7 @@ async function fixture(mode: 'success' | 'buildFailure' | 'cancel' | 'lostCreate
   const controller = new AbortController();
   const requests: HttpRequest[] = [];
   const projectRequests: HttpRequest[] = [];
-  let buildConfig = mode === 'editedBuild' ? { build_command: 'npm run wrong', destination_dir: 'wrong' }
+  let buildConfig = mode === 'editedBuild' || mode === 'ignoredBuildUpdate' ? { build_command: 'npm run wrong', destination_dir: 'wrong' }
     : mode === 'monorepo' ? { root_dir: 'apps/web' } : {};
   const disposeProcess = vi.fn(async () => {});
   const spawn = vi.fn(async (request: PluginExecSpawnRequest) => {
@@ -87,7 +87,7 @@ async function fixture(mode: 'success' | 'buildFailure' | 'cancel' | 'lostCreate
     const path = new URL(request.url).pathname;
     if (path.endsWith('/projects/existing-pages')) {
       projectRequests.push(request);
-      if (request.method === 'PATCH') {
+      if (request.method === 'PATCH' && mode !== 'ignoredBuildUpdate') {
         buildConfig = JSON.parse(new TextDecoder().decode(request.body)).build_config;
       }
       return { status: mode === 'denied' ? 403 : 200, headers: {},
@@ -404,5 +404,16 @@ it('uses the corrected Cloudflare build settings on the next upload', async () =
     expect(changes).toHaveLength(1);
     expect(JSON.parse(new TextDecoder().decode(changes[0].body)))
       .toEqual({ build_config: { build_command: '', destination_dir: '.' } });
+  } finally { await h.dispose(); }
+});
+
+it('refuses to report saved build settings when Cloudflare returns the previous settings', async () => {
+  const h = await fixture('ignoredBuildUpdate');
+  try {
+    const project = { credentialRef, providerAccountId: 'account', providerResourceId: 'project-id', projectName: 'existing-pages' };
+    await expect(h.kit.invokeAction('pages-build-settings-update', { ...project, buildCommand: '', outputDirectory: '.' }))
+      .rejects.toMatchObject({ code: 'provider_response_invalid' });
+    await expect(h.kit.invokeAction('pages-build-settings-read', project))
+      .resolves.toEqual({ buildCommand: 'npm run wrong', outputDirectory: 'wrong' });
   } finally { await h.dispose(); }
 });
