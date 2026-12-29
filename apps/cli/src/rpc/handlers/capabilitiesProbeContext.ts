@@ -3,6 +3,7 @@ import { readCurrentCatalogHook } from '@/agent/catalog/runtimeEntry';
 import { resolveRequestHomeServerIds } from '@/server/serverProfiles';
 import type { AgentCatalogEntry } from '@/agent/catalog/types';
 import { readStoredCredentials } from '@/persistence';
+import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import type { AgentId } from '@happier-dev/agents/agent-ids';
 import { getAgentModelConfig } from '@happier-dev/agents/models';
@@ -14,7 +15,7 @@ import { RuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metada
 export async function resolveProbeBackendContext(
   params?: Record<string, unknown>,
   options: Readonly<{ requireCredentials?: boolean; needsManagedServer?: boolean; catalogEntry?: AgentCatalogEntry | null; signal?: AbortSignal;
-    withholdAccount?: boolean;
+    withholdAccount?: boolean; nativeLocalModels?: boolean;
     accountContext?: Readonly<{ credentials: Awaited<ReturnType<typeof readStoredCredentials>> | null;
       accountSettings: Readonly<Record<string, unknown>> | null }> }> = {},
 ): Promise<{
@@ -25,6 +26,7 @@ export async function resolveProbeBackendContext(
   credentials: Awaited<ReturnType<typeof readStoredCredentials>> | null;
   accountSettings: Record<string, unknown> | null;
   pluginSettings?: AgentCliSessionCommandPluginSettingsV1;
+  withholdAccount?: true;
 }> {
   const parsedBackendTarget = BackendTargetRefSchema.safeParse(normalizeBackendTargetRefV2InputToV1(params?.backendTarget));
   const backendTarget = parsedBackendTarget.success ? parsedBackendTarget.data : undefined;
@@ -41,10 +43,19 @@ export async function resolveProbeBackendContext(
     ...(typeof params?.runtimeKindOverride === 'string' ? { runtimeKindOverride: params.runtimeKindOverride } : {}),
   };
   const hasSelectedProfile = typeof params?.profileId === 'string' && params.profileId.trim().length > 0;
+  const isConfiguredAcpBackend = backendTarget?.kind === 'configuredAcpBackend';
+  options.signal?.throwIfAborted();
+  // Local model discovery can run with the installation's defaults. Its Restricted
+  // sign-in has no custody of the Account plugin settings, even on its own Home.
+  const localModelCredentials = options.nativeLocalModels && !hasSelectedProfile && !isConfiguredAcpBackend
+    && !options.accountContext && !options.withholdAccount
+    ? await readStoredCredentials().catch(() => null) : undefined;
+  const withholdAccount = options.withholdAccount || (localModelCredentials != null
+    && readRestrictedMachineCredentialScope(localModelCredentials.token) !== undefined);
   options.signal?.throwIfAborted();
   const readProbeSettings = async (entry: AgentCatalogEntry | null) => ({
     pluginSettings: await entry?.resolveProbePluginSettings?.({
-      signal: options.signal, ...(options.withholdAccount ? { withholdAccount: true } : {}),
+      signal: options.signal, ...(withholdAccount ? { withholdAccount: true } : {}),
     }),
     needsAccountSettings: entry?.needsAccountSettingsForProbes === true,
   });
@@ -53,13 +64,14 @@ export async function resolveProbeBackendContext(
     : await readProbeSettings(options.catalogEntry ?? null);
   options.signal?.throwIfAborted();
   // An empty snapshot also tells the native adapter that custody has already been resolved.
-  const pluginSettings = probeSettings?.pluginSettings ?? (options.withholdAccount ? {} : undefined);
+  const pluginSettings = probeSettings?.pluginSettings ?? (withholdAccount ? {} : undefined);
   const homeServerIds = pluginSettings?.account && !runtimeDescriptorV1 && !options.needsManagedServer
     ? await resolveRequestHomeServerIds() : undefined;
   options.signal?.throwIfAborted();
   const settingsContext = {
     ...runtimeContext, backendTarget,
     ...(pluginSettings ? { pluginSettings } : {}),
+    ...(withholdAccount ? { withholdAccount: true as const } : {}),
     ...(homeServerIds?.length ? { homeServerIds } : {}),
   };
   // Host-owned retained Runs already carry the requester Account snapshot.
@@ -70,8 +82,7 @@ export async function resolveProbeBackendContext(
     accountSettings: options.accountContext.accountSettings };
   // The explicitly targeted configured ACP backend still uses its existing
   // Machine admission and catalog path.
-  const isConfiguredAcpBackend = backendTarget?.kind === 'configuredAcpBackend';
-  if (options.withholdAccount && !isConfiguredAcpBackend) {
+  if (withholdAccount && !isConfiguredAcpBackend) {
     return { ...settingsContext, credentials: null, accountSettings: null };
   }
   const needsAccountSettingsForProbes =
@@ -86,7 +97,7 @@ export async function resolveProbeBackendContext(
     return { ...settingsContext, credentials: null, accountSettings: null };
   }
 
-  const credentials = await readStoredCredentials().catch(() => null);
+  const credentials = localModelCredentials === undefined ? await readStoredCredentials().catch(() => null) : localModelCredentials;
   options.signal?.throwIfAborted();
   if (!credentials) return { ...settingsContext, credentials: null, accountSettings: null };
 

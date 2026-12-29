@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import Fastify from 'fastify';
 import rawAxios, { AxiosError } from 'axios';
@@ -17,7 +18,7 @@ import { deriveManagedRestrictedMachineIdV1, ManagedRestrictedEnrollmentActionV1
   type ManagedBootstrapRegistrationV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import { readOwnMachineExecutorKeyPinV1, readOwnMachineRecipientV1, sealMachineInstallationKeySelfBindingV1, signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { verifyMachineInstallationXWingKeyV1 } from '@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1';
-import { decodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
+import { decodePlainMachineStoredContent, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { MACHINE_ACCESS_CLASS_READ_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -29,6 +30,10 @@ import { approveTerminalAuthRequest } from '@/auth/terminalAuthApproval';
 import { runRemoteTerminalEnrollment, type RemoteTerminalEnrollmentPairingRequest } from '@/auth/remoteTerminalEnrollment';
 import { handleAuthRequest } from '@/cli/commands/auth/request';
 import { handleAuthWait } from '@/cli/commands/auth/wait';
+import { createProbeTempDir, writeProbeCommand } from '@/capabilities/probes/agentModelsProbe.testkit';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createCliCapabilitiesService } from '@/rpc/handlers/capabilities';
 import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { readRestrictedMachineStartup } from '@/api/machine/readRestrictedMachineStartup';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -42,9 +47,12 @@ import { resolveMachineRegistrationIdentity } from '@/daemon/machineIdentity/res
 import { readConfirmedRestrictedMachineInstallation, recordPairedInstallationBinding } from '@/daemon/machineIdentity/pairedInstallationBinding';
 import { readStoredCredentialsForServerId, removeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
 import { readNamedAccountPluginIntentReads } from '@/plugins/availability/accountReads';
+import { createAccountPluginSettingsRecordStorage } from '@/plugins/runtime/context/accountPluginSettingsRecordStorage';
+import { createStablePluginSettingsModel } from '@/plugins/runtime/invocation/services/settings';
 import { createDefaultPluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
 import { readMachineInstallationRecipientInTx } from '../../../../server/sources/app/encryption/accountContentKeyAdmission';
 import { registerAccountEncryptionRoutes } from '../../../../server/sources/app/api/routes/account/registerAccountEncryptionRoutes';
+import { registerPluginAccountSettingsRoutes } from '../../../../server/sources/app/api/routes/account/registerPluginAccountSettingsRoutes';
 import { authRoutes } from '../../../../server/sources/app/api/routes/auth/authRoutes';
 import { featuresRoutes } from '../../../../server/sources/app/api/routes/features/featuresRoutes';
 import { machinesRoutes } from '../../../../server/sources/app/api/routes/machines/machinesRoutes';
@@ -181,6 +189,7 @@ async function openHome() {
   enableAuthentication(app);
   machinesRoutes(app);
   registerAccountEncryptionRoutes(app);
+  registerPluginAccountSettingsRoutes(app);
   authRoutes(app);
   registerPluginAvailabilityRoutes(app);
   featuresRoutes(app);
@@ -436,9 +445,10 @@ describe('a computer somebody else makes for a member with an encrypted Account'
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
   it.each([
-    { road: 'one command that stays open', buffered: false },
-    { road: 'one command to ask and one to wait', buffered: true },
-  ])('starts with a restricted sign-in by itself, and stays the same computer once the member gives it full access ($road)', async ({ buffered }) => {
+    { road: 'one command that stays open, then grants Full access', buffered: false, revoke: false },
+    { road: 'one command to ask and one to wait, then grants Full access', buffered: true, revoke: false },
+    { road: 'one command that stays open, then removes the Restricted sign-in', buffered: false, revoke: true },
+  ])('keeps the enrolled computer scoped to the member’s Restricted sign-in ($road)', async ({ buffered, revoke }) => {
     const world = await setup();
     const { accountId, binding, contentRoot, controller: own, guest } = world;
     const managingPerson = await db.account.create({ data: { publicKey: 'managing-person', encryptionMode: 'plain' } });
@@ -526,6 +536,106 @@ describe('a computer somebody else makes for a member with an encrypted Account'
     expect(scope).toMatchObject({ homeId, machineId, installationId: guest.facts.installationId });
     expect(await readConfirmedRestrictedMachineInstallation({ scope, token: restricted.token })).toMatchObject({ accountId, installation: guest.identity });
     expect((await readRestrictedMachineStartup({ credentials: restricted, scope, machineId })).dataKey).toHaveLength(32);
+
+    const model = createStablePluginSettingsModel({
+      pluginId: 'happier.agent.pi',
+      contribution: { id: 'agent-settings', version: 1, title: 'Pi', target: { kind: 'agent', agent: 'pi' },
+        scope: 'account', fields: [{ id: 'piAgentDir', title: 'Agent directory', schema: { type: 'string' } }],
+        presentation: { sections: [], subagentSections: [] } },
+    });
+    const settingsPath = '/v1/account/plugin-settings/happier.agent.pi';
+    const modePath = '/v1/account/encryption';
+    const readRoute = (token: string, url: string) => app.inject({ method: 'GET', url, headers: {
+      authorization: `Bearer ${token}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), [MACHINE_ACCESS_CLASS_READ_HEADER_V1]: '1',
+    } });
+    expect((await readRoute(ownToken, settingsPath)).statusCode).toBe(200);
+    expect((await readRoute(ownToken, modePath)).json()).toMatchObject({ mode: 'e2ee' });
+    expect((await readRoute(restricted.token, settingsPath)).statusCode).toBe(403);
+    expect((await readRoute(restricted.token, modePath)).statusCode).toBe(403);
+    expect((await readRoute(restricted.token, '/v1/account/plugin-settings/happier.agent.claude')).statusCode).toBe(403);
+
+    const paths: string[] = [];
+    const storage = createAccountPluginSettingsRecordStorage({
+      readCredentials: stored,
+      isCurrentAccount: () => true,
+      resolveBaseUrl: () => descriptor.canonicalServerUrl,
+      http: {
+        get: async (url, config) => {
+          const path = new URL(url).pathname;
+          paths.push(path);
+          const response = await app.inject({ method: 'GET', url: path,
+            headers: Object.fromEntries(Object.entries(config.headers ?? {}).map(([name, value]) => [name, String(value)])),
+          });
+          return { status: response.statusCode, data: response.json() };
+        },
+        post: async () => { throw new Error('Expected only a settings read'); },
+      },
+    });
+    await expect((await storage.bindOperation()).readRecord(model)).resolves.toMatchObject({
+      status: 'unavailable', error: { code: 'plugin_settings_record_http_error' },
+    });
+    expect(paths).toEqual([settingsPath]);
+
+    if (!buffered && !revoke) {
+      const fixture = await createProbeTempDir('happier-restricted-pi-models');
+      onTestFinished(fixture.cleanup);
+      await writeProbeCommand(fixture.dir, 'pi', String.raw`
+const args = process.argv.slice(2);
+if (args[0] === '--version') { process.stdout.write('1.0.0\n'); process.exit(0); }
+if (args[0] === '--mode' && args[1] === 'json' && args.includes('--extension')) {
+  process.stderr.write(JSON.stringify({
+    type: 'happier-pi-model-catalog',
+    models: [{ provider: 'local', id: 'guest-model', name: 'Guest model' }],
+  }) + '\n');
+  process.exit(0);
+}
+process.exit(1);
+`);
+      vi.stubEnv('HAPPIER_PI_PATH', join(fixture.dir, process.platform === 'win32' ? 'pi.cmd' : 'pi'));
+      const runtime = await createAdmittedPluginRuntimeFixture({
+        controller: pluginReloadController, runtimeOptions: { pluginIds: ['happier.agent.pi'], accountSettingsRecordAdapter: storage },
+      });
+      try {
+        const capabilities = await createCliCapabilitiesService();
+        const models = await capabilities.invoke({
+          id: 'cli.pi', method: 'probeModels', params: { cwd: fixture.dir, bypassCache: true, timeoutMs: 10_000 },
+        });
+        expect(models).toMatchObject({ ok: true, result: { availableModels: expect.arrayContaining([
+          expect.objectContaining({ id: 'local/guest-model', name: 'Guest model' }),
+        ]) } });
+      } finally {
+        await runtime.dispose();
+      }
+    }
+
+    if (revoke) {
+      const otherInstallationId = 'another-person-installation';
+      const otherMachineId = 'another-person-computer';
+      await db.machine.create({ data: {
+        id: otherMachineId, accountId: managingPerson.id, accessClass: 'full', active: true,
+        installationId: otherInstallationId, metadata: encodePlainMachineStoredContent({}),
+        dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+      } });
+      const otherOwner = await auth.createToken(managingPerson.id, undefined,
+        { kind: 'account', authority: 'present_user', signIn: 'new' });
+      const otherMachinePath = `/v1/machines/${otherMachineId}`;
+      expect((await readRoute(otherOwner, otherMachinePath)).statusCode).toBe(200);
+      expect((await readRoute(restricted.token, otherMachinePath)).statusCode).toBe(403);
+
+      const ownMachinePath = `/v1/machines/${machineId}`;
+      expect((await readRoute(restricted.token, ownMachinePath)).statusCode).toBe(200);
+      const owner = await auth.createToken(accountId, undefined,
+        { kind: 'account', authority: 'present_user', signIn: 'new' });
+      const removed = await app.inject({ method: 'POST', url: `${ownMachinePath}/revoke`, headers: {
+        authorization: `Bearer ${owner}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+      } });
+      expect(removed.statusCode, removed.body).toBe(200);
+      for (const path of [ownMachinePath, settingsPath, modePath]) {
+        expect((await readRoute(restricted.token, path)).statusCode).toBe(401);
+      }
+      return;
+    }
+
     const read = async (token: string) => (await app.inject({ method: 'GET', url: `/v1/machines/${machineId}`, headers: { authorization: `Bearer ${token}`,
       ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), [MACHINE_ACCESS_CLASS_READ_HEADER_V1]: '1' } })).json().machine;
     const row = await read(ownToken);

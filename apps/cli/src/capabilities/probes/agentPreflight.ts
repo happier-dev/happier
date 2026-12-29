@@ -475,7 +475,8 @@ export async function invokeCliPreflightMethod(
         && hasConnectedServiceSelection,
     );
     const modelSelection = SessionModelSelectionSchema.safeParse(params?.modelSelection);
-    const { machineAdmission, withholdAccount, guestCacheKey } = resolveAgentProbeAccountScope({
+    const needsManagedServer = requiresMaterializedAuth || (modelSelection.success && isSessionModelRefSourceBound(modelSelection.data.ref));
+    const { machineAdmission, withholdAccount: requesterWithholdsAccount, guestCacheKey } = resolveAgentProbeAccountScope({
         machineAdmission: requestContext.machineAdmission,
         savedSecretOperationContext: dependencies.savedSecretOperationContext,
         withholdAccount: requestContext.withholdAccount,
@@ -483,11 +484,13 @@ export async function invokeCliPreflightMethod(
     const probeContext = await resolveProbeBackendContext(
         { ...params, agentId },
         { requireCredentials: requiresMaterializedAuth,
-          needsManagedServer: requiresMaterializedAuth || (modelSelection.success && isSessionModelRefSourceBound(modelSelection.data.ref)),
+          needsManagedServer,
+          nativeLocalModels: modelTarget?.kind === 'native' && !needsManagedServer,
           catalogEntry: dependencies.agentCatalogEntry, signal: operationSignal,
-          withholdAccount,
+          withholdAccount: requesterWithholdsAccount,
           accountContext: dependencies.accountContext },
     );
+    const withholdAccount = probeContext.withholdAccount ?? requesterWithholdsAccount;
     const acpCatalogSnapshot = dependencies.savedSecretOperationContext?.readSnapshot()?.acpCatalog;
     // Cache evidence per Account without changing the executable occurrence
     // supplied to the invocation-services owner for native preparation.
@@ -654,7 +657,7 @@ export async function invokeCliPreflightMethod(
                 if (options.cancellationSignal?.aborted || isAgentPreflightDeadlineAbort(options.signal)) throw error;
                 throw new PreflightPreparationResponseError(mapConnectedServicePreflightError(materializationAgentId, error));
             }
-        } else if (withholdAccount &&
+        } else if (requesterWithholdsAccount &&
             (await dependencies.agentCatalogEntry?.getConnectedServiceStateSharingDescriptor?.())?.nativeHome?.requesterEnvironment) {
             connectedEnv = await prepareRequesterHomeProbeEnvironment({ agentId, cwd,
                 runtimeSpec: registrySnapshot.agentDefinitionsById.get(agentId)?.runtimeSpec,
