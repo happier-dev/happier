@@ -30,7 +30,10 @@ function HeaderWithWorkingCounts(props: React.ComponentProps<typeof MachinePageH
 const { MachineDetailsSection } = await import('../details/MachineDetailsSection');
 const { MachineWindowsLaunchSection } = await import('../windows/MachineWindowsLaunchSection');
 
-afterEach(() => standardCleanup());
+afterEach(() => {
+    standardCleanup();
+    Modal.hideAll();
+});
 
 it.each([
     { refusal: 'revoked', reasonKey: 'machineDetailPage.startUnavailable.removed' },
@@ -218,22 +221,24 @@ it('offers replacement only with an owned candidate and omits shared candidates 
 });
 
 it('projects only the changed presence row in an open 400-Machine replacement picker', async () => {
+    const activeAt = Date.now();
+    const rows = new Map(Array.from({ length: 400 }, (_, index) => {
+        const id = `picker-${index}`;
+        const machine = createMachineFixture({ id, active: true, activeAt, presenceProtocolVersion: 1, isShared: false });
+        return [id, createPlainMachineRowFixture({ id, accountId: 'owner', machine })] as const;
+    }));
     const homes = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: 'https://replacement-count.test',
         accountId: 'owner', currentAccount: true }],
-        route: request => request.path === '/v1/machines/read-batch'
-            ? createMachineReadBatchResponseFixture(request.body, id => createPlainMachineRowFixture({
-                id, accountId: 'owner', machine: createMachineFixture({ id }),
-            })) : undefined });
+        route: request => request.path === '/v1/machines' ? Response.json([...rows.values()])
+            : request.path === '/v1/machines/read-batch'
+                ? createMachineReadBatchResponseFixture(request.body, id => rows.get(id) ?? null)
+                : undefined });
     const serverId = homes.homes.a!.id;
     const store = getStorage();
     const previous = store.getState();
-    const rows = Array.from({ length: 400 }, (_, index) => createMachineFixture({
-        id: `picker-${index}`, active: true, activeAt: Date.now(), presenceProtocolVersion: 1, isShared: false,
-    }));
-    rows[0] = createHydratedPlainMachineFixture({ id: 'picker-0', accountId: 'owner',
-        machine: { active: true, activeAt: Date.now(), isShared: false } });
-    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
-    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, rows);
+    // Both bootstrap and exact reads see the same Home inventory before measuring a single presence arrival.
+    const { sync } = await import('@/sync/sync');
+    await sync.refreshMachinesThrottled();
     const machine = store.getState().machineRecordsByServerId[serverId]!['picker-0']!;
     const target = { machineId: machine.id, requestedServerId: serverId, serverId, activeServerId: serverId, machine,
         machineName: 'Source', machineSentenceName: 'Source', isServerSwitching: false, isHydratingMachine: false, switchReady: true };
@@ -246,14 +251,15 @@ it('projects only the changed presence row in an open 400-Machine replacement pi
         const menu = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'machine-detail-menu')!;
         await act(async () => menu.props.onSelect('replace'));
         const picker = await import('@/components/machines/MachineReplacementPickerModal');
-        const opened = () => screen.findAllByType(picker.MachineReplacementPickerModal)[0];
-        await vi.waitFor(() => expect(opened()).toBeDefined());
-        const read = (): readonly import('@/components/machines/MachineReplacementPickerModal').MachineReplacementPickerCandidate[] => opened()!.props.candidates;
+        const opened = () => screen.findAllByType(picker.MachineReplacementPickerModal);
+        await vi.waitFor(() => expect(opened()).toHaveLength(1));
+        const read = (): readonly import('@/components/machines/MachineReplacementPickerModal').MachineReplacementPickerCandidate[] => opened()[0]!.props.candidates;
         const before = read();
         expect(before).toHaveLength(399);
+        expect(before.find(row => row.id === 'picker-399')).toMatchObject({ online: true });
         resolve.mockClear();
         await act(async () => store.getState().applyMachineActivityUpdates([
-            { id: 'picker-399', active: false, activeAt: Date.now() + 1 },
+            { id: 'picker-399', active: false, activeAt },
         ], { sourceServerId: serverId }));
         const after = read();
         expect({ visits: resolve.mock.calls.filter(([, row]) => row?.id.startsWith('picker-') && row.id !== machine.id).length,
