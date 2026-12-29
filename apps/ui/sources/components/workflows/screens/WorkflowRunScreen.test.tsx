@@ -52,6 +52,7 @@ import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/appro
 import { freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { type RoleArtifactV1} from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { Modal, ModalProvider, useModal } from '@/modal';
+import { readPresentationNotices } from '@/components/sessions/presentation/presentationNotices';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { workflowRunListWindowStoreKey, workflowRunRowFromSummary, workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -3894,25 +3895,27 @@ describe('WorkflowRunScreen', () => {
             replay: { runId: '11111111-1111-4111-8111-111111111111', intent: 'another_round' } });
     });
 
-    it.each(['Run again', 'Another round'] as const)('reopens the dismissed Start approval for %s', async mode => {
+    it.each(['Run again', 'Another round'] as const)('reopens and withdraws a dismissed Start approval for %s', async mode => {
         const scope = requireDefined(getStorage().getState().profileScope ?? undefined, 'Expected Account scope');
-        const artifactId = 'repository-start-approval';
-        function openRequest(input: unknown) {
+        function openRequest(input: ReturnType<typeof WorkflowRunStartRequestV1Schema.parse>) {
             return ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
                 createdBy: { surface: 'system' }, requestedSurface: 'ui', actionId: 'workflow.run.start',
                 actionArgs: input, summary: 'Start this Run',
                 executionOriginV1: { v: 1, authority: 'present_user', surface: 'ui', caller: { kind: 'host' },
-                    serverId: scope.serverId, accountId: scope.accountId, actionId: 'workflow.run.start', requestId: 'start-approval' } });
+                    serverId: scope.serverId, accountId: scope.accountId, actionId: 'workflow.run.start', requestId: input.runId } });
         }
-        function storeRequest(request: ReturnType<typeof openRequest>) {
+        function storeRequest(artifactId: string, request: ReturnType<typeof openRequest>) {
             const header = buildApprovalRequestArtifactHeaderV1(request);
             const version = request.updatedAtMs;
             approvalArtifacts.replaceStoredRow(createPlainArtifactHttpFixture({ id: artifactId, header, title: header.title ?? null,
                 body: JSON.stringify(request), headerVersion: version, bodyVersion: version, seq: version,
                 createdAt: 1, updatedAt: version, isDecrypted: true }, scope.accountId));
         }
-        startResponse.mockImplementationOnce(async input => {
-            storeRequest(openRequest(input));
+        const approvalIdForRun = (runId: string) => `start-approval:${runId}`;
+        startResponse.mockImplementation(async (input: unknown) => {
+            const start = WorkflowRunStartRequestV1Schema.parse(input);
+            const artifactId = approvalIdForRun(start.runId);
+            storeRequest(artifactId, openRequest(start));
             return { kind: 'approval_request_created', artifactId, actionId: 'workflow.run.start' };
         });
         let modals: ReturnType<typeof useModal>['state']['modals'] = [];
@@ -3926,35 +3929,56 @@ describe('WorkflowRunScreen', () => {
         const screen = await renderRunScreen({ definition, acceptedContext: { ...ACCEPTED_CONTEXT, inputs: { previousRoundContext: null } },
             wrap: () => <AppPaneProvider><ModalProvider><ReadModals /><WorkflowRunScreen /></ModalProvider></AppPaneProvider> });
         const repeat = mode === 'Run again';
-        if (repeat) {
-            await reviewRunAgain(screen);
-            await screen.pressByTestIdAsync('workflow-run-inputs-run');
-        } else {
-            await screen.pressByTestIdAsync('workflow-run-another-round');
+        if (repeat) await reviewRunAgain(screen);
+        const startButton = repeat ? 'workflow-run-inputs-run' : 'workflow-run-another-round';
+        async function startAndReadApproval(attempt: number) {
+            await screen.pressByTestIdAsync(startButton);
+            await vi.waitFor(() => expect(runStartCalls()).toHaveLength(attempt));
+            const start = WorkflowRunStartRequestV1Schema.parse(runStartCalls()[attempt - 1]?.[1]);
+            const artifactId = approvalIdForRun(start.runId);
+            await vi.waitFor(() => expect(review()?.props).toMatchObject({ artifactId }));
+            return { start, artifactId };
         }
-        await vi.waitFor(() => expect(review()?.props).toMatchObject({ artifactId }));
+        const first = await startAndReadApproval(1);
         const firstModalId = review()?.id;
         await screen.pressByTestIdAsync('modal-card-close');
         const approval = repeat ? 'workflow-run-inputs-approval' : 'workflow-run-again-approval';
         await vi.waitFor(() => expect(screen.findByTestId(`${approval}.open`)).not.toBeNull());
         expect(screen.findByTestId(`${approval}-cancel`)).not.toBeNull();
         await screen.pressByTestIdAsync(`${approval}.open`);
-        await vi.waitFor(() => expect(review()?.props).toMatchObject({ artifactId }));
+        await vi.waitFor(() => expect(review()?.props).toMatchObject({ artifactId: first.artifactId }));
         expect(review()?.id).not.toBe(firstModalId);
         expect(screen.findByTestId(`${approval}.open`)).toBeNull();
         expect(runStartCalls()).toHaveLength(1);
         expect(routerSpy.push).not.toHaveBeenCalled();
 
-        const input = runStartCalls()[0]?.[1];
-        const start = WorkflowRunStartRequestV1Schema.parse(input);
-        // The Home publishes the same receipt when another client settles the open review.
+        await screen.pressByTestIdAsync('modal-card-close');
+        await vi.waitFor(() => expect(screen.findByTestId(approval)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${approval}-cancel`);
+        await vi.waitFor(() => expect(JSON.parse(approvalArtifacts.readPlainBody(first.artifactId) ?? 'null'))
+            .toMatchObject({ status: 'canceled' }));
+        await vi.waitFor(() => {
+            expect(screen.findByTestId(approval)).toBeNull();
+            expect(screen.findByTestId(`${approval}-cancel`)).toBeNull();
+            expect(screen.findByTestId(startButton)?.props.disabled).toBe(false);
+        });
+        expect(runStartCalls()).toHaveLength(1);
+        expect(routerSpy.push).not.toHaveBeenCalled();
+        expect(screen.findByTestId(repeat ? 'workflow-run-inputs-reason-text' : 'workflow-run-again-refused')).toBeNull();
+        expect(readPresentationNotices().filter(notice => notice.severity === 'error')).toEqual([]);
+
+        const { start, artifactId } = await startAndReadApproval(2);
+        expect(start.runId).not.toBe(first.start.runId);
+        expect(artifactId).not.toBe(first.artifactId);
+        expect(JSON.parse(approvalArtifacts.readPlainBody(artifactId) ?? 'null')).toMatchObject({ status: 'open' });
+        // The Home publishes the same receipt when another client settles the new review.
         const execution = { executedAtMs: 2, ok: true, result: { admission: 'created',
             run: createWorkflowRunSummaryFixture({ id: start.runId, state: 'queued', origin: { kind: 'direct' } }) } };
-        storeRequest(ApprovalRequestV2Schema.parse({ ...openRequest(input), status: 'executed', updatedAtMs: 2,
+        storeRequest(artifactId, ApprovalRequestV2Schema.parse({ ...openRequest(start), status: 'executed', updatedAtMs: 2,
             decision: { kind: 'approve', decidedAtMs: 2 }, execution }));
         await act(async () => publishHomeAccountChange(scope.serverId, [artifactId], { changeKinds: ['artifact'] }));
         await vi.waitFor(() => expect(routerSpy.push).toHaveBeenCalledWith(createWorkflowRunRoute(start.runId, scope.serverId)));
-        expect(runStartCalls()).toHaveLength(1);
+        expect(runStartCalls()).toHaveLength(2);
     });
 
     it('shows a typed Another round target refusal on the Run page without replacing the accepted target', async () => {
