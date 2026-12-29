@@ -458,7 +458,7 @@ export const DeploymentReceiptDetail = React.memo(
     const rollbackPressKey = (deploymentId: string, restoreBackupId?: string) => JSON.stringify([deploymentId, restoreBackupId]);
     const rollbackDisabled = (deploymentId: string) => requestingRollback || reviewPending
       || (recoveringRollback && !rollbackPress.isLastPress(rollbackPressKey(deploymentId)));
-    // The Action owner asks before replacing data and applies the person’s approval policy.
+    // The Action owner asks once before every rollback; none here.
     const hosted = readHostedDeploymentTarget(environmentValue);
     const rollBack = (deploymentId: string, restoreBackupId?: string) => {
       if (!rollback) return;

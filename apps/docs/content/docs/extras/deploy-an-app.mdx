@@ -585,10 +585,11 @@ When the failed rollout has no backup, Happier skips automatic rollback under
 this policy. If the receipt offers **Roll back to…**, choose it to return to the
 retained version and keep the current data.
 
-In unreleased 0.3, choose **Roll back** on a retained deployment. On your
-own server, a code-only rollback starts when you press the button and keeps
-current data. An approval policy can still ask you to confirm. If you select
-a pre-migration backup, Happier asks once before replacing the current data. If the running version has
+In unreleased 0.3, choose **Roll back** on a retained deployment. Check the
+version you’re returning to, the version it replaces, and where it will run,
+then confirm. On your own server, a code-only rollback keeps the current data.
+If you select a pre-migration backup, the review says that the backup will
+replace the current data. If the running version has
 services the chosen one doesn't, **What stops** names them; their saved data
 stays. A deploy that drops a service says the same.
 

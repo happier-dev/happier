@@ -993,11 +993,12 @@ describe('Deployment Action front door', () => {
     expect(dispatched).toEqual(reviewed);
   });
   it.each([
-    { name: 'code only', restore: false, ask: false, surface: 'ui', questions: 0 },
-    { name: 'restore data', restore: true, ask: false, surface: 'ui', questions: 1 },
-    { name: 'explicit Ask', restore: false, ask: true, surface: 'ui', questions: 1 },
-    { name: 'agent policy', restore: false, ask: false, surface: 'agent', questions: 0 },
-  ] as const)('counts rollback confirmations for $name', async ({ restore, ask, surface, questions }) => {
+    { name: 'code only, cancel', restore: false, ask: false, surface: 'ui', accept: false, questions: 1 },
+    { name: 'code only, confirm', restore: false, ask: false, surface: 'ui', accept: true, questions: 1 },
+    { name: 'restore data', restore: true, ask: false, surface: 'ui', accept: true, questions: 1 },
+    { name: 'explicit Ask', restore: false, ask: true, surface: 'ui', accept: true, questions: 1 },
+    { name: 'agent policy', restore: false, ask: false, surface: 'agent', accept: false, questions: 0 },
+  ] as const)('counts rollback confirmations for $name', async ({ restore, ask, surface, accept, questions }) => {
     const actionId = 'deployments.rollback';
     const input = { serverId: 'home', environmentId: 'staging', expectedRevision: 1, requestKey: 'rollback-press',
       targetLinkId: 'runtime', expectedTargetLinkRevision: 1, deploymentId: 'retained',
@@ -1009,7 +1010,7 @@ describe('Deployment Action front door', () => {
     const executor = createActionExecutor({
       prepareDeploymentAction: async () => ({ input, preview: { rollbackData: restore ? 'restoreBackup' : 'keep' } }),
       resolveEnvironmentApprovalScope: async () => ({ scope: { kind: 'environment', environmentId: input.environmentId } }),
-      presentUserActionConfirmation: async () => { prompts++; return true; },
+      presentUserActionConfirmation: async () => { prompts++; return accept; },
       approvalsCreate: async () => { approvalRequests++; return { artifactId: 'agent-review' }; },
       deploymentAction: async () => {
         effects++;
@@ -1029,10 +1030,14 @@ describe('Deployment Action front door', () => {
       expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
       expect(approvalRequests).toBe(1);
       expect(effects).toBe(0);
-    } else {
+    } else if (accept) {
       expect(result).toMatchObject({ ok: true });
       expect(approvalRequests).toBe(0);
       expect(effects).toBe(1);
+    } else {
+      expect(result).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+      expect(approvalRequests).toBe(0);
+      expect(effects).toBe(0);
     }
   });
 

@@ -418,12 +418,7 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
     } } : {}),
     approval: { result: 'required' }, approvalPolicy: { uiConfirmation: irreversible || rollout ? 'policy' : 'direct',
       ...(id === deploymentActionIds.DEPLOYMENT_TEARDOWN_ACTION_ID_V1 && previewForInput
-        ? { uiConfirmationForInput: (input: unknown): boolean => !previewForInput(input) } : {}),
-      ...(id === deploymentActionIds.DEPLOYMENT_ROLLBACK_ACTION_ID_V1 ? { uiConfirmationForInput: (input: unknown): boolean => {
-        const parsed = DeploymentActionInputSchemasV1[deploymentActionIds.DEPLOYMENT_ROLLBACK_ACTION_ID_V1].safeParse(input);
-        return !parsed.success || 'hostedCredential' in parsed.data
-          || ('restoreBackupId' in parsed.data && parsed.data.restoreBackupId !== undefined);
-      } } : {}) },
+        ? { uiConfirmationForInput: (input: unknown): boolean => !previewForInput(input) } : {}) },
     ...(irreversible ? { irreversible: true as const } : {}),
     ...(id === deploymentActionIds.DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1
       ? { automationPrimarySubject: null }
