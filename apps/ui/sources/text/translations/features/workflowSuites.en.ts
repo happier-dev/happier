@@ -36,6 +36,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     row: ({ number }) => `Row ${number}`,
     resultsUnavailable: 'Couldn’t read the test results.',
     unanswered: ({ request }) => `No answer was prepared for ${request}. Add one to the setup, then run again.`,
+    answersGone: 'The prepared answers were gone after a pause or a restart, so this step didn’t run. Run again from the start.',
     problem: { notSetUp: 'The tests couldn’t be set up, so nothing is known about the app yet.', testsFailed: 'One or more tests failed.' },
     check: {
         matched: 'The page matched',

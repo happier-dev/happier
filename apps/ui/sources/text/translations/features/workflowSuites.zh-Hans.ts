@@ -36,6 +36,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     row: ({ number }) => `第 ${number} 行`,
     resultsUnavailable: '无法读取测试结果。',
     unanswered: ({ request }) => `没有为 ${request} 准备响应。请在准备步骤中添加，然后重新运行。`,
+    answersGone: '暂停或重启后，准备好的响应已不可用，因此没有运行此步骤。请从头重新运行。',
     problem: { notSetUp: '测试无法准备好，因此目前对应用还一无所知。', testsFailed: '至少有一个测试未通过。' },
     check: {
         matched: '页面符合预期',

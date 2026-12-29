@@ -36,6 +36,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     row: ({ number }) => `Ligne ${number}`,
     resultsUnavailable: 'Impossible de lire les résultats des tests.',
     unanswered: ({ request }) => `Aucune réponse n’était préparée pour ${request}. Ajoutez-la à la préparation, puis relancez.`,
+    answersGone: 'Les réponses préparées n’étaient plus là après une pause ou un redémarrage, donc cette étape n’a pas été exécutée. Relancez depuis le début.',
     problem: { notSetUp: 'Les tests n’ont pas pu être préparés, on ne sait donc encore rien de l’app.', testsFailed: 'Au moins un test a échoué.' },
     check: {
         matched: 'La page correspondait',

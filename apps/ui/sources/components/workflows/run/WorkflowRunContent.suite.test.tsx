@@ -142,10 +142,21 @@ describe('a suite of tests on its Run page', () => {
 
     it('says the same in the panel of the step that failed over the missing answer', async () => {
         const suite = createWorkflowSuiteRunFixture({ state: 'failed', errorCode: 'browser_request_unanswered',
-            unanswered: 'stripe · POST /v1/charges', tests: [{ id: 'a', name: 'Checkout', outcome: 'not_set_up', stop: { code: 'browser_check_not_met' } }] });
+            unanswered: 'stripe · POST /v1/charges', tests: [{ id: 'a', name: 'Checkout', outcome: 'not_set_up',
+                stop: { code: 'browser_request_unanswered', message: 'stripe · POST /v1/charges' } }] });
         const stopped = suite.firstFailedInvocationId!;
         const screen = await renderSuite(suite, { selectedInvocationId: stopped, selectedInvocationProgress: suite.progressById.get(stopped) ?? null });
         expect(screen.getTextContent(screen.findHostByTestId('workflow-run-recovery-cause')!)).toContain('workflowSuites.unanswered(stripe · POST /v1/charges)');
+    });
+
+    it('says in the list and on the step that the prepared answers were gone after a pause', async () => {
+        const suite = createWorkflowSuiteRunFixture({ state: 'failed', errorCode: 'workflow_not_set_up', tests: [
+            { id: 'a', name: 'Checkout', outcome: 'not_set_up', stop: { code: 'browser_request_rules_unsupported', message: null } }] });
+        const stopped = suite.firstFailedInvocationId!;
+        const list = await renderSuite(suite);
+        expect(list.getTextContent(list.findHostByTestId('workflow-run-suite')!)).toContain('workflowSuites.answersGone');
+        const step = await renderSuite(suite, { selectedInvocationId: stopped, selectedInvocationProgress: suite.progressById.get(stopped) ?? null });
+        expect(step.getTextContent(step.findHostByTestId('workflow-run-recovery-cause')!)).toContain('workflowSuites.answersGone');
     });
 
     it('says what it can without the content, on a device that cannot open it', async () => {

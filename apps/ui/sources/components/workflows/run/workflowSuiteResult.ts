@@ -195,8 +195,7 @@ export function describeWorkflowTestOutcome(params: Readonly<{
     if (params.run.state === 'succeeded') return { word: t('workflowSuites.word.passed'), sentence: '' };
     if (params.run.state !== 'failed') return null;
     if (isWorkflowNotSetUpCodeV1(params.run.errorCode)) return { word: t('workflowSuites.word.notSetUp'),
-        // A page without its prepared answer can fail a later step; that step isn't the cause.
-        sentence: params.stoppedStep === null || params.run.errorCode === 'browser_request_unanswered' ? t('workflowSuites.headline.nothingKnown')
+        sentence: params.stoppedStep === null ? t('workflowSuites.headline.nothingKnown')
             : t('workflowSuites.headline.stepStoppedTest', { step: params.stoppedStep }) };
     return params.run.errorCode === 'workflow_tests_failed' ? { word: t('workflowSuites.word.failed'),
         sentence: params.stoppedStep === null ? '' : t('workflowSuites.headline.failedAt', { step: params.stoppedStep }) } : null;
@@ -232,14 +231,12 @@ export function formatWorkflowSuiteCounts(counts: WorkflowSuiteCounts): string {
 
 /**
  * What a Run's step rows say instead of their lifecycle, by invocation: a reviewer its coverage, a test its outcome,
- * and a Setup that stopped its test "Not set up". The step that really stopped keeps its own state and cause, unless the
- * app only missed a prepared answer: then the step that failed over it isn't the cause.
+ * and what stopped its test before it could judge the app "Not set up". Any other failed step keeps its own state.
  */
 export function projectWorkflowRecordedStatuses(params: Readonly<{
     definition: WorkflowDefinitionV1 | null;
     reviewers: ReadonlyMap<string, WorkflowRecordedStatus>;
     tests: readonly WorkflowSuiteTest[];
-    runErrorCode: string | null | undefined;
     invocations: readonly WorkflowRunInvocationIndexV1[];
     structure: ReadonlyMap<string, WorkflowInvocationStructureEntry>;
     progressById: ReadonlyMap<string, WorkflowProgressEnvelopeV1> | undefined;
@@ -247,14 +244,11 @@ export function projectWorkflowRecordedStatuses(params: Readonly<{
     const statuses = new Map<string, WorkflowRecordedStatus>();
     const testing = params.definition?.purpose !== undefined;
     if (!testing && params.reviewers.size === 0) return statuses;
-    const unanswered = params.runErrorCode === 'browser_request_unanswered';
-    const failedInItsTest = new Set(params.tests.flatMap((test) => test.status === 'failed' && test.stoppedInvocationId ? [test.stoppedInvocationId] : []));
     for (const invocation of params.invocations) {
         const blockId = params.structure.get(invocation.id)?.blockId;
         const reviewer = blockId == null ? undefined : params.reviewers.get(blockId);
         if (reviewer) statuses.set(invocation.id, reviewer);
-        else if (testing && invocation.lifecycle === 'failed'
-            && (unanswered && !failedInItsTest.has(invocation.id) || isWorkflowNotSetUpCodeV1(params.progressById?.get(invocation.id)?.reason?.code))) {
+        else if (testing && invocation.lifecycle === 'failed' && isWorkflowNotSetUpCodeV1(params.progressById?.get(invocation.id)?.reason?.code)) {
             statuses.set(invocation.id, describeWorkflowSuiteTestStatus('not_set_up'));
         }
     }

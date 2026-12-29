@@ -36,6 +36,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     row: ({ number }) => `Fila ${number}`,
     resultsUnavailable: 'No se pudieron leer los resultados de las pruebas.',
     unanswered: ({ request }) => `No había ninguna respuesta preparada para ${request}. Añádela a la preparación y vuelve a ejecutar.`,
+    answersGone: 'Las respuestas preparadas ya no estaban tras una pausa o un reinicio, así que este paso no se ejecutó. Vuelve a ejecutar desde el principio.',
     problem: { notSetUp: 'Las pruebas no se pudieron preparar, así que todavía no se sabe nada de la app.', testsFailed: 'Falló al menos una prueba.' },
     check: {
         matched: 'La página coincidió',

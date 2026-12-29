@@ -17,7 +17,8 @@ type SuiteTest = Readonly<{
     /** `running`/`waiting` while the Run goes on; `not_chosen` when its selection left the test out. */
     outcome: WorkflowTestOutcomeV1 | 'running' | 'waiting' | 'not_chosen';
     /** What the step that stopped the test left behind. */
-    stop?: Readonly<{ code: string; message?: string; stderr?: string }>;
+    /** `message: null`: the step recorded its code alone. */
+    stop?: Readonly<{ code: string; message?: string | null; stderr?: string }>;
     seconds?: number;
     /** A step with id `check`: what the test does where it can fail. */
     check?: WorkflowBlock;
@@ -93,7 +94,7 @@ export function createWorkflowSuiteRunFixture(input: Readonly<{
         }));
     };
     const stopExtra = (stop: SuiteTest['stop']) => ({
-        reason: { code: stop?.code ?? 'command_failed', message: stop?.message ?? 'The command failed.' },
+        reason: { code: stop?.code ?? 'command_failed', ...(stop?.message === null ? {} : { message: stop?.message ?? 'The command failed.' }) },
         ...(stop?.stderr === undefined ? {} : { result: { exitCode: 1, stdout: '', stderr: stop.stderr } }),
     });
     add({ id: 'root', parent: null, path: { blockId: '$root', scope: [] }, blockKind: 'root',

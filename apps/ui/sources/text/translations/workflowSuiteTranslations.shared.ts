@@ -44,6 +44,8 @@ export type WorkflowSuiteCopy = Readonly<{
     resultsUnavailable: string;
     /** `request` names the service, the method and the address the app asked for. */
     unanswered: (params: Readonly<{ request: string }>) => string;
+    /** The test paused, asked or lost its computer, so what it had prepared for the app was no longer in place. */
+    answersGone: string;
     problem: Readonly<{ notSetUp: string; testsFailed: string }>;
     /** What a check expected of the page and what the page showed, in the same words for both. */
     check: Readonly<{

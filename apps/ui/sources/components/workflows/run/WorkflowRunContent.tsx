@@ -80,7 +80,6 @@ import {
     summarizeWorkflowInvocationCoverage,
     resolveWorkflowRunPrimaryAction,
     formatWorkflowFailureRemedyLabel,
-    NOT_SET_UP_MARKER,
     type WorkflowFailureRemedy,
 } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { t } from '@/text';
@@ -804,8 +803,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const showsSuiteResults = suiteTests.length > 0 || suiteResults?.retry !== undefined;
     // A step row says the outcome its owner recorded (a reviewer's coverage, a test's result) instead of its lifecycle.
     const projectedStatuses = React.useMemo(() => projectWorkflowRecordedStatuses({ definition: props.definition, reviewers,
-        tests: suiteTests, runErrorCode: props.run.errorCode, invocations: props.invocations, structure: derivedStructure, progressById: structureProgressById }),
-    [derivedStructure, props.definition, props.invocations, props.run.errorCode, reviewers, structureProgressById, suiteTests]);
+        tests: suiteTests, invocations: props.invocations, structure: derivedStructure, progressById: structureProgressById }),
+    [derivedStructure, props.definition, props.invocations, reviewers, structureProgressById, suiteTests]);
     // Rows keep their identity through live updates that change no recorded status.
     const recordedStatuses = useStableValueBySignature(projectedStatuses,
         [...projectedStatuses].map(([id, status]) => `${id}:${status.label}`).join('|'));
@@ -1454,11 +1453,6 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             invocations: props.invocations,
             invocationHistoryComplete: props.invocationHistoryComplete,
         });
-        // What failed for want of a prepared answer says which answer, as the Run's head does.
-        if (unansweredReason !== null && projected.failureCause?.kind === 'reported_failure' && selectedInvocation !== null
-            && recordedStatuses.get(selectedInvocation.id)?.marker === NOT_SET_UP_MARKER) {
-            return { ...projected, failureCause: { ...projected.failureCause, headline: unansweredReason } };
-        }
         // A test only knows that something inside it stopped; the step that did has the reason.
         const code = projected.failureCause?.kind === 'reported_failure' ? projected.failureCause.code : null;
         if (projected.failureCause?.kind === 'reported_failure' && (code === WORKFLOW_NOT_SET_UP || code === WORKFLOW_TESTS_FAILED)) {
@@ -1474,7 +1468,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         return props.preparedRecovery === undefined || props.preparedRecovery === projected.preparedRecovery
             ? projected
             : { ...projected, preparedRecovery: props.preparedRecovery };
-    }, [failurePresentation, props.invocationHistoryComplete, props.invocations, props.machineLastSeenAt, machineLabel, props.machineName, props.machineReachable, props.preparedRecovery, props.run, selectedInvocation, props.selectedInvocationProgress, props.selectedInvocationRecoveryAvailability, props.workspaceHomeDirectory, purpose, suiteTests, structureProgressById, derivedStructure, flowProjection, recordedStatuses, unansweredReason]);
+    }, [failurePresentation, props.invocationHistoryComplete, props.invocations, props.machineLastSeenAt, machineLabel, props.machineName, props.machineReachable, props.preparedRecovery, props.run, selectedInvocation, props.selectedInvocationProgress, props.selectedInvocationRecoveryAvailability, props.workspaceHomeDirectory, purpose, suiteTests, structureProgressById, derivedStructure, flowProjection]);
     const selectedWorkspace = recovery.workspace;
     const workspaceSourceBlockLabel = selectedWorkspace?.sourceBlockId === null
         || selectedWorkspace?.sourceBlockId === undefined

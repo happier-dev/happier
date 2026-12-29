@@ -36,6 +36,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     row: ({ number }) => `Wiersz ${number}`,
     resultsUnavailable: 'Nie udało się odczytać wyników testów.',
     unanswered: ({ request }) => `Nie przygotowano odpowiedzi dla ${request}. Dodaj ją do przygotowania i uruchom ponownie.`,
+    answersGone: 'Po przerwie lub ponownym uruchomieniu komputera przygotowanych odpowiedzi już nie było, więc tego kroku nie uruchomiono. Uruchom ponownie od początku.',
     problem: { notSetUp: 'Nie udało się przygotować testów, więc o aplikacji jeszcze nic nie wiadomo.', testsFailed: 'Co najmniej jeden test nie został zaliczony.' },
     check: {
         matched: 'Strona się zgadzała',

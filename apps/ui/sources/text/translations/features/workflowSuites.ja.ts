@@ -36,6 +36,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     row: ({ number }) => `${number}行目`,
     resultsUnavailable: 'テスト結果を読み取れませんでした。',
     unanswered: ({ request }) => `${request} への応答が準備されていませんでした。準備に追加してから、もう一度実行してください。`,
+    answersGone: '一時停止または再起動の後、準備された応答がなくなっていたため、このステップは実行されませんでした。最初からもう一度実行してください。',
     problem: { notSetUp: 'テストを準備できなかったため、アプリについてはまだ何もわかっていません。', testsFailed: '1件以上のテストが不合格でした。' },
     check: {
         matched: 'ページは一致しました',

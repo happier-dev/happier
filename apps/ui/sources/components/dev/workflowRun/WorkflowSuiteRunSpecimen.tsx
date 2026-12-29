@@ -43,6 +43,8 @@ const SCENES = {
         ] },
     unanswered: { state: 'failed', errorCode: 'browser_request_unanswered', unanswered: 'Payments · POST https://api.payments.example/v1/charges',
         tests: TEN.slice(0, 3).map((name, index) => ({ id: `t${index}`, name, outcome: 'passed', seconds: 20 + index })) },
+    answersGone: { state: 'failed', errorCode: 'workflow_not_set_up', tests: TEN.slice(0, 4).map((name, index) => ({ id: `t${index}`, name, seconds: 12 + index * 5,
+        outcome: index === 1 ? 'not_set_up' : 'passed', ...(index === 1 ? { stop: { code: 'browser_request_rules_unsupported', message: null } } : {}) })) },
     locked: { state: 'failed', errorCode: 'workflow_not_set_up', tests: [{ id: 'checkout', name: 'Checkout', outcome: 'not_set_up' }] },
 } satisfies Readonly<Record<string, SuiteInput>>;
 
