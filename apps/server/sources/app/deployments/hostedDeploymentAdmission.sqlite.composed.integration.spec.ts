@@ -165,6 +165,10 @@ async function storeCredential(accountId: string, consent = true) {
     return { resourceId: id, resourceRevision: 1 };
 }
 
+function vercelProjectServingTarget(deploymentId: string | undefined) {
+    return deploymentId === undefined ? {} : { targets: { production: { id: deploymentId, aliasAssigned: true } } };
+}
+
 async function createHostedDeploymentFixture(encryptionMode: 'plain' | 'e2ee' = 'plain', recoverySecret?: Uint8Array) {
     const recipientKey = recoverySecret ? nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(recoverySecret)).publicKey
         : encryptionMode === 'e2ee' ? nacl.box.keyPair().publicKey : undefined;
@@ -188,6 +192,9 @@ async function createHostedDeploymentFixture(encryptionMode: 'plain' | 'e2ee' = 
     const agent = await createAccountTokenForTests(account.id, { kind: 'terminal', authority: 'account_automation' });
     const foreignAgent = await createAccountTokenForTests(stranger.id, { kind: 'terminal', authority: 'account_automation' });
     expect(await db.machine.count()).toBe(0);
+    let nextProviderDeploymentId = 'dpl_exact';
+    let lastRolledBackDeploymentId: string | undefined;
+    let servingDeploymentId: string | undefined;
     const provider = vi.fn<typeof fetch>(async (url, init) => {
         const target = new URL(String(url));
         expect(target.origin).toBe('https://api.vercel.com');
@@ -197,18 +204,25 @@ async function createHostedDeploymentFixture(encryptionMode: 'plain' | 'e2ee' = 
         if (target.pathname === '/v13/deployments') {
             expect(init?.method).toBe('POST');
             expect(JSON.parse(new TextDecoder().decode(init?.body as Uint8Array))).toMatchObject({ project: 'prj_exact', gitSource: { sha } });
-            return Response.json({ id: 'dpl_exact', projectId: 'prj_exact', name: 'fixture', target: 'production', readyState: 'READY', aliasAssigned: true, alias: ['fixture.vercel.app'], url: 'fixture-deployment.vercel.app' });
+            servingDeploymentId = nextProviderDeploymentId;
+            return Response.json({ id: servingDeploymentId, projectId: 'prj_exact', name: 'fixture', target: 'production', readyState: 'READY', aliasAssigned: true, alias: ['fixture.vercel.app'], url: 'fixture-deployment.vercel.app' });
         }
         if (target.pathname === '/v1/projects/prj_exact/rollback/dpl_exact') {
             expect(init?.method).toBe('POST');
+            lastRolledBackDeploymentId = 'dpl_exact';
+            servingDeploymentId = lastRolledBackDeploymentId;
             return new Response(null, { status: 201 });
         }
         expect(target.pathname).toBe('/v9/projects/prj_exact');
         expect(init?.method).toBe('GET');
         return Response.json({ id: 'prj_exact', accountId: 'team_exact',
-            lastAliasRequest: { type: 'rollback', toDeploymentId: 'dpl_exact', jobStatus: 'succeeded' } });
+            ...vercelProjectServingTarget(servingDeploymentId),
+            ...(lastRolledBackDeploymentId
+                ? { lastAliasRequest: { type: 'rollback', toDeploymentId: lastRolledBackDeploymentId, jobStatus: 'succeeded' } }
+                : {}) });
     });
-    return { account, stranger, foreignCredential, source, person, other, agent, foreignAgent, provider, credential };
+    return { account, stranger, foreignCredential, source, person, other, agent, foreignAgent, provider, credential,
+        setNextProviderDeploymentId: (id: string) => { nextProviderDeploymentId = id; } };
 }
 
 function hostedDeploymentRoutes(app: Parameters<typeof registerDeploymentRoutes>[0]) {
@@ -1073,13 +1087,8 @@ describe('hosted deployment admission', () => {
     it('rolls back with prepared content after the Project is renamed', async () => {
         vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', undefined);
         vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', undefined);
-        await withHostedDeploymentFixture(async ({ account, source, post, prepare, storeReceipt, provider }) => {
-            let providerDeploys = 0;
-            vi.stubGlobal('fetch', async (...args: Parameters<typeof fetch>) => {
-                const response = await provider(...args);
-                if (new URL(String(args[0])).pathname !== '/v13/deployments' || ++providerDeploys === 1) return response;
-                return Response.json({ ...await response.json(), id: 'dpl_current' });
-            });
+        await withHostedDeploymentFixture(async ({ account, source, post, prepare, storeReceipt, provider, setNextProviderDeploymentId }) => {
+            vi.stubGlobal('fetch', provider);
             const { path, input } = await prepare();
             const worker = startDeploymentWorker();
             try {
@@ -1100,6 +1109,7 @@ describe('hosted deployment admission', () => {
                         actionOperationId: randomUUID(), requestKey: randomUUID(), ...await storeReceipt(link.revision) };
                 }
                 const previousId = await deploy(input);
+                setNextProviderDeploymentId('dpl_current');
                 const currentId = await deploy(await prepareNext());
                 await expect(db.deploymentTargetLink.findUniqueOrThrow({ where: { id: input.targetLinkId } }))
                     .resolves.toMatchObject({ activeDeploymentId: currentId });
