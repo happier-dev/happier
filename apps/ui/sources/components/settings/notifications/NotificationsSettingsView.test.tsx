@@ -1721,9 +1721,9 @@ describe('NotificationsSettingsView', () => {
         expect(fixture!.readRecord().channels[0]?.enabled).toBe(false);
     });
 
-    it('requests native permission from Enable through the admitted permission owner', async () => {
+    it('requests native permission from Enable without a question of its own', async () => {
         disableRemotePush();
-        modalConfirmMock.mockResolvedValue(true);
+        modalConfirmMock.mockResolvedValue(false);
         const screen = await openNotificationsScreen();
         await act(async () => {
             await requireRow(screen, 'settings-notifications-push-enabled').props.rightElement.props.onValueChange(true);
@@ -1742,7 +1742,7 @@ describe('NotificationsSettingsView', () => {
         expect(screen.findByTestId('personalize-notifications-preview')).toBeTruthy();
         expect(screen.findByTestId('personalize-notifications-allow')).toBeTruthy();
         getPushPermissionsMock.mockResolvedValue({ status: 'denied', granted: false, canAskAgain: true });
-        modalConfirmMock.mockResolvedValue(true);
+        modalConfirmMock.mockResolvedValue(false);
         await act(async () => { screen.pressRow('personalize-notifications-allow'); });
         await vi.waitFor(() => expect(requestPushPermissionsMock).toHaveBeenCalledOnce());
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('personalize.notificationsAllowed'));

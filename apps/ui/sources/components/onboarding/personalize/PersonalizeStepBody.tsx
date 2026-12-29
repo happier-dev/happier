@@ -407,7 +407,7 @@ function AttentionStep(props: Readonly<{ flow: PersonalizeFlow; testID: string }
 
 type DeviceNotificationPermission = Readonly<{
     status: TauriNotificationPermissionDiagnosticsStatus | 'unsupported';
-    /** Asks the OS, framed in-app first. Only ever called from the explicit Allow button. */
+    /** Asks the OS directly: the explicit Allow button is the person's yes. */
     request: () => Promise<void>;
 }>;
 

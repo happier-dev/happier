@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PUSH_NOTIFICATION_NATIVE_CALL_TIMEOUT_MS } from './pushNotificationAccess';
 
@@ -10,9 +10,32 @@ vi.mock('expo-notifications', () => ({
     getPermissionsAsync: async () => ({ status: 'undetermined', granted: false, canAskAgain: true }),
     requestPermissionsAsync,
 }));
-vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
+const explainer = vi.hoisted(() => ({ answer: false, asked: 0 }));
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
+    spies: { confirm: async () => { explainer.asked += 1; return explainer.answer; } },
+}).module);
 
-describe('requesting permission after the in-app explainer', () => {
+describe('requesting permission', () => {
+    beforeEach(() => {
+        explainer.answer = false;
+        explainer.asked = 0;
+        requestPermissionsAsync.mockReset();
+        requestPermissionsAsync.mockResolvedValue({ status: 'granted', granted: true, canAskAgain: true });
+    });
+
+    it('brings a person who turned notifications on straight to the question of the phone', async () => {
+        const settled = await runPushNotificationPermissionPriming({ pushEnabled: true, trigger: 'user_action' });
+        expect(settled).toEqual({ decision: 'prime', granted: true });
+        expect(explainer.asked).toBe(0);
+    });
+
+    it('explains first when Happier starts it by itself, and leaves the question of the phone unspent after "Not now"', async () => {
+        expect(await runPushNotificationPermissionPriming({ pushEnabled: true, trigger: 'automatic' }))
+            .toEqual({ decision: 'prime', granted: false });
+        expect(explainer.asked).toBe(1);
+        expect(requestPermissionsAsync).not.toHaveBeenCalled();
+    });
+
     it('registers a grant even when the person takes longer than a passive runtime call', async () => {
         await import('expo-notifications');
         vi.useFakeTimers();

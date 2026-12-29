@@ -193,7 +193,7 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
         schedulePushTokenReconciliation();
         if (!enabled) return;
         // Enabling push here is the user's demonstrated intent, so it is the right moment to ask
-        // the OS — framed in-app first. Registration itself never prompts, so without this the
+        // the OS, with no question of our own before it. Registration itself never prompts, so without this the
         // setting could be on while the OS permission was never requested.
         await executeNotificationAction('notifications.push.permission.request', {});
     }, [updateBuiltin, executeNotificationAction]);
