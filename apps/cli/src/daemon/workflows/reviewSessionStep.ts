@@ -26,6 +26,9 @@ import { resolveWorkflowAuthorizedSession } from './invocationRecoveryObserver';
 import { readWorkflowSessionReplyFailureCode, type WorkflowSessionInputObservation } from './stepExecution';
 import { collectReviewTryItViews, joinReviewTryItReport, type ReadReviewTryItViewFacts } from './reviewTryItReport';
 
+import { WORKFLOW_LOCATOR_REPAIR_STEP_ID_V1, WorkflowLocatorRepairStepV1Schema } from '@happier-dev/protocol/workflows/workflowLocatorRepairV1';
+import { materializeWorkflowLocatorRepair } from '@/session/actions/workflowLocatorRepair';
+
 type StepParams = Parameters<WorkflowStepExecutor>[0];
 type ReviewStepInput = Pick<StepParams['input'], 'values'>;
 
@@ -50,6 +53,16 @@ export function readWorkflowSessionReviewStep(input: ReviewStepInput) {
   const selection = input.values.map(value => ReviewSessionInputV1Schema.safeParse(value)).find(value => value.success);
   const prepared = input.values.map(value => ReviewPreparedRoundV1Schema.safeParse(value)).find(value => value.success);
   return selection?.success && prepared?.success ? { ...selection.data, prepared: prepared.data } : null;
+}
+
+function readWorkflowLocatorRepairSessionStep(stepId: string, input: ReviewStepInput) {
+  if (stepId !== WORKFLOW_LOCATOR_REPAIR_STEP_ID_V1) return null;
+  const marker = input.values.map(value => WorkflowLocatorRepairStepV1Schema.safeParse(value)).find(value => value.success);
+  return marker?.data ?? null;
+}
+
+export function needsWorkflowSessionResultMaterialization(stepId: string, input: ReviewStepInput): boolean {
+  return Boolean(readWorkflowLocatorRepairSessionStep(stepId, input) || readWorkflowSessionReviewStep(input));
 }
 
 /** A terminal reviewer outcome is a Review receipt so sibling reviewers can finish. */
@@ -87,6 +100,12 @@ export async function materializeAuthorizedWorkflowSessionReview(
     readTryItView?: ReadReviewTryItViewFacts;
   }>,
 ): Promise<WorkflowStepExecutionResult> {
+  const repair = readWorkflowLocatorRepairSessionStep(input.params.step.id, input.params.input);
+  if (repair) {
+    const result = await materializeWorkflowLocatorRepair({ sessionId: input.sessionId, marker: repair,
+      answer: input.interruption ? null : parseTrailingJsonObject(input.rawText), read: deps.readTryItView });
+    return { kind: 'completed', resultEncoding: 'typed', result: projectNativeJsonValueForTransport(result) };
+  }
   const services = await deps.resolveReviewServices?.(context);
   if (!services?.comments) return { kind: 'failed', code: 'review_comment_persistence_unavailable' };
   const owner = await resolveWorkflowAuthorizedSession({ credentials: deps.credentials,

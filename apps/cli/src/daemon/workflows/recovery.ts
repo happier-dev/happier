@@ -32,7 +32,7 @@ import { WORKFLOW_RECOVERABLE_INVOCATION_LIFECYCLES_V1 as RECOVERABLE_INVOCATION
 import { WORKFLOW_INVOCATION_LIFECYCLES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readWorkflowReviewEndOutcome, settleWorkflowReviewRound, type WorkflowReviewSettlementFailure } from './reviewRoundSettlement';
 import { buildWorkflowActionContext } from './workflowActionContext';
-import { materializeAuthorizedWorkflowSessionReview, projectWorkflowSessionReviewResult, readWorkflowSessionReviewStep } from './reviewSessionStep';
+import { materializeAuthorizedWorkflowSessionReview, needsWorkflowSessionResultMaterialization, projectWorkflowSessionReviewResult } from './reviewSessionStep';
 import { createWorkflowPaidWorkSettlement, readAutomaticPaidWorkOrigin, workflowMayHaveRetainedPaidWork,
   WORKFLOW_PAID_WORK_RETAINED_LIFECYCLES } from './paidWorkAction';
 
@@ -405,7 +405,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
       : execution?.kind === 'detached_run' ? { encoding: 'typed' as const, value: observation.result } : null;
     const authored = invocation.progress.input;
     const input = { values: isWorkflowJsonObject(authored) && Array.isArray(authored.input) ? authored.input : [] };
-    const isSessionReview = published === undefined && execution?.kind === 'session' && readWorkflowSessionReviewStep(input);
+    const isSessionReview = published === undefined && execution?.kind === 'session' && needsWorkflowSessionResultMaterialization(step.id, input);
     if (observation.kind === 'failed' && !isSessionReview) return observation;
     if (isSessionReview) {
       const accepted = await readAcceptedSnapshot();

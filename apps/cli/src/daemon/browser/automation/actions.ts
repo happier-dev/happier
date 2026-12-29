@@ -37,6 +37,12 @@ export function readBrowserAutomationReviewInput(request: BrowserAutomationExecu
     || request.actionKind === 'type' || request.actionKind === 'setValue'
     || request.actionKind === 'upload') return undefined;
   const { targetLabel: _label, url, ...parameters } = request.payload;
+  if (request.actionKind === 'check') {
+    const payload = redactTranscriptSecrets(redactBrowserAutomationActionResultDetails(parameters));
+    if (JSON.stringify(payload) !== JSON.stringify(parameters)) return undefined;
+    const parsed = StrictJsonValueSchema.safeParse({ ...request, payload });
+    return parsed.success ? parsed.data : undefined;
+  }
   if (request.actionKind === 'navigate') {
     // Even an ordinary word in a reset URL path can be a credential.
     const destination = typeof url === 'string' ? URL.parse(url) : null;

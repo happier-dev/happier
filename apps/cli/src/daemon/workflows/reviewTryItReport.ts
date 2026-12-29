@@ -15,6 +15,7 @@ export type ReviewTryItViewFacts = Readonly<{
     check?: BrowserCheckOutcomeV1;
     timelineEntryId?: string;
     ambiguousRequestId?: true;
+    onCurrentNavigation?: true;
   }>)[];
   recordings: readonly Omit<ReviewTryItRecordingV1, 'targetId'>[];
 }>;
@@ -92,7 +93,7 @@ export function joinReviewTryItReport(input: Readonly<{
         missing.push(id);
         continue;
       }
-      const { check: observedCheck, timelineEntryId, ambiguousRequestId: _ambiguousRequestId, ...action } = fact;
+      const { check: observedCheck, timelineEntryId, ambiguousRequestId: _ambiguousRequestId, onCurrentNavigation: _onCurrentNavigation, ...action } = fact;
       actions.push(action);
       if (timelineEntryId) timelineEntryIds.push(timelineEntryId);
       if (observedCheck) {

@@ -38,6 +38,7 @@ import { WorkflowAcceptedStepExecutionSelectionV1Schema, WORKFLOW_AGENT_STEP_ONL
   type WorkflowActionValueReferenceV1, type WorkflowActionFieldBindingV1,
   type WorkflowValidationIssue } from './workflowV1.js';
 import type { WorkflowAcceptedWorkspaceTargetV1 } from './workflowWorkspaceV1.js';
+import { fingerprintWorkflowLocatorRepairLeafV1 } from './workflowLocatorRepairV1.js';
 import { workflowRetryNeedsConsentV1, type WorkflowActionAdmissionContractV1 } from './workflowRetryV1.js';
 import { readWorkflowValuePathV1 } from './workflowReferenceV1.js';
 import { createWorkflowAuthoredOccurrenceLocatorV1, resolveWorkflowExecutionSeedTargetV1 } from './workflowInvocationStructureV1.js';
@@ -1683,7 +1684,11 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         && findWorkflowUnsupportedSelectionFieldV1(selection, executionTarget) !== null) return unavailable(leaf.id);
       const approvalProfileSource = frozen?.approvalProfileSource
         ?? (approvalSelection?.from === 'none' ? undefined : approvalSelection?.from);
+      const authoredLocatorLeafFingerprint = sourceKey !== '$root' && leaf.kind === 'action'
+        ? replay ? frozen?.authoredLocatorLeafFingerprint : fingerprintWorkflowLocatorRepairLeafV1(leaf)
+        : undefined;
       const sidecar: WorkflowMaterializedLeafV1 = { sourceKey, blockId: leaf.id, kind: leaf.kind, selection, executionTarget,
+        ...(authoredLocatorLeafFingerprint === undefined ? {} : { authoredLocatorLeafFingerprint }),
         ...(approvalProfileSource === undefined ? {} : { approvalProfileSource }),
         ...(boundParticipants?.selections[0] ? { participant: boundParticipants.selections[0].participant } : frozen?.participant
           ? { participant: frozen.participant } : {}),

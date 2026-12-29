@@ -95,7 +95,7 @@ import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
 import { askBeforeSessionStepInput, describeSessionStepAsk, readHeldSessionStepAsk, sessionStepAsksFirst, settleSessionStepAsk } from './sessionStepAsk';
 import { admitEnrolledStepSessionCalls, isEnrolledRunCredentials } from './enrolledStepSession';
-import { projectWorkflowSessionReviewResult, readWorkflowSessionReviewStep, type WorkflowSessionReviewInput } from './reviewSessionStep';
+import { needsWorkflowSessionResultMaterialization, projectWorkflowSessionReviewResult, readWorkflowSessionReviewStep, type WorkflowSessionReviewInput } from './reviewSessionStep';
 import { DiscussionInviteResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
 import type { WorkflowAcceptedOriginV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -988,7 +988,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
     ): Promise<WorkflowStepExecutionResult> => {
       const rawText = observed.kind === 'completed' ? observed.result
         : observed.kind === 'failed' ? observed.partialText : undefined;
-      if (rawText !== undefined && readWorkflowSessionReviewStep(params.input)) {
+      if (rawText !== undefined && needsWorkflowSessionResultMaterialization(params.step.id, params.input)) {
         const interruption = observed.kind === 'failed'
           ? { code: observed.code, ...(observed.runtimeIssueV1 ? { runtimeIssueV1: observed.runtimeIssueV1 } : {}) }
           : undefined;

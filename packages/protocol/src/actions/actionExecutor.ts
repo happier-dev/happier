@@ -1,3 +1,4 @@
+import { WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1 } from './actionIds.js';
 import { ProjectStarterCreateInputV1Schema } from '../projects/starters/createV1.js';
 import { SESSION_COMPOSER_OPTIONS_SOURCE_ID_V1, isSessionComposerOptionsRequestV1, projectComposerOptionsInputV1 } from '../embed/embedSessionOptionsV1.js';
 import { PROMPT_DOC_ARTIFACT_KIND_V2 } from '../artifacts/artifactKindV1.js';
@@ -7805,6 +7806,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
                   (reviewId, reviewContext) => executeHostChild('review.get', { reviewId }, reviewContext)) });
             case 'workflow.validate':
               return workflowAction({ actionId: workflowId, input: (parsed.data as z.infer<(typeof WorkflowActionInputSchemasV1)[typeof workflowId]>), ...common });
+            case WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1:
+            case WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1:
+              return workflowAction({ actionId: workflowId, input: (parsed.data as z.infer<(typeof WorkflowActionInputSchemasV1)[typeof workflowId]>),
+                ...common, context: withOrdinaryChildAction(ctx) });
             case 'workflow.run.start':
               return workflowAction({ actionId: workflowId, input: (parsed.data as z.infer<(typeof WorkflowActionInputSchemasV1)[typeof workflowId]>), ...common });
             case WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1:

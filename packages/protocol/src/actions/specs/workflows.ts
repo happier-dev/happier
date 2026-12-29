@@ -20,6 +20,9 @@ import { WORKFLOW_ACTION_IDS_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, WORKFLOW_D
   WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_LIST_ACTION_ID_V1,
   WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1,
   WORKFLOW_RUN_SUMMARY_ACTION_ID_V1,
+  WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1,
+  WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1,
+  WORKFLOW_RUN_START_ACTION_ID_V1,
   WORKFLOW_VALIDATE_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from '../actionIds.js';
 import { isPrivateSearchConsoleEnrollmentInputV1 } from '../presentUserApprovalAuthority.js';
 import { getWorkflowInputHints, getWorkflowRunStartToolInputHints, WORKFLOW_AUTOMATION_REMOVAL_WARNING, WORKFLOW_MAY_STILL_START_REMOVAL_WARNING } from './workflowInputHints.js';
@@ -51,6 +54,8 @@ export const WORKFLOW_ACTION_TITLES: Readonly<Record<WorkflowActionIdV1, string>
   [WORKFLOW_STORE_ACTION_IDS_V1.apply]: 'Update a Store Workflow copy',
   'workflow.validate': 'Validate workflow',
   'workflow.run.start': 'Start workflow run',
+  [WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1]: 'Find replacement Browser locators',
+  [WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1]: 'Accept replacement Browser locators',
   [WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1]: 'List workflow activity',
   'workflow.run.list': 'List workflow Runs',
   'workflow.run.summaries': 'Summarize workflow Runs',
@@ -90,6 +95,8 @@ const workflowPersonDescriptions = {
   [WORKFLOW_STORE_ACTION_IDS_V1.apply]: 'Apply the selected Store Workflow version. A locally edited copy may need your choice before replacement.',
   'workflow.validate': 'Check a Workflow definition or repository file for errors without saving or starting a Run.',
   'workflow.run.start': 'Start the selected saved, catalog, inline or repository Workflow.',
+  [WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1]: 'Start a fresh Session to verify replacement locators for failed Browser steps.',
+  [WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1]: 'Apply verified replacements to the selected Workflow steps and rerun after all definition writes succeed.',
   [WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1]: 'See recent Run summaries for this Home without opening private Workflow content.',
   'workflow.run.list': 'See started Workflow Runs and their current progress for this Home.',
   'workflow.run.summaries': 'Read a summary of the selected Workflow Runs.',
@@ -291,7 +298,8 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
     } : actionId === 'workflow.run.pause' || actionId === 'workflow.run.cancel' || actionId === 'workflow.run.delete' ? {
       requesterAccountContentDemandForInput: (_input: unknown, context: ActionExecutorContext) =>
         context.externalActionTarget?.kind === 'machine' && Boolean(context.externalActionTarget.project),
-    } : actionId === 'workflow.run.start' || actionId === 'workflow.run.get' || actionId === 'workflow.run.wait'
+    } : actionId === WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1 || actionId === WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1
+      || actionId === 'workflow.run.start' || actionId === 'workflow.run.get' || actionId === 'workflow.run.wait'
       || actionId === 'workflow.run.invocations.get' || actionId === 'workflow.run.invocations.retry'
       || actionId === 'workflow.run.invocations.publish_draft' || actionId === 'workflow.run.invocations.complete_review' ? {
         requesterAccountContentDemandForInput: () => true,
@@ -302,6 +310,11 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
     // Every Action a Run's step executes opens that Run's own ancestry first (readActionWorkflowInvocationContextV1).
     // A detached Review step reads its Project rows and keeps its Review record under the Run's own signed start.
     ...(actionId === 'workflow.run.start' ? { executionChildEffects: ['workflow.run.get', 'workflow.run.invocations.list', 'review.start'] as const } : {}),
+    ...(actionId === WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1 ? {
+      executionChildEffects: [WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1] as const,
+    } : actionId === WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1 ? {
+      executionChildEffects: [WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1] as const,
+    } : {}),
     ...(repositoryScopedDefinition ? {
         executionPlacementForInput: (input: unknown) => workflowActionAddressesRepositoryV1(actionId, input) ? 'machine' : 'account',
         requesterAccountContentDemandForInput: (input: unknown) => workflowActionAddressesRepositoryV1(actionId, input),
@@ -422,7 +435,7 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
       : sideEffectClass !== 'read' && actionId.startsWith('workflow.definition.') || isTriggerWrite || actionId === 'workflow.trigger.remove'
         || actionId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID
         || actionId === WORKFLOW_STORE_ACTION_IDS_V1.apply || actionId === WORKFLOW_STORE_ACTION_IDS_V1.adopt
-        || actionId === 'workflow.run.delete' || actionId === 'workflow.run.read_state.set',
+        || actionId === WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1 || actionId === 'workflow.run.delete' || actionId === 'workflow.run.read_state.set',
     inputSchema: WorkflowActionInputSchemasV1[actionId],
     outputSchema: WorkflowActionOutputSchemasV1[actionId],
     ...(actionId === 'workflow.run.start' ? { surfaceBindings: (() => {

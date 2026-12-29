@@ -1,3 +1,4 @@
+import { WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1 } from '../actionIds.js';
 import { WORKFLOW_SUBJECTS_LIST_ACTION_ID_V1 } from '../actionIds.js';
 import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowDefinitionGetRequestV1Schema,
   WorkflowDefinitionUpdateRequestV1Schema, WorkflowRunWaitSnapshotV1Schema, workflowActionAddressesRepositoryV1, type WorkflowRepositoryDefinitionGetResultV1,
@@ -452,6 +453,8 @@ export function createWorkflowActionExecutor(deps: Readonly<{
         return { ok: false, errorCode: 'content_unavailable', error: WORKFLOW_OPERATION_PROBLEM_COPY_V1.content_unavailable.text };
       }
       switch (rawArgs.actionId) {
+        case WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1:
+        case WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1:
         case 'workflow.run.start':
         case 'workflow.run.list':
         case 'workflow.run.summaries':

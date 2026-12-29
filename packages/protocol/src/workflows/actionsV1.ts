@@ -1,3 +1,5 @@
+import { WorkflowLocatorRepairAcceptV1Schema, WorkflowLocatorRepairSearchV1Schema } from './workflowLocatorRepairV1.js';
+import { WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1 } from '../actions/actionIds.js';
 // These names come first: the imports below can load this file again, and a star export then reads every name here.
 export { WorkflowValidationIssueV1Schema } from './workflowValidationIssueV1.js';
 export { WorkflowDefinitionCaptureRequestV1Schema, WorkflowDefinitionCaptureResultV1Schema,
@@ -11,7 +13,7 @@ import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority
 import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { isMachineSetupCombinedActionIdV1 } from '../machines/managed/actionIdsV1.js';
 import { readWorkflowStartRunIdV1 } from './workflowInvocationIdentityV1.js';
-import { ActionExecuteFailureSchema } from '../actions/actionExecutionResult.js';
+import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema } from '../actions/actionExecutionResult.js';
 import { TriageEntryRefV1Schema, TriageIdentifierV1ProtocolSchema, TriageSourceInstanceIdV1Schema } from '../tasks/entryRefV1.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -307,6 +309,17 @@ export const WorkflowRunStartResultV1Schema = lazyZodSchema(() => z.strictObject
   admission: z.enum(['created', 'existing']),
   testSelection: z.optional(WorkflowAcceptedTestSelectionV1Schema),
 }));
+const WorkflowLocatorRepairSearchResultV1Schema = lazyZodSchema(() =>
+  z.union([WorkflowRunStartResultV1Schema, ActionApprovalRequestCreatedResultSchema]));
+const WorkflowLocatorRepairAcceptResultV1Schema = lazyZodSchema(() => z.strictObject({
+  writes: z.array(z.strictObject({ definitionRef: z.string(), outcome: z.union([
+    z.strictObject({ kind: z.enum(['updated', 'already_updated']), revision: WorkflowArtifactRevisionV1Schema }),
+    z.strictObject({ kind: z.enum(['updated', 'already_updated']), digest: WorkflowRepositoryDigestV1Schema }),
+    ActionExecuteFailureSchema, ActionApprovalRequestCreatedResultSchema,
+  ]) })),
+  rerun: z.optional(z.union([WorkflowRunStartResultV1Schema, ActionExecuteFailureSchema, ActionApprovalRequestCreatedResultSchema])),
+}));
+
 export const WorkflowRunActionResultReferenceV1Schema = lazyZodSchema(() => z.strictObject({
   runId: WorkflowRunIdV1Schema,
   origin: WorkflowRunOriginV1Schema,
@@ -1034,7 +1047,8 @@ export const WorkflowStoreApplyResultV1Schema = lazyZodSchema(() => z.union([
 
 const workflowRepositoryWriteIdentity = () => ({ workflow: WorkflowRepositoryRefV1Schema, expectedHash: z.nullable(WorkflowRepositoryDigestV1Schema) });
 export const WorkflowRepositoryDefinitionUpdateRequestV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ ...workflowRepositoryWriteIdentity(), ...WorkflowDocumentAuthoredDetailsV1Schema.shape, definition: WorkflowIngressCarrierV1Schema }),
+  z.strictObject({ ...workflowRepositoryWriteIdentity(), ...WorkflowDocumentAuthoredDetailsV1Schema.shape, definition: WorkflowIngressCarrierV1Schema,
+    locatorEdits: z.optional(z.array(WorkflowBlockIdSchema).check(z.minLength(1))) }),
   z.strictObject({ ...workflowRepositoryWriteIdentity(), yaml: z.string() }),
 ]));
 export const WorkflowRepositoryDefinitionUpdateResultV1Schema = lazyZodSchema(() => z.strictObject(workflowRepositoryReceiptFields()));
@@ -1107,6 +1121,8 @@ export function workflowActionAddressesRepositoryV1(actionId: WorkflowActionIdV1
 export const WorkflowActionInputSchemasV1: {
   readonly 'workflow.validate': typeof WorkflowValidateRequestV1Schema;
   readonly 'workflow.run.start': typeof WorkflowRunStartRequestV1Schema;
+  readonly [WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1]: typeof WorkflowLocatorRepairSearchV1Schema;
+  readonly [WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1]: typeof WorkflowLocatorRepairAcceptV1Schema;
   readonly 'workflow.activity.list': typeof WorkflowActivityListRequestV1Schema;
   readonly 'workflow.run.list': typeof WorkflowRunListRequestV1Schema;
   readonly 'workflow.run.summaries': typeof WorkflowRunSummariesRequestV1Schema;
@@ -1144,6 +1160,8 @@ export const WorkflowActionInputSchemasV1: {
 } = lazyActionSpecRecord(() => ({
   'workflow.validate': WorkflowValidateRequestV1Schema,
   'workflow.run.start': WorkflowRunStartRequestV1Schema,
+  [WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1]: WorkflowLocatorRepairSearchV1Schema,
+  [WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1]: WorkflowLocatorRepairAcceptV1Schema,
   'workflow.activity.list': WorkflowActivityListRequestV1Schema,
   'workflow.run.list': WorkflowRunListRequestV1Schema,
   'workflow.run.summaries': WorkflowRunSummariesRequestV1Schema,
@@ -1183,6 +1201,8 @@ export const WorkflowActionInputSchemasV1: {
 export const WorkflowActionOutputSchemasV1: {
   readonly 'workflow.validate': typeof WorkflowValidateResultV1Schema;
   readonly 'workflow.run.start': typeof WorkflowRunStartResultV1Schema;
+  readonly [WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1]: typeof WorkflowLocatorRepairSearchResultV1Schema;
+  readonly [WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1]: typeof WorkflowLocatorRepairAcceptResultV1Schema;
   readonly 'workflow.activity.list': typeof WorkflowActivityListResultV1Schema;
   readonly 'workflow.run.list': typeof WorkflowRunListResultV1Schema;
   readonly 'workflow.run.summaries': typeof WorkflowRunSummariesResultV1Schema;
@@ -1220,6 +1240,8 @@ export const WorkflowActionOutputSchemasV1: {
 } = lazyActionSpecRecord(() => ({
   'workflow.validate': WorkflowValidateResultV1Schema,
   'workflow.run.start': WorkflowRunStartResultV1Schema,
+  [WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1]: WorkflowLocatorRepairSearchResultV1Schema,
+  [WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1]: WorkflowLocatorRepairAcceptResultV1Schema,
   'workflow.activity.list': WorkflowActivityListResultV1Schema,
   'workflow.run.list': WorkflowRunListResultV1Schema,
   'workflow.run.summaries': WorkflowRunSummariesResultV1Schema,

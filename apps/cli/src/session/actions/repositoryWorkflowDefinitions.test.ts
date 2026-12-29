@@ -153,6 +153,55 @@ describe('repository Workflow save', () => {
     expect(rows.size).toBe(0);
   });
 
+  it.each(['scalar locator', 'block locator'] as const)('updates a repository %s without touching surrounding YAML bytes', async style => {
+    const { action, rootPath } = await fixture();
+    const execute = action('author', person);
+    const locatorLines = style === 'scalar locator' ? ["            locator: '#old' # selector"]
+      : ['            locator: # selector', '              kind: css', '              selector: "#old"'];
+    const yaml = [
+      '\uFEFF# workflow comment', 'kind: happier.workflow', 'version: 1', 'definition:',
+      '  version: 1', '  blocks:', '    - kind: action', '      id: click',
+      '      actionId: browser.automation.click', '      input:',
+      '        v: {kind: literal, value: 1}',
+      '        automationRequestId: {kind: literal, value: click}',
+      '        browserSessionId: {kind: literal, value: ledger}',
+      '        viewId: {kind: literal, value: ledger}',
+      '        navigationGeneration: {kind: literal, value: 0}',
+      '        requestedBy: {kind: literal, value: user}',
+      '        requesterRef: {kind: literal, value: {kind: user, id: author}}',
+      '        actionKind: {kind: literal, value: click}',
+      '        payload:',
+      '          kind: literal', '          value:', ...locatorLines,
+      '            button: left  # click option', '# trailing comment', '',
+    ].join('\r\n');
+    const file = join(rootPath, path);
+    await writeFile(file, yaml);
+    const current = await execute({ actionId: 'workflow.definition.get', input: { workflow }, context: person });
+    expect(current).toMatchObject({ workflow });
+    const opened = WorkflowRepositoryDefinitionGetResultV1Schema.parse(current);
+    const [leaf] = opened.document.definition.blocks;
+    if (leaf.kind !== 'action') throw new Error('expected_browser_action');
+    const edited = { ...leaf, input: { ...leaf.input, payload: { kind: 'literal',
+      value: { locator: '#new', button: 'left' } } } };
+    const updated = { ...opened.document.definition, blocks: [edited] };
+    const input = { workflow, expectedHash: opened.digest, definition: updated, locatorEdits: ['click'] };
+    const unrelatedChange = { ...input, definition: { ...updated, blocks: [
+      { ...edited, input: { ...edited.input, payload: { kind: 'literal', value: { locator: '#new', button: 'right' } } } },
+    ] } };
+    await expect(execute({ actionId: 'workflow.definition.update', input: unrelatedChange, context: person }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'invalid_input' });
+    expect(await readFile(file, 'utf8')).toBe(yaml);
+    await expect(execute({ actionId: 'workflow.definition.update', input, context: person }))
+      .resolves.toMatchObject({ workflow });
+    const output = await readFile(file, 'utf8');
+    const expectedLocator = style === 'scalar locator' ? '            locator: "#new" # selector'
+      : '            locator: # selector\r\n              "#new"';
+    expect(output).toBe(yaml.replace(locatorLines.join('\r\n'), expectedLocator));
+    await expect(execute({ actionId: 'workflow.definition.update', input, context: person }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'currentness_conflict' });
+    expect(await readFile(file, 'utf8')).toBe(output);
+  });
+
   it('preserves invalid YAML diagnostics through the real Workflow Action executor on open and save', async () => {
     const { action, rootPath } = await fixture();
     const execute = action('author', person);

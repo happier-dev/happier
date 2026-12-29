@@ -112,6 +112,7 @@ type BrowserAutomationReviewAction = Readonly<{
   errorCode?: BrowserAutomationErrorCodeV1;
   input?: ReturnType<typeof readBrowserAutomationReviewInput>;
   check?: BrowserAutomationActionResultV1['check'];
+  onCurrentNavigation?: true;
 }>;
 
 type BrowserAutomationReviewEvidence = BrowserAutomationReviewAction & Readonly<{
@@ -690,6 +691,7 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
       const runtime = runtimes.get(browserViewKey(view));
       if (!runtime) return [];
       const { timeline, timelineTruncated } = runtime;
+      const generation = input.adapter.getNavigationGeneration?.(view);
       const seen = new Set<string>();
       const duplicates = new Set<string>();
       for (const { entry } of timeline) {
@@ -705,7 +707,10 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
           if (!evidence.has(requestId)) evidence.set(requestId, { requestId, actionId, status, ambiguousRequestId: true });
           continue;
         }
-        evidence.set(requestId, { ...review, timelineEntryId: entry.timelineEntryId });
+        const onCurrentNavigation = entry.actionKind === 'check' && entry.navigationGenerationBefore === generation
+          && entry.navigationGenerationAfter === generation;
+        evidence.set(requestId, { ...review, timelineEntryId: entry.timelineEntryId,
+          ...(onCurrentNavigation ? { onCurrentNavigation: true } : {}) });
       }
       return [...evidence.values()];
     },

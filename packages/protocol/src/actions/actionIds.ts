@@ -595,6 +595,8 @@ import { PUBLIC_PROFILE_ACTION_IDS_V1 } from '../account/publicProfileActionIds.
 import { AUTOMATION_OCCURRENCE_ACTION_IDS } from '../automations/occurrenceActionIds.js';
 
 export const WORKFLOW_RUN_START_ACTION_ID_V1 = 'workflow.run.start';
+export const WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1 = 'workflow.run.locator_repair.search';
+export const WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1 = 'workflow.run.locator_repair.accept';
 export const WORKFLOW_RUN_GET_ACTION_ID_V1 = 'workflow.run.get';
 export const WORKFLOW_RUN_RESUME_ACTION_ID_V1 = 'workflow.run.resume';
 export const WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1 = 'workflow.run.invocations.retry';
@@ -629,6 +631,7 @@ export const WORKFLOW_STORE_ACTION_IDS_V1 = { adopt: 'workflow.store.adopt', ver
 export const WORKFLOW_ACTION_IDS_V1 = [
   ...Object.values(WORKFLOW_STORE_ACTION_IDS_V1),
   WORKFLOW_SUBJECTS_LIST_ACTION_ID_V1,
+  WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1,
   WORKFLOW_VALIDATE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, 'workflow.run.list', WORKFLOW_RUN_SUMMARY_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, 'workflow.run.wait',
   'workflow.run.read_state.set',
   'workflow.run.pause', WORKFLOW_RUN_RESUME_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, 'workflow.run.invocations.list',
@@ -667,7 +670,7 @@ export function isWorkflowExistingRunAccessActionIdV1(actionId: string, input: u
 }
 /** Effect classifications shared by Workflow specs and catalog consumers. */
 export const WORKFLOW_DANGER_ACTION_IDS: ReadonlySet<WorkflowActionIdV1> = new Set([
-  WORKFLOW_STORE_ACTION_IDS_V1.apply,
+  WORKFLOW_STORE_ACTION_IDS_V1.apply, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1,
   'workflow.run.delete', 'workflow.definition.delete', WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1,
   'workflow.trigger.add', 'workflow.trigger.update', 'workflow.trigger.remove',
   'workflow.trigger.run_now',

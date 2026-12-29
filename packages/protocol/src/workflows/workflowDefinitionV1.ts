@@ -185,6 +185,7 @@ export type WorkflowAcceptedParticipantV1 = z.infer<typeof WorkflowAcceptedParti
 const MaterializedPresetBindings = () => z.optional(AdmittedPresetSecretBindingsV1Schema);
 
 export const WorkflowMaterializedLeafV1Schema = lazyZodSchema(() => z.strictObject({
+  authoredLocatorLeafFingerprint: z.optional(WorkflowRepositoryDigestV1Schema),
   approvalProfileSource: z.optional(WorkflowApprovalProfileSourceV1Schema),
   /** Destination Environment owner saved on the trigger. */
   automaticDeploymentOwner: z.optional(ArtifactOwnerV1Schema),
