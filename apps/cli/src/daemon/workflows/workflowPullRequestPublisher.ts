@@ -1,0 +1,218 @@
+import { createHash } from 'node:crypto';
+
+import type { ActionExecutorContext, createActionExecutor } from '@happier-dev/protocol/actions';
+import { resolveWorkflowApprovalProfileSelectionV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
+import type { WorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { WorkflowPullRequestPublicationDiagnosticV1Schema, type WorkflowPullRequestPublicationDiagnosticV1, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { createWorkflowRunRoute } from '@happier-dev/protocol/workflows/workflowRunRouteV1';
+import { TRIAGE_RESOLVE_RESOURCE_ACTION_REF_V1, TriageResolveResourceActionResultV1Schema } from '@happier-dev/triage-protocol/v1';
+
+import type { WorkflowCoordinatorInvocation, WorkflowCoordinatorResult } from './coordinator';
+import { collectWorkflowPullRequestTests, projectWorkflowPullRequestReport, renderWorkflowPullRequestComment } from './workflowPullRequestReport';
+
+export type WorkflowPullRequestPublication = Readonly<{
+  run: WorkflowRunSummaryV1;
+  accepted: WorkflowAcceptedSnapshotV1;
+  machineAdmission?: ActionExecutorContext['machineAdmission'];
+  signal?: AbortSignal;
+  target: Readonly<{ headSha: string; repository: string; number: number; preferredAccount?: QualifiedConnectedAccountRef }>;
+}>;
+
+export type FinishedWorkflowPullRequestPublication = Readonly<{
+  result: WorkflowCoordinatorResult;
+  readInvocations?: () => Promise<readonly WorkflowCoordinatorInvocation[]>;
+}>;
+
+export type WorkflowPullRequestPublicationHandle = Readonly<{
+  readDiagnostic: () => WorkflowPullRequestPublicationDiagnosticV1 | undefined;
+  publishFinished: (finished: FinishedWorkflowPullRequestPublication) => Promise<void>;
+}>;
+
+export function workflowPullRequestActionExecution({ run, accepted, signal }: WorkflowPullRequestPublication) {
+  const policy = accepted.origin?.actionPolicy;
+  const selection = resolveWorkflowApprovalProfileSelectionV1({
+    workflow: accepted.definition.defaults.approvalProfileId,
+    ...(policy ? { admitted: { profileId: policy.approvalProfileId, from: policy.approvalProfileSource ?? 'none' } } : {}),
+  });
+  return {
+    runId: run.id, signal, source: accepted.source, sourceKey: '$root', authorization: accepted.authorization,
+    workspace: accepted.workspaceTarget.project, workDepth: accepted.workDepth,
+    origin: accepted.origin, originSessionId: accepted.origin?.originSessionId,
+    ...(run.origin.kind === 'automation' ? { automationId: run.origin.automationId, automationCause: run.origin.cause } : {}),
+    approvalProfileId: selection.profileId,
+    ...(selection.from !== 'none' ? { workflowApprovalProfileSource: selection.from } : {}),
+  };
+}
+
+function suiteIdentity(accepted: WorkflowAcceptedSnapshotV1) {
+  const { source, workspaceTarget: { project } } = accepted;
+  const workflow = source.kind === 'saved' ? ['saved', source.definitionId]
+    : source.kind === 'automation' ? source.definitionId ? ['saved', source.definitionId] : ['automation', source.automationId]
+      : source.kind === 'repo' ? ['repo', source.workflow]
+        : source.kind === 'catalog' ? ['catalog', source.ref] : ['inline', source.sourceArtifactId];
+  return createHash('sha256').update(JSON.stringify([workflow, project.workspaceRefId ?? [project.machineId, project.directory]]))
+    .digest('hex');
+}
+
+export function canPublishPendingWorkflowPullRequestStatus(accepted: WorkflowAcceptedSnapshotV1) {
+  return accepted.definition.purpose !== undefined
+    && accepted.definition.pullRequests?.status !== false
+    && accepted.testSelection?.tests.length !== 0;
+}
+
+export function createWorkflowPullRequestPublisher(deps: Readonly<{
+  webappUrl: string;
+  serverId: string;
+  buildContext: (publication: WorkflowPullRequestPublication) => Promise<ActionExecutorContext>;
+  prepare: ReturnType<typeof createActionExecutor>['prepare'];
+  note: (runId: string, code: string) => void;
+}>) {
+  return (publication: WorkflowPullRequestPublication, sendPending: boolean): WorkflowPullRequestPublicationHandle => {
+    const { run, accepted, target } = publication;
+    let diagnostic: WorkflowPullRequestPublicationDiagnosticV1 | undefined;
+    let finishing = false;
+    const record = (phase: WorkflowPullRequestPublicationDiagnosticV1['phase'], code: string) => {
+      if (diagnostic) return;
+      const parsed = WorkflowPullRequestPublicationDiagnosticV1Schema.safeParse({ phase, code });
+      diagnostic = parsed.success ? parsed.data : { phase, code: 'pull_request_publication_unavailable' };
+    };
+    const prepareSource = async () => {
+      // The Home's signed step effect requires an active Run and cannot spend this publication after settlement.
+      const foreign = (admission: WorkflowPullRequestPublication['machineAdmission']) =>
+        admission && admission.actorAccountId !== admission.custodianAccountId;
+      if (foreign(publication.machineAdmission)) {
+        record('source', 'pull_request_approval_replay_unavailable');
+        return;
+      }
+      const context = await deps.buildContext(publication);
+      const machineAdmission = context.admittedHostWorkflowRequester ?? context.machineAdmission;
+      const signedPrincipal = context.externalActionExecutionAuthorization?.binding;
+      if (foreign(machineAdmission)
+        || (signedPrincipal && signedPrincipal.accountId !== signedPrincipal.custodianAccountId)) {
+        record('source', 'pull_request_approval_replay_unavailable');
+        return;
+      }
+      const github = await import('@happier-dev/plugins-scm-github/daemon');
+      const pluginId = GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId;
+      const invoke = async (action: Readonly<{ pluginId: string; localId: string }>, input: unknown,
+        actionContext = context): Promise<ActionExecuteResult> => {
+        const prepared = await deps.prepare(ACTION_INVOKE_ACTION_ID_V1, { action, input }, actionContext);
+        return prepared.kind === 'ready' ? await prepared.invocation.run() : prepared.result;
+      };
+      const resolved = await invoke(TRIAGE_RESOLVE_RESOURCE_ACTION_REF_V1, {
+        v: 1,
+        resource: {
+          kind: 'pullRequest',
+          url: `https://github.com/${target.repository.split('/').map(encodeURIComponent).join('/')}/pull/${target.number}`,
+        },
+        configuredOrder: { source: { pluginId, localId: github.GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 },
+          ...(target.preferredAccount ? { preferredAccount: target.preferredAccount } : {}) },
+      });
+      if (!resolved.ok) {
+        record('source', resolved.errorCode);
+        return;
+      }
+      const source = TriageResolveResourceActionResultV1Schema.safeParse(resolved.result);
+      if (!source.success || source.data.kind !== 'resolved' || !source.data.configured) {
+        record('source', source.success && source.data.kind === 'unavailable' ? source.data.code : 'pull_request_source_invalid');
+        return;
+      }
+      const { kindId, collisionScope, entryId } = source.data.entryRef;
+      const { routingToken } = source.data.locator;
+      if (!routingToken) {
+        record('source', 'pull_request_source_invalid');
+        return;
+      }
+      const body = { v: 1, instance: source.data.configured, localRef: { kindId, collisionScope, entryId },
+        routingToken, expectedHeadSha: target.headSha };
+      return { github, pluginId, context, invoke, body };
+    };
+    const source = prepareSource().catch(() => { record('source', 'pull_request_publication_unavailable'); });
+    async function publish(finished?: FinishedWorkflowPullRequestPublication) {
+      const prepared = await source;
+      if (!prepared || (!finished && finishing)) return;
+      const { github, pluginId, context, invoke, body } = prepared;
+      const purpose = accepted.definition.purpose;
+      if (!purpose) return;
+      const policy = accepted.definition.pullRequests;
+      const link = new URL(createWorkflowRunRoute(run.id, deps.serverId), deps.webappUrl).href;
+      const reportInput = finished ? {
+        ...finished.result, purpose, policy, link, changedFilesIncomplete: accepted.testSelection?.changedFilesIncomplete === true,
+      } : undefined;
+      const report = reportInput ? projectWorkflowPullRequestReport({ ...reportInput, tests: [] }) : null;
+      const status = finished ? report?.status : 'pending';
+      if (!status && !report?.comment) return;
+      const note = (code: string) => {
+        if (finished) deps.note(run.id, code);
+        else record('pending', code);
+      };
+      const mark = suiteIdentity(accepted);
+      const actions = github.GITHUB_CHECK_PUBLICATION_ACTION_IDS_V1;
+      const noteOutcome = (outcome: Readonly<{ kind: string; reason?: string; failure?: { code: string } }>) => {
+        if (outcome.kind === 'refused' && outcome.reason) note(outcome.reason);
+        if (outcome.kind === 'uncertain') note('pull_request_publication_uncertain');
+        if (outcome.kind === 'failed') note(outcome.failure?.code ?? 'pull_request_publication_unavailable');
+      };
+      const call = async (localId: string, input: unknown, schema: typeof github.GithubCheckStatusResultV1Schema | typeof github.GithubCheckCommentResultV1Schema) => {
+        try {
+          const response = await invoke({ pluginId, localId }, input, !finished
+            ? { ...context, omitWorkflowPendingStatusIfApprovalRequired: true }
+            : context);
+          if (!response.ok) {
+            if (!finished && response.errorCode === 'workflow_pending_status_requires_approval') return;
+            return note(response.errorCode);
+          }
+          // The ordinary Action owner can return an approval receipt while it owns the review.
+          if (response.result && typeof response.result === 'object' && 'kind' in response.result
+            && response.result.kind === 'approval_request_created') return;
+          const result = schema.safeParse(response.result);
+          if (!result.success) return note('pull_request_publication_invalid');
+          if (result.data.kind === 'combined') {
+            noteOutcome(result.data.status);
+            noteOutcome(result.data.comment);
+          } else {
+            noteOutcome(result.data);
+          }
+        } catch {
+          note('pull_request_publication_unavailable');
+        }
+      };
+      let comment: { mark: string; body: string; mode?: 'update_only' } | undefined;
+      if (finished && reportInput && report?.comment) {
+        let commentReport = report;
+        if (finished.readInvocations) {
+          try {
+            const tests = collectWorkflowPullRequestTests(await finished.readInvocations());
+            commentReport = projectWorkflowPullRequestReport({ ...reportInput, tests }) ?? report;
+          } catch {
+            note('pull_request_results_unavailable');
+          }
+        }
+        comment = { mark, body: renderWorkflowPullRequestComment(commentReport),
+          ...(report.comment === 'update_only' ? { mode: report.comment } : {}) };
+      }
+      if (status) {
+        await call(actions.status, { ...body, state: status, context: `Happier checks / ${mark}`,
+          description: report?.description ?? 'Running', targetUrl: link,
+          ...(comment ? { comment } : {}),
+        }, github.GithubCheckStatusResultV1Schema);
+      } else if (comment) {
+        await call(actions.comment, { ...body, ...comment }, github.GithubCheckCommentResultV1Schema);
+      }
+    }
+    if (sendPending && canPublishPendingWorkflowPullRequestStatus(accepted)) {
+      void publish().catch(() => record('pending', 'pull_request_publication_unavailable'));
+    }
+    return {
+      readDiagnostic: () => diagnostic,
+      publishFinished: finished => {
+        finishing = true;
+        return publish(finished);
+      },
+    };
+  };
+}

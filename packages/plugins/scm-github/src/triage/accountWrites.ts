@@ -1629,20 +1629,21 @@ const checkPublicationReviewFields = [
 const checkPublicationActions = defineGithubAccountHttpActions({
   [GITHUB_CHECK_PUBLICATION_ACTION_IDS_V1.status]: {
     title: { key: 'plugins.github.mutations.checkStatus.title', fallback: 'Publish check status' },
-    description: 'Publishes a commit status for the expected GitHub pull request head.',
+    description: 'Publishes a commit status and optionally a comment for the expected GitHub pull request head.',
     surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
     placementBindings: [],
     dangerLevel: 'writesRemote',
     changesAccount: true,
     confirmationWhen: { presentUserUi: false },
     confirmation: {
-      title: { key: 'plugins.github.mutations.checkStatus.confirmation.title', fallback: 'Publish this check status?' },
+      title: { key: 'plugins.github.mutations.checkStatus.confirmation.title', fallback: 'Publish this check status and any included comment?' },
       inputFields: [
         ...checkPublicationReviewFields,
         { path: 'context', title: { key: 'plugins.github.mutations.checkStatus.context', fallback: 'Check context' } },
         { path: 'state', title: { key: 'bundledPlugins.shared.status', fallback: 'Status' } },
         { path: 'description', title: { key: 'plugins.github.mutations.checkStatus.description', fallback: 'Description' } },
         { path: 'targetUrl', title: { key: 'plugins.github.mutations.checkStatus.targetUrl', fallback: 'Result link' } },
+        { path: 'comment.body', title: { key: 'plugins.github.mutations.checkComment.body', fallback: 'Comment' } },
       ],
     },
     inputSchema: GithubCheckStatusInputV1Schema.jsonSchema,

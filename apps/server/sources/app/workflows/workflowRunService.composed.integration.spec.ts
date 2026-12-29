@@ -5985,6 +5985,202 @@ describe("workflowRunService (integration)", () => {
         } finally { machine.close(); await app.close(); }
     });
 
+    it.each(["paused", "review-held", "publication-off", "offline"] as const)(
+        "routes QA publication through Home Stop (%s)", async scenario => {
+        const [{ createProductionWorkflowRunCoordinator }, { createGitWorkflowWorkspaceTestDependencies },
+            { createWorkflowPullRequestPublisher, workflowPullRequestActionExecution }, { createWorkflowPullRequestPublicationTestkit },
+            { buildWorkflowActionContext }, { projectCliAccountCallerContext },
+            { normalizeGithubWebhookDelivery }, { GITHUB_AUTOMATION_EVENT_LOCAL_IDS },
+            { GITHUB_PULL_REQUEST_RESPONSE, GITHUB_REPOSITORY_RESPONSE }, { CONFIGURED_ACCOUNT, pullRequestBody },
+            { AutomationSourceSelectorIdV1Schema, deriveAutomationOccurrenceKeyV1, PluginJsonValueV2Schema, sealAutomationTriggerDefinitionStoredEnvelopeV1 },
+            { WorkflowRunControlResultV1Schema }, { createActionExecutor }, { createUnavailableActionTransportDeps }, { execFileSync }, { mkdtemp, rm }, { tmpdir }, { join }] = await Promise.all([
+            import("../../../../cli/src/daemon/workflows/production"),
+            import("../../../../cli/src/daemon/workflows/workflowWorkspace.testkit"),
+            import("../../../../cli/src/daemon/workflows/workflowPullRequestPublisher"),
+            import("../../../../cli/src/daemon/workflows/workflowPullRequestPublication.testkit"),
+            import("../../../../cli/src/daemon/workflows/workflowActionContext"),
+            import("../../../../cli/src/session/actions/createCliActionDeps"),
+            import("../../../../../packages/plugins/scm-github/src/observations/githubWebhookNormalization"),
+            import("@happier-dev/plugins-scm-github/daemon"),
+            import("../../../../../packages/plugins/scm-github/src/triage/__fixtures__/githubResponses"),
+            import("../../../../../packages/plugins/scm-github/src/triage/testkit/githubMutation.test-support"),
+            import("@happier-dev/protocol"),
+            import("@happier-dev/protocol/workflows/actionsV1"),
+            import("@happier-dev/protocol/actions/actionExecutor"),
+            import("../../../../cli/src/testkit/actionTransportDeps"),
+            import("node:child_process"), import("node:fs/promises"), import("node:os"), import("node:path"),
+        ]);
+        const seeded = { ...await seed(), machineId: randomUUID() };
+        const keyPair = tweetnacl.sign.keyPair();
+        const installationId = randomUUID();
+        await createTrustedMachineInstallation({ ...seeded, installationId, keyPair });
+        await db.machine.update({ where: { id: seeded.machineId }, data: { active: true, lastActiveAt: new Date() } });
+        const { app, headers } = await createReviewStorageApp(seeded.accountId);
+        const machine = observeWorkflowMachineWake(seeded.accountId, seeded.machineId);
+        const directory = await mkdtemp(join(tmpdir(), "workflow-publication-stop-"));
+        const kit = await createWorkflowPullRequestPublicationTestkit(seeded.accountId, seeded.machineId);
+        try {
+            const git = (...args: string[]) => execFileSync("git", args, { cwd: directory, encoding: "utf8" }).trim();
+            git("init", "--quiet");
+            git("-c", "user.name=Workflow Test", "-c", "user.email=workflow@example.test",
+                "commit", "--quiet", "--allow-empty", "-m", "Admitted PR");
+            const headSha = git("rev-parse", "HEAD");
+            kit.provider.setHead(headSha);
+            const enabled = scenario !== "publication-off";
+            const recipe = createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory, prompt: "Unused" });
+            const suite: WorkflowDefinitionV1 = { version: 1, purpose: "suite", inputs: [], defaults: {},
+                pullRequests: { status: enabled, comment: "off" },
+                blocks: [{ kind: "wait", id: "review", document: { text: "Review the suite", references: [], attachments: [] } }] };
+            const stored = serializeAutomationStoredWorkflowDefinitionRecipeV2({ ...recipe,
+                workflow: { t: "plain", v: { workspace: { directory }, executionTarget: { kind: "session" }, inlineDefinition: suite,
+                    inlineSavedBy: { kind: "person", accountId: seeded.accountId },
+                } } });
+            if (stored.kind !== "available") throw new Error("Missing suite recipe");
+            const automation = await createAutomation({ accountId: seeded.accountId, input: { automationId: randomUUID(),
+                name: "QA publication", enabled: true, executionRecipe: stored.recipe,
+                assignments: [{ machineId: seeded.machineId, enabled: true, priority: 0 }], triggers: [] } });
+            const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+            const repository = GITHUB_REPOSITORY_RESPONSE;
+            const observation = normalizeGithubWebhookDelivery({ eventType: "pull_request", providerDeliveryId: randomUUID(),
+                receivedAtMs: Date.now(), rawBody: new TextEncoder().encode(JSON.stringify({ repository,
+                    number: GITHUB_PULL_REQUEST_RESPONSE.number, action: "opened", pull_request: {
+                        ...pullRequestBody({ headSha }), base: { ...GITHUB_PULL_REQUEST_RESPONSE.base, repo: repository },
+                        head: { ...GITHUB_PULL_REQUEST_RESPONSE.head, sha: headSha, repo: repository },
+                    },
+                })),
+            }).automationEvents.find(event => event.eventRef.localId === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle);
+            if (!observation) throw new Error("Missing normalized GitHub occurrence");
+            const evidence = { v: 1 as const, kind: "pluginEvent" as const, eventRef: observation.eventRef,
+                sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse(randomUUID()), occurrenceId: observation.occurrenceId,
+                occurredAt: observation.occurredAtMs, payload: PluginJsonValueV2Schema.parse(observation.payload) };
+            await db.automationTrigger.create({ data: { id: triggerId, automationId: automation.id, kind: "pluginEvent",
+                eventPluginId: evidence.eventRef.pluginId, eventLocalId: evidence.eventRef.localId,
+                sourceSelectorId: evidence.sourceSelectorId, sourceContractVersion: 1, observationTransport: "checkpointedPull",
+                definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: "plain",
+                    binding: { v: 1, automationId: automation.id, triggerId, triggerRevision: 0, triggerKind: "pluginEvent",
+                        eventRef: evidence.eventRef, sourceSelectorId: evidence.sourceSelectorId },
+                    definition: { v: 1, sourceInstanceId: "test-github-repo", displayLabel: repository.full_name, filter: null,
+                        maximumObservationAgeMs: null, sourceConfig: { v: 1, credentialRef: CONFIGURED_ACCOUNT,
+                            repository: { v: 1, repositoryId: String(repository.id), owner: repository.owner.login,
+                                name: repository.name, nameWithOwner: repository.full_name } } },
+                })),
+            } });
+            const cause = AutomationRunCauseSchema.parse({ kind: "trigger", triggerId, triggerRevision: 0, triggerKind: "pluginEvent",
+                occurredAt: evidence.occurredAt, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }),
+                evidence: { eventRef: evidence.eventRef, sourceSelectorId: evidence.sourceSelectorId } });
+            const admitted = await inTx(tx => admitAutomationRunTx({ tx, accountId: seeded.accountId, automationId: automation.id,
+                now: new Date(), cause, triggerEvidenceEnvelope: JSON.stringify({ t: "plain", v: evidence }),
+                executionTriggerEvidenceEnvelope: JSON.stringify({ t: "plain", v: evidence }),
+            }));
+            if (admitted.kind !== "admitted") throw new Error(JSON.stringify(admitted));
+            const runId = admitted.run.id;
+            const claim = async () => {
+                const receipt = toAutomationV3WorkerClaimResponse(await claimAutomationRun({
+                    ...seeded, scope: "workflow", leaseDurationMs: 60_000,
+                    claimRequest: { machineInstallationId: installationId, nonce: randomUUID(), expiresAt: new Date(Date.now() + 60_000) },
+                }));
+                if (receipt.run?.id !== runId || !receipt.automation || !receipt.accountCurrentness || !receipt.run.executionInputEnvelope) {
+                    throw new Error("Missing installed Workflow claim");
+                }
+                return { runId, automationId: automation.id, attempt: receipt.run.attempt, expectedRevision: receipt.run.revision,
+                    accountCurrentness: receipt.accountCurrentness, acceptedEnvelope: receipt.run.workflowAcceptedSnapshotEnvelope ?? undefined,
+                    definitionEnvelope: receipt.run.executionInputEnvelope, automationEvidenceEnvelope: receipt.run.automationEvidenceEnvelope,
+                    triggerDefinitionEnvelope: receipt.run.triggerDefinitionEnvelope, workflowDefinitionId: receipt.automation.workflowDefinitionId,
+                    scopeSessionId: receipt.automation.scopeSessionId, causeWorkDepth: receipt.run.causeWorkDepth,
+                    automationCause: receipt.run.cause,
+                };
+            };
+            const path = "/v3/automations/runs/workflow-storage";
+            const storage = { execute: async (operation: import("../../../../cli/src/daemon/workflows/workflowRunStorageClient").WorkflowRunStorageOperation) => {
+                const body = { ...operation, publisherMachineId: seeded.machineId };
+                const response = await app.inject({ method: "POST", url: path, payload: body, headers: { ...headers,
+                    [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                        keyPair, machineId: seeded.machineId, installationId, path, body }) } });
+                if (response.statusCode !== 200) throw Object.assign(new Error(`${operation.operation}: ${response.body}`), {
+                    isAxiosError: true,
+                    response: { status: response.statusCode, data: response.json() },
+                });
+                return response.json();
+            } };
+            const witness = await accountCurrentness(seeded.accountId);
+            if (witness.mode !== "plain") throw new Error("Missing plain account");
+            const readRun = async () => (await getWorkflowRun({ accountId: seeded.accountId, runId })).run;
+            const credentials = { token: headers.authorization.slice("Bearer ".length), encryption: null };
+            const publisher = createWorkflowPullRequestPublisher({
+                serverId: "server-1", webappUrl: "https://app.example.test", prepare: kit.prepare,
+                note: (_runId, code) => { throw new Error(code); },
+                buildContext: async publication => projectCliAccountCallerContext({
+                    ...buildWorkflowActionContext(workflowPullRequestActionExecution(publication), {
+                        serverId: "server-1", accountId: seeded.accountId, machineId: seeded.machineId, installationId,
+                    }), serverId: "server-1", serverIdentityId: "srv_qa-home", executionRunTargetMachineId: seeded.machineId,
+                }, seeded.accountId),
+            });
+            const coordinate = createProductionWorkflowRunCoordinator({
+                ...seeded, token: credentials.token, storage,
+                resolveAccountEncryption: async () => ({ kind: "available", witness }),
+                resolveControllerContext: async () => ({ surface: "cli", authority: "account_automation" }),
+                isAcceptedAuthorizationCurrent: async () => true,
+                mayStrangersWriteEvent: async () => false,
+                resolveMaterializationHost: async () => ({ effects: {}, admitLeaf: async () => { throw new Error("Unexpected agent leaf"); } }),
+                prepareAcceptedWorkspaceTarget: async () => ({ ok: true, workspaceTarget: {
+                    project: { machineId: seeded.machineId, directory, checkoutRootPath: directory },
+                } }),
+                workspaceScm: createGitWorkflowWorkspaceTestDependencies(),
+                execution: { credentials, serverId: "server-1", serverIdentityId: "srv_qa-home",
+                    machineAdmissionTransport: async () => { throw new Error("Unexpected Machine launch"); },
+                    resolveExistingSessionConversation: async () => null,
+                    detachedRun: { actionExecutor: createActionExecutor(createUnavailableActionTransportDeps()),
+                        buildActionContext: () => ({ surface: "cli", authority: "account_automation" }) },
+                },
+                preparePullRequestPublication: publisher,
+                onCommittedTransition: ({ publishPullRequest }) => publishPullRequest ? { followUps: publishPullRequest() } : undefined,
+            });
+            const first = await coordinate(await claim());
+            expect(first, JSON.stringify(first)).toMatchObject({ state: "waiting_for_review" });
+            if (enabled) {
+                await vi.waitFor(() => expect(kit.provider.statuses.get(headSha)).toMatchObject({ state: "pending" }));
+                expect(kit.asks).toHaveLength(0);
+            } else {
+                expect(kit.provider.statuses.has(headSha)).toBe(false);
+            }
+            if (scenario !== "review-held") {
+                const paused = WorkflowRunControlResultV1Schema.parse(await storage.execute({ operation: "pause", runId,
+                    expectedRevision: (await readRun()).revision }));
+                expect(paused.run.state).toBe("paused");
+            }
+            if (scenario === "offline") {
+                await db.machine.update({ where: { id: seeded.machineId }, data: { active: false, lastActiveAt: new Date(0) } });
+            }
+            const wakeCount = machine.updates.length;
+            const stopped = WorkflowRunCancelResultV1Schema.parse(await storage.execute({ operation: "cancel", runId,
+                expectedRevision: (await readRun()).revision }));
+            if (!("run" in stopped)) throw new Error("Missing Stop projection");
+            if (scenario === "publication-off" || scenario === "offline") {
+                expect(stopped.run).toMatchObject({ state: "cancelled", workflowCustodyState: "settled" });
+                if (!enabled) expect(kit.provider.statuses.has(headSha)).toBe(false);
+                else expect(kit.provider.statuses.get(headSha)).toMatchObject({ state: "pending" });
+                expect(machine.updates.slice(wakeCount).map(update => update.body)).not.toContainEqual(expect.objectContaining({
+                    t: "automation-run-updated", runId, state: "queued",
+                }));
+                return;
+            }
+            expect(stopped.run).toMatchObject({ state: "queued", workflowCustodyState: "pending", hasCleanup: true });
+            expect(machine.updates.slice(wakeCount).map(update => update.body)).toContainEqual(expect.objectContaining({
+                t: "automation-run-updated", runId, state: "queued", workflowControl: "cancel_requested",
+            }));
+            const finished = await coordinate(await claim());
+            expect(finished).toMatchObject({ state: "cancelled", followUps: expect.any(Promise) });
+            if ("followUps" in finished) await finished.followUps;
+            expect((await readRun()).state).toBe("cancelled");
+            expect(kit.provider.statuses.get(headSha)).toMatchObject({ state: "error" });
+        } finally {
+            await kit.dispose();
+            machine.close();
+            await app.close();
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
     it("publishes the offline cleanup outcome when the Machine disconnects after Stop", async () => {
         const seeded = await seed();
         await db.machine.update({ where: { id: seeded.machineId }, data: { active: true, lastActiveAt: new Date() } });

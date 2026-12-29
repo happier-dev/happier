@@ -821,7 +821,9 @@ export async function executeContributedAction(params: Readonly<{
   let approvalProfileSource: ReturnType<typeof resolveActionApprovalRouting>['approvalProfileSource'];
   // The pressing person reviews in their own UI: the parent carries its review
   // back for a digest-bound re-press. Never a self-approval Artifact.
-  const requestCurrentIntent = ownPressChild
+  const requestCurrentIntent = params.approvalContext?.omitWorkflowPendingStatusIfApprovalRequired
+    ? async (): Promise<TargetActionCurrentIntentResult> => ({ status: 'unavailable', code: 'workflow_pending_status_requires_approval' })
+    : ownPressChild
     ? async (): Promise<TargetActionCurrentIntentResult> => ({ status: 'unavailable', code: 'action_interactive_review_required' })
     // Durable replay already acquired placement and holds the confirmed Ask.
     : params.requestCurrentIntent && !replayPlacement

@@ -1,13 +1,8 @@
 import { WorkflowInvocationRecordIdSchema, WorkflowRunIdV1Schema } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
-/** The Workflows collection, whose Saved/Runs views are route-selected. */
-export const WORKFLOWS_ROUTE = '/workflows';
-
-export type WorkflowRunRouteTarget = Readonly<
-    | { kind: 'managed'; runId: string }
-    | { kind: 'occurrence'; automationId: string; runId: string }
->;
+import { appendWorkflowRunHome, createWorkflowRunRoute, WORKFLOWS_ROUTE, type WorkflowRunRouteTarget } from '@happier-dev/protocol/workflows/workflowRunRouteV1';
+export { createWorkflowRunRoute, WORKFLOWS_ROUTE, type WorkflowRunRouteTarget };
 
 function routeParam(value: unknown): string | null {
     const first = Array.isArray(value) ? value[0] : value;
@@ -25,18 +20,6 @@ export function readWorkflowRunTarget(params: Readonly<Record<string, unknown>>)
     }
     return (params.target === undefined || target === 'managed') && params.automationId === undefined
         ? { kind: 'managed', runId } : null;
-}
-
-/**
- * The exact Run route. One owner so a notification tap, an agent result link
- * and a list row all address the same Run the same way, and so no caller has to
- * remember to encode the id.
- */
-export function createWorkflowRunRoute(target: string | WorkflowRunRouteTarget, serverId?: string | null): `/workflows/runs/${string}` {
-    const runId = typeof target === 'string' ? target : target.runId;
-    const route: `/workflows/runs/${string}` = `${WORKFLOWS_ROUTE}/runs/${encodeURIComponent(runId)}`;
-    return appendWorkflowRunHome(typeof target !== 'string' && target.kind === 'occurrence'
-        ? `${route}?target=occurrence&automationId=${encodeURIComponent(target.automationId)}` : route, serverId);
 }
 
 export function createWorkflowFailedStepEditRoute(target: Extract<WorkflowRunRouteTarget, { kind: 'occurrence' }>, serverId: string): `/workflows/runs/${string}` {
@@ -108,12 +91,6 @@ export function readWorkflowRunRouteTarget(href: unknown): Readonly<{ runId: str
     if (target?.kind !== 'managed') return null;
     const invocationId = search.get('invocationId');
     return { runId, invocationId: invocationId && invocationId.length > 0 ? invocationId : null };
-}
-
-/** An optional exact Home belongs to the route owner, after any invocation query. */
-function appendWorkflowRunHome(route: `/workflows/runs/${string}`, serverId?: string | null): `/workflows/runs/${string}` {
-    if (!serverId) return route;
-    return `${route}${route.includes('?') ? '&' : '?'}serverId=${encodeURIComponent(serverId)}`;
 }
 
 /** The exact saved workflow's editor route (also the link a document share sheet copies). */

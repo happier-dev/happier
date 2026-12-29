@@ -505,3 +505,5 @@ export {
     triageReviewPublicationPlanInputDescriptionV1,
     triageReviewPublicationVerdictConfirmationFieldV1,
 } from './entryActionInputHints.js';
+
+export * from './resolveResource.js';

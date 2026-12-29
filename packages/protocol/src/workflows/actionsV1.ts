@@ -84,6 +84,7 @@ import {
 import { WorkflowDefinitionEditabilityV1Schema } from './workflowValidationIssueV1.js';
 import {
   WorkflowCheckpointEnvelopeV1Schema,
+  WorkflowPullRequestPublicationDiagnosticV1Schema,
   WorkflowDecimalV1Schema,
   WorkflowInvocationRefV1Schema,
   WorkflowReviewFollowUpV1Schema,
@@ -748,6 +749,7 @@ export const WorkflowRunAcceptedContextV1Schema: z.ZodMiniUnion<readonly [
         metadata: zMini.ZodMiniOptional<typeof WorkflowDefinitionMetadataV1Schema>;
         inputs: typeof WorkflowInputsV1Schema;
         testSelection: zMini.ZodMiniOptional<typeof WorkflowAcceptedTestSelectionV1Schema>;
+        pullRequestPublication: zMini.ZodMiniOptional<typeof WorkflowPullRequestPublicationDiagnosticV1Schema>;
         subject: typeof WorkflowRunAcceptedSubjectV1Schema;
         machineId: typeof WorkflowMachineIdV1Schema;
         executionTarget: typeof WorkflowRunExecutionTargetV1Schema;
@@ -762,6 +764,7 @@ export const WorkflowRunAcceptedContextV1Schema: z.ZodMiniUnion<readonly [
         metadata: zMini.ZodMiniOptional<typeof WorkflowDefinitionMetadataV1Schema>;
         inputs: typeof WorkflowInputsV1Schema;
         testSelection: zMini.ZodMiniOptional<typeof WorkflowAcceptedTestSelectionV1Schema>;
+        pullRequestPublication: zMini.ZodMiniOptional<typeof WorkflowPullRequestPublicationDiagnosticV1Schema>;
         subject: typeof WorkflowRunAcceptedSubjectV1Schema;
         machineId: typeof WorkflowMachineIdV1Schema;
         executionTarget: typeof WorkflowRunExecutionTargetV1Schema;
@@ -783,6 +786,7 @@ export const WorkflowRunAcceptedContextV1Schema: z.ZodMiniUnion<readonly [
     metadata: zMini.optional(WorkflowDefinitionMetadataV1Schema),
     inputs: WorkflowInputsV1Schema,
     testSelection: z.optional(WorkflowAcceptedTestSelectionV1Schema),
+    pullRequestPublication: z.optional(WorkflowPullRequestPublicationDiagnosticV1Schema),
     subject: WorkflowRunAcceptedSubjectV1Schema,
     machineId: WorkflowMachineIdV1Schema,
     executionTarget: WorkflowRunExecutionTargetV1Schema,
@@ -800,6 +804,7 @@ export const WorkflowRunAcceptedContextV1Schema: z.ZodMiniUnion<readonly [
     metadata: zMini.optional(WorkflowDefinitionMetadataV1Schema),
     inputs: WorkflowInputsV1Schema,
     testSelection: z.optional(WorkflowAcceptedTestSelectionV1Schema),
+    pullRequestPublication: z.optional(WorkflowPullRequestPublicationDiagnosticV1Schema),
     subject: WorkflowRunAcceptedSubjectV1Schema,
     machineId: WorkflowMachineIdV1Schema,
     executionTarget: WorkflowRunExecutionTargetV1Schema,

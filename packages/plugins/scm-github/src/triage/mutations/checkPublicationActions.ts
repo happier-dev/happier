@@ -13,11 +13,16 @@ export async function publishGithubCheckStatusAction(input: unknown,
   context: GithubTriageInvocationContext): Promise<GithubCheckStatusResultV1> {
   const parsed = GithubCheckStatusInputV1Schema.safeParse(input);
   if (!parsed.success) return invalidInput;
-  const { expectedHeadSha, state, description, targetUrl, context: statusContext } = parsed.data;
+  const { expectedHeadSha, state, description, targetUrl, context: statusContext, comment } = parsed.data;
+  if (state === 'pending' && comment) return invalidInput;
   const admitted = await admitGithubEntryInvocation({ ...parsed.data, admissibleKinds: ['pull-request'] }, context);
   if (!admitted.ok) return { kind: 'failed', failure: admitted.failure };
-  return publishGithubPullRequestStatus({ localRef: admitted.localRef, route: admitted.route, expectedHeadSha },
-    { state, description, targetUrl, context: statusContext }, { client: admitted.client, now: Date.now, signal: admitted.signal });
+  const target = { localRef: admitted.localRef, route: admitted.route, expectedHeadSha };
+  const host = { client: admitted.client, now: Date.now, signal: admitted.signal };
+  const status = await publishGithubPullRequestStatus(target, { state, description, targetUrl, context: statusContext },
+    host, undefined, true);
+  if (!comment || status.kind === 'refused') return status;
+  return { kind: 'combined', status, comment: await publishGithubCheckComment({ ...target, ...comment }, host) };
 }
 
 export async function publishGithubCheckCommentAction(input: unknown,

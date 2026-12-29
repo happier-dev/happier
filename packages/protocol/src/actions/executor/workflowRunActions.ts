@@ -5521,7 +5521,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         callerAccess: projectRunCallerAccess(snapshot.keyCensus, historyOnly),
         definition: accepted.definition,
         authoredDefinition: accepted.authoredDefinition,
-        acceptedContext: projectAcceptedContext(accepted, accountId),
+        acceptedContext: {
+          ...projectAcceptedContext(accepted, accountId),
+          ...(checkpoint?.pullRequestPublication === undefined ? {} : { pullRequestPublication: checkpoint.pullRequestPublication }),
+        },
         ...(args.input.includeTriggerEventValues && accepted.triggerEventValues?.length
           ? { triggerEventValues: accepted.triggerEventValues } : {}),
         checkpoint,

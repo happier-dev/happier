@@ -57,6 +57,19 @@ function codesOf(result: ReturnType<typeof validateWorkflowDefinition>): string[
 }
 
 describe('Workflow failure and cleanup documents', () => {
+  it('preserves pull request publication choices through authored YAML and normalized execution', async () => {
+    const pullRequests = { status: false, comment: 'always' } as const;
+    const document = { kind: 'happier.workflow', version: 1, definition: {
+      version: 1, purpose: 'suite', pullRequests, inputs: [], defaults: {},
+      blocks: [{ kind: 'wait', id: 'check', document: { text: 'Check', references: [], attachments: [] } }],
+    } };
+    const yaml = await serializeWorkflowDocumentYamlV1(document);
+    expect(await parseWorkflowDocumentYamlIngressV1(yaml)).toEqual({ ok: true, document });
+    expect(parseWorkflowDocumentJsonV1(serializeWorkflowDocumentJsonV1(document))).toEqual(document);
+    expect(createStoredReadSchema(WorkflowDefinitionSchema).parse(document.definition)).toEqual(document.definition);
+    expect(normalizeWorkflowIngress(document.definition)).toMatchObject({ kind: 'parsed', definition: { pullRequests } });
+  });
+
   it('round-trips explicit handlers in JSON and YAML and refuses a finally alias', async () => {
     const wait = (id: string) => ({
       kind: 'wait', id, document: { text: id, references: [], attachments: [] },

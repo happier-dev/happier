@@ -47,7 +47,7 @@ import { MemorySettingsSecretsUnavailableError } from '@/settings/memorySettings
 import type { DaemonSessionMutationCustody } from '../connectedServices/usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
 import type { ExternalActionIngressOwner } from '@/rpc/handlers/externalAction';
 import type { WorkspaceSyncHandoffAdapter } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
-import type { createProductionWorkflowRunCoordinator } from '@/daemon/workflows/production';
+import type { createProductionWorkflowRunCoordinator, WorkflowClaimFollowUps } from '@/daemon/workflows/production';
 import type { WorkflowRecoveryTrigger } from '@/daemon/workflows/recovery';
 import { createRunnerBrokerReadinessApplicationLifecycle } from '../peer/mediation/loopback/runnerBrokerReadinessApplication';
 import type { StartPeerMediationLoopbackInput } from '../peer/mediation/rpc/startLoopback';
@@ -182,7 +182,28 @@ type BootstrapRuntime = Omit<
   | 'connectedServiceQuotasLoopHandle'
 >;
 
-type WorkflowRecovery = (trigger: WorkflowRecoveryTrigger, signal?: AbortSignal, workflowRunId?: string) => Promise<void>;
+type WorkflowRecovery = (trigger: WorkflowRecoveryTrigger, signal?: AbortSignal, workflowRunId?: string) =>
+  Promise<WorkflowClaimFollowUps | void>;
+
+async function withWorkflowClaimRequester<T extends WorkflowClaimFollowUps | void>(
+  runId: string,
+  coordinate: () => Promise<T>,
+  release: () => Promise<void>,
+): Promise<T> {
+  const dispose = async () => {
+    try { await release(); }
+    catch { logger.warnLocalFile('[Workflow] Requester transport cleanup failed', { runId }); }
+  };
+  let result: T | undefined;
+  try {
+    result = await coordinate();
+    return result;
+  } finally {
+    if (result?.followUps) {
+      void result.followUps.catch(() => logger.warnLocalFile('[Workflow] Run follow-up failed', { runId })).finally(dispose);
+    } else await dispose();
+  }
+}
 
 type MachineSyncRuntime = Parameters<typeof startDaemonMachineRegistration>[0]['onMachineSyncRuntime'] extends (
   runtime: infer Runtime,
@@ -780,7 +801,7 @@ export function createDaemonMachineBootstrapRuntime(
                 },
               });
             })());
-            await recover(trigger, signal
+            return await recover(trigger, signal
               ? AbortSignal.any([workflowRecoveryCancellation.signal, signal]) : workflowRecoveryCancellation.signal, workflowRunId);
           }
         : null;
@@ -1018,11 +1039,13 @@ export function createDaemonMachineBootstrapRuntime(
           // Workflow transport carries the admitted Run's captured Account custody.
           const selectedCredentials = runCredentials.credentials;
           const selectedAttribution = runCredentials.kind === 'requester' ? runCredentials.attribution : requesterWorkAttributionV1;
+          const lifetimeSignal = claim.storageSignal
+            ? AbortSignal.any([workflowRecoveryCancellation.signal, claim.storageSignal]) : workflowRecoveryCancellation.signal;
           const isCurrent = async () => Boolean(selectedAttribution
             && selectedAttribution.installationId === automationInstallationId
             && connectedApiMachine === automationApiMachine && !params.isShuttingDown()
             && configuration.activeServerId === automationHomeId
-            && !claim.signal?.aborted);
+            && !lifetimeSignal.aborted);
           const happyHomeDir = configuration.happyHomeDir;
           const requesterTransport = createWorkflowRunMachineTransport({ runId: claim.runId,
             machineAdmission: claim.machineAdmission,
@@ -1030,7 +1053,7 @@ export function createDaemonMachineBootstrapRuntime(
             boundary: { serverId: automationHomeId, serverHttpBaseUrl: readMachineSkillHomeUrl(),
               happyHomeDir,
               getObservedServerIdentityId: async () => await params.resolveCurrentServerIdentityId?.() ?? null },
-            ...(claim.signal ? { signal: claim.signal } : {}),
+            signal: lifetimeSignal,
             transport: { machineId: runtimeMachineId,
               prepareRequesterCredentials: automationApiMachine.prepareRequesterCredentials,
               machineServiceAction: request => automationApiMachine.executeMachineServiceAction(request),
@@ -1053,7 +1076,7 @@ export function createDaemonMachineBootstrapRuntime(
                 });
             }
           };
-          try {
+          return withWorkflowClaimRequester(claim.runId, async () => {
             const savedSecretOperationContext = await requesterTransport.resolveSavedSecretOperationContext();
             if (!savedSecretOperationContext) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
             // The Run captures its admitted role independently of future trigger
@@ -1088,10 +1111,8 @@ export function createDaemonMachineBootstrapRuntime(
               resolveActionRequesterContext: requesterTransport.resolveActionRequesterContext,
               invokeProjectFilesSource: requesterTransport.invokeProjectFilesSource,
             });
-            return await coordinate(claim);
-          } finally {
-            await releaseRequester();
-          }
+            return await coordinate({ ...claim, storageSignal: lifetimeSignal });
+          }, releaseRequester);
         }
         : null;
       const coordinateWorkflowRun: CoordinateWorkflowRun | null = coordinateHeldRun && (async (claim, runCredentials, pressedClaim) => {
@@ -1135,8 +1156,10 @@ export function createDaemonMachineBootstrapRuntime(
         ...(automationApiMachine && homeIdentity ? { finishOwnCreationSetup: (requestId, signal) =>
           finishCreationSetup(automationApiMachine, homeIdentity, runtimeMachineId, requestId, signal) } : {}),
         recoverWorkflowRuns: async (runId, requester, signal) => {
-          if (!requester) { await workflowRecovery?.('control', signal, runId); return; }
+          if (!requester) return await workflowRecovery?.('control', signal, runId);
           if (!automationApiMachine || !params.createWorkflowRecoveryForMachine || !runId) return;
+          const lifetimeSignal = signal
+            ? AbortSignal.any([workflowRecoveryCancellation.signal, signal]) : workflowRecoveryCancellation.signal;
           const transport = createWorkflowRunMachineTransport({ runId, credentials: requester.credentials,
             machineAdmission: requester.machineAdmission,
             requesterWorkAttributionV1: requester.attribution,
@@ -1146,24 +1169,23 @@ export function createDaemonMachineBootstrapRuntime(
             boundary: { serverId: automationHomeId, serverHttpBaseUrl: readMachineSkillHomeUrl(),
               happyHomeDir: configuration.happyHomeDir,
               getObservedServerIdentityId: async () => await params.resolveCurrentServerIdentityId?.() ?? null },
-            signal,
+            signal: lifetimeSignal,
             transport: { machineId: runtimeMachineId,
               prepareRequesterCredentials: automationApiMachine.prepareRequesterCredentials,
               machineServiceAction: request => automationApiMachine.executeMachineServiceAction(request),
               machineReboot: request => automationApiMachine.executeMachineRebootAction(request),
               invoke: (method, request, options) => automationApiMachine.invokeLocalMachineAction(method, request, options) },
           });
-          try {
-            const recover = await params.createWorkflowRecoveryForMachine({ machineId: runtimeMachineId,
+          return withWorkflowClaimRequester(runId, async () => {
+            const recover = await params.createWorkflowRecoveryForMachine!({ machineId: runtimeMachineId,
               requesterCredentials: requester.credentials, requesterWorkAttributionV1: requester.attribution,
               ...(homeIdentity ? { serverIdentityId: homeIdentity } : {}),
               machineAdmissionTransport: (request, options) => automationApiMachine.enqueueSessionPendingByMachine(request, options),
               machineActionDirectTargetTransport: transport.transport,
               // A Run whose person's Settings can't be read now is still stopped or finished.
               savedSecretOperationContext: await transport.resolveSavedSecretOperationContext().catch(() => null) });
-            await recover('control', signal
-              ? AbortSignal.any([workflowRecoveryCancellation.signal, signal]) : workflowRecoveryCancellation.signal, runId);
-          } finally { await transport.dispose(); }
+            return await recover('control', lifetimeSignal, runId);
+          }, () => transport.dispose());
         },
         ...(connectedApiMachine
           ? {

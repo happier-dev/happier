@@ -1,8 +1,9 @@
 import { indexTriageAdmittedSourcesV1, readAccountDataSourceRecordsV1 } from '../corpus/configuration/accountDataSources.js';
+import { sameQualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import { throwIfAborted } from '@happier-dev/plugin-sdk/async';
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginAccountStorageConsumerContext } from '@happier-dev/plugin-sdk/storage';
-import type { TriageConfiguredSourceInstanceV1, TriageEntryRefV1, TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
+import { TriageConfiguredSourceConnectedAccountInstanceV1Schema, type TriageConfiguredSourceInstanceV1, type TriageEntryRefV1, type TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 import { bindCorpusCollections } from '../corpus/collections/bindCorpusCollections.js';
 import { readActiveConfiguredSourceRows } from '../corpus/configuration/readConfiguredSourceRows.js';
 import { readExactConfiguredSourceInstanceRow } from '../corpus/configuration/administerConfiguredSourceInstance.js';
@@ -137,6 +138,20 @@ export function createTriageResolveResourceActionHandler(): TriageDataActionHand
         ...options, accountDataSources: readAccountDataSourceRecordsV1(sources),
       });
       throwIfAborted(context.signal);
+      if ('resource' in input && input.configuredOrder) {
+        const { source, preferredAccount } = input.configuredOrder;
+        const admittedSource = sources.get(renderSourceQualifiedId(source));
+        const candidates = configured.rows.map(row => row.configured)
+          .filter(instance => 'account' in instance.binding && sameTriageSourceIdentity(instance.instance.source, source))
+          .map(instance => TriageConfiguredSourceConnectedAccountInstanceV1Schema.parse(instance));
+        const preferred = preferredAccount ? candidates.filter(instance => sameQualifiedConnectedAccountRef(instance.binding.account, preferredAccount)) : [];
+        const ordered = [...preferred, ...candidates.filter(instance => !preferred.includes(instance))];
+        for (const instance of ordered) {
+          const resolved = await resolveConfiguredResource(admittedSource, instance, input.resource, context);
+          if (resolved.kind === 'resolved') return { ...resolved, configured: instance };
+        }
+        return disconnectedSource();
+      }
       for (const resource of resources) {
         if (configured.rows.length === 0) break;
         const probeController = new AbortController();

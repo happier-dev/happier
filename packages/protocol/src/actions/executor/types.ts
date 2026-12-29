@@ -760,6 +760,8 @@ export type ActionExecutorContext = Readonly<{
   registryThemeContent?: import('../externalActionApi.js').ExternalActionRequestEnvelopeV1['registryThemeContent'];
   /** Host-private admission shared by direct dispatch, prepared invocation and approved continuation. */
   actionAutomationAdmission?: import('./actionSettlement.js').ActionAutomationInvocationV1;
+  /** A pending status may publish only when the ordinary Action policy does not need an Ask. */
+  omitWorkflowPendingStatusIfApprovalRequired?: true;
   /** Admitted Run cause carried privately to its child Actions. */
   workflowAutomationCause?: import('../../automations/automationRunCause.js').AutomationRunCause;
   /** Saved destination Environment owner carried by the admitted deployment leaf. */

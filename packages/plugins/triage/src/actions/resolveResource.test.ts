@@ -24,7 +24,7 @@ const resource = { kind: 'pullRequest' as const, url: 'https://github.com/octo/r
 async function withSource(mode: 'plain' | 'e2ee', run: (input: Readonly<{
     plugin: PluginTestkit;
     requests: readonly ReturnType<typeof protocol.operations.resolveResource.declaration.input.schema.parse>[];
-    seed: (index: number, lifecycle?: 'active' | 'retired', admitted?: boolean) => void;
+    seed: (index: number, lifecycle?: 'active' | 'retired', admitted?: boolean, accountId?: string) => void;
     answer: (resolve: (input: ReturnType<typeof protocol.operations.resolveResource.declaration.input.schema.parse>, signal: AbortSignal) => Promise<TriageResolveResourceResultV1>) => void;
 }>) => Promise<void>, requiresMachine = false) {
     const { collections, control } = createTestkitCorpusCollections({ accountEncryptionMode: mode });
@@ -90,12 +90,15 @@ async function withSource(mode: 'plain' | 'e2ee', run: (input: Readonly<{
                     throw new Error(`Unexpected Collection ${definition.id}`);
                 } } } as unknown as PluginServices['storage'],
             } });
-        await run({ plugin, requests, answer: next => { resolve = next; }, seed: (index, lifecycle = CORPUS_SOURCE_INSTANCE_LIFECYCLE.active, admitted = true) => {
+        await run({ plugin, requests, answer: next => { resolve = next; }, seed: (index, lifecycle = 'active', admitted = true, accountId) => {
             const instance = { ...configured.instance, sourceInstanceId: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
                 source: admitted ? source : { pluginId: 'example.unadmitted', localId: 'source' } };
             control.sourceInstances.seed(toCorpusStoredValue({
                 instanceTag: String(index).padStart(43, 'a'), sourceQualifiedId: `${instance.source.pluginId}/${instance.source.localId}`,
-                lifecycle, configuredAtMs: index, configured: { ...configured, instance },
+                lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE[lifecycle], configuredAtMs: index, configured: { ...configured, instance,
+                    ...(accountId && 'account' in configured.binding ? { binding: { ...configured.binding,
+                        account: { ...configured.binding.account, accountId } } } : {}),
+                },
             }));
         } });
     } finally { await plugin?.dispose(); await contributor.dispose(); }
@@ -149,6 +152,23 @@ it.each(['plain', 'e2ee'] as const)('resolves a URL through agent admission in a
             sourceInstanceId: resolved.sourceInstance.sourceInstanceId,
         }, { surface: 'agent' }));
         expect(detail).toMatchObject({ kind: 'read', instance: { ...fixture.configuredInstance, instance: sourceInstance } });
+    });
+});
+
+it('prefers the enrolled instance only within the configured account and otherwise uses configured order', async () => {
+    await withSource('plain', async ({ plugin, seed, requests }) => {
+        seed(1);
+        seed(2, 'active', true, 'enrolled-account');
+        seed(3, 'retired', true, 'retired-account');
+        const { instance: { source }, binding } = fixture.configuredInstance;
+        if (!('account' in binding)) throw new Error('Expected a connected Account binding');
+        const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+        const resolve = (accountId: string) => plugin.invokeAction(TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1, {
+            v: 1, resource, configuredOrder: { source, preferredAccount: { ...binding.account, accountId } },
+        }, { surface: 'agent' });
+        expect(await resolve('enrolled-account')).toMatchObject({ kind: 'resolved', configured: { instance: { sourceInstanceId: id(2) } } });
+        expect(await resolve('retired-account')).toMatchObject({ kind: 'resolved', configured: { instance: { sourceInstanceId: id(1) } } });
+        expect(requests.map(request => request.instance.instance.sourceInstanceId)).toEqual([id(2), id(1)]);
     });
 });
 

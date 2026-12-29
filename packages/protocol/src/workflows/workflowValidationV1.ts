@@ -13,6 +13,7 @@ import { readWorkflowLocatorRepairSearchStepV1 } from './workflowLocatorRepairV1
 import {
   WorkflowBlockSchema,
   WorkflowDefinitionPurposeV1Schema,
+  WorkflowPullRequestPolicyV1Schema,
   WorkflowTestPathPatternsV1Schema,
   WorkflowInputDefinitionSchema,
   WorkflowStepSelectionV1Schema,
@@ -77,6 +78,7 @@ import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '../actions/notificationConfigu
 const WorkflowIngressEnvelopeSchema = lazyZodSchema(() => z.strictObject({
   version: z.optional(z.literal(1)),
   purpose: z.optional(WorkflowDefinitionPurposeV1Schema),
+  pullRequests: z.optional(WorkflowPullRequestPolicyV1Schema),
   pathPatterns: z.optional(WorkflowTestPathPatternsV1Schema),
   inputs: z.optional(z.array(WorkflowInputDefinitionSchema)),
   defaults: z.optional(z.unknown()),
@@ -331,6 +333,7 @@ function normalizeIngressShape(
   const candidate: WorkflowDefinitionV1 = {
     version: 1 as const,
     ...(envelope.purpose === undefined ? {} : { purpose: envelope.purpose }),
+    ...(envelope.pullRequests === undefined ? {} : { pullRequests: envelope.pullRequests }),
     ...(envelope.pathPatterns === undefined ? {} : { pathPatterns: envelope.pathPatterns }),
     inputs: envelope.inputs ?? [],
     defaults: effectiveDefaults,

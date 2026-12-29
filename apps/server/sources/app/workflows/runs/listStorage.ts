@@ -1,23 +1,11 @@
+import { WorkflowRunListStorageOperationSchema } from './workflowRunStorageHttpOperation';
 import { z } from "zod/mini";
-import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from "@happier-dev/protocol/actions/externalActionLimits";
-import { WorkflowRunTriageSubjectIndexV1Schema } from "@happier-dev/protocol/automations/automationSubjectV1";
-import { WorkflowRunListRequestV1Schema, type WorkflowRunSummariesRequestV1 } from "@happier-dev/protocol/workflows/actionsV1";
+import { type WorkflowRunSummariesRequestV1 } from "@happier-dev/protocol/workflows/actionsV1";
 
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { listMachineControlWorkflowRuns, listWorkflowRuns, summarizeWorkflowRuns, WorkflowRunServiceError } from "@/app/workflows/workflowRunService";
 
-export const WorkflowRunPageByteLimitSchema = z.number().check(z.int(), z.positive(),
-    z.maximum(EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES));
-
-export const WorkflowRunListStorageOperationSchema = z.strictObject({
-    operation: z.literal("list"),
-    publisherMachineId: z.optional(z.string().check(z.minLength(1))),
-    request: WorkflowRunListRequestV1Schema,
-    subjectIndex: z.optional(WorkflowRunTriageSubjectIndexV1Schema),
-    includeSubjectActiveWaits: z.optional(z.literal(true)),
-    activeOrPendingCustody: z.optional(z.literal(true)),
-    pageByteLimit: WorkflowRunPageByteLimitSchema,
-});
+export { WorkflowRunListStorageOperationSchema };
 
 export async function listStoredWorkflowRuns(
     accountId: string,

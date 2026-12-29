@@ -5,6 +5,15 @@ import { createBrowserDaemonControlBroker } from '@/daemon/browser/control/broke
 import { createBrowserDaemonControlRoutes } from '@/daemon/browser/control/routes';
 import { createBrowserDaemonFeatureGate } from '@/daemon/browser/featureGate';
 import { createBrowserRequestRulesOwner } from '@/daemon/browser/sidecar/requestRulesOwner';
+import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { projectCliAccountCallerContext } from '@/session/actions/createCliActionDeps';
+import { WorkflowRunStorageHttpOperationSchema } from '../../../../server/sources/app/workflows/runs/workflowRunStorageHttpOperation';
+import { ArtifactAccessRecipientCensusResponseV1Schema, ArtifactCreateHttpResponseV1Schema, ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ArtifactJsonCreateHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
+import { SessionLookupByTagsRequestV2Schema, SessionLookupByTagsResponseV2Schema, V2SessionRecordSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -36,7 +45,10 @@ import {
   createAccountScopedCryptoMaterialSnapshotV1,
   convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
   AutomationRunCauseSchema,
+  WorkflowDefinitionV1Schema,
   AutomationTriggerIdSchema,
+  AutomationSourceSelectorIdV1Schema,
+  PluginJsonValueV2Schema,
   AutomationStoredWorkflowDefinitionV2Schema,
   AutomationDefinitionDetailSchema,
   AutomationV3WorkerClaimResponseSchema,
@@ -74,20 +86,26 @@ import {
 import type { WaitForSessionInputReplyResult } from '@/session/services/sendSessionMessage';
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
-import { readSessionInputRequest, settleSessionInputRequestV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { readSessionInputRequest, settleSessionInputRequestV2, SessionInputWorkflowV2Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { WorkflowAcceptedOriginV1, WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { deriveMachineSetupCombinedRunIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { createMachineSetupEffectPlan } from '@happier-dev/cli-common/machineSetup';
 import { createMachineUpdatesRolloutActionDeps } from '@/machines/setup/composeMachineUpdates';
 import { createWorkflowApprovedOperationReader } from './workflowApprovedOperation';
-import { createWorkflowRunStorageClient, WORKFLOW_RUN_STORAGE_HTTP_PATH } from './workflowRunStorageClient';
 import { bindProcessLogger, Logger } from '@/ui/logger';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import {
   WorkflowRunStartRequestV1Schema, WorkflowRunSummariesRequestV1Schema,
 } from '@happier-dev/protocol/workflows/actionsV1';
+import { createWorkflowPullRequestPublisher, workflowPullRequestActionExecution } from './workflowPullRequestPublisher';
+import { createWorkflowPullRequestPublicationTestkit } from './workflowPullRequestPublication.testkit';
+import { normalizeGithubWebhookDelivery } from '../../../../../packages/plugins/scm-github/src/observations/githubWebhookNormalization';
+import { GITHUB_AUTOMATION_EVENT_LOCAL_IDS } from '../../../../../packages/plugins/scm-github/src/githubAutomationEvents';
+import { GITHUB_PULL_REQUEST_RESPONSE, GITHUB_REPOSITORY_RESPONSE } from '../../../../../packages/plugins/scm-github/src/triage/__fixtures__/githubResponses';
+import { GITHUB_CHECK_PUBLICATION_ACTION_IDS_V1 } from '../../../../../packages/plugins/scm-github/src/triage/contribution';
+import { CONFIGURED_ACCOUNT, pullRequestBody } from '../../../../../packages/plugins/scm-github/src/triage/testkit/githubMutation.test-support';
 import { buildWorkflowActionContext } from './daemonRuntime';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
@@ -567,13 +585,13 @@ function leafLabel(text: string): string {
 
 function sessionInputBoundary(
   outcomes: Readonly<Record<string, LeafOutcome | Extract<WaitForSessionInputReplyResult, { ok: true }>['result']>> = {},
-  hooks: Readonly<{ sessionId?: string; onObserve?: (label: string, signal?: AbortSignal) => Promise<void> }> = {},
+  hooks: Readonly<{ sessionId?: string; onObserve?: (label: string, signal?: AbortSignal) => Promise<void>; validateProtocol?: boolean }> = {},
 ) {
   const destinationSessionId = hooks.sessionId ?? sessionId;
-  const enqueue = vi.fn(async (request: Readonly<{ text: string }>) => ({
-    status: 'accepted' as const,
-    localId: leafLabel(request.text),
-  }));
+  const enqueue = vi.fn(async (request: Parameters<typeof import('./stepExecution').enqueueWorkflowSessionInput>[0]) => {
+    if (hooks.validateProtocol) SessionInputWorkflowV2Schema.parse(request.workflow);
+    return { status: 'accepted' as const, localId: leafLabel(request.text) };
+  });
   const observe = vi.fn(async (request: Parameters<typeof import('./stepExecution').observeWorkflowSessionInputResult>[0]) => {
     // The Session boundary reports the persisted input before its terminal turn.
     await request.onInputMaterialized?.(Date.now());
@@ -620,6 +638,9 @@ function workflowDaemonProcess(input: Readonly<{
   readActualConversation?: boolean;
   materializeWithHomeSources?: boolean;
   readLaunchProfile?: NonNullable<Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['effects']['readLaunchProfile']>;
+  preparePullRequestPublication?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['preparePullRequestPublication'];
+  onCommittedTransition?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['onCommittedTransition'];
+  readWorkflowDefinition?: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['effects']['readWorkflowDefinition'];
   onReviewEntered?: (entry: Readonly<{ runId: string }>) => Promise<void>;
   sessionStartup?: WorkflowSessionStartup;
   detachedRun?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['execution']['detachedRun'];
@@ -669,6 +690,7 @@ function workflowDaemonProcess(input: Readonly<{
       ...(resolveHomeMaterializer ? await resolveHomeMaterializer({ machineId: workflowMachineId, directory }) : {
         effects: {
           resolveTargetAvailability: async () => true,
+          readWorkflowDefinition: input.readWorkflowDefinition,
           ...(input.readLaunchProfile ? { readLaunchProfile: input.readLaunchProfile } : {}),
           readActionContract: async actionId => {
             const parsed = ActionIdSchema.safeParse(actionId);
@@ -704,7 +726,8 @@ function workflowDaemonProcess(input: Readonly<{
     copyScheduledProjectFiles: input.copyScheduledProjectFiles,
     resolveRequesterFolder: input.resolveRequesterFolder,
     workspaceScm: createGitWorkflowWorkspaceTestDependencies(),
-    onCommittedTransition: vi.fn(),
+    preparePullRequestPublication: input.preparePullRequestPublication,
+    onCommittedTransition: input.onCommittedTransition ?? vi.fn(),
     onReviewEntered: input.onReviewEntered ?? vi.fn(),
     storage: input.storage as never,
   });
@@ -6346,6 +6369,12 @@ it.each([
     const reopened = await storage.execute({ operation: 'get', runId });
     expect(reopened).toMatchObject({ run: { state: expected.state, ...('reason' in expected ? { errorCode: expected.reason } : {}) } });
     if (!('reason' in expected)) expect(storage.run().errorCode).toBeUndefined();
+    const replacement = sessionInputBoundary();
+    await expect(workflowDaemonProcess({ directory, storage, sessionInput: replacement, encryption: keyFixture.encryption })({
+      runId, attempt: 0, expectedRevision: storage.run().revision, accountCurrentness: keyFixture.encryption.witness, acceptedEnvelope,
+    })).resolves.toEqual(result);
+    expect(replacement.enqueue).not.toHaveBeenCalled();
+    await expect(storage.execute({ operation: 'get', runId })).resolves.toEqual(reopened);
     const owner = createWorkflowRunActionOwner({
       resolveAccountId: async () => accountId, storage, definitions: { get: vi.fn() },
       resolveEncryption: async () => keyFixture.encryption,
@@ -6537,6 +6566,9 @@ it.each([
     owner.execute({ actionId: 'workflow.run.get', input: { runId: storage.run().id }, context });
   if (outcome === 'no_work') {
     await expect(reopen(original)).resolves.toMatchObject({ run: { state: 'skipped', skippedSummary: finishSummary } });
+    const replacement = sessionInputBoundary();
+    await expect(run(original, replacement)).resolves.toEqual(originalResult);
+    expect(replacement.enqueue).not.toHaveBeenCalled();
   }
   if (stopped) {
     // The failed cleanup is selectable in Debug, even when the body stopped quietly.
@@ -7815,6 +7847,7 @@ describe('composed fresh-process reconstruction over durable rows', () => {
         },
       ],
       finalOutput: { kind: 'result', producer: { blockId: 'counted', scope: { kind: 'current' } }, path: [] },
+      observationFingerprint: { kind: 'result', producer: { blockId: 'seed', scope: { kind: 'current' } }, path: [] },
     };
     const kit = createWorkflowRunStorageTestkit({
       runId, machineId, origin: { kind: 'direct' },
@@ -7856,25 +7889,28 @@ describe('composed fresh-process reconstruction over durable rows', () => {
     });
 
     const replacement = sessionInputBoundary();
-    await expect(workflowDaemonProcess({ storage: kit, sessionInput: replacement, directory })({
+    const result = await workflowDaemonProcess({ storage: kit, sessionInput: replacement, directory })({
       ...claim, expectedRevision: kit.run().revision,
-    } as never)).resolves.toMatchObject({
+    });
+    const output = [{ work: 'work' }, { work: 'work' }, { work: 'work' }];
+    expect(result).toMatchObject({
       state: 'succeeded',
-      finalOutput: [{ work: 'work' }, { work: 'work' }, { work: 'work' }],
+      finalOutput: output,
+      finalResult: { result: { kind: 'json', value: output }, producerInvocation: { recordId: loopRow!.id } },
+      observationFingerprint: 3,
     });
     // The replacement resolves the count from the persisted `seed` row rather
     // than a rescanned name, replays nothing, and runs only iteration one.
     expect(replacement.enqueue.mock.calls.map(([request]) => leafLabel(request.text))).toEqual(['work', 'work']);
     expect(kit.run().state).toBe('succeeded');
 
+    const committed = await kit.execute({ operation: 'get', runId });
     const completedRestart = sessionInputBoundary();
     await expect(workflowDaemonProcess({ storage: kit, sessionInput: completedRestart, directory })({
       ...claim, expectedRevision: kit.run().revision,
-    } as never)).resolves.toMatchObject({
-      state: 'succeeded',
-      finalOutput: [{ work: 'work' }, { work: 'work' }, { work: 'work' }],
-    });
+    })).resolves.toEqual(result);
     expect(completedRestart.enqueue).not.toHaveBeenCalled();
+    await expect(kit.execute({ operation: 'get', runId })).resolves.toEqual(committed);
   });
 
   it('reconstructs all prior evaluator outcomes through the production store without replaying evaluator turns', async () => {
@@ -8493,3 +8529,298 @@ describe('composed practical large Run without invented limits', () => {
     expect(sessionInput.enqueue).toHaveBeenCalledTimes(files.length);
   }, 120_000);
 });
+
+it('publishes the admitted requester’s QA suite through GitHub and edits its comment on the next commit', async () => {
+  const directory = await projectDirectory();
+  runGit(directory, ['init']);
+  const commit = (title: string) => {
+    runGit(directory, ['-c', 'user.name=Workflow Test', '-c', 'user.email=workflow@example.test',
+      'commit', '--allow-empty', '-m', title]);
+    return runGit(directory, ['rev-parse', 'HEAD']);
+  };
+  const requester = 'qa-requester';
+  const noSourceRequester = 'qa-requester-without-source';
+  const kit = await createWorkflowPullRequestPublicationTestkit(requester, machineId);
+  onTestFinished(kit.dispose);
+  const refs = { red: randomUUID(), unready: randomUUID(), green: randomUUID() };
+  const test = (blocks: WorkflowDefinitionV1['blocks']): WorkflowDefinitionV1 => ({
+    version: 1, purpose: 'test', inputs: [], defaults: retainedConversationDefaults(), blocks,
+  });
+  const children = {
+    red: test([step('check')]),
+    unready: test([{ kind: 'group', id: 'setup', purpose: 'setup', body: [step('readiness')] }, step('ready')]),
+    green: test([step('green')]),
+  };
+  const definition: WorkflowDefinitionV1 = {
+    version: 1, purpose: 'suite', pullRequests: { status: true }, inputs: [],
+    defaults: retainedConversationDefaults(), alwaysAtEnd: [step('cleanup')],
+    blocks: Object.entries(refs).map(([id, workflowRef]) => ({ id, kind: 'workflow', workflowRef, input: {}, onFailure: { then: 'continue' } })),
+  };
+  const definitionId = randomUUID();
+  let artifact: ReturnType<typeof ArtifactCreateHttpResponseV1Schema.parse> | undefined;
+  let artifactOwner = requester;
+  let savedBy = requester;
+  const runStores = new Map<string, WorkflowRunStorageTestkit>();
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    if (url.endsWith(`/v1/artifacts/${definitionId}/access/recipients`)) return { status: 200, data: ArtifactAccessRecipientCensusResponseV1Schema.parse({
+      artifactId: definitionId, ownerAccountId: artifactOwner, access: 'owner', encryptionMode: 'plain',
+      dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [],
+    }) };
+    if (url.endsWith(`/v1/artifacts/${definitionId}`)) return { status: 200, data: ArtifactHttpReadV1Schema.parse(artifact) };
+    const response = await readSessionReadiness(url);
+    if ('session' in response.data) V2SessionRecordSchema.parse(response.data.session);
+    return response;
+  });
+  vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown, options) => {
+    if (url.endsWith(WORKFLOW_RUN_STORAGE_HTTP_PATH)) {
+      const operation = WorkflowRunStorageHttpOperationSchema.parse(JSON.parse(JSON.stringify(body)));
+      const store = 'runId' in operation && operation.runId ? runStores.get(operation.runId) : undefined;
+      if (!store) throw new Error('Unknown Workflow storage request');
+      // Axios exposes a generic signal interface, while the in-process fixture uses AbortSignal.
+      const signal = options?.signal instanceof AbortSignal ? options.signal : undefined;
+      return { status: 200, data: await store.execute(operation, { signal }) };
+    }
+    if (!url.endsWith('/v1/artifacts')) {
+      const response = await writeSessionReadiness(url, SessionLookupByTagsRequestV2Schema.parse(body));
+      return { ...response, data: SessionLookupByTagsResponseV2Schema.parse(response.data) };
+    }
+    const input = ArtifactJsonCreateHttpInputV1Schema.parse(body);
+    artifact = ArtifactCreateHttpResponseV1Schema.parse({ ...input, id: definitionId, ownerAccountId: artifactOwner, access: 'owner', encryptionMode: 'plain',
+      headerVersion: 1, bodyVersion: 1, publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1,
+      ...(savedBy === artifactOwner ? { bodyWrittenBy: savedBy } : {}) });
+    return { status: 200, data: artifact };
+  });
+  const diagnostics: Array<{ runId: string; code: string }> = [];
+
+  async function run(headSha: string, owner: string, passes: boolean, restart = false, author = owner, triggerAsks = false, fork = false, signed = false) {
+    const token = `header.${Buffer.from(JSON.stringify({ sub: owner })).toString('base64url')}.signature`;
+    const credentials: StoredCredentials = { token, encryption: null };
+    if (!artifact || artifactOwner !== owner || savedBy !== author) {
+      artifactOwner = owner;
+      savedBy = author;
+      const store = createAccountArtifactStore({ credentials, getAccountEncryptionMode: async () => 'plain' });
+      await store.create({ artifactId: definitionId, header: { kind: 'workflow-definition.v1', definitionId,
+        revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Pull request suite' } },
+      savedBy: { kind: 'person', accountId: author }, body: JSON.stringify({ kind: 'workflow-definition.v1', definition }) });
+    }
+    const runId = randomUUID();
+    const automationId = 'qa-suite';
+    const triggerId = AutomationTriggerIdSchema.parse('github-pr-trigger');
+    const raw = pullRequestBody({ headSha });
+    const repository = GITHUB_REPOSITORY_RESPONSE;
+    const event = normalizeGithubWebhookDelivery({ eventType: 'pull_request', providerDeliveryId: runId, receivedAtMs: 1,
+      rawBody: new TextEncoder().encode(JSON.stringify({ repository, number: GITHUB_PULL_REQUEST_RESPONSE.number,
+        action: 'opened', pull_request: { ...raw,
+          base: { ...GITHUB_PULL_REQUEST_RESPONSE.base, repo: repository }, head: { ...GITHUB_PULL_REQUEST_RESPONSE.head, sha: headSha, repo: fork ? { ...repository, id: repository.id + 1,
+            name: 'suite-fork', full_name: 'contributor/suite-fork', owner: { ...repository.owner, login: 'contributor' } } : repository },
+        } })),
+    }).automationEvents.find(observation => observation.eventRef.localId === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle);
+    if (!event) throw new Error('Expected the normalized pull request event');
+    const evidence = { v: 1 as const, kind: 'pluginEvent' as const, eventRef: event.eventRef,
+      sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('9d5af559-2c82-4c22-b6a0-ecabce38a631'),
+      occurrenceId: event.occurrenceId, occurredAt: event.occurredAtMs, payload: PluginJsonValueV2Schema.parse(event.payload) };
+    const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId, triggerRevision: 0, triggerKind: 'pluginEvent',
+      occurredAt: evidence.occurredAt, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }),
+      evidence: { eventRef: evidence.eventRef, sourceSelectorId: evidence.sourceSelectorId } });
+    const storageFixture = createWorkflowRunStorageTestkit({ runId, machineId, accountId: owner, state: 'claimed',
+      origin: { kind: 'automation', automationId, cause } });
+    runStores.set(runId, storageFixture);
+    const storageClient = createWorkflowRunStorageClient({
+      token, machineId, serverHttpBaseUrl: 'https://workflow-home.test', createPublisherHeader: async () => null,
+    });
+    const storage = { ...storageFixture, execute: storageClient.execute };
+    const sessionInput = sessionInputBoundary(passes ? {} : { check: 'failed', readiness: 'failed' }, { validateProtocol: true });
+    const publisher = createWorkflowPullRequestPublisher({
+      serverId: 'server-1', webappUrl: 'https://app.example.test', prepare: kit.prepare,
+      note: (runId, code) => { diagnostics.push({ runId, code }); },
+      buildContext: async publication => projectCliAccountCallerContext({
+        ...buildWorkflowActionContext(workflowPullRequestActionExecution(publication), {
+          serverId: 'server-1', accountId: owner, machineId, installationId: 'qa-test-installation',
+        }),
+        serverId: 'server-1', serverIdentityId: 'srv_qa-home',
+        executionRunTargetMachineId: machineId,
+        ...(signed ? { admittedHostWorkflowRequester: SocketRpcMachineAdmissionContextV1Schema.parse({ actorAccountId: owner, custodianAccountId: accountId,
+          machineId, installationId: 'qa-test-installation', role: 'use', encryptionMode: 'plain' }) } : {}),
+      }, readAccountIdFromToken(credentials.token)),
+    });
+    let notificationSeen = false;
+    let published: Promise<void> | undefined;
+    const interruption = new AbortController();
+    if (restart) kit.provider.observePending(() => interruption.abort(new WorkflowRuntimeInterruption()));
+    const coordinate = workflowDaemonProcess({ directory, storage, sessionInput, accountId: owner, credentials,
+      machineAdmissionTransport: async () => { throw new Error('Unexpected Machine relay for a retained Session'); },
+      readWorkflowDefinition: async ref => {
+        if (ref.kind !== 'artifact') return null;
+        const id = (Object.keys(refs) as Array<keyof typeof refs>).find(key => refs[key] === ref.artifactId);
+        return id ? { sourceKey: ref.artifactId, definition: WorkflowDefinitionV1Schema.parse(children[id]) } : null;
+      },
+      preparePullRequestPublication: publisher,
+      onCommittedTransition: async transition => {
+        const { publishPullRequest } = transition;
+        if (transition.publicationRecovery) {
+          published = publishPullRequest?.();
+          return published ? { followUps: published } : undefined;
+        }
+        await (async () => {
+          expect(storage.run(), JSON.stringify(storage.run())).toMatchObject({ state: passes ? 'succeeded' : 'failed' });
+          expect(sessionInput.enqueue.mock.calls.map(([input]) => leafLabel(input.text))).toEqual(
+            passes ? ['check', 'readiness', 'ready', 'green', 'cleanup'] : ['check', 'readiness', 'green', 'cleanup'],
+          );
+          expect(kit.provider.statuses.get(headSha)?.state).not.toBe(passes ? 'success' : 'failure');
+          notificationSeen = true;
+        })();
+        published = (async () => {
+          if (!publishPullRequest) throw new Error('Expected the committed publication');
+          // Model stopping after the terminal commit and notification, before dispatch.
+          if (!restart) await publishPullRequest();
+        })();
+        return { followUps: published };
+      },
+    });
+    const claim = { runId, attempt: 0, expectedRevision: storage.run().revision, automationId, workflowDefinitionId: definitionId,
+      scopeSessionId: sessionId,
+      causeWorkDepth: 0, accountCurrentness: currentness, automationCause: cause,
+      definitionEnvelope: JSON.stringify({ t: 'plain', v: { workspace: { directory }, executionTarget: { kind: 'session' },
+        workflowTarget: { workflowDefinitionId: definitionId, owner: { kind: 'account', accountId: owner } },
+        ...(triggerAsks ? { actionAsks: [triggerId] } : {}),
+      } }),
+      automationEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }),
+      triggerDefinitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
+        binding: { v: 1, automationId, triggerId, triggerRevision: 0, triggerKind: 'pluginEvent',
+          eventRef: evidence.eventRef, sourceSelectorId: evidence.sourceSelectorId },
+        definition: { v: 1, sourceInstanceId: `github:repository:${repository.id}`,
+          defaultApprovalProfileId: triggerAsks ? 'builtin:external_restricted' : null,
+          sourceConfig: { v: 1, credentialRef: CONFIGURED_ACCOUNT, repository: { v: 1, repositoryId: String(repository.id),
+            owner: repository.owner.login, name: repository.name, nameWithOwner: repository.full_name } },
+          displayLabel: repository.full_name, filter: null, maximumObservationAgeMs: null },
+      })),
+    };
+    const readAccepted = async () => {
+      const loaded = await storage.execute({ operation: 'get', runId });
+      expect(loaded).toMatchObject({ acceptedEnvelope: expect.any(String) });
+      return (loaded as { acceptedEnvelope: string }).acceptedEnvelope;
+    };
+    const runActions = createWorkflowRunActionOwner({
+      storage, resolveAccountId: async () => owner, resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+    });
+    const readRun = () => runActions.execute({ actionId: 'workflow.run.get', input: { runId, includeUsage: false },
+      context: { surface: 'ui', authority: 'present_user' } });
+    if (fork) {
+      await expect(coordinate(claim)).resolves.toMatchObject({ state: 'waiting_for_review' });
+      expect(kit.provider.statuses.has(headSha)).toBe(false);
+      const review = storage.rows().find(row => row.index.lifecycle === 'waiting_for_review')?.index;
+      if (!review) throw new Error('Expected the fork admission review');
+      await runActions.execute({ actionId: 'workflow.run.invocations.complete_review',
+        input: { runId, invocation: { recordId: review.id }, expectedContentRevision: review.contentRevision,
+          mode: 'use_result' },
+        context: { surface: 'ui', authority: 'present_user' } });
+      await expect(coordinate({ ...claim, expectedRevision: storage.run().revision }))
+        .resolves.toMatchObject({ state: 'succeeded' });
+    } else if (restart) {
+      await expect(coordinate({ ...claim, signal: interruption.signal })).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
+      kit.provider.observePending(undefined);
+      expect(kit.provider.statuses.get(headSha)).toMatchObject({ state: 'pending' });
+      const materializationsBeforeRecovery = kit.provider.stub.materializations.length;
+      await expect(coordinate({ ...claim, acceptedEnvelope: await readAccepted(), expectedRevision: storage.run().revision }))
+        .resolves.toMatchObject({ state: 'succeeded' });
+      await published;
+      expect(kit.provider.statuses.get(headSha)).toMatchObject({ state: 'pending' });
+      await expect(coordinate({ ...claim, acceptedEnvelope: await readAccepted(), expectedRevision: storage.run().revision }))
+        .resolves.toMatchObject({ state: 'succeeded' });
+      await published;
+      expect(kit.provider.stub.materializations.slice(materializationsBeforeRecovery).map(value => value.account?.accountId))
+        .toEqual(expect.arrayContaining([CONFIGURED_ACCOUNT.accountId]));
+    } else {
+      await expect(coordinate(claim)).resolves.toMatchObject({ state: passes ? 'succeeded' : 'failed' });
+    }
+    expect(notificationSeen).toBe(true);
+    await published;
+    return { runId, readRun, replay: async () => {
+      const result = await coordinate({ ...claim, expectedRevision: storage.run().revision, acceptedEnvelope: await readAccepted() });
+      await published;
+      return result;
+    } };
+  }
+  expect(requester).not.toBe(accountId);
+  const firstHead = commit('Failing test suite');
+  kit.provider.setHead(firstHead);
+  const pendingResponse = Promise.withResolvers<void>();
+  kit.provider.holdPending(pendingResponse.promise);
+  let first: Awaited<ReturnType<typeof run>>;
+  try {
+    first = await run(firstHead, requester, false);
+    const committed = await first.readRun();
+    expect(committed).toHaveProperty('acceptedContext');
+    expect(committed).not.toHaveProperty('acceptedContext.pullRequestPublication');
+    expect(kit.provider.statuses.get(firstHead), JSON.stringify({ diagnostics, invocations: kit.invocations,
+      asks: kit.asks.length, requests: kit.provider.stub.requests.map(request => request.url),
+      materializations: kit.provider.stub.materializations })).toMatchObject({ state: 'failure' });
+  } finally {
+    pendingResponse.resolve();
+  }
+  expect(kit.provider.writes.map(write => write.operation), JSON.stringify({ diagnostics, invocations: kit.invocations,
+    asks: kit.asks.length, requests: kit.provider.stub.requests.map(request => request.url),
+    materializations: kit.provider.stub.materializations })).toEqual(['status', 'status', 'create']);
+  expect(kit.asks).toHaveLength(0);
+  expect(kit.provider.statuses.get(firstHead)).toMatchObject({ state: 'failure', target_url: expect.stringContaining(first.runId) });
+  expect(kit.provider.comments.get('comment-1')).toMatch(/red.*failed[\s\S]*unready.*not set up[\s\S]*green.*passed/i);
+  await first.replay();
+  expect(kit.provider.writes).toHaveLength(3);
+
+  const nextHead = commit('Passing test suite');
+  kit.provider.setHead(nextHead);
+  await run(nextHead, requester, true, true);
+  expect(kit.provider.writes.slice(3).map(write => write.operation)).toEqual(['status', 'status', 'edit']);
+  expect(kit.provider.writes.at(-1)).toMatchObject({ id: 'comment-1' });
+  expect(kit.provider.statuses.get(nextHead)).toMatchObject({ state: 'success' });
+  const moved = await run(commit('Stale event'), requester, true);
+  await expect(moved.readRun()).resolves.toMatchObject({ acceptedContext: {
+    pullRequestPublication: { phase: 'pending', code: 'head_advanced' },
+  } });
+  expect(kit.provider.writes).toHaveLength(6);
+
+  const disconnectedHead = commit('No eligible source');
+  kit.provider.setHead(disconnectedHead);
+  const disconnected = await run(disconnectedHead, noSourceRequester, true);
+  expect(kit.provider.writes).toHaveLength(6);
+  await expect(disconnected.readRun()).resolves.toMatchObject({ acceptedContext: {
+    pullRequestPublication: { phase: 'source', code: 'sourceUnavailable' },
+  } });
+  expect(kit.invocations.filter(call => call.accountId === noSourceRequester)).toHaveLength(1);
+  await disconnected.replay();
+  expect(kit.invocations.filter(call => call.accountId === noSourceRequester)).toHaveLength(1);
+  expect(kit.invocations.every(call => call.accountId !== accountId)).toBe(true);
+  expect(kit.provider.stub.materializations.every(value => value.account?.accountId === CONFIGURED_ACCOUNT.accountId)).toBe(true);
+
+  const reviewHead = commit('Default Action approval policy');
+  kit.provider.setHead(reviewHead);
+  await run(reviewHead, requester, false, false, 'another-author');
+  const { status } = GITHUB_CHECK_PUBLICATION_ACTION_IDS_V1;
+  expect(kit.asks.map(ask => ask.qualifiedActionId.split('/actions/')[1])).toEqual([status]);
+  const askHead = commit('Trigger configured to ask');
+  kit.provider.setHead(askHead);
+  await run(askHead, requester, false, false, requester, true);
+  expect(kit.asks.map(ask => ask.qualifiedActionId.split('/actions/')[1])).toEqual([status, status]);
+  expect(kit.provider.writes).toHaveLength(6);
+
+  expect(kit.asks[1]?.executionOriginV1?.accountId).toBe(requester);
+  const decision = await kit.approve(1);
+  expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+  expect(kit.provider.statuses.get(askHead)).toMatchObject({ state: 'failure' });
+  expect(kit.provider.writes.slice(6)).toMatchObject([{ operation: 'status' }, { operation: 'edit', id: 'comment-1' }]);
+
+  const signedHead = commit('Foreign enrolled requester');
+  kit.provider.setHead(signedHead);
+  const signed = await run(signedHead, requester, true, false, requester, true, false, true);
+  await expect(signed.readRun()).resolves.toMatchObject({ acceptedContext: {
+    pullRequestPublication: { phase: 'source', code: 'pull_request_approval_replay_unavailable' },
+  } });
+  expect(kit.asks).toHaveLength(2);
+  expect(kit.provider.writes).toHaveLength(8);
+
+  const forkHead = commit('Fork checked after admission');
+  kit.provider.setHead(forkHead);
+  await run(forkHead, requester, true, false, requester, false, true);
+  expect(kit.asks.map(ask => ask.qualifiedActionId.split('/actions/')[1])).toEqual([status, status]);
+  expect(kit.provider.statuses.get(forkHead)).toMatchObject({ state: 'success' });
+}, 120_000);

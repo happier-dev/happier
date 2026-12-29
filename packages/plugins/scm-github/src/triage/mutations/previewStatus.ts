@@ -137,17 +137,25 @@ export async function publishGithubPullRequestStatus<IdentityRefusal extends str
   fact: CommitStatusFact,
   dependencies: GithubGetDependenciesV1,
   headOptions?: GithubPublicationHeadOptions<IdentityRefusal>,
+  preserveTerminalRunStatus = false,
 ) {
   const read = () => readLatestStatus({ ...input, context: fact.context }, dependencies);
   const before = await read();
   const current = await admitGithubPublicationHead(input, dependencies, headOptions);
   if (current.kind !== 'admitted') return current;
   if (!before.ok) return { kind: 'failed' as const, failure: before.failure };
-  const applied = (observed: Status) => ({ kind: 'applied' as const, publication: {
-    ...fact, expectedHeadSha: input.expectedHeadSha, providerStatusId: observed.id,
+  const applied = (observed: Status, published = fact) => ({ kind: 'applied' as const, publication: {
+    ...published, expectedHeadSha: input.expectedHeadSha, providerStatusId: observed.id,
   } });
   // Explicit retry first observes the current owned fact; a matching status needs no duplicate write.
-  if (before.status !== null && matchesStatus(before.status, fact)) return applied(before.status);
+  const observed = before.status;
+  if (observed !== null) {
+    if (matchesStatus(observed, fact)) return applied(observed);
+    if (preserveTerminalRunStatus && fact.state === 'pending' && fact.targetUrl !== null && fact.targetUrl === observed.targetUrl
+      && (observed.state === 'success' || observed.state === 'failure' || observed.state === 'error')) {
+      return applied(observed, { ...fact, state: observed.state, description: observed.description });
+    }
+  }
   const settlement = await settleAtMostOnceProviderWrite<StatusDispatch, Status, TriageSourceFailureV1>({
     dispatch: async () => {
       try {

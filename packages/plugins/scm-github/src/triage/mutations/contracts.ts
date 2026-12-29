@@ -1055,16 +1055,21 @@ const checkStatusFactShape = {
   description: defineProtocolUnion([defineProtocolString(), defineProtocolLiteral(null)]),
   targetUrl: previewPublicationShape.targetUrl,
 };
+const checkCommentFactShape = {
+  mark: defineProtocolString({ minLength: 1 }),
+  body: CommentBodySchema,
+  commentId: NodeIdSchema.optional(),
+  mode: defineProtocolLiteral('update_only').optional(),
+};
 export const GithubCheckStatusInputV1Schema = defineProtocolObject({
   ...checkPublicationTargetShape, ...checkStatusFactShape,
+  comment: defineProtocolObject(checkCommentFactShape, { policy: 'closed' }).optional(),
 }, { policy: 'closed' });
 export type GithubCheckStatusInputV1 = ReturnType<typeof GithubCheckStatusInputV1Schema.parse>;
 
 export const GithubCheckCommentInputV1Schema = defineProtocolObject({
   ...checkPublicationTargetShape,
-  mark: defineProtocolString({ minLength: 1 }),
-  body: CommentBodySchema,
-  commentId: NodeIdSchema.optional(),
+  ...checkCommentFactShape,
 }, { policy: 'closed' });
 export type GithubCheckCommentInputV1 = ReturnType<typeof GithubCheckCommentInputV1Schema.parse>;
 
@@ -1073,7 +1078,7 @@ const CheckPublicationRefusedArmSchema = defineProtocolObject({
   reason: defineProtocolUnion([defineProtocolLiteral('head_advanced'), defineProtocolLiteral('state_changed')]),
 }, { policy: 'closed' });
 
-export const GithubCheckStatusResultV1Schema = defineProtocolUnion([
+const GithubCheckStatusOutcomeV1Schema = defineProtocolUnion([
   defineProtocolObject({
     kind: defineProtocolLiteral('applied'),
     publication: defineProtocolObject({
@@ -1082,10 +1087,21 @@ export const GithubCheckStatusResultV1Schema = defineProtocolUnion([
   }, { policy: 'closed' }),
   CheckPublicationRefusedArmSchema, UncertainArmSchema, FailedArmSchema,
 ]);
-export type GithubCheckStatusResultV1 = ReturnType<typeof GithubCheckStatusResultV1Schema.parse>;
+export type GithubCheckStatusOutcomeV1 = ReturnType<typeof GithubCheckStatusOutcomeV1Schema.parse>;
 
 export const GithubCheckCommentResultV1Schema = defineProtocolUnion([
   defineProtocolObject({ kind: appliedFields.kind, effect: appliedFields.effect, commentId: NodeIdSchema }, { policy: 'closed' }),
+  defineProtocolObject({ kind: defineProtocolLiteral('absent') }, { policy: 'closed' }),
   CheckPublicationRefusedArmSchema, UncertainArmSchema, FailedArmSchema,
 ]);
 export type GithubCheckCommentResultV1 = ReturnType<typeof GithubCheckCommentResultV1Schema.parse>;
+
+export const GithubCheckStatusResultV1Schema = defineProtocolUnion([
+  GithubCheckStatusOutcomeV1Schema,
+  defineProtocolObject({
+    kind: defineProtocolLiteral('combined'),
+    status: GithubCheckStatusOutcomeV1Schema,
+    comment: GithubCheckCommentResultV1Schema,
+  }, { policy: 'closed' }),
+]);
+export type GithubCheckStatusResultV1 = ReturnType<typeof GithubCheckStatusResultV1Schema.parse>;

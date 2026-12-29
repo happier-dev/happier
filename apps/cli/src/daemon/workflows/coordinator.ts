@@ -1565,7 +1565,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           : createWorkflowFinalResult(selectedStep, finalOutput, finalProducer, runId);
         return {
           state: 'succeeded',
-          ...(root.collectedFailures || await hasCurrentWorkflowFailure(context) ? { completedWithFailures: true } : {}),
+          ...(root.collectedFailures || await hasCurrentWorkflowFailure(context.runId, context.deps.store) ? { completedWithFailures: true } : {}),
           ...(finalOutput === undefined ? {} : { finalOutput }),
           ...(finalResult ? { finalResult } : {}),
           ...(resolvedObservationFingerprint !== undefined ? { observationFingerprint: resolvedObservationFingerprint } : {}),
@@ -1734,7 +1734,8 @@ async function reconcileAdmissionRefusal(context: ExecutionContext): Promise<voi
 
 /** A row under a replaced attempt is historical even when its own slot has no replacement. */
 async function* currentWorkflowRows(
-  context: ExecutionContext, lifecycle: 'failed' | 'completed', ownerKey?: string, includePriorBrowserMisses = false,
+  context: Readonly<{ runId: string; deps: Readonly<{ store: WorkflowCoordinatorStore }> }>,
+  lifecycle: 'failed' | 'completed', ownerKey?: string, includePriorBrowserMisses = false,
 ) {
   if (lifecycle === 'failed' && !includePriorBrowserMisses && await context.deps.store.hasRecordedFailure?.() === false) return;
   const lifecycles = includePriorBrowserMisses ? [lifecycle, 'superseded' as const] : [lifecycle];
@@ -1813,8 +1814,8 @@ async function hasReleasedBrowserPreparation(context: ExecutionContext, frame: F
   return false;
 }
 
-async function hasCurrentWorkflowFailure(context: ExecutionContext): Promise<boolean> {
-  for await (const _ of currentWorkflowRows(context, 'failed')) return true;
+export async function hasCurrentWorkflowFailure(runId: string, store: WorkflowCoordinatorStore): Promise<boolean> {
+  for await (const _ of currentWorkflowRows({ runId, deps: { store } }, 'failed')) return true;
   return false;
 }
 

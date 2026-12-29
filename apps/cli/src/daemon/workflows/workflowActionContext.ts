@@ -307,6 +307,7 @@ export function createWorkflowActionContextResolver(
   workDepth: number;
   originSessionId?: string;
   origin?: WorkflowAcceptedOriginV1;
+  automationId?: string;
   automationCause?: AutomationRunCause;
   sessionStartup?: true;
   approvalProfileId?: string | null;

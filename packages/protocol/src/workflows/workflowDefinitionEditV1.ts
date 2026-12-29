@@ -30,6 +30,7 @@ export { walkWorkflowBlocks } from './workflowV1.js';
 export type WorkflowDefinitionDraftV1 = Readonly<{
   name: string;
   purpose?: WorkflowDefinitionV1['purpose'];
+  pullRequests?: WorkflowDefinitionV1['pullRequests'];
   inputs: readonly WorkflowInputDefinition[];
   defaults: WorkflowDefinitionV1['defaults'];
   blocks: readonly WorkflowBlock[];

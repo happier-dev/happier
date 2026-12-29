@@ -1140,8 +1140,15 @@ export function applyWorkflowInvocationFactV1(
   });
 }
 
+export const WorkflowPullRequestPublicationDiagnosticV1Schema = lazyZodSchema(() => z.strictObject({
+  phase: z.enum(['source', 'pending']),
+  code: z.string().check(z.regex(/^[a-zA-Z][a-zA-Z0-9_]{0,127}$/)),
+}));
+export type WorkflowPullRequestPublicationDiagnosticV1 = z.infer<typeof WorkflowPullRequestPublicationDiagnosticV1Schema>;
+
 export const WorkflowCheckpointEnvelopeV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('happier.workflow-checkpoint.v1'),
+  pullRequestPublication: z.optional(WorkflowPullRequestPublicationDiagnosticV1Schema),
   /** The chosen Project's clone recipe retained before the Run's configured Sandbox is acquired. */
   runSandboxProjectFiles: z.optional(ResolvedSessionProjectFilesV1Schema),
   /** Final panel's agreed reviewed tree, present only on succeeded review Runs. */

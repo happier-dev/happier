@@ -291,7 +291,7 @@ async function addGithubComment(subjectId: string, body: string,
   });
 }
 
-type CheckCommentInput = GithubPublicationTarget & Pick<GithubCheckCommentInputV1, 'body' | 'mark' | 'commentId'>;
+type CheckCommentInput = GithubPublicationTarget & Pick<GithubCheckCommentInputV1, 'body' | 'mark' | 'commentId' | 'mode'>;
 
 async function readCheckComment(input: CheckCommentInput, marker: string, dependencies: GithubGetDependenciesV1) {
   const read = (id: string) => readCommentOnEntry({ ...input, target: { kind: 'issue-comment', id } }, dependencies, true);
@@ -337,6 +337,7 @@ export async function publishGithubCheckComment(input: CheckCommentInput,
   if (existing.kind === 'found' && existing.body === body) {
     return { kind: 'applied', effect: 'alreadySatisfied', commentId: existing.id };
   }
+  if (existing.kind === 'absent' && input.mode === 'update_only') return { kind: 'absent' };
 
   dependencies.signal.throwIfAborted();
   const targetId = head.facts.nodeId;

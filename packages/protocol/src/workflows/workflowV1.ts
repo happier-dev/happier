@@ -1006,9 +1006,14 @@ export const WorkflowDefinitionPurposeV1Schema = lazyZodSchema(() => z.enum(['te
 export const WorkflowTestPathPatternsV1Schema = lazyZodSchema(
   (): z.ZodMiniType<readonly string[], readonly string[]> => z.array(z.string().check(z.minLength(1))),
 );
+export const WorkflowPullRequestPolicyV1Schema = lazyZodSchema(() => z.strictObject({
+  status: z.optional(z.boolean()),
+  comment: z.optional(z.enum(['always', 'on_failure', 'off'])),
+}));
 const WorkflowTestFieldsSchema = lazyZodSchema(() => z.object({
   pathPatterns: z.optional(WorkflowTestPathPatternsV1Schema),
   purpose: z.optional(WorkflowDefinitionPurposeV1Schema),
+  pullRequests: z.optional(WorkflowPullRequestPolicyV1Schema),
 }));
 
 export const WorkflowDefinitionBaseSchema = lazyZodSchema(() => z.strictObject({

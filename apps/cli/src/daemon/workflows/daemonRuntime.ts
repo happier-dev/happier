@@ -42,6 +42,8 @@ import {
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { captureServerHttpBaseUrl, resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
+import { logger } from '@/ui/logger';
+import { createWorkflowPullRequestPublisher, workflowPullRequestActionExecution } from './workflowPullRequestPublisher';
 import { readInstallationIdentityIfExistsSync } from '../identity/store';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { resolveAutomationWorkerAccountEncryption } from '@/plugins/runtime/automations/automationAccountCurrentness';
@@ -562,14 +564,43 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         ...notices,
         followSource: { token: params.credentials.token, serverHttpBaseUrl: resolveServerHttpBaseUrl() },
       });
+      const buildActionContext = async (execution: Parameters<typeof resolveWorkflowActionContext>[0]) => {
+        const context = await resolveWorkflowActionContext(execution);
+        const policy = pressed ? execution.origin?.actionPolicy : undefined;
+        return {
+          ...context,
+          ...(policy?.actionsSettings ? { actionsSettings: policy.actionsSettings } : {}),
+          ...(pressed && context.approvalProfileId ? { approvalProfile: bindApprovalProfileV1(
+            (policy?.pressedWorkflowApprovalProfiles ?? params.credentials.heldWorkflowRun?.birth.approvalProfiles ?? [])
+              .map(profile => ({ id: profile.id, profile })), context.approvalProfileId,
+          ) } : {}),
+          workflowActionMachineTransport: input.machineActionDirectTargetTransport,
+        };
+      };
+      const preparePullRequestPublication = createWorkflowPullRequestPublisher({
+        webappUrl: configuration.webappUrl, serverId, prepare: actionExecutor.prepare,
+        note: (runId, code) => logger.warnLocalFile('[WORKFLOW] Pull request publication failed', { runId, code }),
+        buildContext: publication => buildActionContext(workflowPullRequestActionExecution(publication)),
+      });
       return createProductionWorkflowRunCoordinator({
         token: params.credentials.token,
         ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
         accountId: params.accountId,
         machineId: input.machineId,
+        preparePullRequestPublication,
         onCommittedTransition: async transition => {
-          await input.onCommittedTransition?.(transition);
-          await notifyCommittedTransition(transition);
+          if (!transition.publicationRecovery) {
+            try {
+              await input.onCommittedTransition?.(transition);
+            } finally {
+              await notifyCommittedTransition(transition);
+            }
+          }
+          if (transition.publishPullRequest) return { followUps: transition.publishPullRequest().catch(() => {
+            logger.warnLocalFile('[WORKFLOW] Pull request publication failed', {
+              runId: transition.run.id, code: 'pull_request_publication_unavailable',
+            });
+          }) };
         },
         onReviewEntered: createWorkflowRunReviewEntryNotificationHandler(notices),
         resolveAccountEncryption: resolveRunEncryption,
@@ -663,19 +694,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
                   ...(context.signal ? { signal: context.signal } : {}) });
                 return started.ok ? await actionExecutor.prepare(actionId, actionInput, started.context, options) : { kind: 'settled', result: started };
               } },
-            buildContext: async execution => {
-              const context = await resolveWorkflowActionContext(execution);
-              const policy = pressed ? execution.origin?.actionPolicy : undefined;
-              return {
-                ...context,
-                ...(policy?.actionsSettings ? { actionsSettings: policy.actionsSettings } : {}),
-                ...(pressed && context.approvalProfileId ? { approvalProfile: bindApprovalProfileV1(
-                  (policy?.pressedWorkflowApprovalProfiles ?? params.credentials.heldWorkflowRun?.birth.approvalProfiles ?? [])
-                    .map(profile => ({ id: profile.id, profile })), context.approvalProfileId,
-                ) } : {}),
-                workflowActionMachineTransport: input.machineActionDirectTargetTransport,
-              };
-            },
+            buildContext: buildActionContext,
             openCodeModeMcpBroker: async ({ directory, context: brokerContext, signal, requestApproval }) =>
               await openWorkflowCodeModeMcpBroker({
                 directory,

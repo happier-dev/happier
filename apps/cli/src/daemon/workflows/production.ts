@@ -1,3 +1,4 @@
+import { WorkflowSkippedReasonV1Schema } from '@happier-dev/protocol/workflows/workflowSkippedReasonV1';
 import { WORKFLOW_PR_HEAD_UNAVAILABLE_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { ReportsBoardDigestDeliveryInputV1Schema } from '@happier-dev/protocol/reports/reportDigestActionV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions';
@@ -25,7 +26,7 @@ import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/acc
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import {
   WORKFLOW_ADMISSION_REVIEW_SLOT_V1, WORKFLOW_PR_ADMISSION_REVIEW_BLOCK_V1,
-  isWorkflowActionApprovalInvocationV1, WorkflowPrAdmissionReviewFactsV1Schema, workflowAdmissionReviewIdV1, WorkflowRunObservationReservationResponseV1Schema,
+  isWorkflowActionApprovalInvocationV1, isWorkflowAdmissionReviewInvocationV1, WorkflowPrAdmissionReviewFactsV1Schema, workflowAdmissionReviewIdV1, WorkflowRunObservationReservationResponseV1Schema,
 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { WorkflowInvocationSettlementFailure } from './invocationSettlementFailure';
 import { WorkflowStepProgress, type WorkflowStepProgressPreview } from './stepProgress';
@@ -84,7 +85,7 @@ import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1, WORKFLOW_R
 import { readDeploymentEnvironmentOperandV1, readDeploymentPromotionSourceEnvironmentOperandV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readRepositoryWorkflowTriggerKindRefusalV1, readTriggerTargetV1, usesExistingRepositoryWorkflowCheckoutV1, WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { readPreviewEnrollmentSourceV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
-import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, prepareWorkflowDestinationPublicationV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowFinalResultStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, prepareWorkflowDestinationPublicationV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowFinalResultStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { TeamSessionCreationPolicyV1Schema, type TeamSessionCreationPolicyV1 } from '@happier-dev/protocol/teams/team';
 import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { confirmWorkflowRunTeamV1, prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, type WorkflowRunAccountEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
@@ -126,6 +127,10 @@ import { createWorkflowDefinitionActions } from '@/session/actions/workflowDefin
 import { PushNotificationClient } from '@/api/pushNotifications';
 import { redactDoctorDiagnosticText } from '@/ui/doctorRedaction';
 import { logger } from '@/ui/logger';
+import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
+import {
+  canPublishPendingWorkflowPullRequestStatus, type WorkflowPullRequestPublication, type WorkflowPullRequestPublicationHandle,
+} from './workflowPullRequestPublisher';
 import { resolveWorkspaceRefById } from '@/workspaces/workspaceRefsV1';
 import {
   isAvailableE2eeAutomationAccountEncryptionV1,
@@ -133,6 +138,7 @@ import {
 import {
   classifyWorkflowAbort,
   createWorkflowCoordinator,
+  hasCurrentWorkflowFailure,
   WorkflowControlBoundary,
   workflowInvocationKey,
   type WorkflowActionExecutor,
@@ -554,7 +560,9 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       ...(progress.sessionPermissionPending ? { sessionPermissionPending: true } : {}),
       ...(progress.sharedConversationInvocationRecordId ? { sharedConversationInvocationRecordId: progress.sharedConversationInvocationRecordId } : {}),
       ...(progress.observationDeadline ? { observationDeadline: progress.observationDeadline } : {}),
-      ...(progress.input === undefined ? {} : { input: WorkflowAuthoredInputV1Schema.parse(progress.input) }),
+      // Admission evidence stays on the stored row and is not an authored step input.
+      ...(progress.input === undefined || isWorkflowAdmissionReviewInvocationV1(index)
+        ? {} : { input: WorkflowAuthoredInputV1Schema.parse(progress.input) }),
       ...(progress.discussionReplyTo ? { discussionReplyTo: progress.discussionReplyTo } : {}),
       ...(progress.previousAttemptRecordId ? { previousAttemptRecordId: progress.previousAttemptRecordId } : {}),
       ...(progress.recovery ? { recovery: progress.recovery } : {}),
@@ -2219,10 +2227,12 @@ export type WorkflowTriggerAdmissionRefusal = Readonly<{
   /** No accepted snapshot or coordinator effects were committed by this claim. */
   admission: 'refused';
 }>;
-export type WorkflowClaimCoordinationResult = WorkflowCoordinatorResult | WorkflowTriggerAdmissionRefusal
+export type WorkflowClaimFollowUps = Readonly<{ followUps?: Promise<void> }>;
+
+export type WorkflowClaimCoordinationResult = (WorkflowCoordinatorResult | WorkflowTriggerAdmissionRefusal
   | Readonly<{ state: 'failed'; reason: string; preInitializationFailure: true }>
   | Readonly<{ state: 'failed'; reason: 'recipient_key_unavailable'; preInitializationFailure: true;
-      recipientReason: AccountRecipientKeyUnavailableError['reason'] }>;
+      recipientReason: AccountRecipientKeyUnavailableError['reason'] }>) & WorkflowClaimFollowUps;
 
 function refuseWorkflowTriggerAdmission(reason: string, blockId?: string): WorkflowTriggerAdmissionRefusal {
   return { state: 'failed', reason, ...(blockId === undefined ? {} : { blockId }), admission: 'refused' };
@@ -2281,6 +2291,26 @@ export async function resolveWorkflowTriggerClaimSource(params: Readonly<{
  * this daemon opens the admitted snapshot/evidence, owns root/checkpoint and
  * row sealing, and delegates every leaf effect to the Session executor.
  */
+function readBoundPluginEventTrigger(
+  automationId: string,
+  cause: WorkflowClaimForCoordination['automationCause'],
+  payload: unknown,
+) {
+  if (cause?.kind !== 'trigger' || cause.triggerKind !== 'pluginEvent') return undefined;
+  return readAutomationTriggerDefinitionStoredPayloadV1({
+    binding: { v: 1, automationId, triggerId: cause.triggerId, triggerRevision: cause.triggerRevision,
+      triggerKind: 'pluginEvent', eventRef: cause.evidence.eventRef, sourceSelectorId: cause.evidence.sourceSelectorId },
+    payload,
+  });
+}
+
+async function readTriggerPublicationAccount(trigger: ReturnType<typeof readBoundPluginEventTrigger>) {
+  if (trigger?.kind !== 'available' || !isWorkflowJsonObject(trigger.definition)) return undefined;
+  const { readGithubCredentialRef } = await import('@happier-dev/plugins-scm-github/daemon');
+  const credential = readGithubCredentialRef(asRecord(trigger.definition.sourceConfig).credentialRef);
+  return credential && 'service' in credential ? credential : undefined;
+}
+
 export function createProductionWorkflowRunCoordinator(params: Readonly<{
   requesterWorkAttributionV1?: import('@/daemon/lifecycle/requesterWorkAttribution').RequesterWorkAttributionV1;
   token: string;
@@ -2335,7 +2365,13 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     runId: string; signal?: AbortSignal;
   }>) => Promise<Readonly<{ kind: 'available'; definition: WorkflowDefinitionV1 }>
     | Readonly<{ kind: 'skipped' | 'refused'; reason: string }>>;
-  onCommittedTransition?: (transition: Readonly<{ run: WorkflowRunSummaryV1; result: WorkflowCoordinatorResult }>) => Promise<void> | void;
+  preparePullRequestPublication?: (publication: WorkflowPullRequestPublication, sendPending: boolean) => WorkflowPullRequestPublicationHandle;
+  onCommittedTransition?: (transition: Readonly<{
+    run: WorkflowRunSummaryV1;
+    result: WorkflowCoordinatorResult;
+    publishPullRequest?: () => Promise<void>;
+    publicationRecovery?: true;
+  }>) => Promise<WorkflowClaimFollowUps | void> | WorkflowClaimFollowUps | void;
   onReviewEntered?: (entry: Readonly<{ runId: string }>) => Promise<void> | void;
   storage?: StorageClient;
 }>): (claim: WorkflowClaimForCoordination) => Promise<WorkflowClaimCoordinationResult> {
@@ -2354,6 +2390,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
   const coordinate = async (claim: WorkflowClaimForCoordination, cancellation?: Readonly<{
     snapshot: RunStorageSnapshot;
     originalFailure?: Pick<WorkflowCoordinatorResult, 'reason' | 'reasonMessage'>;
+    pullRequestPublication?: WorkflowPullRequestPublicationHandle;
   }>): Promise<WorkflowClaimCoordinationResult> => {
     // Stop cancels leaf execution; the worker lifetime keeps storage available
     // until the coordinator has recorded the Run's terminal outcome.
@@ -2363,6 +2400,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ? AbortSignal.any([claim.storageSignal, options.signal]) : claim.storageSignal } : {}),
     }) };
     const restricted = claim.restrictedFirstStart;
+    let admittedPullRequest: WorkflowPullRequestPublication['target'] | undefined;
     if (restricted && (restricted.runId !== claim.runId
       || restricted.automationRunId !== claim.runId || restricted.automationId !== claim.automationId
       || restricted.accountId !== params.accountId || !sameAutomationAccountContentIdentityV1(restricted.accountCurrentness, claim.accountCurrentness)
@@ -2617,16 +2655,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ? occurrence.data : undefined;
       const cause = claim.automationCause;
       const savedTriggerPayload = openedContent.triggerDefinition;
-      const openedPluginTrigger = cause.kind === 'trigger' && cause.triggerKind === 'pluginEvent'
-        && (!restricted || (savedTriggerPayload !== null && typeof savedTriggerPayload === 'object' && 'binding' in savedTriggerPayload))
-        ? readAutomationTriggerDefinitionStoredPayloadV1({
-          binding: {
-            v: 1, automationId: claim.automationId, triggerId: cause.triggerId,
-            triggerRevision: cause.triggerRevision, triggerKind: 'pluginEvent',
-            eventRef: cause.evidence.eventRef, sourceSelectorId: cause.evidence.sourceSelectorId,
-          },
-          payload: savedTriggerPayload,
-        }) : undefined;
+      const openedPluginTrigger = !restricted || (savedTriggerPayload !== null && typeof savedTriggerPayload === 'object' && 'binding' in savedTriggerPayload)
+        ? readBoundPluginEventTrigger(claim.automationId, cause, savedTriggerPayload) : undefined;
       const isHomeMonitor = cause.kind === 'trigger' && cause.triggerKind === 'pluginEvent'
         && isHomeMonitorEventV1(cause.evidence.eventRef);
       // A Home check starts with the saved approvals, so nothing but the Home's own status may carry its name.
@@ -2854,6 +2884,13 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
                 kind: 'changed_files', complete: true, paths: [...inventory.paths],
               };
             }
+          }
+          if (cause.evidence.eventRef.pluginId === GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId) {
+            const preferredAccount = await readTriggerPublicationAccount(openedPluginTrigger);
+            admittedPullRequest = {
+              repository: admissionFacts.data.repository, number: admissionFacts.data.number, headSha: expectedHeadSha,
+              ...(preferredAccount ? { preferredAccount } : {}),
+            };
           }
         }
       }
@@ -3541,7 +3578,11 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         definitionEnvelope: claim.definitionEnvelope,
         acceptedEnvelope: candidate,
         displayEnvelope,
-        hasCleanup,
+        // A Stop must return here for a final status, just as it does for authored cleanup.
+        hasCleanup: hasCleanup || (admittedPullRequest !== undefined
+          && params.preparePullRequestPublication !== undefined
+          && (!claim.machineAdmission || claim.machineAdmission.actorAccountId === claim.machineAdmission.custodianAccountId)
+          && canPublishPendingWorkflowPullRequestStatus(created.snapshot)),
         sourceArtifactId,
         ...(repositoryWorkflowLookupKey === undefined ? {} : { repositoryWorkflowLookupKey }),
         ...(created.snapshot.origin?.originSessionId ? { originSessionId: created.snapshot.origin.originSessionId } : {}),
@@ -3630,9 +3671,6 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       }
       accepted = openedAccepted.content;
     }
-    if (initial.run.state === 'cancelled') {
-      return { state: 'cancelled', ...(initial.run.errorCode ? { reason: initial.run.errorCode } : {}) };
-    }
     const inputs = accepted.inputs;
     const workflowRevision = accepted.source.kind === 'saved' || accepted.source.kind === 'automation'
       ? accepted.source.revision
@@ -3641,6 +3679,124 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       || accepted.machineId !== params.machineId
       || accepted.workspaceTarget.project.machineId !== params.machineId) {
       return { state: 'failed', reason: 'workspace_conflict' };
+    }
+    const automationOrigin = initial.run.origin.kind === 'automation' ? initial.run.origin : undefined;
+    const pullRequestCause = automationOrigin?.cause;
+    const publishPullRequest = automationOrigin && accepted.definition.purpose !== undefined
+      && (accepted.definition.pullRequests?.status !== false || accepted.definition.pullRequests?.comment !== 'off')
+      && pullRequestCause?.kind === 'trigger' && pullRequestCause.triggerKind === 'pluginEvent'
+      && pullRequestCause.evidence.eventRef.pluginId === GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId;
+    async function readAdmittedPullRequest(store: DurableWorkflowCoordinatorStore) {
+      if (!publishPullRequest || admittedPullRequest) return admittedPullRequest;
+      try {
+        const admission = await store.readInvocationBindingRow(workflowAdmissionReviewIdV1(claim.runId));
+        const facts = WorkflowPrAdmissionReviewFactsV1Schema.safeParse(admission?.progress.input);
+        if (admission?.index.lifecycle === 'completed' && facts.success && facts.data.occurrenceKey === pullRequestCause.occurrenceKey) {
+          admittedPullRequest = facts.data;
+          if (accountEncryption && claim.triggerDefinitionEnvelope != null) {
+            const reader = createAutomationStoredContentReader(accountEncryption, claim.storageSignal);
+            try {
+              const payload = await reader.open(claim.triggerDefinitionEnvelope, 'automation_trigger_definition');
+              const preferredAccount = await readTriggerPublicationAccount(
+                readBoundPluginEventTrigger(automationOrigin.automationId, pullRequestCause, payload),
+              );
+              if (preferredAccount) admittedPullRequest = { ...facts.data, preferredAccount };
+            } finally {
+              reader.dispose();
+            }
+          }
+        }
+      } catch {
+        logger.warnLocalFile('[WORKFLOW] Pull request publication failed', { runId: claim.runId, code: 'pull_request_evidence_unavailable' });
+      }
+      return admittedPullRequest;
+    }
+
+    let pullRequestPublication = cancellation?.pullRequestPublication;
+    async function prepareAdmittedPullRequest(run: WorkflowRunSummaryV1, store: DurableWorkflowCoordinatorStore, sendPending: boolean) {
+      if (pullRequestPublication || !params.preparePullRequestPublication) return;
+      const target = await readAdmittedPullRequest(store);
+      if (target) pullRequestPublication = params.preparePullRequestPublication({ run, accepted, target, machineAdmission: claim.machineAdmission, signal: claim.storageSignal }, sendPending);
+    }
+
+    async function handOverFinishedPublication(run: WorkflowRunSummaryV1, result: WorkflowCoordinatorResult,
+      store: DurableWorkflowCoordinatorStore, publicationRecovery = false) {
+      const canPublish = isTerminalAutomationRunStateV3(run.state) || run.state === 'interrupted';
+      if (canPublish && publicationRecovery && store.checkpoint.pullRequestPublication?.phase !== 'source') {
+        await prepareAdmittedPullRequest(run, store, false);
+      }
+      const publication = canPublish ? pullRequestPublication : undefined;
+      if (publicationRecovery && !publication) return result;
+      const followUps = await params.onCommittedTransition?.({ run, result,
+        ...(publication ? { publishPullRequest: () => publication.publishFinished({
+          result,
+          ...(accepted.definition.purpose === 'suite' && accepted.definition.pullRequests?.comment !== 'off'
+            ? { readInvocations: () => store.listByLifecycle({ runId: run.id, lifecycles: WORKFLOW_INVOCATION_LIFECYCLES_V1 }) } : {}),
+        }) } : {}),
+        ...(publicationRecovery ? { publicationRecovery: true } : {}),
+      });
+      return followUps?.followUps ? { ...result, followUps: followUps.followUps } : result;
+    }
+
+    function readSettledResult(run: WorkflowRunSummaryV1, state: WorkflowCoordinatorResult['state']): WorkflowCoordinatorResult {
+      const skip = state === 'skipped' ? WorkflowSkippedReasonV1Schema.safeParse(run.errorCode) : undefined;
+      return { state, ...(run.errorCode ? { reason: run.errorCode } : {}),
+        ...(skip?.success ? { skippedReason: skip.data } : {}) };
+    }
+
+    const storedState = initial.run.state;
+    if (storedState === 'succeeded' || storedState === 'failed' || storedState === 'cancelled'
+      || storedState === 'skipped' || storedState === 'outcome_uncertain') {
+      // Open the committed result before attempting optional, post-commit publication.
+      // Re-entering authored execution would reserve work and could repeat settlement.
+      let result = readSettledResult(initial.run, storedState);
+      if (initial.resultEnvelope !== null) {
+        const opened = openWorkflowFinalResultStoredEnvelopeV1({
+          ...openMode(encryption), binding: { v: 1, purpose: 'final_result', accountId: params.accountId, runId: claim.runId },
+          envelope: parseWorkflowStoredContentEnvelopeV1(initial.resultEnvelope),
+        });
+        if (opened.kind === 'available') result = { ...result, finalResult: opened.content, finalOutput: opened.content.result.value };
+      }
+      if (initial.checkpointEnvelope === null) return result;
+      const opened = openWorkflowCheckpointStoredEnvelopeV1({
+        ...openMode(encryption), binding: { v: 1, purpose: 'checkpoint', accountId: params.accountId, runId: claim.runId },
+        envelope: parseWorkflowStoredContentEnvelopeV1(initial.checkpointEnvelope),
+      });
+      if (opened.kind !== 'available') return result;
+      if (storedState === 'succeeded' && opened.content.observationFingerprint !== undefined) {
+        result = { ...result, observationFingerprint: opened.content.observationFingerprint };
+      }
+      if (storedState === 'cancelled' && !publishPullRequest) return result;
+      let store: DurableWorkflowCoordinatorStore;
+      try {
+        store = await DurableWorkflowCoordinatorStore.load({
+          accountId: params.accountId, runId: claim.runId, parentAttempt: claim.attempt, machineId: params.machineId,
+          storage, encryption, rootRecordId: opened.content.rootRecordId, checkpoint: opened.content, revision: initial.run.revision,
+        });
+        if (storedState === 'succeeded') {
+          if (await hasCurrentWorkflowFailure(claim.runId, store)) result = { ...result, completedWithFailures: true };
+        } else {
+          const root = store.rootIndex && store.readCommittedBindingRow(store.rootIndex.id);
+          const progress = root?.index.lifecycle === storedState ? root.progress : undefined;
+          const message = progress?.reason?.message;
+          const observedAgentTurns = progress?.observedAgentTurns;
+          result = {
+            ...result,
+            ...(message === undefined ? {} : storedState === 'skipped' ? { skippedSummary: message } : { reasonMessage: message }),
+            ...(observedAgentTurns === undefined ? {} : { observedAgentTurns }),
+          };
+        }
+      } catch {
+        logger.warnLocalFile('[WORKFLOW] Terminal checkpoint could not be restored', { runId: claim.runId });
+        return result;
+      }
+      if (!publishPullRequest || !params.onCommittedTransition) return result;
+      try {
+        return await handOverFinishedPublication(initial.run, result, store, true);
+      } catch {
+        logger.warnLocalFile('[WORKFLOW] Pull request publication failed', { runId: claim.runId, code: 'pull_request_publication_unavailable' });
+        return result;
+      }
     }
     const isOpenedAuthorizationCurrent = async (signal?: AbortSignal): Promise<boolean> => {
       const current = await params.resolveAccountEncryption(signal);
@@ -3790,7 +3946,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       const state = control === 'cancel_requested' ? 'cancelled' : hasInputCustody ? 'interrupted' : 'paused';
       // A denied resumed boundary owns no input. Reclaimed active custody must
       // remain recoverable rather than being mislabeled a quiescent pause.
-      if (state !== 'paused') return await settleCoordinatorResult({ state, reason: recoveryFailure });
+      if (state !== 'paused') {
+        await prepareAdmittedPullRequest(currentRun, durableStore, false);
+        return await settleCoordinatorResult({ state, reason: recoveryFailure });
+      }
       const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
         ...sealMode(encryption), binding: { v: 1, purpose: 'checkpoint', accountId: params.accountId, runId: claim.runId },
         checkpoint: { ...durableStore.checkpoint, frontier: { ...durableStore.checkpoint.frontier, paused: state === 'paused' } },
@@ -3817,6 +3976,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       currentRun = started;
       durableStore.applyParentTransition(started, rootAtStart.lifecycle === 'pending' ? 'running' : rootAtStart.lifecycle);
     }
+    await prepareAdmittedPullRequest(currentRun, durableStore, createdRoot);
     const resolveSharedSessionConversation = async ({ conversationBinding }: Readonly<{ conversationBinding?: WorkflowConversationBinding }>) => {
       const record = await durableStore.resolveSharedInvocation(conversationBinding);
       return (record?.execution?.kind === 'session' || record?.execution?.kind === 'session_ready') && record.workspace?.descriptor
@@ -4407,7 +4567,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         if (runCancelCleanup) {
           const snapshot = parseRunSnapshot(await storage.execute({ operation: 'get', runId: claim.runId }));
           if (snapshot.run.state === 'cancelled') {
-            return { state: 'cancelled', ...(snapshot.run.errorCode ? { reason: snapshot.run.errorCode } : {}) };
+            const settled = readSettledResult(snapshot.run, 'cancelled');
+            return await handOverFinishedPublication(snapshot.run, settled, durableStore, true);
           }
           throw error;
         }
@@ -4555,7 +4716,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       if (control === 'cancel_requested' && !runCancelCleanup && initial.run.hasCleanup === true && !recoveryFailure) {
         const snapshot = conflictSnapshot ?? parseRunSnapshot(await storage.execute({ operation: 'get', runId: claim.runId }));
         if (snapshot.run.state === 'cancelled') {
-          return { state: 'cancelled', ...(snapshot.run.errorCode ? { reason: snapshot.run.errorCode } : {}) };
+          const settled = readSettledResult(snapshot.run, 'cancelled');
+          return await handOverFinishedPublication(snapshot.run, settled, durableStore, true);
         }
         // The incumbent has drained its ordinary pipelines. Cleanup consumes
         // the same admitted claim with the worker's lifetime, without the
@@ -4563,7 +4725,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         if (durableStore.rootIndex?.lifecycle === 'cancel_requested') {
           const original = result.state === 'failed' ? result : purposeResult;
           return await coordinate({ ...claim, signal: claim.storageSignal }, {
-            snapshot,
+            snapshot, pullRequestPublication,
             ...(original?.reason ? { originalFailure: { reason: original.reason, reasonMessage: original.reasonMessage } } : {}),
           });
         }
@@ -4572,7 +4734,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         if (runCancelCleanup && control === 'cancel_requested') {
           const snapshot = parseRunSnapshot(await storage.execute({ operation: 'get', runId: claim.runId }));
           if (snapshot.run.state === 'cancelled') {
-            return { state: 'cancelled', ...(snapshot.run.errorCode ? { reason: snapshot.run.errorCode } : {}) };
+            const settled = readSettledResult(snapshot.run, 'cancelled');
+            return await handOverFinishedPublication(snapshot.run, settled, durableStore, true);
           }
         }
         const pendingStops = await durableStore.listByLifecycle({
@@ -4632,19 +4795,6 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ...closingCheckpoint
       } = durableStore.checkpoint;
       const committedObservationFingerprint = result.state === 'succeeded' ? result.observationFingerprint : undefined;
-      const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
-        ...sealMode(encryption), binding: { v: 1, purpose: 'checkpoint', accountId: params.accountId, runId: claim.runId },
-        checkpoint: {
-          ...closingCheckpoint,
-          ...(endFingerprint === undefined ? {} : { endFingerprint }),
-          ...(committedObservationFingerprint === undefined
-            ? {}
-            : {
-                observationFingerprint: committedObservationFingerprint,
-                ...(workflowRevision !== undefined ? { observationFingerprintRevision: workflowRevision } : {}),
-              }),
-        },
-      }));
       const resultEnvelope = result.finalResult
         ? serializeWorkflowStoredContentEnvelopeV1(sealWorkflowFinalResultStoredEnvelopeV1({
           ...sealMode(encryption),
@@ -4669,6 +4819,22 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       });
       const settleCustodyWhenClear = !discussionPublicationPending && !reviewFailure
         && projectWorkflowTerminalCustodySettlement(result.state) === 'settled';
+      const discussionRound = await durableStore.readDiscussionRoundProgress();
+      const publicationDiagnostic = pullRequestPublication?.readDiagnostic();
+      const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+        ...sealMode(encryption), binding: { v: 1, purpose: 'checkpoint', accountId: params.accountId, runId: claim.runId },
+        checkpoint: {
+          ...closingCheckpoint,
+          ...(publicationDiagnostic === undefined ? {} : { pullRequestPublication: publicationDiagnostic }),
+          ...(endFingerprint === undefined ? {} : { endFingerprint }),
+          ...(committedObservationFingerprint === undefined
+            ? {}
+            : {
+                observationFingerprint: committedObservationFingerprint,
+                ...(workflowRevision !== undefined ? { observationFingerprintRevision: workflowRevision } : {}),
+              }),
+        },
+      }));
       const transition = {
         operation: 'transition', runId: claim.runId, parentAttempt: claim.attempt,
         accountCurrentness: encryption.witness,
@@ -4676,7 +4842,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         state: terminalState, checkpointEnvelope,
         ...((terminalState === 'failed' || terminalState === 'interrupted' || terminalState === 'skipped' || runCancelCleanup) && (skippedErrorCode ?? result.reason)
           ? { errorCode: skippedErrorCode ?? result.reason } : {}),
-        discussionRound: await durableStore.readDiscussionRoundProgress(),
+        discussionRound,
         ...(resultEnvelope ? { resultEnvelope } : {}),
         ...(settleCustodyWhenClear ? { settleCustodyWhenClear: true } : {}),
         ...(rootTerminal === rootBeforeSettlement.lifecycle ? {} : {
@@ -4723,8 +4889,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         }
       }
       durableStore.applyParentTransition(committed, rootTerminal);
-      await params.onCommittedTransition?.({ run: committed, result });
-      return result;
+      return await handOverFinishedPublication(committed, result, durableStore);
     }
   };
   return coordinate;
