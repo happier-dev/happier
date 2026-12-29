@@ -217,7 +217,6 @@ describe('Workflow code/finish production execution and deterministic executor d
     const openOwnerBroker = vi.fn(async () => ({
       bridge: {
         list: async () => ({ tools: [ownerOnlyTool], warnings: [] }),
-        describe: async () => null,
         call: async () => { throw new Error('No MCP tool should be called'); },
       },
     }));
