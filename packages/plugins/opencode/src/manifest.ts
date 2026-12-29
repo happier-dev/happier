@@ -187,6 +187,7 @@ export const OPENCODE_PLUGIN = definePlugin({
           required: { streaming: true, toolRoundTrips: true },
           credentialSupport: {
             supportsNoAuth: true,
+            noAuthProtocols: ['openai-chat', 'openai-responses'],
             supportsAdditionalCredentials: OPENCODE_PROVIDER_COMPANION_CAPACITY,
             apiKeyTransports: [
               OPENAI_RESPONSES_BEARER_TRANSPORT_V1,

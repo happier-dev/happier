@@ -2416,10 +2416,12 @@ selected API key uses that key.
 
 In 0.3 development, the OpenCode adapter supports keyless Chat Completions
 and Responses connections. Its Responses driver gets a placeholder bearer
-value in the configuration for the connection's base URL. Compatibility comes
-from the shared resolver. The New Session picker uses its reasons for unavailable
-saved models, and connection details can project reasons from the requesting
-Account's saved connection and Agent declarations.
+value in the configuration for the connection's base URL. Where both
+protocols are equally compatible, the shared resolver prefers Chat Completions
+for keyless OpenCode connections, including older Ollama and LM Studio servers.
+The New Session picker uses the resolver's reasons for unavailable saved models.
+Connection details can project reasons from the requesting Account's saved
+connection and Agent declarations.
 
 In 0.3 development, `providers/connections/effectiveEndpointV1.ts` is the
 canonical owner for endpoint address and public-policy inheritance. Template,

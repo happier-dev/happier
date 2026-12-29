@@ -109,6 +109,7 @@ describe('OpenCode provider-binding adapter V1', () => {
       required: { streaming: true, toolRoundTrips: true },
       credentialSupport: {
         supportsNoAuth: true,
+        noAuthProtocols: ['openai-chat', 'openai-responses'],
         supportsAdditionalCredentials: 1,
         apiKeyTransports: [
           {
@@ -197,7 +198,7 @@ describe('OpenCode provider-binding adapter V1', () => {
     },
   });
 
-  it('selects an offered protocol for a credential-free Provider', () => {
+  it('prefers Chat for a keyless Provider that offers both OpenAI protocols', () => {
     const support = PLUGIN_MANIFEST.contributes.agents[0]!.providerRequirements!;
     const resolution = resolveProviderBindingCompatibilityWithFingerprintV1({
       agentTargetKey: 'backend:opencode:built_in',
@@ -205,6 +206,30 @@ describe('OpenCode provider-binding adapter V1', () => {
       agent: support,
       endpoints: [gatewayEndpoint('openai-responses'), gatewayEndpoint('openai-chat')],
       credential: undefined,
+      model: { id: 'gateway-model', name: 'Gateway model' },
+    });
+
+    expect(resolution.result).toMatchObject({ selectedProtocol: 'openai-chat' });
+  });
+
+  it('keeps the normal protocol preference for a configured API key', () => {
+    const support = PLUGIN_MANIFEST.contributes.agents[0]!.providerRequirements!;
+    const resolution = resolveProviderBindingCompatibilityWithFingerprintV1({
+      agentTargetKey: 'backend:opencode:built_in',
+      adapterVersion: OPENCODE_PROVIDER_BINDING_ADAPTER_V1.adapterVersion,
+      agent: support,
+      endpoints: [gatewayEndpoint('openai-responses'), gatewayEndpoint('openai-chat')],
+      credential: {
+        kind: 'apiKey',
+        required: false,
+        transports: [{
+          id: 'bearer',
+          protocols: ['openai-responses', 'openai-chat'],
+          uses: ['runtime'],
+          destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' },
+        }],
+      },
+      runtimeCredentialConfigured: true,
       model: { id: 'gateway-model', name: 'Gateway model' },
     });
 
