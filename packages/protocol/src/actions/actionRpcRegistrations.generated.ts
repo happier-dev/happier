@@ -378,6 +378,8 @@ export function listActionSpecRpcRegistrations(): readonly ActionSpecRpcRegistra
     ["workflow.store.updates.check",{"mcpToolName":"workflow_store_updates_check","rpcMethod":"workflow.store.updates.check","voiceClientToolName":"workflow_store_updates_check"}],
     ["workflow.store.updates.apply",{"mcpToolName":"workflow_store_updates_apply","rpcMethod":"workflow.store.updates.apply","voiceClientToolName":"workflow_store_updates_apply"}],
     ["workflow.subjects.list",{"mcpToolName":"workflow_subjects_list","rpcMethod":"workflow.subjects.list","voiceClientToolName":"workflow_subjects_list"}],
+    ["workflow.run.locator_repair.search",{"mcpToolName":"workflow_run_locator_repair_search","rpcMethod":"workflow.run.locator_repair.search","voiceClientToolName":"workflow_run_locator_repair_search"}],
+    ["workflow.run.locator_repair.accept",{"mcpToolName":"workflow_run_locator_repair_accept","rpcMethod":"workflow.run.locator_repair.accept","voiceClientToolName":"workflow_run_locator_repair_accept"}],
     ["workflow.validate",{"mcpToolName":"workflow_validate","rpcMethod":"workflow.validate","voiceClientToolName":"workflow_validate"}],
     ["workflow.run.start",{"mcpToolName":"workflow_run_start","rpcMethod":"workflow.run.start","voiceClientToolName":"workflow_run_start"}],
     ["workflow.activity.list",{"mcpToolName":"workflow_activity_list","rpcMethod":"workflow.activity.list","voiceClientToolName":"workflow_activity_list"}],

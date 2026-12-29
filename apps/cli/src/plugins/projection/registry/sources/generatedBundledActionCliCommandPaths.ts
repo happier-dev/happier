@@ -917,6 +917,8 @@ export const BUNDLED_ACTION_CLI_COMMAND_PATHS: readonly ActionCliCommandPathDecl
   {"actionId":"workflow.store.updates.check","path":["workflow","store","updates","check"],"visibility":"canonical","pattern":["workflow","store","updates","check"]},
   {"actionId":"workflow.store.updates.apply","path":["workflow","store","updates","apply"],"visibility":"canonical","pattern":["workflow","store","updates","apply"]},
   {"actionId":"workflow.subjects.list","path":["workflow","subjects","list"],"visibility":"canonical","pattern":["workflow","subjects","list"]},
+  {"actionId":"workflow.run.locator_repair.search","path":["workflow","run","locator_repair","search"],"visibility":"canonical","pattern":["workflow","run","locator_repair","search"]},
+  {"actionId":"workflow.run.locator_repair.accept","path":["workflow","run","locator_repair","accept"],"visibility":"canonical","pattern":["workflow","run","locator_repair","accept"]},
   {"actionId":"workflow.validate","path":["workflow","validate"],"visibility":"canonical","pattern":["workflow","validate"]},
   {"actionId":"workflow.run.start","path":["workflow","run","start"],"visibility":"canonical","pattern":["workflow","run","start"]},
   {"actionId":"workflow.activity.list","path":["workflow","activity","list"],"visibility":"canonical","pattern":["workflow","activity","list"]},

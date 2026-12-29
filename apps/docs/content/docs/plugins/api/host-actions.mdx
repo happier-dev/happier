@@ -32684,6 +32684,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `yaml` (textarea): Workflow document YAML — Supply the full versioned Workflow document as YAML.
 - `metadata` (json): Metadata
 - `intendedTriggers` (json): Intended triggers
+- `locatorEdits` (json): Locator edits
 
 ## `workflow.discussion.round.project`
 
@@ -32940,6 +32941,37 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `triggerId` (text): Trigger id
 - `includeTriggerDispositions` (boolean): Include trigger dispositions
 - `machineId` (text): Machine id
+
+## `workflow.run.locator_repair.accept`
+
+**Accept replacement Browser locators** — Accept replacement Browser locators through the canonical workflow Action owner.
+
+- Safety: `danger`; side effect: `danger`.
+- Approval: `optional` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `rpc`, `api`.
+
+### Input guidance
+
+- `runId` (text, required): Run id
+- `occurrences` (text_list, required): Occurrences
+
+## `workflow.run.locator_repair.search`
+
+**Find replacement Browser locators** — Find replacement Browser locators through the canonical workflow Action owner.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `optional` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `rpc`, `api`.
+
+### Input guidance
+
+- `runId` (text, required): Run id
+- `occurrences` (text_list, required): Occurrences
+- `previousSearchRunId` (text): Previous search run id
 
 ## `workflow.run.pause`
 

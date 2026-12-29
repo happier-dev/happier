@@ -2036,7 +2036,7 @@ export const BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION: Readonly<Record<string, Re
     "key": "plugin.scmAzureDevops.description"
   },
   "displayName": {
-    "fallback": "Azure DevOps SCM hosting provider",
+    "fallback": "Azure DevOps",
     "key": "plugin.scmAzureDevops.name"
   }
 }),
@@ -2046,7 +2046,7 @@ export const BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION: Readonly<Record<string, Re
     "key": "plugin.scmBitbucket.description"
   },
   "displayName": {
-    "fallback": "Bitbucket SCM hosting provider",
+    "fallback": "Bitbucket",
     "key": "plugin.scmBitbucket.name"
   }
 }),
@@ -2066,7 +2066,7 @@ export const BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION: Readonly<Record<string, Re
     "key": "plugin.scmGithub.description"
   },
   "displayName": {
-    "fallback": "GitHub SCM hosting provider",
+    "fallback": "GitHub",
     "key": "plugin.scmGithub.name"
   }
 }),
