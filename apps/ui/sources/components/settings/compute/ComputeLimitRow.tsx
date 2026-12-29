@@ -4,8 +4,11 @@ import { StyleSheet } from 'react-native-unistyles';
 
 import { SCHEMA_FIELD_INPUT_STYLE, SchemaFieldRow, SchemaFieldStatusLine, SchemaFieldValueSlot } from '@/components/settings/schemaFields/SchemaFieldRow';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { Item } from '@/components/ui/lists/Item';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
+
+import { formatComputeHours, formatComputeUsd } from './computePresentation';
 
 /** `count` starts at 1; an amount and hours may also be 0. */
 type LimitKind = 'count' | 'usd' | 'hours';
@@ -27,6 +30,8 @@ export const ComputeLimitRow = React.memo(function ComputeLimitRow(props: Readon
   kind: LimitKind;
   value: number | undefined;
   disabled: boolean;
+  /** Somebody else's to change: what it is, never a field that refuses. */
+  readOnly?: boolean;
   /** Saves the value (null: none) and answers why it was refused, if it was. */
   onCommit: (value: number | null) => Promise<string | null>;
   placeholder?: string;
@@ -68,6 +73,10 @@ export const ComputeLimitRow = React.memo(function ComputeLimitRow(props: Readon
       if (refusal === null) setDraft((current) => current && { ...current, over: value });
     } finally { saving.current = undefined; }
   };
+  if (props.readOnly) {
+    return <Item testID={props.testID} mode="info" title={props.title} showChevron={false} detail={props.value === undefined ? placeholder
+      : props.kind === 'usd' ? formatComputeUsd(props.value) : formatComputeHours(props.value)} />;
+  }
   const input = (
     <SchemaFieldValueSlot kind="number">
       <FieldTextInput

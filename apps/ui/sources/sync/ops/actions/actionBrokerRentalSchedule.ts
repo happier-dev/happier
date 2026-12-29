@@ -7,10 +7,10 @@ import {
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { BrokerRentalStartV1Schema } from '@happier-dev/protocol/broker/brokerRentalStartV1';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/acquireActionIdV1';
-import { BrokerHomeComputeTermsV1Schema, type CloudComputerOfferV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import type { CloudComputerOfferV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import type { WorkflowBrokerRentalArmReferenceV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerArmReferenceV1';
-import { PRIVATE_PROVISION_BROKER_MAX_LEASE_SECONDS_V1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 
+import { readBrokerRentalRunTerms } from '@/sync/domains/machines/brokerRentalRunTerms';
 import { bindUiBrokerAccountCustody, connectedAccountBrokerFailure } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
 
 import type { SelectedBrokerEntry } from './actionAccountAutomationArming';
@@ -52,17 +52,11 @@ export function prepareBrokerRentalSchedule(
             const { triggerId, trigger, withdrawalPublicKey, triggerRevision } = reviewed;
             const revision = AutomationTriggerRevisionSchema.safeParse(triggerRevision);
             if (!revision.success || !trigger.enabled || !bound.pin.rentalReceiptPublicKey) return null;
-            const entries: SelectedBrokerEntry[] = [];
-            const candidates: { providerId: string; entryDigest: string }[] = [];
-            let durationMs = PRIVATE_PROVISION_BROKER_MAX_LEASE_SECONDS_V1 * 1000;
-            for (const { providerId, entryDigest, signedTerms } of providers) {
-                if (!signedTerms || !entryDigest) break;
-                const terms = BrokerHomeComputeTermsV1Schema.safeParse(signedTerms.entry.settings.rental);
-                if (!terms.success || terms.data.provider.id !== providerId) return null;
-                if (terms.data.maxRunMs !== undefined) durationMs = Math.min(durationMs, terms.data.maxRunMs);
-                entries.push({ entryDigest, signedEntry: signedTerms });
-                candidates.push({ providerId, entryDigest });
-            }
+            const terms = readBrokerRentalRunTerms(providers);
+            if (!terms) return null;
+            const { durationMs } = terms;
+            const entries = terms.entries.map(({ entryDigest, signedEntry }): SelectedBrokerEntry => ({ entryDigest, signedEntry }));
+            const candidates = terms.entries.map(({ providerId, entryDigest }) => ({ providerId, entryDigest }));
             const request = BrokerRentalStartV1Schema.safeParse({
                 kind: 'rental-start', entries: candidates, renterSigningPublicKey, renterEncryptionPublicKey, withdrawalPublicKey, funding,
                 home, sealedOperand, retention: { kind: 'scheduled-run', durationMs },

@@ -173,6 +173,7 @@ installAutomationScreensCommonModuleMocks({
             if (key === 'automations.detail.cancelRunConfirmTitle') return 'Cancel Run?';
             if (key === 'automations.detail.cancelRunConfirmMessage') return 'This stops the Run when possible.';
             if (key === 'automations.detail.cancelRunConfirmButton') return 'Cancel Run';
+            if (key === 'cloudComputers.runComputerKeptUntil') return `Kept until ${String(params?.time ?? '')}`;
             return key;
         },
     },
@@ -1532,6 +1533,37 @@ describe('canonical Run page occurrence target', () => {
         }
         await screen.update(<WorkflowOccurrenceRunDetails target={target} serverId={runHome} active managedRunState="running" />);
         expect(screen.findByTestId('automation-run-open-preset')).toBeNull();
+    });
+
+    it.each([
+        ['finished', 'succeeded', {}, 60_000, true],
+        ['still running', 'running', {}, 60_000, false],
+        ['finished, its computer gone', 'succeeded', { allocation: 'confirmed-absent' }, 60_000, false],
+        ['finished, its computer being deleted', 'succeeded', { desired: 'delete' }, 60_000, false],
+        ['finished, its time over', 'succeeded', {}, -60_000, false],
+        ['finished on an ordinary computer', 'succeeded', {}, null, false],
+    ] as const)('says until when the computer made for a Run stays, and leads to it (%s)', async (_name, managedRunState, facts, endsIn, isSaid) => {
+        const { answerHomeProvidedComputer } = await import('@/dev/testkit/fixtures/homeProvidedComputerFixture');
+        const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
+        const homeId = getServerProfileById(serverId)!.serverIdentityId!;
+        const read = answerHomeProvidedComputer({ homeId, custodianAccountId: 'account-a', enrollmentAccountId: 'account-a', ...facts });
+        harness.answer(serverId, '/v1/machines/managed/actions/list', { body: { machines: [read] } });
+        harness.answer(serverId, '/v1/machines/managed/actions/get', { body: { items: [{ managedId: read.machine.id, read }] } });
+        const brokerRentalEndsAt = endsIn === null ? undefined : Date.now() + endsIn;
+        harness.answer(serverId, DETAIL_PATH, { body: detail(run({}), { ...(brokerRentalEndsAt ? { brokerRentalEndsAt } : {}),
+            workflowRun: { recipeKind: 'workflow-v2', workflowRunId: 'run-1' } }) });
+        const { WorkflowOccurrenceRunDetails } = await import('./WorkflowOccurrenceRunContent');
+        const screen = await renderScreen(<WorkflowOccurrenceRunDetails target={{ kind: 'occurrence', automationId: 'a1', runId: 'run-1' }}
+            serverId={serverId} active managedRunState={managedRunState} managedRunMachineId="guest" />);
+        await waitForHomeGovernance(() => expect(screen.findAllByProps({ title: 'Cause' }).length).toBeGreaterThan(0));
+        if (!isSaid) {
+            await flushHookEffects();
+            return expect(screen.findByTestId('automation-run-computer')).toBeNull();
+        }
+        await waitForHomeGovernance(() => expect(screen.findByTestId('automation-run-computer')?.props.detail)
+            .toBe(`Kept until ${formatAsOfTime(brokerRentalEndsAt!)}`));
+        await screen.pressByTestIdAsync('automation-run-computer');
+        expect(routerPushSpy).toHaveBeenCalledWith(`/settings/machines/managed/cloud?serverId=${homeId}`);
     });
 
     it('reads the selected Event body only when its disclosure opens', async () => {

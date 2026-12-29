@@ -10010,6 +10010,7 @@ const zhHant: typeof en = {
         keyBody: '儲存在此 Home 的伺服器上，啟動電腦時需要用到。任何人都無法再讀取它。',
         keyBroker: '私有 Broker 使用自己的金鑰啟動電腦。請在那裡也新增或取代此提供者的金鑰。',
         brokerStoredKey: '金鑰儲存在此 Home 的私有 Broker 中。',
+        brokerKeyOwner: '只有連接它的人可以更換金鑰或變更上限。你可以連接自己的供應商。',
         takeOutProvider: ({ name }: { name: string }) => `停用 ${name}`,
         takeOut: '停用',
         takeOutBody: '新電腦將使用其他提供者。現有電腦會保留目前的連線。',

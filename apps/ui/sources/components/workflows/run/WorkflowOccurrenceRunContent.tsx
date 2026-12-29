@@ -23,6 +23,8 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { machinePresetCollectionHref } from '@/components/settings/machines/collection/machineCollectionModel';
+import { isManagedMachineGone } from '@/components/settings/machines/managed/managedMachineDeleteReview';
+import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { useMachinePreset } from '@/components/settings/machines/managed/useMachinePresets';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { buildServiceCheckHref } from '@/components/projects/deployments/deploymentNavigation';
@@ -36,6 +38,7 @@ import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { serverAccountScopedResourceKey, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useServerScopedMachine } from '@/sync/domains/state/storage';
+import { isTerminalWorkflowRunState } from '@/components/work/status/resolveWorkStatusTone';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { navigateWithBlurOnWeb } from '@/utils/platform/deferOnWeb';
@@ -576,6 +579,7 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
         ?? (run?.workflowRunState === undefined ? undefined : run.id);
     if (managedRunId !== undefined) return props.renderManagedRun({
         runId: managedRunId, occurrenceDetails: managed => <WorkflowOccurrenceRunFacts detail={detail} active={props.active} managedRunState={managed.state}
+            managedRunMachineId={managed.machineId}
             showsPreset={runNamesItsPreset(managed)} />,
         conversationTrigger: detail.conversationTrigger,
     });
@@ -899,6 +903,17 @@ function RunPresetItem({ placement, serverId }: Readonly<{
         onPress={() => router.push(machinePresetCollectionHref({ serverId, presetId: preset.id }) as never)} /> : null;
 }
 
+/** Until when the computer made for this Run stays, and the way to it: its page deletes it earlier. Nothing once it is going or gone. */
+function RunComputerItem({ endsAt, machineId, serverId }: Readonly<{ endsAt: number; machineId: string; serverId: string }>): React.ReactElement | null {
+    const router = useRouter();
+    const homes = React.useMemo(() => [serverId], [serverId]);
+    const machine = useManagedMachineInventory(homes, undefined, undefined, false, machineId).machinesByEnrolledMachineIdByServerId[serverId]?.[machineId];
+    if (!machine || isManagedMachineGone(machine) || machine.desired === 'delete') return null;
+    return <Item testID="automation-run-computer" title={t('cloudComputers.runComputer')}
+        detail={t('cloudComputers.runComputerKeptUntil', { time: formatOccurrenceTime(endsAt, t('automations.detail.unknownDate')) })}
+        onPress={() => router.push(`/settings/machines/managed/${encodeURIComponent(machine.id)}?serverId=${encodeURIComponent(serverId)}` as never)} />;
+}
+
 function SkippedAttentionSourceItem({ sessionId, serverId }: Readonly<{ sessionId: string; serverId: string | null }>) {
     const router = useRouter();
     const address = React.useMemo(() => serverId ? { sessionId, serverId } : null, [sessionId, serverId]);
@@ -913,9 +928,11 @@ function SkippedAttentionSourceItem({ sessionId, serverId }: Readonly<{ sessionI
         subtitle={title ?? t('message.sessionReferenceUnavailable')} showChevron={Boolean(open)} onPress={open} />;
 }
 
-function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdmissionFacts, accountLifetime, active, conversationTrigger, showsPreset = false,
+function WorkflowOccurrenceCauseAndHistory({ run, computerEndsAt, managedRunMachineId, events: runHistory, includeAdmissionFacts, accountLifetime, active, conversationTrigger, showsPreset = false,
     managedRunState, failureMessage, retryHistory }: Readonly<{
     run: NonNullable<OccurrenceDetail['run']>;
+    /** Confirmed for a Run whose computer was rented for it alone. */
+    computerEndsAt?: number;
     conversationTrigger: OccurrenceDetail['conversationTrigger'];
     events: AutomationV3RunDetail['events'];
     includeAdmissionFacts?: boolean;
@@ -923,6 +940,7 @@ function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdm
     active: boolean;
     showsPreset?: boolean;
     managedRunState?: WorkflowRunSummaryV1['state'];
+    managedRunMachineId?: string | null;
     failureMessage?: string;
     retryHistory?: () => void;
 }>): React.ReactElement {
@@ -937,6 +955,8 @@ function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdm
         ? { automationId: run.automationId, cause: run.cause } : null;
     const sourceLabel = useWorkflowPluginEventSourceLabel(sourceReference, accountLifetime, active);
     const unknownDate = t('automations.detail.unknownDate');
+    const computerMachineId = managedRunMachineId ?? run.claimedByMachineId;
+    const isFinished = managedRunState === undefined ? run.finishedAt !== null : isTerminalWorkflowRunState(managedRunState);
     const occurrenceKey = run?.cause.kind === 'trigger' || run?.cause.kind === 'conversation'
         ? run.cause.occurrenceKey
         : null;
@@ -1003,6 +1023,8 @@ function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdm
                                 onPress={() => router.push(buildServiceCheckHref({ automationId: run.automationId,
                                     triggerId: homeCheckTriggerId, checkId: homeCheckTriggerId, serverId: accountLifetime?.scope.serverId }))} /> : null}
                             {presetPlacement && accountLifetime ? <RunPresetItem placement={presetPlacement} serverId={accountLifetime.scope.serverId} /> : null}
+                            {active && accountLifetime && isFinished && computerMachineId !== null && computerEndsAt !== undefined && computerEndsAt > Date.now()
+                                ? <RunComputerItem endsAt={computerEndsAt} machineId={computerMachineId} serverId={accountLifetime.scope.serverId} /> : null}
                             {triggerRetired ? (
                                 <Item
                                     testID="automation-run-trigger-retired"
@@ -1062,10 +1084,11 @@ function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdm
 }
 
 /** Delivery recovery and immutable provenance supplement the canonical managed Run body. */
-function WorkflowOccurrenceRunFacts({ detail, active, managedRunState, showsPreset }: Readonly<{
+function WorkflowOccurrenceRunFacts({ detail, active, managedRunState, managedRunMachineId, showsPreset }: Readonly<{
     detail: OccurrenceDetail;
     active: boolean;
     managedRunState?: WorkflowRunSummaryV1['state'];
+    managedRunMachineId?: string | null;
     showsPreset?: boolean;
 }>): React.ReactElement {
     const { run, currentDetail, loading, loadFailed, refresh, accountLifetime } = detail;
@@ -1096,7 +1119,8 @@ function WorkflowOccurrenceRunFacts({ detail, active, managedRunState, showsPres
             {run.replyHandoffState === 'none' ? null : <ItemGroup title={t('automations.detail.runMeta.replyHandoffTitle')}>
                 <WorkflowOccurrenceDeliveryItems detail={detail} />
             </ItemGroup>}
-            <WorkflowOccurrenceCauseAndHistory run={run} events={currentDetail?.detail.events ?? []} includeAdmissionFacts accountLifetime={detail.accountLifetime} active={active}
+            <WorkflowOccurrenceCauseAndHistory run={run} computerEndsAt={currentDetail?.detail.brokerRentalEndsAt} managedRunMachineId={managedRunMachineId}
+                events={currentDetail?.detail.events ?? []} includeAdmissionFacts accountLifetime={detail.accountLifetime} active={active}
                 conversationTrigger={detail.conversationTrigger} showsPreset={showsPreset} managedRunState={managedRunState}
                 failureMessage={detail.runProblem?.message}
                 {...(detail.historyLoadFailed ? { retryHistory: detail.refreshHistory } : {})} />
@@ -1115,9 +1139,11 @@ export function WorkflowOccurrenceRunDetails(props: Readonly<{
     serverId: string | null;
     active: boolean;
     managedRunState?: WorkflowRunSummaryV1['state'];
+    managedRunMachineId?: string | null;
     showsPreset?: boolean;
 }>): React.ReactElement {
     const detail = useWorkflowOccurrenceRunDetail(props);
     return <WorkflowOccurrenceRunFacts detail={detail} active={props.active} managedRunState={props.managedRunState}
+        managedRunMachineId={props.managedRunMachineId}
         showsPreset={props.showsPreset} />;
 }

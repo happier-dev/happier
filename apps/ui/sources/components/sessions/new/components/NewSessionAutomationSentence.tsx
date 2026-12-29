@@ -340,7 +340,8 @@ export function NewSessionAutomationSentence(props: Readonly<{
                         accessibilityLiveRegion="polite">{summary}</Text>
                     {!here && refusal === null && complete && controls?.presetPlacement
                         ? <><ScheduledPresetRule testID={`${testID}-scheduled-rule`} placement={controls.presetPlacement} />
-                            <WorkflowRunComputerLine testID={`${testID}-computer-cost`} placement={controls.presetPlacement} /></> : null}
+                            <WorkflowRunComputerLine testID={`${testID}-computer-cost`} placement={controls.presetPlacement}
+                                scheduled={when.kind !== 'event'} /></> : null}
                 </View>
             </View>
         </View>

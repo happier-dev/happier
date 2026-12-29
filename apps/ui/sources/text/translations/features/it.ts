@@ -10100,6 +10100,7 @@ const it: typeof en = {
         keyBody: 'Conservata sul server di questa Home, che ne ha bisogno per avviare i computer. Nessuno può rileggerla.',
         keyBroker: 'Un Broker privato avvia i computer con una propria chiave. Aggiungi o sostituisci la chiave di questo provider anche lì.',
         brokerStoredKey: 'La chiave è conservata nel Broker privato di questo Home.',
+        brokerKeyOwner: 'Solo chi lo ha collegato può sostituire la chiave o modificare i limiti. Puoi collegare un tuo provider.',
         takeOutProvider: ({ name }: { name: string }) => `Non usare più ${name}`,
         takeOut: 'Non usare più',
         takeOutBody: 'I nuovi computer useranno altri provider. I computer esistenti mantengono la connessione attuale.',

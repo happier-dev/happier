@@ -7,6 +7,7 @@ import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machin
 
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 import { accountDisplayProfileFixture, collectRenderedTestIds, renderScreen, standardCleanup, teamCapabilitiesFixture, teamMembershipFixture, teamSummaryFixture } from '@/dev/testkit';
+import { createBrokerRentalEntryFixture } from '@/dev/testkit/fixtures/brokerRentalOfferFixture';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createModalModuleMock } from '@/dev/testkit/mocks/modal';
@@ -195,6 +196,22 @@ describe('Team › Cloud computers', () => {
     await act(async () => { await footer.findByTestId('team-compute-key-save')?.props.onPress(); });
     expect(sent('providers/connect')).toEqual([]);
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it.each([['account-nora', true], ['account-lee', false]])('says who can replace a key the Broker keeps, and offers it to them alone (connected by %s)', async (signedBy, isOwn) => {
+    const entry = createBrokerRentalEntryFixture({ id: 'first', signedBy, terms: { machinesAtOnce: 3, standardHourUsd: 0.12, allowedSizes: ['small'] } });
+    const team = await openTeam({ read: { brokerRequired: true, providers: [{ ...provider('first', boat), entry }], choices: [{ ...boat, sizes: ['small', 'standard'] }] } });
+    const page = await renderScreen(<TeamComputeProviderScreen serverId={team.serverId} teamId="team-1" providerId="first" />);
+    await appears(page, 'team-compute-key');
+    expect(page.getTextContent().includes(t('homeGovernance.compute.brokerKeyOwner'))).toBe(!isOwn);
+    expect(page.findByTestId('team-compute-key-replace') !== null).toBe(isOwn);
+    // What only its signer can change is a value to everybody else, never a field that refuses.
+    expect(page.findAllByTestId('team-compute-at-once.input').length > 0).toBe(isOwn);
+    if (isOwn) return;
+    for (const [row, value] of [['at-once', '3'], ['hour-price', '$0.12'], ['spend-limit', t('homeGovernance.compute.noLimit')], ['sizes', 'machineSummary.sizeCpu(count=2)']] as const) {
+      expect(page.getTextContent(page.findByTestId(`team-compute-${row}`)!)).toContain(value);
+    }
+    expect(page.findAllByTestId('team-compute-sizes').every(node => !node.props.onPress)).toBe(true);
   });
 
   it('saves a member limit, keeps 0 apart from none, and clears it again', async () => {

@@ -9989,6 +9989,7 @@ const zhHans: typeof en = {
         keyBody: '保存在此 Home 的服务器上，启动电脑时需要用到。任何人都无法再读取它。',
         keyBroker: '私有 Broker 使用自己的密钥启动电脑。请在那里也添加或替换此提供商的密钥。',
         brokerStoredKey: '密钥保存在此 Home 的私有 Broker 中。',
+        brokerKeyOwner: '只有连接它的人可以更换密钥或更改上限。你可以连接自己的提供商。',
         takeOutProvider: ({ name }: { name: string }) => `停用 ${name}`,
         takeOut: '停用',
         takeOutBody: '新电脑将使用其他提供商。现有电脑会保留当前连接。',

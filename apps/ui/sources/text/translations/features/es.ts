@@ -9987,6 +9987,7 @@ const es: typeof en = {
         keyBody: 'Se guarda en el servidor de este Home, que la necesita para iniciar ordenadores. Nadie puede volver a leerla.',
         keyBroker: 'Un Broker privado inicia ordenadores con su propia clave. Añade o sustituye la clave de este proveedor también allí.',
         brokerStoredKey: 'La clave se guarda en el Broker privado de este Home.',
+        brokerKeyOwner: 'Solo quien lo conectó puede reemplazar la clave o cambiar los límites. Puedes conectar tu propio proveedor.',
         takeOutProvider: ({ name }: { name: string }) => `Dejar de usar ${name}`,
         takeOut: 'Dejar de usar',
         takeOutBody: 'Los ordenadores nuevos usarán otros proveedores. Los ordenadores existentes conservan su conexión actual.',

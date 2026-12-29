@@ -10092,6 +10092,7 @@ const ca: typeof en = {
         keyBody: 'Es desa al servidor d’aquesta Home, que la necessita per iniciar ordinadors. Ningú no la pot tornar a llegir.',
         keyBroker: 'Un Broker privat inicia ordinadors amb la seva pròpia clau. Afegeix o substitueix la clau d’aquest proveïdor també allà.',
         brokerStoredKey: 'La clau es desa al Broker privat d’aquest Home.',
+        brokerKeyOwner: 'Només qui l’ha connectat pot substituir la clau o canviar els límits. Pots connectar el teu propi proveïdor.',
         takeOutProvider: ({ name }: { name: string }) => `Deixa d’utilitzar ${name}`,
         takeOut: 'Deixa d’utilitzar',
         takeOutBody: 'Els ordinadors nous faran servir altres proveïdors. Els ordinadors existents conserven la connexió actual.',

@@ -10049,6 +10049,7 @@ const ja: typeof en = {
         keyBody: 'コンピューターの起動に必要なため、このホームのサーバーに保存されます。誰も読み出せません。',
         keyBroker: 'プライベート Broker は独自のキーでコンピューターを起動します。このプロバイダーのキーは Broker 側でも追加または置き換えてください。',
         brokerStoredKey: 'キーはこの Home のプライベート Broker に保存されています。',
+        brokerKeyOwner: 'キーの差し替えと上限の変更ができるのは、接続した本人だけです。自分のプロバイダーを接続することもできます。',
         takeOutProvider: ({ name }: { name: string }) => `${name} の使用をやめる`,
         takeOut: '使用をやめる',
         takeOutBody: '新しいコンピューターは他のプロバイダーを使います。既存のコンピューターは現在の接続を維持します。',

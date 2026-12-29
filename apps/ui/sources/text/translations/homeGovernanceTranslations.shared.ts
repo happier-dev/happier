@@ -1144,6 +1144,7 @@ export const en = {
         keyBody: 'Stored on this Home’s server, which needs it to start computers. Nobody can read it back.',
         keyBroker: 'A private Broker starts computers with its own key. Add or replace this provider’s key there too.',
         brokerStoredKey: 'The key is stored in this Home’s private Broker.',
+        brokerKeyOwner: 'Only the person who connected it can replace the key or change the limits. You can connect your own provider.',
         keyStored: 'Stored',
         replaceKey: 'Replace',
         lastStart: 'Last start',

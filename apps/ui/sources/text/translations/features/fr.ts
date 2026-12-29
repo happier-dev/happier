@@ -10125,6 +10125,7 @@ const fr: typeof en = {
         keyBody: 'Conservée sur le serveur de ce Home, qui en a besoin pour démarrer des ordinateurs. Personne ne peut la relire.',
         keyBroker: 'Un Broker privé démarre des ordinateurs avec sa propre clé. Ajoute ou remplace la clé de ce fournisseur là-bas aussi.',
         brokerStoredKey: 'La clé est conservée dans le Broker privé de ce Home.',
+        brokerKeyOwner: 'Seule la personne qui l’a connecté peut remplacer la clé ou modifier les limites. Vous pouvez connecter votre propre fournisseur.',
         takeOutProvider: ({ name }: { name: string }) => `Ne plus utiliser ${name}`,
         takeOut: 'Ne plus utiliser',
         takeOutBody: 'Les nouveaux ordinateurs utiliseront d’autres fournisseurs. Les ordinateurs existants gardent leur connexion actuelle.',

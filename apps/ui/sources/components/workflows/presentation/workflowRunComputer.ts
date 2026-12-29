@@ -1,10 +1,15 @@
 import type { ManagedCost } from '@happier-dev/protocol/machines/managed/configurationPresentation';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { SANDBOX_MILLICREDITS_PER_STANDARD_HOUR } from '@happier-dev/protocol/plans/accountPlanV1';
+import { HOSTED_COMPUTE_SIZES } from '@happier-dev/protocol/plans/hostedComputeSizes';
 import { readSessionPlacementProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import type { WorkflowAcceptedWorkspaceTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 
-import type { WorkflowRunEndEffect } from '@/components/settings/machines/managed/managedRetentionPresentation';
+import { cloudComputerFromTeamProvider, findCloudComputerSource, formatCloudComputerHours, type CloudComputerFunding } from '@/components/settings/machines/managed/cloudComputerPresentation';
+import { formatRetentionDuration, type WorkflowRunEndEffect } from '@/components/settings/machines/managed/managedRetentionPresentation';
 import { presentManagedCost } from '@/components/ui/presentation/providerCostPresentation';
+import type { CloudComputerOffer } from '@/sync/api/machines/cloudComputerOfferApi';
+import { readBrokerRentalRunTerms } from '@/sync/domains/machines/brokerRentalRunTerms';
 import { workflowCloudProject, type WorkflowAuthoringTarget, type WorkflowPoolProject, type WorkflowPresetPlacement } from '@/sync/domains/workflows/workflowProjectTarget';
 import { t } from '@/text';
 
@@ -44,4 +49,23 @@ export function describeWorkflowRunComputer(input: Readonly<{
       : payer.provider ? [t('cloudComputers.billedBy', { provider: payer.provider })] : [];
   return [price ? t('cloudComputers.eachRunMakesPriced', { price: `${price.value} ${price.unit}` }) : t('cloudComputers.eachRunMakes'),
     ...input.size, ...paid, ...(input.effect === 'keep' ? [t('cloudComputers.staysAfterRun')] : [])].join(' · ');
+}
+
+const HOUR_MS = 3_600_000;
+
+/**
+ * How long the computer of a scheduled Run is kept and the hours it uses, both at most: the terms its save signs. The
+ * Home's own providers make it, whatever hours pay for it. Null where a value isn't known, and where the payer is named
+ * as the Team's own provider.
+ */
+export function describeScheduledRunComputerLimit(offer: CloudComputerOffer | null, funding: CloudComputerFunding): string | null {
+  if (!offer?.encrypted || offer.encryptedStartReady === false) return null;
+  const source = findCloudComputerSource(offer, funding);
+  if (!source || cloudComputerFromTeamProvider(source)) return null;
+  const terms = readBrokerRentalRunTerms((offer.providers ?? []).filter(provider => provider.sizes?.includes(funding.size)));
+  if (!terms?.entries.length) return null;
+  // Up to the next tenth shown, past the noise of the multiplication: never fewer than it can use.
+  const tenths = Math.ceil(Number((terms.durationMs / HOUR_MS * HOSTED_COMPUTE_SIZES[funding.size].multiplier * 10).toFixed(6)));
+  return t('cloudComputers.runComputerKeptFor', { duration: formatRetentionDuration(terms.durationMs),
+    hours: formatCloudComputerHours(tenths * SANDBOX_MILLICREDITS_PER_STANDARD_HOUR / 10) });
 }

@@ -6,10 +6,11 @@ import { describeManagedCreation } from '@/components/settings/machines/managed/
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createBrokerRentalEntryFixture, createBrokerRentalOfferFixture } from '@/dev/testkit/fixtures/brokerRentalOfferFixture';
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { NewSessionAutomationSentence } from '@/components/sessions/new/components/NewSessionAutomationSentence';
-import { describeScheduledPresetRule } from '@/components/settings/machines/managed/managedRetentionPresentation';
+import { describeScheduledPresetRule, formatRetentionDuration } from '@/components/settings/machines/managed/managedRetentionPresentation';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -25,28 +26,39 @@ const push = vi.hoisted(() => vi.fn());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push } }).module);
 
 const homeId = 'srv_trigger_preset';
+// The installed App's own release record of its Home's Broker.
+const config = vi.hoisted(() => ({ pin: undefined as import('@/sync/runtime/appConfig').AppConfig['happierCloudBrokerPin'] }));
+vi.mock('@/sync/runtime/appConfig', async original => {
+    const module = await original<typeof import('@/sync/runtime/appConfig')>();
+    return { ...module, loadAppConfig: () => ({ ...module.loadAppConfig(), happierCloudBrokerPin: config.pin }) };
+});
 const provider = { pluginId: 'happier.machine.e2b', localId: 'e2b' };
 let homes: Awaited<ReturnType<typeof serveAccountHomes>> | undefined;
 afterEach(async () => {
     await standardCleanup();
     await homes?.dispose();
     homes = undefined;
+    config.pin = undefined;
     retireActiveServerAccountScopeLifetime();
     resetRuntimeFetch();
     invalidateAccountEncryptionModeCache();
 });
 
-const presetFixture = () => createPlainManagedMachinePresetFixture({ id: 'preset-one', homeId, revision: 1, name: 'B cloud',
+const presetFixture = (more: Partial<Parameters<typeof createPlainManagedMachinePresetFixture>[0]> = {}) => createPlainManagedMachinePresetFixture({ id: 'preset-one', homeId, revision: 1, name: 'B cloud',
     owner: { kind: 'account', accountId: 'owner' }, launch: { provider, schemaVersion: 1, name: 'B cloud', choices: {} },
-    retention: { kind: 'unused', afterMs: 3_600_000, effect: 'stop' } });
+    retention: { kind: 'unused', afterMs: 3_600_000, effect: 'stop' }, ...more });
 const placement = { kind: 'preset', homeId, presetId: 'preset-one' } as const;
 /** The Home serves the saved preset, and no computer made from it. */
-async function servePreset(preset = presetFixture()) {
+async function servePreset(preset = presetFixture(), rental?: ReturnType<typeof createBrokerRentalOfferFixture>) {
     homes = await serveAccountHomes({
-        homes: [{ key: 'a', serverUrl: 'https://trigger-preset.test', serverIdentityId: homeId, accountId: 'owner' }],
+        homes: [{ key: 'a', serverUrl: 'https://trigger-preset.test', serverIdentityId: homeId, accountId: 'owner',
+            ...(rental ? { accountMode: 'e2ee' as const } : {}) }],
         route: request => request.path === '/v1/machines/presets/get' ? Response.json({ kind: 'found', preset })
-            : request.path === '/v1/machines/managed/actions/list' ? Response.json({ machines: [] }) : undefined,
+            : request.path === '/v1/machines/managed/actions/list' ? Response.json({ machines: [] })
+                : rental && request.path.startsWith('/v1/machines/managed/cloud-computers') ? Response.json(rental) : undefined,
     });
+    if (rental) config.pin = { v: 1, homeId, homeOrigin: 'https://trigger-preset.test', brokerId: 'private-broker', proofLifetimeMs: 55_000,
+        wrappingKey: { keyId: 'key', publicKey: 'key' }, rentalReceiptPublicKey: 'key' } as never;
 }
 const shows = (screen: Awaited<ReturnType<typeof renderScreen>>, line: string) => waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(line));
 
@@ -165,6 +177,24 @@ it.each(['sentence', 'list'] as const)('says what each Run costs where a trigger
     await shows(screen, t('cloudComputers.eachRunMakes'));
     expect(screen.getTextContent()).toContain(t('cloudComputers.staysAfterRun'));
     expect(screen.getTextContent()).not.toContain(describeScheduledPresetRule(presetFixture(), ['suspend', 'delete']));
+});
+
+it.each([
+    ['a schedule', { kind: 'schedule', enabled: true, schedule: { kind: 'interval', everyMs: 3_600_000, timezone: null, scheduleExpr: null } }, true],
+    ['a session', { kind: 'sessionLifecycle', enabled: true, events: ['parentTurnCompleted'],
+        subject: { kind: 'session', serverId: 'srv_00000000000000000000000000000000', sessionId: 'session' }, policy: { kind: 'currentTurn', sourceTurnId: 'turn' } }, false],
+] as const)('says how long a Run\'s computer is kept and how many hours it uses at most where %s starts it (%#)', async (_name, trigger, isSaid) => {
+    await servePreset({ ...presetFixture({ launch: undefined, funding: { kind: 'home', size: 'small' } }), workflowRunEndEffect: 'keep' },
+        createBrokerRentalOfferFixture([createBrokerRentalEntryFixture({ id: 'boat', signedBy: 'operator' })]));
+    const draft = { updates: {}, removes: [], adds: [{ clientId: 'one', trigger }] } as unknown as React.ComponentProps<typeof WorkflowTriggerSection>['draft'];
+    const screen = await renderScreen(<WorkflowTriggerSection testIDPrefix="p" set={null}
+        accountLifetime={captureActiveServerAccountScopeLifetime()} draft={draft} onChangeDraft={vi.fn()}
+        status="ready" onRetry={vi.fn()} whereSummary={null} inputs={[]} whereTarget={{ directory: '~', sessionPlacement: placement }} />);
+    await waitForHomeGovernance(() => expect(homes!.requests.some(request => request.path.startsWith('/v1/machines/managed/cloud-computers'))).toBe(true));
+    await shows(screen, t('cloudComputers.yourHours'));
+    const line = t('cloudComputers.runComputerKeptFor', { duration: formatRetentionDuration(24 * 3_600_000), hours: '12' });
+    if (isSaid) return shows(screen, line);
+    expect(screen.findByTestId('p-trigger-computer-cost-limit')).toBeNull();
 });
 
 it('says the preset\'s rule in the composer\'s sheet for a scheduled new session, not for this session', async () => {

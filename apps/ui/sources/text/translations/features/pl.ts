@@ -10120,6 +10120,7 @@ const pl: typeof en = {
         keyBody: 'Przechowywany na serwerze tego Home, który potrzebuje go do uruchamiania komputerów. Nikt nie może go odczytać.',
         keyBroker: 'Prywatny Broker uruchamia komputery własnym kluczem. Dodaj lub zmień klucz tego dostawcy także tam.',
         brokerStoredKey: 'Klucz jest przechowywany w prywatnym Brokerze tego Home.',
+        brokerKeyOwner: 'Klucz i limity może zmienić tylko osoba, która podłączyła dostawcę. Możesz podłączyć własnego dostawcę.',
         takeOutProvider: ({ name }: { name: string }) => `Przestań używać ${name}`,
         takeOut: 'Przestań używać',
         takeOutBody: 'Nowe komputery będą korzystać z innych dostawców. Obecne komputery zachowają swoje połączenie.',

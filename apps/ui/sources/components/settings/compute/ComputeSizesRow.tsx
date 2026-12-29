@@ -6,6 +6,7 @@ import { cloudComputerSizeText } from '@/components/settings/machines/managed/ma
 import { SchemaFieldRow } from '@/components/settings/schemaFields/SchemaFieldRow';
 import { MultiSelectField, type MultiSelectCandidate } from '@/components/ui/forms/dropdown/MultiSelectField';
 import { renderValueFieldTrigger } from '@/components/ui/forms/ValueFieldSelect';
+import { Item } from '@/components/ui/lists/Item';
 import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
 
@@ -19,6 +20,8 @@ export const ComputeSizesRow = React.memo(function ComputeSizesRow(props: Readon
   offered: readonly HomeComputeSizeV1[];
   allowed: Sizes | undefined;
   disabled: boolean;
+  /** Somebody else's to change: which they are, never a choice that refuses. */
+  readOnly?: boolean;
   /** Saves the sizes; an empty list is every size. */
   onCommit: (sizes: Sizes) => Promise<void>;
 }>) {
@@ -37,6 +40,7 @@ export const ComputeSizesRow = React.memo(function ComputeSizesRow(props: Readon
     if (ids.includes(ALL_SIZES)) return onCommit([]);
     return onCommit(HomeComputeSizeV1Schema.options.filter((id) => ids.includes(id)));
   };
+  if (props.readOnly) return <Item testID={testID} mode="info" title={title} detail={names ? joinList(names) : label} showChevron={false} />;
   return (
     <SchemaFieldRow
       testID={testID}

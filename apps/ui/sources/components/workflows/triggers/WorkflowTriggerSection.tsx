@@ -337,6 +337,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             ? { ...row.trigger, displayLabel: seed.source.displayLabel } : row.trigger;
     };
     const hasSchedule = rows.some(row => row.schedule !== null);
+    const scheduledRuns = hasSchedule && rows.every(row => !row.enabled || row.schedule !== null);
     const definitionIds = React.useMemo(() => props.workflowDefinitionId ? [props.workflowDefinitionId] : [], [props.workflowDefinitionId]);
     const shared = useWorkflowDefinitionLibrary({ enabled: definitionIds.length > 0, definitionIds, accountLifetime: props.accountLifetime });
     const sharedTriggers = shared.definitions.flatMap(definition => definition.triggers.flatMap(trigger =>
@@ -838,6 +839,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                             ? <WorkflowTriggerRunsOnRow testIDPrefix={props.testIDPrefix} accountLifetime={props.accountLifetime}
                                 runsOn={runsOn} whereTarget={props.whereTarget} executionPlacement={props.set?.executionPlacement}
                                 copyOnceScheduleWarning
+                                scheduledRuns
                                 onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} /> : null}
                     </> };
             }),
@@ -852,7 +854,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     // The runs-on row says it where it is shown; without that row this is the only place that names what a trigger's Runs cost.
     const eachRunPlacement = rows.length > 0 ? readWorkflowRunPresetPlacement(runsOn) : null;
     const eachRunCost = eachRunPlacement ? <View style={styles.runsOn}>
-        <WorkflowRunComputerLine testID={`${props.testIDPrefix}-trigger-computer-cost`} placement={eachRunPlacement} /></View> : null;
+        <WorkflowRunComputerLine testID={`${props.testIDPrefix}-trigger-computer-cost`} placement={eachRunPlacement} scheduled={scheduledRuns} /></View> : null;
     if (props.presentation === 'sentence') {
         return (
             <View ref={scheduleAnchor} collapsable={false}>
@@ -865,6 +867,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     ? <WorkflowTriggerRunsOnRow testIDPrefix={props.testIDPrefix} accountLifetime={props.accountLifetime}
                         runsOn={runsOn} whereTarget={props.whereTarget} executionPlacement={props.set?.executionPlacement}
                         copyOnceScheduleWarning={hasSchedule}
+                        scheduledRuns={scheduledRuns}
                         onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} /> : eachRunCost)}
                 {rows.length > 0 ? <WorkflowTriggerSetInputs {...props} machineId={runsOn?.machineId ?? null} bringsSession={bringsSession} /> : null}
                 {rows.length > 0 ? testsRow : null}
@@ -897,6 +900,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                 <WorkflowTriggerRunsOnRow testIDPrefix={props.testIDPrefix} accountLifetime={props.accountLifetime}
                     runsOn={runsOn} whereTarget={props.whereTarget} executionPlacement={props.set?.executionPlacement}
                     copyOnceScheduleWarning={hasSchedule}
+                    scheduledRuns={scheduledRuns}
                     onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} />
             ) : eachRunCost)}
             {setStateCard ?? <WorkflowTriggerCustodyField testIDPrefix={props.testIDPrefix} custody={shownCustody} />}
@@ -1176,11 +1180,13 @@ function WorkflowTriggerRunsOnRow(props: Readonly<{
     whereTarget: WorkflowTriggerProjectV1 | null;
     executionPlacement?: WorkflowTriggerSetV1['executionPlacement'];
     copyOnceScheduleWarning?: boolean;
+    scheduledRuns?: boolean;
     onChange: (project: WorkflowRunsOnTargetV1) => void;
 }>) {
     return <TriggerRunsOnRow testID={`${props.testIDPrefix}-trigger-runs-on`} accountLifetime={props.accountLifetime}
         target={props.runsOn} executionPlacement={props.executionPlacement} presentation="value" description=""
         copyOnceScheduleWarning={props.copyOnceScheduleWarning}
+        scheduledRuns={props.scheduledRuns}
         onChange={props.onChange} onUseSame={props.whereTarget === null ? undefined : () => {
             if (props.whereTarget) props.onChange(props.whereTarget);
         }} />;

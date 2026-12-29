@@ -10101,6 +10101,7 @@ const de: typeof en = {
         keyBody: 'Liegt auf dem Server dieses Homes, der ihn zum Starten von Computern braucht. Niemand kann ihn wieder auslesen.',
         keyBroker: 'Ein privater Broker startet Computer mit seinem eigenen Schlüssel. Hinterlege oder ersetze den Schlüssel dieses Anbieters auch dort.',
         brokerStoredKey: 'Der Schlüssel liegt im privaten Broker dieses Homes.',
+        brokerKeyOwner: 'Nur wer ihn verbunden hat, kann den Schlüssel ersetzen oder die Limits ändern. Du kannst einen eigenen Anbieter verbinden.',
         takeOutProvider: ({ name }: { name: string }) => `${name} nicht mehr verwenden`,
         takeOut: 'Nicht mehr verwenden',
         takeOutBody: 'Neue Computer nutzen andere Anbieter. Vorhandene Computer behalten ihre aktuelle Verbindung.',

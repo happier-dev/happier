@@ -93,6 +93,8 @@ export function TriggerRunsOnRow(props: Readonly<{
     onUseSame?: () => void;
     cloudPlacement?: Readonly<{ selected: boolean; onChange: (selected: boolean) => void }>;
     copyOnceScheduleWarning?: boolean;
+    /** Schedules alone start these Runs. */
+    scheduledRuns?: boolean;
 }>): React.ReactElement {
     const { cloudPlacement } = props;
     if (props.executionPlacement === 'cloud') return <View style={[workflowEditorStyles.actionFieldRow, props.presentation === 'value' ? styles.valueRow : undefined]} testID={props.testID}>
@@ -171,7 +173,7 @@ function MachineTriggerRunsOnFields(props: Omit<React.ComponentProps<typeof Trig
     const target = props.target && !isWorkflowPoolProject(props.target) ? props.target : null;
     const poolNote = pool ? <TriggerPoolOnEncryptedAccount testID={props.testID} accountLifetime={props.accountLifetime} /> : null;
     const presetRule = target?.sessionPlacement?.kind === 'preset' ? <>
-        <WorkflowRunComputerLine testID={`${props.testID}-computer-cost`} placement={target.sessionPlacement} />
+        <WorkflowRunComputerLine testID={`${props.testID}-computer-cost`} placement={target.sessionPlacement} scheduled={props.scheduledRuns} />
         {props.copyOnceScheduleWarning ? <TriggerScheduledPresetRule testID={props.testID} placement={target.sessionPlacement} /> : null}
     </> : null;
     const machineLabel = useServerScopedMachineLabel(
