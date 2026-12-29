@@ -4,8 +4,9 @@ import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifac
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { getAcpCatalogSnapshot } from '@/sync/store/settings/acpCatalogSnapshot';
+import { readProviderCatalogConnection } from '@/sync/store/settings/providerCatalogSnapshot';
 import { PromptDocArtifactHeaderV1Schema, PromptDocBodyV1Schema } from '@happier-dev/protocol/prompts/library/promptDocV2';
-import { readRoleInlineInstructionsV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { PromptBundleArtifactHeaderV1Schema } from '@happier-dev/protocol/prompts/library/promptBundleShapeV1';
 import { readStoredRoleBodyV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/registries/registryActionIdsV1';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, materializeStoreItemCopyV1,
@@ -34,27 +35,37 @@ function comparisonText(kind: Kind, document: Readonly<{ header: unknown; body: 
     const binaryFiles = entries.flatMap(({ path, contentKind, contentBase64 }) => contentKind === 'utf8' ? [] : [
       joinHappierFacts(path, computeSha256HexDigest(decodeBase64(contentBase64)).slice(0, 12)),
     ]);
-    return [...files, binaryFiles.join('\n')].filter(Boolean).join('\n\n');
+    const { title } = PromptBundleArtifactHeaderV1Schema.parse(document.header);
+    const fileModes = entries.flatMap(({ path, unixMode }) => unixMode == null ? [] : [
+      joinHappierFacts(path, unixMode.toString(8).padStart(4, '0')),
+    ]);
+    return [title, ...files, binaryFiles.join('\n'), fileModes.join('\n')].filter(Boolean).join('\n\n');
   }
   if (kind === 'role') {
     const role = readStoredRoleBodyV1(document.body);
     if (role) {
-      const { engine } = role;
+      const { engine, instructions, runsAs } = role;
       let engineLabel = t('roles.settings.engineFollowsDefault');
       if (engine) {
         const catalog = getAcpCatalogSnapshot(scope)?.catalog;
         const entry = getResolvedBackendCatalogEntries({ enabledAgentIds: getEnabledAgentIds({ backendEnabledByTargetKey: undefined }),
           acpCatalogSnapshot: catalog }).find(candidate => candidate.backendTargetKey === resolveRoleEngineTargetKey(engine.agentTargetKey));
         const { model, effort } = describeRoleEngineChoice(entry?.agentId ?? null, engine, scope);
-        engineLabel = joinHappierFacts(entry?.title ?? t('roles.settings.engineUnavailable'), model, effort);
+        const connectionLabel = engine.providerConnectionId
+          ? readProviderCatalogConnection(scope, engine.providerConnectionId)?.displayName ?? engine.providerConnectionId : null;
+        engineLabel = joinHappierFacts(
+          entry?.title ?? joinHappierFacts(t('roles.settings.engineUnavailable'), engine.agentTargetKey),
+          model, effort, connectionLabel,
+        );
       }
       const switchLabel = (enabled: boolean) => t(enabled ? 'common.enabled' : 'common.disabled');
       return [
         role.name,
-        readRoleInlineInstructionsV1(role.instructions),
+        instructions.map(instruction => instruction.kind === 'inline' ? instruction.text : JSON.stringify(instruction, null, 2)).join('\n'),
         [
           joinHappierFacts(t('roles.settings.engineTitle'), engineLabel),
-          joinHappierFacts(t('roles.settings.runsAsTitle'), describeRoleRunsAs(role.runsAs.kind)),
+          joinHappierFacts(t('roles.settings.runsAsTitle'), describeRoleRunsAs(runsAs.kind),
+            runsAs.kind === 'background_run' ? runsAs.intent : null),
           joinHappierFacts(t('roles.settings.handsOffTitle'), switchLabel(role.workspaceWrites === 'deny')),
           joinHappierFacts(t('roles.settings.secondOpinionTitle'), t(role.secondOpinion === 'off'
             ? 'roles.settings.secondOpinionOff' : 'roles.settings.secondOpinionEncouraged')),

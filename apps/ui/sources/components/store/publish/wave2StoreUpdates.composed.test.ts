@@ -12,6 +12,7 @@ import { RegistryCopyLineageV1Schema, CommunityIndexPublishInputV1Schema,
     communityIndexListingUrlV1, evaluateStoreCopyUpdateV1,
     type CommunityIndexPublishInputV1, type Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries';
 import { buildRoleArtifactHeaderV1, type RoleArtifactV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { hashWave2StoreCopyContentV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { standardCleanup } from '@/dev/testkit';
@@ -300,6 +301,89 @@ it('uses the Role detail labels when comparing changed instructions and executio
     try {
         await expect(updateStoreCopy('role', next, round.copyId, round.recipientLifetime, 'Store item')).resolves.toBeNull();
         expect(opened).toHaveBeenCalledOnce();
+    } finally {
+        opened.mockRestore();
+        buttons.mockRestore();
+    }
+});
+
+it.each([
+    { edit: 'Skill title', oldFact: 'My release checklist', newFact: 'Release checklist', decision: 'cancel' },
+    { edit: 'Skill file mode', oldFact: '0755', newFact: '0644', decision: 'replace' },
+    { edit: 'Role execution intent', oldFact: 'review', newFact: 'task', decision: 'separate' },
+    { edit: 'Role Provider binding', oldFact: 'release-provider', newFact: 'GLM-4.7', decision: 'cancel' },
+] as const)('shows a $edit edit before the person chooses $decision', async ({ edit, oldFact, newFact, decision }) => {
+    const title = 'Release checklist';
+    const skillMarkdown = '---\nname: release-checklist\ndescription: Check a release.\n---\n\nCheck the release.';
+    const entries = [
+        { path: 'SKILL.md', contentKind: 'utf8' as const, contentBase64: encodeBase64(new TextEncoder().encode(skillMarkdown)) },
+        { path: 'check.sh', contentKind: 'utf8' as const, contentBase64: encodeBase64(new TextEncoder().encode('exit 0')), unixMode: 0o644 },
+    ];
+    const skill = { title, header: { v: 1, kind: 'prompt_bundle.v2', bundleSchemaId: 'skills.skill_md_v1', title },
+        body: JSON.stringify({ v: 1, entries, createdAtMs: 1, updatedAtMs: 1 }) };
+    const engine = { agentTargetKey: 'agent:claude', modelId: 'glm-4.7' };
+    const role: RoleArtifactV1 = { name: title, instructions: roleInstructionsFromTextV1('Check the release.'),
+        runsAs: { kind: 'background_run', intent: 'task' }, workspaceWrites: 'allow', secondOpinion: 'off', enabled: true,
+        ...(edit === 'Role Provider binding' ? { engine } : {}) };
+    const kind = edit === 'Skill title' || edit === 'Skill file mode' ? 'promptBundle' : 'role';
+    const publication = kind === 'role'
+        ? { title, header: buildRoleArtifactHeaderV1(role), body: JSON.stringify(role) }
+        : skill;
+    const round = await roundTrip(kind, publication);
+    const { copy } = await round.reopen();
+    const expectedRevision = { headerVersion: copy.headerVersion, bodyVersion: copy.bodyVersion };
+    const context = { surface: 'ui', authority: 'present_user' } as const;
+    if (kind === 'role') {
+        const editedRole: RoleArtifactV1 = edit === 'Role execution intent'
+            ? { ...role, runsAs: { kind: 'background_run', intent: 'review' } }
+            : { ...role, engine: { ...engine, providerConnectionId: ProviderConnectionIdSchema.parse(oldFact) } };
+        expect(await round.execute.confirmed('roles.update', { roleId: round.copyId, expectedRevision, role: editedRole },
+            context)).toMatchObject({ ok: true });
+    } else {
+        expect(await round.execute.confirmed('prompt_bundle.update', { artifactId: round.copyId, expectedRevision,
+            title: edit === 'Skill title' ? oldFact : title,
+            entries: edit === 'Skill file mode' ? entries.map(entry => entry.path === 'check.sh'
+                ? { ...entry, unixMode: 0o755 } : entry) : entries,
+        }, context)).toMatchObject({ ok: true });
+    }
+    const edited = await round.reopen();
+    const next = round.publishNext(publication);
+    const opened = vi.spyOn(Modal, 'show').mockImplementation(config => {
+        expect(config.props).toMatchObject({
+            oldText: expect.stringContaining(oldFact), newText: expect.stringContaining(newFact),
+        });
+        expect(config.props).not.toMatchObject({ newText: expect.stringContaining(oldFact) });
+        config.onRequestClose?.();
+        return 'comparison';
+    });
+    const buttons = vi.spyOn(Modal, 'alertAsync').mockImplementation(async (_title, _message, choices) => {
+        if (opened.mock.calls.length === 0) choices?.find(choice => choice.text === t('workflows.save.compare'))?.onPress?.();
+        else if (decision === 'replace') choices?.find(choice => choice.style === 'destructive')?.onPress?.();
+        else if (decision === 'separate') {
+            choices?.find(choice => choice.text === t('capabilities.store.community.listing.addSeparateCopy'))?.onPress?.();
+        }
+    });
+    try {
+        const updated = await updateStoreCopy(kind, next, round.copyId, round.recipientLifetime, title);
+        expect(opened).toHaveBeenCalledOnce();
+        const reopened = await round.reopen();
+        if (decision === 'replace') {
+            expect(updated).toBe(round.copyId);
+            expect(reopened.lineage.source).toEqual(next);
+            expect(JSON.parse(String(reopened.copy.body)).entries).toEqual(entries);
+        } else {
+            expect(reopened.lineage.source).toEqual(round.source);
+            expect(reopened.copy.rawHeader).toEqual(edited.copy.rawHeader);
+            expect(reopened.copy.body).toEqual(edited.copy.body);
+            if (decision === 'cancel') {
+                expect(updated).toBeNull();
+                expect(round.recipientArtifactIds()).toEqual([round.copyId]);
+            } else {
+                expect(updated).toEqual(expect.any(String));
+                expect(updated).not.toBe(round.copyId);
+                expect(round.recipientArtifactIds()).toEqual([round.copyId, updated]);
+            }
+        }
     } finally {
         opened.mockRestore();
         buttons.mockRestore();
