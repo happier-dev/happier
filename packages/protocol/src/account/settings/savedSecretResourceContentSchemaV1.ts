@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { BrokerEntrySuccessV1Schema, computeBrokerEntryDigestV1, SignedBrokerEntryV1Schema } from '../../broker/brokerJobV1.js';
+import { BrokerEntrySuccessV1Schema, computeBrokerEntryDigestV1, SignedBrokerEntryV1Schema } from '../../broker/brokerEntryV1.js';
 import { SavedSecretPasskeySourceV1Schema } from './savedSecretPasskeySourceV1.js';
 export { SavedSecretPasskeySourceV1Schema, type SavedSecretPasskeySourceV1 } from './savedSecretPasskeySourceV1.js';
 export { parseSavedSecretPasskeyImportV1, type SavedSecretPasskeyImportResultV1 } from './savedSecretPasskeyImportV1.js';
