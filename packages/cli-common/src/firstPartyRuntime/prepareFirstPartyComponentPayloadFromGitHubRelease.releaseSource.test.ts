@@ -188,7 +188,12 @@ describe('development first-party release mirror', () => {
     await writeFile(join(payloadRoot, process.platform === 'win32' ? 'happier-server.exe' : 'happier-server'), 'server');
     await installVersionedPayload({ ...target, versionId: '0.3.1', payloadRoot });
     let baseUrl = '';
+    let releaseLookups = 0;
     const server = http.createServer((req, res) => {
+      if (req.url?.includes('/releases/tags/') && ++releaseLookups > 1) {
+        res.writeHead(503).end();
+        return;
+      }
       if (!published) { res.writeHead(404).end(); return; }
       const os = process.platform === 'win32' ? 'windows' : process.platform;
       const checksums = `checksums-happier-server-v${published}.txt`;
@@ -214,6 +219,7 @@ describe('development first-party release mirror', () => {
       command: resolveInstalledLocalFirstPartyCommand(target)?.command,
       versionId: '0.3.1',
     });
+    if (published) expect(releaseLookups).toBe(1);
   });
 
   it('resolves through loopback without forwarding GitHub credentials and keeps official signature verification', async () => {
