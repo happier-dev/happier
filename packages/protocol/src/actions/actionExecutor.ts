@@ -4854,6 +4854,17 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (currentSessionScopeFailure) return classifyExecutionRunStartPreDispatchFailure(actionId, currentSessionScopeFailure);
       }
     }
+    if (!existingAdmission && !options?.approvalReplay && actionId === EXECUTION_RUN_START_ACTION_ID_V1 && deps.refuseAttachedAgentRunModel) {
+      const authored = readRecord(input);
+      const start = readRecord(admittedInput);
+      const modelId = start.intent === 'agent'
+        ? readNonEmptyString(readRecord(authored.modelSelection).modelId) ?? readNonEmptyString(authored.modelId) : undefined;
+      const sessionId = modelId && resolveExecutionRunScope(start, ctx);
+      if (sessionId && modelId) {
+        const refusal = await deps.refuseAttachedAgentRunModel(sessionId, modelId, ctx);
+        if (refusal) return classifyExecutionRunStartPreDispatchFailure(actionId, refusal);
+      }
+    }
     // Materialized Workflow writes need the same authenticated facts before
     // approval custody as native starts. Replay resolves current baseline and
     // policy while retaining the original host-admitted caller depth.

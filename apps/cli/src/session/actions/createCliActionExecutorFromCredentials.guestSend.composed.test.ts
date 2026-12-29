@@ -1,3 +1,5 @@
+import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_MODEL_CHOICE_BY_OWNER_V1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { installationRecipientAnswerFixture, installationXWingFixture, machineRowKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import axios, { AxiosError } from 'axios';
@@ -826,7 +828,7 @@ it.each([['plain', true], ['plain', false], ['e2ee', true], ['e2ee', false]] as 
       const key = await createResourceDataKey({ suite: 'legacy', purpose: 'session', credentials: { token, encryption: material }, mode });
       const ctx = key.mode === 'e2ee' ? { encryptionKey: key.dataKey, encryptionVariant: 'dataKey' as const } : null;
       const stored = (payload: object) => ctx ? { t: 'encrypted', c: encryptSessionPayload({ ctx, payload }) } : { t: 'plain', v: payload };
-      const sharedMetadata = { path: '', host: '', flavor: 'codex' };
+      const sharedMetadata = { v: 1, agentPresentation: { agentId: 'codex', modelId: 'session-model' } };
       const session = createSessionRecordFixture({ id: sessionId, active: running, encryptionMode: mode, dataEncryptionKey: key.dataEncryptionKey,
         share: { accessLevel: 'edit', canApprovePermissions: false },
         metadata: ctx ? encryptSessionPayload({ ctx, payload: sharedMetadata }) : JSON.stringify(sharedMetadata) });
@@ -882,6 +884,15 @@ it.each([['plain', true], ['plain', false], ['e2ee', true], ['e2ee', false]] as 
         actionCaller: { kind: 'session', sessionId: ownSessionId, starterDepth: 0, turnDepth: 0 },
         causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
         sessionInputSource: { sourceSessionId: ownSessionId, sourceTurnId: 'own-turn', via: 'action' } } as const;
+
+      const otherModel = await executor.execute(EXECUTION_RUN_START_ACTION_ID_V1, {
+        sessionId, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, instructions: 'Look',
+        permissionMode: 'default', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+        modelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'other-model', providerConnectionId: null },
+      }, agent);
+      expect(otherModel, JSON.stringify(otherModel)).toMatchObject({ ok: false, errorCode: SESSION_MODEL_CHOICE_BY_OWNER_V1,
+        details: { executionRunStart: { runCreation: 'noRunCreated' } } });
+      expect({ waiting, sourceCalls }).toEqual({ waiting: [], sourceCalls: [] });
 
       const later = await executor.execute('session.message.send', { sessionId, message: 'Question', reply: 'return', localId }, agent);
       expect.soft(later, JSON.stringify({ later, unexpected })).toMatchObject({ ok: false, errorCode: 'session_reply_return_unavailable', error: expect.stringContaining('"wait"') });

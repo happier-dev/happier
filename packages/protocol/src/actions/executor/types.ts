@@ -2258,6 +2258,11 @@ export type ActionExecutorDeps = Readonly<{
   }>) => Promise<ActionExecuteResult>;
 
   // Execution runs share one scope owner: an exact Session id or detached (`null`).
+  refuseAttachedAgentRunModel?: (
+    sessionId: string,
+    modelId: string,
+    context: ActionExecutorContext,
+  ) => Promise<ActionExecuteFailure | null>;
   /**
    * Exact-target capability proof for V2-only execution-run fields. Client
    * transports provide this before dispatch. V2-only requests fail closed

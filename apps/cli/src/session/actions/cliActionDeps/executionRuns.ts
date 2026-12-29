@@ -35,7 +35,7 @@ import type { SessionResumeRequestV1 } from '@happier-dev/protocol/sessions/cont
 import { hasResourceContentRoot } from '@/api/encryption/resourceDataKey';
 import type { cancelExecutionRunStream, ensureExecutionRun, ensureOrStartExecutionRun, executeExecutionRunAction, getExecutionRun, listExecutionRuns, readExecutionRunStream, startExecutionRun, startExecutionRunStream, stopExecutionRun, waitForExecutionRun } from '@/session/services/executionRuns';
 import type { normalizeExecutionRunWaitTimeoutMs } from '@/session/services/executionRunWaitTiming';
-import type { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { readEncryptedSessionSharedMetadata, readSessionPresentationContentFromMaterial, type tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
 import type { callExactMachineRpc, callMachineRpc, readMachineRpcRequestDisposition } from '@/session/transport/rpc/machineRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -45,6 +45,8 @@ import type { ExecutionRunStartRequest } from '@happier-dev/protocol/execution/r
 import { readBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { isSessionMachineNotSharedV1, readSessionAccessProjectionRoleV1, refuseSessionMachineNotSharedV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { SESSION_MODEL_CHOICE_BY_OWNER_MESSAGE_V1, SESSION_MODEL_CHOICE_BY_OWNER_V1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
+import { SessionSharedAgentPresentationV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { createPersonalSessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { describeWorkflowStepProviderRefusalV1, listWorkflowRunLentAccountsV1, readBackgroundRunAccountsV1, selectRunStartEnvironmentV1, selectWorkflowStepProviderV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { isScopedDetachedRunBindingV1, isScopedReviewStartBindingV1, startsEncryptedForeignRunV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -82,7 +84,7 @@ export async function ensureOrStartThroughStart(start: NonNullable<ActionExecuto
     ? { ...started, data: { ...started.data, created: true } } : { ...started, created: true };
 }
 
-export type CliExecutionRunActionDeps = Pick<ActionExecutorDeps, "executionRunCheckProtocolV2" | "executionRunStart" | "executionRunList" | "executionRunGet" | "detachedExecutionRunSend" | "detachedSessionDelete" | "executionRunEnsure" | "executionRunEnsureOrStart" | "executionRunStreamStart" | "executionRunStreamRead" | "executionRunStreamCancel" | "executionRunCancelTurn" | "executionRunStop" | "executionRunAction" | "executionRunPermissionRespond" | "executionRunWait"> & Required<Pick<ActionExecutorDeps, 'executionRunStart' | 'executionRunList' | 'executionRunGet' | 'detachedExecutionRunSend' | 'executionRunWait'>>;
+export type CliExecutionRunActionDeps = Pick<ActionExecutorDeps, "refuseAttachedAgentRunModel" | "executionRunCheckProtocolV2" | "executionRunStart" | "executionRunList" | "executionRunGet" | "detachedExecutionRunSend" | "detachedSessionDelete" | "executionRunEnsure" | "executionRunEnsureOrStart" | "executionRunStreamStart" | "executionRunStreamRead" | "executionRunStreamCancel" | "executionRunCancelTurn" | "executionRunStop" | "executionRunAction" | "executionRunPermissionRespond" | "executionRunWait"> & Required<Pick<ActionExecutorDeps, 'executionRunStart' | 'executionRunList' | 'executionRunGet' | 'detachedExecutionRunSend' | 'executionRunWait'>>;
 export type CliExecutionRunHost = Readonly<{
   sessionRpcAuthority: import('@/session/transport/cliActionTransport').CliSessionActionTransport['sessionRpcAuthority'];
   readActionAutomationPort?: () => ActionExecutorDeps['actionAutomations'];
@@ -953,6 +955,17 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         ...(context.signal ? { signal: context.signal } : {}),
         ...(context.actionRequestId ? { requestId: context.actionRequestId } : {}),
       }));
+    },
+    refuseAttachedAgentRunModel: async (sessionId, modelId, context) => {
+      const session = await resolveTransportForSession(sessionId, context.signal, { context, actionId: EXECUTION_RUN_START_ACTION_ID_V1 });
+      if (!session.ok || readSessionAccessProjectionRoleV1(session.rawSession) !== 'recipient') return null;
+      const { rawSession } = session;
+      const presentation = session.presentation ?? (session.mode === 'plain'
+        ? readSessionPresentationContentFromMaterial({ rawSession, material: { mode: 'plain' } })
+        : readEncryptedSessionSharedMetadata({ rawSession, ctx: session.ctx }));
+      const selected = SessionSharedAgentPresentationV1Schema.safeParse(presentation.metadata?.agentPresentation);
+      return selected.success && selected.data.modelId && selected.data.modelId !== modelId
+        ? executionRunActionFailure(SESSION_MODEL_CHOICE_BY_OWNER_V1, SESSION_MODEL_CHOICE_BY_OWNER_MESSAGE_V1) : null;
     },
     executionRunCheckProtocolV2: async (sessionId, requirement, opts) => {
       if (

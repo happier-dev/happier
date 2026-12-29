@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SESSION_OPEN_REQUEST_V1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
-import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { startSessionCommandHome } from './sessionCommandHome.testkit';
+import { SESSION_MODEL_CHOICE_BY_OWNER_V1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { executionRunsCapability } from '@/capabilities/registry/toolExecutionRuns';
+import { SESSION_MACHINE_ID, startSessionCommandHome } from './sessionCommandHome.testkit';
 
 const { mockIo } = vi.hoisted(() => ({ mockIo: vi.fn() }));
 vi.mock('socket.io-client', () => ({ io: mockIo }));
@@ -10,23 +12,55 @@ type Home = Awaited<ReturnType<typeof startSessionCommandHome>>;
 
 describe('happier session run start (plaintext integration)', () => {
   const sessionId = 'sess_integration_run_start_plain_123';
+  const agentRun = ['run', 'start', sessionId, '--intent', 'agent', '--agent', 'agent:claude', '--instructions', 'Ask the Session Agent'];
+  const metadata = { agentPresentation: { agentId: 'claude', modelId: 'session-model' } };
   let home: Home;
   let recipientHome: Home | undefined;
 
   beforeEach(async () => {
     home = await startSessionCommandHome(mockIo, { sessionId, mode: 'plain', active: true,
-      answer: () => ({ runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' }) });
+      metadata, answer: ({ method }) => method === `${SESSION_MACHINE_ID}:${RPC_METHODS.CAPABILITIES_DESCRIBE}`
+        ? { protocolVersion: 1, capabilities: [{ ...executionRunsCapability.descriptor, protocol: { ...executionRunsCapability.descriptor.protocol, available: true } }] }
+        : { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' } });
   });
   afterEach(async () => { await recipientHome?.stop(); recipientHome = undefined; await home.stop(); });
 
-  it('starts on the live Session for an editor with no computer access', async () => {
+  it.each(['delegate', 'agent'])('starts %s work without a model on the live Session for an editor with no computer access', async (intent) => {
     recipientHome = await startSessionCommandHome(mockIo, { sessionId, mode: 'plain', active: true,
       recipientAccess: 'edit', answer: () => ({ runId: 'run_shared', callId: 'call_shared', sidechainId: 'call_shared' }) });
-    const parsed = await recipientHome.run(['run', 'start', sessionId, '--intent', 'delegate', '--agent', 'agent:claude', '--instructions', 'Ask the Session Agent']);
+    const parsed = await recipientHome.run(['run', 'start', sessionId, '--intent', intent, '--agent', 'agent:claude', '--instructions', 'Ask the Session Agent']);
 
     expect(parsed, JSON.stringify(parsed)).toMatchObject({ ok: true, kind: 'session_run_start', data: { runId: 'run_shared' } });
     expect(recipientHome.calls).toEqual([{ method: `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`,
-      params: expect.objectContaining({ intent: 'delegate' }) }]);
+      params: expect.objectContaining({ intent }) }]);
+  });
+
+  it('refuses another model before asking a computer to start a shared Session Run', async () => {
+    recipientHome = await startSessionCommandHome(mockIo, { sessionId, mode: 'plain', active: true,
+      recipientAccess: 'edit', metadata, answer: () => undefined });
+    const parsed = await recipientHome.run([...agentRun, '--input-json', '{"modelId":"other-model"}']);
+
+    expect(parsed, JSON.stringify(parsed)).toMatchObject({ ok: false, error: {
+      code: SESSION_MODEL_CHOICE_BY_OWNER_V1, details: { executionRunStart: { runCreation: 'noRunCreated' } },
+    } });
+    expect(recipientHome.calls).toEqual([]);
+    expect(recipientHome.actionRequests).toEqual([]);
+  });
+
+  it('keeps the existing computer requirement when an editor names the Session model', async () => {
+    recipientHome = await startSessionCommandHome(mockIo, { sessionId, mode: 'plain', active: true,
+      recipientAccess: 'edit', metadata, answer: () => undefined });
+    const parsed = await recipientHome.run([...agentRun, '--input-json', '{"modelId":"session-model"}']);
+
+    expect(parsed, JSON.stringify(parsed)).toMatchObject({ ok: false, error: { code: 'execution_run_target_unavailable' } });
+  });
+
+  it('passes a different model through to the Session when its owner starts the Run', async () => {
+    const parsed = await home.run([...agentRun, '--input-json', '{"modelId":"other-model"}']);
+
+    expect(parsed, JSON.stringify(parsed)).toMatchObject({ ok: true, data: { runId: 'run_1' } });
+    expect(home.calls).toContainEqual({ method: `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`,
+      params: expect.objectContaining({ modelId: 'other-model' }) });
   });
 
   it('starts on an inactive Session for an editor with no computer access', async () => {
