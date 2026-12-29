@@ -8,7 +8,7 @@ describe('Kilo ACP runtime definition', () => {
       modelConfigOptionId: 'model',
       timeouts: expect.any(Object),
       toolNameInference: {
-        hintInputFields: ['tool_name', 'toolName', 'name', 'title', 'description'],
+        hintInputFields: ['tool_name', 'toolName', 'name', 'title'],
         investigationToolIdPatterns: ['task'],
         investigationToolKinds: ['task'],
       },

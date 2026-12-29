@@ -42,17 +42,20 @@ vi.mock('node:os', async importOriginal => {
 
 describe('createCodexSharedAppServer', () => {
   it('retains typed native exit evidence through the shared-server startup failure', () => {
+    const token = 'private-native-token';
     const error = new CodexSharedAppServerStartupError('process_exited', {
       termination: { observed: { kind: 'exit', exitCode: 1 }, requestedBy: { kind: 'none' } },
-      stdout: new Uint8Array(), stderr: new TextEncoder().encode('PRIVATE_STDERR /PRIVATE_SOCKET'),
+      stdout: new Uint8Array(), stderr: new TextEncoder().encode(`Native startup failed for /PRIVATE_SOCKET; Bearer ${token}`),
       stdoutTruncated: false, stderrTruncated: false,
     });
     const failure = createCodexAppServerTurnFailure({ phase: 'client_start', value: error });
     expect(failure).toMatchObject({
       code: 'agent_startup_transport_failed',
       startupFailure: { reason: 'process_exited', nativeExitCode: 1, stderrPresent: true },
+      details: { failureCause: { providerErrorMessage: expect.stringContaining('Native startup failed') } },
     });
-    expect(JSON.stringify(failure)).not.toContain('PRIVATE_');
+    expect(JSON.stringify(failure)).not.toContain('/PRIVATE_SOCKET');
+    expect(JSON.stringify(failure)).not.toContain(token);
   });
 
   beforeEach(async () => { osBoundary.home = await mkdtemp(join(tmpdir(), 'codex-startup-home-')); });
