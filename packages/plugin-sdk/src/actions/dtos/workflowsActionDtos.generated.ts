@@ -563,6 +563,7 @@ export type WorkflowsActionInputById = {
             };
         };
         trigger: ActionDtoShape_a16332918810d08d;
+        intervalStartsAt?: number | undefined;
         cloudDataView?: ActionDtoShape_b46d4188ce20d433;
         hostedDeliverySelection?: undefined | {
             binding: ActionDtoShape_c8ae8fee9e947472;

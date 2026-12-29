@@ -3182,7 +3182,9 @@
 | `./protocol` | `ProjectSetupConsentRequiredV1` | type | any |
 | `./protocol` | `ProtocolActionApprovalRequestCreatedResultSchema` | value | any |
 | `./protocol` | `ProtocolArrayOptions` | type | any |
+| `./protocol` | `ProtocolArtifactCreateOutputV1Schema` | value | any |
 | `./protocol` | `ProtocolArtifactGetOutputV1Schema` | value | any |
+| `./protocol` | `ProtocolArtifactListOutputV1Schema` | value | any |
 | `./protocol` | `ProtocolAutomationTriggerRevisionV1Schema` | value | any |
 | `./protocol` | `ProtocolCloudflareTunnelConnectorsPerMachineV1Schema` | value | any |
 | `./protocol` | `ProtocolCollectionContractRefV1` | type | any |
@@ -3245,6 +3247,7 @@
 | `./protocol` | `ProtocolUtf8StringOptions` | type | any |
 | `./protocol` | `ProtocolValidationError` | value | any |
 | `./protocol` | `ProtocolValidationIssue` | type | any |
+| `./protocol` | `ProtocolWidgetItemAddOutputV1Schema` | value | any |
 | `./protocol` | `ProtocolWorkspaceAddressV1Schema` | value | any |
 | `./protocol` | `ProtocolWorkspaceExecutionConfigAddressV1Schema` | value | any |
 | `./protocol` | `ProtocolWorkspaceWorkerPreferenceMutationResultV1Schema` | value | any |
