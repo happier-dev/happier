@@ -509,6 +509,7 @@ describe('accepted Project Service declaration starter', () => {
         const result = await h.routes.startTarget!({ ...h.request, expectedEffectDigest: review.reviewedEffectDigest }, h.ingress, h.context);
         expect(result).toMatchObject({ status: 'failed', reasonCode: 'plugin_managed_service_establishment_failed',
             establishmentFailure: { cause: 'process_exited', exitCode, ...(lastStderrLine ? { lastStderrLine } : {}) } });
+        expect(result.establishmentFailure).not.toHaveProperty('afterReady');
         expect(h.operationRuntime.store.list({ accountId: 'owner', machineId: h.workspace.machineId }).items
             .find(item => item.actionId === 'localServices.launcher.start')).toMatchObject({ state: 'failed' });
         const [failed] = h.owner.listProjectServices();
@@ -516,6 +517,8 @@ describe('accepted Project Service declaration starter', () => {
             inventoryRegistry: createLocalServiceInventoryRegistry(), previewRegistry: createLocalServicePreviewRegistry() });
         const { targets } = await feed.getSnapshot();
         expect(targets).toEqual([expect.objectContaining({ serviceState: 'failed', actions: ['manage'] })]);
+        expect(targets[0]!.diagnostics?.some(diagnostic =>
+            diagnostic.establishmentFailure?.afterReady === true)).toBe(false);
         // What the App shows as the service's output is always a sentence or what it printed, never a bare code.
         expect(new Set(targets[0]!.diagnostics?.map(diagnostic => diagnostic.message?.trim()))).toEqual(new Set([output]));
         expect(resolveLocalServiceActionEligibility({ action: 'restart_managed', target: { kind: 'managed_service', handle: failed! },
@@ -630,7 +633,7 @@ describe('accepted Project Service declaration starter', () => {
             await fetch(`http://127.0.0.1:${port}/crash`).then(response => response.text());
             const crash = expect.arrayContaining([
                 expect.objectContaining({ code: 'plugin_managed_server_process_exited', message: expect.stringContaining('foreground service crashed'),
-                    establishmentFailure: { cause: 'process_exited', exitCode: 3 } }),
+                    establishmentFailure: { cause: 'process_exited', afterReady: true, exitCode: 3 } }),
             ]);
             await expect.poll(async () => (await readProjectAndSession()).map(target => target?.diagnostics)).toEqual([crash, crash]);
             for (const current of await readProjectAndSession()) {

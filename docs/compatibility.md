@@ -45,6 +45,15 @@ matching 0.3 Session hosts and Channels runtimes: an earlier strict reader
 rejects the added field and then shows no prompts in any channel until its
 computer restarts with the matching version. The prompts stay in Happier.
 
+## Recorded Project Service exits (unreleased 0.3)
+
+A Project Service launcher diagnostic can carry optional `afterReady: true`
+in its existing `establishmentFailure` evidence. That lets the App distinguish
+an established service's exit from a startup failure. Current readers accept
+older evidence without the field. Earlier strict development readers reject
+diagnostics carrying the field, so use matching 0.3 daemon, Home and App
+builds. No data migration is needed.
+
 ## Stopping listeners that close a terminal (unreleased 0.3)
 
 Local service inventory can name the closing terminal on a live listener. Use

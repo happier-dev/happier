@@ -11781,6 +11781,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 browserNotOpenHere: "此瀏覽器未在此裝置上開啟。請先在這裡開啟它，然後重試。",
                 previewUnavailableTitle: "無法預覽",
                 startFailedTitle: "服務未能啟動",
+                stoppedTitle: "服務已停止",
                 startFailed: "服務在就緒前已停止。",
                 namedStartFailed: ({ service }: { service: string }): string => `${service}在就緒前已停止。`,
                 previewFailed: ({ servicesActionOffered = false }: { servicesActionOffered?: boolean } = {}) => servicesActionOffered
@@ -11797,6 +11798,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
       portInUseSameProject: ({ port }: { port: number }) => `此專案已在使用連接埠 ${port}。請使用正在執行的服務或選擇其他連接埠。`,
       programLeftInBackground: '該命令將程式留在背景後就結束了，因此 Happier 停止了該程式。請在前景執行程式，不要加「&」。',
       processExit: ({ code }: { code: string }) => `服務已結束，代碼為 ${code}。重試前請查看詳細資料。`,
+      processSignal: ({ signal }: { signal: string }) => `服務因訊號 ${signal} 停止。`,
       portsUnavailable: 'Happier 無法為此工作區分配連接埠。請重試，或選擇新的連接埠。',
       openRunning: ({ service }: { service: string }) => `開啟執行中的 ${service}`,
       exitCode: ({ code }: { code: string }) => `結束代碼 ${code}`,

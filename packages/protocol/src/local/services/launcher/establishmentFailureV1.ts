@@ -2,10 +2,12 @@ import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { WorktreePortsUnavailableV1Schema } from '../../../workspaces/projectSetup/worktreePortsV1.js';
 import { z } from '../../../zodRuntimePolicy.js';
 
-/** Sanitized process evidence for the existing establishment-failure family. */
+/** Sanitized process evidence for managed service failures. */
 export const LocalServiceEstablishmentFailureV1Schema = lazyZodSchema(() => z.strictObject({
   /** `program_left_in_background`: the command ended and its program ran on without it, so Happier ended that too. */
   cause: z.enum(['process_exited', 'program_left_in_background', 'port_in_use', 'runtime_unavailable']),
+  /** Present on process exits the supervisor observed after establishing the service. */
+  afterReady: z.optional(z.literal(true)),
   reason: z.optional(WorktreePortsUnavailableV1Schema.shape.reason),
   causeCode: WorktreePortsUnavailableV1Schema.shape.causeCode,
   exitCode: z.optional(z.number().check(z.int())),

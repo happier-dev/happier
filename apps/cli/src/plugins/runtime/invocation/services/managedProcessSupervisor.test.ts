@@ -1030,9 +1030,20 @@ describe('createManagedServiceProcessSupervisorHost', () => {
                 }), { timeout: 10_000 });
                 await filesystemBoundary.writeFile(finish, '');
                 await vi.waitFor(() => expect(service.snapshot().state).toBe(expectedState));
-                expect(service.snapshot().diagnostics.some(diagnostic =>
-                    diagnostic.details && 'establishmentFailure' in diagnostic.details,
-                )).toBe(false);
+                const exit = service.snapshot().diagnostics.find(diagnostic =>
+                    diagnostic.code === 'plugin_managed_server_process_exited');
+                if (termination === 'signal') {
+                    // The launcher can report its own nonzero status instead of the child's signal.
+                    const failure = LocalServiceEstablishmentFailureV1Schema.parse(exit?.details?.establishmentFailure);
+                    expect(failure).toMatchObject({ cause: 'process_exited', afterReady: true });
+                    if (failure.exitCode === undefined) {
+                        expect(failure.signal).toBe('SIGTERM');
+                    } else {
+                        expect(failure.exitCode).not.toBe(0);
+                    }
+                } else {
+                    expect(exit).toBeUndefined();
+                }
             } finally {
                 await service.dispose();
             }

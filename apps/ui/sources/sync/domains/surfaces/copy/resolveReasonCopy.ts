@@ -1222,6 +1222,7 @@ export function resolveReasonCopy(input: Readonly<{
     kind: ReasonCopyKind;
     prerequisite?: LocalServiceNativePrerequisiteV1;
     establishmentFailure?: LocalServiceEstablishmentFailureV1;
+    startupFailureTitle?: string;
     machineName?: string;
     serviceName?: string;
     port?: number;
@@ -1246,7 +1247,11 @@ export function resolveReasonCopy(input: Readonly<{
         : input.kind === 'simulatorPreview' ? SIMULATOR_PREVIEW_TITLE_KEYS[rawCode as keyof typeof SIMULATOR_PREVIEW_TITLE_KEYS]
         : undefined;
     const startFailed = input.kind === 'localServiceAction' && rawCode === 'plugin_managed_service_establishment_failed';
-    const title = startFailed ? t('localServices.actions.failure.startFailedTitle') : frameTitleKey ? t(frameTitleKey) : resolveTitle(input.kind);
+    const failure = startFailed ? input.establishmentFailure : undefined;
+    const stoppedAfterReady = failure?.afterReady === true;
+    const title = stoppedAfterReady ? t('localServices.actions.failure.stoppedTitle')
+        : startFailed ? input.startupFailureTitle ?? t('localServices.actions.failure.startFailedTitle')
+        : frameTitleKey ? t(frameTitleKey) : resolveTitle(input.kind);
     const accountActivationRefused = input.kind === 'pluginRuntime' && input.executionTarget === 'account' && rawCode !== null
         && PLUGIN_RUNTIME_KEYS[rawCode as keyof typeof PLUGIN_RUNTIME_KEYS] === 'pluginSurfaces.originReason.activation_refused';
     const machineCause = input.kind === 'pluginRuntime' && rawCode === 'target_unavailable'
@@ -1255,8 +1260,6 @@ export function resolveReasonCopy(input: Readonly<{
         : machineCause ?? describeSavedContentAuthorshipRefusal(rawCode, input.details)
             ?? (rawCode ? resolveKnownMessage(input.kind, rawCode, input.servicesActionOffered) : null);
     const prerequisite = input.kind === 'localServiceAction' && rawCode === 'native_tool_unavailable' ? input.prerequisite : undefined;
-    const failure = input.kind === 'localServiceAction' && rawCode === 'plugin_managed_service_establishment_failed'
-        ? input.establishmentFailure : undefined;
     const serviceKey = input.kind === 'localServiceAction' && rawCode
         ? LOCAL_SERVICE_ACTION_KEYS[rawCode as keyof typeof LOCAL_SERVICE_ACTION_KEYS] : undefined;
     const stoppedService = serviceKey === 'localServices.actions.failure.serviceNotRunning';
@@ -1268,7 +1271,7 @@ export function resolveReasonCopy(input: Readonly<{
             : observation.code === 'ENOENT' ? 'localServices.inventory.scanCause.rootMissing'
             : 'localServices.inventory.scanCause.rootUnreadable', { path: observation.root })
         : failure?.cause === 'program_left_in_background' ? t('localServices.actions.failure.programLeftInBackground')
-        : startFailed && input.serviceName
+        : startFailed && !stoppedAfterReady && input.serviceName
         ? t('localServices.actions.failure.namedStartFailed', { service: input.serviceName })
         : (input.kind === 'browserFrame' || input.kind === 'browserStatus')
         && rawCode === 'destination_port_not_allowed' && input.port !== undefined
@@ -1281,8 +1284,10 @@ export function resolveReasonCopy(input: Readonly<{
         : prerequisite ? t(`localServices.actions.failure.docker.${prerequisite.cause}`, { machine: prerequisite.machineName })
         : failure?.cause === 'port_in_use' && failure.port !== undefined ? t(failure.sameProject
             ? 'localServices.actions.failure.portInUseSameProject' : 'localServices.actions.failure.portInUse', { port: failure.port })
+        : stoppedAfterReady && failure.signal ? t('localServices.actions.failure.processSignal', { signal: failure.signal })
         : failure?.exitCode !== undefined ? t('localServices.actions.failure.processExit', { code: String(failure.exitCode) })
         : failure?.cause === 'runtime_unavailable' ? t('localServices.actions.failure.portsUnavailable')
+        : stoppedAfterReady ? t('localServices.actions.failure.serviceNotRunning', { servicesActionOffered: input.servicesActionOffered })
         : startFailed ? t('localServices.actions.failure.startFailed')
         : known ?? resolveGenericMessage(input.kind, input.servicesActionOffered);
     const namedBody = input.kind === 'localServiceAction' && input.serviceName && !input.serviceNamedByTitle && !stoppedService && !startFailed

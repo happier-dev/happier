@@ -121,6 +121,16 @@ describe('LocalServiceLauncherSnapshotV1Schema', () => {
     }
   });
 
+  it.each([{ exitCode: 3 }, { afterReady: true, signal: 'SIGTERM' }])(
+    'retains typed process exit evidence in a launcher snapshot (%j)', termination => {
+      const target = { id: 'worker', source: 'managed_service', machineId: 'machine-a',
+        title: 'Worker', confidence: 'high', state: 'available', serviceState: 'failed', actions: ['manage'],
+        diagnostics: [{ code: 'plugin_managed_server_process_exited', severity: 'error', message: 'Worker crashed',
+          establishmentFailure: { cause: 'process_exited', ...termination } }] };
+      expect(LocalServiceLaunchTargetV1Schema.parse(target)).toEqual(target);
+    },
+  );
+
   it('retains the source-qualified declaration on a sessionless native service target', () => {
     const target = {
       id: 'declaration:workspace-a:web', source: 'managed_service', machineId: 'machine-a',

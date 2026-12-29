@@ -1344,8 +1344,9 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                 setUnhealthy('plugin_managed_server_process_exited', {
                     ...(observed.kind === 'failed' ? observed.diagnostic
                         : { details: { spawnFailure: classifySpawnFailure(undefined),
-                            ...(scope.kind === 'project' && snapshot.state !== 'starting' && !established
-                                ? { establishmentFailure: { cause: 'process_exited', ...processExitEvidence(observed) } }
+                            ...(scope.kind === 'project' && snapshot.state !== 'starting'
+                                ? { establishmentFailure: { cause: 'process_exited',
+                                    ...(established ? { afterReady: true } : {}), ...processExitEvidence(observed) } }
                                 : {}) } }),
                     ...(message ? { message } : {}),
                 });

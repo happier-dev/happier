@@ -1100,13 +1100,32 @@ describe('ServiceRowView', () => {
         expect(start).toHaveBeenCalledOnce();
     });
 
-    it('shows the exit code on the failed service even after its Start response has gone', async () => {
+    it.each([
+        [{ exitCode: 3 }, 'code 3'],
+        [{ signal: 'SIGTERM' }, 'SIGTERM'],
+    ])('shows why a previously running service stopped from the launcher snapshot alone (%j)', async (termination, reason) => {
+        const failed = projectRow(projectTarget({ state: 'available', serviceState: 'failed', actions: ['start', 'manage'],
+            diagnostics: [{ code: 'plugin_managed_server_process_exited', severity: 'error',
+                message: 'foreground service crashed',
+                establishmentFailure: { cause: 'process_exited', afterReady: true, ...termination } }] }));
+        const screen = await renderScreen(<ServiceRowView row={failed} onStartLauncherTarget={vi.fn()} testID="row" />);
+        expect(screen.findByTestId('row-status-failed')).toBeTruthy();
+        expect(screen.getTextContent()).toContain('Service stopped');
+        expect(screen.getTextContent()).toContain(reason);
+        expect(screen.getTextContent()).not.toMatch(/could(?:n’t| not) start|stopped before it was ready/i);
+        await pressTestInstanceAsync(screen.findByTestId('row-output-toggle'), 'row-output-toggle');
+        expect(screen.getTextContent()).toContain('foreground service crashed');
+    });
+
+    it('keeps the startup wording and exit code when a service dies before readiness', async () => {
         const failed = projectRow(projectTarget({ state: 'available', serviceState: 'failed', actions: ['start', 'manage'],
             diagnostics: [{ code: 'plugin_managed_server_process_exited', severity: 'error',
                 message: 'foreground service crashed', establishmentFailure: { cause: 'process_exited', exitCode: 3 } }] }));
         const { t } = await import('@/text');
         const screen = await renderScreen(<ServiceRowView row={failed} onStartLauncherTarget={vi.fn()} testID="row" />);
         expect(screen.findByTestId('row-status-failed')).toBeTruthy();
+        expect(screen.getTextContent()).toContain(t('localServices.actions.failureTitle.start', { service: 'jobs' }));
+        expect(screen.getTextContent()).toContain('stopped before it was ready');
         await pressTestInstanceAsync(screen.findByTestId('row-failure.details'), 'row-failure.details');
         expect(screen.getTextContent()).toContain(t('localServices.actions.failure.exitCode', { code: '3' }));
     });

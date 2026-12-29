@@ -151,6 +151,7 @@ export function readLocalServiceActionOutcome(result: unknown): LocalServiceActi
 type LocalServiceFailureDescriptionInput = LocalServiceFailureFacts & Readonly<{
     /** The title the failure is drawn under: when it already names the Service, the body does not repeat it. */
     title?: string;
+    startupFailureTitle?: string;
     serviceName?: string;
     serviceTarget?: LocalServiceLaunchTarget;
     servicesActionOffered?: boolean;
@@ -169,7 +170,7 @@ export function describeLocalServiceActionFailure(input: LocalServiceFailureDesc
     const copy = resolveReasonCopy({ reasonCode: input.reasonCode, kind: 'localServiceAction', serviceName: input.serviceName,
         serviceNamedByTitle: Boolean(input.serviceName && input.title?.includes(input.serviceName)),
         servicesActionOffered: input.servicesActionOffered, prerequisite: input.prerequisite,
-        establishmentFailure: input.establishmentFailure });
+        establishmentFailure: input.establishmentFailure, startupFailureTitle: input.startupFailureTitle });
     if (input.packageManagerVersion) {
         return { title: copy.title, body: projectPackageManagerRefusal(input.packageManagerVersion), details: [], refusal: true };
     }
@@ -253,12 +254,15 @@ type LocalServiceActionRunInput = Readonly<{
 export type LocalServiceStartFailurePresentation = ReturnType<typeof describeLocalServiceActionFailure>
     & Readonly<{ reasonCode: 'plugin_managed_service_establishment_failed'; establishmentFailure?: LocalServiceEstablishmentFailureV1 }>;
 
-export function describeLocalServiceStartFailure(target: LocalServiceLaunchTarget): LocalServiceStartFailurePresentation | null {
+export function describeLocalServiceStartFailure(
+    target: LocalServiceLaunchTarget,
+    startupFailureTitle?: string,
+): LocalServiceStartFailurePresentation | null {
     const failure = resolveLocalServiceStartFailure(target);
     if (!failure) return null;
     const { establishmentFailure } = failure;
     return { reasonCode: failure.reasonCode, ...(establishmentFailure ? { establishmentFailure } : {}), ...describeLocalServiceActionFailure({
-        reasonCode: failure.reasonCode, serviceName: failure.serviceName, serviceTarget: target, establishmentFailure,
+        reasonCode: failure.reasonCode, serviceName: failure.serviceName, serviceTarget: target, establishmentFailure, startupFailureTitle,
     }) };
 }
 

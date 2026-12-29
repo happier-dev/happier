@@ -13974,6 +13974,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
                 browserNotOpenHere: "Этот браузер не открыт на этом устройстве. Откройте его здесь и попробуйте ещё раз.",
                 previewUnavailableTitle: "Предпросмотр недоступен",
                 startFailedTitle: "Не удалось запустить сервис",
+                stoppedTitle: "Сервис остановился",
                 startFailed: "Сервис остановился до завершения запуска.",
                 namedStartFailed: ({ service }: { service: string }): string => `${service} остановился до завершения запуска.`,
                 previewFailed: ({ servicesActionOffered = false }: { servicesActionOffered?: boolean } = {}) => servicesActionOffered
@@ -13990,6 +13991,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       portInUseSameProject: ({ port }: { port: number }) => `Порт ${port} уже занят этим проектом. Используйте работающий сервис или выберите другой порт.`,
       programLeftInBackground: 'Команда завершилась и оставила свою программу в фоне, поэтому Happier её остановил. Запустите программу на переднем плане, без «&».',
       processExit: ({ code }: { code: string }) => `Сервис завершился с кодом ${code}. Перед повторной попыткой проверьте подробности.`,
+      processSignal: ({ signal }: { signal: string }) => `Сервис остановлен сигналом ${signal}.`,
       portsUnavailable: 'Happier не удалось назначить порты этому рабочему пространству. Попробуйте ещё раз или выберите новые порты.',
       openRunning: ({ service }: { service: string }) => `Открыть запущенный ${service}`,
       exitCode: ({ code }: { code: string }) => `Код завершения ${code}`,

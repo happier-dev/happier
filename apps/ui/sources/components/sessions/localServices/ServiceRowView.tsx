@@ -633,9 +633,9 @@ export function ServiceRowView(props: Readonly<{
     }, [canStart, handleStart, relocation.clear, retainedStart, row.title]);
     // The service's own record of why it failed: the row that was pressed is gone once the service moves to another group.
     const recordedFailure = React.useMemo((): LocalServiceActionFailure | null => {
-        const presented = operationActive ? null : describeLocalServiceStartFailure(row.target);
-        return presented?.establishmentFailure ? { ...presented, title: t('localServices.actions.failureTitle.start', { service: row.title }),
-            retry: canStart ? () => { void handleStart(); } : null } : null;
+        const presented = operationActive ? null : describeLocalServiceStartFailure(row.target,
+            t('localServices.actions.failureTitle.start', { service: row.title }));
+        return presented?.establishmentFailure ? { ...presented, retry: canStart ? () => { void handleStart(); } : null } : null;
     }, [canStart, handleStart, operationActive, row.target, row.title]);
     // A start that collided with this project's own running instance points at it instead of repeating itself.
     const failure = runner.failure ?? retainedFailure ?? recordedFailure;

@@ -15130,6 +15130,7 @@ const enLocalServices = {
       browserNotOpenHere: "This Browser isn’t open on this device. Open it here, then try again.",
       previewUnavailableTitle: 'Preview unavailable',
       startFailedTitle: "Service couldn’t start",
+      stoppedTitle: "Service stopped",
       startFailed: "The service stopped before it was ready.",
       namedStartFailed: ({ service }: { service: string }): string => `${service} stopped before it was ready.`,
       previewFailed: ({ servicesActionOffered = false }: { servicesActionOffered?: boolean } = {}): string => servicesActionOffered
@@ -15146,6 +15147,7 @@ const enLocalServices = {
       portInUseSameProject: ({ port }: { port: number }) => `Port ${port} is already in use by this project. Use the running service or choose another port.`,
       programLeftInBackground: 'The command ended and left its program running in the background, so Happier stopped it. Run the program in the foreground, without “&”.',
       processExit: ({ code }: { code: string }) => `The service exited with code ${code}. Check Details before trying again.`,
+      processSignal: ({ signal }: { signal: string }) => `The service was stopped by signal ${signal}.`,
       portsUnavailable: 'Happier couldn’t assign ports for this workspace. Try again, or choose new ports.',
       openRunning: ({ service }: { service: string }) => `Open running ${service}`,
       exitCode: ({ code }: { code: string }) => `Exit code ${code}`,

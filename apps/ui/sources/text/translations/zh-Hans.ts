@@ -13763,6 +13763,7 @@ export const zhHans: TranslationStructure = {
                 browserNotOpenHere: "此浏览器未在此设备上打开。请先在这里打开它，然后重试。",
                 previewUnavailableTitle: "无法预览",
                 startFailedTitle: "服务未能启动",
+                stoppedTitle: "服务已停止",
                 startFailed: "服务在就绪前已停止。",
                 namedStartFailed: ({ service }: { service: string }): string => `${service}在就绪前已停止。`,
                 previewFailed: ({ servicesActionOffered = false }: { servicesActionOffered?: boolean } = {}) => servicesActionOffered
@@ -13779,6 +13780,7 @@ export const zhHans: TranslationStructure = {
       portInUseSameProject: ({ port }: { port: number }) => `此项目已在使用端口 ${port}。请使用正在运行的服务或选择其他端口。`,
       programLeftInBackground: '该命令将程序留在后台后就结束了，因此 Happier 停止了该程序。请在前台运行程序，不要加“&”。',
       processExit: ({ code }: { code: string }) => `服务已退出，代码为 ${code}。重试前请查看详情。`,
+      processSignal: ({ signal }: { signal: string }) => `服务因信号 ${signal} 停止。`,
       portsUnavailable: 'Happier 无法为此工作区分配端口。请重试，或选择新的端口。',
       openRunning: ({ service }: { service: string }) => `打开正在运行的 ${service}`,
       exitCode: ({ code }: { code: string }) => `退出代码 ${code}`,
