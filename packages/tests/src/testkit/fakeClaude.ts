@@ -46,6 +46,8 @@ export async function createIsolatedFakeClaudeControlShim(params: Readonly<{
   /** Omit to retain the vendor fixture's distinct identity for every process. */
   invocationId?: string;
   captureEnvironmentKeys: readonly string[];
+  /** Record the native executable and environment names before setting fixture variables. */
+  captureNativeLaunch?: boolean;
   logFullStdin: boolean;
   scenario?: string;
   mcpAskTool?: string;
@@ -70,6 +72,7 @@ export async function createIsolatedFakeClaudeControlShim(params: Readonly<{
   await mkdir(configDir, { recursive: true });
 
   const controlledEnvironment = {
+    ...(params.captureNativeLaunch ? { HAPPIER_E2E_FAKE_CLAUDE_RECORD_MCP_SERVER_NAMES: '1' } : {}),
     HAPPIER_E2E_FAKE_CLAUDE_LOG: logPath,
     ...(params.invocationId === undefined ? {} : { HAPPIER_E2E_FAKE_CLAUDE_INVOCATION_ID: params.invocationId }),
     HAPPIER_E2E_FAKE_CLAUDE_LOG_FULL_STDIN: params.logFullStdin ? '1' : '0',
@@ -84,6 +87,10 @@ export async function createIsolatedFakeClaudeControlShim(params: Readonly<{
   } satisfies Record<string, string>;
   const source = [
     '// Scenario-owned fake-Claude controls intentionally live inside this test-only child shim.',
+    ...(params.captureNativeLaunch ? [
+      "const fs = await import('node:fs');",
+      `fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ type: 'native_launch', pid: process.pid, executable: process.execPath, entrypoint: process.argv[1], environmentNames: Object.keys(process.env).sort() }) + '\\n');`,
+    ] : []),
     ...Object.entries(controlledEnvironment).map(
       ([key, value]) => `process.env[${JSON.stringify(key)}] = ${JSON.stringify(value)};`,
     ),
