@@ -445,7 +445,7 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
         const computerTitle = limitCopy ? t(`inbox.work.managedComputer.${limitCopy}Title`)
             : computer?.cause === 'stopped_files_delete'
                 ? t('cloudComputers.filesDeletedOn', { date: formatAsOfTime(computer.deleteAt) })
-                : computer ? t(`inbox.work.managedComputer.${computer.cause}`, { name: computer.target.kind === 'provider'
+                : computer && computer.cause !== 'spending_limit' ? t(`inbox.work.managedComputer.${computer.cause}`, { name: computer.target.kind === 'provider'
             ? describeManagedProvisionerKind(computer.target.provider)?.provider ?? null
             : input.managedComputerNoticeNames?.get(entry) ?? null }) : null;
         const computerContext = computer?.cause === 'stopped_files_delete'
