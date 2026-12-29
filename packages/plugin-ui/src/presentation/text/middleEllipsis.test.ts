@@ -11,6 +11,12 @@ describe('splitForWebMiddleEllipsis', () => {
     expect(split.head + split.tail).toBe(name);
   });
 
+  it('keeps a joined emoji whole when the split falls inside it', () => {
+    expect(splitForWebMiddleEllipsis('abcd👩🏽‍💻ef')).toMatchObject({
+      head: 'abcd', tail: '👩🏽‍💻ef',
+    });
+  });
+
   it('keeps the word space at a cut, which a browser would drop at the start or end of a run', () => {
     const split = splitForWebMiddleEllipsis('An Environment you can’t open');
     expect(split).not.toBeNull();
