@@ -4468,6 +4468,33 @@ describe('DocumentShareSheet', () => {
         expect(host.documentUpdates).toEqual([]);
     });
 
+    it('retries a failed list and can turn off the listed visual link when the preview bytes fail', async () => {
+        host.document = { header: { kind: 'html', title: 'Saved visual', mime: ARTIFACT_HTML_BUNDLE_MIME_V1 },
+            body: JSON.stringify(artifactHtmlBundleFromBodyV1('<p>Saved visual</p>')) };
+        host.binaryHtml = true;
+        host.blobUnavailable = true;
+        host.publicListError = 'public_share_failed';
+        host.publicShare = { id: 'existing-visual-link', subject: { kind: 'artifact', id: 'visual' },
+            expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false,
+            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1', networkOff: false };
+        const screen = await renderScreen(<DocumentShareSheet artifactId="visual" kind="html" />);
+        try {
+            await screen.pressByTestIdAsync('document-share-public-link');
+            await vi.waitFor(() => expect(screen.findByTestId('session-public-link-retry-action')).not.toBeNull());
+            expect(screen.findByTestId('session-public-link-turn-off')).toBeNull();
+
+            host.publicListError = null;
+            await screen.pressByTestIdAsync('session-public-link-retry-action');
+            await vi.waitFor(() => expect(screen.findByTestId('session-public-link-turn-off')).not.toBeNull());
+            expect(screen.findByTestId('session-public-link-retry')).not.toBeNull();
+            await screen.pressByTestIdAsync('session-public-link-turn-off');
+            await answerNativeReview();
+            await vi.waitFor(() => expect(host.publicShare).toBeNull());
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('can issue a signed-in link when the anonymous preview bytes are unavailable', async () => {
         host.document = { header: { kind: 'html', title: 'Saved visual', mime: ARTIFACT_HTML_BUNDLE_MIME_V1 },
             body: JSON.stringify({ ...artifactHtmlBundleFromBodyV1('<p>Saved visual</p>'), requestedCapabilities: { network: 'open' } }) };

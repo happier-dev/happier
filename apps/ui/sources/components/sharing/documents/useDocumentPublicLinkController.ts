@@ -227,25 +227,39 @@ export function useDocumentPublicLinkController(input: Readonly<{
             }
             const [publicationRead, content] = await Promise.all([
                 readPublication(),
-                visual || workflow ? request('artifact.get', { artifactId }, { readOnly: true }) : Promise.resolve(null),
+                visual || workflow ? request('artifact.get', { artifactId }, { readOnly: true }).then(
+                    value => ({ status: 'loaded', value }) as const,
+                    (failure: unknown) => {
+                        if (!visual) throw failure;
+                        return { status: 'failed', failure } as const;
+                    },
+                ) : null,
             ]);
             if (!current() || publicationRead === undefined) return;
-            if (visual) {
-                const opened = ArtifactActionOutputSchemasV1['artifact.get'].parse(content).artifact;
-                if (!opened) throw new HappyError(t('session.collaboration.pane.linkLoadFailed'), false);
-                const resource = await openNetworkResource(opened);
-                if (!isReadCurrent() || reading !== revision.current) return;
-                setNetworkPolicy(resource.policy);
-            }
-            const workflowArtifact = workflow ? ArtifactActionOutputSchemasV1['artifact.get'].parse(content).artifact : null;
+            const artifact = content?.status === 'loaded' ? content.value : null;
+            const workflowArtifact = workflow ? ArtifactActionOutputSchemasV1['artifact.get'].parse(artifact).artifact : null;
             const disclosure = workflowArtifact ? readPublicLinkWorkflowDisclosure(workflowArtifact) : null;
             if (publicationRead) targetArtifact.current = { id: publicationRead.active.subject.id };
-            apply(publicationRead?.active ?? null, publicationRead || workflow ? {
+            const facts = publicationRead || workflow ? {
                 unsplashPhotoDelivery: publicationRead?.unsplashPhotoDelivery, frozen: publicationRead?.frozen,
                 publishedVersion: publicationRead?.publishedVersion,
                 activeDesignLinks: publicationRead?.activeDesignLinks ?? (subject ? [] : undefined),
                 workflowDisclosure: disclosure,
-            } : undefined);
+            } : undefined;
+            try {
+                if (visual) {
+                    if (content?.status === 'failed') throw content.failure;
+                    const opened = ArtifactActionOutputSchemasV1['artifact.get'].parse(artifact).artifact;
+                    if (!opened) throw new HappyError(t('session.collaboration.pane.linkLoadFailed'), false);
+                    const resource = await openNetworkResource(opened);
+                    if (!current()) return;
+                    setNetworkPolicy(resource.policy);
+                }
+            } catch (failure) {
+                if (current() && publicationRead) apply(publicationRead.active, facts);
+                throw failure;
+            }
+            apply(publicationRead?.active ?? null, facts);
         } catch (failure) {
             if (isReadCurrent() && reading === revision.current) setState(previous => ({ ...previous, loading: false, error: true, failure }));
         }
