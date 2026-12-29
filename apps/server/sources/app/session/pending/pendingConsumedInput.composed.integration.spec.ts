@@ -205,7 +205,7 @@ describe('consumed ACP input → host turn → Pending', () => {
             expect(runner.socket.id).not.toBe(originalSocketId);
             if (lifecycle === 'overlapping sockets') {
                 expect(original.socket.connected).toBe(true);
-                const homeLog = vi.spyOn(homeLogger, 'info');
+                const homeLog = vi.spyOn(homeLogger, 'warn');
                 try {
                     expect(await claim(original)).toEqual({ ok: false, error: 'forbidden' });
                     expect(homeLog).toHaveBeenCalledWith(expect.objectContaining({
