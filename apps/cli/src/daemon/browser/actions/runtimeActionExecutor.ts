@@ -1,5 +1,5 @@
 import { BROWSER_REQUEST_RULES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
-import { BrowserRequestRulesReadInputV1Schema, BrowserRequestRulesSetInputV1Schema } from '@happier-dev/protocol';
+import { BrowserRequestRulesReadInputV1Schema, BrowserRequestRulesSetInputV1Schema } from '@happier-dev/protocol/browser/requestRules/v1';
 import { readArtifactWorkspaceFile } from '@/session/actions/publishArtifactFromWorkspaceFile';
 import { ACTION_ID_FAMILIES_V1, isBrowserBridgeActionIdV1, isBrowserExtensionActionIdV1, isBrowserProfileActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import type { PublicActionInputById } from '@happier-dev/protocol/actions/actionSpecs';

@@ -4,7 +4,7 @@ import {
     type BrowserPreparedAnswerV1,
     type BrowserRequestRulesV1,
     type BrowserUnansweredRequestV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/browser/requestRules/v1';
 import { z } from 'zod';
 
 const HarEntrySchema = z.object({
