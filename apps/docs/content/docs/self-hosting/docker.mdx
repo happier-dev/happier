@@ -76,6 +76,11 @@ takes several minutes. A very large one, of about 20 GB, can take hours on a bus
 computer. Let it finish: a step that is stopped starts again from its beginning.
 For SQLite, keep free disk space of at least three times the size of the database.
 
+A big SQLite file on a slow disk upgrades much faster when it is in memory already.
+With Happier stopped, read it once before you start 0.3: `cat <database file> > /dev/null`.
+The upgrade frees space inside the file, but the file itself keeps its size. To make it
+smaller, stop Happier afterwards and run `sqlite3 <database file> 'VACUUM;'`.
+
 - **SQLite and PostgreSQL:** an interrupted upgrade goes on at the next start.
 - **MySQL:** a migration step interrupted partway through requires a backup:
   1. Stop all Happier servers.
