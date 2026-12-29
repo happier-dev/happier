@@ -2,13 +2,12 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { ActionFailureCauseV1 } from '../../errors/index.js';
-import type { ActionDtoShape_18d82ea2481c929f, ActionDtoShape_4f76d3592fc024c4, ActionDtoShape_abc59d3f915626d4, ActionDtoShape_cac12c6102e48e81, ActionDtoShape_d2fd43c9cdda0ffc, ActionDtoShape_de882e3590ebe7bc, ActionDtoShape_f7c802bc8bcea2f3 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_036487d029e6f197, ActionDtoShape_18d82ea2481c929f, ActionDtoShape_4f76d3592fc024c4, ActionDtoShape_abc59d3f915626d4, ActionDtoShape_cac12c6102e48e81, ActionDtoShape_d2fd43c9cdda0ffc, ActionDtoShape_de882e3590ebe7bc, ActionDtoShape_f7c802bc8bcea2f3 } from './pluginActionDtoShapes.generated.js';
 
 export type BrowserRecordingActionInputById = {
     readonly "browser.recording.start": {
         browserSessionId: string;
         viewId: string;
-        profileId: string;
         targetKind: 'externalUrl' | 'hostedPluginWeb' | 'localServicePreview' | 'simulatorPreview' | 'streamedBrowser';
         adapterKind: 'chromiumSidecar' | 'externalUrl' | 'hostedPlugin' | 'localPreview' | 'simulatorPreview' | 'streamedBrowserSurface' | 'userBrowserExtension';
         renderEngineKind: 'desktopWebView' | 'electronWebContentsView' | 'nativeWebView' | 'streamedSurface' | 'unavailable' | 'webIframe';
@@ -17,6 +16,7 @@ export type BrowserRecordingActionInputById = {
         navigationGeneration: number;
         mimeType: string;
         retentionClass: 'attached' | 'clearOnClose' | 'clearOnSend' | 'diagnosticsOnly' | 'preSend';
+        profileId?: string | undefined;
         policyState?: 'allowed' | 'captureUnavailable' | 'permissionDenied' | 'policyDenied' | 'retentionLimited' | undefined;
         mediaTarget?: undefined | ActionDtoShape_d2fd43c9cdda0ffc;
         captureSource?: undefined | {
@@ -32,6 +32,7 @@ export type BrowserRecordingActionInputById = {
     readonly "browser.recording.stop": {
         recordingId: string;
         navigationGenerationEnd: number;
+        expectedView?: ActionDtoShape_036487d029e6f197;
         stoppedAtMs?: number | undefined;
         expiresAtMs?: number | undefined;
     };

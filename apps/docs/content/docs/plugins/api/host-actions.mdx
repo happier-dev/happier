@@ -4317,7 +4317,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `browserSessionId` (text, required): Browser session
 - `viewId` (text, required): Browser page
-- `profileId` (text, required): Browser profile
+- `profileId` (text): Browser profile
 - `targetKind` (select, required): Target kind
 - `adapterKind` (select, required): Adapter kind
 - `renderEngineKind` (select, required): Render engine kind
@@ -4359,6 +4359,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `recordingId` (text, required): Recording
+- `expectedView` (json): Expected view
 - `stoppedAtMs` (integer): Stopped at ms
 - `navigationGenerationEnd` (integer, required): Navigation generation end
 - `expiresAtMs` (integer): Expires at ms
@@ -28646,6 +28647,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `teamId` (json, required): Team id
+- `brokerSources` (text): Broker sources
 
 ## `teams.credentials.test`
 
