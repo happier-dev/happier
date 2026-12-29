@@ -14,23 +14,40 @@ export type ExposeManagedProviderConsumerEndpoint = (input: Readonly<{
     signal: AbortSignal;
 }>) => Promise<Readonly<{ endpointUrl: string; cleanup(): Promise<void> }>>;
 
-/** Stable consumer delivery only; its request port retains source admission and upstream custody. */
-export async function startManagedProviderConsumerApplication(input: Readonly<{
+type ConsumerTransport = Pick<ProviderCredentialTransportV1, 'destination'>;
+type ConsumerApplicationInput = Readonly<{
     signal: AbortSignal;
     endpointUrl: string;
-    credentialTransport: Pick<ProviderCredentialTransportV1, 'destination'> | null;
+    credentialTransport: ConsumerTransport | null;
     agentProtocol?: string;
     exposeEndpoint?: ExposeManagedProviderConsumerEndpoint;
     request(request: ManagedServiceRequest & Readonly<{ signal: AbortSignal }>): ReturnType<ProviderBrokerRequestHandler>;
-}>) {
+}>;
+type ConsumerApplication = Readonly<{
+    endpointUrl: string;
+    backgroundTaskRequest: ReturnType<typeof bindBackgroundTaskBrokerRequest>;
+    isCurrent(): boolean;
+    cleanup(): Promise<void>;
+}>;
+type ConsumerCredentials<T extends string | null> = Readonly<{ credential: T; renderedCredential: T }>;
+
+/** Stable consumer delivery only; its request port retains source admission and upstream custody. */
+export function startManagedProviderConsumerApplication(input: ConsumerApplicationInput & { credentialTransport: ConsumerTransport }):
+    Promise<ConsumerApplication & ConsumerCredentials<string>>;
+export function startManagedProviderConsumerApplication(input: ConsumerApplicationInput):
+    Promise<ConsumerApplication & (ConsumerCredentials<string> | ConsumerCredentials<null>)>;
+export async function startManagedProviderConsumerApplication(input: ConsumerApplicationInput) {
     const transport = input.credentialTransport;
-    if (transport?.destination.kind !== 'httpHeader') {
+    if (transport && transport.destination.kind !== 'httpHeader') {
         throw createManagedProviderAuthorityError('consumer_application', 'credential_transport');
     }
     input.signal.throwIfAborted();
-    const credential = randomBytes(32).toString('base64url');
-    const renderedCredential = renderProviderProbeCredential(credential, transport).value;
-    const localCredentialHeader = transport.destination.name.toLowerCase();
+    const credential = transport ? randomBytes(32).toString('base64url') : null;
+    const auth = transport && credential !== null ? {
+        header: transport.destination.name.toLowerCase(),
+        credential,
+        renderedCredential: renderProviderProbeCredential(credential, transport).value,
+    } : null;
     const lifetime = new AbortController();
     const isCurrent = () => !input.signal.aborted && !lifetime.signal.aborted;
     // The HTTP application (Fastify) is needed only once a shared Provider run starts;
@@ -42,13 +59,14 @@ export async function startManagedProviderConsumerApplication(input: Readonly<{
             agentProtocol: input.agentProtocol,
             authorize(headers) {
                 if (!isCurrent()) return false;
-                const presented = Buffer.from(headers[localCredentialHeader] ?? '', 'utf8');
-                const expected = Buffer.from(renderedCredential, 'utf8');
+                if (!auth) return true;
+                const presented = Buffer.from(headers[auth.header] ?? '', 'utf8');
+                const expected = Buffer.from(auth.renderedCredential, 'utf8');
                 return presented.length === expected.length && timingSafeEqual(presented, expected);
             },
             request: async request => {
                 const headers = Object.fromEntries(Object.entries(request.headers ?? {}).flatMap(([name, value]) => {
-                    if (name.toLowerCase() === localCredentialHeader || name.toLowerCase() === 'x-happier-machine-local-capability') return [];
+                    if (name.toLowerCase() === auth?.header || name.toLowerCase() === 'x-happier-machine-local-capability') return [];
                     // Downstream access credentials never reach any upstream
                     // transport; source-owned headers are added by that owner.
                     return [[name, value]];
@@ -73,16 +91,17 @@ export async function startManagedProviderConsumerApplication(input: Readonly<{
     };
     const onAbort = () => { void close().catch(() => undefined); };
     try {
-        exposure = await input.exposeEndpoint?.({ endpointUrl: localEndpointUrl,
-            signal: AbortSignal.any([input.signal, lifetime.signal]) });
+        exposure = auth ? await input.exposeEndpoint?.({ endpointUrl: localEndpointUrl,
+            signal: AbortSignal.any([input.signal, lifetime.signal]) }) : undefined;
         input.signal.addEventListener('abort', onAbort, { once: true });
         input.signal.throwIfAborted();
         const endpointUrl = `${exposure?.endpointUrl ?? localEndpointUrl}${new URL(input.endpointUrl).pathname}`;
         return Object.freeze({
             endpointUrl,
-            backgroundTaskRequest: bindBackgroundTaskBrokerRequest({ endpointUrl, credentialHeader: localCredentialHeader, credentialValue: renderedCredential }),
-            credential,
-            renderedCredential,
+            backgroundTaskRequest: bindBackgroundTaskBrokerRequest(auth
+                ? { endpointUrl, credentialHeader: auth.header, credentialValue: auth.renderedCredential } : { endpointUrl }),
+            ...(auth ? { credential: auth.credential, renderedCredential: auth.renderedCredential }
+                : { credential: null, renderedCredential: null }),
             isCurrent,
             cleanup: close,
         });

@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 
 import type { ProviderCredentialTransportV1 } from '@happier-dev/protocol';
+import { AgentProviderBindingMaterializationV1Schema } from '@happier-dev/protocol/providers/materialization/v1';
 import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { projectActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ProviderBrokerAdmissionFailureCodeV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
@@ -30,6 +31,10 @@ import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourc
 import { ProviderBrokerApplicationFailureError, readTrustedProviderBrokerApplicationResponseFailure } from '@/providers/broker/providerBrokerApplicationFailure';
 import { createManagedProviderAuthorityError } from '@/daemon/agentRuntime/managedProviderAuthorityError';
 import { classifyNativeAgentSessionEffectBoundaryError } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
+
+function proveRunnerManagedProviderBinding(binding: RunnerDaemonSharedGatewayHttpBindingV1): string {
+    return proveManagedProviderRequestBinding(Object.keys(binding.headers).length ? binding.headers : { endpoint: binding.endpointUrl });
+}
 
 const terminalManagedProviderRefusals = [
     'managed_provider_authorization_changed',
@@ -84,7 +89,7 @@ export function createRunnerManagedProviderRunSourceOpener(input: Readonly<{
         const forward = createRunnerManagedProviderHttpBindingRequest(readAccess, async ({ bindingProof, reason }) => {
             // A later request can recover the same Run proof. This exchange has
             // already failed and never issues a second inference request.
-            if (reason === 'plugin_managed_server_connection_lost' && bindingProof === proveManagedProviderRequestBinding(binding.headers)) {
+            if (reason === 'plugin_managed_server_connection_lost' && bindingProof === proveRunnerManagedProviderBinding(binding)) {
                 bindingLost = true;
             }
             return false;
@@ -121,13 +126,16 @@ export function createRunnerManagedProviderHttpBindingRequest(
             const url = new URL(request.pathAndQuery, origin.origin);
             if (url.origin !== origin.origin) return { ok: false, reasonCode: 'route_not_allowed' };
             const observeFailure = async (error: unknown) => {
-                if (!reportOutage) return;
                 const reason = classifyManagedProviderRequestOutage(error, signal.aborted);
                 if (!reason) return;
-                const marked = await reportOutage({
-                    bindingProof: proveManagedProviderRequestBinding(access.headers), reason,
+                const marked = await reportOutage?.({
+                    bindingProof: proveRunnerManagedProviderBinding(access), reason,
                 }).catch(() => false);
-                return marked ? new PluginError({ code: reason, message: 'Managed Provider request ended before the child responded' }) : undefined;
+                // The daemon observes a keyless child's terminal state directly.
+                // Preserve the request's typed loss without accepting an uncredentialed report.
+                const keylessLoss = reason === 'plugin_managed_server_connection_lost' && Object.keys(access.headers).length === 0;
+                if (marked) return new PluginError({ code: reason, message: 'Managed Provider request ended before the child responded' });
+                if (keylessLoss) return new PluginError({ code: reason, message: 'Managed Provider request lost its connection to the child' });
             };
             const response = await openPinnedHttpStream({ url: url.toString(),
                 validatedAddresses: [resolveUrlConnectionIdentity(origin.hostname).hostname],
@@ -201,14 +209,14 @@ export async function createRunnerManagedProviderConsumerAccess(input: Readonly<
     materialize(input: Readonly<{ endpointUrl: string; credentialPlaceholder: string | null }>): Promise<unknown>;
 }>) {
     const transport = input.credentialTransport;
-    if (transport?.destination.kind !== 'httpHeader') {
+    if (transport && transport.destination.kind !== 'httpHeader') {
         throw createManagedProviderAuthorityError('runner_consumer_access', 'credential_transport');
     }
     input.signal.throwIfAborted();
     const initial = RunnerDaemonSharedGatewayHttpBindingV1Schema.parse(await input.readAccess({ signal: input.signal }));
-    const placeholder = `happier_consumer_${randomBytes(32).toString('hex')}`;
-    const renderedPlaceholder = renderProviderProbeCredential(placeholder, transport).value;
-    const forward = createRunnerManagedProviderHttpBindingRequest(options => input.readAccess(options), input.reportOutage, input.connectedAccountProtocol);
+    const placeholder = transport ? `happier_consumer_${randomBytes(32).toString('hex')}` : null;
+    const forward = createRunnerManagedProviderHttpBindingRequest(options => input.readAccess(options),
+        transport ? input.reportOutage : undefined, input.connectedAccountProtocol);
     const consumer = await startManagedProviderConsumerApplication({
         signal: input.signal, endpointUrl: initial.endpointUrl, credentialTransport: transport,
         request: async request => {
@@ -238,6 +246,17 @@ export async function createRunnerManagedProviderConsumerAccess(input: Readonly<
         input.signal.throwIfAborted();
         const materialization = await input.materialize({ endpointUrl: consumer.endpointUrl, credentialPlaceholder: placeholder });
         input.signal.throwIfAborted();
+        if (placeholder === null || transport === null) return Object.freeze({
+            materialization: AgentProviderBindingMaterializationV1Schema.parse(materialization),
+            redactionValues: [],
+            transformLaunchEnvironment(environment: Readonly<Record<string, string>>) {
+                if (!consumer.isCurrent()) throw createManagedProviderAuthorityError('runner_consumer_access');
+                return environment;
+            },
+            cleanup: consumer.cleanup,
+        });
+        if (consumer.credential === null) throw createManagedProviderAuthorityError('runner_consumer_access', 'credential_transport');
+        const renderedPlaceholder = renderProviderProbeCredential(placeholder, transport).value;
         const transformed = createRunnerManagedProviderBindingLaunchEnvironmentTransformer({
             materialization, placeholder, credential: consumer.credential,
             // Raw transports still use the canonical raw marker slot. A distinct

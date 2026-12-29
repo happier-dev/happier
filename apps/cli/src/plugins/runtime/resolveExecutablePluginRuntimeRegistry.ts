@@ -7104,15 +7104,16 @@ export async function resolveExecutablePluginRuntimeRegistry(
             }
         }
         const requestAuth = operationAuthority?.requestAuth ?? null;
-        // A contribution can use ordinary Provider credentials as well as
-        // connected subscriptions. Only admitted request-auth purposes select
-        // shared consumer custody; an opt-in or placement alone is not enough.
+        // Subscription Providers still need a bound request-auth purpose.
+        // Keyless Providers opt into the same shared consumer custody.
         const sharingEligible = isSharedProviderAdmission(declaration, purposeBindings, requestAuth?.qualifiedRequestAuthUses ?? []);
         const sharedGateway = sharingEligible ? input.sharedGateway : undefined;
         // A Team Connected Account/Pool source has no Provider Connection.
         // Its admitted broker operation already owns process and request-auth
-        // custody; only connection-backed callers require a shared placement.
-        if (sharingEligible && !sharedGateway && input.operationClaim?.kind !== 'providerBroker') {
+        // custody. A keyless local probe without a saved connection can also
+        // use its own operation custody.
+        if (sharingEligible && !sharedGateway && input.operationClaim?.kind !== 'providerBroker'
+            && (declaration.connectedAccounts.length > 0 || input.operationClaim?.kind === 'sessionDemand')) {
             lifetime.complete();
             await operationAuthority?.cleanup().catch(() => undefined);
             return refuse('shared_gateway_binding');

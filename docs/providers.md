@@ -3261,13 +3261,15 @@ Its total duration is not a native stream timeout measurement.
 
 The development managed-runtime declaration can opt into
 `sharing: 'connectionMachine'`. The daemon's existing managed-services owner
-then owns one subscription gateway per admitted Home, Account, connection and
-execution machine. Sessions, catalog probes and an explicit Start retain
-separate consumer claims; they do not transfer the process to a Session runner.
-Each consumer receives opaque access bound to its exact Connected Account
-request-auth capability and qualified purposes. A physical management bearer
-cannot authorize inference. Releasing one consumer withdraws only its access;
-the final consumer and its in-flight requests must settle before idle stop.
+then owns one managed process per admitted Home, Account, connection and
+execution machine. Sessions, Runs, catalog probes and an explicit Start retain
+separate consumer claims. Connected Account consumers receive opaque access bound
+to their exact request-auth capability and qualified purposes. A physical management
+bearer cannot authorize inference. A keyless source such as Ollama uses the same
+daemon custody. Its Agent uses a dedicated loopback relay with the Provider's
+usual base path and no credential. The relay follows the current managed
+endpoint and closes with its consumer. The daemon stops the process after the
+final consumer and its requests settle.
 
 A managed CLIProxyAPI child checks readiness at startup. While idle it relies
 on the process exit signal. A refused or broken connection marks that exact

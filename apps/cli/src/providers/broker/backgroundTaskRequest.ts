@@ -26,12 +26,13 @@ function backgroundTaskPath(endpointUrl: string, path: string): string {
     return base.endsWith('/v1') ? base + path.slice('/v1'.length) : base + path;
 }
 
-export function bindBackgroundTaskBrokerRequest(endpoint: BackgroundTaskBrokerEndpoint): BackgroundTaskBrokerRequest {
+export function bindBackgroundTaskBrokerRequest(endpoint: BackgroundTaskBrokerEndpoint
+    | Readonly<{ endpointUrl: string; credentialHeader?: never; credentialValue?: never }>): BackgroundTaskBrokerRequest {
     return async (path, init) => {
         const url = new URL(endpoint.endpointUrl);
         url.pathname = backgroundTaskPath(endpoint.endpointUrl, path);
         const headers = new Headers(init.headers);
-        headers.set(endpoint.credentialHeader, endpoint.credentialValue);
+        if (endpoint.credentialHeader !== undefined) headers.set(endpoint.credentialHeader, endpoint.credentialValue);
         return await fetchWithCredentialRedirectRefusal(url.href, { ...init, headers });
     };
 }

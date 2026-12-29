@@ -223,6 +223,7 @@ import { createProviderManagedRuntimeBindingFingerprintV1 } from '@happier-dev/p
 import { SessionExecutionRunBrokerAuthorityRequestV1Schema, SessionExecutionRunBrokerAuthorityResponseV1Schema } from '@happier-dev/protocol/daemon/executionRuns';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { startManagedProviderConsumerApplication } from '@/providers/broker/managedProviderConsumerApplication';
+import { bindBackgroundTaskBrokerRequest } from '@/providers/broker/backgroundTaskRequest';
 import type { AgentRuntimeDaemonServiceRequestV1, AgentRuntimeDaemonServiceResponseV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { logger } from '@/ui/logger';
 import { readSessionHeldAgents } from '@/daemon/local/services/sessionHeldAgents';
@@ -14798,9 +14799,10 @@ export async function startDaemonSessionControlRuntime(
     proof: ManagedRunBindingProof; signal: AbortSignal }>): Promise<ManagedRunBindingResult | null> => {
     const proof = managedRunBindingProof(input.proof);
     const basis = proof.runtimeBindingBasis;
+    const transport = basis.runtimeCredentialTransport;
     if (!params.openAccountConnectionManagedConsumerSource || basis.deployment.kind !== 'managedLocal'
       || basis.deployment.managedRuntime.sharing !== 'connectionMachine'
-      || basis.runtimeCredentialTransport?.destination.kind !== 'httpHeader') return null;
+      || (transport && transport.destination.kind !== 'httpHeader')) return null;
     // Traced phases run in callbacks; keep the managed narrowing in a local.
     const deployment = basis.deployment;
     const lifetime = new AbortController();
@@ -14894,7 +14896,8 @@ export async function startDaemonSessionControlRuntime(
       if (!await trace('binding_source_currentness', () => opened.revalidate(preparationSignal))) return null;
       const bindingId = randomUUID();
       const result = { kind: 'provider_managed.binding' as const, bindingId, endpointUrl: consumer.endpointUrl,
-        headers: { [basis.runtimeCredentialTransport.destination.name]: consumer.renderedCredential } };
+        headers: transport && consumer.renderedCredential !== null
+          ? { [transport.destination.name]: consumer.renderedCredential } : {} };
       const release = resources.transfer();
       let unregister: (() => void) | null = null;
       cleanup = async () => {
@@ -14909,7 +14912,7 @@ export async function startDaemonSessionControlRuntime(
         cleanup: async () => { await cleanup?.(); } });
       if (!unregister) { await cleanup(); return null; }
       providerBrokerBindingReleaseById.set(bindingId, { sessionId: input.sessionId,
-        managedConsumerCredential: consumer.credential,
+        ...(consumer.credential !== null ? { managedConsumerCredential: consumer.credential } : {}),
         cleanup: async () => { await cleanup?.(); },
         readManagedBinding: async (currentProof, currentSignal) => {
           if (!isDeepStrictEqual(currentProof, proof)) return null;
@@ -15014,7 +15017,7 @@ export async function startDaemonSessionControlRuntime(
             signal: context.signal ?? shutdownCancellationDomains.daemonWorkSignal,
           });
         } } : {}),
-        prepareManagedEndpoint: async ({ scope, authorization, registerCleanup, signal }) => {
+        prepareManagedEndpoint: async ({ scope, authorization, registerCleanup, signal, backgroundTaskDirect }) => {
           const unavailable = () => createForegroundProviderError('provider_endpoint_unavailable');
           if (scope.kind !== 'execution_run' || scope.executionRunId !== request.runId || !request.controllerOccurrenceId
             || !await context.isCurrent() || !await account.isCurrent()) throw unavailable();
@@ -15024,9 +15027,11 @@ export async function startDaemonSessionControlRuntime(
           const opened = await openAttachedManagedRunBinding({ sessionId: context.sessionId, tracked, proof,
             signal: signal ?? context.signal ?? shutdownCancellationDomains.daemonWorkSignal });
           const binding = opened ? providerBrokerBindingReleaseById.get(opened.bindingId) : null;
-          if (!opened || !binding?.managedConsumerCredential || !binding.readManagedBinding) throw unavailable();
+          if (!opened || !binding?.readManagedBinding) throw unavailable();
           registerCleanup(binding.cleanup);
-          return { normalizedUrl: opened.endpointUrl, downstreamBearer: binding.managedConsumerCredential,
+          return { normalizedUrl: opened.endpointUrl, downstreamBearer: binding.managedConsumerCredential ?? null,
+            ...(backgroundTaskDirect && authorization.binding.runtimeCredentialTransport === null
+              ? { backgroundTaskRequest: bindBackgroundTaskBrokerRequest({ endpointUrl: opened.endpointUrl }) } : {}),
             cleanup: binding.cleanup,
             revalidateBeforeCommit: async (signal) => {
               if (await context.isCurrent() && await account.isCurrent()
