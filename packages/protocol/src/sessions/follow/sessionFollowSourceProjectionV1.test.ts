@@ -9,11 +9,11 @@ describe('Session Follow source projection wire contract', () => {
     expect(SessionFollowSourceProjectionRequestV1Schema.safeParse({ ...request, attachedAt: undefined }).success).toBe(false);
     expect(SessionFollowSourceProjectionRequestV1Schema.safeParse({ ...request, readMode: 'initial_current_snapshot' }).success).toBe(false);
   });
-  it('negotiates a guest key for a follower, also when it reads one accepted update', () => {
+  it('negotiates guest keys for followers and managers', () => {
     const request = { v: 1, sourceSessionId: 'source', afterTranscriptSeq: 1, observedTranscriptSeq: 3, limit: 10,
       includeGuestSourceKey: true };
     expect(SessionFollowSourceProjectionRequestV1Schema.safeParse(request).success).toBe(true);
-    expect(SessionFollowSourceProjectionRequestV1Schema.safeParse({ ...request, relation: 'manager', attachedAt: 123 }).success).toBe(false);
+    expect(SessionFollowSourceProjectionRequestV1Schema.safeParse({ ...request, relation: 'manager', attachedAt: 123 }).success).toBe(true);
     expect(SessionFollowSourceProjectionRequestV1Schema.safeParse({ ...request, relation: 'rule' }).success).toBe(false);
     expect(SessionFollowSourceProjectionRequestV1Schema.safeParse({ ...request, localInputId: 'one-shot' }).success).toBe(true);
   });
