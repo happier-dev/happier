@@ -117,7 +117,7 @@ export function useCapturedScmComparison(params: Readonly<{
         if (binding) retainCapturedScmRead(binding, { ...params.host, cwd: basePath ?? '' }, key,
             previous => typeof update === 'function' ? update(previous) : update);
     }, [binding, key, sessionId, params.host.machineId, basePath]);
-    const [retryToken, retry] = React.useReducer((value: number) => value + 1, 0);
+    const [retryToken, retryFirstPage] = React.useReducer((value: number) => value + 1, 0);
     const indexPageSize = params.filePath ? 1 : params.indexPageSize;
     const pageSizeRef = React.useRef(indexPageSize);
     pageSizeRef.current = indexPageSize;
@@ -198,13 +198,14 @@ export function useCapturedScmComparison(params: Readonly<{
         const current = () => !abort.signal.aborted && binding.isCurrent();
         const previous = visible.comparison;
         const cursor = visible.page.nextCursor;
+        const limit = visible.error?.failedPageLimit ?? pageSizeRef.current!;
         setState(state => state?.key === key ? { ...state, loading: true, error: null } : state);
         try {
             const result = await captureScmComparisonForSession({ ...params.host, serverId: scope.serverId, scope,
                 comparisonSessionId: params.comparisonSessionId,
                 signal: abort.signal, shouldContinue: current,
                 input: { cwd: previous.repository.rootPath, source: previous.source, comparisonId: previous.id,
-                    projection: { kind: 'index', cursor, limit: pageSizeRef.current! } } });
+                    projection: { kind: 'index', cursor, limit } } });
             if (!current()) return;
             if (!result.success) {
                 const refusal = readUiScmActionFailure(result);
@@ -216,9 +217,14 @@ export function useCapturedScmComparison(params: Readonly<{
                     files: [...previous.inventory.files, ...result.comparison.inventory.files] } } } : state);
         } catch (error) {
             if (current()) setState(state => state?.key === key ? { ...state, loading: false,
-                error: readCapturedComparisonError(error) } : state);
+                error: { ...readCapturedComparisonError(error), failedPageLimit: limit } } : state);
         }
     }, [scope, binding, visible, key, params.host, params.comparisonSessionId, params.active, demandReady]);
+    const failedPageLimit = visible?.error?.failedPageLimit;
+    const retry = React.useCallback(() => {
+        if (failedPageLimit !== undefined) void loadMore();
+        else retryFirstPage();
+    }, [failedPageLimit, loadMore]);
     return { comparison: scope && sourceAvailable ? knownOnly ?? visible?.comparison ?? null : null,
         page: knownOnly ? null : visible?.page ?? null, loadMore,
         error: !sourceAvailable ? t('scmComparison.unsupportedReason') : knownOnly ? null : visible?.error?.message ?? null,

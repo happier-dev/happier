@@ -362,12 +362,22 @@ describe('Files reads the canonical captured comparison through authenticated RP
             expect(comparisonCalls().slice(readsBeforeResize)).toEqual([]);
             expect(retainedError()).toEqual(failedRead);
         }
-        boundary.response = { success: true, comparison, metadata: { sourceKey: comparison.id, source: comparison.source },
-            page: { totalFiles: 2, nextCursor: 1 } };
+        const failedPageRequest = comparisonCalls().at(-1)?.payload;
+        const secondPath = 'second-captured-file.ts';
+        const firstFile = comparison.inventory.files[0]!;
+        const secondFile = { ...firstFile, path: secondPath, occurrences: firstFile.occurrences.map(occurrence => ({
+            ...occurrence, path: secondPath, id: 'second-captured-file:hunk', alias: 'second-captured-file:hunk',
+        })) };
+        boundary.response = { success: true, comparison: { ...comparison, inventory: { ...comparison.inventory, files: [secondFile] } },
+            metadata: { sourceKey: comparison.id, source: comparison.source }, page: { totalFiles: 2, nextCursor: null } };
         await screen.pressByTestIdAsync('captured-comparison-refresh-error-action');
         await vi.waitFor(() => expect(screen.findByTestId('captured-comparison-refresh-error')).toBeNull());
         expect(screen.findHostByTestId('captured-comparison-files')).toBeTruthy();
         expect(comparisonCalls()).toHaveLength(readsBeforeResize + 1);
+        expect(failedPageRequest).toMatchObject({ comparisonId: comparison.id, projection: { cursor: 1 } });
+        expect(comparisonCalls().at(-1)?.payload).toEqual(failedPageRequest);
+        expect(screen.getTextContent()).toContain('changed.ts');
+        expect(screen.getTextContent()).toContain(secondPath);
     });
     it('restores the selected Review scope and loaded pages when Home reopens an untargeted Review', async () => {
         const source = { kind: 'session' as const };

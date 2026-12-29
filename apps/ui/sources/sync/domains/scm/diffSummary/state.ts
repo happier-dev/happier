@@ -73,7 +73,7 @@ export type ScmDiffSummaryEntry = Readonly<{
 export type CapturedScmRead = Readonly<{
     key: string;
     comparison: ScmComparison | null;
-    error: ScmDiffSummaryEntry['error'];
+    error: (NonNullable<ScmDiffSummaryEntry['error']> & Readonly<{ failedPageLimit?: number }>) | null;
     loading: boolean;
     page: Readonly<{ totalFiles: number; nextCursor: number | null }> | null;
 }>;
