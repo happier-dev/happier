@@ -821,6 +821,65 @@ it("runs an encrypted guest's schedule on a computer shared with them, also afte
   } finally { database.close(); }
 });
 
+it('starts and reopens encrypted Reviews on a computer shared with Full access from App and CLI', async () => {
+  const { owner, guest, stranger } = people.encrypted;
+  const { initGitRepo } = await import('../../src/testkit/uiE2e/gitRepoFixtures');
+  const { ExecutionRunStartResponseSchema } = await import('@happier-dev/protocol/execution/runs/responseSchemas');
+  const { ReviewGetResponseV1Schema } = await import('@happier-dev/protocol/reviews/reviewListV1');
+  const { ReviewRoundBindingV1Schema } = await import('@happier-dev/protocol/reviews/reviewRoundBindingV1');
+  const fake = await createIsolatedFakeClaudeControlShim({
+    testDir: join(testDir, 'encrypted-full-guest-review'), scenario: 'echo-user-text',
+    captureEnvironmentKeys: [], logFullStdin: true, keepLaunchConfigDir: true,
+  });
+  const machine = await fixture.enrollDaemon(owner, { env: { ...FEATURES, HAPPIER_CLAUDE_PATH: fake.executablePath } });
+  await initGitRepo({ repoDir: machine.workspaceDir });
+  await accept(owner, 'machines.access.grant.set', {
+    ...machine.target, level: 'view', accessClass: 'full', principal: { kind: 'account', accountId: accountIdOf(guest) },
+  });
+  expect(await accept(owner, 'machines.access.prepareKeys', machine.target)).toEqual({ kind: 'prepared' });
+  const { machineId } = machine.target;
+  const placement = {
+    executionRunTargetMachineId: machineId,
+    externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: machine.workspaceDir } },
+  } as const;
+  const { choice: connectedServices } = await connectAccount(guest);
+  const review = {
+    target: { kind: 'detached' }, cwd: machine.workspaceDir, scope: 'repository',
+    reviewers: [{ kind: 'engine', engineId: 'claude', runnerAgentTarget: agentTarget, connectedServices }],
+    instructions: 'Review these changes.', reviewCommentAuthorIntent: 'open',
+  };
+  const cli = await guest.actionsFromAccountCli();
+  const launched = {
+    cli: await cli.executeReviewed('review.start', review, placement),
+    app: await guest.withPersonActionClient(execute => execute('review.start', review, placement)),
+  };
+  const reviews = await Promise.all(Object.entries(launched).map(async ([surface, result]) => {
+    if (!result.ok || !result.result || typeof result.result !== 'object' || !('reviewRound' in result.result)
+      || !('results' in result.result) || !Array.isArray(result.result.results)) {
+      throw new Error(`${surface} did not start a Review: ${JSON.stringify(result)}`);
+    }
+    const reviewer: unknown = result.result.results[0];
+    if (!reviewer || typeof reviewer !== 'object' || !('result' in reviewer)) throw new Error(`${surface} did not start a reviewer`);
+    expect(ExecutionRunStartResponseSchema.parse(reviewer.result).runId).toBeTruthy();
+    const { reviewId } = ReviewRoundBindingV1Schema.parse(result.result.reviewRound);
+    const read = { reviewId, includeHeaderArtifact: true } as const;
+    const opened = ReviewGetResponseV1Schema.parse(await accept(guest, 'review.get', read));
+    expect(opened.review).toMatchObject({ reviewId, sourceKind: 'direct', currentRoundOrdinal: 1 });
+    expect(opened.reviewHeader).toMatchObject({ title: expect.any(String) });
+    return { read, opened };
+  }));
+  expect(reviews[0]?.read.reviewId).not.toEqual(reviews[1]?.read.reviewId);
+  await machine.restart();
+  for (const { read, opened } of reviews) {
+    const reopened = ReviewGetResponseV1Schema.parse(await accept(guest, 'review.get', read));
+    expect(reopened.review).toMatchObject({ reviewId: read.reviewId, startedAt: opened.review.startedAt });
+    expect(reopened.reviewHeader).toEqual(opened.reviewHeader);
+    for (const other of [owner, stranger]) {
+      expect(await other.executeAsPerson('review.get', read)).toMatchObject({ ok: false });
+    }
+  }
+}, 600_000);
+
 it.each(['delete', 'move'] as const)("runs the schedule of a bundled Bot template in an encrypted guest's own Session on a computer shared with them, until they %s it", async end => {
   const { guest, agent, machine, namedAccount, keys, askedFor, signedInWith, database, makeDue, stillDue } = await encryptedGuestSchedules(`template-${end}`);
   // As the pages send it: only the input says which computer is meant.

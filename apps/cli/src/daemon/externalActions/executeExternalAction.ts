@@ -520,8 +520,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     }
     // The managed codec admits sign-ins only on the exact Run or Review start.
     if (opened?.runSignIns) {
-      if (!input.receivingFullMachine && !scopedDetachedRun && !isScopedReviewStartBindingV1(authorization.binding)
-        && !(authorization.binding.restrictedTarget && authorization.binding.restrictedReviewStartCodec)) {
+      if (!input.receivingFullMachine && !scopedDetachedRun && !authorization.binding.restrictedReviewStartCodec) {
         return refuseExternalActionEnvelope(envelope.data, 'managed_controller_codec_unopenable');
       }
       reviewRunner = { runSignIns: opened.runSignIns, reviewRoles: opened.reviewRoles };

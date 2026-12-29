@@ -1073,16 +1073,16 @@ class AuthModule {
             : null;
         // Home placed this start by the person's own API key on somebody else's Machine.
         const startedByApiToken = !('authentication' in input) && admitted?.requesterStart?.placement === 'scoped';
-        // A Session start sealed to the installation never carries the requester's Account credentials.
-        const restrictedTarget = input.restrictedSessionSpawnCodec ?? input.restrictedReviewStartCodec
-            ?? readRestrictedTargetForAccountCustody(effectiveAccessClass, machine.accessClass)
-            // Home placed this start on somebody else's Machine without the person's sign-in.
-            ?? (admitted?.requesterStart?.placement === 'scoped' ? true : undefined);
-        const startingSignInId = restrictedTarget && input.accountId !== machine.accountId
+        const restrictedPlacement = readRestrictedTargetForAccountCustody(effectiveAccessClass, machine.accessClass);
+        // A sealed Review can use a Full installation while carrying only the Review's requester material.
+        const restrictedTarget = input.restrictedReviewStartCodec ? restrictedPlacement
+            : input.restrictedSessionSpawnCodec ?? restrictedPlacement
+                ?? (admitted?.requesterStart?.placement === 'scoped' ? true : undefined);
+        const startingSignInId = (restrictedTarget || input.restrictedReviewStartCodec) && input.accountId !== machine.accountId
             ? selection?.startingSignInId : undefined;
         // The same decision, kept for a sealed start: only Full on both sides takes the person's sign-in, and only for a start of their own.
         const sealsRequesterSignIn = input.restrictedSessionSpawnCodec && !admitted?.requesterStart?.startsWithoutSignIn
-            && !readRestrictedTargetForAccountCustody(effectiveAccessClass, machine.accessClass);
+            && !restrictedPlacement;
         if (input.movesSession?.recapHandoff && (!input.restrictedSessionSpawnCodec || sealsRequesterSignIn
             || !admitted?.requesterStart?.startsWithoutSignIn || input.accountId === machine.accountId)) {
             throw refuse('handoff_recap_start', 'invalid_envelope');

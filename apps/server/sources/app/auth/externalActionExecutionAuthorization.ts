@@ -409,7 +409,7 @@ import { isMcpServerActionIdV1 } from '@happier-dev/protocol/mcp/servers/serverA
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1,
     McpServerCatalogRowMutationV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { readRestrictedTargetForAccountCustody, resolveEffectiveMachineAccessClassInTx, resolveEffectiveMachineRoleInTx } from '@/app/machines/machineAccess';
-import { readRestrictedRequesterAccountRefusalV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { isScopedReviewStartTargetV1, readRestrictedRequesterAccountRefusalV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 
 export type VerifiedExternalActionPrincipal = VerifiedApiTokenPrincipal
     | (Extract<ExternalActionServerPrincipalV1, { authentication: unknown }>
@@ -2625,12 +2625,6 @@ function isSpawnTeamCredentialCatalogRead(
         && request.data.resourceId === undefined;
 }
 
-/** A detached Review on a Restricted placement reaches only the Review it starts. */
-function isRestrictedDetachedReviewStart(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
-    return binding.actionId === REVIEW_START_ACTION_ID_V1 && binding.restrictedTarget === true
-        && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId;
-}
-
 function isReviewedReviewTeamVisibilityPurpose(binding: ExternalActionExecutionAuthorizationBindingV1,
     effectActionId: string, proof: ExternalActionExecutionRequestProof): boolean {
     if (binding.actionId !== REVIEW_START_ACTION_ID_V1 || effectActionId !== 'session.access.grant.set'
@@ -2745,8 +2739,8 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
         projectPrepareReview: isProjectPrepareReviewEffect(binding.actionId, effectActionId),
         projectExecutionPoolRead: isProjectExecutionPoolReadEffect(binding, effectActionId, proof),
         reviewScmPreparation: isReviewScmPreparationEffectV1(binding.actionId, effectActionId),
-        reviewTeamVisibility: !isRestrictedDetachedReviewStart(binding) && isReviewedReviewTeamVisibilityPurpose(binding, effectActionId, proof),
-        reviewWorkflowAction: !isRestrictedDetachedReviewStart(binding) && binding.actionId === REVIEW_START_ACTION_ID_V1 && effectActionId === WORKFLOW_RUN_START_ACTION_ID_V1
+        reviewTeamVisibility: !isScopedReviewStartTargetV1(binding) && isReviewedReviewTeamVisibilityPurpose(binding, effectActionId, proof),
+        reviewWorkflowAction: !isScopedReviewStartTargetV1(binding) && binding.actionId === REVIEW_START_ACTION_ID_V1 && effectActionId === WORKFLOW_RUN_START_ACTION_ID_V1
             || binding.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1
                 && (effectActionId === WORKFLOW_RUN_GET_ACTION_ID_V1 || effectActionId === WORKFLOW_RUN_START_ACTION_ID_V1),
         projectSessionDefaults: isExternalActionProjectSessionDefaultsReadAdmittedV1(binding, effectActionId),
@@ -3214,7 +3208,7 @@ async function verifyCommon(
     // A deployment receipt must be signed by the computer that carries it out, not by the asking Session's.
     if (nativeTransition && !verifyBoundMachineKey()) return refuse('machine_signature');
     if (custody?.requesterAccountRefusal) return refuseExternalActionExecutionRequest('custody_before_principal', proof, custody.requesterAccountRefusal);
-    if (!binding.restrictedTarget && !binding.fullRequesterStart && verifiesRootCustody
+    if (!binding.restrictedTarget && !binding.fullRequesterStart && !binding.restrictedReviewStartCodec && verifiesRootCustody
         && binding.accountId !== binding.custodianAccountId) {
         const effectiveAccessClass = await inReadSnapshot(tx => resolveEffectiveMachineAccessClassInTx(tx,
             { machineId: binding.machineId, actorAccountId: binding.accountId }));
@@ -6435,7 +6429,7 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
             if (isTargetRestrictedTokenBinding(verified.binding)) return refuseScopedTokenGrant(proof, 'target_not_granted');
             return proof.routeInput === undefined || sameManagedInput(proof.routeInput, rows.data);
         }
-        const scopedFirst = isRestrictedDetachedReviewStart(verified.binding);
+        const scopedFirst = isScopedReviewStartTargetV1(verified.binding);
         const signedNewRound = root === REVIEW_NEW_ROUND_ACTION_ID_V1 ? verified.binding.reviewNewRound : undefined;
         const preparingFindings = proof.path === '/v1/reviews/comments/mutations/prepareBatch';
         if ((scopedFirst || signedNewRound) && proof.method.toUpperCase() === 'POST'
@@ -6496,7 +6490,7 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
         if (isSelectedProjectSourceReadHttpPurpose(verified.binding.serverIdentityId, proof)) return true;
         if (await isReviewRecordWriteHttpPurpose(proof)) return true;
     }
-    if (root === 'review.start' && verified.effectActionId === root && !isRestrictedDetachedReviewStart(verified.binding)
+    if (root === 'review.start' && verified.effectActionId === root && !isScopedReviewStartTargetV1(verified.binding)
         && proof.sessionRouteTarget?.actionId === 'session.transcript.get') {
         // Source reads spend the original Review admission; Session routes keep
         // requester access. The Review grants no sibling reply/metadata purpose.

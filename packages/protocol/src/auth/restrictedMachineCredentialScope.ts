@@ -91,9 +91,12 @@ type ScopedRunBindingFactsV1 = Parameters<typeof isDelegatedPresetStartV1>[0]
     | 'managedContinuation' | 'handoffAdmission' | 'handoffContinuation' | 'handoffPreflight'>>
   & Readonly<{ managedAdmission?: unknown; nativeCredentialSpawnChild?: unknown }>;
 
-function isDirectScopedRunTargetV1(binding: ScopedRunBindingFactsV1): boolean {
-  return binding.restrictedTarget === true && 'authentication' in binding && !binding.fullRequesterStart
-    && binding.target?.kind === 'machine' && binding.target.machineId === binding.machineId
+function isBoundMachineTargetV1(binding: Pick<ScopedRunBindingFactsV1, 'target' | 'machineId'>): boolean {
+  return binding.target?.kind === 'machine' && binding.target.machineId === binding.machineId;
+}
+
+function isDirectRunRequesterV1(binding: ScopedRunBindingFactsV1): boolean {
+  return 'authentication' in binding && !binding.fullRequesterStart
     && (binding.accountEncryptionMode === 'plain' || binding.accountEncryptionMode === 'e2ee')
     && !binding.sessionActionOrigin && !binding.sessionActionSource && !binding.workflowActionOrigin && !binding.enrolledWorkflowRunStep
     && !binding.managedAdmission && !binding.managedContinuation && !binding.sessionPresetAcquisition
@@ -102,13 +105,21 @@ function isDirectScopedRunTargetV1(binding: ScopedRunBindingFactsV1): boolean {
 
 /** An exact machine-targeted Run invocation admitted without Account custody. */
 export function isScopedDetachedRunBindingV1(binding: ScopedRunBindingFactsV1): boolean {
-  return binding.actionId !== undefined && isDirectScopedRunTargetV1(binding) && isScopedDetachedRunActionIdV1(binding.actionId);
+  return binding.restrictedTarget === true && binding.actionId !== undefined && isScopedDetachedRunActionIdV1(binding.actionId)
+    && isBoundMachineTargetV1(binding) && isDirectRunRequesterV1(binding);
+}
+
+/** A machine-targeted Review scoped to the Review it starts. */
+export function isScopedReviewStartTargetV1(binding: Pick<ExternalActionExecutionAuthorizationBindingV1,
+  'actionId' | 'target' | 'machineId' | 'restrictedTarget' | 'restrictedReviewStartCodec'>): boolean {
+  return binding.actionId === REVIEW_START_ACTION_ID_V1 && isBoundMachineTargetV1(binding)
+    && (binding.restrictedTarget === true || binding.restrictedReviewStartCodec === true);
 }
 
 /** A direct Review start whose children inherit the requester's scoped admission. */
 export function isScopedReviewStartBindingV1(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
-  return isDirectScopedRunTargetV1(binding) && binding.actionId === REVIEW_START_ACTION_ID_V1
-    && (binding.accountEncryptionMode === 'plain' || binding.restrictedReviewStartCodec === true);
+  return isScopedReviewStartTargetV1(binding) && isDirectRunRequesterV1(binding)
+    && (binding.accountEncryptionMode === 'plain' ? binding.restrictedTarget === true : binding.restrictedReviewStartCodec === true);
 }
 
 /** Signed scoped codecs carry only installation-specific Action material. */

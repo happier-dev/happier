@@ -294,7 +294,7 @@ async function startReview(request: ReviewRequest = {}) {
       : undefined;
     const authorization = request.encrypted ? sealManagedControllerActionCodecV1({
       authorization: { v: 1, token: 'review-root', binding: { ...accountAuthorization.binding,
-        ...(request.restricted || request.detachedEngine ? { restrictedTarget: true } : {}),
+        ...(request.restricted || request.restrictedInstallation ? { restrictedTarget: true } : {}),
         restrictedReviewStartCodec: true, admittedMachineRole: 'manage' } },
       material: invocationMaterial!, restrictedReviewBirth, invocation,
       ...(request.detachedEngine && !request.restricted && !request.newRoundOf && !request.agentSession
@@ -760,7 +760,7 @@ describe('a Review with a model reviewer sent to the Machine that holds its Sess
     expect(review.machineRequests).not.toContain(RPC_METHODS.CAPABILITIES_DETECT);
   });
 
-  it('starts the guest’s detached Review with their own Reviewer Role and read-only workspace access', async () => {
+  it('starts the guest’s detached Review on a Full installation with their named sign-in and read-only workspace access', async () => {
     const review = await startReview({ detachedEngine: true, encrypted: true, installedAccountId: 'machine-custodian' });
 
     expect(review.machineRequests.slice(0, 2), JSON.stringify(review.execution)).toEqual([
@@ -784,7 +784,7 @@ describe('a Review with a model reviewer sent to the Machine that holds its Sess
     expect(reviewRuntimeOptions).toEqual(expect.arrayContaining([expect.objectContaining({ workspaceWrites: 'deny' })]));
   });
 
-  it('starts the guest’s detached Review with requester material on a Restricted installation', async () => {
+  it('starts the guest’s detached Review on a Restricted installation with their named sign-in', async () => {
     const review = await startReview({ detachedEngine: true, encrypted: true, restrictedInstallation: true,
       installedAccountId: 'machine-custodian' });
 

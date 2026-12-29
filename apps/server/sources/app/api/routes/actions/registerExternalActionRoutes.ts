@@ -521,7 +521,7 @@ async function readAdmittedRootRelay(app: Fastify, request: FastifyRequest, acti
         || rootAction.success && getActionSpec(rootAction.data).originalExecution?.requesterCredentials === 'none';
     if (authorization.requesterAccountContext && !bringsNoSignIn) {
         const effectiveAccessClass = root.restrictedTarget ? 'restricted'
-            : root.fullRequesterStart ? 'full'
+            : root.fullRequesterStart || root.restrictedReviewStartCodec ? 'full'
             : await inReadSnapshot(tx => resolveEffectiveMachineAccessClassInTx(tx, { machineId: root.machineId, actorAccountId: root.accountId }));
         const refusal = readRestrictedRequesterAccountRefusalV1({ ...root,
             restrictedTarget: readRestrictedTargetForAccountCustody(effectiveAccessClass),
@@ -1459,7 +1459,7 @@ export function registerExternalActionRoutes(
                     && requesterMode?.mode === 'e2ee' && withoutAccountKey;
                 const scopedDetachedRun = requesterStart?.kind === 'background_run'
                     && admission.requesterStart?.placement === 'scoped' && isScopedDetachedRunActionIdV1(actionId.data);
-                const scopedReview = restrictedReviewStartCodec && admission.requesterStart?.placement === 'scoped';
+                const restrictedReviewTarget = restrictedReviewStartCodec && readRestrictedTargetForAccountCustody(effectiveAccessClass, machine?.accessClass);
                 const enrolledStepSession = enrolledWorkflowRunStep !== undefined && actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1
                     && requesterMode?.mode === 'e2ee';
                 const scopedStartCodec = restrictedReviewStartCodec || enrolledStepSession || isScopedStartAction && requesterMode?.mode === 'e2ee'
@@ -1502,8 +1502,8 @@ export function registerExternalActionRoutes(
                         binding: { actionId: actionId.data, accountEncryptionMode: 'e2ee', accountId: principal.accountId,
                             custodianAccountId: admission.custodianAccountId, serverIdentityId: homeId,
                             machineId: receivingMachineId, installationId: installationRecipient.installationId,
-                            ...(scopedDetachedRun || scopedReview ? { restrictedTarget: true } : {}),
-                            ...(scopedReview ? { restrictedReviewStartCodec: true } : {}),
+                            ...(scopedDetachedRun || restrictedReviewTarget ? { restrictedTarget: true } : {}),
+                            ...(restrictedReviewStartCodec ? { restrictedReviewStartCodec: true } : {}),
                             ...(fullRequesterStart && workflowConfirmation ? { fullRequesterStart: true, workflowRequesterConfirmation: workflowConfirmation } : {}),
                             ...(enrolledWorkflowRunStep ? { enrolledWorkflowRunStep } : {}),
                             ...(restrictedWorkflowStart ? { restrictedWorkflowStart: true } : {}) },
