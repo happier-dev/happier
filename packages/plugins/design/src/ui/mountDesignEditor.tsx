@@ -60,7 +60,7 @@ import { sameDesignInlineStyles, sameDesignLayerTree } from '../artifacts/design
 import { planDesignPlacementParameterEdit, planDesignPlacementParameterReset } from '../artifacts/designParameters.js';
 import { designImproveSetup, designPanelEngineList, type ReadDesignSessionEngine } from './designImproveResults.js';
 import { designImageResolver } from './designPanelCard.js';
-import { createDesignLayerHistory, designHistoryOverlaps, designHistorySteps, reconcileObservedDesignSaves, type DesignHistoryDirection, type DesignLayerHistoryEntry } from './editor/designLayerHistory.js';
+import { createDesignLayerHistory, designHistoryOverlaps, designHistoryRequiresWorkRevision, designHistorySteps, reconcileObservedDesignSaves, type DesignHistoryDirection, type DesignLayerHistoryEntry } from './editor/designLayerHistory.js';
 import type { DesignAppearanceSource } from './designAppearance.js';
 import { designLockEdits, type DesignLayerInsertTarget } from './editor/designLayerCommands.js';
 import {
@@ -464,8 +464,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   /** A whole-design step can go back a version while the design still reads `work`. */
   type RestoreStep = Readonly<{ restore: { bodyVersion: number; work: DesignWorkV1 } }>;
   type EditorHistoryEntry = DesignLayerHistoryEntry | CheckoutRefresh | RestoreStep;
-  const historyLost = (entry: EditorHistoryEntry, previous: DesignWorkV1 | undefined, opened: DesignWorkV1, acceptedFrameId?: string) =>
-    'frameId' in entry && designHistoryOverlaps(entry, previous, opened, acceptedFrameId);
+  const historyLost = (entry: EditorHistoryEntry, previous: DesignWorkV1 | undefined, opened: DesignWorkV1,
+    acceptedFrameId?: string, outsideBodyAdvance = false) =>
+    'frameId' in entry && designHistoryOverlaps(entry, previous, opened, acceptedFrameId, outsideBodyAdvance);
   const layerHistory = createDesignLayerHistory<EditorHistoryEntry>();
   /** The agent's last mounted edit as the history entry that reverses it, offered as Undo in its Side Chat. */
   let agentEdit: Readonly<{ entry: DesignLayerHistoryEntry; mutationId: string; bodyVersion?: number;
@@ -2899,7 +2900,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
                 ? continuation ? { proposalTarget: continuation.target, proposalParent: continuation.ref }
                   : { proposalBasis: { ref: artifact.ref, baseRevision: artifact.revision },
                     ...(typeof input.startRefinement === 'object' ? { proposalParent: input.startRefinement.parentMessageRef } : {}) }
-                : { editBasis: mutationBasis(), ...(agentEdit ? { agentEdit: agentEdit.published } : {}) } : {}),
+                : { editBasis: mutationBasis(), ...(agentEdit && (agentEdit.bodyVersion === artifact?.revision.bodyVersion
+                  || !designHistoryRequiresWorkRevision(agentEdit.entry)) ? { agentEdit: agentEdit.published } : {}) } : {}),
               ...(proposing && input.refinementRound ? { round: input.refinementRound } : {}),
             },
             ...(editable() && canWrite() ? { onEditWithAgent: context => {
@@ -3090,12 +3092,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           ? { mutationId: offered.mutationId,
               overlaps: (entry: EditorHistoryEntry) => 'restore' in entry ? assetsChanged : historyLost(entry, before, after, offered.entry.frameId) }
           : undefined;
-        layerHistory.invalidate(entry => 'restore' in entry ? assetsChanged : historyLost(entry, before, after), possibleReplay);
+        layerHistory.invalidate(entry => 'restore' in entry ? assetsChanged : historyLost(entry, before, after, undefined, true), possibleReplay);
       },
     });
   }
 
-  async function reopen(accepted?: { frameId: string; frameRevision: number }, requested?: ArtifactRevisionV1,
+  async function reopen(accepted?: { frameId: string; frameRevision: number; bodyVersion?: number }, requested?: ArtifactRevisionV1,
     source?: 'own-write' | 'revision-watch') {
     const active = artifactBasis();
     const previous = committed;
@@ -3109,8 +3111,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       // A newer body may include a peer's upload even when the visible layers still match.
       const unseenAdvance = revision.bodyVersion > active.revision.bodyVersion && (source === 'own-write' || !previous);
       const assetsChanged = previous !== undefined && !pluginJsonValuesEqual(previous.assets, snapshot.assets);
+      const onlyAcceptedSave = confirmed && revision.bodyVersion === (accepted.bodyVersion ?? requested?.bodyVersion)
+        && revision.bodyVersion === active.revision.bodyVersion + 1;
+      const outsideBodyAdvance = revision.bodyVersion > active.revision.bodyVersion && !onlyAcceptedSave;
       layerHistory.invalidate(entry => 'restore' in entry ? unseenAdvance || assetsChanged
-        : historyLost(entry, previous, snapshot, confirmed ? accepted.frameId : undefined));
+        : historyLost(entry, previous, snapshot, confirmed ? accepted.frameId : undefined, outsideBodyAdvance));
       committed = snapshot;
     }
     if (!root || input.signal.aborted) return;
@@ -3885,12 +3890,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       committed = foldLayerWrite(frameId, draft, nextRevision.bodyVersion);
       await adoptMutation(result);
     } else {
-      // A rebase may include a peer's upload. A whole-version Undo would overwrite it.
-      if (result.rebased === true) layerHistory.invalidate(entry => 'restore' in entry);
+      // A rebase may include a peer's save. Keep only the history scoped to individual frames.
+      if (result.rebased === true) layerHistory.invalidate(entry =>
+        'restore' in entry || ('frameId' in entry && designHistoryRequiresWorkRevision(entry)));
       if (!observed) {
         // Reopen to load IDs materialized by the Action before making its inverse available.
         if (draft || cutoutNodeId) await adoptMutation(result, undefined, { frameId, frameRevision });
-        else await reopen({ frameId, frameRevision });
+        else await reopen({ frameId, frameRevision, bodyVersion: readRevision(result).bodyVersion });
         if (committed?.frames[frameId]?.frameRevision !== frameRevision) return false;
       }
     }
@@ -3907,6 +3913,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         ...(cutoutNodeId ? { cutoutNodeId } : {}),
       };
       if (observed?.restore) layerHistory.invalidate(previous => previous === observed.restore);
+      // A matching frame can outlive the Work revision that made this inverse safe.
+      if (artifact && designHistoryRequiresWorkRevision(entry)
+          && readRevision(result).bodyVersion !== artifact.revision.bodyVersion) return false;
       layerHistory.record(entry, replaying);
       if (agentTitle !== undefined) offerAgentEdit(entry, frameRevision, agentTitle, 'applied');
       else if (agentEdit && replaying?.entry === agentEdit.entry) {

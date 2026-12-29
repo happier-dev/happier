@@ -4887,24 +4887,27 @@ describe('Studio editing commands', () => {
             target.dispatchEvent(event);
             return event.defaultPrevented;
         };
+        async function saveObservedEdit(operations: DesignLayerEditV1[], author?: DesignArtifactEditorOpened['savedBy'], targetFrameId = frameId) {
+            const request = {
+                ref: { serverId: 'home', artifactId: 'work' }, frameId: targetFrameId, expectedRevision: head.revision,
+                expectedFrameRevision: head.work.frames[targetFrameId]!.frameRevision, mutationId: 'outside-' + head.revision.bodyVersion,
+                operations,
+            };
+            savedBy = author;
+            try {
+                const result = await designActions[DESIGN_ACTION_IDS.edit].run(request,
+                    { ...artifactBoundary, accountScope: { serverId: 'home', accountId: author?.accountId ?? 'collaborator' } });
+                return () => receiveAction?.({ action: DESIGN_ACTION_IDS.edit, input: request, result });
+            } finally {
+                savedBy = undefined;
+            }
+        }
         return { host, reload, deviceReads, executeAction, frameId, layerId, key, clipboard, status, confirm, persist, reopen, historical,
             waitingEdits: createDesignWaitingEdits({ request: deviceState, key: 'designWaitingEdits:["home","work"]' }),
             publishRevision: () => revisionListener?.(head.revision),
-            async saveObservedText(nodeId: string, text: string, author?: DesignArtifactEditorOpened['savedBy'], targetFrameId = frameId) {
-                const request = {
-                    ref: { serverId: 'home', artifactId: 'work' }, frameId: targetFrameId, expectedRevision: head.revision,
-                    expectedFrameRevision: head.work.frames[targetFrameId]!.frameRevision, mutationId: 'outside-' + head.revision.bodyVersion,
-                    operations: [{ op: 'set_text', nodeId, text }],
-                };
-                savedBy = author;
-                try {
-                    const result = await designActions[DESIGN_ACTION_IDS.edit].run(request,
-                        { ...artifactBoundary, accountScope: { serverId: 'home', accountId: author?.accountId ?? 'collaborator' } });
-                    return () => receiveAction?.({ action: DESIGN_ACTION_IDS.edit, input: request, result });
-                } finally {
-                    savedBy = undefined;
-                }
-            },
+            saveObservedEdit,
+            saveObservedText: (nodeId: string, text: string, author?: DesignArtifactEditorOpened['savedBy'], targetFrameId = frameId) =>
+                saveObservedEdit([{ op: 'set_text', nodeId, text }], author, targetFrameId),
             async uploadFromAnotherStudio() {
                 const author = { kind: 'person', accountId: 'collaborator' } as const;
                 savedBy = author;
@@ -6375,6 +6378,66 @@ describe('Studio editing commands', () => {
         await act(async () => button('Redo').click());
         expect(f.nodes()[textId]).toMatchObject({ text: 'Own Agent text' });
         expect(f.scene().frames.checkout!.layerTree.nodes[textId]).toMatchObject({ text: 'Collaborator text' });
+    });
+
+    it.each([
+        ['early Undo', true], ['late Undo', true], ['Redo', true], ['late Undo', false],
+    ] as const)('leaves a collaborator’s shared parameter in place after %s (initial declaration: %s)', async (replay, declared) => {
+        const f = await studio({ observeSaves: 'e2ee', sameLayersInCheckout: true });
+        const button = (label: string) => f.host.querySelector<HTMLButtonElement>(`.dce-band button[aria-label="${label}"]`)!;
+        const setParameter = (value: string): DesignLayerEditV1[] => [
+            { op: 'set_parameters', parameters: [{ key: 'heading', label: 'Heading', kind: 'text', defaultValue: value }] },
+        ];
+        if (declared) {
+            await f.saveObservedEdit(setParameter('Initial'), { kind: 'person', accountId: 'owner' });
+            await act(async () => f.publishRevision());
+        }
+        const receipt = await f.saveObservedEdit(setParameter('Mine'), ownAgent);
+        await act(async () => f.publishRevision());
+        if (replay !== 'late Undo') {
+            await act(async () => receipt());
+            expect(button('Undo').disabled).toBe(false);
+        }
+        if (replay === 'Redo') {
+            await act(async () => button('Undo').click());
+            expect(f.scene().parameters).toEqual([{ key: 'heading', label: 'Heading', kind: 'text', defaultValue: 'Initial' }]);
+            expect(button('Redo').disabled).toBe(false);
+        }
+
+        await f.saveObservedEdit(setParameter('Peer'), { kind: 'person', accountId: 'collaborator' }, 'checkout');
+        await act(async () => f.publishRevision());
+        if (replay === 'late Undo') await act(async () => receipt());
+        await act(async () => button(replay === 'Redo' ? 'Redo' : 'Undo').click());
+
+        expect(f.scene().parameters).toEqual([{ key: 'heading', label: 'Heading', kind: 'text', defaultValue: 'Peer' }]);
+        expect(button(replay === 'Redo' ? 'Redo' : 'Undo').disabled).toBe(true);
+    });
+
+    it.each([
+        ['early', 'bind'], ['late', 'bind'], ['early', 'change'], ['late', 'change'],
+    ] as const)('keeps the token a collaborator edits with the %s Agent receipt (%s)', async (timing, peerEdit) => {
+        const f = await studio({ observeSaves: 'e2ee', sameLayersInCheckout: true, background: '#123456' });
+        const undo = () => f.host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!;
+        const modeId = f.scene().themeModes[0]!.id;
+        const token = '--sc-shared-accent';
+        const operations: DesignLayerEditV1[] = [
+            { op: 'make_token', nodeId: f.layerId, modeId, token, value: '#123456' },
+        ];
+        const receipt = await f.saveObservedEdit(operations, ownAgent);
+        await act(async () => f.publishRevision());
+        if (timing === 'early') await act(async () => receipt());
+
+        const peerOperations: DesignLayerEditV1[] = peerEdit === 'bind' ? operations : [
+            { op: 'restore_token_binding', modeId, token, value: '#0022ff', layers: { [f.layerId]: { background: `var(${token})` } } },
+        ];
+        await f.saveObservedEdit(peerOperations, { kind: 'person', accountId: 'collaborator' }, 'checkout');
+        await act(async () => f.publishRevision());
+        if (timing === 'late') await act(async () => receipt());
+        await act(async () => undo().click());
+
+        expect(f.scene().themeModes[0]!.tokens[token]).toBe(peerEdit === 'bind' ? '#123456' : '#0022ff');
+        expect(f.scene().frames.checkout!.layerTree.nodes[f.layerId]).toMatchObject({ styles: { background: `var(${token})` } });
+        expect(undo().disabled).toBe(true);
     });
 
     it.each(['separate', 'joined'] as const)('withdraws Agent Undo after a collaborator upload with %s notifications', async notifications => {

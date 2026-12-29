@@ -36,7 +36,7 @@ import { prepareDesignFrameCopy } from '../artifacts/designFrameCopy.js';
 import { decodeDesignSystemContent, openDesignSystemSnapshot } from '../artifacts/projectDesignPrompt.js';
 import { deepestIssue,
     DesignFrameV1Schema, DesignLayerEditBatchV1Schema, DesignViewportV1Schema,
-    DesignParametersV1Schema, DesignWorkV1Schema, advanceDesignFrameRevisions, assertDesignFrameReplacementPreservesLocks, designLayerEditUsesMode, editDesignWorkLayers, readDesignFrame, restoreDesignWork,
+    DesignParametersV1Schema, DesignWorkV1Schema, advanceDesignFrameRevisions, assertDesignFrameReplacementPreservesLocks, designLayerEditRequiresWorkRevision, editDesignWorkLayers, readDesignFrame, restoreDesignWork,
     setDesignWorkModeTokens, setDesignWorkPages, setDesignWorkViewports, type DesignLayerEditV1, type DesignWorkV1,
 } from '../artifacts/designWorkV1.js';
 import {
@@ -405,8 +405,7 @@ async function mutateFrame(context: PluginAccountActionContext, input: z.infer<z
     if (!expected || input.repoSaveBasis || input.confirmUnsupportedMarkup) {
         fail('design_invalid_edit', 'Read the Artifact Work to get its revision.');
     }
-    const requiresWorkRevision = operations.some(edit =>
-        designLayerEditUsesMode(edit) || edit.op === 'set_parameters' || edit.op === 'rename_parameter');
+    const requiresWorkRevision = operations.some(designLayerEditRequiresWorkRevision);
     function apply(basis: OpenArtifactWork, expectedRevision: z.infer<typeof revision>) {
         const { artifact, work } = basis;
         const frameRevision = work.frames[input.frameId]?.frameRevision;

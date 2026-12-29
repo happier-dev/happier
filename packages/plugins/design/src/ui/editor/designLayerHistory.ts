@@ -1,6 +1,6 @@
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import type { ArtifactDocumentV1Schema, ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
-import { designLayerEditUsesMode, type DesignLayerEditV1, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
+import { designLayerEditRequiresWorkRevision, designLayerEditUsesMode, type DesignLayerEditV1, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 
 export type DesignLayerHistoryStep = Readonly<{ frameId: string; inverse: DesignLayerEditV1[]; allowLocked?: boolean }>;
 export type DesignLayerHistoryEntry = DesignLayerHistoryStep & Readonly<{
@@ -89,8 +89,13 @@ export async function reconcileObservedDesignSaves(input: Readonly<{
   }
 }
 
+export function designHistoryRequiresWorkRevision(entry: DesignLayerHistoryEntry): boolean {
+  return designHistorySteps(entry).some(step => step.inverse.some(designLayerEditRequiresWorkRevision));
+}
+
 export function designHistoryOverlaps(entry: DesignLayerHistoryEntry, previous: DesignWorkV1 | undefined,
-  opened: DesignWorkV1, acceptedFrameId?: string): boolean {
+  opened: DesignWorkV1, acceptedFrameId?: string, outsideBodyAdvance = false): boolean {
+  if (outsideBodyAdvance && designHistoryRequiresWorkRevision(entry)) return true;
   for (const step of designHistorySteps(entry)) {
     if (step.inverse.some(designLayerEditUsesMode) && !pluginJsonValuesEqual(previous?.themeModes, opened.themeModes)) return true;
     if (step.frameId !== acceptedFrameId
