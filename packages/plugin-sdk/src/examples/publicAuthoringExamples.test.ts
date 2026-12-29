@@ -4157,8 +4157,12 @@ describe('public SDK authoring examples', { timeout: 60_000 }, () => {
                 const emittedFile = join(copiedRoot, sourceFile.replace(/\.tsx?$/u, '.js'));
                 const documentedModule = await import(pathToFileURL(emittedFile).href) as Readonly<{
                     manifest?: unknown;
+                    default?: Readonly<{ manifest?: unknown }>;
                 }>;
-                const parsed = parsePluginManifest(documentedModule.manifest);
+                const manifest = Object.hasOwn(documentedModule, 'manifest')
+                    ? documentedModule.manifest
+                    : documentedModule.default?.manifest;
+                const parsed = parsePluginManifest(manifest);
                 expect(
                     parsed.ok,
                     parsed.ok
