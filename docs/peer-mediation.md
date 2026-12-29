@@ -54,8 +54,15 @@ Personal Home bootstrap already closes and verifies signup after creating its fi
 Account; Iroh must not expose the preceding signup window. An existing non-loopback API or
 declared non-loopback ingress retains its own signup policy. Carrier failures leave ordinary
 HTTP/HTTPS running. After the optional carrier settles, startup commits the Home
-descriptor through the existing publisher. If Iroh is unavailable, the configured
-web ingress alone is sufficient for the first anonymous discovery request.
+descriptor through the existing publisher. Any Redis Streams process can publish
+a new HTTPS address when continuity is empty or HTTPS-only. A follower whose
+unchanged publication was superseded stays silent. The holder publishes from
+current continuity. On full Homes with a shared database, followers serve the
+holder's saved Iroh publication when continuity, Home identity, canonical address,
+and the configured HTTPS endpoint match. Public features apply the usual
+direct-address redaction. Followers keep serving the last valid record while the
+holder is stopped. A stale or unreadable copy is omitted. With no saved copy, a
+follower can recover its configured HTTPS address and retains the Iroh identity pin.
 
 On its hosting desktop, a completed managed Personal Home can use its canonical
 loopback listener even when its shareable Iroh descriptor has no reachable address.

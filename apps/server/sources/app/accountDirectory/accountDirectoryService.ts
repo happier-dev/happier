@@ -735,7 +735,9 @@ function createCurrentHomeConnectionDescriptorResolver(
     env: NodeJS.ProcessEnv,
 ): HomeConnectionDescriptorResolver {
     return async (tx, prepared) => {
-        if (tx) return prepared ? readPreparedHomeCredentialDestination({ env, prepared }) : undefined;
+        const continuityStore = createHomeConnectionDescriptorContinuityStoreForServer(env);
+        if (!continuityStore) return undefined;
+        if (tx) return prepared ? readPreparedHomeCredentialDestination({ env, prepared, continuityStore, tx }) : undefined;
         // The canonical descriptor publication binds to the server identity
         // primed once at startup. Establish it through the canonical owner so
         // the dual-role classification cannot collapse the recoverable
@@ -745,8 +747,6 @@ function createCurrentHomeConnectionDescriptorResolver(
         // storage-less environment still fails soft to null and stays
         // classified not-dual-role.
         await initializeServerIdentityCache(env);
-        const continuityStore = createHomeConnectionDescriptorContinuityStoreForServer(env);
-        if (!continuityStore) return undefined;
         return await readRequiredAuthenticatedHomeConnectionDescriptor({
             env,
             continuityStore,

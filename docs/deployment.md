@@ -7152,24 +7152,33 @@ share a live endpoint key between processes. Startup logs the typed diagnostic
 `iroh_holder_declared`; existing key-loss and EndpointId-drift refusals still apply.
 The declaration is operator authority, not leader election or proof of exclusivity.
 
-Without the marker, `redis-streams` stays HTTPS-only with
-`iroh_multi_instance_unsupported`. Other processes remain HTTPS-only; they do not
-serve or reconstruct the holder's Iroh descriptor. The default in-memory adapter
-remains default-on. `HAPPIER_HOME_IROH_MODE=disabled` and the authorized Home
-reachability opt-out still disable Iroh on the holder.
+Processes without the marker serve HTTPS and report
+`iroh_multi_instance_unsupported` for their local Iroh endpoint. The in-memory
+adapter remains default-on. `HAPPIER_HOME_IROH_MODE=disabled` and the authorized
+Home reachability opt-out still disable Iroh on the holder.
 
-HTTPS-only descriptor publication requires eligible configured ingress, readable
-continuity, and no incumbent Iroh publication. An existing committed Iroh descriptor
-is not implicitly retired by topology unavailability: both feature projections may
-omit the descriptor while retaining its continuity. Restore supported composition
-or explicitly retire Iroh through its owner; do not reset continuity to force an
-HTTPS-only publication.
+On full Homes using a shared PostgreSQL or MySQL database, any replica can
+publish a new HTTPS address when continuity is empty or advertises HTTPS only.
+A running follower omits its previous publication once another replica replaces
+it. The Iroh holder publishes from the latest continuity and saves its
+authenticated descriptor in the same transaction. A follower serves that copy
+when its revision and content match continuity and its Home identity, canonical
+address, and HTTPS endpoint match the follower's current configuration. A stale
+or unreadable copy is omitted. If an older Iroh record has no saved copy, a
+follower can publish its configured HTTPS endpoint while retaining the Iroh
+identity pin. Public features omit Iroh direct addresses and expose Iroh only
+when relay URLs are available.
 
-Multi-replica followers reading the holder's full committed descriptor require a
-persistence extension that is deferred to the first 0.3 cloud/alpha deployment.
-An explicit holder currently supports the single-API-process redis-streams case;
-it does not make discovery through multiple API replicas supported. A process
-without the holder's committed facts must not retire or replace its Iroh identity.
+After rolling back a deployment that had published another public address, restart one
+of the replicas that stayed up. They remain silent about their own address until then.
+
+Explicit retirement restores ordinary HTTPS publication when HTTPS is
+configured. Without a replacement descriptor, retirement withdraws the saved
+copy.
+
+While the holder is stopped, followers continue serving the last valid
+descriptor without an expiry, just as clients can retain it. Iroh connections
+remain unavailable until the holder is reachable again.
 
 Canonical socket-cluster owners:
 

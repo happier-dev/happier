@@ -255,7 +255,7 @@ export function registerApiRoutes(typed: Fastify, params: Readonly<{
             const env = tx ? await readHomeConfigEnvInTx(tx) : await readHomeConfigEnv();
             if (tx) {
                 return prepared
-                    ? readPreparedHomeCredentialDestination({ env, prepared })
+                    ? readPreparedHomeCredentialDestination({ env, prepared, continuityStore, tx })
                     : undefined;
             }
             return await readHomeConnectionDescriptor({
