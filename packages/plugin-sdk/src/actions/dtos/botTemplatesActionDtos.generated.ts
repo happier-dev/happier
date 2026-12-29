@@ -301,6 +301,7 @@ export type BotTemplatesActionResultById = {
         acceptedSuggestions: {
             firstTask?: string | undefined;
             channels?: ActionDtoShape_bfe0a26854552d48;
+            needs?: string[] | undefined;
             pausedWorkflows?: ActionDtoShape_06e205cdd6c7c688;
             workedExample?: ActionDtoShape_fa2705f9cc36233f;
         };
