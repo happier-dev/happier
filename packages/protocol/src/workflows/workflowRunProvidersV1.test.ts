@@ -2,6 +2,10 @@ import type { WorkflowRunStartRequestV1 } from './actionsV1.js';
 import { expect, it } from 'vitest';
 
 import { formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
+import { readExternalActionRequesterAccountContentDemandV1 } from '../actions/actionSpecs.js';
+import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
+import { MachineSetupApplyInputV1Schema, type MachineSetupApplyTargetV1 } from '../machines/managed/actionsV1.js';
+import { WorkflowActionFailureV1Schema } from './workflowProgressV1.js';
 import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { createAccountProviderActionExecuteV1, type AccountProviderDeclarationV1 } from '../providers/connections/accountProviderActionV1.js';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, type ProviderConnectionsCatalogV1 } from '../providers/connections/connectionRowsV1.js';
@@ -227,6 +231,57 @@ it('collects the Provider of a Role selected through the generated Review partic
   expect(needs.providerConnectionIds).toEqual(new Set(['named']));
 });
 
+const sharedPlace = { homeId: 'home', machineId: 'shared-computer' };
+const unfinishedSetup: MachineSetupApplyTargetV1 = {
+  ...sharedPlace, desiredRevision: 99999, recipePlans: [], sources: [{ kind: 'direct', setup: { items: [] } }],
+};
+const localSetup: MachineSetupApplyTargetV1 = { ...unfinishedSetup, exclusions: [] };
+
+function readRestrictedSetupRefusal(targets: readonly MachineSetupApplyTargetV1[], machineRole: 'manage' | 'use' = 'manage') {
+  const input = MachineSetupApplyInputV1Schema.parse({ ...sharedPlace, targets });
+  const definition = WorkflowDefinitionV1Schema.parse({
+    version: 1, inputs: [], defaults: {}, blocks: [{
+      kind: 'action', id: 'apply', name: 'Apply reviewed Setup', actionId: MACHINE_SETUP_APPLY_ACTION_ID_V1,
+      input: { homeId: { kind: 'literal', value: input.homeId }, machineId: { kind: 'literal', value: input.machineId },
+        targets: { kind: 'literal', value: input.targets } },
+    }],
+  });
+  return readRestrictedWorkflowActionRefusalV1({
+    request: { source: { kind: 'inline', definition } }, savedSources: [], machineId: sharedPlace.machineId, machineRole,
+  });
+}
+
+it('lets someone who may manage a Restricted computer apply reviewed Setup on it', () => {
+  expect(readRestrictedSetupRefusal([localSetup])).toBeUndefined();
+  expect(readExternalActionRequesterAccountContentDemandV1({
+    actionId: MACHINE_SETUP_APPLY_ACTION_ID_V1, input: { ...sharedPlace, targets: [localSetup] },
+    target: { kind: 'machine', machineId: sharedPlace.machineId },
+  })).toBe(true);
+});
+
+it.each<{ reason: string; targets: MachineSetupApplyTargetV1[] }>([
+  { reason: 'another computer', targets: [localSetup, { ...localSetup, machineId: 'other' }] },
+  { reason: 'a private preset', targets: [{ ...localSetup, sources: [...localSetup.sources, {
+    kind: 'accountPresetOpaque', presetId: 'private-preset', presetRevision: 1, contentEncryptionMode: 'e2ee',
+  }] }] },
+  { reason: 'a removal', targets: [{ ...localSetup, removeItemKeys: ['item'] }] },
+  { reason: 'an unfinished review', targets: [unfinishedSetup] },
+  { reason: 'combined agent installation', targets: [{ ...localSetup, sources: [{
+    kind: 'direct', setup: { items: [{ kind: 'agent', agentId: 'happier.agent.claude/claude' }] },
+  }] }] },
+])('preserves the typed Restricted Workflow refusal for Setup with $reason', ({ targets }) => {
+  expect(WorkflowActionFailureV1Schema.parse(readRestrictedSetupRefusal(targets))).toMatchObject({
+    ok: false, errorCode: 'requester_account_material_unavailable', effectAttempted: false,
+    details: { blockId: 'apply', blockTitle: 'Apply reviewed Setup', actionId: MACHINE_SETUP_APPLY_ACTION_ID_V1 },
+  });
+});
+
+it('refuses reviewed Setup before the start when the person may only use the computer', () => {
+  expect(readRestrictedSetupRefusal([localSetup], 'use')).toMatchObject({
+    ok: false, errorCode: 'requester_account_material_unavailable', effectAttempted: false, details: { blockId: 'apply' },
+  });
+});
+
 it('names the Account-only step before a Restricted Workflow can start', () => {
   const definition = WorkflowDefinitionV1Schema.parse({
     version: 1, inputs: [], defaults: {}, blocks: [
@@ -234,7 +289,7 @@ it('names the Account-only step before a Restricted Workflow can start', () => {
     ],
   });
   const result = readRestrictedWorkflowActionRefusalV1({
-    request: { source: { kind: 'inline', definition } }, savedSources: [], machineId: 'restricted',
+    request: { source: { kind: 'inline', definition } }, savedSources: [], machineId: 'restricted', machineRole: 'manage',
   });
   expect(result).toMatchObject({ errorCode: 'requester_account_material_unavailable', effectAttempted: false,
     details: { blockId: 'check-account', blockTitle: 'List my sections' } });
@@ -247,7 +302,7 @@ it('names an unavailable contributed Action before a Restricted Workflow can sta
     ],
   });
   const result = readRestrictedWorkflowActionRefusalV1({
-    request: { source: { kind: 'inline', definition } }, savedSources: [], machineId: 'restricted',
+    request: { source: { kind: 'inline', definition } }, savedSources: [], machineId: 'restricted', machineRole: 'manage',
   });
   expect(result).toMatchObject({ errorCode: 'requester_account_material_unavailable', effectAttempted: false,
     details: { blockId: 'check-plugin', blockTitle: 'Check the release' } });

@@ -6,7 +6,9 @@ import { createWorkflowActionApprovalSigningInputV1, digestWorkflowActionApprova
 
 import type { AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import type { ActionExecuteFailure, ActionExecutorContext, ActionPrepareResult } from '@happier-dev/protocol';
-import { projectExternalActionMachineRuntimeDemandV1, readExternalActionRequesterAccountContentDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { doesRestrictedWorkflowStepNeedRequesterAccountV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
+import { isPressedMachineSetupStepV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { ActionIdSchema, isScmActionIdV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
@@ -61,7 +63,8 @@ review?: WorkflowActionStepReview): Promise<ActionPrepareResult | null> {
   const pressed = deps.admission?.pressed;
   if ((!scope && !pressed) || !actionId) return null;
   const { actionKeySeed, actionChoices } = deps.credentials.heldWorkflowRun?.birth.launchFacts ?? {};
-  if (pressed && readExternalActionRequesterAccountContentDemandV1({ actionId, input, target: context.externalActionTarget })) {
+  if (pressed && doesRestrictedWorkflowStepNeedRequesterAccountV1({ actionId, input, machineId: deps.machineId,
+    machineRole: deps.admission?.machineAdmission.role, target: context.externalActionTarget })) {
     return { kind: 'settled', result: failed('requester_account_material_unavailable') };
   }
   if (!pressed && (!actionKeySeed || !actionChoices)) return { kind: 'settled', result: failed('automation_rearm_required') };
@@ -186,8 +189,8 @@ async function signEnrolledRunAction(deps: Parameters<typeof prepareEnrolledRunA
         || binding.installationId !== deps.admission?.machineAdmission.installationId || binding.sealsRequesterSignIn))) {
       return failed('credential_scope_denied');
     }
-    // Command and SCM effects use this computer's admission for their exact signed step.
-    const admission = actionId === 'machines.command.run' || isScmActionIdV1(actionId) ? deps.admission : undefined;
+    // Command, SCM and Setup effects use this computer's admission for their exact signed step.
+    const admission = actionId === 'machines.command.run' || isPressedMachineSetupStepV1(binding) || isScmActionIdV1(actionId) ? deps.admission : undefined;
     if (admission && (admission.machineAdmission.actorAccountId !== binding.accountId
       || admission.machineAdmission.machineId !== binding.machineId)) return failed('credential_scope_denied');
     const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: minted.authorization, serverId: deps.serverId,

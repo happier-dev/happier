@@ -201,6 +201,7 @@ type MachineCustody = Readonly<{
     /** The Home's word on how this person starts Sessions here; `scoped` hands over no Account credentials. */
     sessionStart?: import('@happier-dev/protocol/machines/machineAccessV1').AccessibleMachineAccessV1['sessionStart'];
     accessClass?: MachinePublishedRowV1['accessClass'];
+    role?: import('@happier-dev/protocol/machines/machineAccessV1').AccessibleMachineAccessV1['role'];
     accountMode: 'plain' | 'e2ee'; installationId: string; installationPublicKey?: Uint8Array;
     custodian: Readonly<{ accountId: string; displayName?: string | null }>;
 }>;
@@ -1513,7 +1514,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         'workflowRunActionChoices' | 'workflowRunApprovalProfiles' | 'workflowRunProviderSignIns'> | undefined;
     if (restrictedWorkflowRequest?.success && receivingMachineId) {
         const choices = { request: restrictedWorkflowRequest.data, savedSources: restrictedWorkflowSources ?? [] };
-        const refusal = readRestrictedWorkflowActionRefusalV1({ ...choices, machineId: receivingMachineId });
+        const refusal = readRestrictedWorkflowActionRefusalV1({ ...choices, machineId: receivingMachineId, machineRole: custody?.role });
         if (refusal) return refusal;
         const replay = readWorkflowFullReplayRequestV1(choices.request.source);
         if (replay) {
@@ -3245,12 +3246,12 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     const custody = scopedController ? {
         installationId: scopedController.controller.installationId,
         installationPublicKey: decodeBase64(scopedController.access.installationPublicKey, 'base64url'),
-        custodian: scopedController.access.custodian, resourceMode: undefined, managed: true, accessClass: undefined, sessionStart: undefined,
+        custodian: scopedController.access.custodian, resourceMode: undefined, managed: true, accessClass: undefined, sessionStart: undefined, role: undefined,
     } : row?.kind === 'persistent' && row.revokedAt === null && row.replacedByMachineId === null
         && row.access?.accessState === 'ready' ? {
             installationId: row.installationId, installationPublicKey: row.installationPublicKey,
             custodian: row.access.custodian, resourceMode: row.access.resourceMode, managed: Boolean(row.managedMachineRef), accessClass: row.accessClass,
-            sessionStart: row.access.sessionStart,
+            sessionStart: row.access.sessionStart, role: row.access.role,
         } : null;
     // The publication only selects framing. Home's signed binding selects the codec.
     const deploymentCarrierDispatch = Boolean(buildLogInstallationId || homeRead?.notFound && deploymentReadCarrier
@@ -3416,6 +3417,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
             custodian: custody.custodian,
             ...(restrictedSpawn || restrictedWorkflow || restrictedRunOrReview ? { sessionStart: 'scoped' as const } : {}),
             ...(custody.accessClass ? { accessClass: custody.accessClass } : {}),
+            ...(restrictedWorkflow && custody.role ? { role: custody.role } : {}),
         } } : {}),
         ...(params.signal ? { signal: params.signal } : {}),
     };

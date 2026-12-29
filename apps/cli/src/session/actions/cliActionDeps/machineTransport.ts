@@ -42,6 +42,7 @@ import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/fea
 import { canUseAuthenticatedLocalRequesterForScmRpc } from '@/scm/actions/placement';
 import { readAcceptedWorkflowRunId } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
 import { isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { isPressedMachineSetupStepV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 export { executionRunAuthorityCeiling } from '@/session/transport/rpc/machineRpc';
@@ -51,7 +52,11 @@ export function requiresWorkflowMachineActionAdmission(actionId: string, context
   'actionCaller' | 'actionRequestId' | 'externalActionExecutionAuthorization'>): boolean {
   const caller = context?.actionCaller;
   if (caller?.kind !== 'workflowRun') return false;
-  const origin = context?.externalActionExecutionAuthorization?.binding.workflowActionOrigin;
+  const binding = context?.externalActionExecutionAuthorization?.binding;
+  // The Home already signed this step for the person who started the Run; the computer's owner never signs it again.
+  if (binding && binding.actionId === actionId && isPressedMachineSetupStepV1(binding)
+    && binding.enrolledWorkflowRunStep?.runId === caller.runId) return false;
+  const origin = binding?.workflowActionOrigin;
   const parent = caller.authorization.reviewedChild?.actionId
     ?? caller.authorization.externalActionExecutionAuthorization?.binding.actionId;
   const setupInstall = actionId === SESSION_AGENT_READINESS_CHILDREN_V1.acquire.action

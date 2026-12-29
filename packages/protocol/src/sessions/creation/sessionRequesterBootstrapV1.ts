@@ -1028,6 +1028,11 @@ export function isReviewedMachineSetupCodecV1(binding: Readonly<{
     && binding.workflowActionOrigin !== undefined;
 }
 
+/** The Home signed this Setup Apply as a step of the Run its starter holds on this computer; it carries no sign-in. */
+export function isPressedMachineSetupStepV1(binding: Pick<ExternalActionExecutionAuthorizationV1['binding'], 'actionId' | 'enrolledWorkflowRunStep'>): boolean {
+  return binding.actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1 && binding.enrolledWorkflowRunStep?.pressed === true;
+}
+
 export { requiresWorkflowRunBirthV1 };
 
 /** Only the start itself carries the Run key. A wake or RPC under it never does. */

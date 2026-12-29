@@ -1,7 +1,7 @@
-import { isReviewedMachineSetupCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { isPressedMachineSetupStepV1, isReviewedMachineSetupCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, MACHINE_SETUP_APPLY_ACTION_ID_V1, isMachineSetupOperationActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { MachineSetupApplyInputV1Schema, MachineSetupCombinedPlanInputV1Schema, MachineSetupCombinedPlanResultV1Schema, MachineSetupPlanResultV1Schema, buildMachineSetupTargetApplyInput, machineSetupPlanInputFromApplyTargetV1, type MachineSetupApplyInputV1, type MachineSetupApplyTargetV1, type MachineSetupCombinedPlanResultV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MachineSetupApplyInputV1Schema, MachineSetupCombinedPlanInputV1Schema, MachineSetupCombinedPlanResultV1Schema, MachineSetupPlanResultV1Schema, buildMachineSetupTargetApplyInput, machineSetupPlanInputFromApplyTargetV1, machineSetupTargetHasApps, readMachineSetupNativeTarget, type MachineSetupApplyInputV1, type MachineSetupApplyTargetV1, type MachineSetupCombinedPlanResultV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { resolveCombinedActionWorkflowHostV1, prepareWorkflowRunStartV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import { deriveBackupReceiverSetupRunIdV1, deriveMachineSetupCombinedRunIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import type { ActionApprovedOperationAdmissionV1, ActionExecutorContext, ActionExecutorDeps, WorkflowActionExecuteArgs } from '@happier-dev/protocol/actions/executor/types';
@@ -48,26 +48,12 @@ export function readMachineSetupWorkflowRetry(input: MachineSetupRetryV1, result
 
 export { buildMachineSetupTargetApplyInput } from '@happier-dev/protocol/machines/managed/actionsV1';
 
-/** Authored apps and their reviewed children both require the Setup app flow. */
-export function machineSetupTargetHasApps(target: MachineSetupApplyTargetV1): boolean {
-  return Boolean(target.appChildren?.length)
-    || target.sources.some(source => source.kind !== 'accountPresetOpaque'
-      && source.setup.items?.some(item => item.kind === 'app' || item.kind === 'agent'));
-}
-
 /** The accepted Setup's installed Run and the signed receiving leaf carry the same origin. */
 export function readMachineSetupAcceptedRunId(context: ActionExecutorContext): string | undefined {
   const caller = context.actionCaller;
   if (caller?.kind === 'workflowRun' && context.executionRunWorkflowRunId === caller.runId) return caller.runId;
   const origin = context.externalActionExecutionAuthorization?.binding.workflowActionOrigin;
   return origin && origin.requestId === context.actionRequestId ? origin.runId : undefined;
-}
-
-/** Native Setup accepts a single target addressed by the Apply itself. */
-export function readMachineSetupNativeTarget(input: MachineSetupApplyInputV1) {
-  const [target] = input.targets;
-  return input.targets.length === 1 && target && target.machineId === input.machineId && target.homeId === input.homeId
-    ? target : undefined;
 }
 
 /** A Workflow's Setup step comes back to this computer as a signed request; a second operation here would wait for itself. */
@@ -95,6 +81,10 @@ async function isNativeMachineSetupApply(input: MachineSetupApplyInputV1, contex
     && binding.requestId === context.actionRequestId && binding.machineId === target.machineId
     && binding.serverIdentityId === target.homeId && binding.target.kind === 'machine'
     && binding.target.machineId === target.machineId) return true;
+  // The started Run's own signed step: its question, if any, was answered before the Home signed it.
+  if (!hasApps && binding && isPressedMachineSetupStepV1(binding) && context.actionCaller?.kind === 'workflowRun'
+    && binding.enrolledWorkflowRunStep?.runId === context.actionCaller.runId
+    && binding.machineId === target.machineId && binding.serverIdentityId === target.homeId) return true;
   const admittedChild = readHostAdmittedReviewedChildV1(context);
   // Home has already bound this install-only child to its accepted Run.
   // Spend that exact leaf without reading the requester's Run as the custodian.

@@ -300,6 +300,12 @@ export const MachineSetupSourceApplyV1Schema = lazyZodSchema(() => z.array(Machi
 ));
 export type MachineSetupSourceApplyV1 = z.infer<typeof MachineSetupSourceApplyV1Schema>;
 
+/** The direct and bundled wire arms are the same schemas as local copies. */
+export function hasOnlyLocalSetupSources(sources: MachineSetupSourceApplyV1): sources is Exclude<
+  MachineSetupSourceApplyV1[number], { kind: 'accountPresetOpaque' }>[] {
+  return sources.every(source => source.kind !== 'accountPresetOpaque');
+}
+
 export const MachineSetupRecipePlanV1Schema = lazyZodSchema(() => z.strictObject({
   sourceIndex: z.int().check(z.gte(0)), itemIndex: z.int().check(z.gte(0)), plan: MachineSetupEffectPlanV1Schema,
 }));

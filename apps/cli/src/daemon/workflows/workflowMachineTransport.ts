@@ -17,8 +17,7 @@ import type { prepareRequesterSessionBootstrap } from '../sessionEncryption/requ
 import { readRequesterHomeWithinActionLifetime } from '../sessionEncryption/requesterCurrentness';
 import { requiresWorkflowMachineActionAdmission } from '../../session/actions/cliActionDeps/machineTransport';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { MachineSetupApplyInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { readMachineSetupNativeTarget } from '../../machines/setup/composeMachineSetup';
+import { MachineSetupApplyInputV1Schema, readMachineSetupNativeTarget } from '@happier-dev/protocol/machines/managed/actionsV1';
 
 /** The person who started the Workflow reads this on the step that couldn't run. */
 export const WORKFLOW_REQUESTER_UNAVAILABLE_MESSAGE =

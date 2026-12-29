@@ -2204,7 +2204,7 @@ async function prepareOriginalAccountAction(
   let replaySourceKey: NonNullable<Parameters<typeof sealManagedControllerActionCodecV1>[0]['restrictedWorkflowBirth']>['replaySourceKey'];
   if (scopedWorkflowRequest?.success && machine?.access) {
     const choices = { request: scopedWorkflowRequest.data, savedSources: scopedWorkflowSources ?? [] };
-    const refusal = restrictedWorkflow && readRestrictedWorkflowActionRefusalV1({ ...choices, machineId: machine.id });
+    const refusal = restrictedWorkflow && readRestrictedWorkflowActionRefusalV1({ ...choices, machineId: machine.id, machineRole: machine.access.role });
     if (refusal) return refusal;
     try {
       const { source } = choices.request;

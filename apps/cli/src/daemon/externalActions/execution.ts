@@ -1914,20 +1914,13 @@ resolveServerFeaturesSnapshot?: () =>
                         verifyMachineAdmissionCurrent: ingress.verifyMachineAdmissionCurrent } : {}) } });
                 },
                 machineSetupApply: async request => {
-                  const target = request.input.targets[0];
-                  if (request.input.targets.length !== 1 || !target || target.machineId !== params.machineId
-                    || request.input.machineId !== target.machineId || request.input.homeId !== target.homeId) {
-                    return { ok: false as const, errorCode: 'target_mismatch', error: 'target_mismatch' };
-                  }
-                  const origin = await params.resolveCurrentMachineExecutionOriginContext?.(request.signal ?? request.context.signal);
-                  if (!origin || !externalActionInstallationIdentity || origin.machineId !== params.machineId)
-                    return { ok: false as const, errorCode: 'target_unavailable', error: 'target_unavailable' };
-                  const ingress = resolveRequesterIngress(request.context);
-                  const { createMachineSetupAction } = await import('@/machines/setup/machineSetupAction');
-                  return createMachineSetupAction({ apiMachine: apiMachineForSessions, machineId: params.machineId,
-                    homeId: origin.serverIdentityId, installation: externalActionInstallationIdentity, ownerRemainder, ingress })({ ...request, input: target,
-                      context: { ...request.context, ...(ingress?.machineAdmission ? { machineAdmission: ingress.machineAdmission,
-                        verifyMachineAdmissionCurrent: ingress.verifyMachineAdmissionCurrent } : {}) } });
+                  const { createInstalledMachineSetupApply } = await import('@/machines/setup/machineSetupAction');
+                  return createInstalledMachineSetupApply({ apiMachine: apiMachineForSessions, machineId: params.machineId,
+                    installation: externalActionInstallationIdentity, ownerRemainder, resolveIngress: resolveRequesterIngress,
+                    resolveHomeId: async signal => {
+                      const origin = await params.resolveCurrentMachineExecutionOriginContext?.(signal);
+                      return origin?.machineId === params.machineId ? origin.serverIdentityId : undefined;
+                    } })(request);
                 },
                 machineServiceAction: request => apiMachineForSessions.executeMachineServiceAction(request),
                 // Same receiving lifecycle owner as the startup factory; never re-enter Machine RPC,

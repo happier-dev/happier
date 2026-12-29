@@ -375,6 +375,20 @@ export function buildMachineRepairSetupApplyInputV1(homeId: string, machineId: s
     sources: [{ kind: 'direct', setup: {} }], recipePlans: [] });
 }
 
+/** Native Setup accepts a single target addressed by the Apply itself. */
+export function readMachineSetupNativeTarget(input: MachineSetupApplyInputV1) {
+  const [target] = input.targets;
+  return input.targets.length === 1 && target && target.machineId === input.machineId && target.homeId === input.homeId
+    ? target : undefined;
+}
+
+/** Authored apps and their reviewed children both require the Setup app flow. */
+export function machineSetupTargetHasApps(target: MachineSetupApplyTargetV1): boolean {
+  return Boolean(target.appChildren?.length)
+    || target.sources.some(source => source.kind !== 'accountPresetOpaque'
+      && source.setup.items?.some(item => item.kind === 'app' || item.kind === 'agent'));
+}
+
 /** A single exact native target remains an ordinary canonical Apply operand. */
 export function buildMachineSetupTargetApplyInput(target: MachineSetupApplyTargetV1): MachineSetupApplyInputV1 {
   return { homeId: target.homeId, machineId: target.machineId, targets: [target] };

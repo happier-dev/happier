@@ -14,9 +14,10 @@ import type { MachineSetupApplyTargetV1, MachineSetupRemoveInputV1, MachineSetup
 import { createActionExecuteFailureError, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { isPressedMachineSetupStepV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { isMachineSetupRecipeItemV1, readMachineSetupAppIdentityV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import { machineSetupSourceOriginKeyV1, mutateMachineSetupDesiredV1, reviewMachineSetupSourceChangeV1,
-  MachineSetupSourceV1Schema, type MachineSetupDesiredV1, type MachineSetupSourceV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
+  MachineSetupSourceV1Schema, hasOnlyLocalSetupSources, type MachineSetupDesiredV1, type MachineSetupSourceV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
@@ -35,7 +36,6 @@ import type { MachineSetupNativeCommand, MachineSetupNativeCommandResult } from 
 import { resolveMachineEffectCli } from '../adminAccess/machineEffectCli';
 import { checkMachineSecurityAsAdministrator } from './checkMachineSecurityAsAdministrator';
 import { machineSetupTargetUnavailable, requestMachineSetupHome, type MachineSetupInstallation } from './machineSetupHomeRequest';
-import { hasOnlyLocalSetupSources } from './machineSetupPlanHomeSources';
 import { prepareMachineSetupApps, type MachineSetupAppPreparationHost } from './prepareMachineSetupApps';
 import { prepareMachineSetupAcceptedAppRuns } from './acceptedAppRuns';
 import { machineSetupPlansRequireAdministratorV1 } from '@happier-dev/cli-common/machineSetup';
@@ -429,6 +429,30 @@ type MachineSetupActionParameters = Readonly<{
 
 export function createMachineSetupAction(params: MachineSetupActionParameters): MachineSetupTargetAction {
   return createMachineSetupTargetAction(params, 'apply');
+}
+
+/** This computer's own direct Apply of one target, for every host that already admitted the request here. */
+export function createInstalledMachineSetupApply(params: Readonly<Omit<MachineSetupActionParameters, 'homeId' | 'installation' | 'ingress'> & {
+  installation: MachineSetupInstallation | null | undefined;
+  resolveHomeId(signal?: AbortSignal): Promise<string | null | undefined>;
+  resolveIngress(context: RpcActionExecutorContext): (NonNullable<MachineSetupActionParameters['ingress']>
+    & Pick<RpcHandlerContext, 'machineAdmission'>) | undefined;
+}>): NonNullable<ActionExecutorDeps['machineSetupApply']> {
+  return async request => {
+    const { machineId, installation } = params;
+    const target = request.input.targets[0];
+    if (request.input.targets.length !== 1 || !target || target.machineId !== machineId
+      || request.input.machineId !== target.machineId || request.input.homeId !== target.homeId) {
+      return { ok: false as const, errorCode: 'target_mismatch', error: 'target_mismatch' };
+    }
+    const homeId = await params.resolveHomeId(request.signal ?? request.context.signal);
+    if (!homeId || !installation) return { ok: false as const, errorCode: 'target_unavailable', error: 'target_unavailable' };
+    const ingress = params.resolveIngress(request.context);
+    return createMachineSetupAction({ apiMachine: params.apiMachine, machineId, homeId, installation,
+      ownerRemainder: params.ownerRemainder, ingress })({ ...request, input: target,
+      context: { ...request.context, ...(ingress?.machineAdmission ? { machineAdmission: ingress.machineAdmission,
+        verifyMachineAdmissionCurrent: ingress.verifyMachineAdmissionCurrent } : {}) } });
+  };
 }
 
 export function createMachineSetupRemoveAction(params: MachineSetupActionParameters): (request: Readonly<{
@@ -876,7 +900,9 @@ function createMachineSetupTargetAction(params: MachineSetupActionParameters, mo
       signal: context.signal ?? lifetime, operationOwnerUpdate: context.operationOwnerUpdate,
       operationProgress: context.operationProgress ?? { update() {} } })
       : await params.apiMachine.observeActionExecution({ actionId: mode === 'remove' ? 'machines.setup.remove' : 'machines.setup.apply', input, actionRequestId: context.actionRequestId ?? undefined,
-        rpcContext: context, execute: run });
+        rpcContext: context,
+        // Their waiting Run keeps this receipt and then reads the finished operation, as every other Setup step does.
+        ...(isPressedMachineSetupStepV1(authorization.binding) ? { response: 'admission' as const } : {}), execute: run });
     return result.ok ? result.result : result;
   };
 }

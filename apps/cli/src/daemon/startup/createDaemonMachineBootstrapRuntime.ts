@@ -889,6 +889,13 @@ export function createDaemonMachineBootstrapRuntime(
           machineAdmissionTransport: (request, requestOptions) => automationApiMachine.enqueueSessionPendingByMachine(request, requestOptions),
           machineActionDirectTargetTransport: {
             machineId: runtimeMachineId,
+            machineSetupApply: async request => {
+              const { createInstalledMachineSetupApply } = await import('@/machines/setup/machineSetupAction');
+              return createInstalledMachineSetupApply({ apiMachine: automationApiMachine, machineId: runtimeMachineId,
+                installation: readInstallationIdentityIfExistsSync(), ownerRemainder: params.ownerRemainder,
+                resolveHomeId: async () => await params.resolveCurrentServerIdentityId?.(),
+                resolveIngress: () => enrolledRunAdmission })(request);
+            },
             invoke: (method, request, requestOptions) => automationApiMachine.invokeLocalMachineAction(method, request, {
               ...requestOptions,
               rpcContext: requestOptions?.rpcContext ?? { ...enrolledRunAdmission, callerAuthority: 'account_automation' as const },

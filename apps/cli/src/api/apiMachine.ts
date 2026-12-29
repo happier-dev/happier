@@ -435,6 +435,7 @@ import { authorizeMachineRpcRequest,
     readWorkspaceSyncTargetMethod, admitSameMachineWorkspaceSyncTargetPhase, type MachineRpcAdmissionBoundary } from './machine/machineRpcAuthorization';
 import type { MachineTerminalAccountReadRuntime, MachineTerminalOwnSessionReadRuntime } from './machine/rpcHandlers.terminal';
 import { resolvePrivateWorkspaceSyncTargetExecution } from './machine/rpcHandlers.workspaceSync';
+import { isPressedMachineSetupStepV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { readWorkflowSetupRequesterRunId, resolveAdmittedRequesterAccountReadRuntime } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createRequesterWorkspaceReaderResolver, inspectProjectSetupFromRuntime, readProjectEffectiveDefinitionFromRuntime } from '@/workspaces/projectSetup/projectSetupReadiness';
 import { withProjectMemberWorkspaceSource } from '@/workspaces/projectSetup/projectMemberWorkspaceSource';
@@ -1496,7 +1497,8 @@ export class ApiMachineClient {
         if (account?.invocation?.authority === 'present_user' && accountMaterialWithheld) return noop();
         // A reviewed Setup step uses the computer's tools when the Run lends no Account material.
         if ((!account || accountMaterialWithheld) && input.authorization
-            && readWorkflowSetupRequesterRunId(input.authorization.binding) !== null) return noop();
+            && (isPressedMachineSetupStepV1(input.authorization.binding)
+                || readWorkflowSetupRequesterRunId(input.authorization.binding) !== null)) return noop();
         if (account && requesterOperationContext) {
             // Fast-path: when the requester's already-admitted purposes catalog has
             // 0 bound declared tool purposes (including team resource selections),
