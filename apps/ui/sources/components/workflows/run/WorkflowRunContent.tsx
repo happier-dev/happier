@@ -2207,6 +2207,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             investigationSubject: props.serverId ? { kind: 'workflowRun', serverId: props.serverId, runId: props.run.id } : null,
             waitPrompt: selectedDetail.waitPrompt,
             workspaceSourceLabel,
+            definition: props.definition,
             cause: selectedInvocationCause,
             machine: machineLabel === null || props.machineReachable === undefined ? null : {
                 name: machineLabel,
@@ -2320,6 +2321,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         selectInvocation,
         testIDPrefix,
         workspaceSourceLabel,
+        props.definition,
     ]);
     const selectedDetailTitle = selectedInvocation === null
         ? t('workflows.run.untitled')

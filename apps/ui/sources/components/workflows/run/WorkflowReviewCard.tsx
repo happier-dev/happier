@@ -30,7 +30,6 @@ import { Text } from '@/components/ui/text/Text';
 import { ScrollEdgeFades } from '@/components/ui/scroll/ScrollEdgeFades';
 import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
 import { AgentInputDocumentPreviewText } from '@/components/sessions/agentInput/components/AgentInputDocumentPreviewText';
-import { projectAuthoringDocumentPreview } from '@/components/sessions/authoring/authoringDocumentPreview';
 import { projectWorkflowRunInputFields } from '@/sync/domains/workflows/workflowAuthoring';
 import { formatWorkflowInputValue, parseWorkflowInputTextDraft } from '@/sync/domains/workflows/workflowInputText';
 import { readWorkflowPlanResult } from '@/sync/domains/workflows/workflowPlanReview';
@@ -40,6 +39,8 @@ import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import type { WorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
 import { useWorkflowCardModal } from './useWorkflowCardModal';
 import { WorkflowAnswerRounds, readWorkflowAnswerRounds } from './WorkflowRoundAnswers';
+import { readWorkflowReceivedInput } from '../presentation/workflowReceivedInput';
+import { formatWorkflowValueReference, type WorkflowValuePresentationContext } from '../presentation/workflowValuePresentation';
 import { readWorkflowResultRows, readWorkflowResultTechnicalLines, readWorkflowValueText, type WorkflowResultReadingRow } from '../presentation/workflowResultReading';
 import { TechnicalDetailsDisclosure, type TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { describeWorkflowInvocationLifecycle } from '../presentation/workflowLifecyclePresentation';
@@ -177,16 +178,27 @@ function isLongTextField(schema: PluginJsonSchemaV2, value: unknown): boolean {
     return (schema.maxLength ?? 0) > 200 || (typeof value === 'string' && (value.includes('\n') || value.length > 80));
 }
 
-type ReviewValueProps = Readonly<{ value: JsonValue; contract: WorkflowResultContract | undefined; blockKind?: WorkflowProgressEnvelopeV1['blockKind']; testIDPrefix: string; scrollProps?: Pick<VirtualizedListProps<never>, 'testID' | 'style' | 'onLayout' | 'onContentSizeChange' | 'onScroll' | 'scrollEventThrottle'> }>;
+type ReviewValueProps = Readonly<{ value: JsonValue; contract: WorkflowResultContract | undefined; blockKind?: WorkflowProgressEnvelopeV1['blockKind']; definition?: WorkflowValuePresentationContext | null; testIDPrefix: string; scrollProps?: Pick<VirtualizedListProps<never>, 'testID' | 'style' | 'onLayout' | 'onContentSizeChange' | 'onScroll' | 'scrollEventThrottle'> }>;
 
 /**
- * Provider rendering and resolved values belong to execution custody. The reading projection is the
- * authored document itself, drawn by the composer's own picture: its words with each reference as the
- * inline chip the editor shows, never a separate row.
+ * What a step was given, drawn by the composer's own picture. Before it is handed over: the authored words with
+ * their chips. Afterwards each value reads where its chip stood; a record or list, and a value the words never
+ * mention, reads as rows under its name. The rules and result contract sent around them are never shown.
  */
-function WorkflowAuthoredInputReading({ document, testID }: Readonly<{ document: WorkflowAuthoredInputV1['document']; testID: string }>): React.ReactElement {
-    const preview = React.useMemo(() => projectAuthoringDocumentPreview(document), [document]);
-    return <View testID={testID}><AgentInputDocumentPreviewText value={preview.text} references={preview.references} placeholder="" fieldInset={false} /></View>;
+function WorkflowAuthoredInputReading({ authored, definition, testIDPrefix: prefix }: Readonly<{ authored: WorkflowAuthoredInputV1; definition: WorkflowValuePresentationContext | null | undefined; testIDPrefix: string }>): React.ReactElement {
+    const received = React.useMemo(() => readWorkflowReceivedInput(authored), [authored]);
+    return <>
+        <SectionContentRow><View testID={`${prefix}-value`}>
+            <AgentInputDocumentPreviewText value={received.text} references={received.references} placeholder="" fieldInset={false} />
+        </View></SectionContentRow>
+        {received.values.map(({ key, label, reference, value }, index) => {
+            const name = label ?? (definition ? formatWorkflowValueReference(definition, reference) : null);
+            return <React.Fragment key={key}>
+                {name === null ? null : <SectionContentRow showDivider={false}><Text style={styles.secondary}>{name}</Text></SectionContentRow>}
+                <WorkflowReviewValue value={value} contract={undefined} testIDPrefix={`${prefix}-received-${index}`} />
+            </React.Fragment>;
+        })}
+    </>;
 }
 
 /**
@@ -196,7 +208,7 @@ function WorkflowAuthoredInputReading({ document, testID }: Readonly<{ document:
 const workflowResultRowKey = (row: Readonly<{ key: string }>) => row.key;
 const EMPTY_WORKFLOW_TECHNICAL_LINES: readonly TechnicalDetailsLine[] = Object.freeze([]);
 
-export function WorkflowReviewValue({ value, contract, blockKind, testIDPrefix: prefix, scrollProps }: ReviewValueProps): React.ReactElement {
+export function WorkflowReviewValue({ value, contract, blockKind, definition, testIDPrefix: prefix, scrollProps }: ReviewValueProps): React.ReactElement {
     const renderResultRow = React.useCallback(
         ({ item: { href, key, label, text } }: Readonly<{ item: WorkflowResultReadingRow }>) => (
             <Item key={key} title={label} showChevron={false} accessoryLayout="stacked"
@@ -250,7 +262,7 @@ export function WorkflowReviewValue({ value, contract, blockKind, testIDPrefix: 
     const reading = (content: React.ReactElement) => scrollProps
         ? <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled" {...scrollProps}>{content}</ScrollView> : content;
     if (authored?.success) {
-        return reading(<SectionContentRow><WorkflowAuthoredInputReading document={authored.data.document} testID={`${prefix}-value`} /></SectionContentRow>);
+        return reading(<WorkflowAuthoredInputReading authored={authored.data} definition={definition} testIDPrefix={prefix} />);
     }
     if (plan) return reading(<SectionContentRow><MarkdownView testID={`${prefix}-plan-document`} markdown={plan.document} /></SectionContentRow>);
     if (answerRounds) return reading(<WorkflowAnswerRounds rounds={answerRounds} testIDPrefix={prefix} />);

@@ -42,6 +42,7 @@ import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { TechnicalDetailsDisclosure, type TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { CountedDisclosureItem } from '@/components/ui/lists/CountedDisclosureItem';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
+import type { WorkflowValuePresentationContext } from '../presentation/workflowValuePresentation';
 import { WorkflowReviewValue } from './WorkflowReviewCard';
 import { useAnsweredByLabel } from './workflowAnsweredBy';
 import { WorkflowRunFailureAgentActions, type WorkflowRunInvestigationSubject } from './WorkflowRunFailureAgentActions';
@@ -83,6 +84,8 @@ export type WorkflowInvocationDetailProps = Readonly<{
      * is not present in the read definition.
      */
     workspaceSourceLabel: string | null;
+    /** The frozen definition, for the names of the values this step was given. */
+    definition?: WorkflowValuePresentationContext | null;
     /** This step's title, as its pane's header says it. */
     stepTitle?: string;
     /** Why this row is waiting or was skipped, when its canonical facts say so. */
@@ -1004,7 +1007,7 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                 // What the step was given reads in the same card anatomy as what it returned.
                 <View testID={`${testIDPrefix}-invocation-input`}><ListPresentationProvider value="page" pageInsets={props.insideReviewCard === true ? 'contained' : 'standard'}>
                     <ItemGroup title={t('workflows.input.label')}>
-                        <WorkflowReviewValue value={visibleInput} contract={undefined}
+                        <WorkflowReviewValue value={visibleInput} contract={undefined} definition={props.definition}
                             testIDPrefix={`${testIDPrefix}-invocation-input`} />
                     </ItemGroup>
                 </ListPresentationProvider></View>

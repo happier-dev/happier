@@ -370,6 +370,25 @@ export function renderDiscussionContextBlockV1(entries: readonly DiscussionPromp
   ].join('\n');
 }
 
+/**
+ * The entries of the block that `renderDiscussionContextBlockV1` wrote straight after `userText` in a stored
+ * prompt, as the Agent received them. Null when that text is not followed by such a block.
+ */
+export function readDiscussionContextBlockV1(prompt: string, userText: string): readonly DiscussionPromptContextEntryV1[] | null {
+  const lead = `${userText}\n\n${DISCUSSION_CONTEXT_HEADER}\n`;
+  const start = prompt.indexOf(lead);
+  const end = start === -1 ? -1 : prompt.indexOf(`\n${DISCUSSION_CONTEXT_CLOSE}`, start + lead.length);
+  if (end === -1) return null;
+  try {
+    return prompt.slice(start + lead.length, end).split('\n').map((line) => {
+      const entry = JSON.parse(line.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&')) as Record<string, unknown>;
+      const text = z.string().parse(entry.text);
+      return entry.kind === 'host_reference_metadata' ? { kind: 'host_reference_metadata' as const, text }
+        : { author: DiscussionPromptAuthorV1Schema.parse(entry.author), text };
+    });
+  } catch { return null; }
+}
+
 function renderSessionRunContext(input: SessionRunPromptContextV1): string {
   const context = SessionRunPromptContextV1Schema.parse(input);
   const lines = [

@@ -4,6 +4,7 @@ import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-
 import { AutomationConversationOccurrenceEvidenceV1Schema, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { WorkflowValueReferenceSchema } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { WorkflowActionFieldBindingV1Schema } from '@happier-dev/protocol/workflows/workflowLeafV1';
+import { readDiscussionContextBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { z } from 'zod';
 import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import { parseWorkflowDocumentJsonV1, serializeWorkflowDocumentJsonV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
@@ -101,14 +102,14 @@ describe('sealed trigger Event values', () => {
   });
 });
 
+/** The App reads a finished step's Input back through this same reader. */
 function promptValues(text: string): Record<string, unknown>[] {
-  const entries = text.split('<happier_discussion_context>\n')[1]!.split('\n</happier_discussion_context>')[0]!
-    .split('\n').slice(1).map(line => JSON.parse(line.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&')));
+  const entries = readDiscussionContextBlockV1(text, text.slice(0, text.indexOf('\n\n<happier_discussion_context>')))!;
   return entries.flatMap((entry, index) => {
-    if (entry.kind === 'host_reference_metadata') return [];
+    if ('kind' in entry) return [];
     let value: unknown;
     try { value = JSON.parse(entry.text); } catch { value = entry.text; }
-    return [{ ...JSON.parse(entries[index - 1].text), value }];
+    return [{ ...JSON.parse(entries[index - 1]!.text), value }];
   });
 }
 
