@@ -1,6 +1,7 @@
 import { PublicProfileAppearanceV1Schema, type PublicProfileMutationResultV1, type PublicProfileUpdateBodyV1 } from '@happier-dev/protocol/account/publicProfilePublication';
 import { mergePublicProfilePolicy } from '@happier-dev/protocol/account/publicProfile';
 import { projectPublicProfileSnapshot, projectPublicProfileMetadata } from '@happier-dev/protocol/account/projectPublicProfile';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { getUsageQueryKey, normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { inTx } from '@/storage/inTx';
 import { parsePublicProfileRecord, publicProfileUnavailable, publicProfileUpdated, readPublicProfileForMutationInTx, updatePublicProfileInTx } from './publicProfileStorage';
@@ -33,11 +34,23 @@ export async function updatePublicProfile(accountId: string, body: PublicProfile
             // A value another device has already published takes precedence.
             const metadata = projectPublicProfileMetadata(body.metadata ?? { ...body.restoreMetadata, ...current.metadata }, policy);
             const incomingSelections = body.restoreMetadata && current.metadata.projects !== undefined ? undefined : body.projectSelections;
+            let projectSelections = policy.fields.projects ? incomingSelections ?? current.projectSelections : [];
+            const retained = body.metadata && body.metadata.projects === undefined ? body.projectSelections : undefined;
+            if (policy.fields.projects && retained?.length) {
+                // A removal prepared while paused can only retain pairs present at the write.
+                const links = current.metadata.projects ?? [];
+                const projects = current.projectSelections.flatMap((selector, index) => {
+                    const link = links[index];
+                    return link && retained.some(selection => sameStrictJsonValue(selector, selection)) ? [{ selector, link }] : [];
+                });
+                metadata.projects = projects.map(({ link }) => link);
+                projectSelections = projects.map(({ selector }) => selector);
+            }
             const query = body.query ? normalizeUsageQuery(body.query) : current.query;
             const queryChanged = getUsageQueryKey(query) !== getUsageQueryKey(current.query);
             return publicProfileUpdated(await updatePublicProfileInTx(tx, row, {
                 policyJson: JSON.stringify(policy), metadataJson: JSON.stringify({ disclosure: metadata,
-                    projectSelections: policy.fields.projects ? incomingSelections ?? current.projectSelections : [] }),
+                    projectSelections }),
                 queryJson: JSON.stringify(query), snapshotJson: body.snapshot ? JSON.stringify(projectPublicProfileSnapshot(body.snapshot, policy))
                     : queryChanged || !current.snapshot ? null : JSON.stringify(projectPublicProfileSnapshot(current.snapshot, policy)),
                 ...(body.layout ? { layoutJson: JSON.stringify(body.layout) } : {}), ...(appearance ? { appearanceJson: JSON.stringify(appearance) } : {}),

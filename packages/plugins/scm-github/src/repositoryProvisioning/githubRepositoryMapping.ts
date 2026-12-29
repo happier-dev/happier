@@ -14,14 +14,14 @@ function readString(record: Record<string, unknown>, key: string): string | null
   return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
-function normalizeVisibility(value: unknown): ScmHostingRepositoryVisibility {
+function normalizeVisibility(value: unknown): ScmHostingRepositoryVisibility | null {
   if (typeof value === 'string') {
     const normalized = value.trim().toLowerCase();
     if (normalized === 'private' || normalized === 'public' || normalized === 'internal') {
       return normalized;
     }
   }
-  return 'private';
+  return null;
 }
 
 export function readGithubRepositoryDefaultBranchV1(raw: Record<string, unknown>): string | null {
@@ -54,7 +54,8 @@ export function mapGithubRepositorySummary(input: Readonly<{
 
   const cloneUrl = readString(input.raw, 'clone_url') ?? readString(input.raw, 'cloneUrl');
   const sshUrl = readString(input.raw, 'ssh_url') ?? readString(input.raw, 'sshUrl');
-  const visibility = normalizeVisibility(input.raw.visibility ?? input.fallbackVisibility);
+  const visibility = normalizeVisibility(input.raw.visibility) ?? input.fallbackVisibility;
+  if (!visibility) return null;
   const defaultBranch = readGithubRepositoryDefaultBranchV1(input.raw);
 
   return {

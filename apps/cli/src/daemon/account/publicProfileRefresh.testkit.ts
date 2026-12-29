@@ -110,7 +110,6 @@ export async function createNativePublicProfileRefreshFixture(options: {
     if (owner.kind !== 'ready') throw new Error('Expected published remote fixture');
     const record = PublicProfileOwnerRecordV1Schema.parse({ ...owner.record,
       query: body.query, snapshot: body.snapshot, updatedAtMs: Date.now(),
-      ...(body.projectLinks ? { metadata: { ...owner.record.metadata, projects: body.projectLinks } } : {}),
     });
     owner = PublicProfileOwnerReadV1Schema.parse({ ...owner, record });
     const ack = PublicProfileMutationResultV1Schema.parse({ kind: 'updated', record });

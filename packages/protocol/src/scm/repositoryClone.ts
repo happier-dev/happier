@@ -108,6 +108,7 @@ export const ScmHostingRepositoryGetResponseV1Schema = lazyZodSchema(() => z.dis
     url: z.string().check(z.url(), z.refine(value => isCredentialFreeRepositoryLocator(value) && new URL(value).protocol === 'https:')),
   }) }),
   z.strictObject({ success: z.literal(true), kind: z.literal('private') }),
+  z.strictObject({ success: z.literal(true), kind: z.literal('not_found') }),
   z.strictObject({ success: z.literal(true), kind: z.literal('unknown') }),
   z.strictObject({ success: z.literal(true), kind: z.literal('unsupported') }),
   z.strictObject({ success: z.literal(false), kind: z.literal('failed'), code: z.literal('repository_unavailable'),

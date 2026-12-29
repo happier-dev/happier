@@ -7,7 +7,7 @@ import { bindHomeDomainActionHttpRequestV1, bindPublicProfilePreparedHttpRequest
 import { bindPublicProfileActionPorts, type PreparedPublicProfileAction, type PublicProfilePreviewAdmission } from './executor/publicProfileActions.js';
 import { getUsageQueryKey, normalizeUsageQuery, type UsageQuery } from '../inputs/usageQuery.js';
 import { DEFAULT_PUBLIC_PROFILE_POLICY_V1, PUBLIC_PROFILE_FIELDS_V1, PublicProfileSnapshotV1Schema } from '../account/publicProfile.js';
-import { DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, PublicProfileOwnerReadV1Schema, PublicProfileViewV1Schema, type PublicProfilePreparedAppearanceV1 } from '../account/publicProfilePublication.js';
+import { DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, PublicProfileRefreshBodyV1Schema, PublicProfileOwnerReadV1Schema, PublicProfileViewV1Schema, type PublicProfilePreparedAppearanceV1 } from '../account/publicProfilePublication.js';
 import { PublicProfilePreviewResultV1Schema, PublicProfileUpdateResultV1Schema } from '../account/publicProfileIntents.js';
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '../approvals/approvalRequestV1.js';
 import { decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
@@ -122,9 +122,8 @@ describe('public-profile Actions through the shared executor', () => {
     }, context);
     expect(result).toMatchObject({ ok: true, result: { kind: 'unavailable', reason: 'project_visibility_unavailable' } });
   });
-  it.each(['unavailable', 'refused', 'thrown'] as const)('keeps the published project link when Refresh meets a %s repository lookup', async failure => {
+  it.each(['unavailable', 'machine_unreachable', 'authority_refused', 'thrown'] as const)('preserves the published project link when Refresh meets a %s repository lookup', async failure => {
     const link = { label: 'owner/repository', url: 'https://forge.test/owner/repository' };
-    const failureCause = { phase: 'scm.repository.read', errorClass: 'Error', errorCode: 'ECONNRESET', httpStatus: null };
     const current = owner();
     if (current.kind !== 'ready') throw new Error('Expected existing edition');
     const policy = { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1, fields: { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1.fields } };
@@ -135,8 +134,8 @@ describe('public-profile Actions through the shared executor', () => {
       provider: { id: 'example/forge', kind: 'custom', displayName: 'Forge', baseUrl: 'https://forge.test' },
       repository: { nameWithOwner: link.label }, protocol: 'https',
     }];
-    let lookup: 'failure' | 'public' | 'private' | 'gone' = 'failure';
-    const writes: unknown[] = [];
+    let lookup: 'failure' | 'public' | 'private' | 'gone' | 'no_route' | 'unsupported' = 'failure';
+    const writes: ReturnType<typeof bindPublicProfilePreparedHttpRequestV1>[] = [];
     const homeDomainAction: NonNullable<ActionExecutorDeps['homeDomainAction']> = async args => {
       if (args.actionId === 'account.public_profile.get') return current;
       writes.push(bindPublicProfilePreparedHttpRequestV1(args.actionId, args.preparedRequest));
@@ -145,37 +144,43 @@ describe('public-profile Actions through the shared executor', () => {
     const executor = createActionExecutor({ homeDomainAction, readActionsSettings: approvalRequired,
       publicProfileActions: bindPublicProfileActionPorts({ homeDomainAction, assertCurrent: () => {},
         getRepository: async selector => {
-          if (selector.repository.nameWithOwner === 'owner/now-private') return { success: true, kind: 'private' };
           if (lookup === 'public') return { success: true, kind: 'public', repository: link };
           if (lookup === 'private') return { success: true, kind: 'private' };
-          if (lookup === 'gone') return { success: true, kind: 'unknown' };
+          if (lookup === 'gone') return { success: true, kind: 'not_found' };
+          if (lookup === 'no_route') return { success: true, kind: 'unknown' };
           if (failure === 'thrown') throw new Error('connection reset');
-          return failure === 'refused' ? { ok: false, errorCode: 'machine_unreachable', error: 'machine_unreachable' }
-            : { success: false, kind: 'failed', code: 'repository_unavailable', failureCause };
+          if (lookup === 'unsupported') return { success: true, kind: 'unsupported' };
+          if (failure === 'authority_refused') return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
+          return failure === 'machine_unreachable' ? { ok: false, errorCode: 'machine_unreachable', error: 'machine_unreachable' }
+            : { success: false, kind: 'failed', code: 'repository_unavailable' };
         },
       }),
     } as ActionExecutorDeps);
     const refresh = () => executor.execute('account.public_profile.refresh', {}, context);
 
-    // No write reaches Home, so the saved edition and its link stay.
     const interrupted = await refresh();
-    expect(writes).toEqual([]);
-    expect(interrupted).toMatchObject({ ok: false,
-      ...(failure === 'unavailable' ? { errorCode: 'repository_unavailable', failureCause } : {}),
-      ...(failure === 'refused' ? { errorCode: 'machine_unreachable' } : {}),
-    });
+    if (failure === 'authority_refused' || failure === 'thrown') {
+      expect(writes).toEqual([]);
+      expect(interrupted).toMatchObject({ ok: false,
+        ...(failure === 'authority_refused' ? { errorCode: 'action_account_scope_changed' } : {}),
+      });
+      return;
+    }
+    expect(interrupted).toMatchObject({ ok: true, result: { kind: 'updated' } });
+    expect(writes.pop()).not.toHaveProperty('body.projectWithdrawals');
 
-    for (const [next, projectLinks] of [['public', [link]], ['private', []], ['gone', []]] as const) {
+    for (const [next, removes] of [['public', false], ['private', true], ['gone', true], ['no_route', false], ['unsupported', false]] as const) {
       lookup = next;
       await expect(refresh()).resolves.toMatchObject({ ok: true, result: { kind: 'updated' } });
-      expect(writes.pop()).toMatchObject({ body: { projectLinks } });
+      const request = writes.pop();
+      if (removes) {
+        const withdrawal = PublicProfileRefreshBodyV1Schema.safeParse(request?.body);
+        const projects = withdrawal.success ? withdrawal.data.projectWithdrawals : undefined;
+        expect(projects?.length).toBe(1);
+        expect(projects?.[0] === link.url, 'withdrawal identifies the stored URL').toBe(true);
+      }
+      else expect(request).not.toHaveProperty('body.projectWithdrawals');
     }
-
-    // A failed lookup must not keep a repository public that was just found private.
-    lookup = 'failure';
-    current.record.projectSelections.push({ ...current.record.projectSelections[0]!, repository: { nameWithOwner: 'owner/now-private' } });
-    await expect(refresh()).resolves.toMatchObject({ ok: failure !== 'thrown' });
-    expect(writes).toMatchObject(failure === 'thrown' ? [] : [{ body: { projectLinks: [] } }]);
   });
   it.each(['account.public_profile.preview', 'account.public_profile.update', 'account.public_profile.publish'] as const)(
     'retains the repository authentication cause when %s metadata cannot be prepared', async actionId => {

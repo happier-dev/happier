@@ -26,12 +26,16 @@ export async function replacePublicProfileSnapshotInTx(tx: Tx, accountId: string
         if (!current.layout || !current.appearance) return publicProfileUnavailable('invalid_stored_content');
     }
     const metadata = projectPublicProfileMetadata(current.metadata, current.policy);
-    if (body.projectLinks && metadata.projects) {
-        const selected = new Set(body.projectLinks.map(link => JSON.stringify(link)));
-        metadata.projects = metadata.projects.filter(link => selected.has(JSON.stringify(link)));
+    let projectSelections = current.policy.fields.projects ? current.projectSelections : [];
+    if (body.projectWithdrawals && metadata.projects) {
+        const withdrawn = new Set(body.projectWithdrawals);
+        const projects = metadata.projects;
+        const keep = (_entry: unknown, index: number) => !withdrawn.has(projects[index]?.url ?? '');
+        projectSelections = projectSelections.filter(keep);
+        metadata.projects = projects.filter(keep);
     }
     return publicProfileUpdated(await updatePublicProfileInTx(tx, row, {
         state: 'published', snapshotJson: JSON.stringify(projectPublicProfileSnapshot(body.snapshot, current.policy)),
-        metadataJson: JSON.stringify({ disclosure: metadata, projectSelections: current.policy.fields.projects ? current.projectSelections : [] }),
+        metadataJson: JSON.stringify({ disclosure: metadata, projectSelections }),
     }));
 }

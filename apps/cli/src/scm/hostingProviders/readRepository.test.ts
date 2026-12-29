@@ -29,9 +29,12 @@ function handler(supported = true) {
                 // capability routing, Action validation and RPC registration remain real.
                 getRepository: async ({ owner, repositoryName }) => {
                     const response = await fetch(`https://forge.test/api/${owner}/${repositoryName}`);
+                    if (response.status === 404) return null;
                     if (!response.ok) throw new Error('private provider diagnostic');
-                    // Raw provider JSON on purpose: the host validator owns its admission.
-                    return await response.json() as ScmHostingRepositorySummary | null;
+                    // Raw repository metadata exercises the host's public-link admission.
+                    const repository = await response.json() as ScmHostingRepositorySummary | null;
+                    if (!repository) throw new Error('Invalid repository payload');
+                    return repository;
                 },
             },
         } : {} } }],
@@ -80,7 +83,7 @@ describe('SCM authoritative repository read', () => {
     it('closes unknown, unsupported, failed and unsafe public metadata without leaking diagnostics', async () => {
         const read = handler();
         vi.stubGlobal('fetch', async () => Response.json(null));
-        expect(await read()).toEqual({ success: true, kind: 'unknown' });
+        expect(await read()).toMatchObject({ success: false, kind: 'failed', code: 'repository_unavailable' });
         expect(await handler(false)()).toEqual({ success: true, kind: 'unsupported' });
         vi.stubGlobal('fetch', async () => new Response('', { status: 403 }));
         expect(await read()).toMatchObject({ success: false, kind: 'failed', code: 'repository_unavailable',

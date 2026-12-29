@@ -119,7 +119,8 @@ function mapAzFailure(result: ScmHostingProviderRuntimeCommandResult): never {
   if (/\b(login|authentication|authorization|not logged|credentials?)\b/.test(normalized)) {
     throw createAzureAuthRequiredError('Azure CLI authentication is required');
   }
-  if (/\b(not found|404)\b/.test(normalized)) {
+  // TF401019: the repository doesn't exist, or this sign-in may not see it.
+  if (/\b(not found|404|tf401019)\b/.test(normalized)) {
     throw createAzureNotFoundError();
   }
   if (/\b(already exists|already has active pull request|duplicate)\b/.test(normalized)) {
@@ -512,37 +513,36 @@ export function createAzureDevopsOperationsAdapter(): AzureDevopsOperationsAdapt
     },
     async getRepository(input: ScmHostingProviderRepositoryGetInput) {
       const coordinates = readAzureDevopsRepositoryPublicationCoordinates(input);
-      const raw = await runAzJson({
-        args: [
-          'repos',
-          'show',
-          '--organization',
-          coordinates.organizationUrl,
-          '--project',
-          coordinates.project,
-          '--repository',
-          input.repositoryName,
-          '--output',
-          'json',
-        ],
-        ...(input.runtimeServices ? { runtimeServices: input.runtimeServices } : {}),
-      }).catch((error) => {
+      try {
+        const raw = await runAzJson({
+          args: [
+            'repos',
+            'show',
+            '--organization',
+            coordinates.organizationUrl,
+            '--project',
+            coordinates.project,
+            '--repository',
+            input.repositoryName,
+            '--output',
+            'json',
+          ],
+          ...(input.runtimeServices ? { runtimeServices: input.runtimeServices } : {}),
+        });
+        const mapped = mapAzureRepositorySummary({
+          provider: input.provider,
+          coordinates,
+          raw,
+          repositoryName: input.repositoryName,
+        });
+        if (!mapped) throw createAzureCommandFailedError('Azure CLI returned an invalid repository payload');
+        return mapped;
+      } catch (error) {
         if (Boolean(error)
           && typeof error === 'object'
-          && (error as { errorCode?: unknown }).errorCode === 'REMOTE_NOT_FOUND') {
-          return null;
-        }
+          && (error as { errorCode?: unknown }).errorCode === 'REMOTE_NOT_FOUND') return null;
         throw error;
-      });
-      if (!raw) return null;
-      const mapped = mapAzureRepositorySummary({
-        provider: input.provider,
-        coordinates,
-        raw,
-        repositoryName: input.repositoryName,
-      });
-      if (!mapped) throw createAzureCommandFailedError('Azure CLI returned an invalid repository payload');
-      return mapped;
+      }
     },
   });
 }

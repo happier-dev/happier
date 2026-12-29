@@ -10,7 +10,7 @@ import { createHostScmHostingProviderRuntimeServices } from './runtimeServices';
 
 afterEach(() => vi.unstubAllGlobals());
 
-it('reads private GitHub visibility through SCM RPC and the selected Connected Account without a nested Action', async () => {
+it('distinguishes confirmed GitHub withdrawals from missing sign-in through SCM RPC and the selected Connected Account without a nested Action', async () => {
     const descriptor = PLUGIN_MANIFEST.contributes.scmHostingProviders![0]!;
     const service = { pluginId: PLUGIN_MANIFEST.id, localId: 'github-account' };
     const account = { service, accountId: 'repository-read-account' };
@@ -49,28 +49,36 @@ it('reads private GitHub visibility through SCM RPC and the selected Connected A
             } } }]]),
         resolveConnectedAccountPurposeBindingOwner: () => owner,
     });
+    let status = 200;
+    let visibility: string | undefined = 'private';
     vi.stubGlobal('fetch', async (_url: unknown, init?: RequestInit) => {
         requests += 1;
         expect(new Headers(init?.headers).get('authorization')).toBe('Bearer repository-read-fixture');
+        if (status !== 200) return Response.json({ message: 'Not Found' }, { status });
         return Response.json({ full_name: 'owner/private-repository', html_url: 'https://github.com/owner/private-repository',
-            private: true, visibility: 'private' });
+            visibility });
     });
     const handlers = new Map<string, RpcHandler<unknown, unknown>>();
     registerScmHandlers({ registerHandler(method, callback) {
         handlers.set(method, callback as RpcHandler<unknown, unknown>);
     } }, '/unused', { hostingProviderRegistry: await services.resolveScmHostingProviderRegistry!() });
-    expect(await handlers.get('scm.hostingRepository.get')!({ selector: {
+    const readRepository = () => handlers.get('scm.hostingRepository.get')!({ selector: {
         provider: { id: GITHUB_SCM_HOSTING_PROVIDER_ID, kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
         repository: { nameWithOwner: 'owner/private-repository' }, protocol: 'https',
-    } })).toEqual({ success: true, kind: 'private' });
+    } });
+    expect(await readRepository()).toEqual({ success: true, kind: 'private' });
     expect(materializations).toBe(1);
     expect(requests).toBe(1);
+    status = 404;
+    expect(await readRepository()).toEqual({ success: true, kind: 'not_found' });
+    status = 200;
+    visibility = undefined;
+    expect(await readRepository()).toMatchObject({ success: false, kind: 'failed', code: 'repository_unavailable' });
+    status = 429;
+    expect(await readRepository()).toMatchObject({ success: false, kind: 'failed', code: 'repository_unavailable' });
     // A connected inventory entry does not authorize use without a selected binding.
     bindings = { v: 1, bindings: [] };
-    expect(await handlers.get('scm.hostingRepository.get')!({ selector: {
-        provider: { id: GITHUB_SCM_HOSTING_PROVIDER_ID, kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
-        repository: { nameWithOwner: 'owner/private-repository' }, protocol: 'https',
-    } })).toMatchObject({ success: false, kind: 'failed', code: 'repository_unavailable',
+    expect(await readRepository()).toMatchObject({ success: false, kind: 'failed', code: 'repository_unavailable',
         failureCause: expect.objectContaining({ phase: 'scm.repository.read' }) });
-    expect(requests).toBe(1);
+    expect(requests).toBe(4);
 });

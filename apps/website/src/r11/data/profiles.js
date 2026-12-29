@@ -164,7 +164,7 @@ export default {
       html: figure.html + facts([
         ['One switch, everywhere', 'Turn an item off and it is gone from the page, the JSON, the badges and the card.'],
         ['Drafts stay yours', 'Changes to layout and look are private until you Apply them, and Undo can put the previous edition back.'],
-        ['The daily refresh is modest', 'It only updates figures you already allowed. It never adds an item or resumes a paused page.'],
+        ['The daily refresh is modest', 'It updates the figures you already allowed, removes links confirmed no longer public, and keeps previously published links when the host can’t answer. Resume checks selected projects before making a paused page public.'],
         ['What you can’t take back', 'Copies somebody saved or pasted elsewhere can’t be recalled. So review before you publish.'],
       ]),
       mount: figure.mount,

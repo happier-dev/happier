@@ -30,7 +30,6 @@ const select = (name: string) => ({
 });
 const visible = select('visible');
 const hidden = select('formerly-visible');
-const leftOut = select('left-out');
 const link = (selection: ReturnType<typeof select>) => ({ label: selection.repository.nameWithOwner, url: selection.repository.webUrl });
 
 async function bind(state: 'published' | 'paused') {
@@ -48,7 +47,7 @@ async function bind(state: 'published' | 'paused') {
             badgeBase: 'https://profile-scm-home.test/@owner/badge', card: 'https://profile-scm-home.test/@owner/card.svg',
             og: 'https://profile-scm-home.test/@owner/og.png', report: 'mailto:operator@example.test',
         } }, record: { state, policy, query, appearance, layout, snapshot: null, updatedAtMs: 1, publishedAtMs: 1, restriction: null,
-            metadata: { projects: [link(visible), link(hidden)] }, projectSelections: [visible, hidden, leftOut],
+            metadata: { projects: [link(visible), link(hidden)] }, projectSelections: [visible, hidden],
         } });
     const asked: Array<{ machineId: string; selection: string }> = [];
     const writes: unknown[] = [];
@@ -85,8 +84,13 @@ describe('public-profile SCM placement through App preparation', () => {
         const action = `account.public_profile.${operation}` as const;
         machines();
         const unavailable = await preparePublicProfileAction(action, input, ports, context);
-        expect.soft(unavailable).toMatchObject({ kind: 'settled', result: { ok: false, errorCode: 'public_profile_preparation_unavailable',
-            details: { reason: 'project_visibility_unavailable' } } });
+        if (operation === 'refresh') expect(unavailable).toMatchObject({ kind: 'prepared' });
+        else if (operation === 'resume') {
+            expect(unavailable).toMatchObject({ kind: 'settled', result: { ok: false, errorCode: 'repository_unavailable' } });
+        } else {
+            expect(unavailable).toMatchObject({ kind: 'settled', result: { ok: false, errorCode: 'public_profile_preparation_unavailable',
+                details: { reason: 'project_visibility_unavailable' } } });
+        }
         expect(asked).toEqual([]);
         expect(writes).toEqual([]);
         for (const [machineId, placement] of [
@@ -100,9 +104,12 @@ describe('public-profile SCM placement through App preparation', () => {
             const prepared = await preparePublicProfileAction(action, input, ports, placed);
             expect(prepared.kind).toBe('prepared');
             if (prepared.kind !== 'prepared') throw new Error('Expected prepared profile operation');
-            expect(asked.map(call => call.machineId)).toEqual((operation === 'refresh' || operation === 'resume' ? [visible, hidden, leftOut] : [visible, hidden]).map(() => machineId));
+            expect(asked.map(call => call.machineId)).toEqual([machineId, machineId]);
             if (operation === 'refresh' || operation === 'resume') {
-                expect(prepared.effect.request.body).toMatchObject({ projectLinks: [link(visible)] });
+                const request = prepared.effect.request;
+                if (request.operation !== 'refresh' && request.operation !== 'resume') throw new Error('Expected recheck request');
+                expect(request.body.projectWithdrawals?.length).toBe(1);
+                expect(request.body.projectWithdrawals?.[0] === link(hidden).url, 'only a previously published URL is withdrawn').toBe(true);
             } else {
                 expect(prepared.effect).toMatchObject({ omittedPrivateProjectCount: 1, request: { body: {
                     metadata: { projects: [link(visible)] }, projectSelections: [visible],
@@ -112,13 +119,25 @@ describe('public-profile SCM placement through App preparation', () => {
             expect(asked.every(call => call.machineId === machineId)).toBe(true);
         }
         expect(writes).toHaveLength(3);
-        expect(JSON.stringify(writes)).not.toContain(hidden.repository.nameWithOwner);
-        expect(JSON.stringify(writes)).not.toContain(leftOut.repository.nameWithOwner);
+        if (operation === 'publish' || operation === 'update') {
+            const sent = JSON.stringify(writes);
+            expect(sent.includes(hidden.repository.nameWithOwner), 'private repository is absent from publication').toBe(false);
+        }
         failNext();
         machines('source');
         const failure = await preparePublicProfileAction(action, input, ports, context);
-        expect(failure).toMatchObject({ kind: 'settled', result: { ok: false, errorCode: 'repository_unavailable' } });
-        if (failure.kind === 'settled') expect(publicProfileMutationNotice(failure.result)).toBe(t('publicIdentity.profile.reasons.project_visibility_unavailable'));
+        if (operation === 'refresh') {
+            expect(failure.kind).toBe('prepared');
+            if (failure.kind === 'prepared') expect(failure.effect.request.body).not.toHaveProperty('projectWithdrawals');
+        } else {
+            expect(failure).toMatchObject({ kind: 'settled', result: { ok: false, errorCode: 'repository_unavailable' } });
+            if (failure.kind === 'settled') {
+                const notice = publicProfileMutationNotice(failure.result);
+                if (operation === 'resume') {
+                    expect(notice?.includes(visible.repository.nameWithOwner), 'the owner sees the unchecked repository').toBe(true);
+                } else expect(notice).toBe(t('publicIdentity.profile.reasons.project_visibility_unavailable'));
+            }
+        }
         expect(writes).toHaveLength(3);
         recover();
         await expect(preparePublicProfileAction(action, input, ports, context)).resolves.toMatchObject({ kind: 'prepared' });

@@ -8489,6 +8489,13 @@ private selection, including definition bodies, stays out of durable Action
 observations. This is an Action-only development extension, with no stored
 format, publication wire epoch or released-client floor change.
 
+Refresh and Resume can send `projectWithdrawals` containing the confirmed
+repository URLs to remove. Home removes every current link and selector for
+those URLs in one write. Facts-only requests keep their existing shape.
+The SCM read distinguishes a definitive `not_found` from an inconclusive
+lookup. On an inconclusive lookup Refresh keeps the last admitted link.
+Resume returns `repository_unavailable` and keeps the edition paused.
+
 ## Account username intent and release (0.3 development)
 
 `Account.username` remains the single service-scoped identity used by Friends.

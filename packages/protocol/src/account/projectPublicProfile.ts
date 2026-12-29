@@ -285,6 +285,11 @@ export function createPublicProfileProjector(input: PublicProfileSnapshotV1): Pu
       if (!context.handle) return null;
       const policy = PublicProfilePolicyV1Schema.parse(input.policy);
       const metadata = projectPublicProfileMetadata(input.metadata, policy);
+      if (metadata.projects) {
+        // The owner edition retains one link per selector, including aliases.
+        const links = new Map(metadata.projects.map(link => [JSON.stringify(link), link]));
+        metadata.projects = [...links.values()];
+      }
       const safe = { snapshot: projectAdmittedSnapshot(snapshot, policy), metadata,
         identity: projectPublicProfileIdentity(context.identity, policy, metadata.avatar), handle: context.handle };
       return { view: { v: 1, ...safe, ...(input.relativePeriod === undefined ? {} : { relativePeriod: input.relativePeriod }),

@@ -110,10 +110,16 @@ the Action result, outside the public view, HTTP body and stored edition;
 unknown visibility or a failed repository read still refuses preparation.
 The App uses an explicit Machine or the Session’s Machine when supplied.
 Otherwise each operation uses the current Source Control Machine choice from
-the captured Home. With no Machine available, preparation returns
-`project_visibility_unavailable` and sends no edition write. Refresh and Resume
-check saved selections and can prune previously acknowledged links. The forge
-read supplies visibility and the App address parser supplies the locator.
+the captured Home. Without a Machine, Preview, Publish and Apply need one to
+admit new Projects. Refresh and Resume check saved selections. A definitive
+withdrawal identifies the previously admitted URL and Home removes every
+current selector and link for that URL in the facts write. An inconclusive read
+keeps the existing link on Refresh. On Resume it returns `repository_unavailable`
+with the unchecked selection for the owner and keeps the edition paused.
+An Apply that removes selected projects while paused can pass the retained
+selectors without replacement links. Home keeps only the matching pairs from
+its current edition. The forge read supplies visibility and the App address
+parser supplies the locator.
 An empty Public Profile Action query period uses the rolling `all` period.
 For metadata-only profiles, Preview and Publish resolve that period without
 reading Usage facts. Explicit relative and absolute periods keep their meaning.

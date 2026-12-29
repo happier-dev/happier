@@ -8,7 +8,7 @@ import { PublicProfileLayoutV1Schema } from '../widgets/widgetPublicSnapshotV1.j
 import { BuiltinPublicPresentationV1Schema } from '../widgets/builtinWidgetDescriptorV1.js';
 import { WidgetInstanceV1Schema } from '../widgets/widgetInstanceV1.js';
 import { PublicProfileAtmosphereV1Schema, PublicProfilePreparedAtmosphereV1Schema } from './publicProfileAtmosphere.js';
-import { PublicProfileIdentityV1Schema, PublicProfileLinkV1Schema,
+import { PublicProfileHttpsUrlV1Schema, PublicProfileIdentityV1Schema,
   PublicProfileMetadataV1Schema, PublicProfilePolicyPatchV1Schema, PublicProfilePolicyV1Schema, PublicProfileSnapshotV1Schema } from './publicProfile.js';
 import { normalizePublicProfileReportUrlV1 } from './publicProfileReportUrl.js';
 
@@ -116,7 +116,8 @@ export const PublicProfileUpdateBodyV1Schema = lazyZodSchema(() => z.strictObjec
   z.refine(value => !value.metadata || !value.restoreMetadata),
 ));
 export const PublicProfileRefreshBodyV1Schema = lazyZodSchema(() => z.strictObject({
-  query: preparedQuery, snapshot: PublicProfileSnapshotV1Schema, projectLinks: z.optional(z.array(PublicProfileLinkV1Schema)),
+  query: preparedQuery, snapshot: PublicProfileSnapshotV1Schema,
+  projectWithdrawals: z.optional(z.array(PublicProfileHttpsUrlV1Schema)),
 }));
 export const PublicProfilePreparedRequestV1Schema = lazyZodSchema(() => z.discriminatedUnion('operation', [
   z.strictObject({ operation: z.literal('publish'), body: PublicProfilePublishBodyV1Schema }),
