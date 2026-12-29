@@ -862,7 +862,9 @@ it.each(['Stop hook', 'interrupt row'] as const)('settles the native follow-up a
   }));
 
 it.each(['read-only', 'plan'] as const)('decides Claude terminal workspace requests in %s', mode => withTerminal(async engine => {
-  const conversation = await openSession(engine, 'Inspect the workspace', undefined, undefined, undefined, mode);
+  const conversation = mode === 'plan'
+    ? await openSession({ ...engine, acpSessionModeId: 'plan' }, 'Inspect the workspace')
+    : await openSession(engine, 'Inspect the workspace', undefined, undefined, undefined, mode);
   try {
     await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
     await expect(engine.vendor.askForTool({ name: 'Bash', input: { command: 'ls' } })).resolves.toBe('allowed');

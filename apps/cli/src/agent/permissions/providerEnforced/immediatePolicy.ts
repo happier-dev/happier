@@ -135,12 +135,10 @@ export function deniesHostMediatedFsWrites(mode: PermissionMode): boolean {
  * choice, so there it covers only calls known to read.
  */
 export function sessionGrantCountsNow(
-  facts: Pick<ReturnType<typeof readToolPermissionFacts>, 'effective' | 'sessionModeKind' | 'run'>, toolName: string, toolInput: unknown,
+  facts: Pick<ReturnType<typeof readToolPermissionFacts>, 'effective' | 'run'>, toolName: string, toolInput: unknown,
 ): boolean {
   if (!facts.effective.ok) return false;
-  // A Run has its own mode; the Session's Agent mode doesn't govern it.
-  const mode = facts.sessionModeKind === 'plan' ? 'plan' : facts.effective.effectiveMode;
-  if (!deniesHostMediatedFsWrites(mode)) return true;
+  if (!deniesHostMediatedFsWrites(facts.effective.effectiveMode)) return true;
   const command = ['bash', 'shell', 'execute'].includes(toolName.trim().toLowerCase()) ? extractShellCommand(toolInput) : null;
   return command ? isReadOnlyWorkspaceShellCommand(command, facts.run?.cwd ?? readHostedSessionScope()?.workingDirectory, toolInput)
     : isSharedPermissionSafeToolName(toolName) || isDefaultReadOnlyToolName(toolName);
@@ -276,7 +274,13 @@ export function resolveImmediateToolPermission(input: Readonly<{
       return native({ decision: 'approved' }, 'workspace_read');
     }
     if (!lower || isPermissionGuardToolName(lower) || isSharedPermissionWriteLikeToolName(lower)) {
-      return native(session && !run ? deny('permission_exceeds_ceiling') : { decision: 'denied' });
+      return native(session && !run ? {
+        decision: 'denied',
+        reasonCode: 'permission_exceeds_ceiling',
+        rationale: mode === 'read-only'
+          ? 'Read only refused this write. Change Permissions to a mode that allows writes.'
+          : 'Plan refused this write. Exit Plan in the Mode picker to allow writes.',
+      } : { decision: 'denied' });
     }
     return native({ decision: 'approved' });
   }

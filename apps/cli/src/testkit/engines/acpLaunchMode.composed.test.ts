@@ -1,6 +1,11 @@
 import { expect, it, vi } from 'vitest';
 
-import { withCopilotEngine, withGeminiEngine, withGrokEngine, withOhMyPiEngine, withQwenEngine } from './acp';
+import { getAgentSessionModeDescriptor } from '@happier-dev/agents';
+import {
+  withAntigravityEngine, withCodeBuddyEngine, withCodexAcpEngine, withCopilotEngine, withCursorEngine,
+  withDevinEngine, withGeminiEngine, withGrokEngine, withKiloEngine, withKimiPlanEngine, withOhMyPiEngine,
+  withOpenCodeAcpEngine, withQwenEngine,
+} from './acp';
 import { openSession, startRun } from './host';
 
 const standardPlan = 'https://agentclientprotocol.com/protocol/session-modes#plan';
@@ -36,6 +41,34 @@ it.each([
       expect(run.shown()).toContain('SAYNEXT.');
     } finally { await run.dispose(); }
   }, undefined, modes));
+
+it.each([
+  { name: 'Antigravity', withEngine: withAntigravityEngine },
+  { name: 'CodeBuddy', withEngine: withCodeBuddyEngine },
+  { name: 'Codex ACP', withEngine: withCodexAcpEngine },
+  { name: 'Copilot', withEngine: withCopilotEngine },
+  { name: 'Cursor', withEngine: withCursorEngine },
+  { name: 'Devin', withEngine: withDevinEngine },
+  { name: 'Gemini', withEngine: withGeminiEngine },
+  { name: 'Grok', withEngine: withGrokEngine },
+  { name: 'Kilo', withEngine: withKiloEngine },
+  { name: 'Kimi', withEngine: withKimiPlanEngine },
+  { name: 'Oh My Pi', withEngine: withOhMyPiEngine },
+  { name: 'OpenCode ACP', withEngine: withOpenCodeAcpEngine },
+  { name: 'Qwen', withEngine: withQwenEngine },
+])('refuses a workspace edit in picker Plan with Default permissions on $name', ({ withEngine }) =>
+  withEngine(async engine => {
+    const plan = getAgentSessionModeDescriptor(engine.agentId)?.planModeId;
+    if (!plan) throw new Error(`${engine.agentId} has no catalog Plan mode`);
+    const session = await openSession({ ...engine, acpSessionModeId: plan }, 'Inspect the workspace');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      const reply = engine.vendor.askForFileEdit({ path: 'draft.txt', oldText: 'draft', newText: 'revision' });
+      const asked = vi.waitFor(() => expect(session.openAsks).toBe(1)).then(() => 'asked');
+      await expect(Promise.race([reply, asked])).resolves.toBe('refused');
+      expect(session.asked).toBe(0);
+    } finally { await session.dispose(); }
+  }, undefined, ['default', 'plan', standardPlan]));
 
 it('applies a native mode change between two inputs in a Session', () => withGrokEngine(async engine => {
   const { vendor } = engine;

@@ -83,6 +83,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   accountUsage?: AgentSessionRuntimeContext['session']['services']['accountUsage'];
   http?: AgentSessionRuntimeContext['services']['http'];
   modelListResponse?: unknown;
+  collaborationModeListResponse?: unknown;
   configuredModel?: string;
   configuredWorkspace?: Readonly<Record<string, unknown>>;
   accountRead?: () => unknown | Promise<unknown>;
@@ -352,6 +353,8 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
         result = { data: [{ name: 'realtime_conversation', enabled: true }], nextCursor: null };
       } else if (message.method === 'model/list') {
         result = options.modelListResponse ?? { data: [{ id: 'fixture-model', model: 'fixture-model', displayName: 'Fixture Model', isDefault: true }], nextCursor: null };
+      } else if (message.method === 'collaborationMode/list') {
+        result = options.collaborationModeListResponse ?? { data: [] };
       } else if (message.method === 'plugin/list') {
         result = options.pluginListResponse ?? { marketplaces: [] };
       } else if (message.method === 'skills/list') {

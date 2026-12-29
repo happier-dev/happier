@@ -286,6 +286,7 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
     threadStartModel: MODEL, threadResumeModel: MODEL,
     modelListResponse: { data: [{ id: MODEL, model: MODEL, displayName: 'GPT-6.2 Sol', isDefault: true, defaultReasoningEffort: DEFAULT_EFFORT,
       supportedReasoningEfforts: ['low', 'medium', 'high'].map(reasoningEffort => ({ reasoningEffort, description: '' })) }], nextCursor: null },
+    collaborationModeListResponse: { data: [{ id: 'plan', name: 'Plan', mode: 'plan', model: MODEL, reasoning_effort: DEFAULT_EFFORT }] },
     get threadStartFailure() { return fixtureOptions?.threadStartFailure ?? (refusal === null ? undefined : { code: -32000, message: refusal }); },
     get disconnectBeforeTurnStartResponse() { const lost = answerLost; answerLost = false; return lost; },
     async beforeTurnStartResponse() {

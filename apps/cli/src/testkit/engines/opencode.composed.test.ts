@@ -33,7 +33,9 @@ it.each([
   { version: 'v2', withEngine: withOpenCodeV2Engine, mode: 'read-only' },
   { version: 'v2', withEngine: withOpenCodeV2Engine, mode: 'plan' },
 ] as const)('decides OpenCode $version workspace requests in $mode', ({ withEngine, mode }) => withEngine(async engine => {
-  const session = await openSession(engine, 'Inspect the workspace', undefined, undefined, undefined, mode);
+  const session = mode === 'plan'
+    ? await openSession({ ...engine, acpSessionModeId: 'plan' }, 'Inspect the workspace')
+    : await openSession(engine, 'Inspect the workspace', undefined, undefined, undefined, mode);
   try {
     await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
     await expect(engine.vendor.askForTool({ name: 'Bash', input: { command: 'ls' } })).resolves.toBe('allowed');

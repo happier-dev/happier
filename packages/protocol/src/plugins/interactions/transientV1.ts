@@ -609,6 +609,7 @@ const ApprovalDeclinedResultV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('approval'),
   status: z.literal('declined'),
   reasonCode: z.optional(z.string().check(z.regex(/^[a-z][a-z0-9_]*$/u))),
+  rationale: z.optional(z.string()),
 }));
 const ApprovalTerminalResultV1Schema = lazyZodSchema(() => z.strictObject({
   nativeChoice: z.optional(NativePermissionChoiceAnswerV1Schema),

@@ -50,7 +50,9 @@ import type { HostCurrentSessionUiServices } from '@/agent/runtime/state/current
 import type { AgentState, Metadata, PermissionMode, UserMessage } from '@/api/types';
 import { computeSessionConfigOptionControlsFromOverride, resolveSessionConfigOptionOverridesFromMetadata } from '@happier-dev/agents';
 import { createSessionRuntimeModelsPublisher } from '@/agent/runtime/controls/sessionRuntimeModelsPublisher';
-import { applySessionConfigOptionOverridesToMetadata, writeSessionStateFieldToMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import { captureSessionLaunchControlMetadata, createSessionMetadata } from '@/agent/runtime/createSessionMetadata';
+import { publishAcpSessionModeOverrideToMetadata } from '../../../../ui/sources/sync/state/acpSessionModeOverridePublish';
+import { applySessionConfigOptionOverridesToMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import type { HostSessionRuntimeHookRuntime } from '@/agent/runtime/session/loop/runHostSessionRuntime';
 import { readReplaySeedV1FromMetadata } from '@/agent/runtime/replaySeed/replaySeedV1';
 import { createSessionProviderInputOutcomeBinding, normalizeHostProviderInputOutcome, projectSessionProviderInputRuntimeIssue, type HostProviderInputOutcomeEvidence } from '@happier-dev/agent-session-host/providerInputOutcome';
@@ -465,10 +467,15 @@ export async function openSession(
     outcomes.push({ status, reason: status === 'failed' ? lastMessage : '' });
   };
   const fixtureSessionId = 'engine-session';
+  const launchMetadata = engine.acpSessionModeId ? createSessionMetadata({
+    flavor: agent.id, machineId: ENGINE_MACHINE_ID, directory: engine.cwd, startedBy: 'daemon',
+    permissionMode, permissionModeUpdatedAt: 0, sessionModeId: engine.acpSessionModeId, sessionModeUpdatedAt: 1,
+    launchControlMetadata: captureSessionLaunchControlMetadata({ processEnvironment: {} }),
+  }).metadata : createTestMetadata({ permissionMode, permissionModeUpdatedAt: 0 });
   const session = homeSession?.client ?? createMutableApiSessionClientFixture({ sessionId: fixtureSessionId,
     agentState: storedAgentState,
-    metadata: stored ?? applySessionConfigOptionOverridesToMetadata(createTestMetadata({ permissionMode, permissionModeUpdatedAt: 0,
-      ...(engine.providerBinding ? { machineId: ENGINE_MACHINE_ID, [SESSION_PROVIDER_BINDING_METADATA_KEY_V1]: engine.providerBinding } : {}) }), options(engine)), overrides: { ownAccountId: readAccountIdFromToken(credentials.token), rpcHandlerManager: rpc as never,
+    metadata: stored ?? applySessionConfigOptionOverridesToMetadata({ ...launchMetadata,
+      ...(engine.providerBinding ? { machineId: ENGINE_MACHINE_ID, [SESSION_PROVIDER_BINDING_METADATA_KEY_V1]: engine.providerBinding } : {}) }, options(engine)), overrides: { ownAccountId: readAccountIdFromToken(credentials.token), rpcHandlerManager: rpc as never,
       sendAgentMessageEphemeral: (provider, body, opts) => {
         drafts.set(opts.localId, [provider, body, opts]);
         return { accepted: true, epoch: 0 };
@@ -692,8 +699,10 @@ export async function openSession(
       await operations.prepareTerminalPresentation();
     },
     chooseMode: async (modeId, updatedAt = Date.now()) => {
-      await session.updateMetadata(metadata => metadata && writeSessionStateFieldToMetadata(metadata,
-        'intent.acpSessionMode', { v: 1, modeId, updatedAt }) as Metadata);
+      await publishAcpSessionModeOverrideToMetadata({
+        sessionId: session.sessionId, modeId, updatedAt,
+        updateSessionMetadataWithRetry: async (_id, update) => { await session.updateMetadata(metadata => metadata && update(metadata)); },
+      });
     },
     chooseEffort: async effort => {
       const updatedAt = Date.now();

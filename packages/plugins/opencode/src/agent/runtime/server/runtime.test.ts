@@ -4186,7 +4186,7 @@ describe('createOpenCodeServerRuntime', () => {
     } finally { await run.dispose(); }
   });
 
-  it('answers what OpenCode would repeat from the Session answer, and asks again in Plan', async () => {
+  it('reuses a Session answer in OpenCode and sends an automatic rejection in Plan', async () => {
     const rpc = new ServerBoundPermissionRpcHandlerManager('opencode-session-answer');
     const session = createMutableApiSessionClientFixture({ sessionId: 'opencode-session-answer', overrides: {
       rpcHandlerManager: rpc as unknown as ApiSessionClient['rpcHandlerManager'],
@@ -4201,7 +4201,7 @@ describe('createOpenCodeServerRuntime', () => {
     const client = createClientFixture();
     const runtime = await createStartedRuntime({ ctx, client });
     // OpenCode 2.x: `save` is what its own "always" would keep for the whole project; 1.x calls it `always`.
-    const ask = async (id: string, request: Record<string, unknown>, choiceId?: string) => {
+    const ask = async (id: string, request: Record<string, unknown>, choiceId?: string, refusal?: string) => {
       const event = normalizeOpenCodeV2Event('permission.asked', { id, sessionID: 'ses-1', ...request });
       const pending = runtime.handleProviderEvent({ payload: { type: event.type, properties: event.properties } });
       if (choiceId) {
@@ -4211,7 +4211,8 @@ describe('createOpenCodeServerRuntime', () => {
       }
       await pending;
       expect(client.permissionReply).toHaveBeenLastCalledWith(expect.objectContaining({
-        requestId: id, reply: choiceId === 'deny' ? 'reject' : 'once',
+        requestId: id, reply: choiceId === 'deny' || refusal ? 'reject' : 'once',
+        ...(refusal ? { message: refusal } : {}),
       }));
     };
     const build = { action: 'shell', resources: ['npm run build'], save: ['npm run *'] };
@@ -4224,7 +4225,12 @@ describe('createOpenCodeServerRuntime', () => {
       await ask('directory-again', directory);
       await ask('other-directory', { ...directory, resources: ['/etc/*'], save: ['/etc/*'] }, 'deny');
       handler.setPermissionMode('plan');
-      await ask('plan', build, 'deny');
+      const refusal = 'Plan refused this write. Exit Plan in the Mode picker to allow writes.';
+      await ask('plan', build, undefined, refusal);
+      expect(session.__getAgentState().requests ?? {}).toEqual({});
+      expect(Object.values(session.__getAgentState().completedRequests ?? {})).toContainEqual(
+        expect.objectContaining({ status: 'denied', reason: refusal, source: 'native_tool_approval' }),
+      );
     } finally {
       lifetime.abort();
       await handler.abortPendingRequestsAndFlush('test cleanup');

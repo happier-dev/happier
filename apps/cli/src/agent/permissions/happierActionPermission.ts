@@ -111,8 +111,9 @@ function resolveHappierActionIngressMode(
     },
   }) : null;
   const permissionMode = effective?.ok ? effective.effectiveMode : currentPermissionMode;
-  if (sessionModeKind !== 'plan') return applySessionModePermissionCeiling(permissionMode, sessionModeKind);
-  return currentPermissionMode === 'read-only' || permissionMode === 'read-only' ? 'read-only' : 'plan';
+  return applySessionModePermissionCeiling(
+    currentPermissionMode === 'read-only' && sessionModeKind === 'plan' ? 'read-only' : permissionMode, sessionModeKind,
+  );
 }
 
 export function createHappierActionIngressExecutor(params: Readonly<{

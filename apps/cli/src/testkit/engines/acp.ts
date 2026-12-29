@@ -75,6 +75,7 @@ type AcpWire = Readonly<{
   /** The person configured this Agent with their own executable. */
   configured?: true;
   recordLaunchArguments?: true;
+  kimiVersion?: string;
   recordLaunchEnvironmentKeys?: readonly string[];
   recordPrompt?: (env: Readonly<Record<string, string | undefined>>, mode: string | undefined, text: string) => AcpPromptRecording;
 }>;
@@ -257,7 +258,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
           if (method === 'initialize') {
             fsCapabilities = params.clientCapabilities?.fs ?? {};
             write(socket, { id, result: { protocolVersion: 1,
-              ...(wire.journal === 'kimi' ? { agentInfo: { name: 'kimi', version: '2.4.1' } } : {}),
+              ...(wire.journal === 'kimi' ? { agentInfo: { name: 'kimi', version: wire.kimiVersion ?? '2.4.1' } } : {}),
               agentCapabilities: { loadSession: true,
                 ...(wire.steering === 'kiro' ? { _meta: { kiro: { extensionMethods: ['_session/steer'] } } } : {}),
                 ...(wire.steering === 'fx' ? { _meta: { fx: { steering: true } } } : {}) },
@@ -673,6 +674,7 @@ export const withRecordedCopilotEngine = (recordPrompt: NonNullable<AcpWire['rec
 export const withGrokEngine = acpEngine('grok', createGrokAgentRuntime, { authMethod: 'cached_token', effortOption: 'reasoning_effort', models: 'metadata' });
 export const withDroidEngine = acpEngine('droid', createDroidAgentRuntime, { modes: ['auto-medium', 'normal'] });
 export const withKimiEngine = acpEngine('kimi', createKimiAgentRuntime, { journal: 'kimi', modes: ['default'] });
+export const withKimiPlanEngine = acpEngine('kimi', createKimiAgentRuntime, { journal: 'kimi', modes: ['default', 'plan'], kimiVersion: '2.9.1' });
 export const withRecordedKimiEngine = (recordPrompt: NonNullable<AcpWire['recordPrompt']>) =>
   acpEngine('kimi', createKimiAgentRuntime, { journal: 'kimi', modes: ['default'], recordPrompt });
 export const withQuietKimiEngine = acpEngine('kimi', createKimiAgentRuntime, { journal: 'kimi', modes: ['default'], quietStart: true });

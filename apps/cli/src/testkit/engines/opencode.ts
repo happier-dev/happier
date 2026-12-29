@@ -419,7 +419,7 @@ export const withOpenCodeEngine = (
         if (path === '/api/model/default') return answer({ location, data: v2Model(V2_DEFAULT_MODEL) });
         if (path === '/api/model') return answer({ location, data: CATALOG.all.flatMap(provider =>
           Object.values(provider.models).map(model => ({ ...model, providerID: provider.id, variants: Object.keys(model.variants).map(id => ({ id })) }))) });
-        if (path === '/api/agent') return answer({ location, data: [{ id: 'build', name: 'Build' }] });
+        if (path === '/api/agent') return answer({ location, data: [{ id: 'build', name: 'Build' }, { id: 'plan', name: 'Plan' }] });
         if (path === '/api/permission/request') return answer({ location, data: Array.from(answers.values(), ({ request }) => request) });
         if (path === '/api/form' || path === '/api/command' || path === '/api/skill') return answer({ location, data: [] });
         const interruptChild = (childId: string) => {
@@ -558,7 +558,7 @@ export const withOpenCodeEngine = (
         const providers = CATALOG.all.filter(row => CATALOG.connected.includes(row.id));
         return answer({ providers, default: { [MODEL.providerID]: MODEL.modelID } });
       }
-      if (path === '/agent') return answer([{ name: 'build', mode: 'primary' }]);
+      if (path === '/agent') return answer([{ name: 'build', mode: 'primary' }, { name: 'plan', mode: 'primary' }]);
       if (path === '/global/config') return answer({});
       return answer([]);
     };

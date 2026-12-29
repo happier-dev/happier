@@ -46,12 +46,48 @@ it('resumes with Ask first and applies live Mode changes over the Claude SDK tra
 const askFirstEdit = { name: 'Edit', input: { file_path: 'draft.txt', old_string: 'Draft', new_string: 'Revised' } };
 const askFirstBash = { name: 'Bash', input: { command: 'mv draft.txt revised.txt' } };
 
+it.each(['first input', 'active turn', 'following turn'] as const)(
+  'refuses a Claude SDK write with Plan selected in the App on the %s', timing => withClaudeEngine(async engine => {
+    const { vendor } = engine;
+    const session = await openSession(timing === 'first input' ? { ...engine, acpSessionModeId: 'plan' } : engine, null);
+    try {
+      await session.send('Inspect the workspace');
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+
+      if (timing === 'following turn') {
+        await vendor.finishTurn();
+        expect(await session.outcome()).toMatchObject({ status: 'completed' });
+      }
+      if (timing !== 'first input') await session.chooseMode('plan');
+      if (timing === 'following turn') {
+        await session.send('Continue inspecting the workspace');
+        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+      }
+
+      expect(session.readMetadata()).toMatchObject({
+        permissionMode: 'default', sessionModeOverrideV1: { modeId: 'plan' },
+      });
+      const reply = vendor.readToolApproval('Write', { file_path: 'draft.txt', content: 'Draft' });
+      // An approval card on the App is also a settled outcome for this assertion.
+      const asked = vi.waitFor(() => expect(session.openAsks).toBe(1)).then(() => ({ behavior: 'ask' }));
+      await expect(Promise.race([reply, asked])).resolves.toMatchObject({
+        behavior: 'deny', message: expect.stringMatching(/^Plan refused this write.*Exit Plan/),
+      });
+      expect(session.asked).toBe(0);
+    } finally { await session.dispose(); }
+  }),
+);
+
 it.each(['read-only', 'plan'] as const)('decides Claude SDK workspace requests in %s', mode => withClaudeEngine(async engine => {
   const conversation = await openSession(engine, 'Inspect the workspace', undefined, undefined, undefined, mode);
   try {
     await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
     await expect(engine.vendor.askForTool({ name: 'Bash', input: { command: 'ls' } })).resolves.toBe('allowed');
-    await expect(engine.vendor.askForTool(askFirstEdit)).resolves.toBe('refused');
+    await expect(engine.vendor.readToolApproval(askFirstEdit.name, askFirstEdit.input)).resolves.toMatchObject({
+      behavior: 'deny',
+      message: mode === 'read-only' ? expect.stringMatching(/^Read only refused this write.*Change Permissions/)
+        : expect.stringMatching(/^Plan refused this write.*Exit Plan/),
+    });
     expect(conversation.asked).toBe(0);
   } finally { await conversation.dispose(); }
 }));
@@ -59,7 +95,9 @@ it.each(['read-only', 'plan'] as const)('decides Claude SDK workspace requests i
 it.each(['read-only', 'plan'] as const)('keeps a native project skill request pending for the person in %s',
   mode => withClaudeEngine(async engine => {
     const { vendor } = engine;
-    const conversation = await openSession(engine, 'Load the project skill', undefined, undefined, undefined, mode);
+    const conversation = mode === 'plan'
+      ? await openSession({ ...engine, acpSessionModeId: 'plan' }, 'Load the project skill')
+      : await openSession(engine, 'Load the project skill', undefined, undefined, undefined, mode);
     try {
       await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
       // Claude Code 2.1.358 emitted this with a Skill ask rule in its settings.

@@ -238,6 +238,6 @@ export function readOpenCodeApprovalReplyMessage(
   result: InteractionTransientApprovalResultV1,
 ): string | null {
   if (result.status !== 'declined') return null;
-  if (!result.reasonCode) return 'This request was refused.';
-  return describeToolPermissionRefusalV1(result.reasonCode) ?? result.reasonCode;
+  if (!result.reasonCode) return result.rationale ?? 'This request was refused.';
+  return describeToolPermissionRefusalV1(result.reasonCode) ?? result.rationale ?? result.reasonCode;
 }

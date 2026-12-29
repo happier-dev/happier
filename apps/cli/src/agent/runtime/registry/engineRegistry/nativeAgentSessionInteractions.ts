@@ -286,6 +286,7 @@ async function presentBoundPermissionRequest(
             return Object.freeze({
                 requestId: request.requestId, kind: 'approval', status: 'declined', ...nativeAnswer,
                 ...(result.reasonCode ? { reasonCode: result.reasonCode } : {}),
+                ...(result.rationale && result.rationale !== result.reasonCode ? { rationale: result.rationale } : {}),
             });
         }
         if (decision !== 'approved' && decision !== 'approved_for_session'

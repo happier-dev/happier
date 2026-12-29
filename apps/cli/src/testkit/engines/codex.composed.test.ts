@@ -1684,11 +1684,12 @@ it.each([
   if (!sessions) throw new Error('Expected the Codex App Server Session runtime');
   const session = await openSession({
     ...engine,
+    ...(mode === 'plan' ? { acpSessionModeId: 'plan' } : {}),
     runtime: { ...engine.runtime, sessions: { ...sessions, open(request, context) {
       if (!request.configuration) throw new Error('Expected the host Session configuration');
       return sessions.open({ ...request, configuration: { ...request.configuration, nativeSandbox } }, context);
     } } },
-  }, 'Inspect the workspace', undefined, undefined, undefined, mode);
+  }, 'Inspect the workspace', undefined, undefined, undefined, mode === 'plan' ? 'default' : mode);
   try {
     await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
     const [thread] = engine.vendor.permissionRequests('thread/start');

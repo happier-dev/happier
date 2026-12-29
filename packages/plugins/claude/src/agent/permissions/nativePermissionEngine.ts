@@ -206,9 +206,11 @@ export async function requestClaudeNativePermissionDecision(
     ? { ...selected.response, decision: selected.decision, nativeChoice: result.nativeChoice }
     : { decision: result.status === 'approved' ? 'approved' : result.status === 'userCancelled' ? 'abort' : 'denied',
         ...(result.nativeChoice ? { nativeChoice: result.nativeChoice } : {}) };
-  return result.status === 'declined' && result.reasonCode
-    ? { ...decision, reasonCode: result.reasonCode }
-    : decision;
+  if (result.status !== 'declined') return decision;
+  return { ...decision,
+    ...(result.reasonCode ? { reasonCode: result.reasonCode } : {}),
+    ...(result.rationale ? { rationale: result.rationale } : {}),
+  };
 }
 
 export function createClaudeNativePermissionEngine(

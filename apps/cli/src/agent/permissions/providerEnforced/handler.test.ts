@@ -505,7 +505,7 @@ describe('native Agent tool approval policy', () => {
     } } as const;
     try {
       await expect(handler.handleToolCall('listed-write-readonly', 'Write', { file_path: '/tmp/example', content: 'not authorized' }, context))
-        .resolves.toEqual({ decision: 'denied', reasonCode: 'permission_exceeds_ceiling', rationale: 'permission_exceeds_ceiling' });
+        .resolves.toEqual({ decision: 'denied', reasonCode: 'permission_exceeds_ceiling', rationale: 'Read only refused this write. Change Permissions to a mode that allows writes.' });
       await expect(handler.handleToolCall('listed-mcp-readonly', 'mcp__wilson-intake__intake_lead', {}, context))
         .resolves.toEqual({ decision: 'approved' });
       expect(session.agentState.requests).toEqual({});
