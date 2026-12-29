@@ -2385,24 +2385,30 @@ describe('private installed Environment secret launch transport', () => {
                 ? { resourceId, mode, content: resourceContent }
                 : { resourceId, mode, resourceDataKey: resourceKey, content: resourceContent, randomBytes: nacl.randomBytes }) }));
         if (!resource.ok) throw new Error(resource.error);
+        const phase = mode === 'plain' ? 'build' : 'runtime';
         const savedContent = DeploymentEnvironmentContentV1Schema.parse({ ...content, bindings: [
-            { purpose: 'variable', name: 'PORT', phase: 'runtime', grantRef: crypto.randomUUID(), source: { kind: 'value', value: '3000' } },
-            { purpose: 'variable', name: 'TOKEN', phase: 'runtime', grantRef: crypto.randomUUID(), source: { kind: 'secret',
+            { purpose: 'variable', name: 'PORT', phase, grantRef: crypto.randomUUID(), source: { kind: 'value', value: '3000' } },
+            { purpose: 'variable', name: 'TOKEN', phase, grantRef: crypto.randomUUID(), source: { kind: 'secret',
                 ref: formatSharedSavedSecretRefV1(resourceId), resourceRevision: resource.value.revision } },
         ] });
-        const preparation = await prepareEnvironmentSecretBindingsV1({ environmentId: environment.environmentId,
-            bindings: savedContent.bindings, previousBindings: [], runtimeInstallations: [], existingGrants: [],
-            sealGrant: () => { throw new Error('An unlinked runtime must not acquire or seal secret material'); },
-            assertCurrent: async () => {} });
-        expect(preparation.grants).toEqual([]);
         const candidate = await artifact(savedContent);
+        const captures = captureDeploymentBindingSavedSecretRevisionsV1(savedContent.bindings);
         expect(await inTx(tx => setDeploymentEnvironmentBindingsInTx(tx, manager.id, { ...payload, ...candidate,
-            grants: [], referencedSavedSecretRevisions: preparation.referencedSavedSecretRevisions.map(ref => ({
+            grants: [], referencedSavedSecretRevisions: captures.map(ref => ({
                 ...ref, resourceId: crypto.randomUUID(),
             })) }))).toMatchObject({ ok: false, error: 'deployment_conflict' });
         expect(await inTx(tx => setDeploymentEnvironmentBindingsInTx(tx, manager.id, { ...payload, ...candidate,
-            grants: preparation.grants, referencedSavedSecretRevisions: preparation.referencedSavedSecretRevisions })))
+            grants: [], referencedSavedSecretRevisions: captures })))
             .toMatchObject({ ok: true, environmentId: environment.environmentId });
+        if (mode === 'plain') {
+            await db.deploymentEnvironment.update({ where: { id: environment.environmentId }, data: { buildMachineId: machineId } });
+            await db.machine.update({ where: { id: machineId }, data: { installationXWingPublicKey: null } });
+            await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+                const refused = await app.inject({ method: 'POST', url, headers: { 'x-test-user-id': manager.id },
+                    payload: { ...payload, expectedRevision: environment.revision + 1 } });
+                expect(refused.json()).toMatchObject({ ok: false, error: 'deployment_access_denied' });
+            });
+        }
     });
 
     it.each(['plain', 'e2ee'] as const)('removes an own-server data role from %s custody and preserves the other exact grants', async mode => {

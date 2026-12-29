@@ -67,6 +67,10 @@ afterEach(async () => {
 });
 
 it.each([
+    { placementChange: false, mode: 'plain' as const, external: false, preTarget: true, deferredBuild: true,
+        name: 'saves plain-account Build variables before placement and delivers them to the later builder' },
+    { placementChange: false, mode: 'e2ee' as const, external: false, preTarget: true, deferredBuild: true,
+        name: 'saves encrypted-account Build variables before placement and delivers them to the later builder' },
     { placementChange: false, mode: 'plain' as const, external: false, uncodedReadFailure: true,
         name: 'keeps an uncoded bindings read failure private and diagnosable through daemon preparation' },
     { placementChange: false, mode: 'e2ee' as const, external: false, removeOwnDataRole: true,
@@ -112,7 +116,7 @@ it.each([
     { placementChange: true, mode: 'plain' as const, external: true, name: 'acquires one selected vault field for build and runtime through real deployment preparation' },
     { placementChange: false, mode: 'plain' as const, external: true, name: 'refreshes a linked vault value only on an explicit same-revision variable save' },
     { placementChange: false, mode: 'e2ee' as const, external: true, name: 'keeps encrypted grants during a vault outage and reseals earlier grants on Variables save' },
-])('$name', async ({ placementChange, mode, external, replay, atomicMove, preTarget, preTargetWithBuilder, configureChild, templateChild, missingCustody, managedDataRole, replaceManagedDataRole, readAccessChild, ownDataRole, removeOwnDataRole, unregisteredCli, uncodedReadFailure, providerRuntime, metadataRollback, registrySignIn }) => {
+])('$name', async ({ placementChange, mode, external, replay, atomicMove, preTarget, preTargetWithBuilder, deferredBuild, configureChild, templateChild, missingCustody, managedDataRole, replaceManagedDataRole, readAccessChild, ownDataRole, removeOwnDataRole, unregisteredCli, uncodedReadFailure, providerRuntime, metadataRollback, registrySignIn }) => {
     const linkedDeploy = external && !placementChange;
     const detail = createDeploymentEnvironmentDetailV1();
     if (ownDataRole) delete detail.targetLinks[0]!.targetLink.activeDeploymentId;
@@ -352,7 +356,7 @@ it.each([
         if (config.method === 'POST' && config.url?.endsWith('/bindings')) {
             const written = DeploymentBindingsSetStorageInputV1Schema.parse(config.data);
             writes.push(written);
-            if (linkedDeploy) {
+            if (linkedDeploy || deferredBuild) {
                 const { contentArtifactId, contentHeaderVersion, contentBodyVersion } = written;
                 environment = { ...environment, contentArtifactId, contentHeaderVersion, contentBodyVersion, revision: environment.revision + 1 };
                 grants = written.grants;
@@ -531,6 +535,38 @@ it.each([
             expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'client_required' });
             expect(materialReads).toBe(0);
             expect(writes).toHaveLength(0);
+            return;
+        }
+        if (deferredBuild) {
+            const saved = await daemon.deploymentAction!('deployments.bindings.set', { serverId,
+                environmentId: environment.id, expectedRevision: environment.revision, remove: [], set: [
+                    { purpose: 'variable', phase: 'build', name: 'BUILD_MODE', source: { kind: 'value', value: 'production' } },
+                    { purpose: 'variable', phase: 'build', name: 'BUILD_TOKEN', source: { kind: 'secret', ref, resourceRevision: 1 } },
+                ] }, {});
+            expect(saved, JSON.stringify(saved)).toMatchObject({ ok: true });
+            expect(writes).toHaveLength(1);
+            expect(grants).toEqual([]);
+            expect(materialReads).toBe(0);
+            const opened = readDeploymentEnvironmentArtifactV1(environment,
+                await createCredentialedAccountArtifactStore(credentials).read(environment.contentArtifactId,
+                    { prepareRecipients: false, includeSharedAudience: false }));
+            if (!opened.ok) throw new Error(opened.error);
+            const launch = async (buildGrants: readonly MachineSecretGrantV1[]) => prepareEnvironmentSecretBindingsForLaunch({
+                environmentId: environment.id, machineId: installation.machineId, installationId: installation.installationId,
+                installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed,
+                phase: 'build', bindings: opened.content.bindings, grants: buildGrants, async assertCurrent() {},
+            });
+            await expect(launch(grants)).rejects.toMatchObject({ code: 'secret_missing' });
+            const placed = await daemon.deploymentAction!('deployments.environments.update', { serverId,
+                environmentId: environment.id, expectedRevision: environment.revision,
+                contentArtifactId: environment.contentArtifactId, contentHeaderVersion: environment.contentHeaderVersion,
+                contentBodyVersion: environment.contentBodyVersion, patch: { buildMachineId: installation.machineId } }, {});
+            expect(placed, JSON.stringify(placed)).toMatchObject({ ok: true });
+            expect(placementWrites).toHaveLength(1);
+            const build = await launch(grants);
+            try {
+                expect(build.env).toEqual({ BUILD_MODE: 'production', BUILD_TOKEN: 'private-runtime-value' });
+            } finally { build.dispose(); }
             return;
         }
         if (preTarget) {

@@ -16,6 +16,22 @@ it('captures backup credential references before placement without acquiring mat
     expect(prepared).toMatchObject({ grants: [], referencedSavedSecretRevisions: [{ resourceId: 'backup-password', revision: 3 }] });
 });
 
+it('captures Build variables before a builder is selected without acquiring material', async () => {
+    const bindings: EnvironmentSecretBindingV1[] = [
+        { purpose: 'variable', name: 'BUILD_MODE', phase: 'build', grantRef: '00000000-0000-4000-8000-000000000001',
+            source: { kind: 'value', value: 'production' } },
+        { purpose: 'variable', name: 'BUILD_TOKEN', phase: 'build', grantRef: '00000000-0000-4000-8000-000000000002',
+            source: { kind: 'secret', ref: formatSharedSavedSecretRefV1('build-token'), resourceRevision: 3 } },
+    ];
+    const prepared = await prepareEnvironmentSecretBindingsV1({ environmentId: 'environment', bindings,
+        previousBindings: [], runtimeInstallations: [], existingGrants: [], async assertCurrent() {},
+        async resolveSecret() { throw new Error('Unplaced variables must not acquire secret material'); },
+        sealGrant() { throw new Error('Unplaced variables have no installation recipient'); } });
+    expect(prepared).toMatchObject({ grants: [], requiredSecretUses: [],
+        referencedSavedSecretRevisions: [{ resourceId: 'build-token', revision: 3,
+            requiredBindings: [{ purpose: 'variable', phase: 'build' }] }] });
+});
+
 type ReferenceComponent = Extract<EnvironmentSecretBindingV1['source'], { kind: 'reference' }>['component'];
 const reference = (component: ReferenceComponent): EnvironmentSecretBindingV1 => ({
     purpose: 'variable', phase: 'runtime', name: 'DATABASE_CONNECTION',

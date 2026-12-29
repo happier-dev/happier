@@ -1496,8 +1496,8 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
             if (!isEnvironmentSecretBindingManagedByBindingsWriterV1(binding, writer)) continue;
             if (binding.purpose === 'registry') registryTargetIds.add(binding.targetLinkId);
             if (platformVariables && binding.purpose === 'variable') continue;
-            const needsBuild = binding.purpose === 'registry' ? buildMachineId !== null
-                : binding.purpose === 'variable' && binding.phase === 'build';
+            const needsBuild = buildMachineId !== null && (binding.purpose === 'registry'
+                || binding.purpose === 'variable' && binding.phase === 'build');
             if (needsBuild && !buildRecipient) return deploymentFailure('deployment_conflict');
             const destinations = binding.purpose === 'dataRole'
                 ? 'targetLinkId' in binding
