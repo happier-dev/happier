@@ -54,15 +54,15 @@ function packMembers(entry: InstalledAssetPackEntry) {
     });
 }
 
-function packCollection(entry: InstalledAssetPackEntry) {
+function packCollection(entry: InstalledAssetPackEntry, madeHere: boolean) {
     return {
         id: entry.packId, title: entry.title, itemCount: entry.pack.items.length,
         ...(entry.pack.rights ? { rights: entry.pack.rights } : {}),
-        ...(entry.publishedPackId ? {} : { own: true as const }),
+        ...(madeHere ? { own: true as const } : {}),
     };
 }
 
-type PackHeader = Pick<Awaited<ReturnType<typeof readInstalledAssetPackHeaders>>[number], 'packId' | 'title' | 'publication'>;
+type PackHeader = Pick<Awaited<ReturnType<typeof readInstalledAssetPackHeaders>>[number], 'packId' | 'title' | 'publication' | 'madeHere'>;
 type PackRefusal = Extract<PluginUiBrowseMediaResultV1<'search'>, { kind: 'refused' }>;
 
 /** Both shelves use the same member search, attribution and placement. Only the pack reader differs. */
@@ -107,11 +107,11 @@ function createPacksSource<Header extends PackHeader>(source: PluginUiMediaSourc
             if (failure && matches.length <= start) return failure;
             const collections = headers.flatMap<NonNullable<SearchPage['collections']>[number]>(header => {
                 const entry = loaded.get(header.packId);
-                if (entry?.pack.itemType === kind) return [packCollection(entry)];
+                if (entry?.pack.itemType === kind) return [packCollection(entry, header.madeHere)];
                 // Older installed headers carry no media kind. Keep their choices until read; a selected wrong-kind pack
                 // keeps its heading while showing the ordinary empty state.
                 if (entry && header.packId !== collection) return [];
-                return [{ id: header.packId, title: header.title, ...(header.publication ? {} : { own: true as const }) }];
+                return [{ id: header.packId, title: header.title, ...(header.madeHere ? { own: true as const } : {}) }];
             });
             return {
                 kind: 'results',
@@ -164,7 +164,7 @@ function createStorePacksSource(kind: 'illustration' | 'sticker', lifetime: Serv
         const headers = pages.flatMap(page => page.items.flatMap(item => {
             if (item.assetPackMetadata?.itemType !== kind || !item.version) return [];
             const packId = makeRegistryPublishedAssetPackIdV1(item);
-            return packId ? [{ packId, title: item.title, publication: { packId, version: item.version },
+            return packId ? [{ packId, title: item.title, publication: { packId, version: item.version }, madeHere: false,
                 address: { sourceId: item.sourceId, itemId: item.itemId, version: item.version } }] : [];
         }));
         const failed = pages.find(page => page.status.state !== 'ok')?.status;
