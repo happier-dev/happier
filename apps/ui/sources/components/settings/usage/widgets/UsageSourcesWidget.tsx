@@ -342,6 +342,7 @@ function usageSourceFailureLabel(errorCode: string | undefined, fallback: 'faile
     case 'agent_error': return t('usage.board.sources.readerFailed');
     case 'timeout': return t('usage.board.sources.readTimedOut');
     case 'format_unsupported': return t('usage.board.sources.formatUnsupported');
+    case 'native_ingest_home_update_required': return t('usage.board.sources.importHomeUpdateRequired');
     case 'native_ingest_unavailable': return t('usage.board.sources.importHomeUnavailable');
     case 'cancelled': return t('usage.board.sources.importCancelled');
     case 'plugin_activation_failed': return resolveReasonCopy({ kind: 'pluginRuntime', reasonCode: errorCode }).message;

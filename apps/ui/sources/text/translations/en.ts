@@ -23005,6 +23005,7 @@ const enUsage = {
       triedAgain: ({ time }: { time: string | number }) => `Tried again ${time}`,
       formatUnsupported: "This version of Happier can’t read the source format",
       importHomeUnavailable: "Home could not accept usage from this source",
+      importHomeUpdateRequired: "Update this Home to import usage from this computer.",
       recordsNotCounted: ({ count, records }: { count: string; records: number }) => `${count} ${plural({ count: records, singular: 'record', plural: 'records' })} not counted yet`,
       importCancelled: "Import stopped",
       machineReadFailed: "Couldn't refresh these sources. Showing the last list.",

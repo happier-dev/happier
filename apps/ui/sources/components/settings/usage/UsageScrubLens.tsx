@@ -1,6 +1,5 @@
 import * as React from 'react';
 import {
-  Pressable,
   ScrollView,
   View,
   type StyleProp,
@@ -18,7 +17,8 @@ import {
   useMotionPreferences,
 } from '@/components/instrument';
 import { Popover } from '@/components/ui/popover';
-import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
+import { HAPPIER_PAGE_METRICS, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { usePresentationWindowWidth } from '@/utils/platform/useWindowWidth';
 import { useCurrentUiContextLocalCommands, type CurrentUiContextLocalCommand, type CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -280,7 +280,7 @@ export const ScrubLens: React.FC<ScrubLensProps> = ({
   style,
   testID,
 }) => {
-  useUnistyles();
+  const { theme } = useUnistyles();
   const tooltipId = React.useId();
   // On a phone the lens takes the screen's width inside the page gutters, under the crosshair, so its
   // rows keep their names whole; beside a wide chart it stays a narrow card next to the crosshair.
@@ -480,7 +480,7 @@ export const ScrubLens: React.FC<ScrubLensProps> = ({
                       </Text>
                     ) : null}
                   </View>
-                  {content.rows.map((row) => {
+                  {content.rows.map((row, index) => {
                     const key = row.id ?? row.label;
                     const body = (
                       <>
@@ -510,7 +510,7 @@ export const ScrubLens: React.FC<ScrubLensProps> = ({
                       </>
                     );
                     return held && row.onPress ? (
-                      <Pressable
+                      <HappierPressable
                         key={key}
                         testID={
                           testID ? `${testID}-lens-row-${key}` : undefined
@@ -518,17 +518,21 @@ export const ScrubLens: React.FC<ScrubLensProps> = ({
                         accessibilityRole="button"
                         accessibilityLabel={row.pressLabel ?? row.label}
                         onPress={() => { void commands.invoke('choose', { row: key }); }}
-                        style={(state) => [
+                        hitReach={{
+                          left: 0,
+                          right: 0,
+                          top: content.rows[index - 1]?.onPress ? theme.space.s6 / 2 : undefined,
+                          bottom: content.rows[index + 1]?.onPress ? theme.space.s6 / 2 : undefined,
+                        }}
+                        style={({ pressed, hovered, focused }) => [
                           styles.lensRow,
                           styles.lensRowHeld,
-                          state.pressed ||
-                          (state as { hovered?: boolean }).hovered
-                            ? styles.lensRowActive
-                            : null,
+                          pressed || hovered ? styles.lensRowActive : null,
+                          focusRingStyle({ focused, color: theme.colors.border.focus }),
                         ]}
                       >
                         {body}
-                      </Pressable>
+                      </HappierPressable>
                     ) : (
                       <View key={key} style={[styles.lensRow, row.part ? styles.lensRowPart : null]}>
                         {body}

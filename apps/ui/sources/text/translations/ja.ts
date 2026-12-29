@@ -20884,6 +20884,7 @@ settingsSession: {
             triedAgain: ({ time }: { time: string | number }) => `${time} に再試行しました`,
             formatUnsupported: "このバージョンの Happier では、このソースの形式を読み取れません",
             importHomeUnavailable: "Home がこのソースからの使用量を受け付けられませんでした",
+            importHomeUpdateRequired: "このコンピューターの使用状況を取り込むには、この Home を更新してください。",
             recordsNotCounted: ({ count }: { count: string; records: number }) => `未集計のレコード ${count} 件`,
             importCancelled: "インポートを停止しました",
             machineReadFailed: 'これらのソースを更新できませんでした。前回のリストを表示しています。',

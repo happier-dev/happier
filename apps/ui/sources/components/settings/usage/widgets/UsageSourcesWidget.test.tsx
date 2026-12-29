@@ -970,7 +970,8 @@ describe('Usage Sources body', () => {
       source('opencode', { status: 'stopped', consent: 'disabled', pendingCount: 12 }),
       source('pi', { status: 'ready', pendingCount: 7 }),
       source('qwen', { status: 'reading', pendingCount: 433_387 }),
-      source('kimi', { status: 'error', errorCode: 'accounting_read_failed', pendingCount: 0 }),
+      source('kimi', { status: 'error', errorCode: 'invalid-params', pendingCount: 0 }),
+      source('amp', { status: 'error', errorCode: 'native_ingest_home_update_required', pendingCount: 3 }),
     ]);
     const screen = await mount(boundary.executor);
     const words = (id: string) => (screen.findByTestId(id)?.findAll(node => typeof node.type === 'string') ?? [])
@@ -990,6 +991,7 @@ describe('Usage Sources body', () => {
     expect.soft(row('qwen')).not.toContain('recordsNotCounted');
     expect.soft(row('kimi')).toContain('usage.board.sources.failed');
     expect.soft(row('kimi')).not.toContain('recordsNotCounted');
+    expect.soft(row('amp')).toContain(`usage.board.sources.importHomeUpdateRequired · ${behind('3')}`);
   });
 
   it('adds up the records its folded roots have not counted in the Agent\'s summary, then says each root\'s own', async () => {

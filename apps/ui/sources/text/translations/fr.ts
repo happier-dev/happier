@@ -20478,6 +20478,7 @@ settingsSession: {
             triedAgain: ({ time }: { time: string | number }) => `Nouvel essai ${time}`,
             formatUnsupported: "Cette version de Happier ne peut pas lire le format de cette source",
             importHomeUnavailable: "Le Home n’a pas pu accepter l’utilisation de cette source",
+            importHomeUpdateRequired: "Mets à jour ce Home pour importer l’utilisation de cet ordinateur.",
             recordsNotCounted: ({ count, records }: { count: string; records: number }) => `${count} ${plural({ count: records, singular: 'enregistrement pas encore compté', plural: 'enregistrements pas encore comptés' })}`,
             importCancelled: "Import arrêté",
             machineReadFailed: 'Impossible d’actualiser ces sources. Dernière liste affichée.',

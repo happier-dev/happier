@@ -20612,6 +20612,7 @@ settingsSession: {
             triedAgain: ({ time }: { time: string | number }) => `Nuevo intento ${time}`,
             formatUnsupported: "Esta versión de Happier no puede leer el formato de la fuente",
             importHomeUnavailable: "El Home no pudo aceptar el uso de esta fuente",
+            importHomeUpdateRequired: "Actualiza este Home para importar el uso de este ordenador.",
             recordsNotCounted: ({ count, records }: { count: string; records: number }) => `${count} ${plural({ count: records, singular: 'registro', plural: 'registros' })} aún sin contar`,
             importCancelled: "Importación detenida",
           },

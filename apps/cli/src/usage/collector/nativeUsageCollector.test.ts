@@ -1185,7 +1185,7 @@ describe('consented native accounting collector', () => {
             const toNewer = () => offered.filter(names => names[0]!.startsWith('newer'));
             expect(toNewer()).toEqual([['newer-1', 'newer-2', 'newer-3']]);
             expect([...accepted].sort()).toEqual(['newer-1', 'plain-1', 'plain-2']);
-            expect((await collector.get(newer))[0]).toMatchObject({ status: 'error', errorCode: 'invalid-params' });
+            expect((await collector.get(newer))[0]).toMatchObject({ status: 'error', errorCode: 'native_ingest_home_update_required' });
 
             // Another file change on the same connection adds to the queue without offering it again.
             rows = 5;

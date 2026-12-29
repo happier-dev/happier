@@ -28,6 +28,7 @@ import { askTeamManagersText } from './collection/teamsCreateGuidanceText';
 import { directorySourcePresentationState } from './identity/directoryAdministrationPresentation';
 import { useDirectoryAdministration } from './identity/useDirectoryAdministration';
 import { TeamSection } from './TeamSection';
+import { renderTeamUsageSharingWithdrawal } from './usage/TeamUsageSharingScreen';
 import { TeamSharedResourcesSection, teamSharedOverviewRowKey, type TeamSharedOverviewRow } from './TeamSharedResourcesSection';
 import { TeamSharedKindBody, TeamSharedKindNewAction, TeamSharedKindShareAction, useTeamSharedPresetScroll } from './shared/TeamSharedKindScreen';
 import { TEAM_SHARED_KIND_PRESENTATION, readTeamSharedListKind } from './shared/teamSharedKindPresentation';
@@ -745,6 +746,7 @@ export const TeamOverviewScreen = React.memo(function TeamOverviewScreen(
     <TeamSection
       serverId={props.serverId}
       teamId={props.teamId}
+      renderNotFound={renderTeamUsageSharingWithdrawal}
       renderHeader={(context) => <TeamOverviewHeader context={context} />}
       renderLoadingHeader={(known) => (
         <TeamOverviewLoadingHeader address={createTeamAddress(props.serverId, props.teamId)} homeName={known.homeName} scope={known.scope} />

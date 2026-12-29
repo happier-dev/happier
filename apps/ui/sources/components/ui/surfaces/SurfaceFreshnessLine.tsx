@@ -1,9 +1,10 @@
 import { HAPPIER_DEFAULT_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/plugin-ui/environment';
 import { HAPPIER_FRESHNESS_LINE_METRICS, HappierFreshnessClauses, HappierFreshnessLine, HappierPressable, joinHappierFacts, resolveHappierFreshnessText } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { PoliteAccessibilityStatus } from '@/components/ui/accessibility/PoliteAccessibilityStatus';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { StatusDot } from '@/components/ui/status/StatusDot';
@@ -98,9 +99,10 @@ export function SurfaceFreshnessLine(props: Readonly<{
     const actions = props.actions ?? (action ? [action] : []);
     // Phones recompose: one short recovery may stay beside the words; more than one moves beneath them (VISUAL-344 N2).
     const phone = useDeviceType() === 'phone';
+    const reason = joinHappierFacts(outageCopy?.cause, outageCopy?.lastSeen, props.reason);
     const parts = resolveHappierFreshnessText({
         asOf: props.asOf,
-        reason: joinHappierFacts(outageCopy?.cause, outageCopy?.lastSeen, props.reason),
+        reason,
         formatAsOf: (time) => t('surfaceState.asOf', { time }),
         locale: getAppFormattingLocale(),
         parts: true,
@@ -163,6 +165,14 @@ export function SurfaceFreshnessLine(props: Readonly<{
                 </View>
             ) : null}
         >
+            {/* A newer "As of" alone is no news to speak. */}
+            {Platform.OS === 'ios' ? (
+                <PoliteAccessibilityStatus
+                    statusTestID={props.testID ? `${props.testID}-status` : 'surface-freshness-status'}
+                    transitionKey={reason ?? ''}
+                    announcement={reason ?? ''}
+                />
+            ) : null}
             {/* A line's reason is its whole sentence: it wraps (and its recoveries move beneath it when they no
                 longer fit), never cut to an ellipsis. The chip and a page header's facts line (`inline`, R139/D23) keep
                 one line, so a reason that changes while reads land never re-flows the header; the whole sentence

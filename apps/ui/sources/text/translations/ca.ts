@@ -18594,6 +18594,7 @@ settingsSession: {
           triedAgain: ({ time }: { time: string | number }) => `Nou intent ${time}`,
           formatUnsupported: "Aquesta versió de Happier no pot llegir el format de la font",
           importHomeUnavailable: "El Home no ha pogut acceptar l’ús d’aquesta font",
+          importHomeUpdateRequired: "Actualitza aquest Home per importar l’ús d’aquest ordinador.",
           recordsNotCounted: ({ count, records }: { count: string; records: number }) => `${count} ${plural({ count: records, singular: 'registre', plural: 'registres' })} encara sense comptar`,
           importCancelled: "Importació aturada",
           approvalPending: "Esperant la teva aprovació",

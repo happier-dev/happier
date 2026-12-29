@@ -16243,6 +16243,7 @@ settingsSession: {
             countedAsOf: ({ time }: { time: string | number }) => `已統計 · 最新記錄 ${time}`,
             formatUnsupported: '此版本的 Happier 無法讀取該來源格式',
             importHomeUnavailable: 'Home 無法接受來自此來源的用量',
+            importHomeUpdateRequired: '更新此 Home 以匯入這台電腦的用量。',
             recordsNotCounted: ({ count }: { count: string; records: number }) => `${count} 筆記錄尚未計入`,
             importCancelled: '已停止匯入',
         }, page: {

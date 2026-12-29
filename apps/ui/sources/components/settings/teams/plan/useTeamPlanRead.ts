@@ -309,7 +309,7 @@ export function peekTeamPlanRead<TValue>(
  * `enabled: false` (a viewer the Home would refuse) reads nothing and wakes on nothing.
  */
 export function useTeamPlanRead<TValue>(
-  context: TeamSectionContext,
+  context: Pick<TeamSectionContext, 'scope' | 'address'>,
   read: TeamPlanReader<TValue>,
   enabled = true,
   personal = false,

@@ -20542,6 +20542,7 @@ settingsSession: {
             triedAgain: ({ time }: { time: string | number }) => `Повторная попытка ${time}`,
             formatUnsupported: "Эта версия Happier не может прочитать формат источника",
             importHomeUnavailable: "Home не смог принять данные об использовании из этого источника",
+            importHomeUpdateRequired: "Обновите этот Home, чтобы импортировать данные об использовании с этого компьютера.",
             recordsNotCounted: ({ count, records }: { count: string; records: number }) => `${count} ${plural({ count: records, one: 'запись ещё не учтена', few: 'записи ещё не учтены', many: 'записей ещё не учтено' })}`,
             importCancelled: "Импорт остановлен",
             machineReadFailed: 'Не удалось обновить эти источники. Показан последний список.',

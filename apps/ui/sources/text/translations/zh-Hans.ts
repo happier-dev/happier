@@ -20232,6 +20232,7 @@ settingsSession: {
             triedAgain: ({ time }: { time: string | number }) => `已于 ${time} 重试`,
             formatUnsupported: "此版本的 Happier 无法读取该来源格式",
             importHomeUnavailable: "Home 无法接收来自此来源的用量",
+            importHomeUpdateRequired: "更新此 Home 以导入这台电脑的用量。",
             recordsNotCounted: ({ count }: { count: string; records: number }) => `${count} 条记录尚未计入`,
             importCancelled: "导入已停止",
             approvalPending: "等待你的批准",

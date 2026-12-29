@@ -20974,6 +20974,7 @@ settingsSession: {
             triedAgain: ({ time }: { time: string | number }) => `Nuovo tentativo ${time}`,
             formatUnsupported: "Questa versione di Happier non riesce a leggere il formato della fonte",
             importHomeUnavailable: "L’Home non ha potuto accettare l’utilizzo da questa fonte",
+            importHomeUpdateRequired: "Aggiorna questo Home per importare l’utilizzo da questo computer.",
             recordsNotCounted: ({ count, records }: { count: string; records: number }) => `${count} ${plural({ count: records, singular: 'record non ancora conteggiato', plural: 'record non ancora conteggiati' })}`,
             importCancelled: "Importazione interrotta",
             machineReadFailed: 'Impossibile aggiornare queste fonti. Viene mostrato l’ultimo elenco.',

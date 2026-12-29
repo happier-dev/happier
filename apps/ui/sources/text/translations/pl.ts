@@ -19477,6 +19477,7 @@ settingsSession: {
       triedAgain: ({ time }: { time: string | number }) => `Ponowna próba ${time}`,
       formatUnsupported: "Ta wersja Happier nie potrafi odczytać formatu źródła",
       importHomeUnavailable: "Home nie mógł przyjąć użycia z tego źródła",
+      importHomeUpdateRequired: "Zaktualizuj ten Home, aby zaimportować dane o użyciu z tego komputera.",
       recordsNotCounted: ({ count, records }: { count: string; records: number }) => `${count} ${plural({ count: records, one: 'zapis jeszcze niepoliczony', few: 'zapisy jeszcze niepoliczone', many: 'zapisów jeszcze niepoliczonych' })}`,
       importCancelled: "Import zatrzymany",
       approvalPending: "Oczekiwanie na Twoje zatwierdzenie",

@@ -8,9 +8,14 @@ import { createDeferred, renderScreen } from '@/dev/testkit';
 
 import { SurfaceFreshnessLine, SurfaceFreshnessOnSheetProvider } from './SurfaceFreshnessLine';
 
+const accessibility = vi.hoisted(() => ({ os: 'web' as 'web' | 'ios', announce: vi.fn() }));
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-    return createReactNativeWebMock({ View: 'View' });
+    const base = await createReactNativeWebMock({ View: 'View' });
+    return { ...base,
+        AccessibilityInfo: { ...base.AccessibilityInfo, announceForAccessibility: accessibility.announce },
+        Platform: { ...base.Platform, get OS() { return accessibility.os; } },
+    };
 });
 
 function flattenStyle(style: unknown): Record<string, unknown> {
@@ -19,6 +24,23 @@ function flattenStyle(style: unknown): Record<string, unknown> {
 }
 
 describe('SurfaceFreshnessLine content', () => {
+    it('speaks incomplete and failed readings once each on iOS', async () => {
+        accessibility.os = 'ios';
+        accessibility.announce.mockClear();
+        const screen = await renderScreen(<SurfaceFreshnessLine reason="Reading usage" busy />);
+        try {
+            expect(accessibility.announce).not.toHaveBeenCalled();
+            await screen.update(<SurfaceFreshnessLine reason="Usage is incomplete" />);
+            await screen.update(<SurfaceFreshnessLine reason="Could not refresh usage" />);
+            await screen.update(<SurfaceFreshnessLine reason="Could not refresh usage" action={{ label: 'Retry', onPress: () => {} }} />);
+            await screen.update(<SurfaceFreshnessLine asOf={Date.UTC(2026, 0, 1, 10, 42)} reason="Could not refresh usage" />);
+            expect(accessibility.announce.mock.calls).toEqual([['Usage is incomplete'], ['Could not refresh usage']]);
+        } finally {
+            await screen.unmount();
+            accessibility.os = 'web';
+        }
+    });
+
     it('announces one Machine outage and one localized retry while both surfaces keep their consequences', async () => {
         const { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } = await import('@/text');
         const previousLanguage = getPreferredLanguage();
