@@ -920,7 +920,7 @@ export async function executeAccountHomeCloudModelsList(params: Readonly<{
         const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, input });
         const response = await account.request(`${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${actionId}`, {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(envelope), signal,
-        }, { includeAuth: true, retry: 'none', recoveryRead: true, requestOrigin: ACTION_REQUEST_ORIGIN, requestTraceId: requestId });
+        }, { includeAuth: true, retry: 'none', recoveryRead: 'unbounded', requestOrigin: ACTION_REQUEST_ORIGIN, requestTraceId: requestId });
         const payload: unknown = await response.json();
         signal.throwIfAborted();
         if (!account.accountLifetime.isCurrent()) return failure('action_account_scope_changed');
