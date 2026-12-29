@@ -241,7 +241,7 @@ function workflowDefinitionEnvelope() {
     return JSON.stringify({ t: "plain", v: { definition, source: { definitionId: "workflow-definition", revision: "1" } } });
 }
 
-async function createReviewStorageApp(accountId: string, authority: "present_user" | "account_automation" = "present_user") {
+async function createReviewStorageApp(accountId: string, authority: "present_user" | "account_automation" = "present_user", writeLog?: (line: string) => void) {
     const [{ auth }, { enableAuthentication }, { registerWorkflowRunStorageRoutes }] = await Promise.all([
         import("@/app/auth/auth"), import("@/app/api/utils/enableAuthentication"),
         import("@/app/api/routes/automations/registerWorkflowRunStorageRoutes"),
@@ -249,7 +249,7 @@ async function createReviewStorageApp(accountId: string, authority: "present_use
     const token = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: authority === "present_user" ? "account" : "terminal", authority });
     // A terminal is person-class; an agent-originated call carries the per-invocation automation ceiling.
     await expect(auth.verifyToken(token)).resolves.toMatchObject({ authority: "present_user" });
-    const app = Fastify().withTypeProvider<ZodTypeProvider>();
+    const app = Fastify(writeLog ? { logger: { level: "trace", stream: { write: writeLog } } } : {}).withTypeProvider<ZodTypeProvider>();
     app.setValidatorCompiler(validatorCompiler);
     app.setSerializerCompiler(serializerCompiler);
     enableAuthentication(app);
@@ -1876,6 +1876,39 @@ describe("workflowRunService (integration)", () => {
             ]));
         } finally {
             await db.artifact.deleteMany({ where: { accountId: seeded.accountId } });
+            await app.close();
+        }
+    });
+
+    it("keeps authored titles sealed in addressed summaries on an encrypted Home", async () => {
+        const { id: accountId } = await createEnrolledE2eeFixtureAccount();
+        const { id: machineId } = await db.machine.create({ data: {
+            id: randomUUID(), accountId, installationId: randomUUID(), metadata: 'encrypted-machine-metadata',
+        }, select: { id: true } });
+        const runId = randomUUID();
+        const title = "Private authored check in an encrypted Run";
+        const sealed = await acceptedEnvelope({ accountId, machineId, runId, mode: "e2ee", definition: {
+            ...definition, purpose: "test", blocks: definition.blocks.map(block => ({ ...block, name: title })),
+        } });
+        await admitWorkflowRun({ accountId, machineId, runId, origin: { kind: "direct" }, acceptedEnvelope: sealed,
+            recipientKeyEnvelopes: [await encryptedRunOwnerEnvelope(accountId)] });
+        const logs: string[] = [];
+        const { app, headers } = await createReviewStorageApp(accountId, "present_user", line => { logs.push(line); });
+        try {
+            const payload = JSON.stringify({ operation: "summaries", request: { runIds: [runId] },
+                pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES });
+            const response = await app.inject({ method: "POST", url: "/v3/automations/runs/workflow-storage",
+                headers: { ...headers, "content-type": "application/json" }, payload });
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toMatchObject({
+                runs: [{ id: runId }], acceptedEnvelopesByRunId: { [runId]: sealed },
+            });
+            expect(parseWorkflowStoredContentEnvelopeV1(sealed)).toMatchObject({ t: "encrypted" });
+            expect(payload).not.toContain(title);
+            expect(response.body).not.toContain(title);
+            expect(logs.join("")).toContain("request completed");
+            expect(logs.join("")).not.toContain(title);
+        } finally {
             await app.close();
         }
     });

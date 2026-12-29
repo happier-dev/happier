@@ -8415,9 +8415,10 @@ definition:
     });
     const input = WorkflowRunSummariesRequestV1Schema.parse({ runIds: [runId] });
     expect(await owner.execute({ actionId: 'workflow.run.summaries', input, context: {} })).toEqual({
-      runSummaries: [{ runId, purpose: 'suite', outcome: 'failed',
+      runSummaries: [{ runId, purpose: 'suite', outcome: 'failed', errorCode: 'workflow_tests_failed',
         memberResults: ['failed', 'not_set_up', 'passed', 'not_run'].map((outcome, position) => ({
           workflowRef: childRefs[position], blockId: `test-${position}`, outcome, at: run.finishedAt,
+          ...(outcome === 'not_set_up' ? { errorCode: 'workflow_not_set_up' } : {}),
           ...(outcome === 'not_run' ? {} : { invocationId: `member-${position}` }),
         })),
       }],

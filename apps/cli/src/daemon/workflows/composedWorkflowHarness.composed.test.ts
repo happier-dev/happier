@@ -81,9 +81,13 @@ import { deriveMachineSetupCombinedRunIdV1 } from '@happier-dev/protocol/workflo
 import { createMachineSetupEffectPlan } from '@happier-dev/cli-common/machineSetup';
 import { createMachineUpdatesRolloutActionDeps } from '@/machines/setup/composeMachineUpdates';
 import { createWorkflowApprovedOperationReader } from './workflowApprovedOperation';
+import { createWorkflowRunStorageClient, WORKFLOW_RUN_STORAGE_HTTP_PATH } from './workflowRunStorageClient';
+import { bindProcessLogger, Logger } from '@/ui/logger';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
-import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import {
+  WorkflowRunStartRequestV1Schema, WorkflowRunSummariesRequestV1Schema,
+} from '@happier-dev/protocol/workflows/actionsV1';
 import { buildWorkflowActionContext } from './daemonRuntime';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
@@ -6060,6 +6064,7 @@ it.each([
   ['shared setup', 'plain'], ['shared setup', 'e2ee'],
   ['loop', 'plain'], ['cleanup only', 'plain'], ['inline cleanup only', 'plain'],
   ['empty selection', 'plain'], ['standalone', 'plain'], ['standalone empty', 'plain'],
+  ['passed', 'plain'], ['stopped before a step', 'plain'],
 ] as const)(
   'settles and reopens the authored QA result: %s (%s)', async (scenario, mode) => {
     const directory = await projectDirectory();
@@ -6071,9 +6076,11 @@ it.each([
     const test = (blocks: WorkflowDefinitionV1['blocks']): WorkflowDefinitionV1 => ({
       version: 1, purpose: 'test', inputs: [], defaults: retainedConversationDefaults(), blocks,
     });
-    const setup = { kind: 'group', id: 'setup', purpose: 'setup', body: [step('readiness')] } as const;
+    const checkTitle = 'Private authored check H4';
+    const setupTitle = 'Private authored setup step H4';
+    const setup = { kind: 'group', id: 'setup', purpose: 'setup', body: [step('readiness', { name: setupTitle })] } as const;
     const children = {
-      red: test([step('check')]),
+      red: test([step('check', { name: checkTitle })]),
       unready: test([setup, step('unreached')]),
       green: test([step('green')]),
     };
@@ -6087,6 +6094,7 @@ it.each([
       : [child('green')];
     const cleanup = step('cleanup');
     const definition: WorkflowDefinitionV1 = scenario === 'standalone' ? children.red
+      : scenario === 'passed' || scenario === 'stopped before a step' ? children.green
       : scenario === 'standalone empty' ? { ...test([{ ...step('unreached'), runWhen: 'failure' }]), alwaysAtEnd: [cleanup] }
       : scenario === 'inline cleanup only' ? { ...test([...blocks, { ...cleanup, runWhen: 'always' }]), purpose: 'suite' }
       : { ...test(blocks), purpose: 'suite', alwaysAtEnd: [cleanup] };
@@ -6100,6 +6108,19 @@ it.each([
       },
     });
     const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope, keyCensus });
+    const readSummary = async (storagePort: Parameters<typeof createWorkflowRunActionOwner>[0]['storage'] = storage) => await createWorkflowRunActionOwner({
+      resolveAccountId: async () => accountId, storage: storagePort, definitions: { get: vi.fn() },
+      resolveEncryption: async () => keyFixture.encryption,
+      prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }),
+    }).execute({ actionId: 'workflow.run.summaries', input: { runIds: [runId] },
+      context: { surface: 'rpc', authority: 'account_automation' } });
+    if (scenario === 'stopped before a step') {
+      await storage.execute({ operation: 'cancel', runId, expectedRevision: storage.run().revision });
+      expect(storage.run().state).toBe('cancelled');
+      expect(storage.rows()).toEqual([]);
+      await expect(readSummary()).resolves.toEqual({ runSummaries: [{ runId, purpose: 'test', outcome: 'not_run' }] });
+      return;
+    }
     const sessionInput = sessionInputBoundary({
       ...(scenario === 'mixed tests' || scenario === 'standalone' ? { check: 'failed' } : {}),
       ...(scenario === 'shared setup' || scenario === 'mixed tests' ? { readiness: 'failed' } : {}),
@@ -6111,7 +6132,7 @@ it.each([
     const result = await workflowDaemonProcess({ directory, storage, sessionInput, encryption: keyFixture.encryption })({
       runId, attempt: 0, expectedRevision: storage.run().revision, accountCurrentness: keyFixture.encryption.witness, acceptedEnvelope,
     });
-    const expected = scenario === 'cleanup only' || scenario === 'inline cleanup only' ? { state: 'succeeded', completedWithFailures: true }
+    const expected = scenario === 'passed' ? { state: 'succeeded' } : scenario === 'cleanup only' || scenario === 'inline cleanup only' ? { state: 'succeeded', completedWithFailures: true }
       : scenario === 'empty selection' || scenario === 'standalone empty' ? { state: 'skipped', reason: 'no_matching_tests' }
       : { state: 'failed', reason: scenario === 'shared setup' ? 'workflow_not_set_up' : 'workflow_tests_failed' };
     expect(result).toMatchObject(expected);
@@ -6129,7 +6150,7 @@ it.each([
     })).resolves.toMatchObject({ observation: 'terminal', run: storage.run() });
     expect(sessionInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text))).toEqual(
       scenario === 'mixed tests' ? ['check', 'readiness', 'green', 'cleanup']
-        : scenario === 'shared setup' ? ['readiness', 'cleanup'] : scenario === 'loop' ? ['check', 'check', 'cleanup']
+        : scenario === 'shared setup' ? ['readiness', 'cleanup'] : scenario === 'passed' ? ['green'] : scenario === 'loop' ? ['check', 'check', 'cleanup']
         : scenario === 'empty selection' || scenario === 'standalone empty' ? ['cleanup']
         : scenario === 'standalone' ? ['check'] : ['green', 'cleanup']);
     if (scenario === 'mixed tests' || scenario === 'shared setup') {
@@ -6143,14 +6164,64 @@ it.each([
       const at = storage.run().finishedAt;
       const member = (blockId: keyof typeof childRefs, outcome: string) =>
         ({ blockId, outcome, workflowRef: childRefs[blockId], at,
-          ...(outcome === 'not_run' ? {} : { invocationId: rowFor(storage, blockId, runCrypto)!.id }) });
-      await expect(owner.execute({ actionId: 'workflow.run.summaries', input: { runIds: [runId] },
-        context: { surface: 'rpc', authority: 'account_automation' },
-      })).resolves.toEqual({ runSummaries: [{ runId, purpose: 'suite',
-        outcome: scenario === 'mixed tests' ? 'failed' : 'not_set_up',
-        memberResults: scenario === 'mixed tests'
-          ? [member('red', 'failed'), member('unready', 'not_set_up'), member('green', 'passed')]
-          : [member('green', 'not_run')],
+          ...(outcome === 'not_run' ? {} : { invocationId: rowFor(storage, blockId, runCrypto)!.id }),
+          ...(outcome === 'failed' ? { errorCode: 'workflow_tests_failed', failedStepTitle: checkTitle } : {}),
+          ...(outcome === 'not_set_up' ? { errorCode: 'workflow_not_set_up', failedStepTitle: setupTitle } : {}),
+        });
+      const reads = vi.fn(async (...args: Parameters<typeof storage.execute>) => await storage.execute(...args));
+      const home = 'http://workflow-home.test';
+      const transport = mode === 'e2ee' ? vi.spyOn(axios, 'post').mockClear().mockImplementation(async (url, body: unknown) => {
+        expect(url).toBe(home + WORKFLOW_RUN_STORAGE_HTTP_PATH);
+        expect(body).toEqual({ operation: 'summaries', request: { runIds: [runId] }, pageByteLimit: expect.any(Number) });
+        if (typeof body !== 'object' || body === null || !('request' in body)
+          || !('pageByteLimit' in body) || typeof body.pageByteLimit !== 'number') throw new Error('Invalid storage request');
+        const data = await reads({ operation: 'summaries', request: WorkflowRunSummariesRequestV1Schema.parse(body.request),
+          pageByteLimit: body.pageByteLimit });
+        expect(data).toMatchObject({ acceptedEnvelopesByRunId: { [runId]: acceptedEnvelope } });
+        for (const title of [checkTitle, setupTitle]) {
+          expect(JSON.stringify(body)).not.toContain(title);
+          expect(JSON.stringify(data)).not.toContain(title);
+        }
+        return { data };
+      }) : undefined;
+      const logPath = join(directory, 'summary.log');
+      let restoreLogger: (() => void) | undefined;
+      if (transport) {
+        const oldLogLevel = process.env.HAPPIER_LOG_LEVEL;
+        process.env.HAPPIER_LOG_LEVEL = 'debug';
+        const capturedLogger = new Logger({ logFilePath: logPath, allowDangerousRemoteLogging: false, pruneCurrentProcessLogs: false });
+        if (oldLogLevel === undefined) delete process.env.HAPPIER_LOG_LEVEL;
+        else process.env.HAPPIER_LOG_LEVEL = oldLogLevel;
+        restoreLogger = bindProcessLogger(capturedLogger);
+        capturedLogger.debug('Reading encrypted Run summaries');
+      }
+      try {
+        await expect(readSummary(transport ? createWorkflowRunStorageClient({ token: 'test-token', serverHttpBaseUrl: home })
+          : { execute: reads })).resolves.toEqual({ runSummaries: [{ runId, purpose: 'suite',
+          outcome: scenario === 'mixed tests' ? 'failed' : 'not_set_up',
+          errorCode: expected.reason, failedStepTitle: scenario === 'mixed tests' ? checkTitle : setupTitle,
+          memberResults: scenario === 'mixed tests'
+            ? [member('red', 'failed'), member('unready', 'not_set_up'), member('green', 'passed')]
+            : [member('green', 'not_run')],
+        }] });
+      } finally {
+        restoreLogger?.();
+      }
+      if (transport) {
+        expect(transport).toHaveBeenCalledTimes(1);
+        const log = await readFile(logPath, 'utf8');
+        expect(log).toContain('Reading encrypted Run summaries');
+        expect(log).not.toContain(checkTitle);
+        expect(log).not.toContain(setupTitle);
+      }
+      expect(reads.mock.calls.map(([operation]) => operation.operation)).toEqual(['summaries']);
+    }
+    if (scenario === 'passed') {
+      await expect(readSummary()).resolves.toEqual({ runSummaries: [{ runId, purpose: 'test', outcome: 'passed' }] });
+    }
+    if (scenario === 'standalone') {
+      await expect(readSummary()).resolves.toEqual({ runSummaries: [{
+        runId, purpose: 'test', outcome: 'failed', errorCode: 'workflow_tests_failed', failedStepTitle: checkTitle,
       }] });
     }
     if (scenario === 'loop') {
@@ -6159,7 +6230,8 @@ it.each([
       await expect(owner.execute({ actionId: 'workflow.run.summaries', input: { runIds: [runId] },
         context: { surface: 'rpc', authority: 'account_automation' },
       })).resolves.toMatchObject({ runSummaries: [{ memberResults: [
-        { blockId: 'red', row: [{ blockId: 'loop', index: 0 }], outcome: 'failed' },
+        { blockId: 'red', row: [{ blockId: 'loop', index: 0 }], outcome: 'failed',
+          errorCode: 'workflow_tests_failed', failedStepTitle: checkTitle },
         { blockId: 'red', row: [{ blockId: 'loop', index: 1 }], outcome: 'passed' },
       ] }] });
     }

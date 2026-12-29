@@ -645,12 +645,18 @@ export const WorkflowRunCombinedSummariesResultV1Schema = lazyZodSchema(() => z.
   ...automationSummariesResultShape(),
 }));
 export type WorkflowRunCombinedSummariesResultV1 = z.infer<typeof WorkflowRunCombinedSummariesResultV1Schema>;
+const testSummaryFailureFields = () => ({
+  errorCode: z.optional(z.string().check(z.minLength(1))),
+  /** Private authored content, projected only after opening the accepted definition. */
+  failedStepTitle: z.optional(z.string().check(z.minLength(1))),
+});
 const WorkflowSuiteMemberResultV1Schema = lazyZodSchema(() => z.strictObject({
   workflowRef: WorkflowDefinitionRefV1StringSchema,
   blockId: WorkflowBlockIdSchema,
   /** Outermost to innermost iteration, using the retained zero-based index. */
   row: z.optional(z.array(z.strictObject({ blockId: WorkflowBlockIdSchema, index: z.number().check(z.int(), z.nonnegative()) }))),
   outcome: WorkflowTestOutcomeV1Schema,
+  ...testSummaryFailureFields(),
   /** The current attempt, absent for a test the Run never entered. */
   invocationId: z.optional(WorkflowInvocationRecordIdSchema),
   at: z.string().check(z.iso.datetime()),
@@ -661,6 +667,7 @@ export const WorkflowRunAddressedSummariesResultV1Schema = lazyZodSchema(() => z
     runId: WorkflowRunIdV1Schema,
     purpose: z.optional(WorkflowDefinitionPurposeV1Schema),
     outcome: z.optional(WorkflowTestOutcomeV1Schema),
+    ...testSummaryFailureFields(),
     memberResults: z.optional(z.array(WorkflowSuiteMemberResultV1Schema)),
   })),
   nextCursor: z.optional(CursorSchema),

@@ -12932,6 +12932,13 @@ returned Run members undergo fresh admission before disclosure. Neither shape
 imposes a row-count cap. Remaining ids preserve input order and are unanswered,
 not null results.
 
+In development 0.3, responses to an addressed `workflow.run.summaries`
+request (`runIds`) can include `errorCode` and `failedStepTitle` on each Run
+and suite member result. The authorized caller opens the retained definition and
+progress. For encrypted Accounts, Home still serves the sealed page. Earlier
+strict addressed-result readers require a matching caller build. The storage
+request, response and saved formats keep their shapes.
+
 In development 0.3, a Machine owner can pass `projection: 'machine_control'`
 and the exact `machineId` to `workflow.run.list`. Each foreign Run that can
 still be stopped contributes only `id`, `ownerAccountId`, `createdAt`, and

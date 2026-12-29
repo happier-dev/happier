@@ -128,7 +128,7 @@ import { usesAgentApprovalDefault } from '../actionApprovalPolicy.js';
 import { ActionExecuteFailureSchema, createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1, readActionFailureCauseV1 } from '../actionExecutionResult.js';
 import { WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1,
   WorkflowOperationErrorCodeV1Schema, type WorkflowOperationErrorCodeV1,
-  projectWorkflowFinalResultProducerV1, readWorkflowTestOutcomeV1 } from '../../workflows/workflowProgressV1.js';
+  projectWorkflowFinalResultProducerV1, readWorkflowTestOutcomeV1, readWorkflowTestSettlementV1 } from '../../workflows/workflowProgressV1.js';
 import { actionStartTargetUnavailableV1, measureActionStartPhaseV1 } from './actionStartDiagnostics.js';
 import { createWorkflowSuiteTestLocatorV1, prepareWorkflowRunStartV1, resolveWorkflowContextInputsV1, resolveWorkflowRunStartInputsV1 as resolveInputs, resolveWorkflowRunTestSelectionV1,
   supportsWorkflowAnotherRoundV1, WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1 } from '../../workflows/workflowStartPreparationV1.js';
@@ -2892,7 +2892,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       if (!purpose) return { runId };
       const rows = rowsByRun[runId];
       if (!Array.isArray(rows)) throw workflowError('content_unavailable');
-      const children = new Map<string | null, Array<{ index: WorkflowRunInvocationIndexV1; contentEnvelope: unknown }>>();
+      type RetainedRow = Readonly<{ index: WorkflowRunInvocationIndexV1; contentEnvelope: unknown }>;
+      const children = new Map<string | null, RetainedRow[]>();
       for (const rawRow of rows) {
         const row = record(rawRow);
         const index = WorkflowRunInvocationIndexV1Schema.parse(row.index);
@@ -2901,21 +2902,58 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         siblings.push({ index, contentEnvelope: row.contentEnvelope });
         children.set(index.parentRecordId, siblings);
       }
-      const openRow = (row: NonNullable<ReturnType<typeof children.get>>[number]) => ({
-        index: row.index, progress: openProgress(runId, row.index, row.contentEnvelope, keys),
-      });
+      type OpenedRow = RetainedRow & Readonly<{ progress: WorkflowProgressEnvelopeV1 }>;
+      const opened = new Map<string, OpenedRow>();
+      const openRow = (row: RetainedRow): OpenedRow => {
+        const prior = opened.get(row.index.id);
+        if (prior) return prior;
+        const fact = { ...row, progress: openProgress(runId, row.index, row.contentEnvelope, keys) };
+        opened.set(row.index.id, fact);
+        return fact;
+      };
       const roots = (children.get(null) ?? []).map(openRow);
       const finished = isTerminalAutomationRunStateV3(run.state);
-      const outcome = roots.length || finished ? readWorkflowTestOutcomeV1(roots, finished ? run : undefined) : undefined;
-      if (purpose === 'test') return { runId, purpose, outcome };
+      const locate = createWorkflowAuthoredOccurrenceLocatorV1(accepted.definition, accepted.frozenChildren);
+      type AuthoredOccurrence = NonNullable<ReturnType<typeof locate>>;
+      const failureByRow = new Map<string, AuthoredOccurrence | undefined>();
+      // Reuse the same retained page and opened facts for the Run and its members.
+      const firstFailedStep = (row: RetainedRow): AuthoredOccurrence | undefined => {
+        const { index } = row;
+        if (index.lifecycle === 'superseded') return undefined;
+        if (failureByRow.has(index.id)) return failureByRow.get(index.id);
+        let first: AuthoredOccurrence | undefined;
+        if (index.lifecycle === 'failed') {
+          const { blockKind, invocationPath } = openRow(row).progress;
+          if (blockKind === 'step' || blockKind === 'action' || blockKind === 'code' || blockKind === 'wait') {
+            const authored = locate(invocationPath);
+            if (authored?.block.kind === blockKind && !authored.inCleanup) first = authored;
+          }
+        }
+        for (const child of children.get(index.id) ?? []) {
+          const failure = firstFailedStep(child);
+          if (failure && (!first || compareWorkflowAuthoredOccurrenceOrderV1(failure.order, first.order) === 'before')) first = failure;
+        }
+        failureByRow.set(index.id, first);
+        return first;
+      };
+      const summarize = (attempts: readonly OpenedRow[], settledRun?: typeof run) => {
+        const { current, outcome, errorCode } = attempts.length || finished
+          ? readWorkflowTestSettlementV1(attempts, settledRun) : {};
+        const failed = outcome === 'failed' || outcome === 'not_set_up';
+        const failedStepTitle = failed && current ? firstFailedStep(current)?.block.name : undefined;
+        return { current: current?.index, summary: { outcome,
+          ...(errorCode ? { errorCode } : {}), ...(failedStepTitle ? { failedStepTitle } : {}),
+        } };
+      };
+      const { summary } = summarize(roots, finished ? run : undefined);
+      if (purpose === 'test') return { runId, purpose, ...summary };
 
       type Scope = WorkflowInvocationPathV1['scope'];
       const pathKey = (blockId: string, scope: Scope) => JSON.stringify([blockId, scope.map(marker => marker.kind === 'iteration'
         ? [marker.kind, marker.blockId, marker.index] : marker.kind === 'branch'
           ? [marker.kind, marker.blockId, marker.branchId] : [marker.kind, marker.blockId])]);
-      const occurrences = new Map<string, ReturnType<typeof openRow>[]>();
+      const occurrences = new Map<string, OpenedRow[]>();
       const iterations = new Map<string, Set<number>>();
-      const locate = createWorkflowAuthoredOccurrenceLocatorV1(accepted.definition, accepted.frozenChildren);
       const pending = roots.map(root => root.index.id);
       for (const parentId of pending) {
         for (const row of children.get(parentId) ?? []) {
@@ -2930,7 +2968,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             attempts.push(fact);
             occurrences.set(key, attempts);
             // Failure handlers can contain other suite members. The child
-            // Workflow body itself belongs to the test and stays closed.
+            // Workflow body is used for failure details, never as suite member rows.
             if (!authored.block.onFailure?.steps?.length) continue;
           }
           const marker = path.scope.at(-1);
@@ -2949,13 +2987,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         for (const block of blocks) {
           if (block.kind === 'workflow' && Object.hasOwn(accepted.frozenChildren, block.workflowRef)) {
             const attempts = occurrences.get(pathKey(block.id, scope)) ?? [];
-            const memberOutcome = attempts.length || finished ? readWorkflowTestOutcomeV1(attempts) : undefined;
-            const current = attempts.find(({ index }) => index.lifecycle !== 'superseded')?.index;
+            const { current, summary: member } = summarize(attempts);
             const at = current?.updatedAt ?? run.finishedAt;
-            if (memberOutcome && at) {
+            if (member.outcome && at) {
               const row = scope.flatMap(marker => marker.kind === 'iteration' ? [{ blockId: marker.blockId, index: marker.index }] : []);
-              memberResults.push({ workflowRef: block.workflowRef, blockId: block.id, ...(row.length ? { row } : {}), outcome: memberOutcome,
-                ...(current ? { invocationId: current.id } : {}), at });
+              memberResults.push({ workflowRef: block.workflowRef, blockId: block.id, ...(row.length ? { row } : {}), ...member,
+                outcome: member.outcome, ...(current ? { invocationId: current.id } : {}), at });
             }
           }
           if (block.kind === 'parallel') {
@@ -2975,7 +3012,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         }
       };
       visit(workflowDefinitionInvocationBlocksV1(accepted.definition), []);
-      return { runId, purpose, outcome, memberResults };
+      return { runId, purpose, ...summary, memberResults };
     }));
     return WorkflowRunAddressedSummariesResultV1Schema.parse({ runSummaries, nextCursor: page.nextCursor });
   };

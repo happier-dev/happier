@@ -884,23 +884,39 @@ export const WorkflowTestOutcomeV1Schema = lazyZodSchema(() => z.enum([
 ]));
 export type WorkflowTestOutcomeV1 = z.infer<typeof WorkflowTestOutcomeV1Schema>;
 
-/** Attempts belong to one logical test occurrence, including its loop coordinates. */
-export function readWorkflowTestOutcomeV1(attempts: readonly Readonly<{
+type WorkflowTestAttempt = Readonly<{
   index: Pick<WorkflowRunInvocationIndexV1, 'lifecycle'>;
   progress: Pick<WorkflowProgressEnvelopeV1, 'reason'>;
-}>[], settledRun?: Pick<WorkflowRunSummaryV1, 'errorCode'>): WorkflowTestOutcomeV1 | undefined {
+}>;
+
+/** Attempts belong to one logical test occurrence, including its loop coordinates. */
+export function readWorkflowTestSettlementV1<T extends WorkflowTestAttempt>(
+  attempts: readonly T[], settledRun?: Pick<WorkflowRunSummaryV1, 'errorCode'>,
+): Readonly<{ current?: T; outcome?: WorkflowTestOutcomeV1; errorCode?: string }> {
   const current = attempts.find(({ index }) => index.lifecycle !== 'superseded');
-  if (!current) return 'not_run';
+  const runError = settledRun?.errorCode ?? undefined;
+  if (!current) return { outcome: 'not_run', errorCode: runError };
   switch (current.index.lifecycle) {
-    case 'completed':
+    case 'completed': {
       // Supersession updates the public lifecycle and retains the sealed test result.
-      return attempts.some(({ index, progress }) =>
+      const flaky = attempts.some(({ index, progress }) =>
         (index.lifecycle === 'failed' || index.lifecycle === 'superseded')
-        && progress.reason?.code === WORKFLOW_TESTS_FAILED) ? 'flaky' : 'passed';
-    case 'failed': return isWorkflowNotSetUpCodeV1(settledRun?.errorCode ?? current.progress.reason?.code) ? 'not_set_up' : 'failed';
-    case 'skipped': return 'skipped';
-    default: return undefined;
+        && progress.reason?.code === WORKFLOW_TESTS_FAILED);
+      return { current, outcome: flaky ? 'flaky' : 'passed' };
+    }
+    case 'failed': {
+      const errorCode = runError ?? current.progress.reason?.code;
+      return { current, errorCode, outcome: isWorkflowNotSetUpCodeV1(errorCode) ? 'not_set_up' : 'failed' };
+    }
+    case 'skipped': return { current, outcome: 'skipped' };
+    default: return { current, errorCode: runError };
   }
+}
+
+export function readWorkflowTestOutcomeV1(
+  attempts: readonly WorkflowTestAttempt[], settledRun?: Pick<WorkflowRunSummaryV1, 'errorCode'>,
+): WorkflowTestOutcomeV1 | undefined {
+  return readWorkflowTestSettlementV1(attempts, settledRun).outcome;
 }
 
 /** Workspace exposed by an authored reference to an exact producer invocation. */
