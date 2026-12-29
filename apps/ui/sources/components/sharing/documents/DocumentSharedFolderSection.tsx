@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 import type { SelectionListOption, SelectionListSectionDescriptor } from '@happier-dev/plugin-ui/components';
+import { getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import type { ArtifactSharedFolderPersonV1, ArtifactSharedFolderV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
 
 import { retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
@@ -26,6 +27,8 @@ import { t } from '@/text';
 export type DocumentSharedFolderSectionProps = Readonly<{
   scope: ServerAccountScope;
   artifactId: string;
+  /** A kind never shared by name reaches nobody through a folder, so it is only taken out of one. */
+  kind?: string | null;
   editable: boolean;
   /** Where a new folder starts; every folder the person can use stays a destination. */
   projectKey?: string;
@@ -41,6 +44,7 @@ export type DocumentSharedFolderSectionProps = Readonly<{
  */
 export function useDocumentSharedFolderSections(props: DocumentSharedFolderSectionProps) {
   const { scope, artifactId, editable, projectKey } = props;
+  const offersFolders = getArtifactKindPolicyV1(props.kind).peopleSharingAllowed;
   const { theme } = useUnistyles();
   const { serverId, accountId } = scope;
   const placementKey = JSON.stringify([serverId, accountId, artifactId]);
@@ -179,8 +183,8 @@ export function useDocumentSharedFolderSections(props: DocumentSharedFolderSecti
       return [{ kind: 'static', id: 'shared-folder', options: [{ id: 'shared-folder-via', testID: 'document-shared-folder.via',
         label: t('shareSheet.folders.via', { name: currentFolder.name }), icon: folderMark, disabled: true }] }];
     }
-    if (folders === null) return NO_SECTIONS;
-    const destinations = folders.items.filter((folder) => folder.id !== currentFolder?.id);
+    if (folders === null || (!offersFolders && !currentFolder)) return NO_SECTIONS;
+    const destinations = offersFolders ? folders.items.filter((folder) => folder.id !== currentFolder?.id) : [];
     const listFailure = folders.failure?.code;
     const issue = errorMessage ?? (listFailure === 'failed'
       ? t('files.repositoryFolderLoadFailed')
@@ -209,7 +213,7 @@ export function useDocumentSharedFolderSections(props: DocumentSharedFolderSecti
       // Its own sharing opens from the section's head, the way a section names its one destination.
       ...(currentFolder && canManageCurrent ? { action: { label: t('shareSheet.folders.changeOnFolder'),
         testID: 'document-shared-folder.change-on-folder', onPress: openCurrentFolderSharing } } : {}) }];
-  }, [busy, canManageCurrent, createFolder, createFolderMark, currentFolder, currentPlacement, editable, errorMessage, folderMark, folders, keyPreparationNotice, moveTo, namingFolder,
+  }, [busy, canManageCurrent, createFolder, createFolderMark, currentFolder, currentPlacement, editable, errorMessage, folderMark, folders, keyPreparationNotice, moveTo, namingFolder, offersFolders,
     openCurrentFolderSharing, sharedFolderTitle]);
   return { sections, confirmedOutsideSharedFolder: currentPlacement?.status === 'unavailable'
     || currentPlacement?.status === 'ready' && currentFolder === null };

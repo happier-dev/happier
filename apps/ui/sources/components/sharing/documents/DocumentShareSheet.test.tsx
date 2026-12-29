@@ -781,6 +781,25 @@ describe('DocumentShareSheet', () => {
         expect(host.publicRequests.filter(request => request.method === 'POST')).toHaveLength(1);
     });
 
+    it('offers a theme no shared folder, only the way out of one it is already in', async () => {
+        host.document = { header: { kind: THEME_ARTIFACT_KIND, title: 'Garden' }, body: '{}' };
+        const open = async () => {
+            const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind={THEME_ARTIFACT_KIND} name="Garden" />);
+            await settle();
+            return screen;
+        };
+        const outside = await open();
+        expect(outside.findByTestId('document-share-publish-to-store')).not.toBeNull();
+        expect(renderedTestIds(outside, 'document-shared-folder.')).toEqual([]);
+        await outside.unmount();
+        host.audienceFolder = 'audience-folder';
+        const inside = await open();
+        await inside.pressByTestIdAsync('document-shared-folder.remove');
+        await settle();
+        expect(host.audienceFolder).toBeNull();
+        expect(renderedTestIds(inside, 'document-shared-folder.')).toEqual([]);
+    });
+
     it('starts a new shared folder in the Project the document belongs to', async () => {
         host.sharedFolderCreates = [];
         try {
