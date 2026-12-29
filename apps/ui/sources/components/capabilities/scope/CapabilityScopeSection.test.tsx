@@ -191,6 +191,30 @@ describe('capability scope sheet when its list could not be read', () => {
     } finally { await screen.unmount(); await home.dispose(); }
   });
 
+  it('announces effective Skill reach in agreement with the Machine switch', async () => {
+    const home = await createSeededSkillsHome('https://scope-effective-words.test', { skills: [{ id: 'review' }],
+      records: [{ key: 'skill-rules', value: { v: 1, rules: [
+        { id: 'off', skillId: 'happier:hatch-pet', target: { t: 'allMachines' }, enabled: false, createdAt: 1, updatedAt: 1 },
+      ] } }],
+    });
+    try {
+      await publishMachineInventoryForTest(home.storage.getState().settingsScope!, [
+        createMachineFixture({ id: 'studio', active: true, activeAt: Date.now() }),
+      ]);
+      const screen = await renderScreen(<MachineCapabilitiesSection machineId="studio" machineName="Studio" />);
+      try {
+        for (const [id, enabled] of [['happier:happier', true], ['happier:hatch-pet', false], ['review', false]] as const) {
+          const testID = `machine-page-capabilities.skills.row.${id}`;
+          await vi.waitFor(() => expect(screen.findByTestId(`${testID}.switch`)?.props.value).toBe(enabled));
+          const row = screen.findHostByTestId(testID)!;
+          expect.soft(row.props.accessibilityLabel ?? row.props['aria-label']).toContain(
+            t(enabled ? 'capabilities.where.everywhere' : 'capabilities.where.off'),
+          );
+        }
+      } finally { await screen.unmount(); }
+    } finally { await home.dispose(); }
+  });
+
   it('speaks its status on the row while keeping the fix and scope switch independent', async () => {
     const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'skill-rules', value: { v: 1, rules: [
       { id: 'all', skillId: 'review', target: { t: 'allMachines' }, enabled: true, createdAt: 1, updatedAt: 1 },
