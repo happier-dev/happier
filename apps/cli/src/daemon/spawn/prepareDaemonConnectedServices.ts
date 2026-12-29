@@ -136,6 +136,7 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
     onCredentialPreflightRefused?: () => void;
     transitionAccountAdmission?: TransitionConnectedServiceAdmission;
     managedPurpose?: Pick<PreparedManagedPurposeLaunch, 'agentConnectedServices'>;
+    inactiveSessionControl?: true;
     normalizedExistingSessionId: string;
     requestedSessionId: string;
     effectiveResume: string;
@@ -290,6 +291,7 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
                 ...(agentLaunchTarget ? { agentLaunchTarget } : {}),
                 agentId: input.catalogAgentId,
                 modelId: options.modelSelection?.ref.modelId,
+                allowQuotaExhaustedPoolLaunch: !input.managedPurpose && !input.inactiveSessionControl && !input.onCredentialPreflightRefused,
                 connectedServicesBindingsRaw: options.connectedServices,
                 ...(accountAdmission ? { admittedAuth: accountAdmission.auth,
                     retainAdmittedAccount: input.transitionAccountAdmission?.retainAdmittedAccount ?? true } : {}),

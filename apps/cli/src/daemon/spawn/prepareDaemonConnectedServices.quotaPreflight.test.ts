@@ -2,11 +2,26 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildProviderAccountUsageRecordId, QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountListResponseV4Schema } from '@happier-dev/protocol';
+import {
+    buildProviderAccountUsageRecordId, isOwnedQualifiedConnectedAccountGroupMemberV4,
+    QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountListResponseV4Schema,
+} from '@happier-dev/protocol';
+import { createRuntimeAuthRecoverySchedulerForDaemon } from '../connectedServices/runtimeAuth/createRuntimeAuthRecoverySchedulerForDaemon';
+import { buildRuntimeAuthUsageLimitRecoveryProjection } from '../connectedServices/runtimeAuth/projection/connectedServiceRuntimeAuthRecoveryUsageLimitMetadata';
+import type { ConnectedServiceRuntimeFailureClassification } from '../connectedServices/runtimeAuth/types';
 import type { ApiClient } from '@/api/api';
+import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
+import { reportPendingSessionActivationFailure } from '@/api/session/pendingActivationTransport';
+import { readPendingQueueV2ActivationCandidateFromServer, readPendingQueueV2ActivationEligibilityFromServer } from '@/api/session/pendingQueueV2Transport';
+import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
+import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
+import { activatePendingInactiveSession } from '../sessions/activatePendingInactiveSession';
+import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
+import { classifyCodexConnectedServiceAuthFailure } from '../../../../../packages/plugins/codex/src/agent/auth/services/runtime/auth/failure';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createRequesterSessionControlRuntimeFixture } from '../testkit/requesterSessionControlRuntimeFixture';
+import { readConnectedServiceChildSelectionsFromEnv } from '../connectedServices/connectedServiceChildEnvironment';
 import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
 import { createProviderAccountUsageStore } from '../connectedServices/accountUsage/store';
 import { ConnectedServiceQuotasCoordinator } from '../connectedServices/quotas/ConnectedServiceQuotasCoordinator';
@@ -20,6 +35,23 @@ import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/cr
 import { withRealForegroundAdmissionFixture } from '../agentRuntime/foregroundAdmission.testkit';
 import { createForegroundPurposeOwnerFixture } from '../agentRuntime/prepareForegroundAdmission.connectedServices.testkit';
 import { createAgentIsolationMemberPreparationBoundary } from '../agentIsolation/agentIsolationEffects.testkit';
+
+vi.mock('@/api/client/connectedServiceCredentialApi', async importOriginal => ({
+    ...await importOriginal<typeof import('@/api/client/connectedServiceCredentialApi')>(),
+    fetchAccountEncryptionCurrentness: vi.fn(),
+}));
+vi.mock('@/api/session/pendingActivationTransport', () => ({
+    reportPendingSessionActivationFailure: vi.fn(async () => ({ didFail: true })),
+}));
+vi.mock('@/api/session/pendingQueueV2Transport', () => ({
+    readPendingQueueV2ActivationCandidateFromServer: vi.fn(),
+    readPendingQueueV2ActivationEligibilityFromServer: vi.fn(),
+    updatePendingQueueV2RequestedAction: vi.fn(),
+}));
+vi.mock('@/session/transport/http/sessionsHttp', async importOriginal => ({
+    ...await importOriginal<typeof import('@/session/transport/http/sessionsHttp')>(),
+    fetchSessionByIdCompat: vi.fn(),
+}));
 
 const nativeHomes = vi.hoisted(() => new Map<string, Readonly<{ backingDirectory: string; uid: number; gid: number }>>());
 // Only native filesystem ownership is substituted; member setup/admission and launch selection remain real.
@@ -101,7 +133,7 @@ describe('connected-service quota spawn preflight', () => {
         { meterModel: 'requested-model', blockedModel: null, code: 'no_eligible_member', refusal: 'usage_limit', factoryAvailable: true },
         { meterModel: 'other-model', blockedModel: 'requested-model', code: 'connected_service_run_model_unavailable', refusal: 'connected_service_run_model_unavailable', factoryAvailable: true },
         { meterModel: null, blockedModel: null, code: 'resolution_unavailable', refusal: 'connected_service_auth_group_authority_resolution_unavailable', factoryAvailable: false },
-    ])('uses launch selection for a committed untracked Session ($meterModel, entitlement $blockedModel, factory $factoryAvailable)', async ({ meterModel, blockedModel, code, refusal, factoryAvailable }) => {
+    ])('checks quota and entitlement for a short-lived inactive Session control ($meterModel, entitlement $blockedModel, factory $factoryAvailable)', async ({ meterModel, blockedModel, code, refusal, factoryAvailable }) => {
         const directory = await mkdtemp(join(tmpdir(), 'daemon-launch-quota-'));
         const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
             runtimeOptions: { pluginIds: ['happier.agent.codex'] } });
@@ -166,7 +198,7 @@ describe('connected-service quota spawn preflight', () => {
                 processEnv: {}, pluginRuntimeRegistry: runtime.registry, qualifiedConnectedAccountApi: qualifiedApi,
                 providerAccountUsageStore: store,
                 createConnectedServiceLaunchAuthGroupCoordinator: factoryAvailable ? createCoordinator : undefined };
-            const prepared = await prepareDaemonConnectedServices(request);
+            const prepared = await prepareDaemonConnectedServices({ ...request, inactiveSessionControl: true });
             expect(prepared).toMatchObject({ ok: false, result: { errorCode: 'SPAWN_VALIDATION_FAILED', errorDetail: { code: refusal } } });
             if (code === 'no_eligible_member' && factoryAvailable) {
                 if (prepared.ok) throw new Error('Expected pool refusal');
@@ -185,33 +217,41 @@ describe('connected-service quota spawn preflight', () => {
             expect(forbiddenMutation).not.toHaveBeenCalled();
         } finally { await control.dispose(); await runtime.dispose(); await rm(directory, { recursive: true, force: true }); }
     });
-    it.each((['Session a person starts', 'automatic Session', 'Run', 'terminal'] as const).flatMap(start =>
-        (['unreadable', 'empty'] as const).map(usage => ({ start, usage }))))('starts on the current account unless its usage is known to be spent ($start, usage $usage)', async ({ start, usage }) => {
+    it.each([
+        ...(['new Session', 'Session resume', 'Run', 'terminal'] as const).flatMap(start =>
+            (['unreadable', 'empty'] as const).map(usage => ({ start, usage }))),
+        { start: 'new Session', usage: 'mixed' } as const,
+        { start: 'queued message after restart', usage: 'empty' } as const,
+    ])('only Session launches use the current account of a known-empty pool ($start, usage $usage)', async ({ start, usage }) => {
         await withRealForegroundAdmissionFixture({}, async fixture => {
             const now = Date.now();
             const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
             const serviceId = 'happier.agent.codex/openai-codex';
             const accountIds = ['primary', 'backup'];
-            const group = QualifiedConnectedAccountGroupV4Schema.parse({ v: 1, ref: { service, groupId: 'pool' },
+            let group = QualifiedConnectedAccountGroupV4Schema.parse({ v: 1, ref: { service, groupId: 'pool' },
                 incarnation: 'pool-row', displayName: 'Pool', policy: { autoSwitch: true, preTurnProbeMode: 'when_stale' },
                 activeConnectedAccountId: 'primary', generation: 7, runtimeStateRevision: 0, state: {}, createdAt: 1, updatedAt: 1,
                 members: accountIds.map((connectedAccountId, priority) => ({ v: 1, connectedAccountId, priority, enabled: true,
                     state: {}, createdAt: 1, updatedAt: 1 })) });
             const accounts = QualifiedConnectedAccountListResponseV4Schema.parse({ service, accounts: accountIds.map(accountId => ({
-                ref: { service, accountId }, status: 'connected', authenticationModeId: 'oauth',
+                ref: { service, accountId },
+                status: usage === 'mixed' && accountId === 'backup' ? 'needs_reauth' : 'connected',
+                authenticationModeId: 'oauth',
                 revisionSemantics: 'revisioned', credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
                 configurationReady: true, configurationRevision: null, scopes: [],
             })) });
             const store = createProviderAccountUsageStore();
-            if (usage === 'empty') for (const accountId of accountIds) {
+            const resetAtMs = now + 60_000;
+            const recordAllowance = (accountId: string, observedAtMs: number, remainingPct: number, resetsAt: number) => {
                 const recordKey = { providerId: 'openai', accountSubjectId: accountId, subjectKind: 'account' as const, quotaScope: 'account' as const };
                 store.recordSnapshot({ v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
                     providerId: 'openai', accountSubject: { kind: 'providerSubject', id: accountId },
-                    observedAtMs: now, fetchedAtMs: now, staleAfterMs: 60_000, source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data',
-                    meters: [{ meterId: 'allowance', label: 'Allowance', used: 100, limit: 100, unit: 'unknown', remainingPct: 0,
-                        utilizationPct: 100, resetsAt: now + 60_000, status: 'ok', modelId: null, limitScope: 'account', details: {} }] },
+                    observedAtMs, fetchedAtMs: observedAtMs, staleAfterMs: 60_000, source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data',
+                    meters: [{ meterId: 'allowance', label: 'Allowance', used: 100 - remainingPct, limit: 100, unit: 'unknown', remainingPct,
+                        utilizationPct: 100 - remainingPct, resetsAt, status: 'ok', modelId: null, limitScope: 'account', details: {} }] },
                 { sources: [{ serviceId, profileId: accountId, bindingKind: 'group_member', groupId: 'pool', groupGeneration: 7 }] });
-            }
+            };
+            if (usage !== 'unreadable') for (const accountId of accountIds) recordAllowance(accountId, now, 0, resetAtMs);
             // Only the Home is substituted. Opening an account's sign-in shows which account the launch goes on with.
             const signInsOpened: string[] = [];
             const { owner } = createForegroundPurposeOwnerFixture({ service, consumer: { pluginId: 'happier.agent.codex', localId: 'codex' },
@@ -219,9 +259,13 @@ describe('connected-service quota spawn preflight', () => {
                     account: { service, accountId: group.activeConnectedAccountId! },
                     group: { groupId: 'pool', generation: group.generation } }
                     : target.kind === 'account' ? { displayName: target.account.accountId, account: target.account } : null,
-                materializeAccount: async ({ account }) => {
+                materializeAccount: async ({ account, request }) => {
                     signInsOpened.push(account.accountId);
-                    throw new Error('fixture-home-stops-here');
+                    if (request.kind !== 'files') throw new Error('Expected native Codex sign-in files');
+                    return { kind: 'files', files: { 'auth.json': Buffer.from(JSON.stringify({ tokens: {
+                        access_token: 'fixture-access-' + account.accountId, refresh_token: 'fixture-refresh',
+                        id_token: 'fixture-id', account_id: account.accountId,
+                    } })) } };
                 } });
             const readCredential = async (): Promise<never> => { throw new Error('unexpected-credential-http'); };
             const api = { getAccountEncryptionMode: async () => 'plain', getConnectedServiceCredentialPlain: readCredential } as unknown as ApiClient;
@@ -263,25 +307,170 @@ describe('connected-service quota spawn preflight', () => {
                     resolveDaemonSpawnHooks: async agentId => await (await fixture.runtime.registry.acquireAgentCatalogEntry?.(agentId))?.getDaemonSpawnHooks?.() ?? null,
                 });
             } else {
-                const prepared = await prepareDaemonConnectedServices({ options: { directory: fixture.directory, connectedServices,
-                    ...(start === 'automatic Session' ? {} : { executionAuthorization: { provenance: 'user_request' as const, requestId: 'pool-start' } }),
-                    connectedServiceMaterializationIdentityV1: { v: 1, id: 'pool-session-material', createdAt: now } },
-                    normalizedExistingSessionId: 'pool-session', requestedSessionId: 'pool-session', effectiveResume: '',
+                const materializationIdentity = { v: 1 as const, id: 'pool-session-material', createdAt: now };
+                const launch = async (options: SpawnSessionOptions) => await prepareDaemonConnectedServices({
+                    options,
+                    normalizedExistingSessionId: options.existingSessionId ?? '',
+                    requestedSessionId: 'pool-session', effectiveResume: options.resume ?? '',
                     catalogAgentId: 'codex', credentials, api, activeServerDir: fixture.home,
                     connectedServicesMaterializationBaseDir: baseDir, connectedServiceRefreshCoordinator: null,
                     processEnv: {}, pluginRuntimeRegistry: fixture.runtime.registry, qualifiedConnectedAccountApi: qualifiedApi,
                     providerAccountUsageStore: store, createConnectedServiceLaunchAuthGroupCoordinator: createCoordinator,
                     connectedAccountsOwner: owner, activatePurposeBindings: owner.activatePurposeBindings,
-                }).catch((error: unknown) => { refusal = error; return null; });
-                if (prepared && !prepared.ok) refusal = prepared.result;
+                });
+                let prepared: Awaited<ReturnType<typeof launch>>;
+                if (start === 'queued message after restart') {
+                    // A fresh daemon sees only the Home's sleeping Session and its one waiting message.
+                    const requestId = 'waiting-input';
+                    vi.mocked(fetchAccountEncryptionCurrentness).mockResolvedValue({
+                        mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+                    });
+                    vi.mocked(fetchSessionByIdCompat).mockResolvedValue({
+                        id: 'pool-session', seq: 12, createdAt: 1, updatedAt: 1, active: false, activeAt: 1,
+                        encryptionMode: 'plain', metadata: JSON.stringify({
+                            machineId: 'machine-1', path: fixture.directory, flavor: 'codex', codexSessionId: 'native-session',
+                            backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+                            connectedServices, connectedServiceMaterializationIdentityV1: materializationIdentity,
+                        }),
+                        metadataVersion: 1, agentState: null, agentStateVersion: 0, pendingCount: 1, pendingVersion: 9,
+                        pendingActivationAuthorization: { requestId, requestedAt: now, status: 'waiting' },
+                        dataEncryptionKey: null, machineId: 'machine-1', path: fixture.directory,
+                    });
+                    vi.mocked(readPendingQueueV2ActivationEligibilityFromServer).mockResolvedValue('eligible');
+                    vi.mocked(readPendingQueueV2ActivationCandidateFromServer).mockResolvedValue({
+                        status: 'eligible', authorAccountId: null, content: null,
+                        requestedAction: { v: 1, kind: 'send_now' }, startAskedByOwner: false, sentWithLimitedAccess: false,
+                    });
+                    const starts: Awaited<ReturnType<typeof launch>>[] = [];
+                    const activation = await activatePendingInactiveSession({
+                        credentials, machineId: 'machine-1', sessionId: 'pool-session', requestId, pendingVersion: 9,
+                        spawnSessionForInternalResume: async (options, demand) => {
+                            expect(demand?.requestId).toBe(requestId);
+                            expect(options.connectedServices).toEqual(connectedServices);
+                            const result = await launch(options);
+                            starts.push(result);
+                            return result.ok ? { type: 'success', sessionId: 'pool-session' } : result.result;
+                        },
+                    });
+                    expect(activation).toEqual({ status: 'activated' });
+                    expect(reportPendingSessionActivationFailure).not.toHaveBeenCalled();
+                    expect(starts).toHaveLength(1);
+                    prepared = starts[0]!;
+                } else {
+                    prepared = await launch({
+                        directory: fixture.directory, connectedServices, connectedServiceMaterializationIdentityV1: materializationIdentity,
+                        ...(start === 'Session resume' ? { existingSessionId: 'pool-session' } : {}),
+                    });
+                }
+                if (usage === 'mixed') {
+                    expect(prepared).toMatchObject({ ok: false, result: { errorCode: 'SPAWN_VALIDATION_FAILED' } });
+                    expect(signInsOpened).toEqual([]);
+                    return;
+                }
+                if (!prepared?.ok) throw new Error('Expected the Session to start: ' + JSON.stringify(prepared ?? refusal));
+                const auth = prepared.auth;
+                onTestFinished(async () => {
+                    await auth?.materializationPurposeLease?.dispose();
+                    await auth?.cleanupOnExit?.();
+                });
+                const selection = auth && readConnectedServiceChildSelectionsFromEnv(auth.env)?.get(serviceId);
+                expect(selection).toMatchObject({ kind: 'group', groupId: 'pool', activeProfileId: 'primary' });
+                if (usage === 'empty') {
+                    // The newly started runner uses the admitted account. This is the provider's first reply.
+                    const wireFailure = { error: { code: 'usage_limit_reached', resetsAtMs: resetAtMs } };
+                    if (selection?.kind !== 'group') {
+                        throw new Error('Expected the runner to use the admitted pool');
+                    }
+                    const failure = classifyCodexConnectedServiceAuthFailure({ error: wireFailure, providerErrorPath: true,
+                        serviceId, profileId: selection.activeProfileId ?? null, groupId: selection.groupId, nowMs: now });
+                    const runtimeIssue = classifyPrimarySessionRuntimeIssue({ provider: 'codex', cause: 'status_error',
+                        occurredAt: now, error: Object.assign(new Error('Usage limit reached'), { runtimeAuthClassification: failure }) });
+                    // These are the ordinary limit card's issue reason and reset, from the vendor reply.
+                    expect(runtimeIssue).toMatchObject({ source: 'usage_limit', usageLimit: {
+                        limitCategory: 'usage_limit', resetAtMs, connectedService: { serviceId, groupId: 'pool', profileId: 'primary' },
+                    } });
+                    if (!failure || failure.kind !== 'usage_limit' || !failure.profileId) throw new Error('Expected the pool refusal');
+                    const sessionId = 'pool-session';
+                    const inputLocalId = 'waiting-input';
+                    const delivered: Array<{ profileId: string; inputLocalId: string }> = [];
+                    const runtimeApi: NonNullable<Parameters<typeof createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator>[0]['api']> = {
+                        ...qualifiedApi,
+                        updateRuntimeState: async ({ patch }) => {
+                            group = { ...group, runtimeStateRevision: group.runtimeStateRevision + 1,
+                                members: group.members.map(member => {
+                                    if (!isOwnedQualifiedConnectedAccountGroupMemberV4(member)) return member;
+                                    const change = patch.runtimeState.memberStates.find(change =>
+                                        'connectedAccountId' in change && change.connectedAccountId === member.connectedAccountId);
+                                    return change ? { ...member, state: change.state } : member;
+                                }) };
+                            return group;
+                        },
+                    };
+                    vi.useFakeTimers({ now, toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+                    const recoveryCoordinator = createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator({
+                        token: credentials.token, api: runtimeApi, nowMs: Date.now, accountUsageStore: store,
+                        applyGeneration: async () => ({ ok: true, mode: 'hot_apply' }),
+                    });
+                    const switchAfterRefusal = (classification: ConnectedServiceRuntimeFailureClassification, retry: boolean) => recoveryCoordinator.switchAfterClassifiedFailure({
+                        serviceId: service, groupId: 'pool', sessionId, reason: classification.kind,
+                        observedProfileId: classification.profileId, resetsAtMs: classification.resetsAtMs,
+                        quotaScope: classification.quotaScope, limitCategory: classification.limitCategory,
+                        providerLimitId: classification.providerLimitId, allowCurrentProfileRetry: retry,
+                        usageLimitRecoveryStartedAtMs: classification.usageLimitRecoveryStartedAtMs,
+                        replayedFailureObservedAtMs: classification.replayedFailureObservedAtMs,
+                    });
+                    const makeScheduler = () => createRuntimeAuthRecoverySchedulerForDaemon({
+                        activeServerDir: fixture.directory, nowMs: Date.now,
+                        recover: async ({ classification }) => {
+                            const result = await switchAfterRefusal(classification, true);
+                            if ((result.status === 'switched' || result.status === 'observed_generation') && result.activeProfileId) {
+                                // The runner sends the interrupted input on the adopted account at the model transport boundary.
+                                delivered.push({ profileId: result.activeProfileId, inputLocalId });
+                            }
+                            return { status: 'switch_attempted', result };
+                        },
+                    });
+                    let scheduler = makeScheduler();
+                    try {
+                        const intake = await scheduler.beginClassifiedFailure({
+                            reportId: 'runtime-auth-report:waiting-input', sessionId, classification: failure, inputLocalId,
+                        });
+                        if (intake.status !== 'scheduled') throw new Error('Expected recovery to own the refused input');
+                        const result = await switchAfterRefusal(failure, false);
+                        expect(result).toMatchObject({ status: 'no_eligible_member', groupExhausted: true });
+                        const wait = await scheduler.settleResultByKey({ sessionId, serviceId, profileId: failure.profileId,
+                            groupId: 'pool', expectedAttemptId: intake.attemptId, classificationFailureKind: 'usage_limit',
+                            classificationResetsAtMs: resetAtMs, result: { status: 'switch_attempted', result },
+                        });
+                        expect(wait && buildRuntimeAuthUsageLimitRecoveryProjection(wait)).toMatchObject({
+                            status: 'waiting', resetAtMs, nextCheckAtMs: resetAtMs,
+                        });
+                        if (start === 'queued message after restart') {
+                            scheduler.dispose();
+                            scheduler = makeScheduler();
+                            scheduler.hydrate();
+                        }
+                        vi.setSystemTime(resetAtMs - 1);
+                        await scheduler.wake({ sessionId, reason: 'timer' });
+                        expect(delivered).toEqual([]);
+                        vi.setSystemTime(resetAtMs);
+                        recordAllowance('primary', resetAtMs, 100, resetAtMs + 60_000);
+                        const wake = await scheduler.wake({ sessionId, reason: 'timer' });
+                        expect(delivered, JSON.stringify(wake)).toEqual([{ profileId: 'primary', inputLocalId }]);
+                        vi.setSystemTime(resetAtMs + 120_000);
+                        await scheduler.wake({ sessionId, reason: 'timer' });
+                        expect(delivered).toHaveLength(1);
+                    } finally {
+                        scheduler.dispose();
+                        vi.useRealTimers();
+                    }
+                }
             }
-            if (usage === 'empty') {
+            if (usage === 'empty' && (start === 'Run' || start === 'terminal')) {
                 expect(signInsOpened).toEqual([]);
-                expect(refusal).toMatchObject(start === 'Run' || start === 'terminal'
-                    ? { code: 'no_eligible_member', retryAtMs: now + 60_000 }
-                    : { type: 'error', errorDetail: { code: 'usage_limit' } });
+                expect(refusal).toMatchObject({ code: 'no_eligible_member', retryAtMs: now + 60_000 });
             } else {
-                expect([...new Set(signInsOpened)], refusal instanceof Error ? refusal.message : JSON.stringify(refusal)).toEqual(['primary']);
+                expect(signInsOpened, refusal instanceof Error ? refusal.message : JSON.stringify(refusal)).toEqual(['primary']);
             }
         });
     });

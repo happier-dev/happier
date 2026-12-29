@@ -183,6 +183,7 @@ export async function prepareInactiveSessionControlLaunchScope(
     let purposeBindingLease: ReturnType<NonNullable<typeof activatePurposeBindings>> | undefined;
     const connected = await prepareDaemonConnectedServices({
       ...admission, signal, accountSettingsSnapshot: snapshot ?? undefined, options: provider.options, allowNativeAccountCredentials,
+      inactiveSessionControl: true,
       prepareAgentIsolationMember: async request => {
         nativeIdentity = await admission.prepareAgentIsolationMember?.(request);
         return nativeIdentity;

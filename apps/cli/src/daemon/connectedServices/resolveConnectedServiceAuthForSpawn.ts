@@ -513,6 +513,7 @@ async function maybeSelectGroupActiveProfileForSpawn(params: Readonly<{
   authGroupSwitchCoordinator?: ConnectedServiceAuthGroupPreTurnSwitchCoordinator | null;
   predictiveSwitchGuard?: ConnectedServicePredictiveSwitchGuard | null;
   prepareCandidateForSwitch?: PrepareSpawnGroupCandidate;
+  allowQuotaExhaustedPoolLaunch?: boolean;
   observeOnly?: true;
 }>): Promise<ConnectedServiceSpawnQualifiedGroupState> {
   const state = buildSpawnSwitchState({
@@ -645,7 +646,10 @@ async function maybeSelectGroupActiveProfileForSpawn(params: Readonly<{
       throw new ConnectedServiceSpawnAuthGroupAuthorityError({ kind: 'resolution_unavailable', serviceId: params.serviceId, groupId: params.groupId });
     }
     if (switched.status === 'no_eligible_member') {
-      throw new ConnectedServiceSpawnNoEligibleMemberError(switched.excluded ?? [], params.serviceId, switched.retryAtMs);
+      const excluded = switched.excluded ?? [];
+      if (params.allowQuotaExhaustedPoolLaunch && excluded.length > 0
+        && excluded.every(member => member.reason === 'quota_exhausted')) return selectedState;
+      throw new ConnectedServiceSpawnNoEligibleMemberError(excluded, params.serviceId, switched.retryAtMs);
     }
     return selectedState;
   }
@@ -684,6 +688,7 @@ async function resolveCredentialBindings(params: Readonly<{
   authGroupSwitchCoordinator?: ConnectedServiceAuthGroupPreTurnSwitchCoordinator | null;
   predictiveSwitchGuard?: ConnectedServicePredictiveSwitchGuard | null;
   credentialRefreshService?: ConnectedServiceSpawnCredentialRefreshService | null;
+  allowQuotaExhaustedPoolLaunch?: boolean;
   observeOnly?: true;
 }>): Promise<Readonly<{
   credentialBindings: ReadonlyArray<{
@@ -856,6 +861,7 @@ async function resolveCredentialBindings(params: Readonly<{
       serviceId: selection.serviceId,
       groupId: selection.groupId,
       accountUsageStore: params.accountUsageStore,
+      allowQuotaExhaustedPoolLaunch: params.allowQuotaExhaustedPoolLaunch,
       observeOnly: params.observeOnly,
       profileStatusByProfileId,
       nowMs: params.nowMs,
@@ -1393,6 +1399,7 @@ type SpawnAuthInput = Readonly<{
   credentials: StoredCredentials;
   api: ApiClient;
   allowGroupBindingProfileFallback?: boolean;
+  allowQuotaExhaustedPoolLaunch?: boolean;
   accountUsageStore?: AccountUsageStoreForAuthGroupSwitchState | null;
   qualifiedConnectedAccountApi?: ConnectedServiceQualifiedAuthGroupApi;
   nowMs?: () => number;
@@ -1440,13 +1447,13 @@ type SpawnAuthAdmissionInput = Pick<SpawnAuthInput,
   'signal' | 'agentId' | 'modelId' | 'connectedServicesBindingsRaw' | 'materializationKey' |
   'credentials' | 'api' | 'accountUsageStore' | 'qualifiedConnectedAccountApi' | 'nowMs' |
   'sessionId' | 'authGroupSwitchCoordinator' | 'predictiveSwitchGuard' | 'credentialRefreshService' |
-  'resolveQualifiedPurposeBindingSnapshot'
+  'resolveQualifiedPurposeBindingSnapshot' | 'allowQuotaExhaustedPoolLaunch'
 > & Readonly<{ admitTeamGroupMember?: TeamGroupMemberAdmission }>;
 
 export type ConnectedServiceSpawnAdmission = NonNullable<Awaited<ReturnType<typeof admitConnectedServiceAuthForSpawn>>>;
 
 type SpawnAuthObservationInput = Omit<SpawnAuthAdmissionInput, 'api' | 'materializationKey' | 'authGroupSwitchCoordinator' |
-  'predictiveSwitchGuard' | 'credentialRefreshService'>;
+  'predictiveSwitchGuard' | 'credentialRefreshService' | 'allowQuotaExhaustedPoolLaunch'>;
 
 /** Prove the observable part of the same binding admission without opening credentials or switching the pool. */
 export async function observeConnectedServiceAuthForSpawn(params: SpawnAuthObservationInput): Promise<boolean> {
@@ -1474,6 +1481,7 @@ async function resolveConnectedServiceSpawnBindings(params: Omit<SpawnAuthAdmiss
     signal: params.signal,
     admitTeamGroupMember: params.admitTeamGroupMember,
     ...(params.modelId ? { modelId: params.modelId } : {}),
+    allowQuotaExhaustedPoolLaunch: params.allowQuotaExhaustedPoolLaunch,
     observeOnly: params.observeOnly,
     credentials: params.credentials,
     selections: authoredSelections,
