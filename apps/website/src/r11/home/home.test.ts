@@ -12,7 +12,7 @@ const scenes = [...page.querySelectorAll('.scenes > section')];
 describe('Home', () => {
     it('reads in the approved order', () => {
         const names = [...page.querySelectorAll<HTMLElement>('body > section, .scenes > section')].map((s) => s.dataset.scene ?? (s.id || s.className));
-        expect(names).toEqual(['hero', 's proof', 'swarm', 'needs', 'workflow', 'index', 'laptop', 'phone', 'switch', 'voice', 'factory', 'design', 'reviews', 'ship', 'bots', 'team', 'slack', 'boards', 'plans', 'app', 'privacy', 'own', 'faq', 'dusk']);
+        expect(names).toEqual(['hero', 's proof', 'swarm', 'needs', 'workflow', 'goal', 'steer', 'index', 'laptop', 'phone', 'terminal', 'switch', 'notch', 'voice', 'assistant', 'factory', 'point', 'design', 'documents', 'database', 'reviews', 'testing', 'sandbox', 'approvals', 'undo', 'ship', 'tell-me-when', 'visitors', 'bots', 'repeat', 'memory', 'team', 'slack', 'boards', 'people', 'plans', 'old-computers', 'app', 'privacy', 'own', 'faq', 'dusk']);
     });
 
     it('says everything in its HTML: a named heading per section and all questions with their answers', () => {
@@ -37,9 +37,9 @@ describe('Home', () => {
     });
 
     it('leads from every scene to a page that exists', () => {
-        const pages = new Set([...FEATURE_GROUPS.flatMap((g) => g.items.map((i) => i.href)), '/features/software-factory', '/security', '/features']);
+        const pages = new Set([...FEATURE_GROUPS.flatMap((g) => g.items.map((i) => i.href)), '/features/software-factory', '/security', '/features', '/use-cases']);
         const links = scenes.filter((s) => s.id !== 'get-started' && s.id !== 'faq').map((s) => s.querySelector('.sc__more a')?.getAttribute('href'));
-        expect(links.filter((href) => !href || !pages.has(href))).toEqual([]);
+        expect(links.filter((href) => !href || !pages.has(href.split('#')[0]))).toEqual([]);
     });
 
     it('keeps the addresses people already link to, each once', () => {

@@ -65,7 +65,7 @@ export const HOME_FAQ: ReadonlyArray<{ id: string; q: string; a: ReadonlyArray<s
         'Whether the change lands mid-session is up to the agent runtime: some apply it to the next prompt, others need a restart or a fork. Happier tells you which, and keeps you on the connection you picked.',
     ] },
     { id: 'permissions', q: 'Do I have to approve every permission prompt?', a: [
-        'Only as much as you want to. There are four permission modes: Default, which leaves the provider’s normal ask-when-needed behaviour alone; Read-only, where the agent can inspect but write-like actions are denied; Safe YOLO, which auto-allows reads and still asks before writes; and YOLO, which skips approvals as far as the provider allows. Set it per session, change it while one is running, or set a default per agent under Settings → Providers so new Claude sessions start read-only and new Codex sessions do not.',
+        'Only as much as you want to. There are four permission modes: Default, which leaves the provider’s normal ask-when-needed behaviour alone; Read-only, where the agent can inspect but write-like actions are denied; Auto, which allows reads and still asks before writes; and YOLO, which skips approvals as far as the provider allows. Set it per session, change it while one is running, or set a default per agent under Settings → Agents so new Claude sessions start read-only and new Codex sessions do not.',
         'Two things worth knowing. Not every provider supports every mode: where one does not, Happier falls back to the closest supported behaviour and shows you the Effective policy it landed on. And Plan is a session mode, not a permission mode: being in Plan does not mean auto-approve, and you can still get prompts.',
         'When a session does need you, it moves into the “Needs attention” group and pushes a notification you can answer from the alert, so approving is a tap rather than a trip back to the laptop.',
     ] },
@@ -79,9 +79,10 @@ export const HOME_FAQ: ReadonlyArray<{ id: string; q: string; a: ReadonlyArray<s
         'Your Happier session and its transcript stay where they are while the account changes underneath. How smooth the change is depends on the agent: Codex can take the new account inside the running session where its version supports it, and OpenCode may need a restart.',
     ] },
     { id: 'sleep', q: 'What happens if my laptop sleeps or the Wi-Fi drops?', a: [
-        'The honest answer is that the session stops making progress, because the agent is a process on your computer and Happier does not pretend otherwise. When the computer running a session goes offline, the app marks that machine (the Happier word for a computer you have connected) as unreachable and disables input on its sessions until it is back.',
+        'Hand the session over first and it keeps going: move it to your server, another computer that stays on or a cloud machine, and the agent carries on there with the same conversation (Claude Code, OpenCode and supported Codex sessions). Then your laptop can sleep, and you can hand the session back later the same way.',
+        'If you do not, the honest answer is that the session stops making progress, because the agent is a process on your computer and Happier does not pretend otherwise. When the computer running a session goes offline, the app marks that machine (the Happier word for a computer you have connected) as unreachable and disables input on its sessions until it is back.',
         'What Happier does do is make the recovery cheap. The transcript stays intact while the session sits idle, and when the computer comes back you pick the session up where you were, from whichever device is in your hand.',
-        'If you want work to survive the lid closing, run it somewhere that stays awake (a desktop, a VPS, a box that stays plugged in) and install the background service so that computer is ready to start sessions without a terminal open.',
+        'If you want work to survive the lid closing without a hand-over, run it somewhere that stays awake (a desktop, a VPS, a box that stays plugged in) and install the background service so that computer is ready to start sessions without a terminal open.',
     ] },
     { id: 'otherMachines', q: 'Can my agents run on a VPS or a cloud machine?', a: [
         'Yes. Connect any computer you control, a desktop, a VPS or a dev box, and pick which one runs each session from the machine picker, which marks the ones that are online. Every session on every machine shows up in the same list on your phone and your laptop, and a session on one machine can message a session on another and wait for its answer.',
@@ -101,7 +102,7 @@ export const HOME_FAQ: ReadonlyArray<{ id: string; q: string; a: ReadonlyArray<s
     ] },
     { id: 'mobileApp', q: 'Do I need the mobile app?', a: [
         'No. cloud.happier.dev is the full app in a browser tab, and there is a desktop build for macOS, Windows and Linux if you would rather it was a window than a tab. Plenty of people run Happier entirely on the same computer their sessions run on, for the diff review and the session list rather than for the mobility.',
-        'If you do want it on a phone: iOS is on the App Store. Android is a direct APK download from the GitHub releases.',
+        'If you do want it on a phone: iOS is on the App Store. Android is on <a class="ul" href="https://play.google.com/store/apps/details?id=dev.happier.app">Google Play</a>, and the APK is also a direct download from the GitHub releases.',
     ] },
     { id: 'ipad', q: 'Does it work on an iPad?', a: [
         'Yes. The iOS app is built with tablet support, so it installs from the same App Store listing and runs as a native iPad app rather than a stretched phone one. The web app in Safari works too if you would rather not install anything.',

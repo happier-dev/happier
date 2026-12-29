@@ -24,9 +24,27 @@ import { html as switchAgent } from './scenes/switch.js';
 import { html as team } from './scenes/team.js';
 import { html as voice } from './scenes/voice.js';
 import { html as workflow } from './scenes/workflow.js';
+import { html as goal } from './scenes/goal.js';
+import { html as steer } from './scenes/steer.js';
+import { html as terminal } from './scenes/terminal.js';
+import { html as notch } from './scenes/notch.js';
+import { html as assistant } from './scenes/assistant.js';
+import { html as point } from './scenes/point.js';
+import { html as documents } from './scenes/documents.js';
+import { html as database } from './scenes/database.js';
+import { html as testing } from './scenes/testing.js';
+import { html as sandbox } from './scenes/sandbox.js';
+import { html as approvals } from './scenes/approvals.js';
+import { html as undo } from './scenes/undo.js';
+import { html as tellMeWhen } from './scenes/tell-me-when.js';
+import { html as visitors } from './scenes/visitors.js';
+import { html as repeat } from './scenes/repeat.js';
+import { html as memory } from './scenes/memory.js';
+import { html as people } from './scenes/people.js';
+import { html as oldComputers } from './scenes/old-computers.js';
 
 const PAGES = FEATURE_GROUPS.flatMap((g) => g.items), ARROW = '<span aria-hidden="true">→</span>';
-const feature = (slug) => { const page = PAGES.find((p) => p.slug === slug); return `<a href="${page.href}">More on ${page.label} ${ARROW}</a>`; };
+const feature = (slug, at = '') => { const page = PAGES.find((p) => p.slug === slug); return `<a href="${page.href}${at && `#${at}`}">More on ${page.label} ${ARROW}</a>`; };
 const link = (href, text) => `<a href="${href}">${text} ${ARROW}</a>`;
 
 /** Each scene's name (its module), the page behind its one quiet link, and its id. The ids are the ones the sections before
@@ -35,20 +53,38 @@ const SCENES = [
   { name: 'swarm', id: 'together', html: swarm, more: feature('agent-swarms') },
   { name: 'needs', id: 'room', html: needs, more: feature('decisions') },
   { name: 'workflow', id: 'workflow', html: workflow, more: feature('workflows') },
+  { name: 'goal', id: 'goal', html: goal, more: feature('goals') },
+  { name: 'steer', id: 'steer', html: steer, more: feature('sessions') },
   { name: 'map', id: 'index', was: ['toolbox'] },
   { name: 'laptop', id: 'setup', was: ['run-anywhere'], html: laptop, more: feature('machines') },
   { name: 'phone', id: 'everywhere', html: phone, more: feature('mobile') },
+  { name: 'terminal', id: 'terminal', html: terminal, more: feature('terminal') },
   { name: 'switch', id: 'switch', html: switchAgent, more: feature('agents') },
+  { name: 'notch', id: 'notch', html: notch, more: feature('desktop') },
   { name: 'voice', id: 'voice', html: voice, more: feature('voice-control') },
+  { name: 'assistant', id: 'assistant', html: assistant, more: feature('connect-your-assistant') },
   { name: 'factory', id: 'production', html: factory, more: link('/features/software-factory', 'More on the software factory') },
+  { name: 'point', id: 'point', html: point, more: feature('browser') },
   { name: 'design', id: 'design', html: design, more: feature('design') },
+  { name: 'documents', id: 'documents', html: documents, more: feature('office-files') },
+  { name: 'database', id: 'database', html: database, more: feature('databases') },
   { name: 'reviews', id: 'reviews', html: reviews, more: feature('reviews') },
+  { name: 'testing', id: 'testing', html: testing, more: feature('app-testing') },
+  { name: 'sandbox', id: 'sandbox', html: sandbox, more: feature('machines', 'isolation') },
+  { name: 'approvals', id: 'approvals', html: approvals, more: feature('actions', 'approvals') },
+  { name: 'undo', id: 'undo', html: undo, more: feature('agents', 'undo-more') },
   { name: 'ship', id: 'ship', html: ship, more: feature('deployments') },
+  { name: 'tell-me-when', id: 'tell-me-when', html: tellMeWhen, more: feature('tell-me-when') },
+  { name: 'visitors', id: 'visitors', html: visitors, more: feature('ab-testing') },
   { name: 'bots', id: 'bots', html: bots, more: feature('bots') },
-  { name: 'team', id: 'team', html: team, more: feature('teams') },
+  { name: 'repeat', id: 'repeat', html: repeat, more: feature('workflows') },
+  { name: 'memory', id: 'memory', html: memory, more: feature('search') },
+  { name: 'team', id: 'team', html: team, more: `${feature('teams')} ${link('/enterprise', 'For companies')}` },
   { name: 'slack', id: 'slack', html: slack, more: feature('channels') },
   { name: 'boards', id: 'boards', html: boards, more: feature('boards') },
+  { name: 'people', id: 'people', html: people, more: link('/use-cases', 'See what people do with it') },
   { name: 'plans', id: 'plans', html: plans, more: feature('usage') },
+  { name: 'old-computers', id: 'old-computers', html: oldComputers, more: feature('machines') },
   { name: 'app', id: 'modular', html: app, more: feature('extensibility') },
   { name: 'privacy', id: 'yours', was: ['seat', 'how'], html: privacy, more: link('/security', 'Read what our server can see') },
   { name: 'own', id: 'own', html: own, more: feature('self-hosting') },
@@ -58,7 +94,7 @@ const SCENES = [
 
 const anchors = (ids = []) => ids.map((id) => `<span class="sc__at" id="${id}"></span>`).join('');
 const sectionHTML = ({ name, id, was, html, more }) => (name === 'map'
-  ? `<section class="map" id="${id}" aria-labelledby="${id}-h">${anchors(was)}<div class="page">${homeTreeHTML()}<p class="sc__more map__more">${link('/features', 'Browse all features')}</p></div></section>`
+  ? `<section class="map" id="${id}" aria-labelledby="${id}-h">${anchors(was)}<div class="page">${homeTreeHTML()}<p class="sc__more map__more">${link('/features', 'Browse all features')} ${link('/use-cases', 'See what people do with it')}</p></div></section>`
   : `<section class="sc sc--${name}" id="${id}" data-scene="${name}" aria-labelledby="${id}-h">${anchors(was)}${html({ id, more })}</section>`);
 
 export const scenesHTML = () => `<div class="scenes">${SCENES.map(sectionHTML).join('\n')}\n${faqHTML()}</div>`;
