@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import { setImmediate } from 'node:timers/promises';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ProjectAccountRowMutationRequestV1Schema, ProjectAccountRowReadRequestV1Schema, buildProjectAccountRowPhysicalKeyV1, type ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { ProjectAccountRowMutationRequestV1Schema, ProjectAccountRowMutationResponseV1Schema, ProjectAccountRowReadRequestV1Schema, buildProjectAccountRowPhysicalKeyV1, type ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { projectWorkspaceRefV1, workspaceAddressFromRefV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { projectProjectListV1 } from '@happier-dev/protocol/workspaces';
@@ -155,12 +155,14 @@ describe('accepted Session workspace registration', () => {
         const settleWrite = atNextRowWrite;
         atNextRowWrite = undefined;
         const outcome = await settleWrite();
-        if (outcome === 'refused') return { status: 400, data: { status: 'invalid-request' } };
+        if (outcome === 'refused') return { status: 200, data: ProjectAccountRowMutationResponseV1Schema.parse({ status: 'invalid-request' }) };
         registrationConflicts = 3;
       }
       if (registrationConflicts > 0) {
         registrationConflicts--;
-        return { status: 409, data: { status: 'conflict', key: request.mutations[0]!.key, revision: -1 } };
+        return { status: 200, data: ProjectAccountRowMutationResponseV1Schema.parse({
+          status: 'conflict', key: request.mutations[0]!.key, revision: -1,
+        }) };
       }
       requests.push(request);
       const acknowledged: ProjectAccountRowV1[] = [];
