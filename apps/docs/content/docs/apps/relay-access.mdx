@@ -118,6 +118,10 @@ happier relay access status --ssh user@host
 happier relay access configure --ssh user@host --provider tailscaleServe --upstream-url http://127.0.0.1:53288
 ```
 
+Use the command for the release channel installed on the remote machine. For an alpha
+installation, run `halpha relay access … --ssh user@host` from your local machine
+to read or change the remote alpha configuration.
+
 Host-key safety notes:
 
 - SSH always uses `StrictHostKeyChecking=yes` (no silent host trust).

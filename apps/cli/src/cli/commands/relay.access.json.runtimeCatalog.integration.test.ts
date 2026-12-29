@@ -1021,6 +1021,45 @@ describe('happier relay access --json', () => {
         }
     });
 
+    it.skipIf(process.platform === 'win32')('configures, reads and disables Relay access in the remote alpha Home', async () => {
+        const remoteHome = await createTempDir('happier-relay-access-alpha-remote-');
+        const stablePath = join(remoteHome, '.happier', 'relay', 'access', 'local.json');
+        const stableSelection = selection('lan', { url: 'https://stable.lan.test' });
+        mkdirSync(join(stablePath, '..'), { recursive: true });
+        writeFileSync(stablePath, JSON.stringify(stableSelection), 'utf8');
+        const fakeSsh = createFakeSsh({ remoteHome });
+        const scope = createEnvKeyScope(['HAPPIER_PUBLIC_RELEASE_CHANNEL']);
+        const previousExitCode = process.exitCode;
+        const run = async (...command: string[]) => {
+            const output = captureConsoleLogAndMuteStdout();
+            try {
+                const args = ['relay', 'access', ...command, '--ssh', 'dev@example.test', '--json'];
+                await commandRegistry.relay({ args, rawArgv: ['node', 'halpha', ...args], terminalRuntime: null });
+                return JSON.parse(output.logs.join('\n').trim());
+            } finally {
+                output.restore();
+            }
+        };
+        try {
+            scope.patch({ HAPPIER_PUBLIC_RELEASE_CHANNEL: 'alpha' });
+            await withPatchedPath(fakeSsh.binDir, async () => {
+                expect(await run('status')).toMatchObject({ ok: true, data: { configured: false } });
+                expect(await run('configure', '--provider', 'lan', '--url', 'https://alpha.lan.test'))
+                    .toMatchObject({ ok: true });
+                expect(await run('status'))
+                    .toMatchObject({ ok: true, data: { configured: true, shareUrl: 'https://alpha.lan.test' } });
+                expect(await run('disable')).toMatchObject({ ok: true });
+                expect(await run('status')).toMatchObject({ ok: true, data: { configured: false } });
+            });
+            expect(JSON.parse(readFileSync(stablePath, 'utf8'))).toEqual(stableSelection);
+        } finally {
+            scope.restore();
+            process.exitCode = previousExitCode;
+            fakeSsh.cleanup();
+            await removeTempDir(remoteHome);
+        }
+    });
+
     it('supports reading relay access config over ssh', async () => {
         const fakeSsh = createFakeSsh({
             outputs: [
@@ -1350,10 +1389,9 @@ echo "[127.0.0.1]:53621 ssh-ed25519 AAAATESTKEY"
         }
     });
 
-    it('supports configuring relay access over ssh', async () => {
-        const fakeSsh = createFakeSsh({
-            outputs: [{ status: 0, stdout: '' }],
-        });
+    it.skipIf(process.platform === 'win32')('supports configuring relay access over ssh', async () => {
+        const remoteHome = await createTempDir('happier-relay-access-stable-remote-');
+        const fakeSsh = createFakeSsh({ remoteHome });
 
         const output = captureConsoleLogAndMuteStdout();
         const prevExitCode = process.exitCode;
@@ -1398,18 +1436,13 @@ echo "[127.0.0.1]:53621 ssh-ed25519 AAAATESTKEY"
             expect(parsed.data?.state).toBe('enabled');
             expect(parsed.data?.shareUrl).toBe('https://relay.remote.lan.test');
 
-            const invocations = fakeSsh.readInvocations();
-            // The saved setting is read before it is replaced.
-            expect(invocations.length).toBe(2);
-            expect(invocations[0]?.join(' ')).toContain('cat ~/.happier/relay/access/local.json');
-            const args = invocations[1] ?? [];
-            expect(args.includes('dev@example.test')).toBe(true);
-            expect(args.join(' ')).toContain('relay/access/local.json');
-            expect(args.join(' ')).toContain('mkdir -p ~/.happier/relay/access');
+            const config = readFileSync(join(remoteHome, '.happier', 'relay', 'access', 'local.json'), 'utf8');
+            expect(JSON.parse(config)).toEqual(selection('lan', { url: 'https://relay.remote.lan.test' }));
         } finally {
             output.restore();
             process.exitCode = prevExitCode;
             fakeSsh.cleanup();
+            await removeTempDir(remoteHome);
         }
     });
 

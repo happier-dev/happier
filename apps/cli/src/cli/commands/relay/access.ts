@@ -3,12 +3,14 @@ import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
 
 import type { SshAuth } from '@/capabilities/systemTasks/ssh/sshTransport';
 import { isRecord } from '@happier-dev/protocol/common/records';
+import { getReleaseRingCatalogEntry } from '@happier-dev/release-runtime/releaseRings';
+import { quoteRemotePathWithHomeExpansion } from '@happier-dev/cli-common/ssh/shellQuote';
 import type { LocalRelayAccessConfig, RelayAccessConfig, RelayAccessExecutionContext, RelayAccessProviderId } from "@happier-dev/cli-common/relayAccess";
 import type * as systemTasks from '@happier-dev/cli-common/systemTasks';
 import type { FeatureId, SystemTaskJsonObject } from '@happier-dev/protocol';
 import type { getActiveServerProfile } from '@/server/serverProfiles';
 import type { ServerSelectionMutationMode } from '../backgroundServiceFollowUp';
-import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
+import { readCliProcessReleaseRing, readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 let relayAccessRuntimePromise: Promise<Readonly<{
     jsonEnvelope: typeof import('@/cli/output/jsonEnvelope');
@@ -337,6 +339,7 @@ async function resolveRelayAccessSshAuth(ssh: systemTasks.SystemTaskSshConnectio
 }
 
 type RelayAccessSshRunner = Readonly<{
+    configDirectory: string;
     runRemoteText: (remoteCommand: string) => Promise<Readonly<{ status: number; stdout: string; stderr: string }>>;
 }>;
 
@@ -429,7 +432,9 @@ async function createRelayAccessSshRunner(params: Readonly<{
         };
     })();
 
+    const homeDir = getReleaseRingCatalogEntry(readCliProcessReleaseRing()).defaultHomeDirName ?? '.happier';
     return {
+        configDirectory: quoteRemotePathWithHomeExpansion(`$HOME/${homeDir}/relay/access`),
         runRemoteText: async (remoteCommand: string) => {
             await ensureHostTrusted();
             return await sshRuntime.ssh.runOpenSshRemoteCommand({
@@ -467,7 +472,7 @@ async function readRelayAccessConfig(params: Readonly<{ target: systemTasks.Rela
         const result = await runSshCapture(
             params.runner,
             // A file that is there but cannot be read has to fail, not to look absent.
-            'if test -e ~/.happier/relay/access/local.json; then cat ~/.happier/relay/access/local.json; fi',
+            `file=${params.runner.configDirectory}/local.json; if test -e "$file"; then cat "$file"; fi`,
         );
         if (result.status !== 0) {
             throw new Error(result.stderr.trim() || 'SSH command failed');
@@ -486,7 +491,7 @@ async function writeRelayAccessConfig(params: Readonly<{ target: systemTasks.Rel
         if (!params.config) {
             const result = await runSshCapture(
                 params.runner,
-                'rm -f ~/.happier/relay/access/local.json',
+                `rm -f ${params.runner.configDirectory}/local.json`,
             );
             if (result.status !== 0) {
                 throw new Error(result.stderr.trim() || 'SSH command failed');
@@ -497,15 +502,16 @@ async function writeRelayAccessConfig(params: Readonly<{ target: systemTasks.Rel
         const payload = `${JSON.stringify({ ...params.config, ...(params.route ? { route: params.route } : {}) }, null, 2)}\n`;
         const remoteCommand = [
             'set -e',
-            'mkdir -p ~/.happier/relay/access',
-            'chmod 700 ~/.happier/relay/access || true',
-            'draft="$(mktemp ~/.happier/relay/access/.local-XXXXXXXX)"',
+            `dir=${params.runner.configDirectory}`,
+            'mkdir -p "$dir"',
+            'chmod 700 "$dir" || true',
+            'draft="$(mktemp "$dir/.local-XXXXXXXX")"',
             "trap 'rm -f -- \"$draft\" || :' EXIT",
             'chmod 600 "$draft"',
             "cat > \"$draft\" <<'HAPPIER_RELAY_ACCESS_EOF'",
             payload.trimEnd(),
             'HAPPIER_RELAY_ACCESS_EOF',
-            'mv -f -- "$draft" ~/.happier/relay/access/local.json',
+            'mv -f -- "$draft" "$dir/local.json"',
         ].join('\n');
         const result = await runSshCapture(
             params.runner,
