@@ -1459,13 +1459,14 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
                 data: {},
             });
             expect(await db.automationRun.findMany({ where: { automationId: overlapFixture.automation.id } })).toHaveLength(1);
-            await postEvent(overlapFixture.opaqueRouteId, {
-                eventId: "evt_overlap_2",
-                name: "issues.opened",
-                timestamp: new Date().toISOString(),
-                data: {},
+            const acceptedOverlap = { eventId: "evt_overlap_2", name: "issues.opened", timestamp: new Date().toISOString(), data: {} };
+            expect((await postEvent(overlapFixture.opaqueRouteId, acceptedOverlap)).statusCode).toBe(202);
+            expect(await db.automationRun.count({ where: { automationId: overlapFixture.automation.id } })).toBe(1);
+            await db.automationRun.updateMany({
+                where: { automationId: overlapFixture.automation.id }, data: { state: "succeeded", finishedAt: new Date() },
             });
-            expect(await db.automationRun.findMany({ where: { automationId: overlapFixture.automation.id } })).toHaveLength(1);
+            expect((await postEvent(overlapFixture.opaqueRouteId, acceptedOverlap)).statusCode).toBe(202);
+            expect(await db.automationRun.count({ where: { automationId: overlapFixture.automation.id } })).toBe(2);
 
             // 3. Malformed definitionEnvelope fails closed (temporarilyUnavailable -> HTTP 503, not 202)
             const malformedFixture = await seedHttpEndpoint({
@@ -1570,6 +1571,38 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             const mixedAdmittedRetry = await postEvent(noAssignmentFixture.opaqueRouteId, mixedAdmittedEvent);
             expect(mixedAdmittedRetry.statusCode, mixedAdmittedRetry.body).toBe(202);
             expect(await runCounts()).toEqual([2, 3]);
+
+            await db.automationTrigger.update({
+                where: { id: noAssignmentFixture.triggerId },
+                data: {
+                    definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+                        mode: "plain",
+                        binding: { ...waitingBinding, automationId: noAssignmentFixture.automation.id, triggerId: noAssignmentFixture.triggerId },
+                        definition: {
+                            v: 1, sourceInstanceId: noAssignmentFixture.sourceIdentity,
+                            sourceConfig: { serverId: "linear-server", event: "issues.opened" },
+                            displayLabel: "MCP event", filter: null, maximumObservationAgeMs: null, overlapPolicy: "skip_duplicate",
+                        },
+                    })),
+                },
+            });
+            await db.automationTrigger.update({ where: { id: waitingTriggerId }, data: { definitionEnvelope: "{not valid json" } });
+            const mixedOverlapEvent = { ...mixedEvent, eventId: "evt_mixed_overlap" };
+            expect((await postEvent(noAssignmentFixture.opaqueRouteId, mixedOverlapEvent)).statusCode).toBe(503);
+            expect(await runCounts()).toEqual([2, 3]);
+            await db.automationRun.updateMany({
+                where: { automationId: noAssignmentFixture.automation.id }, data: { state: "succeeded", finishedAt: new Date() },
+            });
+            await db.automationTrigger.update({
+                where: { id: waitingTriggerId }, data: { definitionEnvelope: waitingReady.definitionEnvelope },
+            });
+            expect((await postEvent(noAssignmentFixture.opaqueRouteId, mixedOverlapEvent)).statusCode).toBe(202);
+            expect(await runCounts()).toEqual([2, 4]);
+            expect(await db.automationTriggerDisposition.count({
+                where: { triggerId: noAssignmentFixture.triggerId, reasonCode: "overlap_coalesced" },
+            })).toBe(1);
+            expect((await postEvent(noAssignmentFixture.opaqueRouteId, { ...mixedOverlapEvent, eventId: "evt_after_overlap" })).statusCode).toBe(202);
+            expect(await runCounts()).toEqual([3, 5]);
 
             // 4. E2EE account fails closed (503) -> 0 runs admitted
             const e2eeFixture = await seedHttpEndpoint({

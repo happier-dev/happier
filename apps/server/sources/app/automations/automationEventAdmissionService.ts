@@ -63,7 +63,7 @@ import {
     AutomationRunAdmissionFeatureDisabledError,
 } from "./automationRunAdmissionService";
 import {
-    appendAutomationTriggerDispositionsInTx, filteredEventOccurrenceId, missedWebhookOccurrenceId, readMissedWebhookOccurrenceIdsTx,
+    appendAutomationTriggerDispositionsInTx, filteredEventOccurrenceId, readWebhookOccurrenceDispositionsTx, webhookOccurrenceDispositionId,
     type AutomationTriggerDispositionWrite, type WebhookOccurrence,
 } from './automationTriggerDispositionStore';
 import { isHomeMonitorTrigger } from '@/app/workers/homeMonitorStorage';
@@ -542,7 +542,7 @@ function collectTriggerRunDisposition(
     if (result.kind === "ineligible") {
         collectTriggerDisposition(entries, trigger, ineligibleAdmissionResult(result.reason), { reasonCode: result.reason,
             ...(webhookOccurrenceKey !== undefined && result.reason === "noEnabledAssignment"
-                ? { id: missedWebhookOccurrenceId({ triggerId: trigger.id, occurrenceKey: webhookOccurrenceKey }) } : {}) });
+                ? { id: webhookOccurrenceDispositionId({ triggerId: trigger.id, occurrenceKey: webhookOccurrenceKey }) } : {}) });
     } else {
         collectTriggerDisposition(entries, trigger, occurrenceResult(result.kind, result.run));
     }
@@ -551,8 +551,9 @@ function collectTriggerRunDisposition(
 async function readMissedBatchOccurrenceIdsTx(
     tx: Tx, candidates: readonly WebhookOccurrence[], triggers: ReadonlyMap<string, CurrentEventAdmissionTrigger>,
 ): Promise<ReadonlySet<string>> {
-    return await readMissedWebhookOccurrenceIdsTx(tx,
+    const dispositions = await readWebhookOccurrenceDispositionsTx(tx,
         candidates.filter(({ triggerId }) => triggers.get(triggerId)?.observationTransport === "durablePush"));
+    return new Set([...dispositions].filter(([, reason]) => reason === "noEnabledAssignment").map(([id]) => id));
 }
 
 async function appendEvaluatedGroupDispositionsInTx(params: {
@@ -1036,7 +1037,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
         const missedOccurrences = await readMissedBatchOccurrenceIdsTx(tx, candidates, currentTriggers);
         const entries: AutomationTriggerDispositionWrite[] = [];
         const settledCandidates = candidates.filter((candidate) => {
-            if (!missedOccurrences.has(missedWebhookOccurrenceId(candidate))) return true;
+            if (!missedOccurrences.has(webhookOccurrenceDispositionId(candidate))) return true;
             evaluated.delete(candidate.group.indexes[0]!);
             assignGroupResult(results, candidate.group, skipped("occurrenceRejected"));
             return false;
@@ -1247,6 +1248,7 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
         overlapPolicy?: AutomationOverlapPolicyV1;
     }>;
     const candidates: SepCandidate[] = [];
+    const overlapSkips: SepCandidate["item"][] = [];
     const entries: AutomationTriggerDispositionWrite[] = [];
     type SkipReason = Extract<VerifiedSep3415WebhookEventAdmissionResultV1, { kind: "skipped" }>["reason"];
     let firstSkipReason: SkipReason | undefined;
@@ -1265,6 +1267,9 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
         });
     }
 
+    const recordedSkips = await readWebhookOccurrenceDispositionsTx(tx, prepared.filter(item =>
+        !existingByOccurrence.has(occurrenceLookupKey(item.trigger.automationId, item.occurrenceKey))));
+    let firstIneligible: AutomationRunAdmissionIneligibleReason | null = null;
     for (const item of prepared) {
         const existing = existingByOccurrence.get(occurrenceLookupKey(
             item.trigger.automationId,
@@ -1284,6 +1289,16 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
             }
             runIds.push(existing.id);
             firstOccurrenceKey ??= item.occurrenceKey;
+            continue;
+        }
+
+        const priorSkip = recordedSkips.get(webhookOccurrenceDispositionId(item));
+        if (priorSkip === "noEnabledAssignment") {
+            firstIneligible = priorSkip;
+            continue;
+        }
+        if (priorSkip === "overlap_coalesced") {
+            firstSkipReason ??= priorSkip;
             continue;
         }
 
@@ -1361,9 +1376,6 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
         });
     }
 
-    const missedOccurrences = await readMissedWebhookOccurrenceIdsTx(tx, candidates.map(({ item }) => item));
-    let firstIneligible: AutomationRunAdmissionIneligibleReason | null = null;
-
     const overlapTriggerIds = [...new Set(
         candidates
             .filter((candidate) => candidate.overlapPolicy !== undefined && candidate.overlapPolicy !== "allow_concurrent")
@@ -1373,10 +1385,6 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
 
     const admissibleCandidates: Array<SepCandidate & Pick<WorkflowOverlapAdmissionResultV1, 'queuedRunDisposition'>> = [];
     for (const candidate of candidates) {
-        if (missedOccurrences.has(missedWebhookOccurrenceId(candidate.item))) {
-            firstIneligible = "noEnabledAssignment";
-            continue;
-        }
         const overlap = resolveWorkflowOverlapAdmissionV1({
             triggerKind: "pluginEvent",
             scopeSessionId: candidate.item.trigger.automation.scopeSessionId,
@@ -1385,7 +1393,8 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
             activeRuns: activeRunsByTriggerId.get(candidate.item.triggerId) ?? [],
         });
         if (overlap.action === "skip") {
-            skipTrigger(candidate.item.trigger, "overlap_coalesced");
+            firstSkipReason ??= "overlap_coalesced";
+            overlapSkips.push(candidate.item);
             continue;
         }
         admissibleCandidates.push({ ...candidate, queuedRunDisposition: overlap.queuedRunDisposition });
@@ -1445,6 +1454,11 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
         }
     }
 
+    for (const item of overlapSkips) {
+        // Only a delivery that Home asks the provider to repeat needs a durable overlap decision.
+        collectTriggerDisposition(entries, item.trigger, skipped("overlap_coalesced"),
+            waiting !== null || retryable ? { id: webhookOccurrenceDispositionId(item) } : undefined);
+    }
     await appendAutomationTriggerDispositionsInTx(tx, {
         accountId, observedAt: new Date(event.observationReceivedAt), entries, sourceMachineId: event.sourceMachineId,
     });
@@ -1971,7 +1985,7 @@ export async function admitAutomationEventV1(
         const admissibleCandidates: Array<Candidate & Pick<WorkflowOverlapAdmissionResultV1, 'queuedRunDisposition'>> = [];
         const missedOccurrences = await readMissedBatchOccurrenceIdsTx(tx, candidates, currentTriggers);
         for (const candidate of candidates) {
-            if (missedOccurrences.has(missedWebhookOccurrenceId(candidate))) {
+            if (missedOccurrences.has(webhookOccurrenceDispositionId(candidate))) {
                 const group = groupsByKey.get(candidate.groupKey)!;
                 evaluated.delete(group.indexes[0]!);
                 assignGroupResult(results, group, skipped("occurrenceRejected"));

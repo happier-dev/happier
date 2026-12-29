@@ -25,8 +25,8 @@ export type AutomationTriggerDispositionWrite = Readonly<{
 
 export type WebhookOccurrence = Readonly<{ triggerId: string; occurrenceKey: string }>;
 
-/** The History line of a webhook event that found no computer. Its id lets a repeat of the event find it. */
-export function missedWebhookOccurrenceId({ triggerId, occurrenceKey }: WebhookOccurrence): string {
+/** Identifies a webhook occurrence whose skip must survive another delivery. */
+export function webhookOccurrenceDispositionId({ triggerId, occurrenceKey }: WebhookOccurrence): string {
     return `${triggerId}:${occurrenceKey}`;
 }
 
@@ -35,15 +35,17 @@ export function filteredEventOccurrenceId({ triggerId, occurrenceKey }: WebhookO
     return `filtered:${triggerId}:${occurrenceKey}`;
 }
 
-/** A sender repeats an event for one Workflow; for another that already missed it, the event stays missed. */
-export function readMissedWebhookOccurrenceIdsTx(tx: Tx, occurrences: readonly WebhookOccurrence[]): Promise<ReadonlySet<string>> {
-    return readRecordedDispositionIdsTx(tx, occurrences.map(missedWebhookOccurrenceId));
+export function readWebhookOccurrenceDispositionsTx(tx: Tx, occurrences: readonly WebhookOccurrence[]): Promise<ReadonlyMap<string, string | null>> {
+    return readRecordedDispositionsTx(tx, occurrences.map(webhookOccurrenceDispositionId));
 }
 
-async function readRecordedDispositionIdsTx(tx: Tx, dispositionIds: readonly string[]): Promise<Set<string>> {
-    const recorded = new Set<string>();
+async function readRecordedDispositionsTx(tx: Tx, dispositionIds: readonly string[]): Promise<Map<string, string | null>> {
+    const recorded = new Map<string, string | null>();
     for (const ids of portableQueryChunks({ values: dispositionIds, bindingsPerValue: 1 })) {
-        for (const row of await tx.automationTriggerDisposition.findMany({ where: { id: { in: [...ids] } }, select: { id: true } })) recorded.add(row.id);
+        const rows = await tx.automationTriggerDisposition.findMany({
+            where: { id: { in: [...ids] } }, select: { id: true, reasonCode: true },
+        });
+        for (const row of rows) recorded.set(row.id, row.reasonCode);
     }
     return recorded;
 }
@@ -55,11 +57,11 @@ export async function appendAutomationTriggerDispositionsInTx(tx: Tx, params: Re
     sourceMachineId?: string;
     entries: readonly AutomationTriggerDispositionWrite[];
 }>): Promise<void> {
-    const recorded = await readRecordedDispositionIdsTx(tx, params.entries.flatMap(entry => 'id' in entry && entry.id ? [entry.id] : []));
+    const recorded = await readRecordedDispositionsTx(tx, params.entries.flatMap(entry => 'id' in entry && entry.id ? [entry.id] : []));
     const newEntries = params.entries.filter(entry => {
         if (!('id' in entry) || !entry.id) return true;
         if (recorded.has(entry.id)) return false;
-        recorded.add(entry.id);
+        recorded.set(entry.id, entry.reasonCode ?? null);
         return true;
     });
     if (newEntries.length === 0) return;
