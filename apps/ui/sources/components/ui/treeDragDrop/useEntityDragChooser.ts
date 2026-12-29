@@ -35,10 +35,14 @@ export function useEntityDragChooser(runtime: EntityDragDropRuntime, sourceId: s
             return composers.every(({ admission }) => admission.status === 'allowed') ? currentDestinations
                 : currentDestinations.filter(entry => entry.admission.status === 'allowed' || !composers.includes(entry));
         }
-        if (composers.length > 0) return currentDestinations;
+        // A read-only composer or another workspace says what to change. The rest can only say "unavailable", once.
+        const mute = composers.filter(({ admission }) => admission.status === 'refused'
+            && (admission.reason.code === 'referenceUnavailable' || admission.reason.code === 'composerUnavailable'));
+        const telling = mute.length === 0 ? currentDestinations : currentDestinations.filter(entry => !mute.includes(entry));
+        if (composers.length > mute.length) return telling;
         const item = runtime.getSnapshot().item;
-        if (!item || !COMPOSER_MENTIONABLE_ENTITY_KINDS.has(item.kind)) return currentDestinations;
-        return [...currentDestinations, { targetId: 'unavailable-composer', label: t('entityDragDrop.composer.mentionInComposer'),
+        if (mute.length === 0 && (!item || !COMPOSER_MENTIONABLE_ENTITY_KINDS.has(item.kind))) return currentDestinations;
+        return [...telling, { targetId: 'unavailable-composer', label: t('entityDragDrop.composer.mentionInComposer'),
             admission: { status: 'refused' as const, reason: { code: 'composerUnavailable', message: t('entityDragDrop.composer.unavailable') } } }];
     }, [currentDestinations, open, query, runtime, state.phase]);
     const carry = useRef<EntityDragCarry | null>(null);

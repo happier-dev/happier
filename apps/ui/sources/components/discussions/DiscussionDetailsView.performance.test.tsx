@@ -595,6 +595,24 @@ it('names every composer the open Discussion can go into, and leaves out its own
     }
 });
 
+it('says once that no other composer is open, without offering the Discussion to itself', async () => {
+    const { serverId } = await prepareLongDiscussion();
+    const { SessionListMoveSheet } = await import('@/components/sessions/shell/move-sheet/SessionListMoveSheet');
+    const { SelectionList } = await import('@/components/ui/selectionList');
+    const { t } = await import('@/text');
+    const screen = await renderScreen(<AppPaneProvider><DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active /></AppPaneProvider>);
+    try {
+        await openDiscussionMention(screen);
+        await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledOnce());
+        const chooser = await renderScreen(<SessionListMoveSheet {...vi.mocked(Modal.show).mock.lastCall![0].props as unknown as React.ComponentProps<typeof SessionListMoveSheet>} />);
+        try {
+            expect(readChooserRows(chooser, SelectionList as React.ComponentType<never>))
+                .toEqual([{ label: t('entityDragDrop.composer.mentionInComposer'), disabled: true, marked: false }]);
+        } finally { await chooser.unmount(); }
+    } finally { await screen.unmount(); }
+});
+
 it('puts the open Discussion straight into the one other composer from its own menu', async () => {
     const { serverId, scope } = await prepareLongDiscussion();
     const session = await prepareOtherComposer(scope, { kind: 'session', sessionId: 'release-work' });
