@@ -4,6 +4,7 @@ export { changeRowsAlreadyHeld } from './heldRevisions.js';
 import { z } from '../zodRuntimePolicy.js';
 
 import { SessionIdSchema } from '../sessions/idsV1.js';
+import { SessionRetainedTranscriptRevisionTargetV1Schema } from '../sessions/board/changeHint.js';
 import { formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { PluginDomainChangeEntrySchema } from './pluginDomain.js';
 import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js";
@@ -651,7 +652,7 @@ export function readSessionTranscriptChangeHintV1(
 
 /**
  * Whether this Session's coalesced row retains a transcript revision made after `afterCursor`,
- * whatever later write replaced the hint that named the message.
+ * whatever later write replaced the direct revision hint.
  */
 export function readSessionRetainedTranscriptRevisionV1(
   change: Readonly<{ kind: string; cursor: number; hint?: unknown }>, afterCursor: number,
@@ -660,6 +661,17 @@ export function readSessionRetainedTranscriptRevisionV1(
   const at = (change.hint as Record<string, unknown>).transcriptRevisedAtCursor;
   return typeof at === 'number' && Number.isSafeInteger(at) && at > 0 && at <= change.cursor
     && (!Number.isSafeInteger(afterCursor) || afterCursor < at);
+}
+
+/** The last retained revision's exact target, only for a reader that has yet to consume it. */
+export function readSessionRetainedTranscriptRevisionTargetV1(
+  change: Readonly<{ kind: string; cursor: number; hint?: unknown }>, afterCursor: number,
+): Readonly<{ seq: number; messageId: string; updatedAt?: number }> | null {
+  if (!readSessionRetainedTranscriptRevisionV1(change, afterCursor)) return null;
+  const target = SessionRetainedTranscriptRevisionTargetV1Schema.safeParse(
+    (change.hint as Record<string, unknown>).retainedTranscriptRevision,
+  );
+  return target.success ? target.data : null;
 }
 
 /**

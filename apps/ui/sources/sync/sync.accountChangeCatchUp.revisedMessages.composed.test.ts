@@ -1,15 +1,19 @@
 // Load the Account fixture before modules that depend on its platform boundaries.
 import { ACCOUNT_ID, type SyncAccountChangeCatchUpHarness, account, changesResponse, domainHttp, jsonResponse, restoreTestAccount, syncRuntime } from './accountChangeCatchUpTestFixture';
 import { describe, expect, it, vi } from 'vitest';
+import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
+import type { ReactionFactV1 } from '@happier-dev/protocol/expressions/reactionsV1';
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 
 describe('sync AccountChange catch-up projection · messages changed while the Home was away', () => {
     const id = 'revised-while-away';
     type Row = Readonly<{ seq: number; text: string; updatedAt: number; fromAgent?: true;
+        reactions?: readonly ReactionFactV1[];
         /** The Agent's own id for this text while it streams; the Home gives the stored row another one. */
         segment?: Readonly<{ localId: string; state: 'streaming' | 'complete' }> }>;
     const wireRow = (row: Row) => ({
         id: `m${row.seq}`, seq: row.seq, localId: row.segment?.localId ?? null, sidechainId: null, createdAt: row.seq, updatedAt: row.updatedAt,
+        ...(row.reactions ? { reactions: row.reactions } : {}),
         content: { t: 'plain' as const, v: row.fromAgent
             ? { role: 'agent', content: { type: 'acp', agentId: 'test-agent', data: { type: 'message', message: row.text } },
                 ...(row.segment ? { meta: { happierStreamSegmentV1: { v: 1, segmentKind: 'assistant', segmentLocalId: row.segment.localId,
@@ -66,7 +70,12 @@ describe('sync AccountChange catch-up projection · messages changed while the H
         await expect.poll(texts).toEqual(['row 1', 'row 2', 'row 3']);
         reads.length = 0;
         return {
-            reads, texts, runtime,
+            reads, texts, runtime, serverId,
+            setReaction: (seq: number, fact: ReactionFactV1) => {
+                const row = rows.get(seq);
+                if (!row) throw new Error(`Expected message at ${seq}`);
+                rows.set(seq, { ...row, reactions: [fact] });
+            },
             setPendingVersion: (version: number) => { pendingVersion = version; },
             readPendingVersion: () => storage.getState().sessionPending[id]?.mainSnapshot?.version,
             hide: () => markSessionSurfaceHidden(id, serverId),
@@ -310,6 +319,42 @@ describe('sync AccountChange catch-up projection · messages changed while the H
             expect(session.reads).toEqual([]);
             session.show();
             await expect.poll(session.texts).toEqual(['row 1', 'row 2', 'the whole answer']);
+        } finally { session.hide(); }
+    });
+
+    it('shows a retained reaction from one repair read and does not replay it after its cursor', async () => {
+        const session = await openSession();
+        try {
+            const { readSessionMessageReactions } = await import('./api/session/sessionMessageReactions');
+            const scope = { accountId: ACCOUNT_ID, serverId: session.serverId };
+            const reaction = { kind: 'unicode', emoji: '😂' } as const;
+            const target = { targetKind: 'session_message', targetId: 'm2', actorId: ACCOUNT_ID } as const;
+            const equalityToken = deriveMessageReactionEqualityTokenV1(target, reaction, null);
+            session.setReaction(2, { ...target, equalityToken, encryptedPayload: { t: 'plain', v: reaction } });
+            const hint = { metadataVersion: 2, transcriptRevisedAtCursor: 8, retainedTranscriptRevision: { messageId: 'm2', seq: 2 } };
+            await session.catchUp(9, hint);
+            await expect.poll(() => readSessionMessageReactions(scope, id, 'm2')).toEqual([
+                { actorId: ACCOUNT_ID, equalityToken, reaction },
+            ]);
+            expect(session.reads.map(query => new URLSearchParams(query).get('afterSeq'))).toEqual(['1']);
+            session.reads.length = 0;
+            await session.catchUp(10, { ...hint, metadataVersion: 3 });
+            expect(session.reads).toEqual([]);
+        } finally { session.hide(); }
+    });
+
+    it('does not read a retained edit that arrived in a live message frame', async () => {
+        const session = await openSession();
+        try {
+            session.revise(2, 'row 2 changed live', 40);
+            await session.pushChange(2, 'full');
+            await expect.poll(session.texts).toEqual(['row 1', 'row 2 changed live', 'row 3']);
+            await session.catchUp(9, {
+                metadataVersion: 2,
+                transcriptRevisedAtCursor: 8,
+                retainedTranscriptRevision: { messageId: 'm2', seq: 2, updatedAt: 40 },
+            });
+            expect(session.reads).toEqual([]);
         } finally { session.hide(); }
     });
 

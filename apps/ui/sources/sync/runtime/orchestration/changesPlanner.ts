@@ -35,6 +35,7 @@ import {
     USAGE_ACCOUNTING_ACCOUNT_CHANGE_ENTITY_ID_V1,
     readConnectedServicesAccountChangeV1,
     isProviderAccountUsageRefreshChangeEntityIdV1,
+    readSessionRetainedTranscriptRevisionTargetV1,
     readSessionRetainedTranscriptRevisionV1,
     readSessionUpdatedMessageChangeHintV1,
     readSessionFollowReceiverAvailabilityChangedV1,
@@ -777,9 +778,10 @@ export function planSyncActionsFromChanges(
             }
             if (typeof change.entityId === 'string' && change.entityId.length > 0) {
                 sessionIds.add(change.entityId);
-                const updatedMessage = readSessionUpdatedMessageChangeHintV1(change);
-                const revisedSinceCursor = context?.afterCursor !== undefined
-                    && readSessionRetainedTranscriptRevisionV1(change, context.afterCursor);
+                const afterCursor = context?.afterCursor;
+                const updatedMessage = readSessionUpdatedMessageChangeHintV1(change)
+                    ?? (afterCursor === undefined ? null : readSessionRetainedTranscriptRevisionTargetV1(change, afterCursor));
+                const revisedSinceCursor = afterCursor !== undefined && readSessionRetainedTranscriptRevisionV1(change, afterCursor);
                 let repair = sessionTranscriptRepairs.get(change.entityId);
                 if (!repair && (updatedMessage || revisedSinceCursor)) {
                     repair = { minSeq: updatedMessage?.seq ?? 0, messageIds: new Set(), messageSeqs: {}, messageUpdatedAts: new Map() };
