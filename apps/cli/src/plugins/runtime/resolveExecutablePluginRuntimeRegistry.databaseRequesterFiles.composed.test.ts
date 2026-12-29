@@ -168,7 +168,7 @@ async function openHarness(input: Readonly<{ directory: string; requester: 'owne
                 ownerAccountId, pluginId: 'happier.database', collectionId: DATABASE_CONNECTION_COLLECTION_ID_V1,
                 rowId: connectionId, access: input.sharedConnectionGrant, encryptionMode: 'plain', encryptedDataKey: null,
                 row: { rowId: connectionId, revision: 1, projection, content: { t: 'plain', v: {
-                    label: 'Teammate database', engine: 'postgres', placement: 'machine',
+                    label: 'Teammate database', engine: 'postgresql', placement: 'machine',
                     savedSecretRef: 'fixture-secret-ref', agentAccess: 'readWriteAsk',
                 } } },
             } };
