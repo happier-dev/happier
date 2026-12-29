@@ -12,9 +12,11 @@ import { createStoredReadSchema } from "@happier-dev/protocol/json/storedReadSch
 import * as privacyKit from "privacy-kit";
 import { z } from "zod/mini";
 
-import type { EffectiveAccountEncryptionMode } from "@/app/encryption/accountEncryptionMode";
+import { resolveEffectiveAccountEncryptionModeFromAccountRow, type EffectiveAccountEncryptionMode } from "@/app/encryption/accountEncryptionMode";
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { decryptString, encryptString, ServerSealingKeyUnavailableError } from "@/modules/encrypt";
+import type { Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
 const UTF8_ENCODER = new TextEncoder();
 const UTF8_DECODER = new TextDecoder();
@@ -142,17 +144,23 @@ export function artifactUpdateMatchesStoredMode(params: Readonly<{
         && (!params.body || !isPlainStoredContent(params.body));
 }
 
-export function storePlainArtifactDbBytes(params: ArtifactStorageOwner & Readonly<{
+type PlainArtifactDbWrite = ArtifactStorageOwner & Readonly<{
     artifactId: string;
     field: ArtifactContentField;
     content: Uint8Array;
-}>): Uint8Array<ArrayBuffer> | null {
+}>;
+
+export function storePlainArtifactDbBytes(params: PlainArtifactDbWrite): Uint8Array<ArrayBuffer> | null {
     if (!isPlainStoredContent(params.content)) return null;
 
     if (readEncryptionFeatureEnv(process.env).plainAccountArtifactsAtRest === "none") {
         return copyBytes(params.content);
     }
 
+    return sealPlainArtifactDbBytes(params);
+}
+
+function sealPlainArtifactDbBytes(params: PlainArtifactDbWrite): Uint8Array<ArrayBuffer> {
     const plaintext = UTF8_DECODER.decode(params.content);
     const ciphertext = encryptString(artifactStoragePath(params, params.artifactId, params.field), plaintext);
     const wrapper = JSON.stringify({
@@ -235,4 +243,74 @@ export function openArtifactProvenanceBytes(params: ArtifactStorageOwner & Reado
 }>): Uint8Array<ArrayBuffer> | null {
     const opened = openArtifactStoredContentBytes({ ...params, field: 'provenance' });
     return opened && artifactStoredProvenanceMatchesAccountMode({ ...params, provenance: opened }) ? opened : null;
+}
+
+
+type PlainArtifactTeamTransferFailure = 'e2ee' | 'blob_reference' | 'invalid_stored_content' | 'storage_key_unavailable';
+type PlainArtifactTeamTransferPreparation = Readonly<{ ok: true; apply: () => Promise<void> }>
+    | Readonly<{ ok: false; artifactId: string; reason: PlainArtifactTeamTransferFailure }>;
+
+/** Prepare under Account erasure's existing content fence and apply within that same transaction. */
+export async function preparePlainArtifactTeamTransfersInTx(tx: Tx, accountId: string,
+    destinations: ReadonlyMap<string, string>,
+): Promise<PlainArtifactTeamTransferPreparation> {
+    const writes: Array<() => Promise<void>> = [];
+    const serverSealed = readEncryptionFeatureEnv(process.env).plainAccountArtifactsAtRest !== 'none';
+    for (const ids of portableQueryChunks({ values: [...destinations.keys()], bindingsPerValue: 1, fixedBindings: 1 })) {
+        const rows = await tx.artifact.findMany({ where: { accountId, id: { in: [...ids] } }, select: {
+            id: true, kind: true, account: { select: { encryptionMode: true } },
+            header: true, updatedAt: true, dataEncryptionKey: true, provenanceDataEncryptionKey: true,
+            body: true, bodyVersion: true, provenance: true, currentBlobId: true,
+            revisions: { select: { body: true, bodyVersion: true, provenance: true, blobId: true } },
+        } });
+        for (const row of rows) {
+            const { id: artifactId, updatedAt } = row;
+            const refuse = (reason: PlainArtifactTeamTransferFailure) => ({ ok: false as const, artifactId, reason });
+            const accountMode = row.account && resolveEffectiveAccountEncryptionModeFromAccountRow(row.account);
+            if (!isPlainArtifactDataKeyBytes(row.dataEncryptionKey)) {
+                return refuse(accountMode?.status === 'ready' && accountMode.mode === 'e2ee'
+                    || readEncryptedDataKeyEnvelopeV1Tag(row.dataEncryptionKey) !== null ? 'e2ee' : 'invalid_stored_content');
+            }
+            // Home-authored Plain deployment kinds are the exception to Account-mode storage.
+            if (accountMode?.status !== 'ready' || (accountMode.mode !== 'plain' && !isHostedDeploymentArtifactStoredKind(row.kind))
+                || row.provenanceDataEncryptionKey !== null) return refuse('invalid_stored_content');
+            if (row.currentBlobId !== null || row.revisions.some(revision => revision.blobId !== null)) return refuse('blob_reference');
+            const teamId = destinations.get(artifactId)!;
+            const owner = { kind: 'team' as const, teamId };
+            const openAndReseal = (field: ArtifactContentField, content: Uint8Array, bodyVersion?: number):
+                Uint8Array<ArrayBuffer> | 'invalid_stored_content' | 'storage_key_unavailable' => {
+                const opened = readArtifactStoredContentBytes({ accountId, artifactId, field, content,
+                    mode: 'plain', dataEncryptionKey: row.dataEncryptionKey });
+                if (opened === 'storage_key_unavailable' || opened === null) return opened ?? 'invalid_stored_content';
+                if (bodyVersion !== undefined && !artifactStoredProvenanceMatchesAccountMode({
+                    mode: 'plain', artifactId, bodyVersion, provenance: opened, provenanceDataEncryptionKey: null,
+                })) return 'invalid_stored_content';
+                // Preserve past sealing when the default for new writes has since changed.
+                return serverSealed || !isPlainStoredContent(content)
+                    ? sealPlainArtifactDbBytes({ owner, artifactId, field, content: opened }) : opened;
+            };
+            const header = openAndReseal('header', row.header);
+            if (typeof header === 'string') return refuse(header);
+            const revisions = [];
+            for (const revision of [row, ...row.revisions]) {
+                const { bodyVersion } = revision;
+                const body = openAndReseal('body', revision.body);
+                if (typeof body === 'string') return refuse(body);
+                const provenance = revision.provenance === null ? null : openAndReseal('provenance', revision.provenance, bodyVersion);
+                if (typeof provenance === 'string') return refuse(provenance);
+                revisions.push({ bodyVersion, body, provenance });
+            }
+            const [head, ...history] = revisions;
+            writes.push(async () => {
+                await tx.artifact.update({ where: { id: artifactId, accountId }, data: {
+                    accountId: null, ownerTeamId: teamId, teamEncryptionMode: 'plain',
+                    header, body: head!.body, provenance: head!.provenance, updatedAt,
+                } });
+                for (const { bodyVersion, ...data } of history) {
+                    await tx.artifactRevision.update({ where: { artifactId_bodyVersion: { artifactId, bodyVersion } }, data });
+                }
+            });
+        }
+    }
+    return { ok: true, apply: async () => { for (const write of writes) await write(); } };
 }

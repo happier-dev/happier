@@ -31,7 +31,8 @@ function projectDeploymentStoredContentAuthority(artifact: AdmittedArtifact, own
     expectedStoredKind: string, access: 'read' | 'write', ownerControlsContent: boolean,
 ): DeploymentFailure | null {
     const ownsContent = owner.kind === 'account' ? artifact.ownerAccountId === owner.accountId
-        || expectedStoredKind === DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1 && ownerControlsContent : ownerControlsContent;
+        || expectedStoredKind === DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1 && ownerControlsContent
+        : (artifact.owner.kind === 'team' && artifact.owner.teamId === owner.teamId) || ownerControlsContent;
     if (!ownsContent || artifact.publicAudience !== 'none'
         || (access === 'write' && !hasResourceAccessLevelV1(artifact.access, 'edit'))) return deploymentFailure('deployment_content_unavailable');
     const expected = decodeArtifactKindV1(expectedStoredKind);
@@ -76,7 +77,9 @@ export async function admitDeploymentStoredContentReadsInTx(tx: Tx,
         const read = reads.get(artifactId);
         if (!read?.ok) continue;
         if (owner.kind === 'team') {
-            teamGrants.set(ownershipKey(artifactId, owner.kind, owner.teamId), { artifactId, teamId: owner.teamId });
+            if (read.artifact.owner.kind !== 'team' || read.artifact.owner.teamId !== owner.teamId) {
+                teamGrants.set(ownershipKey(artifactId, owner.kind, owner.teamId), { artifactId, teamId: owner.teamId });
+            }
         } else if (expectedStoredKind === DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1 && read.artifact.ownerAccountId !== owner.accountId) {
             accountGrants.set(ownershipKey(artifactId, owner.kind, owner.accountId), { artifactId, accountId: owner.accountId });
         }

@@ -8932,6 +8932,8 @@ const it: typeof en = {
       `${names}${remaining ? ` (+${remaining})` : ''} perderanno l’accesso.`,
     erasureSharedEnvironmentsMore: ({ count }: { count: number }) => `${count} altri ambienti condivisi verranno eliminati.`,
     erasureSharedDetailsUnavailable: "Non è stato possibile verificare tutti gli ambienti condivisi. Puoi comunque eliminare il tuo account.",
+    erasureTeamEnvironmentComputerLoss: ({ name }: { name: string }) => name
+        ? `L’ambiente del team «${name}» perderà la connessione al tuo computer.` : "Un ambiente del team perderà la connessione al tuo computer.",
     erasureReviewUnavailableTitle: "Impossibile verificare cosa verrà eliminato",
     erasureReviewUnavailable: "Impossibile verificare quali ambienti condivisi verrebbero eliminati. Riprova.",
     erasureDeploymentTarget: ({ name,platform }: { name: string; platform: string }) => `${name} gira su ${platform}.`,

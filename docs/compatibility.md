@@ -11729,8 +11729,15 @@ and keys are gone. It carries `unconfirmedExternalSteps` separately. Either
 result may carry `unconfirmedMachines`. A Machine may still incur charges, and
 its cloud account owner can remove it. Either result may also carry
 `deploymentsMayRemain`, and the preview may carry `remainingDeployments`; both
-contracts are strict, so update clients with the Home in 0.3 development. Account erasure never uses someone
-else's cloud sign-in or keeps the erased person's sign-in for later attempts.
+contracts are strict, so update clients with the Home in 0.3 development.
+The preview can also carry `teamEnvironmentsLosingOwnComputer` when the caller
+requests detailed shared Environments and opts in with `teamComputerLoss=v1`.
+The Home omits the field on existing preview requests and when the admitted
+erasure affects no such Environments. Clients accept its absence. The Home
+only includes Project names and Environment Artifact references the caller can
+read. The client opens available headers on the device. Account erasure never
+uses someone else's cloud sign-in or keeps the erased person's sign-in for
+later attempts.
 An unfinished private upload does not hold erasure back. Once the Account is
 retired, that upload can no longer be kept: erasure deletes the exact file of
 every writing entry, also one left by a Server that stopped, and an upload still
@@ -11748,10 +11755,13 @@ and private dependency closure before retirement, then purges the graph after
 blob cleanup and before Artifacts and Machines; see [deployment erasure](deployment.md#account-erasure-03-development).
 In 0.3 development, retained Deployment Receipts report `requestedByAccountId: null`
 after the requester is erased. Earlier development clients require a string.
-Erasing the Account that owns a settled Receipt’s Artifact also clears
+When erasure deletes a retained Receipt’s private Artifact, it clears
 `contentArtifactId`. The read endpoint returns the header and clients show the
-recorded outcome, with details unavailable. Reload the Protocol, SDK, CLI and UI
-Receipt readers with the server. The actor filter still takes an Account ID.
+recorded outcome with details unavailable. A continuing Team takes ownership
+of supported plain Artifacts in place, so retained Receipts keep their content
+references and versions. Download and history reads use the existing Team
+Artifact owner. Reload the Protocol, SDK, CLI and UI Receipt readers with the
+server. The actor filter still takes an Account ID.
 After retirement the Home deletes in committed steps. The first ends every other
 person's access to what the Account owns and purges its deployment graph. The next
 ones delete Sessions, Machines, Artifacts, usage and history in rounds of at most

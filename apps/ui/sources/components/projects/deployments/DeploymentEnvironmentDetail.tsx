@@ -1169,8 +1169,10 @@ export const DeploymentEnvironmentDetail = React.memo(
         });
       });
     };
+    const needsController = ownServerHosted && controllerMachineId === null;
+    const chooseController = needsController && environmentEditing && manage ? () => openTab('settings', 'controller') : null;
     // Link a machine (lab `servers/add`): the sheet is where the link is made, wherever the person asks for it.
-    const openLink = disposition.canLink ? async () => {
+    const openLink = disposition.canLink && !needsController ? async () => {
       const { showDeploymentLinkMachineSheet } = await import('./DeploymentLinkMachineSheet');
       showDeploymentLinkMachineSheet({
         name: environmentContent.name,
@@ -1625,11 +1627,8 @@ export const DeploymentEnvironmentDetail = React.memo(
               description={ownServerHosted
                 ? t('projects.deployments.deployNoTarget')
                 : t('projects.deployments.platformLink.deployNoPlatform')}
-              // The rail's Machine is the controller; deploying needs a runtime link, which the Link a machine sheet makes.
-              // An Environment a Machine can't run is offered only a platform.
-              {...(openLink && ownServerHosted
-                ? { action: { label: t('projects.deployments.linkMachine'), onPress: openLink } }
-                : {})}
+              {...(chooseController ? { action: { label: t('projects.deployments.changeController'), onPress: chooseController } }
+                : openLink && ownServerHosted ? { action: { label: t('projects.deployments.linkMachine'), onPress: openLink } } : {})}
               {...(openPlatform
                 ? ownServerHosted
                   ? { secondaryAction: { label: t('projects.deployments.platformLink.usePlatform'), onPress: () => openPlatform() } }

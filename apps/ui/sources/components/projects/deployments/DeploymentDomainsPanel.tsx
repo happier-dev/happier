@@ -49,7 +49,7 @@ import { useDeploymentDomainIngressFields, type DomainIngressInspection } from '
 import { DeploymentTabState } from './DeploymentTabState';
 import { readDeploymentComposeServiceFacts } from './deploymentPreflightWarnings';
 import { useDeploymentEnvironmentDomains } from './useDeploymentReads';
-import { isDeploymentDomainAttachedV1, isDeploymentReadDemandActiveV1, projectDeploymentDomainDnsReadinessV1, projectDeploymentDomainDraftCheckV1, selectDeploymentEdgeDomainControllerV1, type DeploymentDomainDnsReadinessV1 } from '@happier-dev/deployments';
+import { isDeploymentDomainAttachedV1, isDeploymentReadDemandActiveV1, projectDeploymentDomainDnsReadinessV1, projectDeploymentDomainDraftCheckV1, selectDeploymentEdgeDomainControllerV1, selectDeploymentEnvironmentIngressV1, type DeploymentDomainDnsReadinessV1 } from '@happier-dev/deployments';
 import { DeploymentDomainsList, projectDeploymentBuiltInAddresses, type DeploymentDomainRowActions, type DomainCredentialRole, type DomainItem } from './DeploymentDomainRow';
 import { isProviderDomainSettingUp } from './deploymentDomainAttention';
 import { useMachineDisplayNamesById, useMachineField } from '@/sync/store/hooks';
@@ -432,7 +432,7 @@ export function DeploymentDomainsPanel(
           busy={running}
           taken={items.flatMap(item => item.content.hostname ? [item.content.hostname] : [])}
           generatedDomains={editing.generatedDomains === true}
-          recordedIngress={content?.ingress}
+          recordedIngress={selectDeploymentEnvironmentIngressV1(props.environment, content?.ingress)}
           serverId={serverId}
           provider={editing.targetLink.provider}
           inspect={editing.actions.inspectPlatformTarget}

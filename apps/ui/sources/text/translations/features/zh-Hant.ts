@@ -8842,6 +8842,8 @@ const zhHant: typeof en = {
       `${names}${remaining ? ` + ${remaining}` : ''}將失去存取權限。`,
     erasureSharedEnvironmentsMore: ({ count }: { count: number }) => `另有${count}個共用環境也將被刪除。`,
     erasureSharedDetailsUnavailable: "無法檢查所有共用環境。你仍然可以刪除帳號。",
+    erasureTeamEnvironmentComputerLoss: ({ name }: { name: string }) => name
+        ? `團隊環境「${name}」將中斷與你的電腦的連線。` : "有一個團隊環境將中斷與你的電腦的連線。",
     erasureReviewUnavailableTitle: "無法檢查將刪除的內容",
     erasureReviewUnavailable: "無法檢查將刪除哪些共用環境。請再試一次。",
     erasureDeploymentTarget: ({ name,platform }: { name: string; platform: string }) => `${name} 在 ${platform} 上執行。`,

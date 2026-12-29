@@ -148,6 +148,25 @@ function setupEligibleEdgeFleet(scope: Readonly<{ serverId: string; accountId: s
   };
 }
 
+it('clears the erased edge from the picker and lets the manager choose another computer', async () => {
+  const scope = { serverId: 'home', accountId: 'account-a' };
+  const base = setupEligibleEdgeFleet(scope);
+  const detail = { ...base, content: {
+    ...base.content, ingress: { kind: 'edgeCaddy' as const, edgeMachineId: 'erased-edge' },
+  } };
+  const updateEnvironment = vi.fn(async () => ({ ok: true as const }));
+  const editing = { actions: { updateEnvironment }, serverId: scope.serverId,
+    review: { pendingId: null, request() {}, open() {} }, onChanged: vi.fn() };
+  const { SessionMachineField } = await import('@/components/sessions/new/placement/SessionPlacementChips');
+  const screen = await renderScreen(<DeploymentFleetIngress detail={detail as never} editing={editing as never}
+    machineName={machineId => machineId} />);
+  const picker = screen.findAllByType(SessionMachineField).find(node => node.props.testID === id)!;
+  expect(picker.props.machineId).toBeNull();
+  const replacement = picker.props.machines.find((machine: { id: string }) => machine.id === 'machine-b');
+  await act(async () => { picker.props.onSelectMachine(replacement); });
+  expect(updateEnvironment).toHaveBeenCalledWith(detail.environment, { ingress: { kind: 'edgeCaddy', edgeMachineId: 'machine-b' } });
+});
+
 function cloudflareProfileAccount(overrides: Record<string, unknown> = {}) {
   return {
     ref: { service: cloudflareService, accountId: 'cf-work' },

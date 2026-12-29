@@ -1948,7 +1948,8 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
             if (!admittedBody) return { ok: false, error };
         }
     }
-    if (params.hostedDeploymentContent && (access.level !== 'owner'
+    if (params.hostedDeploymentContent && (mode !== 'plain'
+        || (owner.kind === 'account' ? access.level !== 'owner' : !access.canManageGrants)
         || !isHostedDeploymentArtifactStoredKind(current.kind)
         || !isPlainArtifactDataKeyBytes(current.dataEncryptionKey))) {
         return { ok: false, error: 'invalid-params' };

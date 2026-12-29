@@ -8881,6 +8881,8 @@ const ja: typeof en = {
       `${names}${remaining ? ` + ${remaining}` : ''}はアクセスできなくなります。`,
     erasureSharedEnvironmentsMore: ({ count }: { count: number }) => `ほかに${count}件の共有環境がさらに削除されます。`,
     erasureSharedDetailsUnavailable: "一部の共有環境を確認できませんでした。アカウントの削除は続行できます。",
+    erasureTeamEnvironmentComputerLoss: ({ name }: { name: string }) => name
+        ? `チーム環境「${name}」は、あなたのコンピューターとの接続を失います。` : "チーム環境が、あなたのコンピューターとの接続を失います。",
     erasureReviewUnavailableTitle: "削除される内容を確認できませんでした",
     erasureReviewUnavailable: "削除される共有環境を確認できませんでした。もう一度お試しください。",
     erasureDeploymentTarget: ({ name,platform }: { name: string; platform: string }) => `${name} は ${platform} で動いています。`,

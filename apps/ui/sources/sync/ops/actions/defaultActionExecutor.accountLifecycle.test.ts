@@ -109,6 +109,50 @@ describe('Account leaving Action admission', () => {
         expect(steps).toEqual(['confirmed', 'deleted']);
     });
 
+    it('reviews each Team Environment losing this computer before confirming deletion', async () => {
+        const actionId = 'account.delete';
+        const actionArgs = { serverId: 'home-a', accountId: 'alice' };
+        const ref = (contentArtifactId: string) => ({ contentArtifactId, contentHeaderVersion: 3, contentBodyVersion: 2 });
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            readAccountErasureReview: createUiAccountErasureReviewReader({
+                accountId: actionArgs.accountId,
+                assertCurrent: () => {},
+                request: async path => {
+                    const query = new URL(path, 'https://home.example.test').searchParams;
+                    return Response.json({
+                        sharedEnvironments: [],
+                        sharedEnvironmentsUnavailable: false,
+                        ...(query.get('detail') === 'shared-environments-v1' && query.get('teamComputerLoss') === 'v1' ? {
+                            teamEnvironmentsLosingOwnComputer: [
+                                { environmentId: 'docs-live', projectName: 'Docs', environmentContent: ref('open-content') },
+                                { environmentId: 'store-live', projectName: 'Store', environmentContent: ref('stale-content') },
+                                { environmentId: 'private-environment', projectName: '', environmentContent: null },
+                            ],
+                        } : {}),
+                    });
+                },
+                readArtifactHeaders: async ids => ids.map(id => {
+                    const title = id === 'open-content' ? 'Production' : 'Stale title';
+                    return { status: 'fulfilled', value: { id, rawHeader: { kind: 'deployment-environment.v1', title }, title,
+                        isDecrypted: true, headerVersion: id === 'open-content' ? 3 : 2, bodyVersion: 2, seq: 1, createdAt: 0, updatedAt: 0 } };
+                }),
+            }),
+            presentUserActionConfirmation: async ({ preview }) => {
+                const shown = presentActionApproval({ kind: 'confirmation', actionId, actionArgs, preview });
+                expect(shown.summary).toContain('Docs · Production will lose its connection to your computer.');
+                expect(shown.summary).toContain('Store will lose its connection to your computer.');
+                expect(shown.summary).toContain('A Team Environment will lose its connection to your computer.');
+                expect(shown.summary).not.toContain('Stale title');
+                expect(shown.summary).not.toContain('private-environment');
+                return true;
+            },
+            accountLifecycleAction: async () => ({ ok: true, result: { status: 'deleted', unconfirmedExternalSteps: [] } }),
+        }));
+        await expect(executor.execute(actionId, actionArgs, { surface: 'ui', authority: 'present_user',
+            actionCaller: { kind: 'host' }, serverId: actionArgs.serverId, expectedAccountId: actionArgs.accountId }))
+            .resolves.toEqual({ ok: true, result: { status: 'deleted', unconfirmedExternalSteps: [] } });
+    });
+
     it.each(['account.credentials.forgetAll', 'account.delete', ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1])(
         'refuses %s before client effects when automation cannot obtain human approval', async id => {
             let delivered = false;

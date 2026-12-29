@@ -6,6 +6,14 @@ import { isDeploymentDomainAddActionIdV1 } from '@happier-dev/protocol/deploymen
 import type { DeploymentCurrentDomainObservationV1, DeploymentDomainHealthFactsV1 } from '@happier-dev/protocol/deployments/deploymentReadsV1';
 import type { DeploymentEnvironmentHeaderV1, DeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/contracts/v1';
 
+/** The Environment header owns live edge placement. Tunnel settings live in protected content. */
+export function selectDeploymentEnvironmentIngressV1(
+    environment: Pick<DeploymentEnvironmentHeaderV1, 'ingress'>,
+    recordedIngress: DeploymentIngressV1 | undefined,
+): DeploymentIngressV1 | undefined {
+    return environment.ingress ?? (recordedIngress?.kind === 'cloudflareTunnel' ? recordedIngress : undefined);
+}
+
 export type DeploymentDomainDraftCheckV1 =
     | Readonly<{ kind: 'machineDns' }>
     | Readonly<{ kind: 'provider' }>

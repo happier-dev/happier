@@ -21,11 +21,12 @@ import { createAuthenticatedTestApp, withAuthenticatedTestApp } from "@/app/api/
 import { artifactsRoutes } from "@/app/api/routes/artifacts/artifactsRoutes";
 import { kvRoutes } from "@/app/api/routes/kv/kvRoutes";
 import { readArtifactRecipientCensusInTx } from "./artifactAccessService";
-import { createArtifact, updateArtifact } from './artifactWriteService';
+import { createArtifact, updateArtifact, updateArtifactTx } from './artifactWriteService';
 import { listArtifactRevisionHeaders } from './artifactRevisionService';
 import { eventRouter } from '@/app/events/connectionEventRouter';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
-import { storePlainArtifactDbBytes } from './artifactStoredContent';
+import { openArtifactStoredContentBytes, preparePlainArtifactTeamTransfersInTx, storePlainArtifactDbBytes } from './artifactStoredContent';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { deleteAccountForErasure } from "@/app/plugins/data/accountDataErase";
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { createAccountArtifactStore } from '../../../../cli/src/api/artifacts/accountArtifactStore';
@@ -112,6 +113,91 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
                 }
             });
         } finally { await app.close(); }
+    });
+
+    it('rebinds sealed head and revision bytes to the Team without changing Artifact history', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Deployment custodians' } });
+        const artifactId = crypto.randomUUID();
+        const kind = DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1;
+        const dataEncryptionKey = privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER);
+        const plain = (value: object) => privacyKit.decodeBase64(encodePlainArtifactStoredContent(value));
+        const header = plain({ title: 'Environment' });
+        const head = plain({ body: 'head', future: { v: 2 } });
+        const history = plain({ body: 'history' });
+        const provenance = (bodyVersion: number) => plain({ v: 1, artifactId, bodyVersion,
+            provenance: { savedBy: { kind: 'person', accountId: account.id } } });
+        const seal = (field: 'header' | 'body' | 'provenance', content: Uint8Array) =>
+            storePlainArtifactDbBytes({ accountId: account.id, artifactId, field, content })!;
+        const before = await db.artifact.create({ data: { id: artifactId, accountId: account.id, kind, dataEncryptionKey,
+            header: seal('header', header), headerVersion: 4, body: seal('body', head), bodyVersion: 3,
+            provenance: seal('provenance', provenance(3)), seq: 9, updatedAt: new Date('2026-01-02T03:04:05.000Z'),
+            lastUpdateOperation: 'retained-operation', grants: { create: { principalKind: 'team', teamId: team.id, accessLevel: 'admin' } },
+            revisions: { create: { bodyVersion: 1, body: seal('body', history), provenance: seal('provenance', provenance(1)) } },
+        }, include: { grants: true, revisions: true } });
+
+        // A move must keep already sealed records sealed even after an operator changes the default for new writes.
+        const setting = 'HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST';
+        const previous = process.env[setting];
+        process.env[setting] = 'none';
+        try {
+            await inTx(async tx => {
+                const prepared = await preparePlainArtifactTeamTransfersInTx(tx, account.id, new Map([[artifactId, team.id]]));
+                expect(prepared.ok).toBe(true);
+                if (!prepared.ok) throw new Error('Artifact handover was refused');
+                expect(await tx.artifact.findUniqueOrThrow({ where: { id: artifactId }, select: { accountId: true, ownerTeamId: true } }))
+                    .toEqual({ accountId: account.id, ownerTeamId: null });
+                await prepared.apply();
+            });
+        } finally {
+            if (previous === undefined) delete process.env[setting];
+            else process.env[setting] = previous;
+        }
+
+        const after = await db.artifact.findUniqueOrThrow({ where: { id: artifactId }, include: { grants: true, revisions: true } });
+        expect(after).toMatchObject({ accountId: null, ownerTeamId: team.id, teamEncryptionMode: 'plain', kind,
+            dataEncryptionKey, headerVersion: 4, bodyVersion: 3, seq: 9, updatedAt: before.updatedAt,
+            lastUpdateOperation: before.lastUpdateOperation, grants: before.grants });
+        expect(after.revisions).toMatchObject([{ bodyVersion: 1, createdAt: before.revisions[0]?.createdAt }]);
+        const check = (field: 'header' | 'body' | 'provenance', content: Uint8Array, expected: Uint8Array) => {
+            const input = { artifactId, dataEncryptionKey, mode: 'plain' as const, field, content };
+            expect(openArtifactStoredContentBytes({ ...input, owner: { kind: 'team', teamId: team.id } })).toEqual(expected);
+            expect(openArtifactStoredContentBytes({ ...input, accountId: account.id })).toBeNull();
+        };
+        check('header', after.header, header);
+        check('body', after.body, head);
+        check('provenance', after.provenance!, provenance(3));
+        check('body', after.revisions[0]!.body, history);
+        check('provenance', after.revisions[0]!.provenance!, provenance(1));
+    });
+
+    it('lets the owning Team manager update hosted Plain Deployment content', async () => {
+        const manager = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const editor = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Deployment custodians', memberships: { create: [
+            { accountId: manager.id, role: 'owner' }, { accountId: editor.id, role: 'member' },
+        ] } } });
+        const artifactId = crypto.randomUUID();
+        const owner = { kind: 'team' as const, teamId: team.id };
+        const dataEncryptionKey = privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER);
+        const plain = (value: object) => privacyKit.decodeBase64(encodePlainArtifactStoredContent(value));
+        const store = (field: 'header' | 'body', content: Uint8Array) => storePlainArtifactDbBytes({ owner, artifactId, field, content })!;
+        await db.artifact.create({ data: { id: artifactId, ownerTeamId: team.id, teamEncryptionMode: 'plain', dataEncryptionKey,
+            kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
+            header: store('header', plain({ kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Environment' })),
+            body: store('body', plain({ body: 'first' })),
+            grants: { create: { principalKind: 'account', accountId: editor.id, accessLevel: 'edit' } },
+        } });
+        const content = plain({ body: 'next' });
+        const update = (actorUserId: string) => inTx(tx => updateArtifactTx(tx, {
+            actorUserId, artifactId, hostedDeploymentContent: true, body: { bytes: content, expectedVersion: 0 },
+        }));
+        expect(await update(editor.id)).toEqual({ ok: false, error: 'invalid-params' });
+        expect(await update(manager.id)).toMatchObject({ ok: true, didWrite: true });
+        const stored = await db.artifact.findUniqueOrThrow({ where: { id: artifactId } });
+        expect(stored.bodyVersion).toBe(1);
+        expect(openArtifactStoredContentBytes({ owner, artifactId, mode: 'plain', dataEncryptionKey, field: 'body', content: stored.body }))
+            .toEqual(content);
     });
 
     it("opens an editor's first private save details for another reader who already holds the item's key", async () => {

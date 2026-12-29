@@ -436,6 +436,52 @@ describe("registerAccountErasureRoute", () => {
         expect(await db.account.findUnique({ where: { id: "impact-owner" }, select: { status: true } })).toEqual({ status: "active" });
     });
 
+    it("discloses a live Team Environment losing the departing Account's computer only to opted-in preview readers", async () => {
+        const departing = await createAccount("team-computer-owner");
+        const survivor = await createAccount("team-owner");
+        const computer = await db.machine.create({ data: { id: "team-computer", accountId: departing.id, metadata: "{}" } });
+        const team = await db.team.create({ data: { name: "Team", memberships: { create: [
+            { accountId: survivor.id, role: "owner" }, { accountId: departing.id, role: "admin" },
+        ] } } });
+        const source = await db.projectSource.create({ data: {
+            id: "team-source", createdByAccountId: survivor.id, name: "Docs", attachments: [],
+            owner: { kind: "team", teamId: team.id }, audience: [],
+        } });
+        const artifact = await db.artifact.create({ data: { id: "team-environment-content", accountId: survivor.id,
+            header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array() } });
+        const content = { contentArtifactId: artifact.id, contentHeaderVersion: 3, contentBodyVersion: 2 };
+        const environment = await db.deploymentEnvironment.create({ data: {
+            projectSourceId: source.id, createdByAccountId: survivor.id, controllerMachineId: computer.id,
+            protection: "production", purpose: "standard", deployerMode: "members", ...content,
+        } });
+
+        await withAuthenticatedTestApp(app => registerAccountErasureRoute(app), async app => {
+            const preview = async (query: string) => {
+                const response = await app.inject({ method: "GET", url: `${ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1}${query}`,
+                    headers: { "x-test-user-id": departing.id } });
+                expect(response.statusCode, response.body).toBe(200);
+                return AccountErasurePreviewResponseV1Schema.parse(response.json());
+            };
+            const v1 = "?detail=shared-environments-v1";
+            expect(await preview("")).not.toHaveProperty("teamEnvironmentsLosingOwnComputer");
+            expect(await preview(v1)).not.toHaveProperty("teamEnvironmentsLosingOwnComputer");
+            expect(await preview(`${v1}&teamComputerLoss=v1`)).toMatchObject({
+                sharedEnvironmentsUnavailable: false,
+                erasureBlocked: false,
+                teamEnvironmentsLosingOwnComputer: [
+                    { environmentId: environment.id, projectName: source.name, environmentContent: content },
+                ],
+            });
+            await db.teamMembership.delete({ where: { teamId_accountId: { teamId: team.id, accountId: departing.id } } });
+            expect(await preview(`${v1}&teamComputerLoss=v1`)).toMatchObject({
+                erasureBlocked: false,
+                teamEnvironmentsLosingOwnComputer: [
+                    { environmentId: environment.id, projectName: "", environmentContent: null },
+                ],
+            });
+        });
+    });
+
     it("rejects malformed confirmation before deleting the Account or disconnecting sockets", async () => {
         await createAccount("malformed");
         await withAccountSocket("malformed", async disconnect => {

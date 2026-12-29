@@ -8819,6 +8819,8 @@ const es: typeof en = {
       `Perderán el acceso ${names}${remaining ? ` (+${remaining})` : ''}.`,
     erasureSharedEnvironmentsMore: ({ count }: { count: number }) => `${count} entornos compartidos más se eliminarán.`,
     erasureSharedDetailsUnavailable: "No se pudieron comprobar todos los entornos compartidos. Aún puedes eliminar tu cuenta.",
+    erasureTeamEnvironmentComputerLoss: ({ name }: { name: string }) => name
+        ? `El entorno del equipo «${name}» perderá la conexión con tu ordenador.` : "Un entorno de equipo perderá la conexión con tu ordenador.",
     erasureReviewUnavailableTitle: "No se pudo comprobar qué se eliminará",
     erasureReviewUnavailable: "No se pudo comprobar qué entornos compartidos se eliminarían. Inténtalo de nuevo.",
     erasureDeploymentTarget: ({ name,platform }: { name: string; platform: string }) => `${name} se ejecuta en ${platform}.`,

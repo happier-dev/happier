@@ -4618,6 +4618,35 @@ describe('Project deployments page', () => {
     } finally { await act(async () => { controller.retire(); }); }
   });
 
+  it('opens controller settings before replacing a withdrawn runtime when both placements are missing', async () => {
+    const base = environmentDetailForHome();
+    const detail = {
+      ...base,
+      environment: { ...base.environment, controllerMachineId: null },
+      targetLinks: base.targetLinks.map(row => ({ ...row, targetLink: { ...row.targetLink, machines: [], members: [] } })),
+    };
+    const { controller } = controllerFor({ detail });
+    const { ModalProvider } = await import('@/modal');
+    const lifetime = { scope: { serverId: scope.serverId, accountId: scope.accountId }, isCurrent: () => true,
+      onRetire: () => ({ dispose: () => {} }) };
+    const link = vi.fn();
+    const screen = await renderScreen(
+      <ModalProvider>
+        <DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id} demand={shown}
+          accountId={scope.accountId} serverId={scope.serverId} phone={false} deploy={null} review={noReview}
+          lifetime={lifetime} disposition={{ deleteEnvironment: vi.fn(), unlink: vi.fn(), teardown: vi.fn(), link, setBindings: vi.fn() }}
+          environmentActions={{ setController: vi.fn() } as never} onOpenReceipt={() => {}} />
+      </ModalProvider>,
+    );
+    try {
+      await waitForContent(screen, 'project-deployments.environment.unavailable.noTarget.action');
+      await screen.pressByTestIdAsync('project-deployments.environment.unavailable.noTarget.action');
+      await waitForContent(screen, 'project-deployments.environment.settings.controller.machine');
+      expect(screen.findByTestId('project-deployments.link')).toBeNull();
+      expect(link).not.toHaveBeenCalled();
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
   it.each([['upload', false], [undefined, false], ['upload', true]] as const)(
     'reopens a protected platform method before Send (recorded=%s, Pages=%s)', async (recorded, pages) => {
     const { ArtifactReadBatchHttpInputV1Schema } = await import('@happier-dev/protocol/artifacts/artifactAccessV1');

@@ -1,4 +1,5 @@
-import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, ACCOUNT_ERASURE_SHARED_ENVIRONMENTS_DETAIL_V1, AccountErasurePreviewResponseV1Schema,
+import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, ACCOUNT_ERASURE_SHARED_ENVIRONMENTS_DETAIL_V1, ACCOUNT_ERASURE_TEAM_COMPUTER_LOSS_DETAIL_V1,
+    AccountErasurePreviewResponseV1Schema,
     openAccountErasureReviewV1, type OpenedAccountErasureReviewV1 } from '@happier-dev/protocol/auth/accountErasureReview';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
@@ -32,9 +33,11 @@ export function createUiAccountErasureReviewReader(
         };
         try {
             account.assertCurrent();
-            const response = await account.request(
-                `${ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1}?detail=${ACCOUNT_ERASURE_SHARED_ENVIRONMENTS_DETAIL_V1}`, { signal },
-            );
+            const query = new URLSearchParams({
+                detail: ACCOUNT_ERASURE_SHARED_ENVIRONMENTS_DETAIL_V1,
+                teamComputerLoss: ACCOUNT_ERASURE_TEAM_COMPUTER_LOSS_DETAIL_V1,
+            });
+            const response = await account.request(`${ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1}?${query}`, { signal });
             const preview = response.ok && AccountErasurePreviewResponseV1Schema.safeParse(await response.json());
             if (!preview || !preview.success) {
                 signal?.throwIfAborted();

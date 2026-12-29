@@ -819,6 +819,15 @@ const emptyTeam = {
     identityProviderInstances: { none: {} }, identityConnections: { none: {} }, directorySources: { none: {} },
 };
 
+async function readTeamsBecomingEmptyInTx(tx: Tx, accountId: string): Promise<ReadonlySet<string>> {
+    const candidates = await tx.team.findMany({ where: { ...emptyTeam, memberships: {
+        some: { accountId }, none: { accountId: { not: accountId } },
+    } }, select: { id: true } });
+    const ending = new Set<string>();
+    for (const { id } of candidates) if (!await teamHasStandingProviderComputersInTx(tx, [id])) ending.add(id);
+    return ending;
+}
+
 async function endEmptyTeamInTx(tx: Tx, id: string): Promise<void> {
     if (await teamHasStandingProviderComputersInTx(tx, [id])) return;
     if ((await tx.team.deleteMany({ where: { id, ...emptyTeam } })).count !== 1) return;
@@ -890,6 +899,7 @@ export async function readManualAccountManagedResourceDependenciesInTx(tx: Tx, a
 /** The read-only deterministic refusal checks used by both preview and retirement. */
 export async function readAccountErasureBlockingPreconditionInTx(
     tx: Tx, accountId: string, fence: 'read' | 'account-mutation' = 'read', previewSharedEnvironments?: SharedEnvironmentPreview,
+    previewTeamComputerLoss = false,
 ) {
     const ownership = await assertHomeOwnershipSurvivesTransitionInTx(tx, {
         targetAccountId: accountId, removesAccount: true,
@@ -902,13 +912,16 @@ export async function readAccountErasureBlockingPreconditionInTx(
     const custodyRefusal = await readTeamArtifactCustodyRefusalInTx(tx, { accountId, fence, accountEnds: true });
     if (custodyRefusal) return { status: 'rejected' as const, code: custodyRefusal.error, items: custodyRefusal.items };
     const deploymentCleanup = await purgeRetiredAccountDeploymentGraphInTx(tx, {
-        accountId, preflight: true, endingTeamIds: new Set(teamOwnership.soleOwnerTeams?.map(team => team.id)),
-        previewSharedEnvironments,
+        accountId, preflight: true, endingTeamIds: await readTeamsBecomingEmptyInTx(tx, accountId),
+        previewSharedEnvironments, previewTeamComputerLoss,
     });
     if (deploymentCleanup.status === "rejected") return deploymentCleanup;
     return { status: "ok" as const, soleOwnerTeams: teamOwnership.soleOwnerTeams ?? [],
         retiringEnvironmentControllerIds: deploymentCleanup.retiringEnvironmentControllerIds,
-        deploymentContentSourceIds: [...deploymentCleanup.retiringSetups.keys(), ...deploymentCleanup.retiringDefaults.keys()],
+        deploymentContentSourceIds: [...new Set([...deploymentCleanup.retiringSetups.keys(), ...deploymentCleanup.retiringDefaults.keys(),
+            ...deploymentCleanup.changedTeamSourceIds])],
+        applyPlainArtifactTransfers: deploymentCleanup.applyPlainArtifactTransfers,
+        teamEnvironmentsLosingOwnComputer: deploymentCleanup.teamEnvironmentsLosingOwnComputer,
         remainingDeployments: deploymentCleanup.remainingDeployments, sharedEnvironments: deploymentCleanup.sharedEnvironments };
 }
 
@@ -1020,6 +1033,8 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
                 ? { status: "rejected" as const, code: "home_owner_transfer_required" as const }
                 : { status: "already-deleted" as const };
         }
+        // Transfer retained content before any Account blob inventory can claim it.
+        await precondition.applyPlainArtifactTransfers();
         await withdrawHostedEscrowArmsInTx(tx, input.accountId, input.now ?? new Date());
         for (const team of precondition.soleOwnerTeams) {
             await enqueueEndingTeamBillingInTx(tx, team, process.env);
@@ -1163,7 +1178,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
             || !coversAccountErasureBlobLocators(currentLocators, capturedLocators)) {
             return stopped({ status: "disabled_pending_completion" });
         }
-        return { status: "admitted" as const, erasureScope, currentLocators, endingTeamIds: new Set(teamOwnership.soleOwnerTeams?.map(team => team.id)) };
+        return { status: "admitted" as const, erasureScope, currentLocators, endingTeamIds: await readTeamsBecomingEmptyInTx(tx, input.accountId) };
     };
     const stepFailed = (step: string) => (error: unknown) => {
         // Phase A already committed credential revocation, and each step is one

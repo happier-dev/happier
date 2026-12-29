@@ -50,7 +50,7 @@ import { HappyError } from '@/utils/errors/errors';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { domainHealthObserver, environmentCollectionHealthObserver, environmentHealthObserver } from './observeEnvironmentHealth';
 import { projectDeploymentReceiptHistoryPageV1, projectDeploymentReceiptUrlFactsV1, projectDeploymentReceiptSourceFactsV1,
-    deploymentDataTargetOperands, readDeploymentDatabaseRuntimeNameV1, selectDeploymentRuntimeTargetLinkV1, selectDeploymentSingleDataMachineV1, isDeploymentDatabaseMoveCandidateV1 } from '@happier-dev/deployments';
+    deploymentDataTargetOperands, hasDeploymentRuntimeTargetPlacementV1, readDeploymentDatabaseRuntimeNameV1, selectDeploymentRuntimeTargetLinkV1, selectDeploymentSingleDataMachineV1, isDeploymentDatabaseMoveCandidateV1 } from '@happier-dev/deployments';
 import { DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, DEPLOYMENT_DOMAIN_LIST_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readDeploymentDomainServingUrlV1, selectPublicTelemetryCollectorDomainV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import { isOwnServerPreviewTargetV1, isReadyDeploymentPreviewDomainV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
@@ -1293,10 +1293,13 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                         if (!currentReceiptContent.ok) coverage = 'partial';
                     } else coverage = 'partial';
                 } else if (current) currentDeployment = current.receipt;
-                const runtimeTargetLink = runtimeByEnvironment.get(environment.id) ?? null;
+                const selectedLink = runtimeByEnvironment.get(environment.id);
+                const runtimePlacementKnown = page.runtimeTargetLinks !== undefined
+                    && (selectedLink !== undefined || environment.runtimeTargetLinkId === undefined);
+                const runtimeTargetLink = selectedLink && hasDeploymentRuntimeTargetPlacementV1(selectedLink) ? selectedLink : null;
                 const managedDataTargetLink = managedDataEnvironments.get(environment.id);
                 let liveAddress: string | null | undefined;
-                if (addressMetadata && (runtimeTargetLink || environment.runtimeTargetLinkId === undefined)) {
+                if (addressMetadata && runtimePlacementKnown) {
                     if (!runtimeTargetLink?.activeDeploymentId) liveAddress = null;
                     else {
                         const active = servingById.get(runtimeTargetLink.activeDeploymentId);
@@ -1361,7 +1364,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                     liveVersionTitle: currentDeployment && runtimeTargetLink?.activeDeploymentId === currentDeployment.id
                         ? currentDeployment.title ?? null : null,
                     ...(liveAddress === undefined ? {} : { liveAddress }),
-                    ...(page.runtimeTargetLinks === undefined ? {} : { runtimeTargetLink }),
+                    ...(runtimePlacementKnown ? { runtimeTargetLink } : {}),
                     currentDeployment });
             }
             if (databaseMoveChecks.length > 0) {

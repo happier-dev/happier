@@ -8933,6 +8933,8 @@ const de: typeof en = {
       `${names}${remaining ? ` (+${remaining})` : ''} verlieren den Zugriff.`,
     erasureSharedEnvironmentsMore: ({ count }: { count: number }) => `${count} weitere geteilte Umgebungen werden gelöscht.`,
     erasureSharedDetailsUnavailable: "Es konnten nicht alle geteilten Umgebungen geprüft werden. Du kannst dein Konto trotzdem löschen.",
+    erasureTeamEnvironmentComputerLoss: ({ name }: { name: string }) => name
+        ? `Die Team-Umgebung „${name}“ verliert die Verbindung zu deinem Computer.` : "Eine Team-Umgebung verliert die Verbindung zu deinem Computer.",
     erasureReviewUnavailableTitle: "Es ließ sich nicht prüfen, was gelöscht wird",
     erasureReviewUnavailable: "Es ließ sich nicht prüfen, welche geteilten Umgebungen gelöscht würden. Versuche es erneut.",
     erasureDeploymentTarget: ({ name, platform }: { name: string; platform: string }) => `${name} läuft auf ${platform}.`,

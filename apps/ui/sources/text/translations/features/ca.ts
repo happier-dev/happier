@@ -8924,6 +8924,8 @@ const ca: typeof en = {
       `Perdran l’accés ${names}${remaining ? ` (+${remaining})` : ''}.`,
     erasureSharedEnvironmentsMore: ({ count }: { count: number }) => `${count} altres entorns compartits se suprimiran.`,
     erasureSharedDetailsUnavailable: "No s’han pogut comprovar tots els entorns compartits. Encara pots suprimir el teu compte.",
+    erasureTeamEnvironmentComputerLoss: ({ name }: { name: string }) => name
+        ? `L’entorn d’equip «${name}» perdrà la connexió amb el teu ordinador.` : "Un entorn d’equip perdrà la connexió amb el teu ordinador.",
     erasureReviewUnavailableTitle: "No s’ha pogut comprovar què se suprimirà",
     erasureReviewUnavailable: "No s’ha pogut comprovar quins entorns compartits se suprimirien. Torna-ho a provar.",
     erasureDeploymentTarget: ({ name, platform }: { name: string; platform: string }) => `${name} s’executa a ${platform}.`,

@@ -8948,6 +8948,8 @@ const pl: typeof en = {
       `${names}${remaining ? ` (+${remaining})` : ''} utracą dostęp.`,
     erasureSharedEnvironmentsMore: ({ count }: { count: number }) => `Liczba pozostałych współdzielonych środowisk do usunięcia: ${count}.`,
     erasureSharedDetailsUnavailable: "Nie udało się sprawdzić wszystkich współdzielonych środowisk. Nadal możesz usunąć konto.",
+    erasureTeamEnvironmentComputerLoss: ({ name }: { name: string }) => name
+        ? `Środowisko zespołu „${name}” utraci połączenie z twoim komputerem.` : "Środowisko zespołu utraci połączenie z twoim komputerem.",
     erasureReviewUnavailableTitle: "Nie udało się sprawdzić, co zostanie usunięte",
     erasureReviewUnavailable: "Nie udało się sprawdzić, które współdzielone środowiska zostaną usunięte. Spróbuj ponownie.",
     erasureDeploymentTarget: ({ name, platform }: { name: string; platform: string }) => `${name} działa na ${platform}.`,

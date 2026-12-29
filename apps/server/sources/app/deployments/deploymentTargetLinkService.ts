@@ -496,6 +496,7 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
         : null;
     const predecessorForLineage = previous ?? unlinkedPredecessor;
     const predecessorArtifactId = predecessorForLineage?.contentArtifactId;
+    const retainsRuntimePlacement = retainsOwnServer && previous.machines.length > 0;
     const content = 'hostedProvider' in input
         ? await createHostedDeploymentStoredContentInTx(tx, actorAccountId, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
             input.hostedProvider.v, input.title ?? input.targetId, input.environmentId)
@@ -510,10 +511,10 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
             machineId: input.machineId, installationId: input.installationId }
             : { sourceKind: 'host', hostTargetId: input.targetId }),
         targetKind: plugin ? input.targetKind! : 'ownServer',
-        state: retainsOwnServer ? previous.state : input.provisioned ? 'provisioned' : 'configured',
+        state: retainsRuntimePlacement ? previous.state : input.provisioned ? 'provisioned' : 'configured',
         createdByAccountId: actorAccountId, ...content,
         ...(predecessorForLineage ? { predecessorTargetLinkId: predecessorForLineage.id,
-            ...(retainsOwnServer && previous ? { activeDeploymentId: previous.activeDeploymentId } : {}) } : {}),
+            ...(retainsRuntimePlacement ? { activeDeploymentId: previous.activeDeploymentId } : {}) } : {}),
         machines: { create: input.machines.map((machine, position) => ({ ...machine, position,
             state: previous?.machines.find(member => member.machineId === machine.machineId && member.installationId === machine.installationId)?.state ?? 'joining' })) },
     } });

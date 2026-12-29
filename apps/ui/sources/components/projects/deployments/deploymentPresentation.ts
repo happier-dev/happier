@@ -510,12 +510,10 @@ export function deploymentEnvironmentRowState(item: EnvironmentHealthPresentatio
  * or belong to an earlier link, so it answers only while the link wasn't read.
  */
 export function deploymentEnvironmentRunsVersion(item: Readonly<{
-  environment: Pick<DeploymentEnvironmentHeaderV1, 'runtimeTargetLinkId'>;
   currentDeployment?: Pick<DeploymentReceiptHeaderV1, 'state'> | null;
   runtimeTargetLink?: Pick<DeploymentTargetLinkHeaderV1, 'activeDeploymentId'> | null;
 }>): boolean {
-  if (item.runtimeTargetLink) return item.runtimeTargetLink.activeDeploymentId !== undefined;
-  if (item.runtimeTargetLink === null && !item.environment.runtimeTargetLinkId) return false;
+  if (item.runtimeTargetLink !== undefined) return item.runtimeTargetLink?.activeDeploymentId !== undefined;
   return Boolean(item.currentDeployment);
 }
 

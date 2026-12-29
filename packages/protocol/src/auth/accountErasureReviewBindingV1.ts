@@ -43,6 +43,7 @@ export type AccountErasureReviewV1 = z.infer<typeof AccountErasureReviewV1Schema
 export const AccountErasureSharedEnvironmentReviewV1Schema = lazyZodSchema(() => z.strictObject({
   unavailable: z.boolean(),
   environments: z.array(z.strictObject({ environmentId: DeploymentIdentifierV1Schema, ...accountErasureSharedEnvironmentDetailFieldsV1 })),
+  teamEnvironmentsLosingOwnComputer: z.optional(z.array(z.string())),
 }));
 export type OpenedAccountErasureReviewV1 = AccountErasureReviewV1 & {
   sharedEnvironmentDetails?: z.infer<typeof AccountErasureSharedEnvironmentReviewV1Schema>;

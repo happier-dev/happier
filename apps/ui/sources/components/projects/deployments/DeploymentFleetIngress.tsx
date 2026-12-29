@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { DeploymentDomainReadItemV1, DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
+import { selectDeploymentEnvironmentIngressV1, type DeploymentDomainReadItemV1, type DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
 import type { DeploymentIngressV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { SessionMachineField } from '@/components/sessions/new/placement/SessionPlacementChips';
 import { Item } from '@/components/ui/lists/Item';
@@ -34,15 +34,15 @@ type FleetIngressProps = Readonly<{
 }>;
 
 export function DeploymentFleetIngress(props: FleetIngressProps) {
-  if (props.draft) return <FleetIngressChoice {...props} />;
+  if (props.draft) return <FleetIngressChoice {...props} ingress={props.draft.value} />;
   if (props.detail.runtimeTargetLink?.targetKind !== 'ownServer') return null;
+  const ingress = selectDeploymentEnvironmentIngressV1(props.detail.environment, props.detail.content?.ingress);
   // One Machine behind a Tunnel (the common case) has no ingress to choose, only how many connectors it runs.
   if (props.detail.runtimeTargetLink.machines.length < 2) {
-    return props.editing && props.detail.content?.ingress?.kind === 'cloudflareTunnel'
-      ? <TunnelConnectorsSetting detail={props.detail} editing={props.editing} machineName={props.machineName} /> : null;
+    return props.editing && ingress?.kind === 'cloudflareTunnel'
+      ? <TunnelConnectorsSetting detail={props.detail} editing={props.editing} machineName={props.machineName} ingress={ingress} /> : null;
   }
-  if (props.editing) return <FleetIngressChoice {...props} editing={props.editing} />;
-  const ingress = props.detail.content?.ingress;
+  if (props.editing) return <FleetIngressChoice {...props} editing={props.editing} ingress={ingress} />;
   return <Item testID={id} title={t('projects.deployments.settingsSections.fleetIngressTitle')}
     subtitle={ingress?.kind === 'cloudflareTunnel' ? t('projects.deployments.settingsSections.fleetIngressTunnelBody')
       : ingress?.kind === 'edgeCaddy' ? t('projects.deployments.settingsSections.fleetIngressEdgeBody')
@@ -52,7 +52,7 @@ export function DeploymentFleetIngress(props: FleetIngressProps) {
     mode="info" />;
 }
 
-function FleetIngressChoice(props: FleetIngressProps) {
+function FleetIngressChoice(props: FleetIngressProps & Readonly<{ ingress: DeploymentIngressV1 | undefined }>) {
   const serverId = props.draft?.serverId ?? props.editing!.serverId;
   const accountId = props.draft?.accountId ?? null;
   useOfflineMachineDaemonStateDemand(serverId);
@@ -65,7 +65,7 @@ function FleetIngressChoice(props: FleetIngressProps) {
     return hasActiveFleetTunnelAccounts(tunnelAccounts, state.profile.connectedAccountsV4 ?? []);
   }, CLOUDFLARE_PROFILE_KEYS);
   const change = useDeploymentChangePress(props.editing?.review ?? null, props.editing?.onChanged ?? noop);
-  const ingress = props.draft ? props.draft.value : props.detail.content?.ingress;
+  const { ingress } = props;
   // An edge runs on a Machine with an installation; the tunnel needs none, so it leads the Machine picker.
   const edgeMachines = React.useMemo(() => (machines ?? []).filter(machine => machine.installationId), [machines]);
   const suggestedMachineId = React.useMemo(() => suggestFleetEdgeMachineId(machines ?? [],
@@ -144,13 +144,12 @@ function TunnelConnectorsSetting(props: Readonly<{
   detail: DeploymentEnvironmentReadDetailV1;
   editing: DeploymentEnvironmentEditing;
   machineName: (machineId: string) => string;
+  ingress: Extract<DeploymentIngressV1, { kind: 'cloudflareTunnel' }>;
 }>) {
   const change = useDeploymentChangePress(props.editing.review, props.editing.onChanged);
-  const ingress = props.detail.content?.ingress;
-  if (ingress?.kind !== 'cloudflareTunnel') return null;
   const { controllerMachineId } = props.detail.environment;
   return <>
-    <TunnelConnectorsChoice ingress={ingress} disabled={change.running} onChoose={value => {
+    <TunnelConnectorsChoice ingress={props.ingress} disabled={change.running} onChoose={value => {
       if (!change.running) void change.press(() => props.editing.actions.updateEnvironment(props.detail.environment, { ingress: value }));
     }} />
     {change.outcome ? <DeployOutcomeBanner controller={change.banner}

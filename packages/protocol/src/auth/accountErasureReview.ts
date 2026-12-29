@@ -1,6 +1,7 @@
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '../artifacts/deploymentArtifactKindsV1.js';
 import { DeploymentArtifactContentReferenceV1Schema, hasDeploymentArtifactContentV1, readDeploymentArtifactHeaderV1,
   RetainedDeploymentArtifactContentReferenceV1Schema, type RetainedDeploymentArtifactContentReferenceV1, type OpenedDeploymentArtifactV1 } from '../deployments/deploymentArtifactContentReferenceV1.js';
+import { DeploymentIdentifierV1Schema } from '../deployments/deploymentIdentifiersV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ManagedResourceDependencyV1Schema } from '../machines/managed/managedResourceDependencyV1.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -13,7 +14,11 @@ export { ACCOUNT_ERASURE_REVIEW_UNAVAILABLE_CODE, AccountErasureReviewV1Schema, 
 
 export const ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1 = '/v1/auth/account/delete/preview' as const;
 export const ACCOUNT_ERASURE_SHARED_ENVIRONMENTS_DETAIL_V1 = 'shared-environments-v1' as const;
-export const AccountErasurePreviewQueryV1Schema = lazyZodSchema(() => z.object({ detail: z.optional(z.string()) }));
+export const ACCOUNT_ERASURE_TEAM_COMPUTER_LOSS_DETAIL_V1 = 'v1' as const;
+export const AccountErasurePreviewQueryV1Schema = lazyZodSchema(() => z.object({
+  detail: z.optional(z.string()),
+  teamComputerLoss: z.optional(z.string()),
+}));
 
 /** The Home provides scope and counts. The owner opens Environment names via their Artifact keys. */
 export const AccountErasurePreviewResponseV1Schema = lazyZodSchema(() => z.strictObject({
@@ -27,6 +32,11 @@ export const AccountErasurePreviewResponseV1Schema = lazyZodSchema(() => z.stric
     /** The Home already stores Project names in plain text; the titles below stay in their Artifacts. */
     projectName: z.string(),
     environmentContent: DeploymentArtifactContentReferenceV1Schema, targetContent: RetainedDeploymentArtifactContentReferenceV1Schema }))),
+  teamEnvironmentsLosingOwnComputer: z.optional(z.array(z.strictObject({
+    environmentId: DeploymentIdentifierV1Schema,
+    projectName: z.string(),
+    environmentContent: z.nullable(RetainedDeploymentArtifactContentReferenceV1Schema),
+  }))),
 }));
 export type AccountErasurePreviewResponseV1 = z.infer<typeof AccountErasurePreviewResponseV1Schema>;
 
@@ -34,11 +44,13 @@ export async function openAccountErasureReviewV1(preview: AccountErasurePreviewR
   readHeaders: (ids: readonly string[]) => Promise<readonly OpenedDeploymentArtifactV1[]>,
 ): Promise<OpenedAccountErasureReviewV1 | ReturnType<typeof accountErasureReviewUnavailable>> {
   const remaining = preview.remainingDeployments ?? [];
-  const ids = [...new Set([...preview.sharedEnvironments, ...remaining.flatMap(row => [row.environmentContent, row.targetContent])]
-    .filter(hasDeploymentArtifactContentV1).map(content => content.contentArtifactId))];
+  const teamComputerLoss = preview.teamEnvironmentsLosingOwnComputer ?? [];
+  const contents = [...preview.sharedEnvironments, ...remaining.flatMap(row => [row.environmentContent, row.targetContent]),
+    ...teamComputerLoss.flatMap(({ environmentContent }) => environmentContent ? [environmentContent] : [])];
+  const ids = [...new Set(contents.filter(hasDeploymentArtifactContentV1).map(content => content.contentArtifactId))];
   const headers = new Map((ids.length ? await readHeaders(ids) : []).map(artifact => [artifact.artifactId, artifact]));
-  const readTitle = (content: RetainedDeploymentArtifactContentReferenceV1, kind: string) => {
-    if (!hasDeploymentArtifactContentV1(content)) return '';
+  const readTitle = (content: RetainedDeploymentArtifactContentReferenceV1 | null, kind: string) => {
+    if (!content || !hasDeploymentArtifactContentV1(content)) return '';
     const opened = readDeploymentArtifactHeaderV1(content, headers.get(content.contentArtifactId) ?? null, kind);
     return opened.ok ? opened.title.trim() : '';
   };
@@ -57,11 +69,18 @@ export async function openAccountErasureReviewV1(preview: AccountErasurePreviewR
     if (projectName !== undefined || memberNames) details.push({ environmentId, projectName, memberNames });
   }
   // Environments are "Production" by default, so the Project leads and a target adds its title only when it differs.
+  const displayName = (...titles: string[]) => [...new Set(titles.filter(Boolean))].join(' · ');
   const remainingDeployments = remaining.map(({ projectName, environmentContent, targetContent, ...row }) => ({ ...row,
-    name: [...new Set([projectName.trim(), readTitle(environmentContent, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1),
-      readTitle(targetContent, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1)])].filter(Boolean).join(' · ') }));
-  return { sharedEnvironments, ...(sharedEnvironmentsUnavailable !== undefined
-    ? { sharedEnvironmentDetails: { unavailable: sharedEnvironmentsUnavailable, environments: details } } : {}),
+    name: displayName(projectName.trim(), readTitle(environmentContent, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1),
+      readTitle(targetContent, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1)) }));
+  const teamEnvironmentsLosingOwnComputer = teamComputerLoss.map(({ projectName, environmentContent }) =>
+    displayName(projectName.trim(), readTitle(environmentContent, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1)));
+  return { sharedEnvironments, ...(sharedEnvironmentsUnavailable !== undefined || teamEnvironmentsLosingOwnComputer.length
+    ? { sharedEnvironmentDetails: {
+      unavailable: sharedEnvironmentsUnavailable ?? false,
+      environments: details,
+      ...(teamEnvironmentsLosingOwnComputer.length ? { teamEnvironmentsLosingOwnComputer } : {}),
+    } } : {}),
     ...(preview.storeCancellations ? { storeCancellations: preview.storeCancellations } : {}),
     ...(remainingDeployments.length ? { remainingDeployments } : {}) };
 }

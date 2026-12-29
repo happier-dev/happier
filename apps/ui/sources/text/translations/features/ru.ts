@@ -8956,6 +8956,8 @@ const ru: typeof en = {
       `${names}${remaining ? ` (+${remaining})` : ''} потеряют доступ.`,
     erasureSharedEnvironmentsMore: ({ count }: { count: number }) => `Будут удалены и другие общие окружения (${count}).`,
     erasureSharedDetailsUnavailable: "Не удалось проверить все общие окружения. Вы всё равно можете удалить аккаунт.",
+    erasureTeamEnvironmentComputerLoss: ({ name }: { name: string }) => name
+        ? `Окружение команды «${name}» потеряет связь с вашим компьютером.` : "Одно из окружений команды потеряет связь с вашим компьютером.",
     erasureReviewUnavailableTitle: "Не удалось проверить, что будет удалено",
     erasureReviewUnavailable: "Не удалось проверить, какие общие окружения будут удалены. Попробуйте ещё раз.",
     erasureDeploymentTarget: ({ name, platform }: { name: string; platform: string }) => `${name} работает на ${platform}.`,

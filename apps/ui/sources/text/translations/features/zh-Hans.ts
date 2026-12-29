@@ -8821,6 +8821,8 @@ const zhHans: typeof en = {
       `${names}${remaining ? ` + ${remaining}` : ''}将失去访问权限。`,
     erasureSharedEnvironmentsMore: ({ count }: { count: number }) => `另有${count}个共享环境也将被删除。`,
     erasureSharedDetailsUnavailable: "无法检查所有共享环境。你仍然可以删除账号。",
+    erasureTeamEnvironmentComputerLoss: ({ name }: { name: string }) => name
+        ? `团队环境「${name}」将断开与你的电脑的连接。` : "有一个团队环境将断开与你的电脑的连接。",
     erasureReviewUnavailableTitle: "无法检查将删除的内容",
     erasureReviewUnavailable: "无法检查将删除哪些共享环境。请重试。",
     erasureDeploymentTarget: ({ name,platform }: { name: string; platform: string }) => `${name} 在 ${platform} 上运行。`,

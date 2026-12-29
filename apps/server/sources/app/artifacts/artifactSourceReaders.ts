@@ -8,10 +8,10 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { isProjectSourceContentStoredKind, projectSourceContentTeamCustodyLevels,
     readProjectSourceContentReferencesInTx, projectSourceDirectContentReference, isProjectSourceDirectContentKind, projectSourceDirectContentStoredKinds,
     mayPublishProjectSourceDirectArtifact } from '@/app/projects/sources/projectSourceContentReferences';
-import { resolveResourceGrantAudienceFromFacts, resourceGrantRelationsSelect } from '@/app/teams/resourceGrantAccess';
+import { resolveResourceGrantContributedAudienceLevelsFromFacts, resourceGrantRelationsSelect } from '@/app/teams/resourceGrantAccess';
 import { artifactVisibleWhere } from './artifactClassification';
 import { isHostedDeploymentArtifactStoredKind, isPlainArtifactDataKeyBytes } from './artifactStoredContent';
-import { artifactGrantFacts, resolveArtifactAccessFromFacts, withArtifactFoldersInTx, type StoredArtifactAccessFacts, type StoredArtifactAudienceFacts } from './artifactGrantStorageAdapter';
+import { artifactGrantContributionFacts, resolveArtifactAccessFromFacts, withArtifactFoldersInTx, type StoredArtifactAccessFacts, type StoredArtifactAudienceFacts } from './artifactGrantStorageAdapter';
 import type { ProjectSourceOwnerV1, ProjectSourcePublicationPatchV1, ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { ProjectSourceContentReference } from '@/app/projects/sources/projectSourceContentReferences';
 import { qualifyTeamOperationAuthenticationsInTx, resolveTeamActorContextsInTx,
@@ -195,18 +195,17 @@ async function readReceiptLinkGranteesWithEnvironmentsInTx(tx: Tx,
         id: string;
         environmentId: string;
         projectSourceId: string;
-        contentArtifact: Omit<DirectLinkArtifact, 'accountId'> & { accountId: string };
+        contentArtifact: DirectLinkArtifact;
     }> = [];
     for (const ids of portableQueryChunks({ values: [...neededDirectIds], bindingsPerValue: 1, fixedBindings: 6 })) {
         for (const row of await readDirectLinks(ids)) {
             const artifact = row.contentArtifact;
-            // Link custody is Account-owned; a Team-owned Artifact adds no Link readers.
-            if (!artifact || artifact._count.deploymentTargetLinks !== 1 || artifact.accountId === null) continue;
+            if (!artifact || artifact._count.deploymentTargetLinks !== 1) continue;
             fetchedRows.push({
                 id: row.id,
                 environmentId: row.environmentId,
                 projectSourceId: row.environment.projectSourceId,
-                contentArtifact: { ...artifact, accountId: artifact.accountId },
+                contentArtifact: artifact,
             });
         }
     }
@@ -248,12 +247,12 @@ async function readReceiptLinkGranteesWithEnvironmentsInTx(tx: Tx,
         };
         const [folder, ...ancestors] = artifact.folderPath ?? [];
         const qualifyFolder = (row: NonNullable<typeof folder>) => ({ ...row, grants: row.grants.filter(qualifies) });
-        const audience = new Set(resolveResourceGrantAudienceFromFacts(artifactGrantFacts({
+        const audience = new Set(resolveResourceGrantContributedAudienceLevelsFromFacts(artifactGrantContributionFacts({
             ...artifact,
             folderPath: folder ? [qualifyFolder(folder), ...ancestors.map(qualifyFolder)] : undefined,
             grants: grants.filter(qualifies), sourceReaderAccounts: [],
-        })));
-        audience.delete(row.contentArtifact.accountId);
+        })).keys());
+        if (row.contentArtifact.accountId) audience.delete(row.contentArtifact.accountId);
         direct.set(row.id, { environmentId: row.environmentId, audience });
     }
 
@@ -308,6 +307,7 @@ export async function hasReceiptLinkGrantInTx(tx: Tx, linkId: string, accountId:
 /** Actual Source content references confer read access only while their owning custody holds. */
 export function projectArtifactSourceReadersFromFacts<T extends Readonly<{ accountId: string }>>(input: Readonly<{
     artifact: Pick<StoredArtifactAccessFacts, 'id' | 'kind' | 'accountId'> & Readonly<{
+        ownerTeamId?: string | null;
         grants: readonly Readonly<{ principalKind: string; accountId: string | null; teamId: string | null;
             teamGroupId: string | null; accessLevel: ResourceAccessLevelV1;
             team?: Readonly<{ archivedAt: unknown }> | null }>[];
@@ -321,7 +321,7 @@ export function projectArtifactSourceReadersFromFacts<T extends Readonly<{ accou
         || artifact.kind !== reference.expectedStoredKind || !isProjectSourceContentStoredKind(artifact.kind)) return [];
     const grants = projectResourceGrantRows(artifact.grants);
     // The attachment writer admits direct content's protected parent relation.
-    const controls = isProjectSourceDirectContentKind(artifact.kind) || (owner.kind === 'team' ? grants.teamGrants.some(grant => grant.teamId === owner.teamId
+    const controls = isProjectSourceDirectContentKind(artifact.kind) || (owner.kind === 'team' ? artifact.ownerTeamId === owner.teamId || grants.teamGrants.some(grant => grant.teamId === owner.teamId
         && projectSourceContentTeamCustodyLevels(reference.expectedStoredKind).includes(grant.accessLevel)
         && grant.team.archivedAt === null)
         : owner.accountId === artifact.accountId || reference.expectedStoredKind === DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1

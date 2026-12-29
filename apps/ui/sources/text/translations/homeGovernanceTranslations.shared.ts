@@ -213,6 +213,8 @@ export const en = {
       `${names}${remaining ? ` (+${remaining})` : ''} will lose access.`,
     erasureSharedEnvironmentsMore: ({ count }: { count: number }) => `${count} more shared Environments will be deleted.`,
     erasureSharedDetailsUnavailable: "Could not check every shared Environment. You can still delete your account.",
+    erasureTeamEnvironmentComputerLoss: ({ name }: { name: string }) => name
+        ? `The Team Environment ${name} will lose its connection to your computer.` : "A Team Environment will lose its connection to your computer.",
     erasureReviewUnavailableTitle: 'Could not check what will be deleted',
     erasureReviewUnavailable: 'Could not check which shared Environments would be deleted. Try again.',
     erasureDeploymentTarget: ({ name, platform }: { name: string; platform: string }) => `${name} runs on ${platform}.`,

@@ -25,7 +25,7 @@ import { deploymentFailure, resolveDeploymentEnvironmentAdmissionInTx, projectDe
 import { DEPLOYMENT_ENVIRONMENT_HEADER_SELECT, loadDeploymentEnvironmentForReadInTx, loadDeploymentEnvironmentInTx, projectDeploymentEnvironmentHeader, readDeploymentDatabasePolicyInTx,
     readDeploymentEnvironmentRequiredSecretUsesInTx, readDeploymentPreviewTemplateEnvironmentId, readSharedDeploymentRuntimeLinksInTx } from './deploymentEnvironmentService';
 import { readEnvironmentSecretGrantCoverageInTx } from './environmentSecretGrantRepository';
-import { DEPLOYMENT_SECRET_SCOPE_PURPOSES_V1, isCurrentManagedDataLinkV1 } from '@happier-dev/deployments';
+import { DEPLOYMENT_SECRET_SCOPE_PURPOSES_V1, hasDeploymentRuntimeTargetPlacementV1, isCurrentManagedDataLinkV1 } from '@happier-dev/deployments';
 import { loadDeploymentTargetRowsInTx, projectDeploymentRuntimeReinstallMembers, projectDeploymentTargetHeader,
     readDeploymentEnvironmentMachinesInTx } from './deploymentTargetLinkService';
 import { DEPLOYMENT_MACHINE_INSTALLATION_REPLACED_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
@@ -1169,7 +1169,7 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
             const projected = projectDeploymentListRow(DeploymentTargetLinkHeaderV1Schema, () => projectDeploymentTargetHeader(link));
             if (projected) runtimeTargetLinks.push(projected);
             else coverage = 'partial';
-            if (projected && link.activeDeployment && mayReadReceipt(link.activeDeployment.targetLinkId)) {
+            if (projected && hasDeploymentRuntimeTargetPlacementV1(projected) && link.activeDeployment && mayReadReceipt(link.activeDeployment.targetLinkId)) {
                 const receipt = projectDeploymentListRow(DeploymentReceiptHeaderV1Schema, () => projectDeploymentReceiptHeader(link.activeDeployment!));
                 if (receipt) servingDeployments.push(receipt);
                 else coverage = 'partial';

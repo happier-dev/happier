@@ -8918,6 +8918,8 @@ const pt: typeof en = {
       `${names}${remaining ? ` (+${remaining})` : ''} perderão o acesso.`,
     erasureSharedEnvironmentsMore: ({ count }: { count: number }) => `${count} outros ambientes compartilhados serão excluídos.`,
     erasureSharedDetailsUnavailable: "Não foi possível verificar todos os ambientes compartilhados. Você ainda pode excluir sua conta.",
+    erasureTeamEnvironmentComputerLoss: ({ name }: { name: string }) => name
+        ? `O ambiente da equipe “${name}” perderá a conexão com seu computador.` : "Um ambiente de equipe perderá a conexão com seu computador.",
     erasureReviewUnavailableTitle: "Não foi possível verificar o que será excluído",
     erasureReviewUnavailable: "Não foi possível verificar quais ambientes compartilhados seriam excluídos. Tente novamente.",
     erasureDeploymentTarget: ({ name,platform }: { name: string; platform: string }) => `${name} roda em ${platform}.`,

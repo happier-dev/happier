@@ -89,28 +89,33 @@ when either list is shortened. The app opens Environment names from the selected
 Artifact headers on the device, including for encrypted Accounts. If the review
 cannot read the full list, the app shows a warning and the person can still
 confirm. The CLI or agent’s approval preview can still show Environment names
-and affected member counts.
+and affected member counts. The app also warns which continuing Team
+Environments lose one of the person’s computers. It shows the Project name
+when the person has access and opens the Environment title on the device when
+available.
 
 The purge deletes the Account’s own deployment records and their access grants.
-On a continuing Team Source, author attribution alone does not block erasure.
-The database clears attribution on retained Environments, Targets, Domains and
-chosen deployers. Already removed Environments authored by the Account may be
-purged with their history and analytics. Erasure clears references to your
-private Artifacts on removed Environments, Targets and Domains, leaving their
-history readable without those details. Live records still block erasure if they
-need your private Artifact.
-On removed Targets and Environments, erasure clears references to your Machines
-while preserving Target history and receipts. A live Target on your Machine
-in a surviving Environment still blocks erasure.
+On a continuing Team Source, live and retired Environments, Targets, Domains
+and settled Receipts remain with the Team. Erasure clears the departing
+Account’s creator and requester attribution. It removes that Account’s
+computers from Target placements and memberships and clears their Environment
+controller, build, edge and telemetry assignments. Another operator can
+reassign the work to an available computer. Removing the assignment sends no
+stop or teardown command.
 
-A Team admin can replace setup and defaults backed by your Artifacts. Erasure
-returns `source_sharing` unless the Team is archived with no other Source reader,
-or the Source is deleted and either all Environments are yours or none are.
-If you authored Environments there, every Environment on the Source must be
-deleted before erasure can remove that shared content.
+Erasure transfers plain Artifacts for those Environments, Targets, Domains and
+settled Receipts, along with attached setup and current deployment defaults,
+to the Team. The transfer keeps the same Artifact IDs, versions, revision
+history and surviving access grants. Encrypted Artifacts still use the
+existing erasure rules. If continuing work needs one of those Artifacts, a
+Team admin must replace it or otherwise release the dependency before erasure.
+Retired history can remain readable with a reference to private details
+removed. A plain Artifact with an external object in its current content or
+retained revisions can also block erasure.
 
-Running work still blocks erasure. The purge refuses when an independently owned record would
-lose an active Automation binding or a required graph reference. The HTTP 409
+Queued or running work that depends on the departing Account still blocks
+erasure. The purge also refuses when an independently owned record would lose
+an active Automation binding or a required graph reference. The HTTP 409
 response `account_erasure_deployment_cleanup_required`
 carries a typed blocker and an owned deployment, Environment, target, Source or
 Artifact reference when available. The public Action result carries the blocker
@@ -120,11 +125,10 @@ records. The refusal never names another author's target. For running work, the 
 can open the deployment and stop it, which also clears a receipt left running by a revoked Machine.
 
 Settled Receipts belong to their Environment's history. Erasing the requester
-clears their attribution. Erasing the Account that owns a settled Receipt's
-private Artifact deletes the Artifact and clears the Receipt's content reference.
-The retained header records the operation, outcome and dates. Receipt detail
-shows that the private details were removed. Failed private-object cleanup
-leaves Account erasure pending so it can be retried.
+clears their attribution. When erasure removes a private Artifact from a
+retained Receipt, the header still records the operation, outcome and dates.
+Receipt detail shows that the private details were removed. Failed
+private-object cleanup leaves Account erasure pending so it can be retried.
 A surviving receipt can also lose a pointer to an erased receipt. A retired
 preview loses its preview identity when its template, repository or Target is erased.
 
@@ -157,9 +161,10 @@ An event retry uses the same query status check. Once the prior insert can no
 longer write, the retry skips stored rows and carries forward the original
 charge for each row it still needs to send.
 
-After teardown and sharing withdrawal, either Account can erase first. If the
-Environment owner goes first, their Receipts disappear with the Environment
-and the other Account keeps its own Artifact until it erases. In-progress
+For an Account-owned Environment, either Account can erase first after
+teardown and sharing withdrawal. If the Environment owner goes first, their
+Receipts disappear with the Environment and the other Account keeps its own
+Artifact until it erases. In-progress
 Receipts still require their Artifact and can block erasure. The 0.3 development
 server migrations make both requester attribution and Receipt content custody
 nullable. Clients on the same cut can read the retained header without an
