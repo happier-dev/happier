@@ -572,10 +572,12 @@ export function getPendingMessageVisualState(
             : { kind: 'cancelling', showSpinner: true, iconName: 'clock' };
     }
     if (!hasDurableServerPendingTruth && message.sendState === 'failed') {
+        const labelKey = message.sendFailureCode ? getSessionInputFailureLabelKey({ code: message.sendFailureCode }) : null;
         return {
             kind: 'send_failed',
             showSpinner: false,
             iconName: 'warning-circle',
+            ...(labelKey ? { deliveryBlockedPresentation: { labelKey, isUnknown: false } } : {}),
         };
     }
     if (!hasDurableServerPendingTruth && message.sendState === 'unconfirmed') {

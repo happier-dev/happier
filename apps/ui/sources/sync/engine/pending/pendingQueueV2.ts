@@ -80,7 +80,7 @@ import {
 import { SessionMediaMessageMetaV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
 import { SessionStoredMessageContentSchema, StrictSessionStoredMessageContentEnvelopeSchema, type SessionStoredMessageContent, type StrictSessionStoredMessageContentEnvelope } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { SessionAccessErrorCodeV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
-import { isPreDispatchInputRejectionCodeV1, SessionInputAdmissionRejectionCodeV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
+import { isPreDispatchInputRejectionCodeV1, SessionInputAdmissionRejectionCodeV1Schema, type SessionInputAdmissionRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
 import {
     admitMentionRefsV1ForText,
@@ -266,6 +266,7 @@ export async function setPendingMessageSendState(
     localId: string,
     sendState: 'unconfirmed' | 'failed' | undefined,
     outboxScope: ServerAccountScope,
+    sendFailureCode?: SessionInputAdmissionRejectionCodeV1,
 ): Promise<void> {
     if (sendState !== undefined) {
         try {
@@ -280,8 +281,9 @@ export async function setPendingMessageSendState(
         isPendingOutboxProjectionForIdentity(message, identity)
     );
     if (!existing || (existing.deliveryStatus === 'accepted' && sendState !== undefined)) return;
-    if (existing.sendState === sendState) return;
-    storage.getState().upsertPendingMessage(sessionId, { ...existing, sendState });
+    // A generic failed settlement can follow the outbox owner's coded refusal.
+    if (existing.sendState === sendState && (sendFailureCode === undefined || existing.sendFailureCode === sendFailureCode)) return;
+    storage.getState().upsertPendingMessage(sessionId, { ...existing, sendState, sendFailureCode });
 }
 
 function findPendingOutboxProjection(
@@ -3378,7 +3380,8 @@ export async function retryPendingOutboxOperationV2(params: {
             if (existing && !persisted.request.recipient && isActiveScope()) storage.getState().clearSessionOptimisticThinking(sessionId);
             return { accepted: false };
         }
-        (await setPendingMessageSendState(sessionId, pendingLocalId, 'failed', outboxScope));
+        const refusal = SessionInputAdmissionRejectionCodeV1Schema.safeParse(isPlainObject(e) ? e.code : undefined);
+        await setPendingMessageSendState(sessionId, pendingLocalId, 'failed', outboxScope, refusal.success ? refusal.data : undefined);
         if (existing && !persisted.request.recipient && isActiveScope()) storage.getState().clearSessionOptimisticThinking(sessionId);
         throw e;
     }

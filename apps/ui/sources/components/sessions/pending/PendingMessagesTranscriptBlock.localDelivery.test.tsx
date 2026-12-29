@@ -1,6 +1,6 @@
 import React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { selectActiveTestHomeForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
 import { createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
@@ -17,6 +17,7 @@ import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serve
 import { Encryption } from '@/sync/encryption/encryption';
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { storage } from '@/sync/domains/state/storage';
 import '@/sync/syncEngine';
 import { sync, type SyncMessageTransport } from '@/sync/sync';
@@ -34,6 +35,7 @@ import { estimateTranscriptRowHeightFromContent } from '@/components/sessions/tr
 import { PENDING_QUEUE_SCROLL_PADDING_TOP_PX, PENDING_QUEUE_TOP_INSET_PX, estimatePendingFollowNoticeBodyHeightPx } from './pendingQueueContentClipping';
 import { SESSION_MESSAGE_PROVENANCE_META_KEY, buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { getDeviceType } from '@/utils/platform/responsive';
+import { t } from '@/text';
 import { buildSessionHostOnboardingInputV1 } from '@happier-dev/protocol/sessions';
 
 // Native presentation and confirmation are the only replaced UI boundaries.
@@ -55,6 +57,7 @@ const initialStorage = storage.getState();
 const sessionId = 'local-direct-action';
 let actionRequests: string[] = [];
 let durableLocalIds = new Set<string>();
+let enqueueAtHome: (() => Response) | undefined;
 
 beforeEach(async () => {
     await selectActiveTestHomeForTests();
@@ -79,6 +82,7 @@ beforeEach(async () => {
     Reflect.set(sync, 'serverID', scope.accountId);
     actionRequests = [];
     durableLocalIds = new Set();
+    enqueueAtHome = undefined;
     const features = createRootLayoutFeaturesResponse({ capabilities: {
         session: { ...createRootLayoutFeaturesResponse().capabilities.session, pendingInput: { protocolVersion: 3 } },
     } });
@@ -94,6 +98,9 @@ beforeEach(async () => {
         if (path === '/v2/account/settings') return Response.json(AccountSettingsV2GetResponseSchema.parse({
             content: { t: 'plain', v: {} }, version: 1,
         }));
+        if (init?.method === 'POST' && path === `/v2/sessions/${sessionId}/pending` && enqueueAtHome) {
+            return enqueueAtHome();
+        }
         if (init?.method === 'PATCH' && path.endsWith('/action')) {
             actionRequests.push(path);
             const localId = path.split('/').at(-2)!;
@@ -126,6 +133,47 @@ afterEach(() => {
 });
 
 describe('pending transcript local delivery custody', () => {
+    it.each(['permission_mode_not_granted', undefined] as const)(
+        'retains a failed automatic retry with the Home refusal when supplied (%s)', async (code) => {
+        const localId = 'automatic-retry-input';
+        let posts = 0;
+        enqueueAtHome = () => {
+            if (++posts === 1) throw new TypeError('Failed to fetch');
+            return Response.json(code ? { code } : { error: 'invalid_request' }, { status: 403 });
+        };
+        const target = getActiveServerSnapshot();
+        const previousTarget = getAppliedActiveServerSnapshot();
+        const previousAvailability = isAppliedActiveServerRuntimeAvailable();
+        publishAppliedActiveServerSnapshot(target);
+        onTestFinished(() => { publishAppliedActiveServerSnapshot(previousTarget, previousAvailability); });
+        const { serverId } = target;
+        await expect(sync.enqueuePendingMessage(sessionId, 'Keep my refused message', undefined, undefined, { localId }))
+            .resolves.toMatchObject({ accepted: false, localId });
+        expect(posts).toBe(1);
+        expect(storage.getState().sessionPending[sessionId]?.messages).toMatchObject([{ localId, sendState: 'unconfirmed' }]);
+        await vi.waitFor(() => expect(posts).toBe(2), { timeout: 5000 });
+        await vi.waitFor(() => {
+            expect(storage.getState().sessionPending[sessionId]?.messages[0]?.sendState).toBe('failed');
+        });
+        const messages = storage.getState().sessionPending[sessionId]!.messages;
+        expect(messages).toMatchObject([{ localId, text: 'Keep my refused message' }]);
+        const id = messages[0]!.id;
+        const screen = await renderScreen(<AppSessionTranscriptSourceProvider sessionId={sessionId} serverId={serverId}>
+            <PendingMessagesTranscriptBlock sessionId={sessionId} serverId={serverId}
+                pendingMessages={messages} discardedMessages={[]} />
+        </AppSessionTranscriptSourceProvider>);
+        const reason = screen.findByTestId(`pendingMessages.blockedDeliveryReason:${id}`);
+        if (code) {
+            const label = t('session.pendingMessages.admissionRejected.permissionModeNotGranted');
+            expect(reason?.props.children).toBe(label);
+            expect(screen.findByTestId(`pendingMessages.pendingAffordance:${id}`)?.props.accessibilityLabel).toContain(label);
+        } else {
+            expect(reason).toBeNull();
+        }
+        expect(screen.findByTestId(`pendingMessages.retrySend:${id}`)).not.toBeNull();
+        expect(screen.findByTestId(`pendingMessages.remove:${id}`)).not.toBeNull();
+    });
+
     it('keeps the mounted transcript row through the composer, outbox, and Home handoff', async () => {
         const serverId = getActiveServerSnapshot().serverId;
         const composer: PendingMessage = {

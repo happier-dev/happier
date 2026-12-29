@@ -7,7 +7,7 @@ import { z } from "zod/mini";
 import type { PermissionMode, ModelMode } from "@/sync/domains/permissions/permissionTypes";
 import type {
     PendingDeliveryBlockedReason} from "@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason";
-import type { PreDispatchInputRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
+import type { PreDispatchInputRejectionCodeV1, SessionInputAdmissionRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import type {
     PendingActivationAuthorizationV1, PendingActivationFailureDetailsV1} from "@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1";
 import type {
@@ -256,6 +256,8 @@ export interface PendingMessage extends TranscriptAccountActorMetadata {
     /** Durable local outbox operation; `cancel` must never be presented or retried as a send. */
     pendingOutboxOperation?: 'enqueue' | 'cancel';
     sendState?: 'unconfirmed' | 'failed';
+    /** The Home's admission refusal for this failed local outbox send. */
+    sendFailureCode?: SessionInputAdmissionRejectionCodeV1;
     pendingDeliveryStatus?: PendingDeliveryStatus;
     /** Server-owned reply-custody eligibility; never inferred from message content. */
     pendingRecovery?: import('@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1').PendingDeliveryRecoveryV1;
