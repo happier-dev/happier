@@ -41,6 +41,7 @@ export type ClaudeUnifiedProviderTranscriptPublisher = Readonly<{
   readSourceFollowReadiness():
     | Readonly<{ status: 'unbound' | 'pending' | 'ready' }>
     | Readonly<{ status: 'failed'; error: Error }>;
+  recoverSourceFollow(): Promise<void>;
   bindFromSessionHook(providerSessionId: string, payload: Readonly<Record<string, unknown>>): Promise<ClaudeUnifiedProviderTranscriptBindResult>;
   bindKnownLiveTranscript(input: Readonly<{
     providerSessionId: string;
@@ -810,19 +811,27 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
     return true;
   }
 
-  async function ensureSourceFollow(activeBinding: TranscriptBinding): Promise<void> {
-    if (activeBinding.sourceFollowFailure) throw activeBinding.sourceFollowFailure;
+  async function ensureSourceFollow(activeBinding: TranscriptBinding, recover = false): Promise<void> {
+    if (activeBinding.sourceFollowInFlight) return await activeBinding.sourceFollowInFlight;
+    const sourceFailure = activeBinding.sourceFollowFailure;
+    if (sourceFailure && !recover) throw sourceFailure;
     // Fresh SessionStart precedes Claude's first JSONL row. Its first prompt must
     // be writable before source admission can consume a proven native identity.
     if (activeBinding.sourceReplay === 'fresh' && !activeBinding.sourceMaterialized) return;
-    if (activeBinding.sourceFollowHandle) return;
-    if (activeBinding.sourceFollowInFlight) return await activeBinding.sourceFollowInFlight;
+    const previousHandle = activeBinding.sourceFollowHandle;
+    if (previousHandle && !sourceFailure) return;
     const followSource = params.ctx.agentRuntime.transcripts.followSource;
     if (!followSource) throw new Error('Claude terminal requires ordered source transcript following');
     const acquisition = Promise.resolve().then(async () => {
+      if (sourceFailure) {
+        await previousHandle?.dispose();
+        if (disposed || binding !== activeBinding || !followHandle) return;
+        // Keep the earlier admission through replay so a failed replacement can be reopened.
+        activeBinding.sourceFollowFailure = null;
+      }
       const handle = await followSource({
         providerSessionId: activeBinding.providerSessionId,
-        replay: activeBinding.sourceReplay,
+        replay: sourceFailure ? 'historical' : activeBinding.sourceReplay,
       });
       if (disposed || binding !== activeBinding) {
         await handle.dispose();
@@ -854,7 +863,7 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
     await activeBinding.sourceFollowInFlight?.catch((error: unknown) => {
       params.ctx.logger.warn('[ClaudeUnifiedTerminal] source transcript follow failed during cleanup', { error });
     });
-    const acquiredHandle = handle ?? activeBinding.sourceFollowHandle;
+    const acquiredHandle = activeBinding.sourceFollowHandle ?? handle;
     activeBinding.sourceFollowHandle = null;
     await acquiredHandle?.dispose();
   }
@@ -1013,7 +1022,12 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
     readSourceFollowReadiness() {
       if (binding?.sourceFollowFailure) return { status: 'failed', error: binding.sourceFollowFailure };
       if (!binding || (binding.sourceReplay === 'fresh' && !binding.sourceMaterialized)) return { status: 'unbound' };
-      return { status: binding.sourceFollowHandle ? 'ready' : 'pending' };
+      return { status: binding.sourceFollowHandle && !binding.sourceFollowInFlight ? 'ready' : 'pending' };
+    },
+    async recoverSourceFollow() {
+      if (binding?.sourceFollowFailure && binding.sourceFollowHandle && followHandle) {
+        await ensureSourceFollow(binding, true);
+      }
     },
     bindFromSessionHook,
     bindKnownLiveTranscript,

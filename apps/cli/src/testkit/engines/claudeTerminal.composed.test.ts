@@ -9,7 +9,7 @@ import { hashProcessCommand } from '@/daemon/sessionRegistry';
 import { publishAgentRuntimeDaemonServiceAuthority } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
 import { writeJsonAtomicSync } from '@/utils/fs/writeJsonAtomicSync';
 import { createRunnerAgentDaemonFacets } from '@/agent/runtime/session/process/runnerAgentDaemonFacets';
-import { AgentRuntimeDaemonServiceRequestV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
+import { AGENT_RUNTIME_DAEMON_SERVICES_PATH, AgentRuntimeDaemonServiceRequestV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { createAgentRuntimeDaemonServiceAuthorityFixture } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthority.testkit';
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -760,7 +760,9 @@ it('answers the next App message in the retained Claude terminal after the runne
     } finally { await session.dispose(); }
   }, false, 'app_only', true));
 
-it('records Claude terminal answers in order when the retained runner loses its daemon follow connection', () =>
+it.each(['daemon disconnects', 'ordered follow ends'] as const)(
+  'records the next Claude terminal answer once when the %s',
+  (ending) =>
   withTerminal(async engine => {
     const authority = { ...await createAgentRuntimeDaemonServiceAuthorityFixture({
       happyHomeDir: engine.cwd,
@@ -782,7 +784,9 @@ it('records Claude terminal answers in order when the retained runner loses its 
       let tail: string | undefined;
       let initialReplay = false;
       let closing: Promise<void> | undefined;
+      let terminateFollow: (() => void) | undefined;
       const server = createServer(async (request, response) => {
+        if (request.url !== AGENT_RUNTIME_DAEMON_SERVICES_PATH) return response.writeHead(404).end();
         const chunks: Buffer[] = [];
         for await (const chunk of request) chunks.push(chunk);
         const { operation } = AgentRuntimeDaemonServiceRequestV1Schema.parse(JSON.parse(Buffer.concat(chunks).toString()));
@@ -800,7 +804,7 @@ it('records Claude terminal answers in order when the retained runner loses its 
           const baseline = await pageClaudeExternalSessionTranscript({ ...source, direction: 'newer' });
           tail = operation.cursor ?? baseline.tailCursor ?? undefined;
           if (!tail) return response.writeHead(400).end();
-          initialReplay = operation.replay === 'fresh' && !operation.cursor && baseline.items.length > 0;
+          initialReplay = operation.initialReplay === true && !operation.cursor && baseline.items.length > 0;
           if (initialReplay) {
             return reply({ kind: 'external_session.follow.event', followId: operation.followId, eventId: randomUUID(),
               event: { kind: 'data', phase: 'initial_replay', providerSessionId: nativeId, source: source.source,
@@ -820,6 +824,13 @@ it('records Claude terminal answers in order when the retained runner loses its 
         const watcher = watch(join(source.source.configDir, 'projects', source.source.projectId, nativeId + '.jsonl'), { persistent: false });
         const lifetime = new AbortController();
         response.once('close', () => lifetime.abort());
+        const terminate = () => {
+          reply({ kind: 'external_session.follow.event', followId: operation.followId, eventId: randomUUID(),
+            event: { kind: 'terminated', reason: 'providerFailure', code: 'plugin_external_follow_terminated', cursor },
+          });
+          lifetime.abort();
+        };
+        terminateFollow = terminate;
         try {
           const changes = on(watcher, 'change', { signal: lifetime.signal, close: ['close'] });
           try {
@@ -841,6 +852,7 @@ it('records Claude terminal answers in order when the retained runner loses its 
         } catch (error) {
           if (!lifetime.signal.aborted) throw error;
         } finally {
+          if (terminateFollow === terminate) terminateFollow = undefined;
           watcher.close();
         }
       });
@@ -848,7 +860,12 @@ it('records Claude terminal answers in order when the retained runner loses its 
       await once(server, 'listening');
       const address = server.address();
       if (!address || typeof address === 'string') throw new Error('Expected TCP listener');
-      return { port: address.port, idleFollow: idleFollow.promise, close: () => closing ??= new Promise<void>(resolve => {
+      return { port: address.port, idleFollow: idleFollow.promise,
+        async terminate() {
+          await vi.waitFor(() => expect(terminateFollow).toBeTypeOf('function'));
+          terminateFollow!();
+        },
+        close: () => closing ??= new Promise<void>(resolve => {
         server.close(() => resolve());
         server.closeAllConnections();
       }) };
@@ -877,17 +894,34 @@ it('records Claude terminal answers in order when the retained runner loses its 
         expect(session.working).toBe(false);
       });
       await incumbent.idleFollow;
-      await incumbent.close();
-      // Keep the successor unpublished until the old connection has failed.
-      await new Promise(resolve => setTimeout(resolve, 100));
-      await publishReady(successor.port, 'B'.repeat(43));
-      await session.send('ordinary input after replacement');
-      await vi.waitFor(() => expect(engine.vendor.prompts.map(prompt => prompt.text.split("\n").at(-1)))
-        .toEqual(['ordinary input before replacement', 'ordinary input after replacement']));
+      const expectedPrompts = ['ordinary input before replacement'];
+      if (ending === 'ordered follow ends') {
+        expect(await session.outcome()).toMatchObject({ status: 'completed' });
+        expectedPrompts.push('input admitted before the follow ends');
+        await session.send(expectedPrompts[1]!);
+        await vi.waitFor(() => expect(engine.vendor.prompts.map(prompt => prompt.text.split('\n').at(-1)))
+          .toEqual(expectedPrompts));
+        await incumbent.terminate();
+        expect(await session.outcome()).toMatchObject({ status: 'failed' });
+        await engine.vendor.say('answer written after follow ends');
+        await engine.vendor.finishTurn();
+      } else {
+        await incumbent.close();
+        // Keep the successor unpublished until the old connection has failed.
+        await new Promise(resolve => setTimeout(resolve, 100));
+        await publishReady(successor.port, 'B'.repeat(43));
+      }
+      expectedPrompts.push('ordinary input after replacement');
+      await session.send(expectedPrompts.at(-1)!);
+      await vi.waitFor(() => expect(engine.vendor.prompts.map(prompt => prompt.text.split('\n').at(-1)),
+        JSON.stringify(session.readRefusals())).toEqual(expectedPrompts));
       await engine.vendor.say('second answer after replacement');
       await engine.vendor.finishTurn();
       await vi.waitFor(() => {
-        expect(session.shown()).toContain('second answer after replacement');
+        expect(session.shown().match(/first answer before replacement|answer written after follow ends|second answer after replacement/gu))
+          .toEqual(ending === 'ordered follow ends'
+            ? ['first answer before replacement', 'answer written after follow ends', 'second answer after replacement']
+            : ['first answer before replacement', 'second answer after replacement']);
         expect(session.working).toBe(false);
       });
     } finally {

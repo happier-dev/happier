@@ -4154,6 +4154,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
     pendingTerminalHostStartupFailurePromptMeta = meta ?? null;
     try {
       assertExplicitResumeIdentityDidNotFail();
+      await providerTranscriptPublisher.recoverSourceFollow();
       await observeCurrentReadiness();
     } catch (error) {
       const identity = buildPromptDeliveryIdentityFromMeta(meta ?? null, { deliveryBlockedReason: undefined });
