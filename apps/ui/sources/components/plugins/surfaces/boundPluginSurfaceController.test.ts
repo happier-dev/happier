@@ -1793,6 +1793,32 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         } finally { await hook.unmount(); }
     });
 
+    it('settles an omitted cross-plugin Action while the mounted Machine remains reachable and pending', async () => {
+        const executeContributedAction = vi.fn<NonNullable<BoundPluginSurfaceBinding['executeContributedAction']>>(
+            async () => ({ supported: true, result: { ok: true, result: null } }));
+        const controller = createBoundPluginSurfaceController({ facts: {
+            ...FACTS,
+            daemonReachable: true,
+            isDaemonConnectionPending: () => true,
+            resolveContributedAction: identity => identity.pluginId === FACTS.pluginId ? resolveDaemonTargetAction(identity) : null,
+        }, binding: { executeContributedAction } });
+        try {
+            let settled = false;
+            const read = Promise.resolve(controller.hostApi.handleRequest(request('executeAction', {
+                action: { pluginId: 'acme.social', localId: 'list-scheduled' }, input: {},
+            })));
+            void read.then(() => { settled = true; });
+            await act(async () => {});
+            expect(settled).toBe(true);
+            await expect(read).resolves.toEqual({
+                code: 'unavailable',
+                diagnostics: ['plugin_surface_action_projection_unavailable'],
+            });
+            controller.hostApi.notifyConnectionSettled?.();
+            expect(executeContributedAction).not.toHaveBeenCalled();
+        } finally { controller.dispose(); }
+    });
+
     it('runs a parked missing Action once its projection arrives while the Machine is still connecting', async () => {
         storage.setState({ machineListByServerId: { [FACTS.serverId]: [createMachineFixture({ id: FACTS.machineId, isShared: false,
             access: { role: 'manage', custodian: { accountId: 'owner', displayName: 'Owner' }, resourceMode: 'plain', accessState: 'ready' } })] } });

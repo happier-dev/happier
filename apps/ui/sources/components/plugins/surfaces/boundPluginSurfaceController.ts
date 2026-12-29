@@ -1819,9 +1819,10 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             callerPluginId: surfaceContext.pluginId, action: payload.data.action,
         }) : null;
     };
-    const isRequestedActionProjected = (request?: PluginUiHostApiRequestEnvelopeV1): boolean => {
+    const isMountedActionProjectionPending = (request: PluginUiHostApiRequestEnvelopeV1): boolean => {
         const identity = readRequestedAction(request);
-        return !!identity && isPluginProjectedActionExecutable(input.facts.resolveContributedAction?.(identity));
+        return identity?.pluginId === surfaceContext.pluginId
+            && !isPluginProjectedActionExecutable(input.facts.resolveContributedAction?.(identity));
     };
     const isClientExecutablePending = (diagnostics: readonly string[], request?: PluginUiHostApiRequestEnvelopeV1,
         options?: PluginSurfaceHostApiRequestOptions): boolean => {
@@ -1840,12 +1841,10 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             && (isMachineUnavailable(diagnostics, request)
                 // A reachable Machine can still be publishing this mount's Resource binding.
                 || (request?.method === 'watchResource' && diagnostics.includes('plugin_resource_transport_unavailable'))
-                // The Account renderer may precede its exact mounted Action
-                // projection even while its selected Machine is online. That
-                // refusal holds only until the projection executes the Action;
-                // its arrival releases the call, not the Machine settling.
+                // The mounted Action can arrive while the Machine is still pending.
+                // Dispatch acquires an omitted cross-plugin Action from its own realm.
                 || (request?.method === 'executeAction' && diagnostics.includes('plugin_surface_action_projection_unavailable')
-                    && !isRequestedActionProjected(request))));
+                    && isMountedActionProjectionPending(request))));
     let machineNoticeLent = false;
     const describeMachineNotice = (diagnostics: readonly string[], request?: PluginUiHostApiRequestEnvelopeV1): WidgetFrameBodyNotice | undefined => {
         // This mount's own Action ran on its Run-on Machine, so that is where its plugin is behind.
