@@ -193,6 +193,7 @@ export const CAPABILITY_MATRIX_DECLARATIONS_V1 = Object.freeze({
     './protocol': available(),
     './contributions': available(),
     './database': available(),
+    './database/operation-results': available(),
     './database/statement-table': available(),
     './database/value-draft': available(),
     './deployment-targets': available(),

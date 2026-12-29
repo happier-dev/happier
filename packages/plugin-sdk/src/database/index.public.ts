@@ -112,6 +112,14 @@ export { DatabaseCellV1Schema } from './projections.js';
 export { DatabaseCompletenessV1Schema } from './projections.js';
 export { DatabaseContinuationV1Schema } from './projections.js';
 export { databaseStatementTable, databaseStatementTableRow, measureDatabaseStatementTableJson } from './statementTablePage.js';
+export {
+    databaseStatementReadPrefix,
+    fitDatabaseOperationResult,
+    fitDatabaseRowsRead,
+    relationCatalogueContinuation,
+} from './resultEnvelope.js';
+export { databaseRowsBindingV1 } from './rows.js';
+export { databaseStatementDiagnostic } from './statementDiagnostic.js';
 export { DatabaseDescribeInputV1Schema } from './projections.js';
 export { DatabaseDescriptorV1Schema } from './projections.js';
 export { DatabaseEditsApplyInputV1Schema } from './projections.js';

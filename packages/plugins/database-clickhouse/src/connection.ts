@@ -4,9 +4,7 @@ import type {
     DatabaseCellV1, DatabaseColumnV1, DatabaseFailureV1, DatabaseOperationInputV1, DatabaseOperationResultV1,
     DatabaseReadStatementInputV1, DatabaseRowV1,
 } from '@happier-dev/plugin-sdk/database';
-import { databaseStatementReadPrefix, fitDatabaseOperationResult } from '@happier-dev/databases/result-envelope';
-
-import { databaseStatementDiagnostic } from '@happier-dev/databases/statements';
+import { databaseStatementDiagnostic, databaseStatementReadPrefix, fitDatabaseOperationResult } from '@happier-dev/plugin-sdk/database';
 
 const cancelled: DatabaseFailureV1 = { ok: false, status: 'cancelled', code: 'database_cancelled' };
 

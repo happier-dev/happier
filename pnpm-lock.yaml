@@ -3435,18 +3435,12 @@ importers:
 
   packages/plugins/database-bigquery:
     dependencies:
-      '@happier-dev/databases':
-        specifier: 0.0.0
-        version: link:../../databases
       '@happier-dev/plugin-sdk':
         specifier: 0.0.0
         version: link:../../plugin-sdk
 
   packages/plugins/database-clickhouse:
     dependencies:
-      '@happier-dev/databases':
-        specifier: 0.0.0
-        version: link:../../databases
       '@happier-dev/plugin-sdk':
         specifier: 0.0.0
         version: link:../../plugin-sdk
@@ -3456,9 +3450,6 @@ importers:
       '@duckdb/node-api':
         specifier: 2.0.1-r.1
         version: 2.0.1-r.1
-      '@happier-dev/databases':
-        specifier: 0.0.0
-        version: link:../../databases
       '@happier-dev/plugin-sdk':
         specifier: 0.0.0
         version: link:../../plugin-sdk
