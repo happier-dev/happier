@@ -769,7 +769,7 @@ export async function runAzureTriageGet(input: Readonly<{
  * second time to get them would be a second race.
  */
 export type AzureEntryObservation = Readonly<{
-  observation: TriageGetResultV1;
+  observation: Exclude<TriageGetResultV1, { kind: 'present_content_withheld' }>;
   /** `null` exactly when the observation is `unresolved`. */
   row: AzurePullRequestRow | null;
 }>;

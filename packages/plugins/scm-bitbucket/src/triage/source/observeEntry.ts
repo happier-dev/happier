@@ -31,7 +31,7 @@ import { readViewerReviewVerdict, toBitbucketPresentObservation } from './observ
  * `unresolved`.
  */
 export type BitbucketEntryObservationV1 = Readonly<{
-  observation: TriageGetResultV1;
+  observation: Exclude<TriageGetResultV1, { kind: 'present_content_withheld' }>;
   /**
    * The two provider facts a currentness gate compares, carried out of the SAME read that produced
    * the observation.

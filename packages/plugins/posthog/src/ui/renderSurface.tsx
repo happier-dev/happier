@@ -219,6 +219,10 @@ function useLiveEntry(
                 return;
             }
             const result = parsed.data;
+            if (result.observation.kind === 'present_content_withheld') {
+                setLive({ kind: 'failed', failure: LIVE_RESULT_UNREADABLE });
+                return;
+            }
             setLive({ kind: 'settled', ...result,
                 observation: result.observation.kind === 'unresolved'
                     ? { ...result.observation, failure: projectTriageSourceReadFailureV1(execution, result.observation.failure.code, 'posthog/detail-get-not-dispatched', result.observation.failure) }
