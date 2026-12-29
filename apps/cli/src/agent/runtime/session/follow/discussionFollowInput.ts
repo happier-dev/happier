@@ -108,15 +108,9 @@ export function createDiscussionFollowInputIntake(input: Readonly<{
       const delivery = resolveFollowDeliveryV1({ policies: [observation.policy], event: observation.event,
         discussionInput: { addressing, original: question, reply } });
       if (!delivery.selected) return false;
-      const messages = await readDiscussionInputMessages({ ...read, question });
+      const returnedAnswer = producer?.replyReturn && question.addressingV1.watcherSessionIds?.includes(addressing.participantSessionId);
+      const messages = returnedAnswer ? [question] : await readDiscussionInputMessages({ ...read, question });
       if (!messages) return false;
-      const viewerAccountId = readAccountIdFromToken(input.credentials.token);
-      const accountLabels = new Map<string, string>();
-      for (const message of messages) {
-        const actor = message.accountActor;
-        const label = actor ? resolveFollowAccountActorLabel(actor, actor.accountId === viewerAccountId) : null;
-        if (actor && label) accountLabels.set(actor.accountId, label);
-      }
       const parts = messages.flatMap(message => message.content ? readDiscussionMessagePartsV1(message.content, 'preview') : []);
       const sessionLabels = new Map<string, string>();
       const participantSessionIds = new Set(parts.flatMap(part => part.t === 'mention' && part.participant.kind === 'session'
@@ -152,7 +146,7 @@ export function createDiscussionFollowInputIntake(input: Readonly<{
       const promptParticipant = (participant: DiscussionParticipantMention): string => participant.kind === 'session'
         ? participantReference(participant.sessionId).token : '@Person';
       const localId = deriveDiscussionFollowInputLocalIdV1(addressing);
-      if (producer?.replyReturn && question.addressingV1.watcherSessionIds?.includes(addressing.participantSessionId)) {
+      if (returnedAnswer) {
         // This Session's Agent asked. The published answer waits for its next Turn and never starts one, so two Agents cannot keep answering each other.
         const admission = buildTrustedHostSessionInputAdmissionV1('agent');
         const machineAdmissionTransport = input.session.getMachineAdmissionTransport();
@@ -167,6 +161,13 @@ export function createDiscussionFollowInputIntake(input: Readonly<{
           executionAuthority: 'account_automation', unattendedStart: true,
           ...(machineAdmissionTransport ? { machineAdmissionTransport } : {}), signal });
         return result.ok && !result.suppressed;
+      }
+      const viewerAccountId = readAccountIdFromToken(input.credentials.token);
+      const accountLabels = new Map<string, string>();
+      for (const message of messages) {
+        const actor = message.accountActor;
+        const label = actor ? resolveFollowAccountActorLabel(actor, actor.accountId === viewerAccountId) : null;
+        if (actor && label) accountLabels.set(actor.accountId, label);
       }
       let root = question;
       const discussionContext: DiscussionPromptContextEntryV1[] = [];
