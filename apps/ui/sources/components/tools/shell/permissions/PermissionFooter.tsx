@@ -932,8 +932,13 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
                 await approvedPlan?.adopt(permission.id);
             });
         };
+        const ownerSessionId = sessionIdProp ?? source.sessionId;
+        const ownerServerId = serverId ?? source.serverId;
         const choicesProps: React.ComponentProps<typeof PermissionFooterOfferedChoices> = {
             choices: offeredChoices,
+            sessionAddress: executionRun === undefined && ownerSessionId && ownerServerId
+                ? { sessionId: ownerSessionId, serverId: ownerServerId }
+                : undefined,
             permissionOwnerLabel: projectedRequest?.permissionOwnerLabel ?? permission.permissionOwnerLabel,
             primaryId: selectPrimaryPermissionChoice(offeredChoices),
             disabled: !isPending || answerUnconfirmed || isCurrentRequestLoading || executionRunAnswerPending,

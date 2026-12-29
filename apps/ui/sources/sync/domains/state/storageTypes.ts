@@ -212,13 +212,6 @@ export interface Session {
      */
     encryptedContentAvailability?: import('@/sync/domains/session/encryptedContentAvailability').SessionContentAvailability | null;
     owner?: string; // User ID of the session owner (for shared sessions)
-    ownerProfile?: {
-        id: string;
-        username: string | null;
-        firstName: string | null;
-        lastName: string | null;
-        avatar: string | null;
-    }; // Owner profile information (for shared sessions)
     accessLevel?: 'view' | 'edit' | 'admin'; // Access level for shared sessions
     canApprovePermissions?: boolean; // Whether the current user can approve permission prompts for this shared session
 }

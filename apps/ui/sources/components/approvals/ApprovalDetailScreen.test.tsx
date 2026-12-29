@@ -5754,7 +5754,7 @@ describe('ApprovalDetailScreen', () => {
       id: 'session-1',
       accessLevel: level === 'owner' ? undefined : level,
       canApprovePermissions: true,
-      ...(ownerName ? { ownerProfile: { id: 'owner', firstName: 'Mara', lastName: 'Voss', username: null, avatar: null } } : {}),
+      ownerAccountId: level === 'owner' ? 'account-1' : 'owner',
     });
     const { TranscriptToolResultCard } = await import('@/components/sessions/transcript/references/TranscriptToolResultCard');
     const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
@@ -5763,9 +5763,14 @@ describe('ApprovalDetailScreen', () => {
       input: { actionId: 'approval.request.create', input: {} },
       result: { content: [{ type: 'text', text: JSON.stringify({ artifactId: 'artifact-1' }) }] } });
     await prepareApprovalFixture();
+    const profilesPath = '/v1/user/profiles';
+    homes.answer(account.serverId, `POST ${profilesPath}`, { body: { users: ownerName ? [{
+      id: 'owner', name: ownerName, firstName: '', lastName: null, username: '', avatar: null,
+      bio: null, status: 'none', publicKey: null,
+    }] : [] } });
     const card = await renderScreen(<TranscriptToolResultCard tool={tool} mediaPreviewEnabled={false}
       sessionId="session-1" serverId={account.serverId} />);
-    if (ownerOnly) expect.soft(readRenderedText(card)).toContain(ownerOnly);
+    if (ownerOnly) await vi.waitFor(() => expect(readRenderedText(card)).toContain(ownerOnly));
     else expect.soft(readRenderedText(card)).not.toContain('can see and answer this request');
     expect(artifactReads('artifact-1')).toHaveLength(0);
 
@@ -5777,6 +5782,12 @@ describe('ApprovalDetailScreen', () => {
       expect(readRenderedText(page)).toContain(ownerOnly ?? t('approvals.loadError'));
       expect(Boolean(page.findByTestId('approvals.retry'))).toBe(!ownerOnly);
     });
+    if (level === 'edit') {
+      expect(homes.requestsFor(profilesPath).at(0)?.input).toEqual({ ids: ['owner'] });
+    } else {
+      expect(homes.requestsFor(profilesPath)).toHaveLength(0);
+    }
+    if (ownerName) expect(homes.requestsFor(profilesPath)).toHaveLength(1);
   });
 
   it('shows retained encrypted approvals as locked without refetching them as missing bodies', async () => {

@@ -4,7 +4,6 @@ import type { AgentState } from '@happier-dev/session-core/state';
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { resolveAgentRequestKind } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
-import { readAccountNameFromLegacyProfileV1, resolveAccountDisplayLabelV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { readSessionFullPublicationUpdatedAt } from '../sessionRuntimeObservation';
@@ -56,9 +55,6 @@ function readPermissionRelationship(session: Omit<Session, 'presence'>): Pending
 }
 
 export function readPendingRequestFactsFromSession(session: Omit<Session, 'presence'>): PendingRequestFacts {
-    const permissionOwnerLabel = session.ownerProfile ? resolveAccountDisplayLabelV1({
-        name: readAccountNameFromLegacyProfileV1(session.ownerProfile), username: session.ownerProfile.username,
-    }) : null;
     return {
         sessionId: session.id,
         active: session.active === true,
@@ -68,7 +64,6 @@ export function readPendingRequestFactsFromSession(session: Omit<Session, 'prese
         latestTurnStatus: session.latestTurnStatus ?? null,
         agentState: session.agentState ?? null,
         permissionRelationship: readPermissionRelationship(session),
-        ...(permissionOwnerLabel ? { permissionOwnerLabel } : {}),
         requestCoverage: readSessionRequestCoverage(session),
         actionConfirmations: readSharedMetadataActionConfirmationState(session.metadata, session.metadataLayoutVersion),
         presentationCompletedRequests: readSessionPresentationCompletedRequests(session),
@@ -263,7 +258,6 @@ export function buildPendingSessionRequestsSourceSignature(session: Session): st
         presentationCompletedRequests: readSessionPresentationCompletedRequests(session),
         agentStateRequests: session.agentState?.requests ?? null,
         permissionRelationship: readPermissionRelationship(session),
-        ownerProfile: session.ownerProfile ?? null,
         sharedActionRequests: sharedActionState?.requests ?? null,
         pendingPermissionRequestCount: buildProjectedPendingRequestCountSignature(session.pendingPermissionRequestCount),
         pendingRequestObservedAt: readProjectedPendingRequestObservedAt(session),

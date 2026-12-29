@@ -8,13 +8,21 @@ import { createComposerTextStore } from '@/components/sessions/agentInput/compos
 import { resolveSessionPermissionChoices } from '@/sync/ops/sessionPermissionChoices';
 
 import {
+  createSessionAccessFixture,
+  createSessionFixture,
   createTestSessionTranscriptSource,
   renderWithSessionTranscriptSource,
   standardCleanup,
 } from '@/dev/testkit';
 import { installPermissionShellCommonModuleMocks } from './permissionShellTestHelpers';
 
-installPermissionShellCommonModuleMocks();
+installPermissionShellCommonModuleMocks({
+  storage: importOriginal => importOriginal(),
+  text: async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({
+    translate: (key, params) => key === 'capabilities.session.toolAsk.ownerRequired' && params?.owner
+      ? `${key}(${params.owner})` : key,
+  }),
+});
 
 const { PermissionFooter } = await import('./PermissionFooter');
 const { PermissionAnswerOutcomeStatus } =
@@ -87,6 +95,7 @@ async function renderFooter(
     availability?: readonly NativePermissionChoiceAvailabilityV1[];
     respondToPermission?: ReturnType<typeof vi.fn>;
     onRender?: () => void;
+    serverId?: string;
     nativeChoices?: NativePermissionChoicesV1;
     executionRun?: React.ComponentProps<typeof PermissionFooter>['executionRun'];
   }> = {},
@@ -95,6 +104,7 @@ async function renderFooter(
   const element = (
     <PermissionFooter
       {...(input.executionRun ? { executionRun: input.executionRun } : { sessionId: 's1' })}
+      serverId={input.serverId}
       toolName="Edit"
       metadata={{ flavor: 'native-test' }}
       canApprovePermissions
@@ -273,6 +283,34 @@ describe('PermissionFooter offered native choices', () => {
     expect(rowHasText(account.id, 'capabilities.session.toolAsk.savedForLater')).toBeGreaterThan(0);
     expect(rowHasText(always!.id, 'capabilities.session.toolAsk.savedForLater')).toBeGreaterThan(0);
     expect(rowHasText('opaque:custom', preview)).toBeGreaterThan(0);
+  });
+
+  it('names the Home-published Session owner when a choice requires them', async () => {
+    const { serveAccountHomes } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const home = await serveAccountHomes({ homes: [
+      { key: 'captured', serverUrl: 'https://permission-owner.test', accountId: 'viewer' },
+      { key: 'focused', serverUrl: 'https://permission-other.test', accountId: 'other-viewer' },
+    ], route: request => request.path === '/v1/user/profiles' ? Response.json({ users: [{
+      id: 'owner-ada', name: 'Ada Lovelace', firstName: '', lastName: null, username: '', avatar: null,
+      bio: null, status: 'none', publicKey: null,
+    }] }) : undefined });
+    const serverId = home.homes.captured!.id;
+    const previous = storage.getState();
+    try {
+      storage.setState({ sessions: { s1: createSessionFixture({
+        id: 's1', serverId, ownerAccountId: 'owner-ada', access: createSessionAccessFixture('edit', { approveRuntimePermissions: true }),
+      }) } });
+      const { screen } = await renderFooter({ serverId, availability: [
+        { choiceId: 'opaque:always', allowed: false, reason: 'owner_required' },
+      ] });
+      try {
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('capabilities.session.toolAsk.ownerRequired(Ada Lovelace)'));
+        expect(home.requests.filter(request => request.path === '/v1/user/profiles')).toMatchObject([
+          { home: 'captured', accountId: 'viewer', body: { ids: ['owner-ada'] } },
+        ]);
+      } finally { await screen.unmount(); }
+    } finally { storage.setState(previous); await home.dispose(); }
   });
 
   it('omits the grouped Claude edit choice when the Machine ceiling denies it', async () => {

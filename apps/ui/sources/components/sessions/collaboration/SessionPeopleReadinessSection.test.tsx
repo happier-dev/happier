@@ -6,7 +6,7 @@ import {
   type SessionReadinessFactsV1,
 } from '@happier-dev/protocol/sessions/control/sessionReadinessV1';
 
-import { createMachineFixture, createMachineMetadataFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture, createMachineMetadataFixture, createSessionAccessFixture, createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -152,6 +152,34 @@ describe('SessionPeopleReadinessSection when the Bot is not ready', () => {
         expect(screen.findHostByTestId('session-readiness-check.machine')?.props.accessibilityLabel).toContain('Checked Computer');
       } finally { await screen.unmount(); }
     } finally { storage.setState(previous, true); }
+  });
+
+  it('names the Bot owner from its Home and offers to ask them', async () => {
+    const { serveAccountHomes } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const { presentSessionReadiness } = await import('@/components/sessions/model/sessionReadinessPresentation');
+    const { SessionReadinessChecklist } = await import('@/components/sessions/readiness/SessionReadinessChecklist');
+    const home = await serveAccountHomes({ homes: [
+      { key: 'bot', serverUrl: 'https://readiness-owner.test', accountId: 'viewer' },
+    ], route: request => request.path === '/v1/user/profiles' ? Response.json({ users: [{
+      id: 'owner-ada', name: 'Ada Lovelace', firstName: '', lastName: null, username: '', avatar: null,
+      bio: null, status: 'none', publicKey: null,
+    }] }) : undefined });
+    const serverId = home.homes.bot!.id;
+    const previous = storage.getState();
+    const current = composeSessionReadinessV1(facts);
+    const presentation = presentSessionReadiness({ readiness: current, demanded: true, repair: null, loading: false, unavailableReason: null });
+    try {
+      storage.setState({ sessions: { s1: createSessionFixture({
+        id: 's1', serverId, ownerAccountId: 'owner-ada', access: createSessionAccessFixture('edit'),
+      }) } });
+      const screen = await renderScreen(<SessionReadinessChecklist readiness={current} presentation={presentation}
+        sessionId="s1" scope={{ serverId, accountId: 'viewer' }} />);
+      try {
+        await vi.waitFor(() => expect(screen.findByTestId('session-readiness-ask-owner')).not.toBeNull());
+        expect(screen.getTextContent()).toContain('Ada Lovelace');
+      } finally { await screen.unmount(); }
+    } finally { storage.setState(previous); await home.dispose(); }
   });
 
   it('names the inactive Sessions role in the Machine check', async () => {

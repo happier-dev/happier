@@ -35,7 +35,6 @@ function makeSession(partial: Partial<Session> & Pick<Session, 'id'>): Session {
         thinkingAt: partial.thinkingAt ?? 0,
         presence: active ? 'online' : activeAt,
         owner: partial.owner,
-        ownerProfile: partial.ownerProfile,
         accessLevel: partial.accessLevel,
         canApprovePermissions: partial.canApprovePermissions,
         draft: partial.draft,

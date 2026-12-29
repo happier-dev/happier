@@ -349,7 +349,7 @@ describe('app transcript source', () => {
         } finally { storage.setState(previous); }
     });
 
-    it('publishes current native choice availability and the authorized owner label to transcript controls', async () => {
+    it('publishes current native choice availability to transcript controls', async () => {
         const previous = storage.getState();
         const nativeChoices = { requirementId: 'native-owner', source: 'native', choices: [
             { id: 'once', label: 'Allow once', decision: 'approved' as const, scope: 'once' as const, response: { approved: true } },
@@ -357,7 +357,7 @@ describe('app transcript source', () => {
         ] };
         const session = createSessionFixture({ id: 'source-native-owner', serverId: getActiveServerSnapshot().serverId,
             active: true, access: createSessionAccessFixture('edit', { approveRuntimePermissions: true }),
-            ownerProfile: { id: 'owner-ada', firstName: ' Ada ', lastName: ' Lovelace ', username: 'ada', avatar: null },
+            ownerAccountId: 'owner-ada',
             agentState: { requests: { request: { tool: 'Shell', arguments: {}, nativeChoices } } } });
         try {
             storage.getState().applySessions([session]);
@@ -365,13 +365,13 @@ describe('app transcript source', () => {
                 wrapper: props => <AppSessionTranscriptSourceProvider sessionId={session.id} serverId={session.serverId}>{props.children}</AppSessionTranscriptSourceProvider>,
             });
             expect(hook.getCurrent().permissionRequests).toEqual([expect.objectContaining({
-                permissionOwnerLabel: 'Ada Lovelace', nativeChoices, nativeChoiceAvailability: [
+                nativeChoices, nativeChoiceAvailability: [
                     { choiceId: 'once', allowed: true }, { choiceId: 'remember', allowed: false, reason: 'owner_required' },
                 ],
             })]);
             await act(async () => { storage.getState().applySessions([{ ...session, access: createSessionAccessFixture('owner') }]); });
             expect(hook.getCurrent().permissionRequests).toEqual([expect.objectContaining({
-                permissionOwnerLabel: 'Ada Lovelace', nativeChoiceAvailability: [
+                nativeChoiceAvailability: [
                     { choiceId: 'once', allowed: true }, { choiceId: 'remember', allowed: true },
                 ],
             })]);
