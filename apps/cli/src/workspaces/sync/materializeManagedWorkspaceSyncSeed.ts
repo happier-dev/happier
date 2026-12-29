@@ -14,6 +14,7 @@ import type { WorkspaceManifest } from '@happier-dev/protocol/workspaces/manifes
 import type { WorkspaceContentPolicyV1 } from '@happier-dev/protocol';
 import type { ActionOperationProgressUpdate } from '@/daemon/actionOperations/actionOperationTypes';
 import type { ManagedSessionTarget } from '@/machines/managed/acquire';
+import type { ScmWorkspaceIntegrationWorkspaceTransferRequestInput } from '@/scm/workspace/workspaceTransfer';
 import { WorkspaceTransferUnsupportedPathError } from '@/scm/workspace/workspaceTransferErrors';
 import { logger } from '@/ui/logger';
 
@@ -175,7 +176,11 @@ export async function materializeManagedWorkspaceSyncSeed(input: Readonly<{
   let stagedTarget: string | undefined;
   try {
     return await runWithWorkspaceSource(localWorkspaceSource, () => runWithScmBackendRegistryLease(input.registry, async registry => {
-      const transferRoot = await resolveWorkspaceTransferRootWithScmWorkspace({ sessionCwd: input.sourcePath, registry });
+      const workspaceTransfer: ScmWorkspaceIntegrationWorkspaceTransferRequestInput = input.contentPolicy
+        ? resolveWorkspaceSyncSeedTransfer(input.contentPolicy)
+        : { includeIgnoredMode: 'exclude' as const, ignoredIncludeGlobs: [] };
+      const transferRoot = workspaceTransfer.contentOnly ? null
+        : await resolveWorkspaceTransferRootWithScmWorkspace({ sessionCwd: input.sourcePath, registry });
       const hostRoot = transferRoot?.repositoryRoot ?? input.sourcePath;
       const targetPath = typeof input.targetPath === 'function' ? input.targetPath(hostRoot) : input.targetPath;
       const workspace = { hostRoot, targetRoot: targetPath };
@@ -191,9 +196,6 @@ export async function materializeManagedWorkspaceSyncSeed(input: Readonly<{
       };
       publishProgress();
 
-      const workspaceTransfer = input.contentPolicy
-        ? resolveWorkspaceSyncSeedTransfer(input.contentPolicy)
-        : { includeIgnoredMode: 'exclude' as const, ignoredIncludeGlobs: [] };
       const built = await buildWorkspaceExportArtifactsWithBlobProviderFromWorkspaceIntegration({
         activeServerDir: input.activeServerDir,
         sourcePath: input.sourcePath,

@@ -8,6 +8,7 @@ import { expect, it, vi } from 'vitest';
 import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
 import {
   admitAgentStartV1,
+  computeWorkspaceSyncPolicyDigest,
   AutomationRunCauseSchema,
   AutomationTriggerIdSchema,
   createActionExecutor,
@@ -55,9 +56,11 @@ it.skipIf(process.platform !== 'linux' || !sandboxHolder || !sandboxHelper).each
   { start: 'manual', source: 'no file choice' },
   { start: 'schedule', source: 'no file choice' },
   { start: 'manual', source: 'nested checkout' },
+  { start: 'manual', source: 'nested content-only checkout' },
 ] as const)('opens a saved Sandbox Copy once for a $start start with $source', async ({ start, source: sourceKind }) => {
   const local = sourceKind !== 'remote';
-  const nested = sourceKind === 'nested checkout';
+  const contentOnly = sourceKind === 'nested content-only checkout';
+  const nested = sourceKind === 'nested checkout' || contentOnly;
   const root = await mkdtemp(join(await realpath(tmpdir()), 'workflow-sandbox-copy-'));
   const lifetime = new AbortController();
   let plugins: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
@@ -75,6 +78,8 @@ it.skipIf(process.platform !== 'linux' || !sandboxHolder || !sandboxHelper).each
     if (nested) {
       await mkdir(projectDirectory, { recursive: true });
       await writeFile(join(projectDirectory, 'relative.txt'), 'nested Project file');
+      await writeFile(join(projectDirectory, 'nested-only.txt'), 'only in the selected folder');
+      await writeFile(join(source, 'relative.txt'), 'different repository-root file');
       await execFile('git', ['init', '-q', source]);
       await execFile('git', ['-C', source, 'add', '.']);
       await execFile('git', ['-C', source, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
@@ -154,8 +159,16 @@ it.skipIf(process.platform !== 'linux' || !sandboxHolder || !sandboxHelper).each
           const workspaceRoot = request.managedTargetPlacement!.workspaceRoot;
           expect(actionAdmission?.input).toMatchObject({ managedTargetPlacement: { managedId, workspaceRoot } });
           expect(workspaceRoot.startsWith(join(guest, '.happier', 'workspaces') + '/')).toBe(true);
-          expect(await readFile(join(workspaceRoot, 'uncommitted.txt'), 'utf8')).toBe('from the captured Project folder');
-          if (nested) {
+          if (contentOnly) {
+            expect(request.directory).toBe(workspaceRoot);
+            expect(actionAdmission?.input).toMatchObject({ directory: { kind: 'path', path: workspaceRoot } });
+            expect(await readFile(join(workspaceRoot, 'relative.txt'), 'utf8')).toBe('nested Project file');
+            expect(await readFile(join(workspaceRoot, 'nested-only.txt'), 'utf8')).toBe('only in the selected folder');
+            await expect(readFile(join(workspaceRoot, 'uncommitted.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+          } else {
+            expect(await readFile(join(workspaceRoot, 'uncommitted.txt'), 'utf8')).toBe('from the captured Project folder');
+          }
+          if (nested && !contentOnly) {
             const cwd = join(workspaceRoot, 'packages', 'app');
             expect(request.directory).toBe(cwd);
             expect(actionAdmission?.input).toMatchObject({ directory: { kind: 'path', path: cwd } });
@@ -172,7 +185,10 @@ it.skipIf(process.platform !== 'linux' || !sandboxHolder || !sandboxHelper).each
       onCommittedTransition: () => {},
     });
     const target = { serverId: 'server-1', machineId };
-    const projectFiles = { kind: 'copy_once' };
+    const policy = { v: 1 as const, selection: 'git_worktree' as const, contentOnly: true as const,
+      extraIncludePatterns: [], extraIgnorePatterns: [] };
+    const projectFiles = { kind: 'copy_once', ...(contentOnly
+      ? { contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) } } : {}) };
     const result = await coordinate({ runId, attempt: 0, expectedRevision: 0, accountCurrentness,
       automationId, automationCause, causeWorkDepth: 0,
       definitionEnvelope: JSON.stringify({ t: 'plain', v: {

@@ -471,6 +471,30 @@ describe.skipIf(process.platform === 'win32')('managed target workspace seed', (
     expect(await readFile(join(f.targetPath, 'tracked.txt'), 'utf8')).toBe('base\n');
   });
 
+  it.each(['linux', 'darwin'] as const)('copies content from the chosen nested Git folder on %s', async platform => {
+    const f = await fixture();
+    const repository = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'managed-seed-content-only-' });
+    directories.push(repository.rootPath);
+    await writeFile(join(repository.nestedPath, 'tracked.txt'), 'nest\n');
+    await writeFile(join(repository.nestedPath, 'nested-only.txt'), 'only in the selected folder');
+    const registration = createGitScmBackendRuntimeRegistration();
+    const registry = createScmBackendRegistry([createRegisteredScmBackendAdapter({
+      definition: { id: 'git', kind: 'git' }, qualifiedId: 'happier.scm.git/git',
+      executableDefinition: registration.runtime!, registration,
+    })]);
+    const result = await materializeManagedWorkspaceSyncSeed({
+      ...f, platform, sourcePath: repository.nestedPath, activeServerDir: f.root, registry,
+      contentPolicy: createContentPolicy({ extraIgnorePatterns: [], contentOnly: true }),
+      targetPath: sourceRoot => join(f.root, 'guest', sourceRoot === repository.nestedPath ? 'nested' : 'repository'),
+    });
+    const targetRoot = join(f.root, 'guest', 'nested');
+    expect(result.workspace).toEqual({ hostRoot: repository.nestedPath, targetRoot });
+    expect(result.targetRoot).toBe(targetRoot);
+    expect(await readdir(result.targetRoot)).toEqual(['nested-only.txt', 'tracked.txt']);
+    expect(await readFile(join(result.targetRoot, 'tracked.txt'), 'utf8')).toBe('nest\n');
+    expect(await readFile(join(result.targetRoot, 'nested-only.txt'), 'utf8')).toBe('only in the selected folder');
+  });
+
   it('reconstructs linked-worktree Git independently and includes dirty and untracked files', async () => {
     const f = await fixture();
     const repository = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'managed-seed-git-' });
