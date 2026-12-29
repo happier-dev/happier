@@ -12251,6 +12251,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             managedPackageMissing: '這台機器尚未安裝 Chromium。首次開啟頁面時會下載一次，之後頁面會顯示在這裡。',
             provisioningFailed: '請檢查這台機器的網路連線與可用磁碟空間，然後再試一次開啟頁面。',
             sandboxUnavailable: '這台機器的安全性設定使 Chromium 沙盒無法啟動。允許一次後，瀏覽器即可開啟。',
+            rootUnsupportedTitle: '瀏覽器無法啟動',
+            rootUnsupported: 'Happier 在這台電腦上以 root 使用者身分執行。請改用一般使用者執行，再試一次。',
             sidecarRuntimeUnavailable: '瀏覽器執行階段目前不可用。',
             streamedBrowserUnavailable: '串流瀏覽器目前不可用。',
             hostUnavailable: '與瀏覽器主機的連線已中斷。',

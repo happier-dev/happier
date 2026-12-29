@@ -1744,6 +1744,24 @@ describe('ApprovalDetailScreen', () => {
       expect(preparing.findAllByTestId('approvals.browser-open-allow-sandbox')).toHaveLength(0);
 
       await act(async () => {
+        actionOperationStore.reset();
+        actionOperationStore.mergeSnapshots({ serverId: operationServerId, snapshots: [operation({ revision: 4, state: 'failed', settledAt: 5,
+          error: { errorCode: 'browser_root_unsupported', error: 'Producer copy' } })] });
+      });
+      expect(approvalItem(preparing, 'approvals.browser-open')?.props.subtitle)
+        .toBe('Happier runs as root on this computer. Run it as an ordinary user, then try again.');
+      expect(approvalItem(preparing, 'approvals.browser-open')?.props.title).toBe("The Browser can't start");
+      expect(preparing.findAllByTestId('approvals.browser-open-allow-sandbox')).toHaveLength(0);
+
+      await act(async () => {
+        actionOperationStore.reset();
+        actionOperationStore.mergeSnapshots({ serverId: operationServerId, snapshots: [operation({ revision: 4, state: 'failed', settledAt: 5,
+          error: { errorCode: 'browser_future_start_refusal', error: 'Untrusted producer copy' } })] });
+      });
+      expect(approvalItem(preparing, 'approvals.browser-open')?.props.subtitle).toBe(t('browserLaunchpad.status.unavailableGeneric'));
+
+      await act(async () => {
+        actionOperationStore.reset();
         actionOperationStore.mergeSnapshots({ serverId: operationServerId, snapshots: [operation({ revision: 4, state: 'succeeded', settledAt: 5,
           result: { v: 1, commandId: 'c1', status: 'failed', adapterKind: 'chromiumSidecar',
             error: { code: 'sandbox_unavailable', message: 'Managed Chromium sandbox is unavailable.' } } })] });

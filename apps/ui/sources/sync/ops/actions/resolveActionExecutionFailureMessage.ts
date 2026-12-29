@@ -667,7 +667,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
         machine: options?.machine?.displayName ?? options?.serviceCommand?.machine ?? t('machines.sharing.accessClass.thisMachine') });
     const heldCause = describeSessionInputHeldCause(code);
     if (heldCause) return heldCause;
-    if (code === 'sandbox_unavailable' || code === 'managed_package_missing' || code === 'browser_runtime_provisioning_failed') {
+    if (code === 'sandbox_unavailable' || code === 'browser_root_unsupported' || code === 'managed_package_missing' || code === 'browser_runtime_provisioning_failed') {
         return resolveReasonCopy({ kind: 'browserFrame', reasonCode: code }).body;
     }
     if (code === 'reviewed_form_changed') return t('errors.reviewedFormChanged');

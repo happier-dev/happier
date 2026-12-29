@@ -14410,6 +14410,8 @@ deleteWarning: "Les connexions et données des sites enregistrées dans ce profi
       managedPackageMissing: 'Chromium n’est pas encore installé sur cette machine. Il se télécharge une seule fois, à la première ouverture d’une page, puis la page apparaît ici.',
       provisioningFailed: 'Vérifiez la connexion internet et l’espace disque libre de cette machine, puis essayez de rouvrir la page.',
       sandboxUnavailable: 'Les paramètres de sécurité de cette machine empêchent le démarrage du bac à sable de Chromium. Autorisez-le une fois et le navigateur pourra s’ouvrir.',
+      rootUnsupportedTitle: 'Le navigateur ne peut pas démarrer',
+      rootUnsupported: 'Sur cet ordinateur, Happier s’exécute en tant que root. Lancez-le avec un compte utilisateur ordinaire, puis réessayez.',
       sidecarRuntimeUnavailable: "Le runtime du navigateur est indisponible pour le moment.",
       streamedBrowserUnavailable: "Le navigateur streamé est indisponible pour le moment.",
       hostUnavailable: "Connexion perdue avec l’hôte du navigateur.",

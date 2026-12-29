@@ -31,10 +31,11 @@ export type BrowserOpenFirstUseScope = Readonly<{
  * - `opened`: the open went through; the page is on its way to the discovery/stream owners.
  * - `installFailed`: the download or install failed; a new explicit open is the retry.
  * - `sandboxUnavailable`: Chromium is installed but the Machine's security policy blocks its sandbox.
+ * - `rootUnsupported`: Chromium refuses to start as root with its sandbox enabled.
  * - `failed`: the open ended for another typed reason.
  */
 export type BrowserOpenOperationState = Readonly<{
-    kind: 'preparing' | 'connecting' | 'opened' | 'installFailed' | 'sandboxUnavailable' | 'failed';
+    kind: 'preparing' | 'connecting' | 'opened' | 'installFailed' | 'sandboxUnavailable' | 'rootUnsupported' | 'failed';
     /** The typed reason of a failure, for diagnostics; never product copy. */
     code?: string;
     actionFailure?: ActionExecuteFailure;
@@ -57,7 +58,8 @@ export function projectBrowserOpenOperation(snapshot: ActionOperationSnapshotV1)
         const result = snapshot.error ? readActionOperationTerminalResultV1(snapshot) : null;
         return {
             kind: code === PROVISIONING_FAILED_CODE ? 'installFailed'
-                : code === 'sandbox_unavailable' ? 'sandboxUnavailable' : 'failed',
+                : code === 'sandbox_unavailable' ? 'sandboxUnavailable'
+                : code === 'browser_root_unsupported' ? 'rootUnsupported' : 'failed',
             ...(code ? { code } : {}),
             ...(result && !result.ok ? { actionFailure: result } : {}),
         };
@@ -67,12 +69,13 @@ export function projectBrowserOpenOperation(snapshot: ActionOperationSnapshotV1)
     if (!result.success) return null;
     if (result.data.status === 'dispatched') return { kind: 'opened' };
     const code = result.data.error.code;
-    return code === 'sandbox_unavailable' ? { kind: 'sandboxUnavailable', code } : { kind: 'failed', code };
+    return { kind: code === 'sandbox_unavailable' ? 'sandboxUnavailable'
+        : code === 'browser_root_unsupported' ? 'rootUnsupported' : 'failed', code };
 }
 
 /** What the Session's latest Machine-targeted open says, before any view exists. */
 export type BrowserOpenFirstUse = Readonly<{
-    kind: 'preparing' | 'connecting' | 'dispatched' | 'installFailed' | 'sandboxUnavailable';
+    kind: 'preparing' | 'connecting' | 'dispatched' | 'installFailed' | 'sandboxUnavailable' | 'rootUnsupported';
     /** The page the agent asked for, when the open's approval receipt names it. */
     targetUrl?: string;
     actionFailure?: BrowserOpenOperationState['actionFailure'];
@@ -83,6 +86,7 @@ const CONNECTING: BrowserOpenFirstUse = Object.freeze({ kind: 'connecting' });
 const DISPATCHED: BrowserOpenFirstUse = Object.freeze({ kind: 'dispatched' });
 const INSTALL_FAILED: BrowserOpenFirstUse = Object.freeze({ kind: 'installFailed' });
 const SANDBOX_UNAVAILABLE: BrowserOpenFirstUse = Object.freeze({ kind: 'sandboxUnavailable' });
+const ROOT_UNSUPPORTED: BrowserOpenFirstUse = Object.freeze({ kind: 'rootUnsupported' });
 
 /** The scope's latest open operation, as the store holds it (a list entry has no `result`). */
 export function findLatestBrowserOpenOperation(
@@ -115,6 +119,8 @@ export function projectBrowserOpenFirstUse(latest: ActionOperationSnapshotV1 | n
         case 'installFailed': return projected.actionFailure ? { ...INSTALL_FAILED, actionFailure: projected.actionFailure } : INSTALL_FAILED;
         case 'sandboxUnavailable': return projected.actionFailure
             ? { ...SANDBOX_UNAVAILABLE, actionFailure: projected.actionFailure } : SANDBOX_UNAVAILABLE;
+        case 'rootUnsupported': return projected.actionFailure
+            ? { ...ROOT_UNSUPPORTED, actionFailure: projected.actionFailure } : ROOT_UNSUPPORTED;
         default: return null;
     }
 }

@@ -187,6 +187,7 @@ const BROWSER_REASON_KEYS = {
     managed_package_missing: 'browserShell.unavailable.managedPackageMissing',
     browser_runtime_provisioning_failed: 'browserShell.unavailable.provisioningFailed',
     sandbox_unavailable: 'browserShell.unavailable.sandboxUnavailable',
+    browser_root_unsupported: 'browserShell.unavailable.rootUnsupported',
     tauri_host_unavailable: 'browserShell.unavailable.hostUnavailable',
     target_kind_unavailable: 'browserShell.unavailable.targetKindUnavailable',
     browser_profile_missing: 'browserShell.unavailable.browserProfileMissing',
@@ -200,7 +201,7 @@ const BROWSER_REASON_KEYS = {
     preview_private_route_unavailable: 'browserShell.unavailable.previewElsewhereNoRoute',
     destination_port_not_allowed: 'browserShell.unavailable.previewPortNotAllowed',
 } as const satisfies Record<
-    BrowserAdapterUnavailableReasonCode | 'managed_package_missing' | 'browser_runtime_provisioning_failed' | 'sandbox_unavailable' | 'browser_profile_missing' | 'hosted_plugin_security_policy_blocked' | 'invalid_url' | 'owner_disconnected'
+    BrowserAdapterUnavailableReasonCode | 'managed_package_missing' | 'browser_runtime_provisioning_failed' | 'sandbox_unavailable' | 'browser_root_unsupported' | 'browser_profile_missing' | 'hosted_plugin_security_policy_blocked' | 'invalid_url' | 'owner_disconnected'
     | 'browser_context_annotation_iframe_capture_unavailable' | 'browser_context_annotation_capture_unavailable' | 'adapter_unavailable'
     | BrowserPreviewRefusalReasonCode,
     BrowserMessageKey
@@ -214,11 +215,12 @@ const BROWSER_DIAGNOSTICS_INTERACTION_KEYS = {
 
 /** A relay preview's refusals name what happened to the page, not that a surface is unavailable. */
 const BROWSER_FRAME_TITLE_KEYS = {
+    browser_root_unsupported: 'browserShell.unavailable.rootUnsupportedTitle',
     preview_ended: 'browserShell.unavailable.previewEndedTitle',
     preview_transport_unavailable: 'browserShell.unavailable.previewTransportUnavailableTitle',
     preview_private_route_unavailable: 'browserShell.unavailable.previewPrivateRouteTitle',
     destination_port_not_allowed: 'browserShell.unavailable.previewPortNotAllowedTitle',
-} as const satisfies Record<BrowserPreviewRefusalReasonCode, string>;
+} as const satisfies Record<BrowserPreviewRefusalReasonCode | 'browser_root_unsupported', string>;
 
 const BROWSER_SURFACE_KEYS = {
     disabled: 'browserShell.unavailable.surface.disabled',
@@ -1274,7 +1276,8 @@ export function resolveReasonCopy(input: Readonly<{
         return { title: t('common.demo.notInDemo'), body, message: body, diagnosticCode: rawCode };
     }
     const frameTitleKey = !rawCode ? undefined
-        : input.kind === 'browserFrame' ? BROWSER_FRAME_TITLE_KEYS[rawCode as keyof typeof BROWSER_FRAME_TITLE_KEYS]
+        : input.kind === 'browserFrame' || (input.kind === 'browserLaunchpad' && rawCode === 'browser_root_unsupported')
+            ? BROWSER_FRAME_TITLE_KEYS[rawCode as keyof typeof BROWSER_FRAME_TITLE_KEYS]
         : input.kind === 'simulatorPreview' ? SIMULATOR_PREVIEW_TITLE_KEYS[rawCode as keyof typeof SIMULATOR_PREVIEW_TITLE_KEYS]
         : undefined;
     const startFailed = input.kind === 'localServiceAction' && rawCode === 'plugin_managed_service_establishment_failed';

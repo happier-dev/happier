@@ -15601,6 +15601,8 @@ deleteWarning: "This deletes the profile’s saved sign-ins and site data, and c
     managedPackageMissing: 'Chromium isn’t installed on this machine yet. It downloads once, the first time a page is opened, and the page then appears here.',
     provisioningFailed: 'Check this machine’s internet connection and free disk space, then try opening the page again.',
     sandboxUnavailable: 'This machine’s security settings keep Chromium’s sandbox from starting. Allow it once and the browser can open.',
+    rootUnsupportedTitle: "The Browser can't start",
+    rootUnsupported: 'Happier runs as root on this computer. Run it as an ordinary user, then try again.',
     sidecarRuntimeUnavailable: 'The browser runtime is unavailable right now.',
     streamedBrowserUnavailable:
       'The streamed browser is unavailable right now.',

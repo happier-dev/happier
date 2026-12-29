@@ -14217,6 +14217,8 @@ deleteWarning: "这会删除配置文件中保存的登录信息和网站数据�
       managedPackageMissing: '此机器尚未安装 Chromium。首次打开页面时会下载一次，之后页面会显示在这里。',
       provisioningFailed: '请检查这台机器的网络连接和可用磁盘空间，然后再次尝试打开页面。',
       sandboxUnavailable: '这台机器的安全设置阻止了 Chromium 沙盒启动。允许一次后，浏览器即可打开。',
+      rootUnsupportedTitle: '浏览器无法启动',
+      rootUnsupported: 'Happier 在这台计算机上以 root 用户身份运行。请改用普通用户运行，然后重试。',
       sidecarRuntimeUnavailable: "浏览器运行时当前不可用。",
       streamedBrowserUnavailable: "流式浏览器当前不可用。",
       hostUnavailable: "与浏览器主机的连接已断开。",

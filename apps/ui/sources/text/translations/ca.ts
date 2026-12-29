@@ -13796,6 +13796,8 @@ deleteWarning: "Això elimina els inicis de sessió i les dades dels llocs desat
             managedPackageMissing: 'Chromium encara no està instal·lat en aquesta màquina. Es baixa una sola vegada, en obrir la primera pàgina, i després la pàgina apareix aquí.',
             provisioningFailed: 'Comprova la connexió a internet i l’espai lliure al disc d’aquesta màquina i torna a provar d’obrir la pàgina.',
             sandboxUnavailable: 'La configuració de seguretat d’aquesta màquina impedeix que s’iniciï el sandbox de Chromium. Permet-lo una vegada i el navegador es podrà obrir.',
+            rootUnsupportedTitle: 'El navegador no es pot iniciar',
+            rootUnsupported: 'Happier s’executa com a root en aquest ordinador. Executa’l amb un usuari normal i torna-ho a provar.',
             sidecarRuntimeUnavailable: 'L\'entorn del navegador no està disponible ara mateix.',
             streamedBrowserUnavailable: 'El navegador en reproducció en temps real no està disponible ara mateix.',
             hostUnavailable: 'S\'ha perdut la connexió amb l\'amfitrió del navegador.',

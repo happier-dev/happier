@@ -302,7 +302,12 @@ async function executeBrowserControlAction(
   const opened = command.data;
   const automatic = args.context.browserRequestRulesRun?.automaticBrowser;
   if (opened.kind !== 'openView' || !automatic || args.context.signal?.aborted) {
-    return await control.dispatchCommand(opened, args.context);
+    const result = await control.dispatchCommand(opened, args.context);
+    // Keep this known refusal readable by Apps whose Browser command code list predates it.
+    if (result.status === 'failed' && result.error.code === 'browser_root_unsupported') {
+      return projectActionExecuteFailure({ ok: false, errorCode: result.error.code, error: result.error.message });
+    }
+    return result;
   }
 
   const owner = control;

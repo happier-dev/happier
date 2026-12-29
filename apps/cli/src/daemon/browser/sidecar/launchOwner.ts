@@ -167,7 +167,9 @@ export function createBrowserSidecarLaunchOwnerControlAdapterFactory(
         if (!connection.ok) {
             await processController.stopAndWait();
             await cleanupPrivateProfile(input, privateLaunch);
-            return unavailable('cdp_unavailable', 'Browser sidecar inherited CDP pipe is unavailable on this platform.');
+            const failure = processController.getCdpPipe({ sidecarId: privateLaunch.sidecarId });
+            return !failure.ok && failure.errorCode === 'browser_root_unsupported' ? failure
+                : unavailable('cdp_unavailable', 'Browser sidecar inherited CDP pipe is unavailable on this platform.');
         }
 
         const adapterFactory = createBrowserSidecarCdpControlAdapterFactory({
@@ -184,6 +186,7 @@ export function createBrowserSidecarLaunchOwnerControlAdapterFactory(
             await processController.stopAndWait();
             await cleanupPrivateProfile(input, privateLaunch);
             const failure = processController.getCdpPipe({ sidecarId: privateLaunch.sidecarId });
+            if (!failure.ok && failure.errorCode === 'browser_root_unsupported') return failure;
             if (!failure.ok && failure.sandboxUnavailable && await isAppArmorUserNamespaceRestriction()) {
                 return unavailable('sandbox_unavailable', `Managed Chromium sandbox is unavailable. ${BROWSER_SANDBOX_NEXT_ACTION}`);
             }

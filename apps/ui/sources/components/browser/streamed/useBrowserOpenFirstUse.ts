@@ -42,7 +42,7 @@ function useCompleteBrowserOpen(snapshot: ActionOperationSnapshotV1 | null, addr
     }, [operationId, serverId, accountId, machineId]);
 }
 
-type FirstUseFailureKind = Extract<BrowserOpenFirstUse['kind'], 'installFailed' | 'sandboxUnavailable'>;
+type FirstUseFailureKind = Extract<BrowserOpenFirstUse['kind'], 'installFailed' | 'sandboxUnavailable' | 'rootUnsupported'>;
 type AcknowledgeBrowserFirstUseFailure = (kind: FirstUseFailureKind) => void;
 
 export const BrowserFirstUseFailurePresentationContext = React.createContext<AcknowledgeBrowserFirstUseFailure | null>(null);
@@ -73,7 +73,7 @@ export function useBrowserOpenFirstUse(scope: BrowserOpenFirstUseScope | null): 
     const firstUse = React.useMemo(() => projectBrowserOpenFirstUse(latest), [latest]);
     return React.useMemo(() => {
         if (!firstUse) return null;
-        const failure = firstUse.kind === 'installFailed' || firstUse.kind === 'sandboxUnavailable' ? firstUse.kind : null;
+        const failure = firstUse.kind === 'installFailed' || firstUse.kind === 'sandboxUnavailable' || firstUse.kind === 'rootUnsupported' ? firstUse.kind : null;
         const acknowledgeFailure: AcknowledgeBrowserFirstUseFailure | undefined = failure && latest && serverId
             ? kind => { if (kind === failure) acknowledgeActionOperationPresented(latest, serverId); }
             : undefined;

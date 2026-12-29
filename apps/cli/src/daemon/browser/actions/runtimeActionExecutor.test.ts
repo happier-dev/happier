@@ -940,7 +940,9 @@ describe('daemon browser runtime action executor', () => {
 
   it('still dispatches each family when the gate is enabled and a route owner is present', async () => {
     const realMod = await import('./runtimeActionExecutor');
-    const dispatchCommand = vi.fn<BrowserDaemonControlRoutes['dispatchCommand']>();
+    const dispatchCommand = vi.fn<BrowserDaemonControlRoutes['dispatchCommand']>(async command => ({
+      v: 1, commandId: command.commandId, status: 'dispatched', adapterKind: 'chromiumSidecar', events: [],
+    }));
     const contextDispatch = vi.fn<BrowserContextRoutes['dispatch']>();
     const automationDispatch = vi.fn<BrowserAutomationRoutes['dispatch']>();
     const recordingAttach = vi.fn(async () => ({ ok: true as const, attachmentId: 'attachment_x' }));

@@ -14878,6 +14878,8 @@ deleteWarning: "このプロファイルに保存されたログイン情報と�
       managedPackageMissing: 'このマシンにはまだ Chromium がインストールされていません。最初にページを開くときに一度だけダウンロードされ、その後ページがここに表示されます。',
       provisioningFailed: 'このマシンのインターネット接続とディスクの空き容量を確認してから、もう一度ページを開いてください。',
       sandboxUnavailable: 'このマシンのセキュリティ設定により、Chromium のサンドボックスを起動できません。一度許可すると、ブラウザーを開けるようになります。',
+      rootUnsupportedTitle: 'ブラウザーを起動できません',
+      rootUnsupported: 'このコンピューターでは Happier が root ユーザーとして動作しています。一般ユーザーとして実行してから、もう一度お試しください。',
       sidecarRuntimeUnavailable: "ブラウザーランタイムは現在利用できません。",
       streamedBrowserUnavailable: "ストリーミングブラウザーは現在利用できません。",
       hostUnavailable: "ブラウザーホストとの接続が切れました。",

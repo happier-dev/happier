@@ -723,6 +723,38 @@ describe('BrowserLaunchpad', () => {
         expect(screen.findByTestId('browser-launchpad-guidance')).toBeNull();
     });
 
+    it('explains why Chromium cannot start as root and offers Try again without Allow', async () => {
+        const scope = { serverId, accountId: 'launchpad_account', machineId: 'machine_1', sessionId: 'session_1' };
+        const rootFailure = ActionOperationSnapshotV1Schema.parse({
+            version: 1, revision: 1, operationId: 'root-open', actionId: 'browser.view.open',
+            state: 'failed', scope: { accountId: scope.accountId, machineId: scope.machineId, sessionId: scope.sessionId },
+            title: 'Open Browser', createdAt: 1, startedAt: 2, settledAt: 3, cancellation: 'unsupported',
+            error: { errorCode: 'browser_root_unsupported', error: 'Producer copy' },
+        });
+        actionOperationStore.mergeSnapshots({ serverId, snapshots: [rootFailure] });
+        const onRetry = vi.fn();
+        function Launchpad() {
+            const firstUse = useBrowserOpenFirstUse(scope);
+            const kind = firstUse?.kind;
+            const agentBrowser = resolveAgentBrowserPrerequisite({
+                firstUse: kind === 'connecting' || kind === 'dispatched' ? 'opening' : kind, onRetry,
+            }, null, vi.fn());
+            return <BrowserLaunchpad platform="desktop" rows={[]} refreshStatus="idle" onOpenTarget={vi.fn()} agentBrowser={agentBrowser} />;
+        }
+        const screen = await renderScreen(<Launchpad />);
+        try {
+            expect(screen.getTextContent()).toContain('browserShell.unavailable.rootUnsupportedTitle');
+            expect(screen.getTextContent()).toContain('browserShell.unavailable.rootUnsupported');
+            expect(screen.getTextContent()).toContain('browserPresence.stream.tryAgain');
+            expect(screen.findByTestId('browser-launchpad-agent-browser-allow-sandbox')).toBeNull();
+            await screen.pressByTestIdAsync('browser-launchpad-agent-browser-action');
+            expect(onRetry).toHaveBeenCalledOnce();
+        } finally {
+            await screen.unmount();
+            actionOperationStore.reset();
+        }
+    });
+
     it('acknowledges only the exact first-use failure when its card mounts', async () => {
         const scope = { serverId, accountId: 'launchpad_account', machineId: 'machine_1', sessionId: 'session_1' };
         const failed = ActionOperationSnapshotV1Schema.parse({

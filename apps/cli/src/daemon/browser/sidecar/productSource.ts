@@ -5,6 +5,7 @@ import { BrowserHttpUrlV1Schema } from '@happier-dev/protocol/browser/url';
 
 import type {
     BrowserCommandV1,
+    BrowserCommandErrorCodeV1,
     BrowserCommandDispatchResultV1,
     BrowserEventV1,
     BrowserDaemonViewV1,
@@ -448,7 +449,7 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             sessions.set(sessionId, session);
             return promise;
         }
-        function failed(command: Readonly<{ commandId: string }>, message: string, code: 'adapter_unavailable' | 'sandbox_unavailable' | 'profile_policy_denied' | 'browser_request_rules_unsupported' = 'adapter_unavailable') {
+        function failed(command: Readonly<{ commandId: string }>, message: string, code: BrowserCommandErrorCodeV1 = 'adapter_unavailable') {
             return browserCommandDispatchFailure({ commandId: command.commandId, adapterKind: 'chromiumSidecar', code, message });
         }
         const readResourceTargets = () => [...sessions.entries()].flatMap(([sessionId, session]) => {
@@ -560,7 +561,7 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                 if (!result?.ok) {
                     if (result && !session?.promise) await commandSession?.stop();
                     return failed(command, result?.disabledReason ?? 'Browser session is unavailable.',
-                        result?.errorCode === 'sandbox_unavailable' || result?.errorCode === 'profile_policy_denied' || result?.errorCode === 'browser_request_rules_unsupported'
+                        result?.errorCode === 'browser_root_unsupported' || result?.errorCode === 'sandbox_unavailable' || result?.errorCode === 'profile_policy_denied' || result?.errorCode === 'browser_request_rules_unsupported'
                             ? result.errorCode : 'adapter_unavailable');
                 }
                 if (sessions.get(command.browserSessionId)?.closing || disposal) return failed(command, 'Browser session is closing.');

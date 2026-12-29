@@ -533,6 +533,42 @@ describe('browser sidecar product source owner', () => {
         } finally { await runtime.dispose?.(); }
         expect(runtime.contextCapture?.resolveNativeObservation?.(view)).toBeUndefined();
     });
+    it('reports the supported recovery when Chromium refuses to start as root', async () => {
+        const factory = productSource.createProductBrowserSidecarControlAdapterFactory({
+            platform: 'linux',
+            resolveManagedCandidate: async () => managedCandidate(),
+            createLaunchOwnerFactory: (input) => createBrowserSidecarLaunchOwnerControlAdapterFactory({
+                ...input,
+                spawnProcess: (_executable, args) => {
+                    expect(args).not.toContain('--no-sandbox');
+                    const child = new EventEmitter();
+                    const stderr = new PassThrough();
+                    const request = new PassThrough();
+                    const response = new PassThrough();
+                    request.once('data', () => {
+                        stderr.write('Running as root without --no-');
+                        stderr.end('sandbox is not supported. See https://crbug.com/638180.');
+                        child.emit('exit', 1, null);
+                    });
+                    return Object.assign(child, { pid: 42, stderr, stdio: [null, null, stderr, request, response],
+                        kill: () => false });
+                },
+            }),
+        });
+        const runtime = await factory({ machineId: 'machine' });
+        if (!runtime.ok) throw new Error(runtime.disabledReason);
+        try {
+            await expect(runtime.adapter.dispatchCommand({
+                kind: 'openView', commandId: 'open', browserSessionId: 'session', viewId: 'view', platform: 'web', focus: true,
+                target: { kind: 'externalUrl', targetId: 'target', url: 'https://example.test' },
+            })).resolves.toMatchObject({ status: 'failed', error: { code: 'browser_root_unsupported',
+                message: 'Happier runs as root on this computer. Run it as an ordinary user, then try again.',
+            } });
+        } finally {
+            await runtime.dispose?.();
+        }
+    });
+
     it('settles a pending process acquisition before purging a closed Session profile', async () => {
         class StartingProcess extends EventEmitter {
             pid = 42;

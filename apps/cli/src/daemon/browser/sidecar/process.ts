@@ -30,7 +30,7 @@ export type SidecarProcessPipeResult =
     | Readonly<{ ok: true; pipe: BrowserSidecarCdpPipe }>
     | Readonly<{
         ok: false;
-        errorCode: 'cdp_unavailable';
+        errorCode: 'cdp_unavailable' | 'browser_root_unsupported';
         disabledReason: string;
         sandboxUnavailable?: boolean;
     }>;
@@ -38,7 +38,7 @@ export type SidecarProcessPipeResult =
 type ActiveSidecarProcess = Readonly<{
     plan: SidecarPrivateLaunchPlan;
     process: SidecarSpawnedProcess;
-    launchDiagnostics: { sandboxUnavailable: boolean };
+    launchDiagnostics: { refusal?: 'root' | 'sandboxUnavailable' };
     pipe: BrowserSidecarCdpPipe | null;
     disposeStderr: () => void;
     settled: Promise<void>;
@@ -46,6 +46,8 @@ type ActiveSidecarProcess = Readonly<{
 }>;
 
 const SANDBOX_UNAVAILABLE_MESSAGE = 'No usable sandbox!';
+const ROOT_REFUSAL_MESSAGE = 'Running as root without --no-sandbox is not supported.';
+const STDERR_SUFFIX_LENGTH = Math.max(SANDBOX_UNAVAILABLE_MESSAGE.length, ROOT_REFUSAL_MESSAGE.length) - 1;
 
 function statusForPlan(
     plan: SidecarPrivateLaunchPlan,
@@ -77,12 +79,19 @@ function unavailableStatus(updatedAtMs: number): BrowserSidecarRuntimeStatusV1 {
     });
 }
 
-function cdpUnavailable(sandboxUnavailable = false): SidecarProcessPipeResult {
+function cdpUnavailable(refusal?: ActiveSidecarProcess['launchDiagnostics']['refusal']): SidecarProcessPipeResult {
+    if (refusal === 'root') {
+        return {
+            ok: false,
+            errorCode: 'browser_root_unsupported',
+            disabledReason: 'Happier runs as root on this computer. Run it as an ordinary user, then try again.',
+        };
+    }
     return {
         ok: false,
         errorCode: 'cdp_unavailable',
         disabledReason: 'Browser sidecar CDP pipe is unavailable.',
-        ...(sandboxUnavailable ? { sandboxUnavailable: true } : {}),
+        ...(refusal === 'sandboxUnavailable' ? { sandboxUnavailable: true } : {}),
     };
 }
 
@@ -90,17 +99,18 @@ function createActiveSidecarProcess(
     plan: SidecarPrivateLaunchPlan,
     process: SidecarSpawnedProcess,
 ): ActiveSidecarProcess {
-    const launchDiagnostics = { sandboxUnavailable: false };
+    const launchDiagnostics: ActiveSidecarProcess['launchDiagnostics'] = {};
     let stderrSuffix = '';
     let resolveSettled!: () => void;
     const settled = new Promise<void>((resolve) => { resolveSettled = resolve; });
     const stderr = process.stderr ?? null;
     const listener = (chunk: string | Uint8Array): void => {
-        if (launchDiagnostics.sandboxUnavailable) return;
+        if (launchDiagnostics.refusal) return;
         const text = stderrSuffix + (typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
-        launchDiagnostics.sandboxUnavailable = text.includes(SANDBOX_UNAVAILABLE_MESSAGE);
+        if (text.includes(ROOT_REFUSAL_MESSAGE)) launchDiagnostics.refusal = 'root';
+        else if (text.includes(SANDBOX_UNAVAILABLE_MESSAGE)) launchDiagnostics.refusal = 'sandboxUnavailable';
         // Only a possible cross-chunk prefix is needed; raw stderr is never published.
-        stderrSuffix = launchDiagnostics.sandboxUnavailable ? '' : text.slice(-(SANDBOX_UNAVAILABLE_MESSAGE.length - 1));
+        stderrSuffix = launchDiagnostics.refusal ? '' : text.slice(-STDERR_SUFFIX_LENGTH);
     };
     const disposeStderr = (): void => {
         stderr?.off?.('data', listener);
@@ -144,7 +154,7 @@ export function createSidecarProcessController(params: Readonly<{
     function handleExit(plan: SidecarPrivateLaunchPlan, code: number | null, signal: NodeJS.Signals | null): void {
         const current = active;
         if (current?.plan.sidecarId !== plan.sidecarId) return;
-        pipeFailure = cdpUnavailable(current.launchDiagnostics.sandboxUnavailable);
+        pipeFailure = cdpUnavailable(current.launchDiagnostics.refusal);
         disposeActiveSidecarProcess(current);
         active = null;
         const expectedStop = status.state === 'stopping' && (code === 0 || signal === 'SIGTERM');
@@ -236,7 +246,7 @@ export function createSidecarProcessController(params: Readonly<{
             if (!current || current.plan.sidecarId !== input.sidecarId) return pipeFailure;
             return current.pipe
                 ? { ok: true, pipe: current.pipe }
-                : cdpUnavailable(current.launchDiagnostics.sandboxUnavailable);
+                : cdpUnavailable(current.launchDiagnostics.refusal);
         },
     };
     return controller;

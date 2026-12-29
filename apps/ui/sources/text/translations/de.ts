@@ -14487,6 +14487,8 @@ deleteWarning: "Gespeicherte Anmeldungen und Website-Daten dieses Profils werden
             managedPackageMissing: 'Chromium ist auf diesem Rechner noch nicht installiert. Es wird einmalig beim ersten Öffnen einer Seite geladen; danach erscheint die Seite hier.',
             provisioningFailed: 'Prüfe die Internetverbindung und den freien Speicherplatz dieses Rechners und versuche dann erneut, die Seite zu öffnen.',
             sandboxUnavailable: 'Die Sicherheitseinstellungen dieses Rechners verhindern, dass die Sandbox von Chromium startet. Erlaube sie einmalig, dann kann sich der Browser öffnen.',
+            rootUnsupportedTitle: 'Der Browser kann nicht gestartet werden',
+            rootUnsupported: 'Happier läuft auf diesem Computer als root. Starte Happier mit einem normalen Benutzerkonto und versuche es erneut.',
             sidecarRuntimeUnavailable: 'Die Browser-Runtime ist gerade nicht verfügbar.',
             streamedBrowserUnavailable: 'Der gestreamte Browser ist gerade nicht verfügbar.',
             hostUnavailable: 'Die Verbindung zum Browser-Host ist abgebrochen.',

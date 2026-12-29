@@ -14803,6 +14803,8 @@ deleteWarning: "Le credenziali e i dati dei siti salvati nel profilo vengono eli
       managedPackageMissing: 'Chromium non è ancora installato su questa macchina. Viene scaricato una sola volta, alla prima apertura di una pagina, poi la pagina compare qui.',
       provisioningFailed: 'Controlla la connessione internet e lo spazio libero su disco di questa macchina, poi prova di nuovo ad aprire la pagina.',
       sandboxUnavailable: 'Le impostazioni di sicurezza di questa macchina impediscono l’avvio della sandbox di Chromium. Consentila una volta e il browser potrà aprirsi.',
+      rootUnsupportedTitle: 'Il browser non può avviarsi',
+      rootUnsupported: 'Su questo computer Happier è in esecuzione come root. Avvialo con un account utente normale e riprova.',
       sidecarRuntimeUnavailable: "Il runtime del browser non è disponibile al momento.",
       streamedBrowserUnavailable: "Il browser in streaming non è disponibile al momento.",
       hostUnavailable: "Connessione persa con l'host del browser.",

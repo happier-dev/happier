@@ -14404,6 +14404,8 @@ deleteWarning: "Spowoduje to usunięcie zapisanych logowań i danych witryn prof
       managedPackageMissing: 'Chromium nie jest jeszcze zainstalowany na tej maszynie. Pobiera się jednorazowo, przy otwarciu pierwszej strony, a potem strona pojawia się tutaj.',
       provisioningFailed: 'Sprawdź połączenie z internetem i wolne miejsce na dysku tej maszyny, a potem spróbuj ponownie otworzyć stronę.',
       sandboxUnavailable: 'Ustawienia zabezpieczeń tej maszyny uniemożliwiają uruchomienie piaskownicy Chromium. Zezwól na nią raz, a przeglądarka będzie mogła się otworzyć.',
+      rootUnsupportedTitle: 'Nie można uruchomić przeglądarki',
+      rootUnsupported: 'Happier działa na tym komputerze jako użytkownik root. Uruchom go jako zwykły użytkownik i spróbuj ponownie.',
       sidecarRuntimeUnavailable: "Środowisko przeglądarki jest obecnie niedostępne.",
       streamedBrowserUnavailable: "Przeglądarka strumieniowa jest obecnie niedostępna.",
       hostUnavailable: "Utracono połączenie z hostem przeglądarki.",

@@ -14683,6 +14683,8 @@ deleteWarning: "Isso exclui os logins e dados de sites salvos no perfil e fecha 
       managedPackageMissing: 'O Chromium ainda não está instalado nesta máquina. Ele é baixado uma única vez, ao abrir a primeira página, e depois a página aparece aqui.',
       provisioningFailed: 'Verifique a conexão com a internet e o espaço livre em disco desta máquina e tente abrir a página novamente.',
       sandboxUnavailable: 'As configurações de segurança desta máquina impedem que o sandbox do Chromium inicie. Permita-o uma vez e o navegador poderá abrir.',
+      rootUnsupportedTitle: 'O navegador não consegue iniciar',
+      rootUnsupported: 'O Happier está sendo executado como root neste computador. Execute-o com uma conta de usuário comum e tente novamente.',
       sidecarRuntimeUnavailable: "O runtime do navegador está indisponível no momento.",
       streamedBrowserUnavailable: "O navegador em streaming está indisponível no momento.",
       hostUnavailable: "Conexão perdida com o host do navegador.",

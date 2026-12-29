@@ -120,9 +120,9 @@ export type BrowserStreamedSurfaceRuntime = Readonly<{
     /**
      * Where the agent's first open stands before its page can be streamed, read from the typed Machine
      * Action operation and the discovery owner: `preparing` (the Machine is downloading Chromium),
-     * `opening` (the open went through; the page is on its way), `installFailed`, `sandboxUnavailable`.
+     * `opening` (the open went through; the page is on its way), `installFailed`, `sandboxUnavailable`, `rootUnsupported`.
      */
-    firstUse?: 'preparing' | 'opening' | 'installFailed' | 'sandboxUnavailable';
+    firstUse?: 'preparing' | 'opening' | 'installFailed' | 'sandboxUnavailable' | 'rootUnsupported';
     /** The page the agent asked for while its browser is preparing or opening: the chrome's address shows it. */
     firstUseTargetUrl?: string;
     firstUseFailure?: ActionExecuteFailure;

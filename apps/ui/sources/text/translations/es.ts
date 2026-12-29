@@ -14573,6 +14573,8 @@ deleteWarning: "Se borran los inicios de sesión y datos de sitios guardados en 
       managedPackageMissing: 'Chromium aún no está instalado en esta máquina. Se descarga una sola vez, al abrir la primera página, y después la página aparece aquí.',
       provisioningFailed: 'Comprueba la conexión a internet y el espacio libre en disco de esta máquina y vuelve a intentar abrir la página.',
       sandboxUnavailable: 'La configuración de seguridad de esta máquina impide que se inicie el sandbox de Chromium. Permítelo una vez y el navegador podrá abrirse.',
+      rootUnsupportedTitle: 'El navegador no puede iniciarse',
+      rootUnsupported: 'Happier se ejecuta como root en este equipo. Ejecútalo con una cuenta de usuario normal y vuelve a intentarlo.',
       sidecarRuntimeUnavailable: "El entorno del navegador no está disponible ahora mismo.",
       streamedBrowserUnavailable: "El navegador en streaming no está disponible ahora mismo.",
       hostUnavailable: "Se perdió la conexión con el host del navegador.",
