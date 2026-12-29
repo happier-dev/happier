@@ -10,16 +10,19 @@ import { readStoredCredentialsForServerId, removeStoredCredentialsForServerId, w
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createAccountEncryptionCurrentnessFixture, createSessionNotificationContextFixture, createCompactSessionListQueryResponseFixture, createSessionReadBatchResponseFixture } from '@/testkit/backends/sessionFixtures';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createExternalMcpServer } from './createExternalMcpServer';
 
 describe('external MCP rule Account custody composition', () => {
   it.each(['get', 'preview', 'captured-preview', 'denied-project-preview'] as const)('executes rule %s through real MCP, Action, HTTP, listing and Account owners', async operation => {
     const serverId = configuration.activeServerId;
     const previous = await readStoredCredentialsForServerId(serverId);
-    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'rule-owner' })).toString('base64url')}.signature`,
+    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'rule-owner',
+      tokenEpoch: 1, provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`,
       credentialProvenance: 'stored_session' as const, encryption: null };
     await writeStoredCredentialsForServerId(serverId, credentials);
     const app = fastify();
+    const updates = await createRequesterCurrentnessSocketHarness();
     const restore = installAxiosFastifyAdapter({ app, origin: 'http://follow.test' });
     const receiver = { kind: 'account' as const };
     const definition = { v: 1 as const, enabled: true, filter: normalizeSessionListFilterV1({ homeServerIds: [serverId] }), policy: { preset: 'important' as const } };
@@ -44,7 +47,8 @@ describe('external MCP rule Account custody composition', () => {
       sourcePages++;
       if (operation === 'captured-preview' && sourcePages === 1) {
         await writeStoredCredentialsForServerId(serverId, { ...credentials,
-          token: `header.${Buffer.from(JSON.stringify({ sub: 'replacement-owner' })).toString('base64url')}.signature` });
+          token: `header.${Buffer.from(JSON.stringify({ sub: 'replacement-owner',
+          tokenEpoch: 1, provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature` });
       }
       if (operation === 'denied-project-preview') return createCompactSessionListQueryResponseFixture({
         sessions: [sourceRows[0]!],
@@ -102,6 +106,7 @@ describe('external MCP rule Account custody composition', () => {
     } finally {
       await client.close();
       await runtime.mcp.close();
+      await updates.close();
       restore();
       await app.close();
       if (previous) await writeStoredCredentialsForServerId(serverId, previous);

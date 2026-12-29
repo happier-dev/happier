@@ -12,6 +12,7 @@ import { registerAuthoredAccountActionRelease } from '@/plugins/runtime/accountP
 import { PluginAccountStorageReadResponseV1Schema } from '@happier-dev/protocol/plugins/data/accountKvV1';
 import * as daemonHttp from '@/daemon/controlHttp';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createExternalMcpServer } from './createExternalMcpServer';
 
 type ObservedRequest = Readonly<{
@@ -92,7 +93,8 @@ describe('createExternalMcpServer target pinning', () => {
       const selectedRequests: ObservedRequest[] = [];
       const attackerRequests: ObservedRequest[] = [];
       const accountId = 'mcp-account-owner';
-      const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
+      const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId,
+        tokenEpoch: 1, provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`,
         encryption: null, credentialProvenance: 'stored_session' as const };
       app.addHook('onRequest', async request => {
         selectedRequests.push({ method: request.method, path: request.url,
@@ -106,6 +108,7 @@ describe('createExternalMcpServer target pinning', () => {
       app.get(`/v1/account/plugin-storage/${pluginId}`, async () => stored);
       const endpoint = await app.listen({ port: 0, host: '127.0.0.1' });
       const attacker = await startActionServer(attackerRequests);
+      const updates = await createRequesterCurrentnessSocketHarness();
       process.env = { ...originalEnv, HAPPIER_HOME_DIR: homeDir,
         HAPPIER_SERVER_URL: endpoint, HAPPIER_WEBAPP_URL: endpoint,
         HAPPIER_ACTIONS_SETTINGS_V1: JSON.stringify({ v: 1, actions: { 'action.invoke': { enabled: true } } }) };
@@ -141,7 +144,8 @@ describe('createExternalMcpServer target pinning', () => {
         expect(selectedRequests).toContainEqual(expect.objectContaining({ path: `/v1/account/plugin-storage/${pluginId}` }));
         expect(selectedRequests.every(request => request.authorization === `Bearer ${credentials.token}`)).toBe(true);
         await writeStoredCredentialsForServerId(capturedServerId, { ...credentials,
-          token: `header.${Buffer.from(JSON.stringify({ sub: 'replacement-account' })).toString('base64url')}.signature` });
+          token: `header.${Buffer.from(JSON.stringify({ sub: 'replacement-account',
+            tokenEpoch: 1, provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature` });
         // This host retains its captured credentials; replacing the saved login
         // affects a later host, while this invocation keeps its original Account.
         const requestsBeforeReplacementRead = selectedRequests.length;
@@ -157,6 +161,7 @@ describe('createExternalMcpServer target pinning', () => {
       } finally {
         await client.close();
         await mcp.close();
+        await updates.close();
         await app.close();
         await attacker.close();
       }

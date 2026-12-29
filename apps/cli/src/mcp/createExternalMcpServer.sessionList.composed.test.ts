@@ -8,15 +8,18 @@ import { readStoredCredentialsForServerId, removeStoredCredentialsForServerId, w
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createAccountEncryptionCurrentnessFixture, createSessionNotificationContextFixture, createCompactSessionListQueryResponseFixture, createSessionReadBatchResponseFixture } from '@/testkit/backends/sessionFixtures';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createExternalMcpServer } from './createExternalMcpServer';
 
 it('lists the Account\'s Sessions for an MCP client that uses this computer\'s sign-in', async () => {
   const serverId = configuration.activeServerId;
   const previous = await readStoredCredentialsForServerId(serverId);
-  const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'list-owner' })).toString('base64url')}.signature`,
+  const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'list-owner',
+    tokenEpoch: 1, provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`,
     credentialProvenance: 'stored_session' as const, encryption: null };
   await writeStoredCredentialsForServerId(serverId, credentials);
   const app = fastify();
+  const updates = await createRequesterCurrentnessSocketHarness();
   const restore = installAxiosFastifyAdapter({ app, origin: 'http://list.test' });
   const rows = ['first-session', 'second-session'].map(id => ({ ...createSessionNotificationContextFixture(id), ownerAccountId: 'list-owner',
     origin: { kind: 'none' as const }, encryptionMode: 'plain' as const, metadata: JSON.stringify({}) }));
@@ -47,6 +50,7 @@ it('lists the Account\'s Sessions for an MCP client that uses this computer\'s s
   } finally {
     await client.close();
     await runtime.mcp.close();
+    await updates.close();
     restore();
     await app.close();
     if (previous) await writeStoredCredentialsForServerId(serverId, previous);
