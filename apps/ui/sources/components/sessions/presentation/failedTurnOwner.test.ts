@@ -82,7 +82,7 @@ describe('a failed turn in the owner\'s app', () => {
         const row = {
             kind: 'agent-text' as const, id: 'later-turn-failure', localId: null, createdAt: 1_000,
             text: `Test Agent turn failed: ${reason}`,
-            meta: { source: 'runtime', runtimeIssueHasNativeReason: true, runtimeIssueV1: issue },
+            meta: { source: 'runtime' as const, runtimeIssueHasNativeReason: true as const, runtimeIssueV1: issue },
         };
         const displayed = resolveTranscriptMessageDisplayText(row).text;
         expect(displayed).toContain(reason);

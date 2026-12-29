@@ -47,7 +47,7 @@ describe('sessionModeControl', () => {
     const build = serializeSessionModeActionOptions(control).find(option => option.value === 'default');
     if (build?.value !== 'default') throw new Error('Expected the default mode Action option');
     const choice = buildExistingSessionModeActionInput({
-      sessionId: 'session', modeId: build.value, availableModeIds: choices,
+      sessionId: 'session', modeId: String(build.value), availableModeIds: choices,
     });
     const updated = applyAcpSessionModeIntentSessionMetadata(metadata, { v: 1, modeId: choice.modeId, updatedAt: 11 });
     expect(computeSessionModePickerControl({ agentId: 'claude', metadata: updated }))
