@@ -567,19 +567,20 @@ function getActivatedAdapter(id: string): VoiceAdapterController {
 }
 
 function seedVoiceSettings(voice: unknown): void {
-  getStorage().setState((state) => ({
-    isDataReady: true,
-    settings: settingsParse({
-      ...state.settings,
-      ...normalizeVoiceSettingsLocalDelta({ voice: voiceSettingsParse({
-        ...voiceSettingsParse(voice),
-        executionMachine: {
-          mode: 'fixed',
-          machineId: recoveryRuntime.machineId,
-        },
-      }) }, state.settings),
-    }),
-  }));
+  getStorage().setState({ isDataReady: true });
+  const state = getStorage().getState();
+  if (!state.settingsScope) throw new Error('Voice settings need a restored Account');
+  // Through the store's own way, so later changes build on the same document this device keeps.
+  state.applySettingsForScope(state.settingsScope, settingsParse({
+    ...state.settings,
+    ...normalizeVoiceSettingsLocalDelta({ voice: voiceSettingsParse({
+      ...voiceSettingsParse(voice),
+      executionMachine: {
+        mode: 'fixed',
+        machineId: recoveryRuntime.machineId,
+      },
+    }) }, state.settings),
+  }), state.settingsVersion ?? 0);
 }
 
 /** The sidebar Horizon vessel's scope, so both owners are asked the same question. */
