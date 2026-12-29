@@ -58,7 +58,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         protectedField: 'Un camp protegit, el seu contingut no es llegeix',
     },
     basis: {
-        code: 'Codi', address: 'Adreça', chosenTests: 'Proves triades',
+        pullRequest: 'Pull request', version: 'Fitxer del flux', code: 'Codi', address: 'Adreça', chosenTests: 'Proves triades',
         commit: ({ commit }) => `Commit ${commit}`,
         chosenOf: ({ chosen, total }) => `${chosen} de ${total}`,
         onlyFailed: 'Només les que havien fallat', onlyChosen: 'Només les triades per a aquesta execució',

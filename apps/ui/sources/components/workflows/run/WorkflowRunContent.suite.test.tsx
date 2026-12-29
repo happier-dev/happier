@@ -55,6 +55,22 @@ async function renderSuite(suite: WorkflowSuiteRunFixture, overrides: Partial<Co
 const outcomeOf = (screen: Awaited<ReturnType<typeof renderSuite>>) => screen.getTextContent(screen.findHostByTestId('workflow-run-outcome')!);
 
 describe('a suite of tests on its Run page', () => {
+    it.each([['suite', '-suite-basis'], ['workflow', '-basis']] as const)('names the pull request, the file version and the tested commit of a %s', async (purpose, testID) => {
+        const suite = createWorkflowSuiteRunFixture({ state: 'succeeded', tests: [{ id: 'green', name: 'Search', outcome: 'passed' }] });
+        const { purpose: _suite, ...workflow } = suite.definition;
+        const screen = await renderSuite(suite, { definition: purpose === 'suite' ? suite.definition : workflow,
+            ...(purpose === 'suite' ? {} : { suiteResults: undefined }),
+            testBasis: { branch: null, commit: 'bbbbbbb', address: null, version: { branch: 'main', commit: 'aaaaaaa' },
+                pullRequest: { title: '#42 Faster checkout', repository: 'acme/shop' } } });
+        const basis = screen.getTextContent(screen.findHostByTestId(`workflow-run${testID}`)!);
+        const order = ['#42 Faster checkout', 'acme/shop', 'workflowSuites.basis.version', 'main', 'aaaaaaa', 'workflowSuites.basis.code', 'bbbbbbb']
+            .map(word => basis.indexOf(word));
+        expect(order.every(index => index >= 0)).toBe(true);
+        expect(order).toEqual([...order].sort((a, b) => a - b));
+        // Said once, in the one place that says it.
+        expect(screen.findHostByTestId(`workflow-run${purpose === 'suite' ? '-basis' : '-suite-basis'}`)).toBeNull();
+    });
+
     it('leads with how many tests failed and lists the failure, then the unprepared test with its concrete reason', async () => {
         const onSelectInvocation = vi.fn();
         const screen = await renderSuite(createWorkflowSuiteRunFixture({ state: 'failed', errorCode: 'workflow_tests_failed', tests: [

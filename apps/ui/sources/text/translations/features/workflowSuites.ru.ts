@@ -58,7 +58,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         protectedField: 'Защищённое поле, его содержимое не читается',
     },
     basis: {
-        code: 'Код', address: 'Адрес', chosenTests: 'Выбранные тесты',
+        pullRequest: 'Pull request', version: 'Файл процесса', code: 'Код', address: 'Адрес', chosenTests: 'Выбранные тесты',
         commit: ({ commit }) => `Коммит ${commit}`,
         chosenOf: ({ chosen, total }) => `${chosen} из ${total}`,
         onlyFailed: 'Только не пройденные ранее', onlyChosen: 'Только выбранные для этого запуска',

@@ -1,5 +1,7 @@
 import { AutomationOccurrenceKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceKeyV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/automationRunCause';
+import { buildAutomationPluginEventOccurrenceEvidenceV1, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { sealAutomationRunFailureDetailStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
@@ -3937,6 +3939,59 @@ describe('WorkflowRunScreen', () => {
         });
         expect(readContentProps()?.onRunAgain).toBeUndefined();
         expect(readContentProps()?.onRunFailedTests).toBeUndefined();
+    });
+
+    const pullRequestOrigin = (automationId: string) => {
+        const eventRef = { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-lifecycle-v1' };
+        const sourceSelectorId = 'c0569064-d4f5-4efb-9fee-8cc23c4036ff';
+        const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({ eventRef, sourceSelectorId, occurredAt: 1234, occurrenceId: 'opened-42',
+            payload: { repository: { nameWithOwner: 'acme/shop' }, pullRequest: { number: 42, title: 'Faster checkout' } } });
+        return { evidence, origin: { kind: 'automation' as const, automationId, cause: AutomationRunCauseSchema.parse({ kind: 'trigger',
+            triggerKind: 'pluginEvent', triggerId: 'pull-requests', triggerRevision: 1, occurredAt: 1234,
+            occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: 'pull-requests', evidence }), evidence: { eventRef, sourceSelectorId } }) } };
+    };
+
+    it.each(['suite', 'workflow'] as const)('names the pull request, the file version and the tested commit of a %s Run', async purpose => {
+        const automationId = '66666666-6666-4666-8666-666666666666';
+        const { origin, evidence } = pullRequestOrigin(automationId);
+        const { sync } = await import('@/sync/sync');
+        const inspection = vi.spyOn(sync, 'getAutomationRunDetailInspection').mockImplementation(async (_automation, _run, options) => {
+            if (!options || !('eventOnly' in options)) throw new Error('Only the event of this Run is stored');
+            return { privateContent: { event: { kind: 'available', evidence } } } as unknown as Awaited<ReturnType<typeof sync.getAutomationRunDetailInspection>>;
+        });
+        try {
+            await renderRunScreen({
+                run: createWorkflowRunSummaryFixture({ id: '11111111-1111-4111-8111-111111111111', state: 'succeeded',
+                    workflowCustodyState: 'settled', origin, availability: { cancel: false, pause: false }, sourceArtifactId: null }),
+                definition: purpose === 'suite' ? { ...DEFINITION, purpose } : DEFINITION,
+                acceptedContext: { ...ACCEPTED_CONTEXT,
+                    source: { kind: 'repo', workflow: REPOSITORY_SUITE, digest: 'a'.repeat(64), branch: 'main', commit: 'a'.repeat(40) },
+                    workspaceTarget: { ...ACCEPTED_CONTEXT.workspaceTarget, expectedHeadSha: 'b'.repeat(40) } },
+            });
+            await vi.waitFor(() => expect(readContentProps()?.testBasis).toMatchObject({
+                pullRequest: { title: '#42 Faster checkout', repository: 'acme/shop' },
+                version: { branch: 'main', commit: 'aaaaaaa' }, commit: 'bbbbbbb' }));
+            expect(readContentProps()?.onRunAgain).toBeUndefined();
+        } finally { inspection.mockRestore(); }
+    });
+
+    it.each([
+        ['a pull request', 'source_unavailable', 'workflows.destination.repository.pullRequestBaseUnreadable'],
+        ['a pull request', 'approval_required', 'workflows.destination.repository.pullRequestBaseUnapproved'],
+        ['a schedule', 'source_unavailable', 'workflows.triggers.row.sourceFileMissing'],
+    ] as const)('says which file %s Run could not start with: %s', async (start, errorCode, key) => {
+        const automationId = '66666666-6666-4666-8666-666666666666';
+        const run = createWorkflowRunSummaryFixture({ state: 'failed', workflowCustodyState: 'settled', errorCode,
+            origin: start === 'a pull request' ? pullRequestOrigin(automationId).origin : { kind: 'automation', automationId } });
+        const metadata = { kind: 'repository_source_refusal' as const, file: '.happier/workflows/nightly.yaml' };
+        await renderRunScreen({ run, getRunFailure: new WorkflowActionError({ message: errorCode, rawCode: errorCode }),
+            wrap: element => {
+                detailActions.listRuns.mockResolvedValue({ runs: [run], metadataByRunId: { [run.id]: metadata } });
+                getStorage().getState().upsertWorkflowRuns([workflowRunRowFromSummary(run, metadata)]);
+                return element;
+            } });
+        await vi.waitFor(() => expect(JSON.stringify(readContentProps()?.errorLabel)).toContain(key));
+        expect(readContentProps()?.onRunAgain).toBeUndefined();
     });
 
     it('starts Another round directly with the accepted inputs only when the definition takes the previous round', async () => {

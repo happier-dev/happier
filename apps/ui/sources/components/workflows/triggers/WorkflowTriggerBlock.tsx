@@ -23,6 +23,7 @@ import { LocalDateTimeEditor } from '@/components/ui/dateTime/LocalDateTimeEdito
 import { FIELD_BOX_METRICS, resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { FieldValueInput } from '@/components/ui/forms/FieldValueItem';
+import { SEARCHABLE_CANDIDATE_THRESHOLD } from '@/components/ui/forms/dropdown/MultiSelectField';
 import { Switch } from '@/components/ui/forms/Switch';
 import {
   ValueFieldSelect,
@@ -224,6 +225,8 @@ export function WorkflowTriggerBlock(
     initialEventEditSeed?: React.ComponentProps<typeof TriggerPluginEventRows>['initialEventEditSeed'];
     /** An exact native occurrence already owns its source. Save completes its enrollment. */
     nativeSourceName?: string;
+    /** What starting this way means here, under the start's own rows. */
+    startNote?: string;
     /** A new Folder Watch starts with the shared source controls visible in its draft. */
     folderSetup?: boolean;
     onEditSeedApplied?: React.ComponentProps<
@@ -252,8 +255,6 @@ export function WorkflowTriggerBlock(
   const startId = when === null ? null : readWorkflowTriggerStartId(when);
   const selected =
     props.startOptions.find((option) => option.id === startId);
-  // Where nothing else can start it, the title already says how it starts.
-  const onlyStart = startId !== null && props.startOptions.length === 1 && props.startOptions[0]!.id === startId;
   const glyph =
     readWorkflowTriggerStartDetailGlyph(selected) ??
     (when?.kind === 'prComment' ? 'git-pull-request' : 'lightning');
@@ -376,7 +377,7 @@ export function WorkflowTriggerBlock(
           {controls}
         </View>
       )}
-      {onlyStart ? null : <TrackRow
+      <TrackRow
         label={t('workflows.triggers.card.when')}
         trackKey={`${props.testID}-when`}
         labelAlign={startId === null ? 'center' : 'control'}
@@ -397,14 +398,14 @@ export function WorkflowTriggerBlock(
               selectedLabel={props.selectedStartLabel}
               placeholder={props.title || undefined}
               onSelect={props.onSelectStart}
-              searchPlaceholder={t('workflows.triggers.card.searchTriggers')}
+              searchPlaceholder={items.length > SEARCHABLE_CANDIDATE_THRESHOLD ? t('workflows.triggers.card.searchTriggers') : undefined}
               {...(props.onStartsOpenChange
                 ? { onOpenChange: props.onStartsOpenChange }
                 : {})}
             />
           </View>
         )}
-      </TrackRow>}
+      </TrackRow>
       {when?.kind === 'schedule' ? (
         <ScheduleTrackRows
           testID={props.testID}
@@ -423,6 +424,7 @@ export function WorkflowTriggerBlock(
           <Text testID={`${props.testID}-native-source`} style={styles.value}>{props.nativeSourceName}</Text>
         </TrackRow>
       ) : eventRows}
+      {props.startNote === undefined ? null : <Text testID={`${props.testID}-start-note`} style={styles.note}>{props.startNote}</Text>}
       {when?.kind === 'action' ? (
         <ActionTrackRows
           testID={props.testID}

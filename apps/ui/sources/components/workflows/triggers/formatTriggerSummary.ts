@@ -22,6 +22,7 @@ import type { AutomationPluginEventTrigger } from '@happier-dev/protocol/automat
 import type { AutomationPluginEventDefinitionTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import type { DaemonContributionRegistryProjectionAutomationEligibleEventV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
+import { readManagedGithubRepositoryEventV1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
 import { t } from '@/text';
 import { readCachedDaemonMergedProjectionCacheEntry, type DaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { readEligibleEventPresentation } from '@/components/automations/editor/pluginEventAutomationEventPresentation';
@@ -392,6 +393,7 @@ function readBuiltInEventClause(event: Extract<TriggerSummarySource, { kind: 'pl
         return t('workflows.triggers.summary.eventClause.databaseFindingObserved');
     }
     if (isFolderFileArrivedEventRefV1(event)) return t('workflows.triggers.summary.eventClause.folderFileArrived');
+    if (readManagedGithubRepositoryEventV1(event) === 'pull_request') return t('workflows.triggers.summary.eventClause.githubPullRequest');
 }
 
 /**

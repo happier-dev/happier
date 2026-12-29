@@ -3,6 +3,7 @@ import { isPluginAutomationActionSubjectV1, isPluginAutomationEventSubjectV1 } f
 import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowDraftDeploymentEventSeedV1 } from '@happier-dev/protocol/actions/workflowAuthoringAction';
+import { GITHUB_EVENT_SETUP_ACTIONS_V1, GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
 import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import type { AutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
@@ -167,8 +168,11 @@ export function readWorkflowTriggerStartDetailGlyph(option: WorkflowTriggerStart
 
 /** A resource host ("Automate this…" on an environment): its own starts lead the menu under its name (Q5). */
 export type WorkflowTriggerStartContext = Readonly<{
-    /** The Workflow is a file in a repository: only a schedule starts it, always in the checkout that holds it. */
-    repositoryFile?: true;
+    /**
+     * The Workflow is a file in a repository: only a schedule and a GitHub pull request start it, always in the
+     * checkout that holds it. `githubRepository` ("owner/name") is where that checkout's pull requests are.
+     */
+    repositoryFile?: Readonly<{ githubRepository: string | null }>;
     resource?: Readonly<{ title: string; startIds: readonly string[] }>;
     /** The host Session seeds new starts; an existing row's deliberate Any selection wins. */
     session?: Readonly<{
@@ -178,6 +182,10 @@ export type WorkflowTriggerStartContext = Readonly<{
 }>;
 
 const SCHEDULE_ID = 'schedule';
+/** The one Event that starts a repository file (`readRepositoryWorkflowTriggerKindRefusalV1`). */
+export const REPOSITORY_PULL_REQUEST_EVENT_REF = Object.freeze({
+    pluginId: GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId, localId: GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1,
+});
 const ACTION_PHASES = ['before', 'after'] as const;
 type ActionPhase = (typeof ACTION_PHASES)[number];
 const actionStartId = (phase: ActionPhase) => `action:${phase}`;
@@ -258,7 +266,14 @@ export function buildWorkflowTriggerStartOptions(
                 group: t('workflows.triggers.card.groupSessions'), section: 'builtin',
                 ...resolveTriggerEventGroup({ kind }), id: `session:${kind}` }] : [])),
     ];
-    if (context?.repositoryFile) return options.filter(option => option.id === SCHEDULE_ID);
+    // Both are offered whatever the computer's plugins say: choosing one says what it still needs.
+    if (context?.repositoryFile) return [
+        ...options.filter(option => option.id === SCHEDULE_ID).map(option => ({ ...option, group: '' })),
+        { id: eventId(REPOSITORY_PULL_REQUEST_EVENT_REF), group: '', section: 'builtin', glyph: 'git-pull-request',
+            title: t('workflows.destination.repository.pullRequestStart'),
+            sentenceTitle: t('workflows.destination.repository.pullRequestSentence'),
+            description: t('workflows.destination.repository.pullRequestStartDescription', { repository: context.repositoryFile.githubRepository }) },
+    ];
     let offeredDeploy = false;
     const append = (event: WorkflowTriggerEventOption, group: string, section: WorkflowTriggerStartOption['section'], glyph?: IconName) => {
         if (eventId(event.eventRef) === eventId(DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1)) return;

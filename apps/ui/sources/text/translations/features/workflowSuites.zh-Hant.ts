@@ -58,7 +58,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         protectedField: '受保護的欄位，不會讀取其內容',
     },
     basis: {
-        code: '程式碼', address: '位址', chosenTests: '所選測試',
+        pullRequest: '拉取請求', version: '工作流程檔案', code: '程式碼', address: '位址', chosenTests: '所選測試',
         commit: ({ commit }) => `提交 ${commit}`,
         chosenOf: ({ chosen, total }) => `${chosen}/${total}`,
         onlyFailed: '僅先前未通過的', onlyChosen: '僅為本次執行選擇的',

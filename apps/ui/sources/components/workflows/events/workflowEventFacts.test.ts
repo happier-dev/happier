@@ -176,6 +176,17 @@ describe('workflowEventFacts', () => {
     expect(draft?.trigger).toBeUndefined();
   });
 
+  it('names the pull request an occurrence is about by its number and title', () => {
+    const eventRef = { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-lifecycle-v1' };
+    const read = (pullRequest: Record<string, unknown>) => readWorkflowPrivateEventFacts(buildAutomationPluginEventOccurrenceEvidenceV1({
+      eventRef, sourceSelectorId: 'c0569064-d4f5-4efb-9fee-8cc23c4036ff', occurredAt: 1, occurrenceId: 'one',
+      payload: { repository: { nameWithOwner: 'acme/shop' }, pullRequest } as never,
+    })).find(({ key }) => key === 'pullRequest')?.value;
+    expect(read({ number: 42, title: 'Faster checkout' })).toBe('#42 Faster checkout');
+    expect(read({ number: 42 })).toBe('#42');
+    expect(read({ title: 'Faster checkout' })).toBeUndefined();
+  });
+
   it('makes a workflow from a fact as a new editor draft that already starts on it', () => {
     const scope = { serverId: 'home', accountId: 'account' };
     const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };

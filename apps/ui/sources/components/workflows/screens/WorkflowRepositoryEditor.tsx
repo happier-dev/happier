@@ -77,8 +77,6 @@ type RepositoryTriggerSnapshot = Readonly<{ rows: WorkflowTriggerSnapshot; incom
 type RepositoryDraftSnapshot = Readonly<{ draft: WorkflowEditorDraft; authored: WorkflowDocumentAuthoredDetailsV1;
     triggers?: RepositoryTriggerSnapshot }>;
 const readDraftInputs = (draft: WorkflowEditorDraft) => draft.inputs;
-/** Only a schedule starts a repository file, in the checkout this editor has open. */
-const REPOSITORY_START_CONTEXT = { repositoryFile: true } as const;
 
 export function WorkflowRepositoryEditorRoute(props: Readonly<{ seedId: string; lifetime: ServerAccountScopeLifetime }>) {
     const { seed } = useWorkflowEditorDraftSeed(props.seedId, readRepositoryWorkflowEditorSeed, props.lifetime);
@@ -119,6 +117,9 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
     const machineName = useServerScopedMachine(scope.serverId, scope.machineId, selectRepositoryMachineName);
     const machineHomeDir = useServerScopedMachine(scope.serverId, scope.machineId, selectRepositoryMachineHomeDir);
     const scm = useWorkspaceScmSummarySnapshot(scope);
+    // A schedule or a pull request of this checkout's own GitHub repository starts the file.
+    const githubRepository = scm?.hostingProvider?.kind === 'github' ? scm.hostingProvider.nameWithOwner ?? null : null;
+    const startContext = React.useMemo(() => ({ repositoryFile: { githubRepository } }), [githubRepository]);
     const reference = parseWorkflowDefinitionRefV1(seed.workflow);
     const path = reference?.kind === 'repo' ? reference.path : '';
     const visualDocument = visualSeed ?? baseline?.document;
@@ -229,7 +230,7 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
             return 'refused';
         }
     };
-    /** The file first, then its triggers: a schedule starts what was just saved. Answers whether the file was written. */
+    /** The file first, then its triggers: they start what was just saved. Answers whether the file was written. */
     const save = async (options: SaveOptions = {}) => {
         if (!baseline || saving.current || !isCurrent()) return { file: false, done: false };
         if (triggers.dirty && (triggers.hasInvalidInputText() || triggers.hasExpiredOnceTime() || !triggers.complete)) {
@@ -403,7 +404,7 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
                 action={{ label: t('workflows.destination.repository.yaml'), disabled, onPress: () => { void showYaml(); } }} />
         </>} machineName={machineName}
         pending={pending} authorized={authorized} dirty={dirty} fileDirty={fileDirty} setDirty={setVisualDirty} readFile={readFile}
-        triggers={triggers} triggerFailure={triggerFailure} readInputs={readInputs} scheduleNotice={scheduleNotice}
+        triggers={triggers} startContext={startContext} triggerFailure={triggerFailure} readInputs={readInputs} scheduleNotice={scheduleNotice}
         onSave={async (readDraft, compareConflict) => (await save({ readDraft, compareConflict })).file}
         onTestPreparationError={error => { if (isCurrent()) setFailure(resolveRepositoryWorkflowProblem(error)); }}
         onShowYaml={showYaml}
@@ -470,6 +471,7 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
     pending: boolean;
     authorized: boolean;
     triggers: ReturnType<typeof useWorkflowTriggerEditing>;
+    startContext: React.ComponentProps<typeof WorkflowTriggerSection>['startContext'];
     triggerFailure: string | null;
     readInputs: React.RefObject<(() => WorkflowEditorDraft['inputs']) | null>;
     scheduleNotice: React.ReactNode;
@@ -530,7 +532,7 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
     const stepsUnsaved = React.useRef(createWorkflowEditorReadable(props.fileDirty)).current;
     React.useEffect(() => { stepsUnsaved.set(props.fileDirty); }, [props.fileDirty, stepsUnsaved]);
     const triggerSection = {
-        accountLifetime: props.lifetime, testIDPrefix: 'workflow-repository-editor', startContext: REPOSITORY_START_CONTEXT,
+        accountLifetime: props.lifetime, testIDPrefix: 'workflow-repository-editor', startContext: props.startContext,
         set: triggers.set, draft: triggers.draft, onChangeDraft: changeTriggers,
         scheduleModes: triggers.scheduleModes, inputText: triggers.inputText, status: triggers.status, onRetry: triggers.retry,
         whereTarget: props.seed.project, whereSummary: props.location, inputs: triggerInputs, stepsUnsavedSource: stepsUnsaved,

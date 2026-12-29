@@ -32,6 +32,7 @@ import { readRecord } from '../../inputs/inputRecords.js';
 import { encodeBase64 } from '../../crypto/base64.js';
 import type { SessionInitialTriggerAdmissionV1 } from '../../sessions/creation/sessionInitialTriggerAdmissionV1.js';
 import type { ActionAutomationWaitV1, ActionAutomationCancelV1, ActionAutomationRunObservationV1 } from './actionAutomationAdmission.js';
+import { readManagedGithubRepositoryEventV1 } from '../../automations/automationEventSetupResultV1.js';
 import { isTerminalAutomationRunStateV3 } from '../../automations/automationRunStateV3.js';
 import type { KeptWorkflowStartV1, ReadKeptWorkflowSignInsV1 } from '../../automations/automationArmedWorkflowMaterialV1.js';
 import { WorkflowApprovedOperationStepV1Schema } from '../approvedOperationV1.js';
@@ -5333,7 +5334,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
               const cause = origin.kind === 'automation' ? origin.cause : undefined;
               if (run.state !== 'failed' || !isWorkflowRepositorySourceRefusalCodeV1(run.errorCode)
                 || hasContentSlot(run.id) || origin.kind !== 'automation' || cause?.kind !== 'trigger'
-                || cause.triggerKind !== 'schedule' || !census || callerAccessByRunId[run.id]?.historyOnly) return [];
+                || !(cause.triggerKind === 'schedule' || cause.triggerKind === 'pluginEvent'
+                  && readManagedGithubRepositoryEventV1(cause.evidence.eventRef) === 'pull_request')
+                || !census || callerAccessByRunId[run.id]?.historyOnly) return [];
               const parsed = WorkflowRunRecipientCensusResponseV1Schema.safeParse(census);
               if (!parsed.success || parsed.data.access !== 'owner') return [];
               return [{ runId: run.id, automationId: origin.automationId, triggerId: cause.triggerId }];

@@ -26,6 +26,7 @@ import {
   createWorkflowTriggerStartWhen,
   readWorkflowTriggerStartId,
   removeWorkflowTriggerRow,
+  REPOSITORY_PULL_REQUEST_EVENT_REF,
 } from './workflowTriggerStarts';
 import { buildTriggerDefinition, readTriggerWhen, type TriggerWhenValue } from './sessionTriggerForm';
 import { formatTriggerSetSentence, formatTriggerSummary } from './formatTriggerSummary';
@@ -67,6 +68,17 @@ it('prebinds Environment backup and specific Health check Event sources', async 
 });
 
 describe('workflow trigger starts (the "When it runs" card)', () => {
+  it('offers a repository file its schedule and the pull requests of its own repository, whatever the plugins declare', () => {
+    const declared = [{ eventRef: REPOSITORY_PULL_REQUEST_EVENT_REF, title: 'Pull request lifecycle', pluginName: 'GitHub' },
+      { eventRef: { pluginId: 'happier.sentry', localId: 'issue' }, title: 'A new issue appears', pluginName: 'Sentry' }];
+    for (const githubRepository of ['acme/widgets', null]) {
+      const options = buildWorkflowTriggerStartOptions(declared, undefined, { repositoryFile: { githubRepository } });
+      expect(options.map(option => option.id)).toEqual(['schedule', 'event:happier.scm.forge.github/automation/pull-request-lifecycle-v1']);
+      expect(options[1]!.description?.includes('acme/widgets')).toBe(githubRepository !== null);
+      expect(createWorkflowTriggerStartWhen(options[1]!.id, null, { repositoryFile: { githubRepository } }))
+        .toMatchObject({ kind: 'pluginEvent', eventRef: REPOSITORY_PULL_REQUEST_EVENT_REF });
+    }
+  });
   it('authors contextual Session and PR starts without replacing a deliberate Any scope', () => {
     const context = { session: { subject: { kind: 'session', serverId: 'home', sessionId: 'session-a' },
       pullRequestLinks: [{ repository: 'acme/widgets', number: 7 }] } } as const;

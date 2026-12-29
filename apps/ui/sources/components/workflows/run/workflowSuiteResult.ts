@@ -280,6 +280,10 @@ export function readWorkflowCommandLastLine(result: JsonValue | undefined): stri
 /** Which tests a Run was asked for and what they ran against, as far as the Run recorded it. */
 export type WorkflowSuiteBasis = Readonly<{
     selection?: WorkflowAcceptedTestSelectionV1;
+    /** The pull request that started the Run. */
+    pullRequest?: Readonly<{ title: string; repository: string | null }>;
+    /** The committed Workflow file the Run used, when it was read apart from the code (a pull request's base). */
+    version?: Readonly<{ branch: string | null; commit: string }>;
     branch: string | null;
     commit: string | null;
     address: string | null;
@@ -289,7 +293,10 @@ export function readWorkflowSuiteBasis(context: WorkflowRunAcceptedContextV1): W
     const target = context.workspaceTarget;
     const addresses = Object.values(context.inputs).filter((value): value is string =>
         typeof value === 'string' && /^https?:\/\/\S+$/i.test(value));
+    const { source } = context;
     return {
+        ...(source.kind === 'repo' && source.commit !== undefined
+            ? { version: { branch: source.branch ?? null, commit: source.commit.slice(0, 7) } } : {}),
         ...('testSelection' in context && context.testSelection !== undefined ? { selection: context.testSelection } : {}),
         branch: target?.project.checkout?.branchName ?? null,
         commit: (target?.expectedHeadSha ?? target?.originalCommittedRevision ?? null)?.slice(0, 7) ?? null,
@@ -299,7 +306,14 @@ export function readWorkflowSuiteBasis(context: WorkflowRunAcceptedContextV1): W
 
 export function describeWorkflowSuiteBasis(basis: WorkflowSuiteBasis, tests: readonly WorkflowSuiteTest[]): readonly RecordFact[] {
     const facts: RecordFact[] = [];
-    const { selection } = basis;
+    const { selection, pullRequest, version } = basis;
+    const committed = (key: string, label: string, branch: string | null, commit: string | null) => {
+        const sentence = commit === null ? null : t('workflowSuites.basis.commit', { commit });
+        if (branch !== null) facts.push({ key, label, value: branch, ...(sentence ? { detail: sentence } : {}) });
+        else if (sentence !== null) facts.push({ key, label, value: sentence });
+    };
+    if (pullRequest !== undefined) facts.push({ key: 'pullRequest', label: t('workflowSuites.basis.pullRequest'), value: pullRequest.title,
+        ...(pullRequest.repository === null ? {} : { detail: pullRequest.repository }) });
     if (selection !== undefined) {
         const why = selection.request.kind === 'failed_in_run' ? t('workflowSuites.basis.onlyFailed')
             : selection.request.kind === 'exact' ? t('workflowSuites.basis.onlyChosen')
@@ -310,9 +324,8 @@ export function describeWorkflowSuiteBasis(basis: WorkflowSuiteBasis, tests: rea
                 total: new Set(tests.map((test) => test.blockId)).size }),
             detail: gone === 0 ? why : `${why} · ${t('workflowSuites.basis.gone', { count: gone })}` });
     }
-    const commit = basis.commit === null ? null : t('workflowSuites.basis.commit', { commit: basis.commit });
-    if (basis.branch !== null) facts.push({ key: 'code', label: t('workflowSuites.basis.code'), value: basis.branch, ...(commit ? { detail: commit } : {}) });
-    else if (commit !== null) facts.push({ key: 'code', label: t('workflowSuites.basis.code'), value: commit });
+    if (version !== undefined) committed('version', t('workflowSuites.basis.version'), version.branch, version.commit);
+    committed('code', t('workflowSuites.basis.code'), basis.branch, basis.commit);
     if (basis.address !== null) facts.push({ key: 'address', label: t('workflowSuites.basis.address'), value: basis.address, code: true });
     return facts;
 }

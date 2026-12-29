@@ -59,7 +59,8 @@ export type WorkflowSuiteCopy = Readonly<{
         empty: string; missing: string; protectedField: string;
     }>;
     basis: Readonly<{
-        code: string; address: string; chosenTests: string;
+        /** `version` is the Workflow file itself: a pull request can test other code than the file came from. */
+        pullRequest: string; version: string; code: string; address: string; chosenTests: string;
         commit: (params: Readonly<{ commit: string }>) => string;
         chosenOf: (params: Readonly<{ chosen: number; total: number }>) => string;
         onlyFailed: string; onlyChosen: string; onlyChanged: string; changesUnknown: string;

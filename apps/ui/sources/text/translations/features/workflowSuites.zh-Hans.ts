@@ -58,7 +58,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         protectedField: '受保护的字段，不读取其内容',
     },
     basis: {
-        code: '代码', address: '地址', chosenTests: '所选测试',
+        pullRequest: '拉取请求', version: '工作流文件', code: '代码', address: '地址', chosenTests: '所选测试',
         commit: ({ commit }) => `提交 ${commit}`,
         chosenOf: ({ chosen, total }) => `${chosen}/${total}`,
         onlyFailed: '仅之前未通过的', onlyChosen: '仅为本次运行选择的',

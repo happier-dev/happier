@@ -345,7 +345,7 @@ export type WorkflowTriggerActionsDependencies = Readonly<{
 export type ScheduledRepositoryFileReference = Readonly<{ automationId: string; triggerId: string }>;
 
 export interface WorkflowTriggerActions {
-  /** Account-private projection from the saved schedule, including offline or unreadable files. */
+  /** Account-private projection from the saved trigger, including offline or unreadable files. */
   readScheduledRepositoryFiles: (references: readonly ScheduledRepositoryFileReference[], signal?: AbortSignal)
     => Promise<readonly (ScheduledRepositoryFileReference & Readonly<{ file: string }>)[]>;
   /** Host-private selected envelope reader; no editor projection or Workflow resolution. */
@@ -2128,7 +2128,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const files = await Promise.all([...uniqueRows.values()].map(async row => {
         if (row.scopeSessionId != null || row.executionRecipe?.v !== 2 || !isRepositoryWorkflowBindingV1(row.workflowDefinitionId)) return [];
         const selected = byAutomation.get(row.id);
-        const triggers = row.triggers.filter(trigger => trigger.kind === 'schedule' && selected?.has(trigger.id));
+        const triggers = row.triggers.filter(trigger => selected?.has(trigger.id)
+          && readRepositoryWorkflowTriggerKindRefusalV1(row.workflowDefinitionId ?? null, trigger) === null);
         if (triggers.length === 0) return [];
         const value = await opened(row, true).catch(error => {
           const code = readActionErrorCodeV1(error);

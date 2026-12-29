@@ -106,6 +106,7 @@ import {
     readWorkflowTriggerStartId,
     readWorkflowTriggerStartDetailGlyph,
     removeWorkflowTriggerRow,
+    REPOSITORY_PULL_REQUEST_EVENT_REF,
     type WorkflowTriggerIncomplete,
     type WorkflowTriggerRowRef,
     type WorkflowTriggerStartContext,
@@ -202,7 +203,7 @@ export type WorkflowTriggerSectionProps = Readonly<{
     presentation?: 'card' | 'sentence';
     /** A resource host ("Automate this…"): its own starts lead every start menu (Q5). */
     startContext?: WorkflowTriggerStartContext;
-    /** What keeps an enabled schedule from starting, with its one step: shown while there is such a schedule. */
+    /** What keeps this Workflow's enabled triggers from starting it, with its one step: shown while there is one. */
     scheduleNotice?: React.ReactNode;
     /**
      * The editor's incomplete triggers (`useWorkflowTriggerEditing`), so the card and the sentence show the
@@ -367,7 +368,11 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     const scheduleAnchor = React.useRef<View>(null);
     // The plugin Event catalog is read once a menu that lists it opens, or while a plugin trigger shows.
     const [catalogDemanded, setCatalogDemanded] = React.useState(false);
-    const repositoryFile = props.startContext?.repositoryFile === true;
+    const repositoryFile = props.startContext?.repositoryFile;
+    const githubRepository = repositoryFile?.githubRepository ?? null;
+    // The pull requests are those of the checkout this file is in, so the setup opens on its repository.
+    const repositoryEventSeed = React.useMemo(() => githubRepository === null ? undefined
+        : { eventRef: REPOSITORY_PULL_REQUEST_EVENT_REF, setupInput: { repository: githubRepository } }, [githubRepository]);
     const demandCatalog = React.useCallback((open: boolean) => { if (open && !repositoryFile) setCatalogDemanded(true); }, [repositoryFile]);
     const compact = useViewportClass() === 'compact';
     const { theme } = useUnistyles();
@@ -562,7 +567,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             failure,
         };
     };
-    const startTitle = (when: TriggerWhenValue) => readSelectedPluginStart(when)?.title
+    const startTitle = (when: TriggerWhenValue) => (repositoryFile ? undefined : readSelectedPluginStart(when)?.title)
         ?? startOptions.find((option) => option.id === readWorkflowTriggerStartId(when))?.title ?? '';
     // What the trigger set's Machine says about its plugin triggers; null once it has some to list.
     const catalogReason = catalogMachineName === null ? null
@@ -646,6 +651,8 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
         return missingInstallation ? resolvePluginExecutionOriginReasonDetail('no_materialization')
             : resolvePluginEventSourceFailureCopy(failure) ?? t('automations.form.trigger.sourceUnavailable');
     });
+    const startNote = (when: TriggerWhenValue | null) => repositoryFile && when?.kind === 'pluginEvent'
+        ? { startNote: t('workflows.destination.repository.pullRequestNote') } : {};
     const blocks = [
         ...rows.map((row, index) => {
             const edited = edits[row.key];
@@ -667,6 +674,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     startOptions={when === null ? startOptions : buildWorkflowTriggerStartOptions(catalog.events,
                         { when, title: formatTriggerSummary(row.trigger, { form: 'name' }) }, props.startContext)}
                     onStartsOpenChange={demandCatalog}
+                    {...startNote(when)}
                     onSelectStart={(id) => selectStart(when, id, (next) => editRow(row, next), savedRowWhen(row, props.set))}
                     {...placement} eventMachineId={eventMachineId}
                     workspaceRefId={runsOn?.workspaceRefId}
@@ -698,7 +706,8 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             <WorkflowTriggerBlock key={`new:${item.clientId}`} testID={`${props.testIDPrefix}-trigger:new:${item.clientId}`}
                 title={title} when={item.when} enabled={item.enabled ?? true} incomplete={incomplete} unsaved={unsaved} folderSetup={folderSetup}
                 startOptions={buildWorkflowTriggerStartOptions(catalog.events, { when: item.when, title }, props.startContext)}
-                initialEventSeed={item.eventSeed} initialEventEditSeed={item.eventEditSeed} nativeSourceName={nativeSourceName}
+                initialEventSeed={item.eventSeed ?? repositoryEventSeed} initialEventEditSeed={item.eventEditSeed} nativeSourceName={nativeSourceName}
+                {...startNote(item.when)}
                 {...(incomplete || !(item.enabled ?? true) && cannotStart ? {} : { onToggleEnabled: () => setPending(current => current.map(candidate =>
                     candidate.clientId === item.clientId ? { ...candidate, enabled: !(candidate.enabled ?? true) } : candidate)) })}
                 onStartsOpenChange={demandCatalog}
@@ -713,7 +722,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     const testsRow = <WorkflowTriggerSetTests {...props} pullRequests={startWhens.some(bringsPullRequestFiles)}
         otherStarts={startWhens.some((when) => !bringsPullRequestFiles(when))} sharedByTriggers={startWhens.length > 1} />;
     const catalogWait = catalog.status === 'ready' ? null : renderCatalogWait(`${props.testIDPrefix}-triggers-add-source`);
-    const addFooter = catalogWait !== null ? <View style={styles.menuFootLine}>{catalogWait}</View> : catalogMachineName === null ? undefined : (
+    const addFooter = repositoryFile ? undefined : catalogWait !== null ? <View style={styles.menuFootLine}>{catalogWait}</View> : catalogMachineName === null ? undefined : (
         <Text testID={`${props.testIDPrefix}-triggers-add-source`} style={styles.menuFoot}>
             {catalogReason ?? t('workflows.triggers.card.pluginTriggersOn', { count: catalog.events.length, machine: catalogMachineName })}
         </Text>
@@ -733,8 +742,6 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             sessionId: lifetimeSessionId, enabled: !cannotStart });
         openSettings?.(`new:${clientId}`);
     };
-    // A single possible start needs no menu to choose it from.
-    const onlyStart = repositoryFile ? startOptions[0] : undefined;
     const queryEstimates = [...rowWhens, ...pending.map(row => row.when)].some(when => when !== null)
         ? <ScheduledQueryEstimateRows testIDPrefix={props.testIDPrefix} definition={props.definition}
             definitionSource={props.definitionSource} machineId={runsOn?.machineId ?? null} accountLifetime={props.accountLifetime} />
@@ -764,7 +771,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
         set={props.set} accountLifetime={props.accountLifetime} />
         : props.set?.enabled === false ? <TriggerSetOffCard testID={`${props.testIDPrefix}-triggers-off`}
             set={props.set} accountLifetime={props.accountLifetime} onRetry={props.onRetry} /> : null;
-    const scheduleNotice = setStateCard === null && rows.some(row => row.schedule !== null && row.effectiveEnabled) ? props.scheduleNotice ?? null : null;
+    const scheduleNotice = setStateCard === null && rows.some(row => (row.schedule !== null || repositoryFile) && row.effectiveEnabled) ? props.scheduleNotice ?? null : null;
     // Triggers in another set that run this workflow (a Team's, another Automation's) are read here with their
     // History, in the card and on the Canvas's Starts card alike.
     const sharedRows = sharedTriggers.map(trigger => {
@@ -849,7 +856,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     if (props.presentation === 'sentence') {
         return (
             <View ref={scheduleAnchor} collapsable={false}>
-                <WorkflowTriggerSentenceLines testIDPrefix={props.testIDPrefix} lines={lines} startOptions={startOptions} onlyStart={onlyStart}
+                <WorkflowTriggerSentenceLines testIDPrefix={props.testIDPrefix} lines={lines} startOptions={startOptions}
                     onAdd={addStart} onStartsOpenChange={demandCatalog} addFooter={addFooter} hideEmptyPrompt={sessionRows.length > 0 || sharedReadFailure !== null}
                     status={props.status === 'failed' ? readState : setStateCard ?? <WorkflowTriggerSentenceStatus testIDPrefix={props.testIDPrefix} custody={shownCustody} notice={scheduleNotice}
                         pendingReason={pendingReason} pendingWait={pendingRows.some(row => row.item.when.kind === 'pluginEvent' && row.item.nativeEvent === undefined && row.incomplete)
@@ -924,7 +931,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                         showCategoryTitles
                         showEdgeIndicators={false}
                         footer={addFooter}
-                        search
+                        search={!repositoryFile}
                         searchPlaceholder={t('workflows.triggers.card.searchTriggers')}
                         emptyLabel={t('workflows.triggers.card.noTriggersFound')}
                         placement="bottom"
@@ -939,14 +946,14 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                                 <HappierPressable
                                     testID={`${props.testIDPrefix}-triggers-add`}
                                     accessibilityRole="button"
-                                    accessibilityLabel={t(onlyStart ? 'workflows.triggers.composerSentence.addSchedule' : 'workflows.triggers.card.add')}
-                                    {...(onlyStart ? {} : { expanded: open, hasPopup: 'menu' as const })}
-                                    onPress={onlyStart ? () => addStart(onlyStart.id) : toggle}
+                                    accessibilityLabel={t('workflows.triggers.card.add')}
+                                    expanded={open} hasPopup="menu"
+                                    onPress={toggle}
                                     style={(state) => [styles.addAction, state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null,
                                         focusRingStyle({ focused: state.focused, color: theme.colors.border.focus })]}
                                 >
                                     <Icon name="plus" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
-                                    <Text style={styles.addLabel}>{t(onlyStart ? 'workflows.triggers.composerSentence.addSchedule' : 'workflows.triggers.card.add')}</Text>
+                                    <Text style={styles.addLabel}>{t('workflows.triggers.card.add')}</Text>
                                 </HappierPressable>
                                 {/* A before-trigger says where it applies (D6/R22): only Actions started from Happier wait for it. That
                                   * truth stays on a phone, beneath the action; the Run now reminder would only crowd it there. */}

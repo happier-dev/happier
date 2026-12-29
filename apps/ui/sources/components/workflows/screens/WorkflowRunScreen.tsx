@@ -100,6 +100,7 @@ import { useWorkflowRunResultReview } from '../run/WorkflowRunReview';
 import { resolveWorkflowRunReport } from '../run/workflowRunReport';
 import { useWorkflowSuiteResults } from '../run/useWorkflowSuiteResults';
 import { readWorkflowSuiteBasis } from '../run/workflowSuiteResult';
+import { useWorkflowRetainedEvent } from '../events/useWorkflowFolderArrival';
 import { useCalledWorkflowNames } from '../presentation/useCalledWorkflowNames';
 import { workflowHasCollectOutcomesPolicy, workflowRunMayProduceReview } from '../run/workflowRunReviewResult';
 import {
@@ -141,7 +142,7 @@ import {
     type WorkflowRunComposerModalProps,
 } from '../run/useWorkflowRunComposerModal';
 import { projectAcceptedWorkflowRunTarget } from '../run/projectAcceptedWorkflowRunTarget';
-import { describeScheduledRepositoryRunRefusal } from '../presentation/repositoryWorkflowPresentation';
+import { describeScheduledRepositoryRunRefusal, isPullRequestStartedWorkflowRun } from '../presentation/repositoryWorkflowPresentation';
 import { createRepositoryWorkflowEditorRoute } from '@/sync/domains/workflows/workflowRepositoryEditorSeed';
 import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { WorkflowRunAgentOverrideField, type WorkflowRunAgentChoice } from '../run/WorkflowRunAgentOverrideField';
@@ -1208,7 +1209,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     // Home answers with the reason it stored for a Run that ended before anything was sealed: reading it again changes nothing.
     const isStoredOutcome = readProblem !== null && summary !== null && (cachedRow?.metadata === null || cachedRow?.metadata?.kind === 'repository_source_refusal')
         && isTerminalWorkflowRunState(summary.state) && summary.errorCode === readProblem.code;
-    const repositoryRefusal = describeScheduledRepositoryRunRefusal(cachedRow?.metadata, summary?.errorCode);
+    const repositoryRefusal = describeScheduledRepositoryRunRefusal(cachedRow?.metadata, summary);
     const loadProblem = repositoryRefusal ?? nameMissingAgentProblem(isStoredOutcome && readProblem.repair === 'retry'
         ? { ...readProblem, repair: 'none' as const, repairLabel: null } : readProblem,
     { name: runMachineName ?? null, canManage: runMachineManaged });
@@ -1540,8 +1541,22 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     [calledWorkflowNames, visibleAcceptedContext?.frozenChildren, visibleDefinition]);
     const suiteResults = useWorkflowSuiteResults({ run: summary, definition: visibleDefinition, invocations: allInvocations,
         structure: invocationStructure, accountLifetime, enabled: activelyViewed });
-    const testBasis = React.useMemo(() => visibleAcceptedContext === null || visibleDefinition?.purpose !== 'suite' ? undefined
-        : readWorkflowSuiteBasis(visibleAcceptedContext), [visibleAcceptedContext, visibleDefinition?.purpose]);
+    // A pull request can run a file's committed version against other code, so such a Run says both, suite or not.
+    const hasTestBasis = visibleAcceptedContext !== null
+        && (visibleDefinition?.purpose === 'suite' || acceptedSource?.kind === 'repo' && acceptedSource.commit !== undefined);
+    const pullRequestOccurrence = React.useMemo(() => hasTestBasis && summary !== null
+        && isPullRequestStartedWorkflowRun(summary.origin)
+        ? resolveWorkflowRunOccurrenceTarget(summary.id, summary, activeAccountScope?.accountId) : null,
+    [activeAccountScope?.accountId, hasTestBasis, summary]);
+    const pullRequestEvent = useWorkflowRetainedEvent(pullRequestOccurrence, accountLifetime, activelyViewed);
+    const testBasis = React.useMemo(() => {
+        if (!hasTestBasis || visibleAcceptedContext === null) return undefined;
+        const fact = (name: string) => pullRequestEvent?.kind === 'opened'
+            ? pullRequestEvent.facts.find(({ key }) => key === name)?.value ?? null : null;
+        const pullRequest = fact('pullRequest');
+        return { ...readWorkflowSuiteBasis(visibleAcceptedContext),
+            ...(pullRequest === null ? {} : { pullRequest: { title: pullRequest, repository: fact('repository') } }) };
+    }, [hasTestBasis, pullRequestEvent, visibleAcceptedContext]);
     const failureInvocation = selectWorkflowRunFailureInvocation({ invocations: allInvocations, structure: invocationStructure,
         firstFailedInvocationId: visibleFirstFailedInvocation?.id ?? null, runState: summary?.state })
         ?? visibleAttentionInvocations[0] ?? null;
@@ -2876,6 +2891,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 occurrenceDetails={props.occurrenceDetails?.(summary) ?? (occurrenceTarget
                     ? <WorkflowOccurrenceRunDetails target={occurrenceTarget}
                         serverId={activeAccountScope?.serverId ?? null} active={activelyViewed} managedRunState={summary.state}
+                        managedRunMachineId={summary.machineId}
                         showsPreset={runNamesItsPreset(summary)} />
                     : null)}
                 runAgainStatus={runAgainStatus}

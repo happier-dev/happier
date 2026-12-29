@@ -1391,7 +1391,7 @@ it.each([
   const reference = { automationId: first.set.automationId, triggerId: first.triggerId! };
   await expect(host.readScheduledRepositoryFiles([
     reference, { automationId: first.set.automationId, triggerId: second.triggerId! },
-  ])).resolves.toEqual(kind === 'schedule' ? [{ ...reference, file: 'private-nightly.yaml' }] : []);
+  ])).resolves.toEqual([{ ...reference, file: 'private-nightly.yaml' }]);
   await host.removeForWorkflow(nightly, caller);
   expect([...f.rows.keys()]).toEqual([second.set.automationId]);
   await expect(host.readScheduledRepositoryFiles([reference])).resolves.toEqual([]);

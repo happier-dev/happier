@@ -62,6 +62,7 @@ import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { Item } from '@/components/ui/lists/Item';
 import { TechnicalDetailsDisclosure, type TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { RecordFacts } from '@/components/ui/lists/RecordFacts';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
@@ -800,6 +801,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             selection, invocations: props.invocations, structure: derivedStructure }),
     [derivedStructure, props.definition, props.invocations, runEnded, selection, suiteResults]);
     const suiteCounts = React.useMemo(() => countWorkflowSuiteTests(suiteTests), [suiteTests]);
+    const showsSuiteResults = suiteTests.length > 0 || suiteResults?.retry !== undefined;
     // A step row says the outcome its owner recorded (a reviewer's coverage, a test's result) instead of its lifecycle.
     const projectedStatuses = React.useMemo(() => projectWorkflowRecordedStatuses({ definition: props.definition, reviewers,
         tests: suiteTests, runErrorCode: props.run.errorCode, invocations: props.invocations, structure: derivedStructure, progressById: structureProgressById }),
@@ -2077,12 +2079,23 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 </View>
             )}
 
-            {suiteTests.length === 0 && suiteResults?.retry === undefined ? null : <WorkflowSuiteResults
+            {!showsSuiteResults ? null : <WorkflowSuiteResults
                 tests={suiteTests.map(testRow)} counts={suiteCounts} settled={runEnded}
                 facts={props.testBasis === undefined ? [] : describeWorkflowSuiteBasis(props.testBasis, suiteTests)}
                 selectedInvocationId={props.selectedInvocationId} onSelect={selectInvocation} onRetry={suiteResults?.retry}
                 testIDPrefix={`${testIDPrefix}-suite`}
                 style={[styles.section, pageSectionStyle, phone ? null : styles.onTitleEdge]} />}
+
+            {/* A Workflow without tests still says which file and which code a pull request's Run used. */}
+            {props.testBasis === undefined || showsSuiteResults ? null : (
+                <View style={[styles.section, pageSectionStyle, phone ? null : styles.onTitleEdge]}>
+                    <ListPresentationProvider value="page" pageInsets="contained">
+                        <ItemGroup header="none" surface="none" constrainToContentWidth={false}>
+                            <RecordFacts testID={`${testIDPrefix}-basis`} facts={describeWorkflowSuiteBasis(props.testBasis, [])} />
+                        </ItemGroup>
+                    </ListPresentationProvider>
+                </View>
+            )}
 
             {runReport === null ? null : <WorkflowRunReportCard report={runReport} referenceLabel={runReportReference}
                 testIDPrefix={`${testIDPrefix}-report`}

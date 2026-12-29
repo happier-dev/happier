@@ -154,6 +154,7 @@ export const en = {
             databaseFindingObserved: 'When a database finding is observed',
             deploymentChanged: 'When a deployment or domain changes',
             folderFileArrived: "When a file arrives in a folder",
+            githubPullRequest: "When a GitHub pull request opens or changes",
         },
         offlineHealthFailed: 'When a health check fails',
         offlineHealthRecovered: 'When a health check recovers',

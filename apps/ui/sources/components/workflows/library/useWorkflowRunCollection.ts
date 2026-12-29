@@ -219,7 +219,7 @@ export function useWorkflowRunCollection(presented: boolean, focused = presented
                     ? `${t('workflows.destination.display.workflow')} · ${workflowId.slice(-8)}`
                     : t('workflows.destination.display.noWorkflow')) },
                 result: result === undefined ? null : readWorkflowRunWorkStatusFacts({ state: result }).word,
-                quietOutcome: describeScheduledRepositoryRunRefusal(run.metadata, summary?.errorCode)?.title
+                quietOutcome: describeScheduledRepositoryRunRefusal(run.metadata, summary)?.title
                     ?? readQuietWorkflowRunRowSubtitle(summary, summary?.where?.machineId ? quietMachineNames[summary.where.machineId] : undefined),
                 status: summary ? resolveWorkStatusTone({ kind: 'workflow_run', facts: readWorkflowRunWorkStatusFacts(summary) }) : null,
                 startedBy: startedByLabel,

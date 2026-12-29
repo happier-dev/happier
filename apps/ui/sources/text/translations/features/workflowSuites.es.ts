@@ -58,7 +58,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         protectedField: 'Un campo protegido, su contenido no se lee',
     },
     basis: {
-        code: 'Código', address: 'Dirección', chosenTests: 'Pruebas elegidas',
+        pullRequest: 'Pull request', version: 'Archivo del flujo', code: 'Código', address: 'Dirección', chosenTests: 'Pruebas elegidas',
         commit: ({ commit }) => `Commit ${commit}`,
         chosenOf: ({ chosen, total }) => `${chosen} de ${total}`,
         onlyFailed: 'Solo las que fallaron antes', onlyChosen: 'Solo las elegidas para esta ejecución',

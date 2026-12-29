@@ -7,6 +7,7 @@ import { Link } from '@/components/appShell/workspace/destinationRoute';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
+import { SEARCHABLE_CANDIDATE_THRESHOLD } from '@/components/ui/forms/dropdown/MultiSelectField';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import {
   DropdownMenu,
@@ -91,8 +92,6 @@ export function WorkflowTriggerSentenceLines(
     lines: readonly WorkflowTriggerSentenceLine[];
     hideEmptyPrompt?: boolean;
     startOptions: readonly WorkflowTriggerStartOption[];
-    /** The one start this Workflow can have: adding it needs no menu. */
-    onlyStart?: WorkflowTriggerStartOption;
     onAdd: (id: string, openSettings: (key: string) => void) => void;
     /** A start menu opened or closed: the plugin Event catalog is read while one is open. */
     onStartsOpenChange: (open: boolean) => void;
@@ -130,19 +129,12 @@ export function WorkflowTriggerSentenceLines(
     [props.startOptions, props.testIDPrefix, theme.colors.text.secondary],
   );
   const last = props.lines.length - 1;
-  const { onlyStart } = props;
-  const addTrigger = (label: string) => onlyStart ? (
-    <WorkflowSentenceChip
-      kind="add"
-      icon="plus"
-      label={t('workflows.triggers.composerSentence.addSchedule')}
-      onPress={() => add(onlyStart.id)}
-      testID={`${props.testIDPrefix}-sentence-add-trigger`}
-    />
-  ) : (
+  const search = props.startOptions.length > SEARCHABLE_CANDIDATE_THRESHOLD;
+  const addTrigger = (label: string) => (
     <WorkflowSentenceStartMenu
       testID={`${props.testIDPrefix}-sentence-add-trigger`}
       label={label}
+      search={search}
       items={items(null)}
       onSelect={add}
       onOpenChange={props.onStartsOpenChange}
@@ -201,7 +193,7 @@ export function WorkflowTriggerSentenceLines(
                   kind="option"
                   struck={!line.enabled}
                   selectedId={line.startId}
-                  search={onlyStart === undefined}
+                  search={search}
                   items={[
                     ...items(line.startId),
                     {
@@ -282,7 +274,7 @@ function WorkflowSentenceStartMenu(
     onOpenChange: (open: boolean) => void;
     footer?: React.ReactNode;
     sheetTitle: string;
-    /** Off where there is one start to find. */
+    /** Off where every start is in view. */
     search?: boolean;
     /** The current trigger's start: checked, and the open menu scrolls to it. */
     selectedId?: string | null;

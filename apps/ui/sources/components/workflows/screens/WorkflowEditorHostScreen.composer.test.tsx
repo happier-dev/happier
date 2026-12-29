@@ -1202,10 +1202,14 @@ describe('editor workflow composer', () => {
 
         const screen = await open(project);
         try {
-            // A file can only start on a schedule, so no other start is offered and none is chosen first.
+            // Only a schedule and a pull request start a file, so nothing else is offered.
+            const pullRequestStart = 'event:happier.scm.forge.github/automation/pull-request-lifecycle-v1';
             await screen.pressByTestIdAsync(`${prefix}-triggers-add`);
-            expect(screen.findByTestId(`${prefix}-triggers-add:action:before`)).toBeNull();
-            expect(screen.root.findAll(node => String(node.props.testID).endsWith('-starts'))).toEqual([]);
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId(`${prefix}-triggers-add:schedule`)).not.toBeNull());
+            const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+            expect(screen.root.findAllByType(DropdownMenu).find(node => node.props.testID === `${prefix}-triggers-add-menu`)!.props.items
+                .map((item: { id: string }) => item.id)).toEqual(['schedule', pullRequestStart]);
+            await screen.pressByTestIdAsync(`${prefix}-triggers-add:schedule`);
             await waitForHomeGovernance(() => expect(screen.root.findByType(WorkflowEditorBody).props.saveStatus?.kind).toBe('unsaved'));
             await screen.pressByTestIdAsync(`${prefix}-save`);
             await waitForHomeGovernance(() => expect(automationHome.creates).toHaveLength(1));
