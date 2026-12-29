@@ -24,7 +24,7 @@ describe('element-picker → annotation bridge', () => {
         expect(query).toHaveBeenCalledTimes(1);
         pending.shift()!(null);
         await pick;
-        expect(query.mock.calls).toEqual([[{ x: 10, y: 20 }], [{ x: 30, y: 40 }]]);
+        expect(query.mock.calls).toEqual([[{ x: 10, y: 20 }], [{ x: 30, y: 40 }, true]]);
         pending.shift()!({ ...baseResult, status: 'selected', selectorPath: 'button', rect: { x: 30, y: 40, width: 10, height: 10 } });
         await Promise.resolve();
         await Promise.resolve();
@@ -40,11 +40,11 @@ describe('element-picker → annotation bridge', () => {
         picker.setActive(true);
         picker.hover({ x: 0, y: 20 });
         for (let x = 1; x <= 200; x++) picker.hover({ x, y: 20 });
-        expect(query.mock.calls).toEqual([[{ x: 0, y: 10 }]]);
+        expect(query.mock.calls).toEqual([[{ x: 0, y: 10 }, true]]);
         pending.shift()!(null);
         await Promise.resolve();
         await Promise.resolve();
-        expect(query.mock.calls).toEqual([[{ x: 0, y: 10 }], [{ x: 100, y: 10 }]]);
+        expect(query.mock.calls).toEqual([[{ x: 0, y: 10 }, true], [{ x: 100, y: 10 }, true]]);
         pending.shift()!({ ...baseResult, status: 'selected', selectorPath: 'button', rect: { x: 90, y: 10, width: 10, height: 12 } });
         await Promise.resolve();
         await Promise.resolve();
@@ -74,6 +74,13 @@ describe('element-picker → annotation bridge', () => {
         picker.dispose();
     });
 
+    it('names a picked control without a name by what it is', async () => {
+        const selectorPath = 'role=button[name=""][context="Staging"]';
+        const picker = bridge.createBrowserAnnotationElementPicker({ scale: 1, onHover: () => {},
+            query: async () => ({ ...baseResult, status: 'selected', selectorPath, rect: { x: 1, y: 2, width: 3, height: 4 } }) });
+        picker.setActive(true);
+        await expect(picker.pick({ x: 1, y: 2 })).resolves.toMatchObject({ label: 'button', role: 'button', selectorPath });
+    });
     it('retires hover results when another tool is selected and recovers after a failed query without polling', async () => {
         expect(bridge.createBrowserAnnotationElementPicker).toBeTypeOf('function');
         let complete!: (value: BrowserDiagnosticsElementPickerResultV1 | null) => void;

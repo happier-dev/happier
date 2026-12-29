@@ -49,11 +49,11 @@ export function runActiveTabCapture(mode, requestId) {
   }
 
   /** Parents are visited before their descendants, including the children of open shadow roots. */
-  function* browserCaptureElements(document          )                                                {
+  function* browserCaptureElements(document          , documentElements                    )                                                {
       const roots                               = [document];
       while (roots.length > 0) {
           const root = roots.pop() ;
-          for (const element of root.querySelectorAll('*')) {
+          for (const element of (root === document && documentElements ? documentElements : root.querySelectorAll('*'))) {
               if (element.shadowRoot) roots.push(element.shadowRoot);
               const parent = element.parentElement ?? ('host' in root ? root.host : null);
               yield [element, parent];
@@ -61,8 +61,6 @@ export function runActiveTabCapture(mode, requestId) {
       }
   }
 
-  const SOFT_CHARS_RE = /[\u200b\u00ad]/gu;
-  const WHITESPACE_RE = /\s+/gu;
   const REGEX_ESCAPE_RE = /[.*+?^${}()|[\]\\]/gu;
   // Keep each compiled RegExp alternation well under V8 Irregexp bytecode limits.
   const MAX_REGEX_BATCH_CHARS = 16_384;
@@ -74,7 +72,7 @@ export function runActiveTabCapture(mode, requestId) {
       values.add(text);
       values.add(trimmed);
       // Browser text projections can strip soft characters and collapse whitespace.
-      const normalized = trimmed.replace(SOFT_CHARS_RE, '').replace(WHITESPACE_RE, ' ').trim();
+      const normalized = trimmed.replace(/[\u200b\u00ad]/gu, '').replace(/\s+/gu, ' ').trim();
       if (normalized.length > 0) values.add(normalized);
   }
 
@@ -199,6 +197,34 @@ export function runActiveTabCapture(mode, requestId) {
           return result + text.slice(cursor);
       };
   }
+
+  /** Extract the live and markup values protected by the browser field rule. */
+  function collectBrowserSensitiveFieldValues(
+      elements                                              ,
+      isSensitive                               ,
+      addTextForms                                     ,
+      values             ,
+  )       {
+      const sensitiveElements = new WeakSet         ();
+      for (const [element, parent] of elements) {
+          const parentSensitive = parent !== null && sensitiveElements.has(parent);
+          if (!parentSensitive && !isSensitive(element)) continue;
+          sensitiveElements.add(element);
+          const tag = element.tagName.toLowerCase();
+          if ('value' in element && (tag === 'input' || tag === 'textarea' || tag === 'select') && typeof element.value === 'string') {
+              addTextForms(values, element.value);
+          }
+          if (!parentSensitive || tag === 'option') {
+              addTextForms(values, element.textContent);
+          } else {
+              for (const child of element.childNodes) {
+                  if (child.nodeType === 3) addTextForms(values, child.nodeValue);
+              }
+          }
+          if (tag === 'option') addTextForms(values, element.getAttribute('label'));
+          addTextForms(values, element.getAttribute('value'));
+      }
+  }
   // END GENERATED browser capture masking
   const URL_ATTR_NAMES = ['href', 'src', 'action', 'formaction', 'poster', 'data', 'cite'];
 
@@ -232,29 +258,10 @@ export function runActiveTabCapture(mode, requestId) {
 
   function collectSensitiveFieldValues() {
     const values = new Set();
-    const addValue = value => addBrowserSensitiveTextForms(values, value);
-    const sensitiveElements = new WeakSet();
     try {
-      for (const [el, parent] of browserCaptureElements(document)) {
-        const parentSensitive = parent != null && sensitiveElements.has(parent);
-        if (!parentSensitive && !isSensitiveElement(el)) continue;
-        sensitiveElements.add(el);
-        const tag = el.tagName.toLowerCase();
-        if (tag === 'input' || tag === 'textarea' || tag === 'select') {
-          addValue(el.value);
-        }
-        if (!parentSensitive || tag === 'option') {
-          addValue(el.textContent);
-        } else {
-          for (const child of el.childNodes) {
-            if (child.nodeType === 3) addValue(child.nodeValue);
-          }
-        }
-        if (tag === 'option') addValue(el.getAttribute('label'));
-        addValue(el.getAttribute('value'));
-      }
+      collectBrowserSensitiveFieldValues(browserCaptureElements(document), isSensitiveElement, addBrowserSensitiveTextForms, values);
     } catch {
-      // Non-fatal census fallback.
+      // A detached DOM subtree can interrupt the walk. Retain the values already collected.
     }
     return [...values];
   }

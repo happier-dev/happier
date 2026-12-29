@@ -56,11 +56,11 @@ export function isSensitiveElement(element: Element): boolean {
 }
 
 /** Parents are visited before their descendants, including the children of open shadow roots. */
-export function* browserCaptureElements(document: Document): Generator<readonly [Element, Element | null]> {
+export function* browserCaptureElements(document: Document, documentElements?: Iterable<Element>): Generator<readonly [Element, Element | null]> {
     const roots: Array<Document | ShadowRoot> = [document];
     while (roots.length > 0) {
         const root = roots.pop()!;
-        for (const element of root.querySelectorAll('*')) {
+        for (const element of (root === document && documentElements ? documentElements : root.querySelectorAll('*'))) {
             if (element.shadowRoot) roots.push(element.shadowRoot);
             const parent = element.parentElement ?? ('host' in root ? root.host : null);
             yield [element, parent];

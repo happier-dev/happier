@@ -657,7 +657,7 @@ export function createBrowserDiagnosticsInteractionTransport(
       let response: Record<string, unknown> | null;
       try {
         response = record(await pageCommand(handle, 'Runtime.evaluate', {
-          expression: buildBrowserElementAtPointExpression(request.point), returnByValue: true,
+          expression: buildBrowserElementAtPointExpression(request.point, 'preview' in request && request.preview === true), returnByValue: true,
         }));
       } catch (error) {
         if (!control?.isObservationHeld()) reportError(error, handle);

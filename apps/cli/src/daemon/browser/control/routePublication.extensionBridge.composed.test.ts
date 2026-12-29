@@ -1048,7 +1048,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
           contexts: expect.arrayContaining([
             expect.objectContaining({ kind: 'browserPageReference', sourceAdapterKind: 'userBrowserExtension',
               url: 'https://app.example.com/diag' }),
-            expect.objectContaining({ kind: 'browserSelectedElement', selectorPath: 'a', accessibleName: 'Reset' }),
+            expect.objectContaining({ kind: 'browserSelectedElement', selectorPath: 'read-only=a', accessibleName: 'Reset' }),
             expect.objectContaining({ kind: 'browserDomSnapshotSummary', summary: expect.stringContaining('/reset?mode') }),
           ]),
           attachments: expect.arrayContaining([expect.objectContaining({ state: 'available' })]),

@@ -615,16 +615,22 @@ the control's disabled state. A row without an explicit label uses the first cel
 control's own cell. List items and articles use an ARIA label or their first heading,
 otherwise the label of the row or section around them. The
 capture owner omits context containing a masked value and gives the control a read-only
-position when masking changes its name, context or selector. The returned selector prefers
-an element ID or test ID, then a stable row or section. Otherwise the snapshot uses a role
-and name. Controls inside a row, list item or article carry that scope's label even when
-their role and name are unique. Without a label, a unique control keeps its role and name and
-a repeated one has a read-only position.
+position when masking changes its name, context or selector. References prefer the element's
+own unique ID or test ID, then a projected element's role, name and context. This includes
+headings, elements with explicit roles, and elements with ARIA labels. If semantic identity
+cannot distinguish an interactive control, a unique tag path below an identified row or section
+can identify it. Elements without a usable identity get a read-only position. Controls inside a
+row, list item or article carry that scope's label even when their role and name are unique.
 Repeated controls outside rows can use a distinguishing section label. The name can be empty. These
 references resolve against the current page and refuse an effect if the identity is missing
 or ambiguous, including ambiguity from hidden copies. A `read-only=` position supports
-inspection only. Managed queries of these positions apply the capture masker to the returned
-names. When hidden copies leave exactly one visible match, an explicitly written
+inspection only. The managed and installed pickers use the same identity rules when a person
+commits a pick. Annotation hover uses a display-only position. The structural fallback contains
+only DOM tags and indexes. Page reads and committed picks use the shortest unique position in
+the document and keep the full structural position when no path is unique. Extension captures
+yield a read-only tag reference with the element ID
+when it can be used as a CSS identifier without escaping. Managed queries of these positions apply
+the capture masker to the returned names. When hidden copies leave exactly one visible match, an explicitly written
 role and name can target that visible control. Two visible matches are refused. Read again
 after the page changes or ask which control to use when its identity is unclear.
 Public semantic snapshot Action results retain `elements` and `interactiveElements`. Agent and Voice

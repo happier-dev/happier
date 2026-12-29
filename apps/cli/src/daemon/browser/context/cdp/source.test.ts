@@ -81,16 +81,21 @@ describe('cdp browser context source', () => {
             if (method === 'Runtime.evaluate') return { result: { type: 'string', value: '#selected' } };
             if (method === 'DOM.getDocument') return { root: { nodeId: 1 } };
             if (method === 'DOM.querySelector') return { nodeId: 2 };
+            if (method === 'DOM.resolveNode') return { object: { objectId: 'selected-node' } };
+            if (method === 'Runtime.callFunctionOn') return { result: { value: { selectorPath: '#selected' } } };
             if (method === 'DOM.getBoxModel') return geometry;
-            return { node: { attributes: ['aria-label', 'Selected'] } };
+            return {};
         });
         const source = createCdpBrowserContextSource({ transport, resolveView: () => HANDLE, screenshotMediaWriter: fakeMediaWriter() });
         const capture = source.captureSelectedElement(VIEW);
         try {
             await new Promise(resolve => setImmediate(resolve));
-            expect(calls.map(call => call.method)).toEqual(['Runtime.evaluate', 'DOM.getDocument', 'DOM.querySelector', 'DOM.getBoxModel', 'DOM.describeNode']);
+            expect(calls.map(call => call.method)).toEqual([
+                'Runtime.evaluate', 'DOM.getDocument', 'DOM.querySelector', 'DOM.resolveNode', 'Runtime.callFunctionOn', 'DOM.getBoxModel',
+            ]);
         } finally { release(); }
         expect(await capture).toMatchObject({ ok: false, failure: { failureCause: { phase: 'browser.context.selected_element.geometry' } } });
+        expect(calls.at(-1)).toMatchObject({ method: 'Runtime.releaseObject', params: { objectId: 'selected-node' } });
     });
 
     it('overlaps rich reads after the initial census and waits for AX enable and the late census before publishing', async () => {
@@ -609,7 +614,7 @@ describe('cdp browser context source', () => {
         it('resolves the picker selectorPath to a rect and accessible name via CDP', async () => {
             const { transport } = fakeTransport((method, params) => {
                 if (method === 'Runtime.evaluate') {
-                    return { result: { type: 'string', value: 'body > main > button.primary' } };
+                    return { result: { type: 'string', value: 'read-only=body > main > button.primary' } };
                 }
                 if (method === 'DOM.getDocument') {
                     return { root: { nodeId: 1 } };
@@ -621,8 +626,10 @@ describe('cdp browser context source', () => {
                 if (method === 'DOM.getBoxModel') {
                     return { model: { content: [10, 20, 110, 20, 110, 60, 10, 60], width: 100, height: 40 } };
                 }
-                if (method === 'DOM.describeNode') {
-                    return { node: { nodeName: 'BUTTON', attributes: ['aria-label', 'Submit form'] } };
+                if (method === 'DOM.resolveNode') return { object: { objectId: 'picked-button' } };
+                if (method === 'Runtime.callFunctionOn') {
+                    expect(params?.objectId).toBe('picked-button');
+                    return { result: { value: { selectorPath: 'role=button[name="Submit form"][context=""]', accessibleName: 'Submit form' } } };
                 }
                 return {};
             });
@@ -635,7 +642,7 @@ describe('cdp browser context source', () => {
             const result = await source.captureSelectedElement(VIEW);
             expect(result.ok).toBe(true);
             if (!result.ok) return;
-            expect(result.selectorPath).toBe('body > main > button.primary');
+            expect(result.selectorPath).toBe('role=button[name="Submit form"][context=""]');
             expect(result.rect).toEqual({ x: 10, y: 20, width: 100, height: 40 });
             expect(result.accessibleName).toBe('Submit form');
         });

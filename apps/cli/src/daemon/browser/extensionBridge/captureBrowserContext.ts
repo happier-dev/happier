@@ -68,7 +68,9 @@ export function captureBrowserContext(capture: Capture): BrowserContextMessagePa
       const id = text(facts.id);
       const name = text(facts.text);
       if (/^[a-z][a-z0-9-]*$/iu.test(tagName)) {
-        const selectorPath = /^[a-z_][a-z0-9_-]*$/iu.test(id) ? `${tagName}#${id}` : tagName;
+        // Extension captures do not establish that the selector has a unique page match.
+        const selector = /^[a-z_][a-z0-9_-]*$/iu.test(id) ? `${tagName}#${id}` : tagName;
+        const selectorPath = 'read-only=' + selector;
         const item = { ...itemBase(), kind: 'browserSelectedElement' as const, selectorPath, accessibleName: '' };
         contexts.push(item);
         if (name) fields.push({ value: name, set: (value) => { item.accessibleName = value; } });

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { buildInjectedBrowserDiagnosticsRuntimeScript } from '@happier-dev/peer-mediation/browser/collector/build';
+import { buildBrowserElementDescriptionFunction } from '@happier-dev/peer-mediation/browser/collector/elements';
 import { createActionExecutor } from '@happier-dev/protocol';
 import { BrowserAutomationActionResultV1Schema } from '@happier-dev/protocol/browser/automation/v1';
 import { expect, it } from 'vitest';
@@ -14,6 +15,7 @@ import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportD
 import { createBrowserDaemonRuntimeActionExecutor } from '../../actions/runtimeActionExecutor';
 import { createCdpBrowserContextSource } from '../../context/cdp/source';
 import { createBrowserContextRoutes } from '../../context/routes';
+import { createBrowserDiagnosticsInteractionTransport } from '../../diagnostics/interactionTransport';
 import { connectBrowserSidecarCdpTransport } from '../../sidecar/cdpTransport';
 import { createBrowserSidecarCdpControlAdapter } from '../../sidecar/controlAdapter';
 import { createBrowserAutomationRoutes } from '../routes';
@@ -75,6 +77,10 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
                 transport: cdp, resolvePageHandle: adapter.resolvePageHandle, getNavigationState: adapter.getNavigationState,
             } });
             const service = createBrowserAutomationDaemonService({ adapter: createBrowserAutomationCdpAdapter({ transport }) });
+            const pickerTransport = createBrowserDiagnosticsInteractionTransport({ contextCapture: {
+                transport: cdp, resolvePageHandle: adapter.resolvePageHandle, getNavigationState: adapter.getNavigationState,
+                subscribeViewLifecycle: adapter.subscribeViewLifecycle,
+            } });
             try {
                 const runtimeActionExecute = createBrowserDaemonRuntimeActionExecutor({
                     automation: createBrowserAutomationRoutes({ service }),
@@ -111,10 +117,20 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
                     expect.soft(message.text).not.toContain(secret);
                     return BrowserAutomationActionResultV1Schema.parse(JSON.parse(message.text)).resultSummary;
                 };
+                type Element = { role?: string; name?: string; context?: string; selector: string; disabled?: boolean };
+                const buttonFixture = '<main>' + '<div>'.repeat(8) + '<button></button>'.repeat(100)
+                    + '</div>'.repeat(8) + '</main>' + `<input type="password" value="${secret}">`;
+                await evaluate(`document.body.innerHTML = ${JSON.stringify(buttonFixture)}`);
+                const denseRead = await snapshotForAgent('model-repeated-buttons');
+                const repeatedButtons = (denseRead.elements as Element[]).filter(element => element.role === 'button');
+                expect.soft(repeatedButtons).toHaveLength(100);
+                expect.soft(repeatedButtons[0]?.selector).toBe('read-only=button:nth-of-type(1)');
+                expect.soft(repeatedButtons[99]?.selector).toBe('read-only=button:nth-of-type(100)');
+                await evaluate(`document.body.innerHTML = ${JSON.stringify(fixture)}`);
+
                 const summary = await snapshotForAgent('model-plain-snapshot');
                 expect.soft(summary.interactiveElements).toBeUndefined();
                 expect.soft(summary.interactiveElementsTruncated ?? false).toBe(false);
-                type Element = { role?: string; name?: string; context?: string; selector: string; disabled?: boolean };
                 const elements = summary.elements as Element[];
                 const refresh = elements.find(element => element.name === 'Refresh');
                 const edits = elements.filter(element => element.name === 'Edit');
@@ -235,6 +251,8 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
                             <tr><th scope="row">Staging</th><td><label>Replicas<input value="3"></label><button>Edit</button></td></tr>
                         </table></section>
                         <button>Reorder</button><input type="password" value="${secret}">
+                        <section id="mutable-scope"><button><span>Archive</span></button></section>
+                        <p aria-label="Deployment overview">Overview</p>
                         <script>
                             window.effects = [];
                             const [production, staging] = document.querySelectorAll('tr');
@@ -285,6 +303,83 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
                     const stagingInput = rows.find(element => element.name === 'Replicas' && element.context === 'Staging')!.selector;
                     const stagingButton = rows.find(element => element.name === 'Edit' && element.context === 'Staging')!.selector;
                     const reorder = rows.find(element => element.name === 'Reorder')!.selector;
+                    const pick = async (targetExpression: string, preview = false) => {
+                        const point = await evaluatePage(`(() => {
+                            const rect = (${targetExpression}).getBoundingClientRect();
+                            return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+                        })()`) as { x: number; y: number };
+                        const result = installed
+                            ? await evaluatePage(`(() => {
+                                window.__happierBrowserRuntime.modules.diagnostics.elementPicker(${JSON.stringify({
+                                    v: 1, kind: 'browser.diagnostics.elementPickerRequest', ...target, navigationGeneration,
+                                    collector: { collectorId: 'fixture', nonce: 'row-identity', version: '1.0.0' },
+                                    request: { v: 1, pickerRequestId: 'pick', viewId: target.viewId, navigationGeneration,
+                                        tier: 'injectedPage', action: 'start', diagnosticsInteractionEnabled: true, point, ...(preview ? { preview } : {}) },
+                                })});
+                                return window.lastReply.result;
+                            })()`)
+                            : await pickerTransport.dispatch('browser.diagnostics.elementPicker.start', {
+                                v: 1, pickerRequestId: 'pick', viewId: target.viewId, navigationGeneration,
+                                tier: 'cdp', action: 'start', diagnosticsInteractionEnabled: true, point, ...(preview ? { preview } : {}),
+                            }, target.browserSessionId);
+                        return result as { selectorPath: string };
+                    };
+                    await evaluatePage(`window.identityScans = 0;
+                        const queryAll = document.querySelectorAll.bind(document);
+                        document.querySelectorAll = selector => {
+                            if (selector === '*') identityScans++;
+                            return queryAll(selector);
+                        };`);
+                    const preview = await pick("staging.querySelector('button')", true);
+                    expect(preview).toMatchObject({ selectorPath: expect.stringMatching(/^read-only=/u), accessibleName: 'Edit' });
+                    expect(await evaluatePage('identityScans')).toBe(0);
+                    const picked = await pick("staging.querySelector('button')");
+                    expect(await evaluatePage('identityScans')).toBe(1);
+                    expect(await run('click', reorder)).toMatchObject({ ok: true });
+                    expect.soft(await run('click', picked.selectorPath), target.viewId).toMatchObject({ ok: true });
+                    expect.soft(await observations(), target.viewId).toEqual(['1', '3', 'staging', [['focusin', 'staging'], ['click', 'staging']]]);
+                    expect.soft(picked.selectorPath, target.viewId).toBe(stagingButton);
+
+                    for (const [targetSelector, role, name] of [
+                        ['h2', 'heading', 'Deployments'],
+                        ['[aria-label="Deployment overview"]', 'p', 'Deployment overview'],
+                    ]) {
+                        const locator = `role=${role}[name=${JSON.stringify(name)}][context=""]`;
+                        expect.soft(rows.find(element => element.name === name)?.selector, target.viewId).toBe(locator);
+                        expect.soft((await pick(`document.querySelector(${JSON.stringify(targetSelector)})`)).selectorPath, target.viewId).toBe(locator);
+                    }
+
+                    await evaluatePage('window.replacementClicks = 0');
+                    const iconPick = await pick('document.querySelector("#mutable-scope span")');
+                    const archivedButton = rows.find(element => element.name === 'Archive')!;
+                    expect.soft(iconPick.selectorPath, target.viewId).toBe('read-only=span');
+                    expect.soft(archivedButton.selector, target.viewId).toBe('role=button[name="Archive"][context=""]');
+                    await evaluatePage(`document.querySelector('#mutable-scope').innerHTML = '<button><span>Delete</span></button>';
+                        document.querySelector('#mutable-scope button').onclick = () => window.replacementClicks++;`);
+                    expect.soft(await run('click', iconPick.selectorPath), target.viewId).toMatchObject({ ok: false, errorCode: 'selector_not_found' });
+                    expect.soft(await run('click', archivedButton.selector), target.viewId).toMatchObject({ ok: false, errorCode: 'selector_not_found' });
+                    expect.soft(await evaluatePage('window.replacementClicks'), target.viewId).toBe(0);
+
+                    await evaluatePage(`const root = document.body.appendChild(document.createElement('div')).attachShadow({ mode: 'open' });
+                        root.innerHTML = '<button id="shadow-control">Shadow control</button>';
+                        window.shadowControl = root.firstElementChild;`);
+                    const shadowPick = await evaluatePage(`(${buildBrowserElementDescriptionFunction()}).call(window.shadowControl)`);
+                    expect.soft(shadowPick, target.viewId).toMatchObject({
+                        selectorPath: expect.stringMatching(/^read-only=button:nth-of-type\(1\)$/u),
+                        accessibleName: 'Shadow control',
+                    });
+
+                    await evaluatePage(`window.savedArrayFilter = Array.prototype.filter;
+                        Array.prototype.filter = () => { throw new Error('page overrode filter'); };`);
+                    try {
+                        const overriddenPick = await pick('document.querySelector("#mutable-scope span")').catch(() => null);
+                        expect.soft(overriddenPick, target.viewId).toMatchObject({ selectorPath: expect.stringMatching(/^read-only=/u) });
+                    } finally {
+                        await evaluatePage('Array.prototype.filter = window.savedArrayFilter');
+                    }
+
+                    await evaluatePage('production.after(staging)');
+                    await resetFocus();
                     // The ordered group uses both operands from the same observation.
                     for (const step of [() => run('click', reorder), () => run('setValue', stagingInput, '2')]) {
                         expect(await step()).toMatchObject({ ok: true });
@@ -323,6 +418,10 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
                     const masked = (await readElements()).filter(element => element.name === 'Replicas');
                     expect(masked).toHaveLength(2);
                     expect.soft(pageExpressions.some(expression => expression.includes(secret))).toBe(false);
+                    const protectedPick = await pick("replacement.querySelector('button')");
+                    expect(protectedPick.selectorPath).toMatch(/^read-only=/u);
+                    expect(JSON.stringify(protectedPick)).not.toContain(secret);
+                    expect(await run('click', protectedPick.selectorPath)).toMatchObject({ ok: false, errorCode: 'selector_not_found' });
                     const unreadable = masked.find(element => !element.context)!;
                     expect(await run('setValue', unreadable.selector, '6')).toMatchObject({ ok: false, errorCode: 'selector_not_found' });
                     expect(await observations()).toEqual(['1', '4', 'fixture-focus', []]);
@@ -402,8 +501,21 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
                     // With no same-role sibling, the unnamed textarea has a page-wide identity.
                     const onlyUnnamed = (await readElements()).find(element => element.role === 'textbox' && !element.name);
                     expect.soft(onlyUnnamed?.selector).toBe('role=textbox[name=""][context=""]');
+
                     expect(await run('setValue', 'role=textbox[name=""][context=""]', 'Draft')).toMatchObject({ ok: true });
                     expect(await evaluatePage('document.querySelector("textarea").value')).toBe('Draft');
+                    await evaluatePage(`document.body.innerHTML =
+                        '<section><button role="switch" aria-label="Toggle 1">Toggle</button><button>Other</button></section>'
+                        + '<input data-private type="checkbox" value="1" checked>';`);
+                    const shortValuePosition = (await readElements()).find(element => element.role === 'switch')?.selector;
+                    expect.soft(shortValuePosition, target.viewId).toEqual(expect.stringMatching(/^read-only=.*button:nth-of-type\(1\)$/u));
+                    const shortValuePick = await pick('document.querySelector("button")');
+                    expect.soft(shortValuePick.selectorPath, target.viewId).toEqual(expect.stringMatching(/^read-only=.*button:nth-of-type\(1\)$/u));
+                    expect.soft(shortValuePick.selectorPath, target.viewId).toBe(shortValuePosition);
+                    if (shortValuePick.selectorPath) {
+                        expect(await run('click', shortValuePick.selectorPath)).toMatchObject({ ok: false, errorCode: 'selector_not_found' });
+                    }
+
                 }
 
                 const protectedPage = adapter.resolvePageHandle(installedView)!;
@@ -490,7 +602,7 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
                     expect.soft(await disabled.submit?.()).toEqual({ status: 'refused', code: 'submit_refused' });
                     expect.soft(await evaluateProtected('Boolean(window.submitted)')).toBe(false);
                 } finally { await disabled.finish(); }
-            } finally { service.dispose(); }
+            } finally { pickerTransport.dispose(); service.dispose(); }
         } finally {
             adapter.dispose();
             try {

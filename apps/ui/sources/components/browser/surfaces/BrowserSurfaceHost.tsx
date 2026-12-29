@@ -675,13 +675,13 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
     const browserDiagnosticsForShell = policy.diagnosticsEnabled
         ? productModels?.browserDiagnostics ?? null
         : null;
-    const queryAnnotationElementAtPoint = React.useCallback(async (point: ImagePointV1, navigationGeneration?: number) => {
+    const queryAnnotationElementAtPoint = React.useCallback(async (point: ImagePointV1, navigationGeneration?: number, preview?: boolean) => {
         if (!focusedView) return null;
         const response = await executeDiagnosticsAction('browser.diagnostics.elementPicker.start', {
             v: 1, pickerRequestId: randomUUID(), browserSessionId: focusedView.browserSessionId,
             viewId: focusedView.viewId, navigationGeneration: navigationGeneration ?? focusedView.navigationGeneration,
             tier: focusedView.adapterKind === 'chromiumSidecar' ? 'cdp' : 'injectedPage',
-            action: 'start', point, diagnosticsInteractionEnabled: true,
+            action: 'start', point, ...(preview ? { preview } : {}), diagnosticsInteractionEnabled: true,
         }, { defaultSessionId: props.pluginBrowserActionContext?.sessionId, externalActionTarget: browserActionTarget });
         if (!response.ok) return null;
         const result = BrowserDiagnosticsElementPickerResultV1Schema.safeParse(response.result);

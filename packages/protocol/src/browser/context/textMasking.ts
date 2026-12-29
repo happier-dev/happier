@@ -1,5 +1,3 @@
-const SOFT_CHARS_RE = /[\u200b\u00ad]/gu;
-const WHITESPACE_RE = /\s+/gu;
 const REGEX_ESCAPE_RE = /[.*+?^${}()|[\]\\]/gu;
 // Keep each compiled RegExp alternation well under V8 Irregexp bytecode limits.
 const MAX_REGEX_BATCH_CHARS = 16_384;
@@ -11,7 +9,7 @@ export function addBrowserSensitiveTextForms(values: Set<string>, text: string |
     values.add(text);
     values.add(trimmed);
     // Browser text projections can strip soft characters and collapse whitespace.
-    const normalized = trimmed.replace(SOFT_CHARS_RE, '').replace(WHITESPACE_RE, ' ').trim();
+    const normalized = trimmed.replace(/[\u200b\u00ad]/gu, '').replace(/\s+/gu, ' ').trim();
     if (normalized.length > 0) values.add(normalized);
 }
 
@@ -135,4 +133,32 @@ export function createBrowserTextMasker(values: readonly string[], replacement =
         }
         return result + text.slice(cursor);
     };
+}
+
+/** Extract the live and markup values protected by the browser field rule. */
+export function collectBrowserSensitiveFieldValues(
+    elements: Iterable<readonly [Element, Element | null]>,
+    isSensitive: (element: Element) => boolean,
+    addTextForms: typeof addBrowserSensitiveTextForms,
+    values: Set<string>,
+): void {
+    const sensitiveElements = new WeakSet<Element>();
+    for (const [element, parent] of elements) {
+        const parentSensitive = parent !== null && sensitiveElements.has(parent);
+        if (!parentSensitive && !isSensitive(element)) continue;
+        sensitiveElements.add(element);
+        const tag = element.tagName.toLowerCase();
+        if ('value' in element && (tag === 'input' || tag === 'textarea' || tag === 'select') && typeof element.value === 'string') {
+            addTextForms(values, element.value);
+        }
+        if (!parentSensitive || tag === 'option') {
+            addTextForms(values, element.textContent);
+        } else {
+            for (const child of element.childNodes) {
+                if (child.nodeType === 3) addTextForms(values, child.nodeValue);
+            }
+        }
+        if (tag === 'option') addTextForms(values, element.getAttribute('label'));
+        addTextForms(values, element.getAttribute('value'));
+    }
 }

@@ -1,3 +1,5 @@
+import { buildBrowserElementDescriptionFunction } from '@happier-dev/peer-mediation/browser/collector/elements';
+import { parseLocator } from '@happier-dev/protocol/browser/automation/locators';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { RenderStyleObservationResultV1Schema, RenderStyleObservationV1Schema, type RenderStyleObservationV1 } from '@happier-dev/protocol/plugins/ui/mountedRenderV1';
 import { collectFixedRenderStyles } from '@happier-dev/protocol/plugins/ui/collectFixedRenderStyles';
@@ -145,19 +147,6 @@ function readBoxModelRect(model: unknown): Readonly<{ x: number; y: number; widt
     const height = typeof box?.height === 'number' ? box.height : y2 - y0;
     if (!Number.isFinite(width) || !Number.isFinite(height)) return null;
     return { x: x0, y: y0, width, height };
-}
-
-function readAccessibleName(describe: unknown): string | undefined {
-    const node = record(record(describe)?.node);
-    const attributes = node?.attributes;
-    if (!Array.isArray(attributes)) return undefined;
-    for (let index = 0; index + 1 < attributes.length; index += 2) {
-        if (attributes[index] === 'aria-label') {
-            const value = attributes[index + 1];
-            return typeof value === 'string' && value.length > 0 ? value : undefined;
-        }
-    }
-    return undefined;
 }
 
 // Legacy selected-element capture reads a page-owned selector slot. Current pickers return
@@ -353,6 +342,10 @@ export function createCdpBrowserContextSource(input: CdpBrowserContextSourceInpu
                 if (!selectorPath) return selectedElementFailure('browser_context_element_not_selected',
                     'No selected element was supplied. Pick an element and pass its pickerResult to capture its context.', phase);
 
+                const locator = parseLocator(selectorPath);
+                if (locator.strategy !== 'css' && locator.strategy !== 'read-only') return selectedElementFailure(
+                    'browser_context_element_not_selected', 'Pick an element and pass its pickerResult to capture its context.', phase);
+
                 phase = 'browser.context.selected_element.document';
                 const document = await dispatch(handle, 'DOM.getDocument', { depth: 0 });
                 const rootNodeId = record(record(document)?.root)?.nodeId;
@@ -362,29 +355,43 @@ export function createCdpBrowserContextSource(input: CdpBrowserContextSourceInpu
                 phase = 'browser.context.selected_element.resolve';
                 const queried = await dispatch(handle, 'DOM.querySelector', {
                     nodeId: rootNodeId,
-                    selector: selectorPath,
+                    selector: locator.selector,
                 });
                 const nodeId = record(queried)?.nodeId;
                 if (typeof nodeId !== 'number' || nodeId === 0) return selectedElementFailure('browser_context_selected_element_detached',
                     'The selected browser element is no longer available. Pick it again.', phase);
 
-                phase = 'browser.context.selected_element.geometry';
-                const [boxModel, described] = await Promise.allSettled([
-                    dispatch(handle, 'DOM.getBoxModel', { nodeId }),
-                    dispatch(handle, 'DOM.describeNode', { nodeId }),
-                ]);
-                const rect = readBoxModelRect(readSettled(boxModel));
-
                 phase = 'browser.context.selected_element.describe';
-                const accessibleName = readAccessibleName(readSettled(described));
+                const remote = record(await dispatch(handle, 'DOM.resolveNode', { nodeId }));
+                const objectId = stringField(record(remote?.object), 'objectId');
+                if (!objectId) return selectedElementFailure('browser_context_selected_element_detached',
+                    'The selected element is no longer available.', phase);
+                try {
+                    const [description, boxModel] = await Promise.allSettled([
+                        dispatch(handle, 'Runtime.callFunctionOn', {
+                            objectId, functionDeclaration: buildBrowserElementDescriptionFunction(), returnByValue: true,
+                        }),
+                        dispatch(handle, 'DOM.getBoxModel', { nodeId }),
+                    ]);
+                    phase = 'browser.context.selected_element.geometry';
+                    const rect = readBoxModelRect(readSettled(boxModel));
 
-                return {
-                    ok: true,
-                    ...(handle.profileId ? { profileId: handle.profileId } : {}),
-                    selectorPath,
-                    ...(rect ? { rect } : {}),
-                    ...(accessibleName ? { accessibleName } : {}),
-                };
+                    phase = 'browser.context.selected_element.describe';
+                    const picked = record(evaluateValue(readSettled(description)));
+                    const reference = stringField(picked, 'selectorPath');
+                    if (!reference) return selectedElementFailure('browser_context_capture_failed',
+                        'The browser could not describe the selected element.', phase);
+                    const accessibleName = stringField(picked, 'accessibleName');
+                    return {
+                        ok: true,
+                        ...(handle.profileId ? { profileId: handle.profileId } : {}),
+                        selectorPath: reference,
+                        ...(rect ? { rect } : {}),
+                        ...(accessibleName ? { accessibleName } : {}),
+                    };
+                } finally {
+                    await dispatch(handle, 'Runtime.releaseObject', { objectId }).catch(() => undefined);
+                }
             } catch (error) {
                 return selectedElementFailure('browser_context_capture_failed',
                     'The browser could not capture the selected element. Try capturing it again.', phase, error);

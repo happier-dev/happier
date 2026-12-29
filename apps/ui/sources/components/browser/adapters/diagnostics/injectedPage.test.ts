@@ -2043,7 +2043,7 @@ describe('injected browser diagnostics collector', () => {
         });
     });
 
-    it('runs a nonce-bound point query through the injected picker without starting interactive inspect', async () => {
+    it('runs a nonce-bound hover query through the injected picker without starting interactive inspect', async () => {
         const mod = await loadInjectedPageModule();
         if (!mod?.buildInjectedBrowserDiagnosticsScript || !mod.parseInjectedBrowserDiagnosticsMessage) throw new Error('Missing collector');
         const points: unknown[] = [];
@@ -2060,14 +2060,14 @@ describe('injected browser diagnostics collector', () => {
                     collector: { collectorId: expectedCollector.collectorId, nonce: expectedCollector.nonce, version: '1.0.0' },
                     request: { v: 1, pickerRequestId: 'point-1', viewId: expectedCollector.viewId,
                         navigationGeneration: expectedCollector.navigationGeneration, tier: 'injectedPage', action: 'start',
-                        point: { x: 25, y: 35 }, diagnosticsInteractionEnabled: true } });
+                        point: { x: 25, y: 35 }, preview: true, diagnosticsInteractionEnabled: true } });
                 dispatchWindowEvent('click');
             },
         });
         expect(points).toEqual([{ x: 25, y: 35 }]);
         const results = messages.map(message => mod.parseInjectedBrowserDiagnosticsMessage!(message, expectedCollector))
             .flatMap(message => message?.elementPickerResult ? [message.elementPickerResult] : []);
-        expect(results).toEqual([expect.objectContaining({ status: 'selected', selectorPath: 'button:nth-of-type(1)',
+        expect(results).toEqual([expect.objectContaining({ status: 'selected', selectorPath: 'read-only=button:nth-of-type(1)',
             accessibleName: 'Checkout', rect: { x: 10, y: 20, width: 80, height: 30 } })]);
     });
 

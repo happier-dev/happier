@@ -895,6 +895,8 @@ export const BrowserDiagnosticsElementPickerRequestV1Schema = lazyZodSchema(() =
     action: BrowserDiagnosticsElementPickerActionV1Schema,
     /** Finite hit-test in CSS viewport coordinates; omission starts the interactive picker. */
     point: z.optional(z.strictObject({ x: z.number(), y: z.number() })),
+    /** Annotation hover requests a display-only hit test. */
+    preview: z.optional(z.literal(true)),
     diagnosticsInteractionEnabled: z.literal(true),
   }));
 export type BrowserDiagnosticsElementPickerRequestV1 = z.infer<

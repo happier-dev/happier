@@ -3,27 +3,14 @@ import { INJECTED_REACT_CONTEXT_RUNTIME } from './react.js';
 import { INJECTED_AUTOMATION_DIALOG_RUNTIME } from './dialogs.js';
 import { isBrowserAutomationMutatingActionKind } from '@happier-dev/protocol/browser/automation/v1';
 import { normalizeBrowserActiveTargetRect, readBrowserActiveTargetLabel } from '@happier-dev/protocol/browser/events/activeTarget';
-import { normalizeBrowserAutomationLocator, parseLocator, prepareBrowserFieldValue, readBrowserElementContext, readBrowserElementName, readBrowserElementRole, resolveBrowserLocatorElements, resolveBrowserPointerTarget } from '@happier-dev/protocol/browser/automation/locators';
+import { browserContextSensitiveElementPredicate } from '@happier-dev/protocol/browser/context/privacy';
+import { browserCaptureElements } from '@happier-dev/protocol/browser/context/sensitiveFieldRule';
+import { addBrowserSensitiveTextForms, collectBrowserSensitiveFieldValues } from '@happier-dev/protocol/browser/context/textMasking';
+import { BROWSER_ELEMENT_POSITION_RUNTIME, BROWSER_ELEMENT_REFERENCE_RUNTIME, safeBrowserElementReference, normalizeBrowserAutomationLocator, parseLocator, prepareBrowserFieldValue, readBrowserElementContext, readBrowserElementName, readBrowserElementRole, resolveBrowserLocatorElements, resolveBrowserPointerTarget } from '@happier-dev/protocol/browser/automation/locators';
 import { synthesizeBrowserCheckMatcher, synthesizeBrowserCheckPrivacyPredicate, synthesizeBrowserWaitMatcher } from '@happier-dev/protocol/browser/automation/waitFor';
 
 const ELEMENT_DESCRIPTION_RUNTIME = `
-  function selectorPathFor(node) {
-    var parts = [];
-    var current = node;
-    while (current && current.nodeType === 1 && parts.length < 8) {
-      var tagName = String(current.tagName || '').toLowerCase();
-      if (!tagName) break;
-      var index = 1;
-      var sibling = current;
-      while ((sibling = sibling.previousElementSibling)) {
-        if (String(sibling.tagName || '').toLowerCase() === tagName) index += 1;
-      }
-      parts.unshift(tagName + ':nth-of-type(' + index + ')');
-      if (tagName === 'html') break;
-      current = current.parentElement;
-    }
-    return parts.join(' > ');
-  }
+  ${BROWSER_ELEMENT_POSITION_RUNTIME}
 
   function accessibleNameFor(node) {
     try {
@@ -54,29 +41,60 @@ const ELEMENT_DESCRIPTION_RUNTIME = `
 
   ${INJECTED_REACT_CONTEXT_RUNTIME}
 
-  function describePickedElement(node) {
+  function describeElement(node) {
     var accessibleName = accessibleNameFor(node);
     return {
-      selectorPath: selectorPathFor(node),
       rect: rectFor(node),
       ...(accessibleName ? { accessibleName: accessibleName } : {}),
       ...componentContextFor(node)
     };
+  }
+
+  function previewPickedElement(node) {
+    const position = selectorPathFor(node, { maxDepth: 8 });
+    return { ...describeElement(node), ...(position ? { selectorPath: 'read-only=' + position } : {}) };
+  }
+
+`;
+
+const PICKED_ELEMENT_REFERENCE_RUNTIME = `
+  ${BROWSER_ELEMENT_REFERENCE_RUNTIME}
+  const safeBrowserElementReference = ${safeBrowserElementReference.toString()};
+  const isSensitiveElement = ${browserContextSensitiveElementPredicate};
+  const browserCaptureElements = ${browserCaptureElements.toString()};
+  const addBrowserSensitiveTextForms = ${addBrowserSensitiveTextForms.toString()};
+  const collectBrowserSensitiveFieldValues = ${collectBrowserSensitiveFieldValues.toString()};
+
+  function describePickedElement(node) {
+    const description = describeElement(node);
+    const nodes = document.querySelectorAll('*');
+    const [reference] = collectBrowserElementReferences(node, nodes);
+    const values = new Set();
+    collectBrowserSensitiveFieldValues(
+      browserCaptureElements(document, nodes), isSensitiveElement, addBrowserSensitiveTextForms, values
+    );
+    const protectedValues = [...values];
+    const isSafe = value => !protectedValues.some(protectedValue => value.includes(protectedValue));
+    const selectorPath = safeBrowserElementReference(reference, isSafe);
+    if (description.accessibleName && !isSafe(description.accessibleName)) delete description.accessibleName;
+    return { ...description, ...(selectorPath ? { selectorPath } : {}) };
   }
 `;
 
 /** Describes the exact DOM node supplied as `this` by CDP Runtime.callFunctionOn. */
 export function buildBrowserElementDescriptionFunction(): string {
   return `function () { ${ELEMENT_DESCRIPTION_RUNTIME}
+    ${PICKED_ELEMENT_REFERENCE_RUNTIME}
     return describePickedElement(this);
   }`;
 }
 
 /** Same element description as the interactive picker, without installing an overlay or listeners. */
-export function buildBrowserElementAtPointExpression(point: Readonly<{ x: number; y: number }>): string {
+export function buildBrowserElementAtPointExpression(point: Readonly<{ x: number; y: number }>, preview = false): string {
   return `(function () { ${ELEMENT_DESCRIPTION_RUNTIME}
+    ${preview ? '' : PICKED_ELEMENT_REFERENCE_RUNTIME}
     var node = document.elementFromPoint(${JSON.stringify(point.x)}, ${JSON.stringify(point.y)});
-    return node ? describePickedElement(node) : null;
+    return node ? ${preview ? 'previewPickedElement' : 'describePickedElement'}(node) : null;
   })()`;
 }
 
@@ -174,6 +192,7 @@ export const INJECTED_ELEMENTS_RUNTIME = `
   }
 
   function selectedElementPayload(node) {
+    ${PICKED_ELEMENT_REFERENCE_RUNTIME}
     return {
       backendNodeRef: backendNodeRefFor(node),
       ...describePickedElement(node)
@@ -187,7 +206,7 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     }
     if (request.point) {
       var node = document.elementFromPoint(request.point.x, request.point.y);
-      postElementPickerResult(request, node ? 'selected' : 'cancelled', node ? selectedElementPayload(node) : undefined);
+      postElementPickerResult(request, node ? 'selected' : 'cancelled', node ? (request.preview === true ? previewPickedElement(node) : selectedElementPayload(node)) : undefined);
       return;
     }
     teardownElementPicker();
@@ -202,7 +221,9 @@ export const INJECTED_ELEMENTS_RUNTIME = `
       event.preventDefault();
       event.stopPropagation();
       var selected = selectedElementPayload(event.target);
-      emitPickerState(request, 'selected', selected);
+      // Diagnostic metadata keeps the structural position. The result carries the page identity.
+      const position = selectorPathFor(event.target, { maxDepth: 8 });
+      emitPickerState(request, 'selected', { ...selected, selectorPath: position ? 'read-only=' + position : undefined });
       postElementPickerResult(request, 'selected', selected);
       teardownElementPicker();
     }

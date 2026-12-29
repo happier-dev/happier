@@ -246,3 +246,141 @@ export function resolveBrowserLocatorElements<E extends BrowserLocatorElement>(l
     return [];
   }
 }
+
+/** Structural CSS positions for page reads, committed picks, and hover descriptions. */
+export const BROWSER_ELEMENT_POSITION_RUNTIME = `
+  function selectorPathFor(node, { maxDepth = Infinity, uniquelyNames } = {}) {
+    var parts = [];
+    var candidate = '';
+    var current = node;
+    while (current && current.nodeType === 1 && parts.length < maxDepth) {
+      var tagName = String(current.tagName || '').toLowerCase();
+      if (!tagName) break;
+      var index = 1;
+      var sibling = current;
+      while ((sibling = sibling.previousElementSibling)) {
+        if (String(sibling.tagName || '').toLowerCase() === tagName) index += 1;
+      }
+      var indexedTag = tagName + ':nth-of-type(' + index + ')';
+      parts.unshift(indexedTag);
+      if (uniquelyNames) {
+        var hasSameTagSibling = index > 1;
+        for (var next = current.nextElementSibling; next && !hasSameTagSibling; next = next.nextElementSibling) {
+          hasSameTagSibling = String(next.tagName || '').toLowerCase() === tagName;
+        }
+        var part = hasSameTagSibling ? indexedTag : tagName;
+        candidate = candidate ? part + ' > ' + candidate : part;
+        if (uniquelyNames(node, candidate)) return candidate;
+      }
+      if (tagName === 'html') break;
+      current = current.parentElement;
+    }
+    return parts.join(' > ');
+  }
+`;
+
+/** Shared page runtime for snapshot references and a committed pick. */
+export const BROWSER_ELEMENT_REFERENCE_RUNTIME = `
+    const readName = ${readBrowserElementName.toString()};
+    const readRole = ${readBrowserElementRole.toString()};
+    const readContext = ${readBrowserElementContext.toString()};
+    const uniquelyNames = (el, selector) => {
+      try {
+        const matches = document.querySelectorAll(selector);
+        return matches.length === 1 && matches[0] === el;
+      } catch { return false; }
+    };
+    const stableAnchor = el => {
+      if (!window.CSS?.escape) return null;
+      if (el.id) {
+        const selector = '#' + window.CSS.escape(el.id);
+        if (uniquelyNames(el, selector)) return { selector, value: el.id };
+      }
+      const tid = el.getAttribute?.('data-testid');
+      if (tid) {
+        const selector = '[data-testid="' + window.CSS.escape(tid) + '"]';
+        if (uniquelyNames(el, selector)) return { selector, value: tid };
+      }
+      return null;
+    };
+    const stableScopeIdentity = (el, scopeSelector) => {
+      const path = [];
+      for (let child = el; child.parentElement; child = child.parentElement) {
+        const scope = child.parentElement;
+        path.unshift(child.tagName.toLowerCase());
+        if (!scope.matches(scopeSelector)) continue;
+        const anchor = stableAnchor(scope);
+        if (anchor) {
+          const selector = anchor.selector + ' > ' + path.join(' > ');
+          if (uniquelyNames(el, selector)) return { selector, value: anchor.value };
+        }
+        // Above its row or item a path only says where the control sits, and another row can take that place.
+        if (scope.matches('tr,li,article,[role="row"],[role="listitem"],[role="article"]')) break;
+      }
+      return null;
+    };
+    function collectBrowserElementReferences(picked, nodes = document.querySelectorAll('*')) {
+      const out = [];
+      const byIdentity = new Map();
+      const scopeSelector = 'tr,[role="row"],li,article,[role="listitem"],[role="article"],section,fieldset,[role="region"],[role="group"]';
+      const projectedSelector = 'a,button,input,select,textarea,[role],h1,h2,h3,[aria-label]';
+      const interactiveRole = /^(?:button|checkbox|combobox|link|listbox|menuitem|menuitemcheckbox|menuitemradio|option|radio|scrollbar|searchbox|slider|spinbutton|summary|switch|tab|textbox|treeitem)$/u;
+      const roles = new Set();
+      for (const el of picked ? [picked] : nodes) {
+        if (!picked && !el.matches(projectedSelector)) continue;
+        const role = readRole(el);
+        roles.add(role);
+        out.push({ el, role, name: readName(el) });
+      }
+      const projected = new Map(out.map(entry => [entry.el, entry]));
+      for (const el of nodes) {
+        const entry = projected.get(el);
+        const role = entry?.role ?? readRole(el);
+        if (!roles.has(role)) continue;
+        const name = entry?.name ?? readName(el);
+        const key = JSON.stringify([role, name]);
+        const group = byIdentity.get(key);
+        if (group) group.push(entry ?? { el });
+        else byIdentity.set(key, [entry ?? { el }]);
+      }
+      const distinguished = new Map();
+      for (const group of byIdentity.values()) {
+        const byLabel = new Map();
+        for (const entry of group) {
+          entry.repeated = group.length > 1;
+          const { labels, inRow } = readContext(entry.el);
+          entry.labels = entry.repeated || inRow ? labels : [];
+          for (const label of entry.labels) {
+            const prior = byLabel.get(label);
+            byLabel.set(label, prior === undefined ? entry : null);
+          }
+        }
+        for (const entry of group) {
+          const label = entry.labels.find(label => byLabel.get(label) === entry);
+          if (label) distinguished.set(entry, label);
+        }
+      }
+      return out.map(entry => {
+        const { el, role, name, repeated } = entry;
+        const context = distinguished.get(entry);
+        const own = stableAnchor(el);
+        const semantic = !own && el.matches(projectedSelector) && /^[a-z][\\w-]*$/u.test(role) && (repeated === false || context)
+          ? 'role=' + role + '[name=' + JSON.stringify(name) + '][context=' + JSON.stringify(context || '') + ']'
+          : '';
+        const anchor = own || (!semantic && interactiveRole.test(role) ? stableScopeIdentity(el, scopeSelector) : null);
+        const selector = semantic || anchor?.selector;
+        const position = selectorPathFor(el, { uniquelyNames });
+        return { el, role, name, context, selector, position, anchorValue: anchor?.value, repeated };
+      });
+    }
+`;
+
+export function safeBrowserElementReference(
+  reference: Readonly<{ selector?: string; position?: string; anchorValue?: string; name?: string; context?: string; role?: string }>,
+  isSafe: (value: string) => boolean,
+): string | undefined {
+  const { selector, position, anchorValue, name, context, role } = reference;
+  if (selector && [selector, anchorValue, name, context, role].every(value => !value || isSafe(value))) return selector;
+  // The fallback contains only DOM tags and indexes.
+  return position ? 'read-only=' + position : undefined;
+}

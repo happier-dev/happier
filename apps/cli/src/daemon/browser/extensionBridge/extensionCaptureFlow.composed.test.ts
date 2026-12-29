@@ -331,8 +331,8 @@ describe('toolbar element capture handoff', () => {
   it.each([
     { injection: 'normal', browser: 'chromium', ack: { ok: true }, repeat: true },
     ...[
-      { length: 8000, character: 'a', truncated: false },
-      { length: 8001, character: 'a', truncated: true },
+      { length: 8000, character: 'a', truncated: false, id: 'release_button-1', selectorPath: 'read-only=button#release_button-1' },
+      { length: 8001, character: 'a', truncated: true, id: 'release:button', selectorPath: 'read-only=button' },
       { length: 9017, character: 'a', truncated: true },
       { length: 6000, character: '界', truncated: true },
       { length: 8000, character: 'a', truncated: false, legacy: true },
@@ -363,6 +363,7 @@ describe('toolbar element capture handoff', () => {
     const pageDocument = pageWindow.document;
     pageDocument.body.innerHTML = '<button>Save changes</button>';
     const pageButton = pageDocument.querySelector('button')!;
+    if (dom?.id) pageButton.id = dom.id;
     if (dom) pageButton.setAttribute('data-content', dom.character.repeat(dom.length - pageButton.outerHTML.length - ' data-content=""'.length));
     const shadows: ShadowRoot[] = [];
     const attachShadow = pageWindow.Element.prototype.attachShadow;
@@ -452,6 +453,8 @@ describe('toolbar element capture handoff', () => {
           bridge.subscribeCaptures(capture => {
             const context = captureBrowserContext(redactExtensionBridgeCapturePayload(capture));
             const portable = buildBrowserCaptureComposerAttachment(context, 'capture-test', 'Browser capture');
+            expect(readBrowserCaptureComposerAttachment(portable)?.contexts)
+              .toContainEqual(expect.objectContaining({ kind: 'browserSelectedElement', selectorPath: dom.selectorPath ?? 'read-only=button' }));
             const snapshot = readBrowserCaptureComposerAttachment(portable)?.contexts
               .find(item => item.kind === 'browserDomSnapshotSummary');
             expect(snapshot).toMatchObject({ truncated: dom.truncated });
