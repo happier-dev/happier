@@ -875,7 +875,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     }
   });
 
-  it.each(['accepts', 'refuses'] as const)('reports a gap that arrives while the Home %s the acknowledgement of an earlier one', async (answer) => {
+  it.each(['succeeds', 'fails', 'is cancelled'] as const)('keeps a new gap visible when the earlier acknowledgement %s', async (outcome) => {
     let clock = 0;
     let handlers: Sep3415EventStreamHandlers | undefined;
     const statuses: Sep3415ObserverStatusEvent[] = [];
@@ -892,27 +892,49 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       admitOccurrence: async () => {},
       onStatus: (status) => { statuses.push(status); },
     });
-    const signal = new AbortController().signal;
+    const initiatingRequest = new AbortController();
+    const laterRequest = new AbortController();
     try {
       await manager.reconcileSubscriptions([{ subscriptionId: 'sub-gaps', serverId: 'srv-gaps', eventName: 'issue.created', mode: 'stream' }]);
       handlers!.onTruncated?.('cur-2');
       await vi.waitFor(() => expect(statuses.at(-1)).toMatchObject({ code: 'historyGap' }));
       const first = statuses.at(-1)!.observedAt!;
-      const acknowledged = manager.acknowledgeHistoryGap('sub-gaps', signal, async () => {
-        await Promise.resolve();
-        handlers!.onTruncated?.('cur-3');
-        if (answer === 'refuses') throw new Error('home_unavailable');
+      const baselineStarted = Promise.withResolvers<void>();
+      const releaseBaseline = Promise.withResolvers<void>();
+      const refusal = new Error('home_unavailable');
+      const acknowledged = manager.acknowledgeHistoryGap('sub-gaps', initiatingRequest.signal, async () => {
+        baselineStarted.resolve();
+        await releaseBaseline.promise;
+        if (outcome === 'fails') throw refusal;
       });
-      if (answer === 'accepts') await expect(acknowledged).resolves.toEqual({ kind: 'baselined' });
-      else await expect(acknowledged).rejects.toThrow('home_unavailable');
+      await baselineStarted.promise;
+      const secondBaseline = vi.fn(async () => {});
+      const concurrent = manager.acknowledgeHistoryGap('sub-gaps', laterRequest.signal, secondBaseline);
+      handlers!.onTruncated?.('cur-3');
+      const results = Promise.allSettled([acknowledged, concurrent]);
+      if (outcome === 'is cancelled') initiatingRequest.abort();
+      releaseBaseline.resolve();
+      const [initiated, overlapping] = await results;
       await handlers!.onHeartbeat?.({ cursor: 'cur-4' });
 
       const last = statuses.at(-1)!;
       expect(last).toMatchObject({ state: 'attention', code: 'historyGap' });
-      if (answer === 'accepts') expect(last.observedAt).toBeGreaterThan(first);
-      else expect(last.observedAt).toBe(first);
+      if (outcome === 'succeeds') {
+        expect(last.observedAt).toBeGreaterThan(first);
+        expect(initiated).toEqual({ status: 'fulfilled', value: { kind: 'baselined' } });
+      } else {
+        expect(last.observedAt).toBe(first);
+        expect(initiated).toMatchObject({ status: 'rejected' });
+        if (initiated?.status === 'rejected') {
+          expect(initiated.reason).toBe(outcome === 'fails' ? refusal : initiatingRequest.signal.reason);
+        }
+      }
+      expect(overlapping).toEqual({ status: 'fulfilled', value: { kind: 'stale' } });
+      expect(secondBaseline).not.toHaveBeenCalled();
 
-      await manager.acknowledgeHistoryGap('sub-gaps', signal, async () => {});
+      await expect(manager.acknowledgeHistoryGap('sub-gaps', laterRequest.signal, secondBaseline))
+        .resolves.toEqual({ kind: 'baselined' });
+      expect(secondBaseline).toHaveBeenCalledOnce();
       statuses.length = 0;
       handlers!.onRecoverableError?.({ code: 'late', message: 'late' });
       await vi.waitFor(() => expect(statuses).toHaveLength(1));

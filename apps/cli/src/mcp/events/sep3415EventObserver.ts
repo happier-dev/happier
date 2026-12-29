@@ -1352,10 +1352,8 @@ export function createSep3415EventObserverManager(
       async acknowledgeHistoryGap(invocationSignal, reportBaseline) {
         const recoverySignal = AbortSignal.any([signal, invocationSignal]);
         recoverySignal.throwIfAborted();
-        while (acknowledgement) {
-          await raceWithAbort(acknowledgement.catch(() => undefined), recoverySignal);
-          recoverySignal.throwIfAborted();
-        }
+        // A later Catch up must use the gap shown after this acknowledgement settles.
+        if (acknowledgement) return { kind: 'stale' };
         // Home can still have a gap after this observer restarts. Let Catch up
         // settle it there without moving the safe replay cursor.
         acknowledgement = (async () => {
