@@ -113,7 +113,7 @@ import { MachineSelector } from '@/components/sessions/new/components/MachineSel
 import { PathSelectionList } from '@/components/ui/pathPicker/PathSelectionList';
 import { SessionParticipantComposer } from '@/components/sessions/participants/composer/SessionParticipantComposer';
 import { SessionInteractiveExecutionRunDraftView } from './SessionInteractiveExecutionRunDraftView';
-import { ActionInputFields } from '@/components/sessions/actions/ActionInputFields';
+import { ActionInputFields, MarkedActionChoice } from '@/components/sessions/actions/ActionInputFields';
 import { ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { ReviewEngineListItemSchema } from '@happier-dev/protocol/reviews/reviewEngines';
 import { askSelectionQuote, type AskSelectionTargetContext } from '@/components/ui/code/selection/askSelectionTarget';
@@ -845,6 +845,9 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 if (request.path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(request.body,
                     id => id === 'machine_1' ? createPlainMachineRowFixture({ id, accountId: 'account_1' }) : null);
                 if (request.path === '/v1/machines/machine_1') return Response.json({ machine: createPlainMachineRowFixture({ id: 'machine_1', accountId: 'account_1' }) });
+                if (request.path === '/v2/account/settings/history') return Response.json({ snapshots: [] });
+                if (request.path === '/v1/account/authoring-memory/lastUsedProfile') return Response.json({ status: 'absent' });
+                if (request.path === '/v1/account/authoring-memory') return Response.json({ rows: [] });
                 if (request.path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
                 if (request.path === '/v1/account/project-rows/list') return Response.json(createPlainProjectAccountRowListFixture({ workspaceRefs: projectWorkspaceRefs }));
                 if (request.path === '/v1/reviews/creation-audience' && creationAudienceBoundary) {
@@ -3988,6 +3991,29 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(emittedStarts[1]).toMatchObject({ launchOrigin: { kind: 'discussion', discussionId: 'discussion_1', messageIds: ['message_1'] } });
         expect(record(emittedStarts[1]?.launchOrigin).draftCorrelationId).not.toBe('selection_1');
     });
+    it('offers Code and Work in Advanced and keeps the selected Work preset when Advanced reopens', async () => {
+        await mount({ intent: 'delegate' });
+        const advanced = await renderChipContent('execution-run-start-advanced');
+        const form = advanced.root.findByType(ActionInputFields);
+        const presetField = form.props.fields.find((field: { path: string }) => field.path === 'launchProfileId');
+        expect(presetField).toMatchObject({ widget: 'select' });
+        const menu = () => advanced.root.findByType(MarkedActionChoice).findByType(DropdownMenu);
+        await waitFor(() => expect(menu().props.items).toEqual(expect.arrayContaining([
+            expect.objectContaining({ title: 'Code' }),
+            expect.objectContaining({ title: 'Work' }),
+        ])));
+        const work = menu().props.items.find((item: { title: string }) => item.title === 'Work');
+        await act(async () => menu().props.onSelect(work.id));
+        await waitFor(() => {
+            const stored = getSessionDraftDocumentField(getSessionDraftSnapshot(
+                { serverId, accountId: 'account_1' }, { kind: 'session', sessionId: 'session_1' })?.document ?? null,
+                executionRunLauncherDraftFieldPath(composer().launcherDraftKey!, 'selection'))?.value;
+            expect(record(record(stored).actionInput).launchProfileId).toBe('builtin:work');
+        });
+        const reopened = await renderChipContent('execution-run-start-advanced');
+        await waitFor(() => expect(reopened.root.findByType(MarkedActionChoice)
+            .findByType(DropdownMenu).props.selectedId).toBe(work.id));
+    });
     it.each([
         { agentId: 'codex', report: true },
         { agentId: 'claude', report: false },
@@ -3999,9 +4025,10 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         const agent = agentRows().find(option => option.testID === `contextual-start-agent:${agentId}`)!;
         if (!selectedAgentIds().includes(agent.id)) await selectEngine(agent.id);
         const advanced = await renderChipContent('execution-run-start-advanced');
-        const presetField = advanced.root.findAll(node => node.props.field?.path === 'launchProfileId'
-            && typeof node.props.onChange === 'function').at(0)!;
-        await act(async () => presetField.props.onChange(presetId));
+        const menu = () => advanced.root.findByType(MarkedActionChoice).findByType(DropdownMenu);
+        const selectedProgram = () => menu().props.items.find((item: { title: string }) => item.title === 'Selected program');
+        await waitFor(() => expect(selectedProgram()).toBeDefined());
+        await act(async () => menu().props.onSelect(selectedProgram().id));
         await waitFor(() => {
             const stored = getSessionDraftDocumentField(getSessionDraftSnapshot(
                 { serverId, accountId: 'account_1' }, { kind: 'session', sessionId: 'session_1' })?.document ?? null,

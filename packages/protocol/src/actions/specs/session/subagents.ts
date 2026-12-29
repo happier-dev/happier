@@ -234,6 +234,12 @@ function createSubagentActionSpecs() {
       fields: [
         { path: 'crewRowId', title: 'Crew row in the attached Session', widget: 'text' },
         {
+          path: 'launchProfileId',
+          title: 'Launch profile id',
+          widget: 'select',
+          optionsSourceId: 'sessions.spawn.profiles.available',
+        },
+        {
           path: 'backendTargetKeys',
           title: 'Agents',
           description: 'Select Agent backend targets for Happier-managed runs; use repeated launches or Agent-native subagents for homogeneous parallelism capacity, not parallelism capacity in this field.',

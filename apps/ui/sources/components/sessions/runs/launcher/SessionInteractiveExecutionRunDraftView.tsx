@@ -1232,6 +1232,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             input={engineConfiguration}
             editable={editable}
             resolveFieldOptions={options.resolveFieldOptions}
+            actionId={options.actionId}
+            accountLifetime={accountLifetime}
             sections={sections}
             {...(includeFieldPath ? { includeFieldPath } : {})}
             onSelectProfile={(choice) => {
@@ -1240,7 +1242,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             }}
             onPatch={patchDraft}
         />
-    ), [editable, engineConfiguration, options, patchDraft]);
+    ), [accountLifetime, editable, engineConfiguration, options, patchDraft]);
 
     // RT4: a new Run follows the session's route and model unless the draft chooses its own. On a
     // phone the composer's rail scrolls and shows whole chips only, so a chip with a long label

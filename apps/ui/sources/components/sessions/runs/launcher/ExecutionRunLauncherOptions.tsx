@@ -2,9 +2,14 @@ import type { EffectiveInputField  as EffectiveActionInputField} from '@happier-
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { START_AS_ICONS } from '@/components/sessions/new/startAs/startAsPickerTypes';
+import { Icon } from '@/components/ui/icons/Icon';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ExpandableItem, type ExpandableItemProps } from '@/components/ui/lists/ExpandableItem';
 
+import type { ActionId } from '@happier-dev/protocol/actions/actionSpecs';
+import { useInputFieldOptions } from '@/components/sessions/actions/useInputFieldOptions';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { ActionInputFields } from '@/components/sessions/actions/ActionInputFields';
 import type { ResolveSessionActionFieldOptions } from '@/components/sessions/actions/sessionActionFieldOptions';
 import { PermissionModePicker } from '@/components/sessions/agentInput/components/PermissionModePicker';
@@ -141,6 +146,8 @@ export const ExecutionRunLauncherOptions = React.memo((props: Readonly<{
     input: Record<string, unknown>;
     editable: boolean;
     resolveFieldOptions: ResolveSessionActionFieldOptions;
+    actionId: ActionId;
+    accountLifetime?: ServerAccountScopeLifetime | null;
     /** Which decisions to show; all of them when omitted. */
     sections?: readonly ExecutionRunLauncherOptionsSection[];
     /** Narrows the `fields` section to the paths a chip owns (the review scope, or everything else). */
@@ -155,6 +162,23 @@ export const ExecutionRunLauncherOptions = React.memo((props: Readonly<{
         fields: props.fields,
         hasSpecializedPermissionOptions: props.permissionModeOptions.length > 0,
     }).filter((field) => !includeFieldPath || includeFieldPath(field.path)), [includeFieldPath, props.fields, props.permissionModeOptions.length]);
+    const showFields = sections.includes('fields') && optionFields.length > 0;
+    const presetField = showFields ? optionFields.find(field => field.optionsSourceId === 'sessions.spawn.profiles.available') : undefined;
+    const requests = React.useMemo(() => presetField ? [{ field: presetField, actionId: props.actionId }] : [], [presetField, props.actionId]);
+    const { resolveOptions: presetOptions, state: presetOptionState } = useInputFieldOptions({
+        requests, enabled: requests.length > 0, accountLifetime: props.accountLifetime ?? null,
+    });
+    const resolveFieldOptions = React.useMemo<ResolveSessionActionFieldOptions>(() => {
+        const fallback = props.resolveFieldOptions;
+        if (!presetField) return fallback;
+        const matchesPreset = (field: Parameters<ResolveSessionActionFieldOptions>[0]) => field.path === presetField.path;
+        return Object.assign(
+            (field: Parameters<ResolveSessionActionFieldOptions>[0]) => matchesPreset(field) ? presetOptions(field) : fallback(field),
+            { state: (field: Parameters<NonNullable<ResolveSessionActionFieldOptions['state']>>[0]) => matchesPreset(field)
+                ? presetOptionState(field) : fallback.state?.(field) ?? { status: 'ready' as const, options: fallback(field) },
+            retry: presetOptions.retry },
+        );
+    }, [presetField, presetOptions, presetOptionState, props.resolveFieldOptions]);
     const showPermissions = sections.includes('permissions') && props.permissionModeOptions.length > 1;
     const showProfiles = sections.includes('profiles') && props.profileChoices.length > 0;
 
@@ -189,12 +213,14 @@ export const ExecutionRunLauncherOptions = React.memo((props: Readonly<{
                     ) : null}
                 </View>
             ) : null}
-            {sections.includes('fields') && optionFields.length > 0 ? (
+            {showFields ? (
                 <ActionInputFields
                     fields={optionFields}
                     input={props.input}
                     editable={props.editable}
-                    resolveFieldOptions={props.resolveFieldOptions}
+                    resolveFieldOptions={resolveFieldOptions}
+                    presentMarkedOptions={presetField !== undefined}
+                    resolveOptionMark={field => field === presetField ? <Icon name={START_AS_ICONS.preset} /> : undefined}
                     onPatch={props.onPatch}
                 />
             ) : null}
