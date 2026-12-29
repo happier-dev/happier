@@ -129,7 +129,10 @@ async function sourceHarness(options: { failPush?: boolean; failSelectedAdd?: bo
     // runners. Its genuine OS spawn boundary is synthetic as well.
     const spawn = vi.mocked(childProcess.spawn).mockImplementation((command, args, options) => {
         const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
-        void runner({ bin: String(command), args: Array.isArray(args) ? [...args] : [],
+        const gitArgs = Array.isArray(args) ? [...args] : [];
+        // Process argv includes Git's optional-locks policy before the command.
+        if (gitArgs[0] === '--no-optional-locks') gitArgs.shift();
+        void runner({ bin: String(command), args: gitArgs,
             cwd: String(options?.cwd ?? directory), env: options?.env }).then(result => {
             child.stdout.emit('data', Buffer.from(result.stdout)); child.stderr.emit('data', Buffer.from(result.stderr));
             child.emit('close', result.exitCode);
