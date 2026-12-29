@@ -303,7 +303,7 @@ describe('Team › Seats', () => {
     }
   });
 
-  it('keeps the exact Team checkout pending then reloads the seats after that order settles', async () => {
+  it.each(['settled', 'refunded'] as const)('checks the exact Team checkout and reloads seats for a %s payment', async (outcome) => {
     const serverId = await home({ viewRoster: true, manageOwners: true });
     harness.answer(serverId, SEATS_PATH, { body: seats({ paidSeats: 0, activeMemberCount: 2, activeGuestCount: 0, pendingRequests: [] }) });
     const checkoutPath = '/v1/teams/team-1/billing/checkout';
@@ -327,10 +327,17 @@ describe('Team › Seats', () => {
       expect(harness.requestsFor(refreshPath)[0]?.input).toMatchObject({ checkoutId, teamId: 'team-1' });
       expect(ids(screen)).toContain('team-seats-with-team');
       harness.answer(serverId, SEATS_PATH, { body: seats({ paidSeats: 2, nextBillSeatCount: 2, activeMemberCount: 2, activeGuestCount: 0, checkoutAvailable: false }) });
-      harness.answer(serverId, `POST ${refreshPath}`, { body: { ok: true, checkoutReceipt: { status: 'settled' } } });
+      harness.answer(serverId, `POST ${refreshPath}`, { body: outcome === 'refunded'
+        ? { ok: true, checkoutReceipt: { status: 'refused', reason: 'checkout_failed' }, checkoutRefunded: true }
+        : { ok: true, checkoutReceipt: { status: 'settled' } } });
       await screen.pressByTestIdAsync('team-seats-check-again');
+      if (outcome === 'refunded') {
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('homeGovernance.billing.sheets.refundSucceededWithoutAmount'));
+        expect(screen.getTextContent()).not.toContain('teams.seats.checkoutFailed');
+      }
       await vi.waitFor(() => expect(screen.findByTestId('team-seats-sub')?.props.children).toContain('$48'));
       expect(ids(screen)).not.toContain('team-seats-check-again');
+      expect(harness.requestsFor(refreshPath)).toHaveLength(2);
       await screen.unmount();
     } finally {
       vi.unstubAllGlobals();

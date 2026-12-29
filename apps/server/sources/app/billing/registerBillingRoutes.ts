@@ -227,8 +227,8 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
                 }
                 const checkout = await readPolarCheckoutForCustomer(polar, teamCustomerId(teamId), checkoutId);
                 if (checkout.status !== "paid") return reply.send({ ok: true, checkoutReceipt: checkout });
-                const settled = await reconcileTeamBilling(teamId, { env: homeEnv, polar, revenueCat, paidCheckout: checkout });
-                return reply.send({ ok: true, checkoutReceipt: { status: settled ? "settled" : "pending" } });
+                const receipt = await reconcileTeamBilling(teamId, { env: homeEnv, polar, revenueCat, paidCheckout: checkout });
+                return reply.send({ ok: true, ...(receipt ?? { checkoutReceipt: { status: "pending" } }) });
             }
             const checkout = checkoutId ? await readPolarCheckoutForCustomer(polar, request.userId, checkoutId) : undefined;
             // Only a paid checkout has anything to settle, as for a Team; Check again (no checkoutId) still reconciles.

@@ -1136,6 +1136,15 @@ same provider session ownership check and keeps its existing email response.
 The checkout and refresh Action schemas and their 0.3 SDK readers ship
 together.
 
+For a fully refunded Team checkout, the Home returns the existing
+`refused` receipt with reason `checkout_failed` and the optional
+`checkoutRefunded: true` field. The Team's subscription still determines seat
+entitlement. Earlier 0.3 Apps drop the flag from the Home reply and display
+the checkout refusal. Updated Apps accept replies from earlier Homes without
+the flag and display the receipt those Homes return. The detailed refund is
+for the App's own UI. Machine callers of `billing.refresh` receive the existing
+closed Action receipt.
+
 Detached Supporter Code checks return an optional `supporterCodeStatus` from
 `billing.refresh` after checking the stored code and applying any proof to the
 current Home. `billing.restore` keeps its `{ restored: true }` success result.

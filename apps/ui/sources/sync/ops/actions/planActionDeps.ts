@@ -224,9 +224,13 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
         [BILLING_REFRESH_ACTION_ID_V1]: ({ input, context }) => withActionAccountRequestSignal(account, context.signal, async (signal) => {
             if (input.teamId) {
                 try {
-                    const checkoutReceipt = await postBillingRefresh(account.request, signal, { teamId: input.teamId, checkoutId: input.checkoutId });
+                    const result = await postBillingRefresh(account.request, signal, { teamId: input.teamId, checkoutId: input.checkoutId });
                     account.assertCurrent();
-                    return { ok: true as const, ...(checkoutReceipt ? { checkoutReceipt } : {}) };
+                    // A Machine validates Action output with its own closed schema. Keep the extra detail on the App surface.
+                    if (result?.checkoutRefunded && context.surface !== 'ui') {
+                        return { ok: result.ok, checkoutReceipt: result.checkoutReceipt };
+                    }
+                    return result ?? { ok: true as const };
                 } catch (error) {
                     if (error instanceof PlanSurfaceRequestError && error.code) return refusal(error.code);
                     throw error;

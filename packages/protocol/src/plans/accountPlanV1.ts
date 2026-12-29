@@ -162,6 +162,8 @@ export type BillingRefreshInputV1 = z.infer<typeof BillingRefreshInputV1Schema>;
 export const BillingRefreshResultV1Schema = lazyZodSchema(() => z.object({
   ok: z.literal(true),
   checkoutReceipt: z.optional(BillingCheckoutReceiptV1Schema),
+  /** Full refund of the named Team checkout. Team subscription status is read separately. */
+  checkoutRefunded: z.optional(z.literal(true)),
 }));
 /** What the refresh Action answers: the Home's refresh, with what the app then learned. */
 export const BillingRefreshActionResultV1Schema = lazyZodSchema(() => z.strictObject({

@@ -183,7 +183,7 @@ export async function postBillingRefresh(request: ServerFetch = serverFetch, sig
     });
     if (!response.ok) throw new PlanSurfaceRequestError(path, response.status, await readErrorCode(response));
     if (input?.checkoutId !== undefined || input?.teamId !== undefined) {
-        return BillingRefreshResultV1Schema.parse(await response.json()).checkoutReceipt;
+        return BillingRefreshResultV1Schema.parse(await response.json());
     }
 }
 

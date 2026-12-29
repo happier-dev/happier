@@ -1,3 +1,4 @@
+import type { BillingCheckoutReceiptV1 } from "@happier-dev/protocol/plans/accountPlanV1";
 import { readTeamSeatPurchaseTermsV1, TEAM_SEAT_PRICE_CONFIRMATION_DETAILS_V1, writeTeamSeatPurchaseTermsV1 } from "@happier-dev/protocol/teams";
 import { markAccountChangedForPlanInTx, writeTeamPlanStateInTx } from "@/app/plans/accountPlanState";
 import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
@@ -343,9 +344,14 @@ export async function reconcileTeamBilling(teamId: string, input: TeamBillingRec
     return result;
 }
 
+type TeamCheckoutReceiptResult = Readonly<{
+    checkoutReceipt: BillingCheckoutReceiptV1;
+    checkoutRefunded?: true;
+}>;
+
 async function reconcileTeamSubscription(
     teamId: string, input: TeamBillingReconcileInput, listOrders: () => Promise<PolarOrder[]>,
-): Promise<boolean | undefined> {
+): Promise<TeamCheckoutReceiptResult | undefined> {
     const team = await db.team.findUnique({
         where: { id: teamId }, select: TEAM_BILLING_LIFECYCLE_SELECT,
     });
@@ -371,12 +377,16 @@ async function reconcileTeamSubscription(
     ]);
     const checkoutOrder = input.paidCheckout && findTeamPolarCheckoutOrder(input.paidCheckout, teamId, orders);
     if (input.paidCheckout && !checkoutOrder) return;
+    // The exact order determines the refund. The subscription still determines the Team's plan.
+    const refundedReceipt: TeamCheckoutReceiptResult | undefined = checkoutOrder?.status === "refunded"
+        ? { checkoutReceipt: { status: "refused", reason: "checkout_failed" }, checkoutRefunded: true }
+        : undefined;
     const customer = provePolarCustomer(ref, { checkout: input.paidCheckout, subscriptions, orders });
     const referrers = await recordVerifiedPolarTeamOrders(teamId, orders, input.env, ended ? undefined : offer?.polarProductId, customer);
     await removeRevokedPolarReferralCredits(input.polar, orders.flatMap(order =>
         order.metadata?.team_id === teamId && isReversedPolarReferralOrder(order) ? [order.id] : []));
     if (ended) {
-        if (!subscriptions.some(subscription => isLivePolarTeamSubscription(subscription, teamId))) return;
+        if (!subscriptions.some(subscription => isLivePolarTeamSubscription(subscription, teamId))) return refundedReceipt;
         // A checkout opened before the lifecycle ended can still settle at Polar.
         // Confirm that the Team still ended, then reuse the existing outbox owner.
         const intent = await inTx(async tx => {
@@ -385,9 +395,9 @@ async function reconcileTeamSubscription(
             return current && isTeamBillingEnded(current) ? enqueueTeamBillingCancellationInTx(tx, teamId, true) : null;
         }, { transactionClass: "billing.team-cancellation.late-checkout", isolationLevel: "ReadCommitted" });
         if (intent) await processTeamBillingCancellation(intent, input.polar);
-        return;
+        return refundedReceipt;
     }
-    if (!offer || epoch === null) return;
+    if (!offer || epoch === null) return refundedReceipt;
 
     const applyProjection = (apply: (tx: Tx) => Promise<void>, changesRoles = false) => inTx(async tx => {
         const recheck = await acquireTeamMutationAccountAdmissionInTx(tx, {
@@ -420,7 +430,7 @@ async function reconcileTeamSubscription(
     const subscription = checkoutOrder
         ? monthlySubscriptions.find(candidate => candidate.id === checkoutOrder.subscription_id)
         : monthlySubscriptions[0];
-    if (checkoutOrder && !subscription) return;
+    if (checkoutOrder && !subscription) return refundedReceipt;
     if (!subscription) {
         // Keep the last purchased quantity for Team history and storage grace.
         const endedAt = latestDate(subscriptions.filter(candidate => candidate.product_id === offer.polarProductId)
@@ -492,5 +502,5 @@ async function reconcileTeamSubscription(
     // The epoch protects the Home's projection. A quantity write that reached Polar after a seat
     // confirmation also needs a fresh comparison so an older decrease cannot stay on the next bill.
     if (!applied && quantityChanged) return await reconcileTeamSubscription(teamId, input, listOrders);
-    return applied;
+    return refundedReceipt ?? (checkoutOrder && applied ? { checkoutReceipt: { status: "settled" } } : undefined);
 }

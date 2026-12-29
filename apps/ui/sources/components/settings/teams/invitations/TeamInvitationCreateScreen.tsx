@@ -295,7 +295,7 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
                 : !linkUnavailable
                 ? t('teams.invitations.linkNotice', { role: teamRoleLabel(role) })
                 : null}
-            status={checkout.failure ?? (checkout.awaitingPayment ? t('planSurface.checkoutPendingTitle') : error)}
+            status={checkout.feedback?.message ?? (checkout.awaitingPayment ? t('planSurface.checkoutPendingTitle') : error)}
             onCancel={props.onDone}
             busy={submitting}
             secondary={checkout.awaitingPayment ? (

@@ -44,7 +44,7 @@ type Subscription = {
     recurringIntervalCount?: number;
 };
 type Customer = { readonly id: string; readonly externalId: string; email: string; readonly team: boolean; readonly name: string | null };
-type Order = Charge & Readonly<{ id: string; teamId: string; subscriptionId: string; checkoutId: string | null; createdAt: number; payerId: string }>;
+type Order = Charge & Readonly<{ refunded?: true; id: string; teamId: string; subscriptionId: string; checkoutId: string | null; createdAt: number; payerId: string }>;
 
 /**
  * Polar as the Team flow sees it. The rules follow Polar's own subscription service: an ending
@@ -74,7 +74,7 @@ function createPolarSimulator() {
     /** Customer lookups that wait for each other, so two presses see the same moment. */
     let customerLookups: { expected: number; arrived: number; all: Promise<void>; open: () => void } | null = null;
     let unitChangeAttempts = 0;
-    const teamReads = { orders: 0, subscriptions: 0 };
+    const teamReads = { checkouts: 0, orders: 0, subscriptions: 0 };
     const order = (subscription: Subscription, reason: string, amount: number, paid: boolean, checkoutId: string | null = null) => {
         orders.push({ id: randomUUID(), teamId: subscription.teamId, subscriptionId: subscription.id, checkoutId,
             reason, amount, paid, createdAt: Date.now(), payerId: subscription.payerId });
@@ -169,6 +169,7 @@ function createPolarSimulator() {
             return Response.json({ id: checkoutId, url: `https://buy.polar.sh/${checkoutId}` });
         }
         if (resource === "checkouts" && id) {
+            teamReads.checkouts++;
             const checkout = checkouts.get(id);
             if (!checkout) return new Response(null, { status: 404 });
             return Response.json({ status: checkout.paid ? "succeeded" : "open", product_id: productId,
@@ -229,7 +230,8 @@ function createPolarSimulator() {
             metadata: { reference_id: accountId },
         })));
         if (resource === "orders") return page(orders.filter(item => item.teamId === teamId).map(item => ({
-            id: item.id, status: item.paid ? "paid" : "pending", paid: item.paid, product_id: productId, net_amount: item.amount,
+            id: item.id, status: item.refunded ? "refunded" : item.paid ? "paid" : "pending", paid: item.paid,
+            product_id: productId, net_amount: item.amount, refunded_amount: item.refunded ? item.amount : 0,
             currency: "usd", created_at: new Date(item.createdAt).toISOString(), checkout_id: item.checkoutId,
             subscription_id: item.subscriptionId, billing_reason: item.reason, customer_id: teamCustomer(item.teamId),
             customer: { external_id: `team:${item.teamId}` }, metadata: { team_id: item.teamId, billing_account_id: item.payerId },
@@ -290,6 +292,11 @@ function createPolarSimulator() {
             subscriptions.push(subscription);
             order(subscription, "subscription_create", checkout.units * SEAT_CENTS, true, checkoutId);
             return subscription;
+        },
+        refundCheckout(checkoutId: string) {
+            const index = orders.findIndex(item => item.checkoutId === checkoutId && item.paid);
+            if (index < 0) throw new Error("No paid order for checkout");
+            orders[index] = { ...orders[index], refunded: true };
         },
         /** Half of the paid month is over. */
         reachMidPeriod(teamId: string) {
@@ -2018,6 +2025,35 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
         expect(result.json()).toMatchObject({ checkoutReceipt: { status: "settled" } });
         expect(await db.team.findUniqueOrThrow({ where: { id: teamId } }))
             .toMatchObject({ paidSeats: 1, planEndsAt: new Date(named.end) });
+    });
+
+    it("reports a fully refunded Team checkout while its plan stays active", async () => {
+        const owner = await createAccount({}, `${randomUUID()}@example.test`);
+        const teamId = await createTeam("Refunded Team checkout", owner, []);
+        const checkout = await post(`/v1/teams/${teamId}/billing/checkout`, owner);
+        expect(checkout.statusCode, checkout.body).toBe(200);
+        const { checkoutId } = checkout.json();
+        const subscription = polar.pay(checkoutId);
+        const check = () => post("/v1/billing/refresh", owner, { teamId, checkoutId });
+
+        const paid = await check();
+        expect(paid.statusCode, paid.body).toBe(200);
+        expect(paid.json()).toEqual({ ok: true, checkoutReceipt: { status: "settled" } });
+        expect(await readPlan(owner)).toMatchObject({ id: "pro", via: "team", overdue: false });
+
+        polar.refundCheckout(checkoutId);
+        // The Team still has the subscription and its newly read period must still reach the plan.
+        polar.reachMidPeriod(teamId);
+        const reads = { ...polar.teamReads };
+        const refunded = await check();
+        expect(refunded.statusCode, refunded.body).toBe(200);
+        expect.soft(polar.teamReads).toEqual({ checkouts: reads.checkouts + 1, orders: reads.orders + 1,
+            subscriptions: reads.subscriptions + 1 });
+        expect.soft(refunded.json()).toEqual({ ok: true, checkoutReceipt: { status: "refused", reason: "checkout_failed" },
+            checkoutRefunded: true });
+        expect(await readPlan(owner)).toMatchObject({ id: "pro", via: "team", overdue: false });
+        expect(await db.team.findUniqueOrThrow({ where: { id: teamId } }))
+            .toMatchObject({ paidSeats: 1, planEndsAt: new Date(subscription.end) });
     });
 
     it.each(["lookup", "change"] as const)("reconciles an approved purchase when the provider %s failed", async outage => {

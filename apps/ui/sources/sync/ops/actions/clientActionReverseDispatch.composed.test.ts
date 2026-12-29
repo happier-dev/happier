@@ -9,7 +9,7 @@ import { createActionExecutor} from '@happier-dev/protocol/actions/actionExecuto
 import { type ActionExecutorDeps} from '@happier-dev/protocol/actions/executor/types';
 import { RPC_METHODS} from '@happier-dev/protocol/rpc/methods';
 import { sessionUiActionClientRpcMethod, SIDE_CHAT_CURRENT_UI_CLIENT_RPC_METHOD, UiActionChildExecuteRequestV1Schema, UiActionDispatchRequestV1Schema} from '@happier-dev/protocol/actions/clientDispatchV1';
-import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, CURRENT_UI_CONTEXT_READ_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, BILLING_REFRESH_ACTION_ID_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, CURRENT_UI_CONTEXT_READ_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -139,6 +139,17 @@ afterEach(async () => {
 });
 
 describe('admitted app Actions and daemon-to-app continuations', () => {
+  it('returns a refunded Team checkout refusal in the receipt shape the requesting Machine accepts', async () => {
+    const receipt = { ok: true, checkoutReceipt: { status: 'refused', reason: 'checkout_failed' } };
+    homes.answer(serverId, 'POST /v1/billing/refresh', { body: { ...receipt, checkoutRefunded: true } });
+    const receive = createUiClientActionReverseHandler({ serverId, accountId: 'relay-account', isCurrent: () => true });
+    const input = { teamId: 'blue-team', checkoutId: 'c505e71d-4c29-4045-86aa-ec921383884a' };
+    const result = await receive({ v: 1, actionId: BILLING_REFRESH_ACTION_ID_V1, input,
+      context: { surface: 'cli', authority: 'present_user' } }, { signal: new AbortController().signal });
+    expect(result).toEqual({ v: 1, execution: { ok: true, result: receipt } });
+    expect(homes.requestsFor('/v1/billing/refresh').map(request => request.input)).toEqual([input]);
+  });
+
   it('returns the mounted Social edit to its Session when the Machine is explicitly selected', async () => {
     const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
     const { SideChatHost } = await import('@/components/sessions/sideChat/SideChatHost');
