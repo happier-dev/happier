@@ -266,15 +266,19 @@ export async function inspectPluginSource(params: Readonly<{
         manifest: staged.manifest.value,
       };
     } finally {
+      const reportCleanupFailure = async (error: unknown) => {
+        const { logger } = await import('@/ui/logger');
+        logger.warnLocalFile('[PLUGIN ARCHIVE] Could not clean up an inspection directory', { error: error instanceof Error ? error.message : String(error) });
+      };
       if (stagedCandidate) {
         const { cleanupStagedNpmCompatiblePluginArchive } = await import('@/plugins/distribution/archive');
-        await cleanupStagedNpmCompatiblePluginArchive(stagedCandidate);
+        await cleanupStagedNpmCompatiblePluginArchive(stagedCandidate).catch(reportCleanupFailure);
       }
       if (localArchiveTempDir) {
-        await rm(localArchiveTempDir, { recursive: true, force: true }).catch(() => undefined);
+        await rm(localArchiveTempDir, { recursive: true, force: true }).catch(reportCleanupFailure);
       }
       if (downloadedArchiveTempDir) {
-        await rm(downloadedArchiveTempDir, { recursive: true, force: true }).catch(() => undefined);
+        await rm(downloadedArchiveTempDir, { recursive: true, force: true }).catch(reportCleanupFailure);
       }
     }
   } catch (error) {

@@ -637,6 +637,54 @@ describe('daemon plugin registry runtime lifecycle owner', () => {
     }
   });
 
+  it('preserves the typed installation refusal when candidate runtime cleanup also fails', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-plugin-install-cleanup-failure-'));
+    const pluginId = 'acme.library.cleanup.failure';
+    const fixture = await createExecutableInstallFixture(happyHomeDir, pluginId, { descriptorOnly: true });
+    const incumbent = await createExecutableInstallFixture(
+      happyHomeDir, 'acme.library.cleanup.incumbent', { descriptorOnly: true },
+    );
+    const reloadController = createPluginReloadController({ happyHomeDir });
+    const cleanupFailure = new Error('Fixture MCP transport could not release its listener');
+    const unregister = vi.fn<() => void>().mockImplementationOnce(() => { throw cleanupFailure; });
+    const lifecycle = createDaemonPluginRegistryRuntimeLifecycle({
+      happyHomeDir,
+      reloadController,
+      beforeInstallPublish: async (registry, changedPluginIds) => {
+        if (!changedPluginIds.includes(pluginId)) return;
+        registry.registerMcpEventTransport!('fixture-server', {
+          async listEvents() { return { events: [] }; },
+          async pollEvents() { return { events: [] }; },
+          onListChanged() { return unregister; },
+        });
+        await registry.reconcileMcpEventSubscriptions!([{
+          subscriptionId: 'fixture-event',
+          serverId: 'fixture-server',
+          eventName: 'changed',
+          mode: 'poll',
+        }]);
+        throw new Error('Fixture account defaults write failed');
+      },
+    });
+    const store = createPluginRegistryStateStore({ happyHomeDir, runtimeLifecycle: lifecycle });
+    try {
+      await store.initialize();
+      expect(await installFixtureCandidate(store, incumbent.input)).toMatchObject({ status: 'committed' });
+      const priorCommit = await readPluginRegistryCommitRecord(store.paths);
+      const priorRuntime = reloadController.getState().activeRegistry;
+      const install = await installFixtureCandidate(store, fixture.input).catch((error: unknown) => error);
+
+      expect(priorRuntime).not.toBeNull();
+      expect(unregister).toHaveBeenCalled();
+      expect(await readPluginRegistryCommitRecord(store.paths)).toEqual(priorCommit);
+      expect(reloadController.getState().activeRegistry).toBe(priorRuntime);
+      expect(install).toMatchObject({ code: 'plugin_install_defaults_failed' });
+    } finally {
+      await reloadController.shutdown();
+      await rm(happyHomeDir, { recursive: true, force: true });
+    }
+  });
+
   it('identifies first install from durable state without reseeding updates or re-enable', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-plugin-skill-first-install-'));
     const pluginId = 'acme.library.defaults';

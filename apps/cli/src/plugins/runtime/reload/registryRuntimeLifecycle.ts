@@ -803,7 +803,11 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
           }
         }
       } catch (error) {
-        await disposeOnce();
+        await disposeOnce().catch((cleanupError: unknown) => {
+          logger.warnLocalFile('[PLUGIN RUNTIME] Could not dispose the rejected plugin candidate', {
+            error: projectPluginFailureText(cleanupError),
+          });
+        });
         throw error;
       }
 
