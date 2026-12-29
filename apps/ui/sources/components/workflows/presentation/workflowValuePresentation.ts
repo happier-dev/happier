@@ -13,9 +13,11 @@ import { workflowProducerReferenceLabel } from '@/sync/domains/workflows/workflo
 import { t } from '@/text';
 import { en } from '@/text/translations/en';
 import { readOfflineTriggerEventName } from '@/components/workflows/triggers/readOfflineTriggerEventName';
+import { resolveWorkflowInputTitle } from './workflowBuiltinInputPresentation';
 
 export type WorkflowValueEventDeclaration = WorkflowTriggerEventDeclarationV1 & Readonly<{ title?: string }>;
 export type WorkflowValuePresentationContext = Pick<WorkflowDefinitionV1, 'blocks'> & Readonly<{
+    inputs?: WorkflowDefinitionV1['inputs'];
     triggerEvents?: readonly WorkflowValueEventDeclaration[];
     producerLabels?: ReadonlyMap<string, string>;
 }>;
@@ -91,8 +93,11 @@ export function formatWorkflowValueReference(draft: WorkflowValuePresentationCon
             return t('workflows.page.inspector.originSession');
         case 'literal':
             return formatWorkflowExecutionLiteral(reference.value, fieldName) ?? formatWorkflowLiteralValue(reference.value);
-        case 'input':
-            return withPath(t('workflows.input.workflowInput', { name: formatWorkflowFieldLabel(reference.name) }), reference.path);
+        case 'input': {
+            const input = draft.inputs?.find(candidate => candidate.name === reference.name);
+            const name = input ? resolveWorkflowInputTitle(input) : formatWorkflowFieldLabel(reference.name);
+            return withPath(t('workflows.input.workflowInput', { name }), reference.path);
+        }
         case 'trigger_event': {
             const declaration = draft.triggerEvents?.find(candidate => sameStrictJsonValue(candidate.event, reference.event));
             return withPath(formatWorkflowTriggerEventLabel(reference.event, declaration?.title ?? null), reference.path);

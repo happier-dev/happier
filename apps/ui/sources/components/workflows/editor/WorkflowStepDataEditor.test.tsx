@@ -145,7 +145,7 @@ describe('WorkflowStepDataEditor field selects', () => {
         expect(screen.findByTestId('input-path-input-0-path')?.props.value).toBe('sessionId');
         await act(async () => { screen.changeTextByTestId('input-path-input-0-path', 'targets.0.sessionId'); });
         expect(current).toEqual({ kind: 'input', name: 'reviewSession', path: ['targets', 0, 'sessionId'] });
-        await act(async () => { chooseValue(screen.root, 'input-path-input-0-value', 'Other Session'); });
+        await act(async () => { chooseValue(screen.root, 'input-path-input-0-value', 'Other session'); });
         expect(current).toEqual({ kind: 'input', name: 'otherSession', path: ['targets', 0, 'sessionId'] });
     });
     it('preserves a named result operand when changing between existence, comparison and negation', async () => {

@@ -19,6 +19,7 @@ import { t } from '@/text';
 
 import type { WorkflowConditionValueFacts } from '../presentation/workflowConditionRules';
 import { formatWorkflowFieldLabel, formatWorkflowReferenceScopeLabel, formatWorkflowResultFieldType, formatWorkflowStepFailureField, formatWorkflowTriggerEventLabel, formatWorkflowWorkspaceFieldLabel, workflowResultFieldText, type WorkflowValueEventDeclaration } from '../presentation/workflowValuePresentation';
+import { resolveWorkflowInputTitle } from '../presentation/workflowBuiltinInputPresentation';
 
 export type WorkflowConditionValueOption = Readonly<{
   id: string;
@@ -446,7 +447,7 @@ export function listWorkflowConditionValueOptions(
       inputs,
       inputsGroup,
       fromRunCategory,
-      formatWorkflowFieldLabel(input.name),
+      resolveWorkflowInputTitle(input),
       { kind: 'input', name: input.name },
       factsForInput(input),
     );

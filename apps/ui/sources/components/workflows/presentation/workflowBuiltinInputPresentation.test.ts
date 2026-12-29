@@ -1,8 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 
 import { resolveBuiltinWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 
-import { listWorkflowPersonInputs, resolveWorkflowInputTitle } from './workflowBuiltinInputPresentation';
+import { getPreferredLanguage, preloadTranslationsForSettings, setPreferredLanguageFromSettings } from '@/text';
+
+import { formatWorkflowValueReference } from './workflowValuePresentation';
+import { listWorkflowPersonInputs, localizeWorkflowBuiltinDefinition, resolveWorkflowInputTitle } from './workflowBuiltinInputPresentation';
 
 describe('built-in workflow input presentation', () => {
     it('renders the collaboration copy from the built-in input declarations', () => {
@@ -10,6 +13,20 @@ describe('built-in workflow input presentation', () => {
         const opinions = resolveBuiltinWorkflowDefinitionV1('fresh-opinions')!.definition;
         expect(resolveWorkflowInputTitle(panel.inputs.find(input => input.name === 'engines')!)).toBe('Planners');
         expect(resolveWorkflowInputTitle(opinions.inputs.find(input => input.name === 'synthesis')!)).toBe('Summarize the answers');
+    });
+
+    it('reads the same German input title in the Pull Request editor reference and its launch form', async () => {
+        const previousLanguage = getPreferredLanguage();
+        onTestFinished(() => setPreferredLanguageFromSettings(previousLanguage));
+        await preloadTranslationsForSettings('de');
+        setPreferredLanguageFromSettings('de');
+
+        const builtin = resolveBuiltinWorkflowDefinitionV1('open-a-pull-request')!;
+        const definition = localizeWorkflowBuiltinDefinition(builtin.id, builtin.definition);
+        const title = definition.inputs.find(input => input.name === 'title')!;
+        expect(resolveWorkflowInputTitle(title)).toBe('Titel des Pull-Requests');
+        expect(formatWorkflowValueReference(definition, { kind: 'input', name: title.name }))
+            .toContain('Titel des Pull-Requests');
     });
 
     it('shows an authored text input even when its name matches the JSON replay binding', () => {
