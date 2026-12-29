@@ -1355,15 +1355,16 @@ async function readStoredCredentialsFile(path: string, purpose: StoredCredential
   try {
     const credentials = await readValidatedStoredCredentials(path);
     if (!credentials.token) return null;
-    // This unsigned marker only refuses an obsolete bearer. The Home still
-    // verifies every credential; this read never grants authority. A read never
-    // rewrites the key file: the next deliberate login replaces it.
+    // The local provenance check can only require a fresh sign-in. Home still
+    // verifies every credential, and only a deliberate login replaces the file.
     if (purpose === 'invocation') {
       const payload = decodeJwtPayload(credentials.token);
-      const provenance = payload && typeof payload.sub === 'string' && payload.sub.trim()
-        ? readAuthTokenProvenance(payload, { allowLegacyHome: true }) : null;
-      // A login of this version stores an Account sign-in that states its kind. One that doesn't is from an older CLI.
-      if (provenance?.legacy && provenance.provenance.kind === 'account') throw new CliReloginRequiredError();
+      if (payload && typeof payload.sub === 'string' && payload.sub.trim()) {
+        const provenance = readAuthTokenProvenance(payload, { allowLegacyHome: true });
+        if (!provenance || (provenance.legacy && provenance.provenance.kind === 'account')) {
+          throw new CliReloginRequiredError();
+        }
+      }
     }
     return decodeValidatedStoredCredentials(credentials);
   } catch (error) {

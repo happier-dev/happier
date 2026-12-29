@@ -514,7 +514,10 @@ describe('happier auth status --json', () => {
     }
   });
 
-  it('prints a typed re-login reply for an obsolete stored bearer and leaves the key file unchanged', async () => {
+  it.each([
+    ['missing provenance', {}],
+    ['unknown provenance version', { provenance: { v: 99, kind: 'terminal', authority: 'account_automation' } }],
+  ])('asks for sign-in again and keeps the credential file (%s)', async (_label, claims) => {
     const prevExitCode = process.exitCode;
     process.exitCode = undefined;
     try {
@@ -523,11 +526,12 @@ describe('happier auth status --json', () => {
         try {
           envScope.patch({ HAPPIER_HOME_DIR: home });
           reloadConfiguration();
-          const fetchMock = vi.fn();
+          const fetchMock = vi.fn(async () => new Response(null, { status: 401 }));
           vi.stubGlobal('fetch', fetchMock);
-          const payload = Buffer.from(JSON.stringify({ sub: 'account-a' })).toString('base64url');
+          const payload = Buffer.from(JSON.stringify({ sub: 'account-a', ...claims })).toString('base64url');
           mkdirSync(dirname(configuration.privateKeyFile), { recursive: true });
-          const stored = JSON.stringify({ secret: Buffer.alloc(32, 7).toString('base64'), token: `hdr.${payload}.sig` });
+          // cli-v0.2.28's legacy writer uses this exact field order and indentation.
+          const stored = JSON.stringify({ secret: Buffer.alloc(32, 7).toString('base64'), token: `hdr.${payload}.sig` }, null, 2);
           writeFileSync(configuration.privateKeyFile, stored, 'utf8');
 
           await handleAuthCommand(['status', '--json']);
