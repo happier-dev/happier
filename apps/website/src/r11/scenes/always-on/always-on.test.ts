@@ -9,7 +9,7 @@ const page = () => { document.body.innerHTML = renderEditorialHtml('always-on', 
 it('has every chapter a jump link or a saved link points to', () => {
     page();
     const jumps = [...document.querySelectorAll<HTMLAnchorElement>('a[href^="#"]')].map((a) => a.getAttribute('href')!.slice(1));
-    for (const id of [...jumps, 'receive', 'wake', 'fresh-sandbox', 'restart', 'monitors', 'secrets', 'where', 'faq']) expect(document.getElementById(id), id).not.toBeNull();
+    for (const id of [...jumps, 'receive', 'wake', 'fresh-sandbox', 'everything-off', 'restart', 'monitors', 'secrets', 'where', 'faq']) expect(document.getElementById(id), id).not.toBeNull();
     const ids = [...document.querySelectorAll('[id]')].map((n) => n.id);
     expect(new Set(ids).size).toBe(ids.length);
 });
@@ -21,14 +21,14 @@ it('reads completely before a script runs', () => {
 });
 
 /** A scene in its settled state, as somebody who asked for less motion sees it. */
-async function settled(name: 'castles' | 'lobby' | 'neighbour' | 'reflex') {
+async function settled(name: 'castle' | 'castles' | 'lobby' | 'neighbour' | 'reflex') {
     vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: () => {}, addListener: () => {} }));
     vi.stubGlobal('IntersectionObserver', class { observe() {} });
     Object.defineProperty(document, 'fonts', { configurable: true, value: { ready: new Promise(() => {}) } });
     vi.resetModules();
-    const { mount } = await { castles: () => import('./castles.js'), lobby: () => import('./lobby.js'), neighbour: () => import('./neighbour.js'), reflex: () => import('./reflex.js') }[name]();
+    const { mount } = await { castle: () => import('./castle.js'), castles: () => import('./castles.js'), lobby: () => import('./lobby.js'), neighbour: () => import('./neighbour.js'), reflex: () => import('./reflex.js') }[name]();
     page();
-    const section = name === 'lobby' ? document.querySelector('.ed-hero')! : document.getElementById({ castles: 'wake', neighbour: 'secrets', reflex: 'monitors' }[name])!;
+    const section = name === 'lobby' ? document.querySelector('.ed-hero')! : document.getElementById({ castle: 'everything-off', castles: 'wake', neighbour: 'secrets', reflex: 'monitors' }[name])!;
     mount(section);
     return section;
 }
@@ -63,4 +63,12 @@ it('alerts after the third failed check, and is quiet when the server is back', 
     expect(section.querySelector('[data-n="0"] [data-say]')!.textContent).toBe('No answer · 3 failed');
     button(section, 'Bring it back up').click();
     expect(scene.hasAttribute('data-rang')).toBe(false);
+});
+
+it('posts the letter you signed, and leaves the other one on your bed', async () => {
+    const section = await settled('castle'), said = () => section.querySelector('.ao-t span')!.textContent;
+    expect(said()).toContain('The other one waits until you have read it');
+    button(section, '02:16').click();
+    expect(said()).toContain('one has lost its title');
+    expect(section.querySelectorAll('.eo-w[data-bad]')).toHaveLength(1);
 });

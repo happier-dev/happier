@@ -18,6 +18,10 @@ mountAlphaBar();
 const supporterCheckout = $('[data-supporter-checkout]');
 if (supporterCheckout) mountSupporterCheckout(supporterCheckout);
 
+/* ── The beach and the cards (scenes/plans): in the page already, these make them move. ── */
+const SCENES = { beach: () => import('../scenes/plans/beach.js'), keep: () => import('../scenes/plans/keep.js') };
+if ('IntersectionObserver' in window) $$('[data-plans-scene]').forEach((host) => { void SCENES[host.dataset.plansScene]().then((m) => m.mount(host)); });
+
 /* ── Compare every limit: the extra rows open on every column at once, as in the app. Nothing opens on arrival. ── */
 const sheet = $('[data-plansheet]'); const cmp = $('[data-compare]');
 cmp?.addEventListener('click', () => {

@@ -323,7 +323,7 @@ export default {
           label: 'Widgets & embedded sessions',
           icon: 'apps',
           title: 'Put live plugin widgets on Home and your boards',
-          text: 'Plugins can add resizable widgets that follow the session they sit beside and update live. You can also embed a full Happier session in your own app. <a class=\"ed-inline-link\" href=\"/features/boards\">Boards and widgets →</a>',
+          text: 'Plugins can add resizable widgets that follow the session they sit beside and update live. You can also <a class=\"ed-inline-link\" href=\"/features/extensibility#embed\">embed a full Happier session in your own app</a>. <a class=\"ed-inline-link\" href=\"/features/boards\">Boards and widgets →</a>',
           pic: {
             ...WGPRES_D,
             alt: 'Happier Home dashboard displaying live plugin widgets including Session summaries, Checks, Open PRs, Local services, and Capacity.',

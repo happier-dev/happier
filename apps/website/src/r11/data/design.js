@@ -6,6 +6,7 @@
 // formats in artifacts/designExport.ts, fill and bulk in ui/editor/DesignFill.tsx, Figma import in sources/figmaImport.ts). All designs,
 // people and brands on this page are fictional.
 import * as blocks from '../scenes/design/blocks.js';
+import * as burger from '../scenes/design/burger.js';
 import * as flatlay from '../scenes/design/flatlay.js';
 import * as metro from '../scenes/design/metro.js';
 import * as mix from '../scenes/design/mix.js';
@@ -54,7 +55,7 @@ export default {
         ['Keep improving', 'Set the number of rounds: one agent redraws, and a separate Judge compares the rendered designs. Read its evidence, and choose the version yourself.'],
         ['Refine in Side Chat', 'Say what should change about the one you like, see it before and after, and accept or decline.'],
         ['Then hand it off to code', '<b>Implement</b> sends the design system, the structure and both viewports to your coding agent. It edits <code>PricingPage.tsx</code> and <code>PlanCard.tsx</code> with your CSS variables.'],
-      ])}`,
+      ])}${more(['/features/ab-testing', 'Can’t decide? Let your visitors'])}`,
       mount: mix.mount,
       bleed: true,
     },
@@ -168,6 +169,21 @@ export default {
         ['Straight to Social', 'Send selected frames to one Social draft in Work order. Review the saved images, Design warnings and editable alt text in Composer. <a href="/features/growth#social-approval">Review the draft in Social</a>.'],
       ])}`,
       mount: vending.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'in-the-repo',
+      title: 'The design and the code.<br>In one pull request.',
+      lede: 'Keep a design in your repository, right beside what it became. Whoever reviews the change sees both, and sees when they don’t&nbsp;match.',
+      html: `${burger.html}${facts([
+        ['Drawn on, right there', 'Open it from the Project, in Studio or with an agent. What you change is saved into the repository’s own files.'],
+        ['You see who it was', 'A person or an agent: every change to the design is a commit like any other.'],
+        ['Somebody was quicker?', 'If the file changed while you were drawing, nothing is overwritten. Take the newer one, or save yours as a copy.'],
+        ['Share the design, not the code', 'A published preview shows the design and nothing of the repository. <a href="#details">More on designs in a repository</a>'],
+      ])}`,
+      mount: burger.mount,
       bleed: true,
     },
 

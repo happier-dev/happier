@@ -133,7 +133,7 @@ export default {
         { icon: 'clock', title: 'Pause until Monday', text: 'Pause it until a date you choose, and it goes on by itself. If two drops happened meanwhile, one message names both.' },
         { icon: 'check', title: 'Check now', text: 'Look at once, whenever you like. Looking twice at the same day counts it once.' },
         { icon: 'pulse', title: 'Good again', text: 'If you want, you also hear when it’s back to normal.' },
-        { icon: 'workflow', title: 'Open it as a Workflow', text: 'A check is the start of a Workflow. Add steps, and it stays the same check.' },
+        { icon: 'workflow', href: '/features/workflows#why-it-ran', title: 'Open it as a Workflow', text: 'A check is the start of a Workflow. Add steps, and it stays the same check. Its history says why it ran, or didn’t.' },
         { icon: 'team', title: 'Tell somebody else, too', text: 'They get the number and the chart they may see, not what your agent wrote to you.' },
         { icon: 'phone', title: 'On a locked phone', text: 'One sentence, with the chart as its picture where the channel can show one. Your own setting decides how much is visible.' },
         { icon: 'repeat', title: 'Stopped, not lost', text: 'Stop a check and keep what it saw. Start it again whenever you want.' },

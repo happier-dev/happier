@@ -227,6 +227,9 @@ export default {
       items: [
         { icon: 'terminal', href: '/features/terminal#phone-terminal', title: 'A terminal for thumbs', text: 'Esc, Tab and Ctrl in a real key row, arrows that float under your thumb, and splits you swipe between.' },
         { icon: 'code', href: '/features/files', title: 'An editor for thumbs', text: 'Edit the real files on your machine, with a row of keys for indents, symbols and Save.' },
+        { icon: 'file', href: '/features/office-files', title: 'One price in the offer', text: 'Open an Excel, Word or PowerPoint file, put a finger on the place and say what should be there.' },
+        { icon: 'bell', href: '/features/little-things#sounds', title: 'You know it’s yours', text: 'A sound for each kind of alert, or one you add yourself.' },
+        { icon: 'clock', href: '/use-cases/ten-minutes', title: 'Ten minutes between two things', text: 'See who waits, answer them together, put the phone away.' },
         { icon: 'inbox', title: 'Swipe it away for later', text: 'Swipe a session to settle or snooze it. New activity or a question brings it back.' },
         { icon: 'sliders', title: 'Your own bottom bar', text: 'Choose what sits on the bar and what waits in More. Hold a tab to move it.' },
         { icon: 'pointer', title: 'You can feel it move', text: 'A light tap when you pick something up, and a soft tick when it finds a new place. Turn it off if you’d rather not.' },

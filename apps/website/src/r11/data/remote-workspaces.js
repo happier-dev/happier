@@ -140,7 +140,7 @@ export default {
       title: 'Look around first.<br>No agent needed.',
       lede: 'Open the Project and work in it before any agent starts: read the code, check what changed, search it and run commands, all on the server.',
       ...scene(project, [
-        ['A Project like any other', 'A folder on your laptop, a Coder workspace or a Linux SSH server. It opens without starting an agent.'],
+        ['A Project like any other', 'A folder on your laptop, a Coder workspace or a Linux SSH server. It opens without starting an agent. <a href="/features/projects">What a Project keeps in one place</a>.'],
         ['Commit and push safely', 'Git push uses credentials kept on your own machine, so tokens never reach the server.'],
         ['A session when you need one', 'New session starts from the Project, with the agent in the folder itself or in a reviewed copy.'],
         ['More on each', '<a href="/features/files">Files &amp; transfers</a>, <a href="/features/terminal">Terminal</a> and <a href="/features/browser#local-services">Project Services</a>.'],

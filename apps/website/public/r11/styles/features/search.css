@@ -1,8 +1,8 @@
-/* Search only. Each scene's rules carry its prefix: spg pig, slo lost property, sju jump, sso sofa, ssn snowmen, sfi goldfish, sat attics. */
-.ed--search :is(.spg, .slo, .sju, .sso, .ssn, .sfi, .sat) :is(p, ul, ol, figure) { margin: 0; padding: 0; list-style: none; }
-.ed--search :is(.spg, .slo, .sju, .sso, .ssn, .sfi, .sat) :is(i, em) { font-style: normal; }
-.ed--search :is(.spg, .slo, .sju, .sso, .ssn, .sfi, .sat) b { font-weight: 500; }
-.ed--search :is(.spg, .slo, .sju, .sso, .ssn, .sfi, .sat) button:focus-visible { outline: 2px solid var(--azure); outline-offset: 3px; }
+/* Search only. Each scene's rules carry its prefix: spg pig, slo lost property, sju jump, sso sofa, ssn snowmen, sfi goldfish, sat attics, std tide. */
+.ed--search :is(.spg, .slo, .sju, .sso, .ssn, .sfi, .sat, .std) :is(p, ul, ol, figure) { margin: 0; padding: 0; list-style: none; }
+.ed--search :is(.spg, .slo, .sju, .sso, .ssn, .sfi, .sat, .std) :is(i, em) { font-style: normal; }
+.ed--search :is(.spg, .slo, .sju, .sso, .ssn, .sfi, .sat, .std) b { font-weight: 500; }
+.ed--search :is(.spg, .slo, .sju, .sso, .ssn, .sfi, .sat, .std) button:focus-visible { outline: 2px solid var(--azure); outline-offset: 3px; }
 /* The app's search field, a result, and its Find bar */
 .ed--search .se-q { flex-direction: row; align-items: center; gap: 12px; height: 54px; padding: 0 14px 0 18px; border-radius: 15px; color: var(--fg-3); --aui-bg: #1c1b1a; }
 .ed--search .se-q__t { flex: 1; min-width: 0; overflow: hidden; font-size: 17px; color: var(--fg); white-space: pre; }
@@ -75,9 +75,9 @@
 }
 
 /* A chapter with a ground of its own. In the light theme the words on it are dark; in the dark it is evening there. */
-.ed--search :is(#memory, #travelling-query, #in-surface-find, #replace, #privacy-sim) { margin-top: clamp(104px, 12vw, 184px); padding: clamp(80px, 7.2vw, 120px) 0 clamp(72px, 6.4vw, 108px); overflow: hidden; color: var(--fg); --fg: #1c1a22; --fg-2: rgba(28, 26, 34, .82); --fg-3: rgba(28, 26, 34, .74); --line: rgba(28, 26, 34, .2); --line-2: rgba(28, 26, 34, .4); --fill: rgba(255, 255, 255, .32); --fill-2: rgba(255, 255, 255, .85); }
-:root:not([data-theme="light"]) .ed--search :is(#memory, #travelling-query, #in-surface-find, #replace, #privacy-sim) { --fg: #f8f3ea; --fg-2: rgba(248, 243, 234, .82); --fg-3: rgba(248, 243, 234, .7); --line: rgba(248, 243, 234, .17); --line-2: rgba(248, 243, 234, .34); --fill: rgba(248, 243, 234, .1); --fill-2: rgba(248, 243, 234, .2); }
-.ed--search :is(#memory, #travelling-query, #in-surface-find, #replace, #privacy-sim) + .ed-sec { padding-top: clamp(96px, 9vw, 150px); }
+.ed--search :is(#memory, #travelling-query, #keep-history, #in-surface-find, #replace, #privacy-sim) { margin-top: clamp(104px, 12vw, 184px); padding: clamp(80px, 7.2vw, 120px) 0 clamp(72px, 6.4vw, 108px); overflow: hidden; color: var(--fg); --fg: #1c1a22; --fg-2: rgba(28, 26, 34, .82); --fg-3: rgba(28, 26, 34, .74); --line: rgba(28, 26, 34, .2); --line-2: rgba(28, 26, 34, .4); --fill: rgba(255, 255, 255, .32); --fill-2: rgba(255, 255, 255, .85); }
+:root:not([data-theme="light"]) .ed--search :is(#memory, #travelling-query, #keep-history, #in-surface-find, #replace, #privacy-sim) { --fg: #f8f3ea; --fg-2: rgba(248, 243, 234, .82); --fg-3: rgba(248, 243, 234, .7); --line: rgba(248, 243, 234, .17); --line-2: rgba(248, 243, 234, .34); --fill: rgba(248, 243, 234, .1); --fill-2: rgba(248, 243, 234, .2); }
+.ed--search :is(#memory, #travelling-query, #keep-history, #in-surface-find, #replace, #privacy-sim) + .ed-sec { padding-top: clamp(96px, 9vw, 150px); }
 .ed--search .ed-sec--bleed .ed-head { position: relative; z-index: 1; margin-bottom: clamp(26px, 2.6vw, 40px); }
 
 /* ── The lost property office ── */
@@ -331,6 +331,43 @@
 .ed--search .sfi__sw[aria-checked="true"] i::after { transform: translateX(17px); }
 @media (max-width: 1023px) { .ed--search .sfi li:first-child, .ed--search .sfi li:last-child { display: none; } }
 @media (max-width: 819px) { .ed--search .sfi li:nth-child(4) { display: none; } .ed--search .sfi li { width: 43vw; } .ed--search .sfi ul { gap: 10px; } .ed--search .sfi li > p { max-width: 100%; font-size: 14px; } }
+
+/* ── The beach ── */
+.ed--search #keep-history { padding-bottom: 0; background: #f3d79c; }
+:root:not([data-theme="light"]) .ed--search #keep-history { background: #5a4526; }
+.ed--search .std { --ink: #8a5f22; --lit: #fff0c6; --sea: #197686; --sea-2: #58bfc8; --foam: #fff; --wet: #d5ad66; }
+:root:not([data-theme="light"]) .ed--search .std { --ink: #e9cb92; --lit: #33240f; --sea: #14596b; --sea-2: #2b8391; --foam: #cfe9ea; --wet: #44321a; }
+.ed--search .std__b { position: relative; height: 446px; margin-top: -6px; overflow: hidden; }
+.ed--search .std__b > ul { position: absolute; inset: 58px 0 74px; width: min(1320px, 100% - 2 * var(--gutter)); margin-inline: auto; }
+.ed--search .std li { position: absolute; left: calc(var(--x) * 1%); top: calc(var(--y) * 1.25%); translate: -50% 0; transition: opacity .35s, filter .35s; }
+.ed--search .std li button { position: relative; display: grid; justify-items: center; padding: 8px 22px 10px; color: var(--ink); white-space: nowrap; }
+.ed--search .std li b { font-size: clamp(22px, 2.1vw, 34px); font-weight: 600; font-style: italic; line-height: 1.15; letter-spacing: -.02em; filter: url(#std-sand); text-shadow: 0 2px 0 var(--lit), 0 -1px 1px rgba(60, 34, 0, .35); }
+.ed--search .std li small { font-size: 14.5px; font-weight: 500; }
+.ed--search .std li[data-gone] { opacity: .13; filter: blur(2.5px); }
+.ed--search .std__sh { position: absolute; inset: 0; opacity: 0; transition: opacity .25s; }
+.ed--search .std li[data-kept] .std__sh { opacity: 1; }
+.ed--search .std__sh i { position: absolute; width: 17px; height: 14px; margin: -7px 0 0 -8px; border-radius: 50% 50% 30% 30%; background: repeating-linear-gradient(90deg, transparent 0 3px, rgba(120, 60, 30, .25) 3px 4px), var(--c); box-shadow: 0 2px 2px rgba(60, 34, 0, .3); transform: rotate(var(--a)); }
+.ed--search .std__sign { position: absolute; z-index: 1; top: 2px; left: 50%; display: flex; align-items: center; gap: 9px; width: max-content; padding: 8px 16px !important; border-radius: 9px; font-size: 15px; color: #3b2208; background: #d99a53; box-shadow: inset 0 -3px 0 #b87a37; translate: -50% 0; }
+.ed--search .std__sign svg { width: 17px; height: 17px; fill: currentColor; }
+.ed--search .std__sign b { font-weight: 600; }
+.ed--search .std__sea, .ed--search .std__wet { position: absolute; inset: 0 0 auto; height: 100%; pointer-events: none; }
+.ed--search .std__sea { z-index: 3; top: 0; height: 200%; background: linear-gradient(transparent 70px, var(--sea) 70px); transform: translateY(396px); }
+.ed--search .std__wet { height: 200%; background: linear-gradient(transparent 76px, var(--wet) 76px); opacity: 0; }
+.ed--search .std__b > ul { z-index: 1; }
+.ed--search .std__f { position: absolute; top: 0; left: 0; width: max(2400px, 100% + 640px); height: 80px; }
+.ed--search .std__c { position: absolute; z-index: 2; bottom: 84px; left: 0; width: 62px; opacity: 0; }
+/* What is said and pressed stands in the water, and so do the facts */
+.ed--search .std__k { position: relative; z-index: 4; display: grid; gap: 16px; justify-items: center; margin-top: -1px; padding: 14px var(--gutter) 0; color: #fff; text-align: center; font-size: 18px; background: var(--sea); }
+.ed--search .std .se-keys { --fill: rgba(0, 30, 40, .22); --fill-2: #fff; --fg: #fff; --fg-2: rgba(255, 255, 255, .95); }
+.ed--search .std .se-keys button[aria-pressed="true"] { color: #0d3c48; }
+.ed--search #keep-history .sc-facts { width: 100%; margin: 0; padding: 48px max(var(--gutter), (100% - 1040px) / 2) clamp(64px, 6vw, 92px); border: 0; color: rgba(255, 255, 255, .95); background: #197686; }
+:root:not([data-theme="light"]) .ed--search #keep-history .sc-facts { background: #14596b; }
+.ed--search #keep-history .sc-facts b { color: #fff; }
+@media (max-width: 819px) {
+  .ed--search .std__b { height: 560px; }
+  .ed--search .std li { left: 50%; top: calc(var(--i) * 15.6%); translate: calc(-50% + var(--w)) 0; }
+  .ed--search .std li b { font-size: 23px; } .ed--search .std li button { padding: 4px 20px 6px; }
+}
 
 /* ── The attics ── */
 .ed--search #privacy-sim { background: #b9aede; }

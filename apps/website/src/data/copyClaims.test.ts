@@ -400,9 +400,9 @@ describe('every rendered page, swept for the two things a data-only guard cannot
      * "the very", "that exact"), and the label being interpolated into that
      * slot brings its own article. Matching only adjacent articles would have
      * let the live defect through, which it did while this regex was being
-     * written. A capital letter before a capitalized title ("A The cause") marks a chapter.
+     * written. A capital letter before a capitalized title ("A The cause") marks a chapter, and an A/B test is a name.
      */
-    const DOUBLED_ARTICLE = /\b(?!A [AT])([Aa]n?|[Tt]he)(\s+(same|very|exact|identical|only))?\s+([Aa]n?|[Tt]he)\b/;
+    const DOUBLED_ARTICLE = /\b(?!A [AT])([Aa]n?|[Tt]he)(\s+(same|very|exact|identical|only))?\s+([Aa]n?|[Tt]he)\b(?!\/B\b)/;
 
     it('never renders two articles in a row', () => {
         for (const page of RENDERED_PAGES) {

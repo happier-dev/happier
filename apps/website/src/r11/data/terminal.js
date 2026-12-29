@@ -477,6 +477,7 @@ export default {
       title: 'Safe to leave running.',
       lede: 'Small things around the terminal.',
       items: [
+        { icon: 'terminal', href: '/use-cases/terminal-first', title: 'Never leave it, if you like', text: 'Type happier claude where you typed claude. The rest of Happier waits until you want it.' },
         {
           icon: 'lock',
           title: 'No SSH ports to open',

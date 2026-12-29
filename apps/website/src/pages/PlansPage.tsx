@@ -15,6 +15,7 @@ export function PlansPage() {
             <link rel="stylesheet" href="/r11/styles/support.css" />
             <link rel="stylesheet" href="/r11/styles/plans.css" />
             <link rel="stylesheet" href="/r11/styles/plans-r11.css" />
+            {locale === 'en' ? <link rel="stylesheet" href="/r11/styles/shared/plans-scenes.css" /> : null}
             <div id="main" data-page-copy={JSON.stringify({
                 compareEveryLimit: copy.compareEveryLimit,
                 hideComparison: copy.hideComparison,

@@ -13,6 +13,7 @@ import * as lost from '../scenes/search/lost.js';
 import * as pig from '../scenes/search/pig.js';
 import * as snow from '../scenes/search/snow.js';
 import * as sofa from '../scenes/search/sofa.js';
+import * as tide from '../scenes/search/tide.js';
 
 /** A part of a real capture; `mcrop` is what a phone shows of it. */
 const pic = (id, crop, alt, mcrop = crop) => ({ r11: `search/${id}`, size: [2880, 1880], crop, mcrop, alt });
@@ -276,10 +277,10 @@ export default {
       lede: 'From the first keystroke to the next agent that is waiting for you.',
       beats: [
         { station: 'Open', icon: 'search', title: 'Press ⌘K to open Search', text: 'It opens instantly on what you used recently, before you type a letter.', pic: pic('quick-open', [445, 182, 1120, 686], 'Search open on recent and changed files.') },
-        { station: 'Type once', icon: 'keyboard', title: 'Type once, search everywhere', text: 'Sessions and files filter instantly, while messages, text in files, commits, pull requests and issues stream in as they are found.', pic: pic('search-inline', [806, 198, 1268, 892], 'Universal Search with a message, a file and text in files for “routeKey”.') },
+        { station: 'Type once', icon: 'keyboard', title: 'Type once, search everywhere', text: 'Sessions and files filter instantly, while messages, text in files, commits, pull requests and issues stream in as they are found.', pic: pic('search-inline-ok', [806, 198, 1268, 892], 'Universal Search with a message, a file and text in files for “routeKey”.') },
         { station: 'Text in files', icon: 'file', title: 'Narrow to text in files', text: 'Matches grouped by file, with the lines around each one, and switches for case and patterns.', pic: pic('search-textfiles', [466, 190, 1214, 850], 'Text in files: 11 matches in 4 files, grouped by file.') },
-        { station: 'Land', icon: 'target', title: 'Press Enter and land on the line', text: 'The file opens at the exact line with Find already holding your search, so the next match is one key away.', pic: pic('search-landed', [1582, 80, 1200, 1160], 'SettingsModal.tsx open at line 23 with Find on “routeKey”, 3 of 3.') },
-        { station: 'Step on', icon: 'bell', title: 'Step through matches, then jump to what is waiting', text: 'Press ⌘G for each match, then ⌘⇧J to go straight to the next session waiting on you.', pic: pic('next-landed', [1060, 196, 1330, 560], 'Next opens Review #2481 with its question and the focus on Allow.') },
+        { station: 'Land', icon: 'target', title: 'Press Enter and land on the line', text: 'The file opens at the exact line with Find already holding your search, so the next match is one key away.', pic: pic('search-landed-ok', [1582, 80, 1200, 1160], 'SettingsModal.tsx open at line 23 with Find on “routeKey”, 3 of 3.') },
+        { station: 'Step on', icon: 'bell', title: 'Step through matches, then jump to what is waiting', text: 'Press ⌘G for each match, then ⌘⇧J to go straight to the next session waiting on you.', pic: pic('next-landed-ok', [1060, 196, 1330, 560], 'Next opens Review #2481 with its question and the focus on Allow.') },
       ],
     },
 
@@ -290,6 +291,19 @@ export default {
       title: 'Even what you never did<br>in Happier.',
       lede: 'Search your agents’ past conversations on every machine: months of Claude Code, Codex, Antigravity, Cursor or OpenCode sessions from the terminal, without vendor exports.',
       model: NATIVE_HISTORY_MODEL,
+    },
+
+    {
+      type: 'custom',
+      id: 'keep-history',
+      title: 'Gone after 30 days?<br>Not if you want it.',
+      lede: 'Claude Code quietly deletes its old conversations after a month. You decide how long they stay, and which ones are kept for&nbsp;longer.',
+      ...scene(tide, [
+        ['Asked before it goes', 'Keep a conversation for another round. Before that one ends you are asked again: keep it, or let it go.'],
+        ['Shorter only with your yes', 'If you choose a shorter time, you first see how many conversations would go.'],
+        ['The old ones of all your agents', 'See what lies on a computer, agent by agent: how many conversations, how old they are and how much space they take.'],
+        ['One place to choose', 'It holds for the claude you start in a terminal, too, not only for the sessions in Happier.'],
+      ]),
     },
 
     {
@@ -364,7 +378,7 @@ export default {
             '<b>One thumb on a phone.</b> An amber capsule takes you through everything that waits.',
             '<b>Shared sessions count too.</b> Approvals in sessions you haven’t opened show up as well, so teammates aren’t left hanging.',
           ],
-          pic: pic('next-pill', [1030, 1400, 1400, 440], 'The Next pill above the composer: Craft pass lab asks which empty-state copy to keep, with Go.'),
+          pic: pic('next-pill-ok', [1030, 1400, 1400, 440], 'The Next pill above the composer: Craft pass lab asks which empty-state copy to keep, with Go.'),
         },
       ],
     },
@@ -589,6 +603,10 @@ export default {
       id: 'faq',
       title: 'Questions about Search',
       items: [
+        [
+          'Why are some of my old Claude Code conversations gone?',
+          'Claude Code deletes its local conversations after 30 days unless you tell it otherwise. In Happier you can choose a longer time or Never for each computer, and keep single conversations for another round. What it has already deleted can’t be brought back.',
+        ],
         [
           'Does Happier index my end-to-end encrypted sessions on a server?',
           'No. Happier has no central cloud search index over encrypted sessions. Chat Find (⌘F) runs strictly in your device\'s memory, and All-machines conversation search fans out client-side to your online machines over an end-to-end encrypted connection.',

@@ -8,6 +8,7 @@
 // "interrupted" until somebody presses Resume (data/workflows.js): the page never says that a Run goes on by itself. No prices.
 import { run as auiRun, event as auiEvent, group as auiGroup, row as auiRow, state as auiState } from '../engines/aui.js';
 import { facts } from '../scenes/markup.js';
+import * as castle from '../scenes/always-on/castle.js';
 import * as castles from '../scenes/always-on/castles.js';
 import * as keeper from '../scenes/always-on/keeper.js';
 import * as lawn from '../scenes/always-on/lawn.js';
@@ -92,6 +93,19 @@ export default {
           cap: 'A webhook at 02:14, a machine started for it, asleep again after an hour unused.',
         },
       ],
+    },
+
+    {
+      type: 'custom',
+      id: 'everything-off',
+      title: 'Switch everything off.<br>The work goes on.',
+      lede: 'Close every computer you have. The release still goes live, its pages are still checked, and the post you approved still goes out on&nbsp;time.',
+      ...scene(castle, [
+        ['No computer of yours needed', 'Deploys on Vercel, Railway and Cloudflare, the crawl after a release, Search Console numbers and approved posts run at Happier Cloud, or at a Home of your own.'],
+        ['What still needs one', 'Building from files on your computer, and anything an agent does in your code. For that, <a href="#wake">a machine is started</a>.'],
+        ['Only with keys you gave', 'Each of these jobs reads the one key you chose for it. <a href="#secrets">How that works</a>'],
+        ['In the morning', 'You see what ran, when, and what it found. <a href="/features/growth#deploy-crawls">More on the crawl after a release</a>'],
+      ]),
     },
 
     {

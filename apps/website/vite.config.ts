@@ -6,6 +6,7 @@ import { resolveBuildCatalogServiceUrl } from '../../packages/cli-common/src/hap
 import { communityIndexCatalogUrlV1 } from '../../packages/protocol/src/registries/registrySourcesV1';
 import { isSvgAndroidTouchSoundImport } from '../../packages/plugin-sdk/src/ui/build/isSvgAndroidTouchSoundImport';
 import { publicViewerTextModule } from '../../scripts/workspaces/publicViewerAppAliases.mjs';
+import { storyCards } from './scripts/generate-story-cards.mjs';
 import { projectRouteHtml } from './scripts/projectRouteHtml.mjs';
 import { rebaseDocsLinks, renderSiteOrigin, websiteDeployment } from './scripts/siteDeployment.mjs';
 import { productionSupporterCheckoutProblem } from './src/r11/engines/supporterCheckout';
@@ -178,7 +179,7 @@ export default defineConfig(({ isSsrBuild, mode }) => ({
     // has a built page" assertion could only ever check the empty shell Vite
     // itself emitted. It now runs from the prerenderer, after every file exists
     // — see scripts/sitemap.mjs.
-    plugins: [react(), assertAnalyticsKey(mode), assertSupporterCheckoutLinks(), deploymentLinks(deployment), developmentPages(), webNativeOnlyModules(), publicViewerWords()],
+    plugins: [react(), assertAnalyticsKey(mode), assertSupporterCheckoutLinks(), deploymentLinks(deployment), developmentPages(), webNativeOnlyModules(), publicViewerWords(), storyCards()],
     optimizeDeps: {
         // Vite prebundles dependencies separately from its application transforms.
         rolldownOptions: { plugins: [webNativeOnlyModules()] },

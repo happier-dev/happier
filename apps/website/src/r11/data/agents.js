@@ -321,7 +321,7 @@ export default {
       lede: 'Give one session the Orchestrator role and a job that splits. The lead hands out the work, and each worker reports back to it.',
       html: `${build.html}${facts([
         ['The order is part of the plan', 'What can start, starts at once. What builds on something else waits for it.'],
-        ['Nobody gets in the way', 'Every worker has a Git worktree and a branch of its own.'],
+        ['Nobody gets in the way', 'Every worker has a branch and <a href="/features/projects#worktrees">a Git worktree of its own</a>.'],
         ['Nothing starts before you say so', 'Ask for changes or reject the plan, and the lead comes back with another.'],
         ['The lead keeps it together', 'Workers ask the lead and report to it. When all are back, it marks the work ready for your review.'],
       ])}`,

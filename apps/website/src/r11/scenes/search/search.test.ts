@@ -10,7 +10,7 @@ it('has every chapter a jump link or a saved link points to', () => {
     page();
     const jumps = [...document.querySelectorAll<HTMLAnchorElement>('a[href^="#"]')].map((a) => a.getAttribute('href')!.slice(1));
     // Other pages, the docs and older links use these.
-    for (const id of [...jumps, 'ecosystem', 'capabilities', 'travelling-query', 'code-search', 'quick-open', 'replace-files', 'symbols-lsp', 'in-surface-find', 'surface-find', 'next-pending', 'native-history', 'memory', 'memory-ask', 'memory-settings', 'privacy-sim', 'more-tabs', 'e2ee', 'everything-else', 'under-the-hood', 'faq']) expect(document.getElementById(id), id).not.toBeNull();
+    for (const id of [...jumps, 'ecosystem', 'capabilities', 'travelling-query', 'code-search', 'quick-open', 'replace-files', 'symbols-lsp', 'in-surface-find', 'surface-find', 'next-pending', 'native-history', 'keep-history', 'memory', 'memory-ask', 'memory-settings', 'privacy-sim', 'more-tabs', 'e2ee', 'everything-else', 'under-the-hood', 'faq']) expect(document.getElementById(id), id).not.toBeNull();
     const ids = [...document.querySelectorAll('[id]')].map((n) => n.id);
     expect(new Set(ids).size).toBe(ids.length);
 });
@@ -22,14 +22,14 @@ it('reads completely before a script runs', () => {
 });
 
 /** A scene in its settled state, as somebody who asked for less motion sees it. */
-async function settled(name: 'pig' | 'lost' | 'sofa' | 'snow' | 'fish' | 'attics') {
+async function settled(name: 'pig' | 'lost' | 'sofa' | 'snow' | 'fish' | 'attics' | 'tide') {
     vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: () => {}, addListener: () => {} }));
     vi.stubGlobal('IntersectionObserver', class { observe() {} });
     Object.defineProperty(document, 'fonts', { configurable: true, value: { ready: new Promise(() => {}) } });
     vi.resetModules();
-    const { mount } = await { pig: () => import('./pig.js'), lost: () => import('./lost.js'), sofa: () => import('./sofa.js'), snow: () => import('./snow.js'), fish: () => import('./fish.js'), attics: () => import('./attics.js') }[name]();
+    const { mount } = await { pig: () => import('./pig.js'), lost: () => import('./lost.js'), sofa: () => import('./sofa.js'), snow: () => import('./snow.js'), fish: () => import('./fish.js'), attics: () => import('./attics.js'), tide: () => import('./tide.js') }[name]();
     page();
-    const root = document.querySelector<HTMLElement>({ pig: '.spg', lost: '.slo', sofa: '.sso', snow: '.ssn', fish: '.sfi', attics: '.sat' }[name])!;
+    const root = document.querySelector<HTMLElement>({ pig: '.spg', lost: '.slo', sofa: '.sso', snow: '.ssn', fish: '.sfi', attics: '.sat', tide: '.std' }[name])!;
     mount(root.parentElement!);
     return root;
 }
@@ -79,4 +79,15 @@ it('asks your own server only when you choose it', async () => {
     button(attics, 'Your own server').click();
     expect(attics.querySelector('[data-post]')!.textContent).toBe('Your own server');
     expect(attics.querySelector('[data-got]')!.textContent).toBe('Your server answered');
+});
+
+it('takes away only what is older than you allow, and never what you keep', async () => {
+    const beach = await settled('tide'), gone = () => [...beach.querySelectorAll('li[data-gone] b')].map((b) => b.textContent);
+    expect(gone()).toHaveLength(4);
+    button(beach, 'The pricing maths').click();
+    expect(gone()).not.toContain('The pricing maths');
+    button(beach, '1 year').click();
+    expect(gone()).toEqual(['The very first version']);
+    button(beach, 'Never').click();
+    expect(gone()).toEqual([]);
 });

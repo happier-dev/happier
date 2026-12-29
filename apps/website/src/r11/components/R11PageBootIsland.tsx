@@ -3,7 +3,6 @@ import { onTheme, theme } from '../engines/runtime';
 
 export type R11PageBootName =
     | 'home'
-    | 'why'
     | 'features'
     | 'plans'
     | 'store'
@@ -14,11 +13,11 @@ export type R11PageBootName =
     | 'badges'
     | 'enterprise'
     | 'status'
-    | 'integrations';
+    | 'integrations'
+    | 'use-cases';
 
 const BOOT_LOADERS: Record<Exclude<R11PageBootName, 'features'>, () => Promise<unknown>> = {
     home: () => import('../pages/homeBoot.js'),
-    why: () => import('../pages/why.js'),
     plans: () => import('../pages/plans.js'),
     store: () => import('../pages/store.js'),
     changelog: () => import('../pages/changelog.js'),
@@ -29,6 +28,7 @@ const BOOT_LOADERS: Record<Exclude<R11PageBootName, 'features'>, () => Promise<u
     enterprise: () => import('../pages/enterprise.js'),
     status: () => import('../pages/status.js'),
     integrations: () => import('../pages/integrations.js'),
+    'use-cases': () => import('../pages/use-cases.js'),
 };
 
 export function R11PageBootIsland({ page }: { page: R11PageBootName }) {
@@ -39,6 +39,9 @@ export function R11PageBootIsland({ page }: { page: R11PageBootName }) {
             });
             return;
         }
+
+        const spy = document.querySelector('[data-spy]');
+        if (spy) void import('../scenes/features-hub/spy.js').then((m) => m.mount(spy));
 
         let disposed = false;
         let stopTheme = () => {};

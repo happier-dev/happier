@@ -1,4 +1,4 @@
-/* Always-On only. Each scene's rules carry its prefix: hl lobby, gk goalkeeper, ca castles, lw lawn, rx reflex, nb neighbour, mo moths. */
+/* Always-On only. Each scene's rules carry its prefix: hl lobby, gk goalkeeper, ca castles, eo the sleeping castle, lw lawn, rx reflex, nb neighbour, mo moths. */
 .ed--always-on :is(.hl, .gk, .ca, .lw, .rx, .nb, .mo, .mo-k) :is(p, ol, ul, li) { margin: 0; padding: 0; list-style: none; max-width: none; }
 .ed--always-on :is(.hl, .gk, .ca, .lw, .rx, .nb, .mo, .mo-k) :is(i, em) { font-style: normal; }
 .ed--always-on :is(.hl, .gk, .ca, .lw, .rx, .nb, .mo, .mo-k) b { font-weight: 500; }
@@ -20,19 +20,21 @@
 @keyframes ao-z { 0% { opacity: 0; transform: translate(0, 0) scale(.6); } 20% { opacity: 1; } 100% { opacity: 0; transform: translate(34px, -74px) scale(1.25) rotate(14deg); } }
 @media (prefers-reduced-motion: reduce) { .ed--always-on .ao-z i { animation: none; opacity: 1; } .ed--always-on .ao-z i:nth-child(2) { transform: translate(14px, -22px); } .ed--always-on .ao-z i:nth-child(3) { transform: translate(28px, -46px); } }
 /* The strong grounds */
-.ed--always-on :is(#receive, #wake, #restart, #secrets, #where) { overflow: clip; padding-block: clamp(76px, 7.2vw, 116px); background: var(--ground); }
-.ed--always-on :is(#receive, #restart, #secrets) { margin-top: clamp(96px, 9vw, 144px); }
-.ed--always-on :is(#receive, #wake, #restart, #secrets, #where) h2 { color: var(--loud); }
-.ed--always-on :is(#receive, #wake, #restart, #secrets, #where) :is(.ed-lede, .sc-facts) { color: var(--say); }
-.ed--always-on :is(#receive, #wake, #restart, #secrets, #where) .sc-facts { border-color: color-mix(in srgb, var(--loud) 22%, transparent); }
-.ed--always-on :is(#receive, #wake, #restart, #secrets, #where) .sc-facts :is(b, a) { color: var(--loud); }
+.ed--always-on :is(#receive, #wake, #everything-off, #restart, #secrets, #where) { overflow: clip; padding-block: clamp(76px, 7.2vw, 116px); background: var(--ground); }
+.ed--always-on :is(#receive, #everything-off, #restart, #secrets) { margin-top: clamp(96px, 9vw, 144px); }
+.ed--always-on :is(#receive, #wake, #everything-off, #restart, #secrets, #where) h2 { color: var(--loud); }
+.ed--always-on :is(#receive, #wake, #everything-off, #restart, #secrets, #where) :is(.ed-lede, .sc-facts) { color: var(--say); }
+.ed--always-on :is(#receive, #wake, #everything-off, #restart, #secrets, #where) .sc-facts { border-color: color-mix(in srgb, var(--loud) 22%, transparent); }
+.ed--always-on :is(#receive, #wake, #everything-off, #restart, #secrets, #where) .sc-facts :is(b, a) { color: var(--loud); }
 .ed--always-on #receive { --ground: #cfe6f4; --loud: #10273a; --say: #36536a; --keys: rgba(255, 255, 255, .5); --key-on: #fff; }
 .ed--always-on #wake { --ground: #f3be58; --loud: #33220a; --say: #61451a; --keys: rgba(255, 255, 255, .36); --key-on: #fff3d6; }
+.ed--always-on #everything-off { --ground: #dccff2; --loud: #281a44; --say: #4e3f6b; --keys: rgba(255, 255, 255, .5); --key-on: #fff; }
 .ed--always-on #restart { --ground: #cdeab6; --loud: #17331a; --say: #39583a; }
 .ed--always-on #secrets { --ground: #f0b49c; --loud: #3a1a12; --say: #6b3c30; --keys: rgba(255, 255, 255, .34); --key-on: #ffe9df; }
 .ed--always-on #where { --ground: #262356; --loud: #fff; --say: rgba(255, 255, 255, .78); --keys: rgba(255, 255, 255, .1); --key-on: rgba(255, 255, 255, .2); }
 :root[data-theme="dark"] .ed--always-on #receive { --ground: #14344c; --loud: #fff; --say: rgba(255, 255, 255, .78); --keys: rgba(255, 255, 255, .09); --key-on: rgba(255, 255, 255, .19); }
 :root[data-theme="dark"] .ed--always-on #wake { --ground: #5d3f12; --loud: #fff; --say: rgba(255, 255, 255, .84); --keys: rgba(0, 0, 0, .2); --key-on: rgba(255, 255, 255, .18); }
+:root[data-theme="dark"] .ed--always-on #everything-off { --ground: #2b1f4a; --loud: #fff; --say: rgba(255, 255, 255, .82); --keys: rgba(255, 255, 255, .1); --key-on: rgba(255, 255, 255, .2); }
 :root[data-theme="dark"] .ed--always-on #restart { --ground: #12331f; --loud: #fff; --say: rgba(255, 255, 255, .78); }
 :root[data-theme="dark"] .ed--always-on #secrets { --ground: #5a2a20; --loud: #fff; --say: rgba(255, 255, 255, .8); --keys: rgba(255, 255, 255, .1); --key-on: rgba(255, 255, 255, .2); }
 :root[data-theme="dark"] .ed--always-on #where { --ground: #161338; }
@@ -178,6 +180,24 @@
 /* ── The reflex hammer ── */
 .ed--always-on .rx__s { position: relative; height: 510px; overflow: hidden; }
 .ed--always-on .rx { --sp: min(248px, 25vw - 86px); }
+/* ── The castle that sleeps ── */
+.ed--always-on #everything-off .ed-head { position: relative; z-index: 1; margin-bottom: 40px; }
+.ed--always-on .eo { --stone: #b9aac6; --stone-2: #a898b8; --stone-3: #92819f; --hall: #5d4c6e; --roof: #6a4f9a; --pane: #4a3c60; --floor: #7a6688; }
+:root[data-theme="dark"] .ed--always-on .eo { --stone: #6d5d85; --stone-2: #5e4f76; --stone-3: #4a3d60; --hall: #251a38; --roof: #41306b; --pane: #231937; --floor: #3a2d50; }
+.ed--always-on .eo__s { box-sizing: border-box; height: 502px; padding-top: 66px; }
+.ed--always-on .eo__w { display: block; position: relative; left: 50%; width: 2340px; height: 436px; margin-left: -1170px; overflow: visible; }
+.ed--always-on .eo-s .pp__e { display: none; }
+.ed--always-on .eo-w > path:first-child { fill: var(--pane); transition: fill .25s; } .ed--always-on .eo-w[data-lit] > path:first-child { fill: #ffdf8a; } .ed--always-on .eo-w[data-bad] > path:first-child { fill: #ff8f9f; }
+.ed--always-on .eo:not([data-job="0"]) .eo-old { opacity: 0; } .ed--always-on .eo-new { transform: translateY(-92px); } .ed--always-on .eo-r3 { transform: translate(466px, 0); }
+.ed--always-on .eo-tag { transition: opacity .2s; }
+.ed--always-on .eo-z text { font-size: 26px; font-weight: 600; fill: #fff; opacity: 0; animation: ao-z 3.6s infinite linear; }
+.ed--always-on .eo-wait { fill: #fff; }
+.ed--always-on .eo .ao-t b { font-weight: 500; color: var(--loud); }
+@keyframes eo-breath { 50% { transform: scaleY(1.05); } } .ed--always-on .eo-dog { transform-box: fill-box; transform-origin: 50% 100%; }
+@media (prefers-reduced-motion: no-preference) { .ed--always-on .eo-dog { animation: eo-breath 3s ease-in-out infinite; } }
+@media (prefers-reduced-motion: reduce) { .ed--always-on .eo-z text { animation: none; opacity: 1; } .ed--always-on .eo-z text:nth-child(2) { transform: translate(14px, -22px); } .ed--always-on .eo-z text:nth-child(3) { transform: translate(28px, -46px); } }
+@media (max-width: 819px) { .ed--always-on .eo__s { height: 442px; padding-top: 62px; } .ed--always-on .eo__w { width: 2040px; height: 380px; margin-left: -1020px; } .ed--always-on .eo .ao-keys.ao-keys { display: flex; flex-wrap: nowrap; } .ed--always-on .eo .ao-keys.ao-keys button { padding: 0 8px; font-size: 13.5px; white-space: nowrap; } }
+
 @media (max-width: 1023px) { .ed--always-on .rx { --sp: 248px; } }
 .ed--always-on .rx__w { --cam: 0px; position: absolute; left: 50%; top: 72px; width: 0; height: 440px; transform: translateX(var(--cam)); }
 .ed--always-on .rx__bench { position: absolute; left: -1400px; top: 176px; width: 2800px; height: 24px; border-radius: 4px; background: #6fa8a0; box-shadow: 0 10px 0 #4e7f79; }

@@ -1,6 +1,7 @@
 // Desktop: the app on your own screen. The page is a desk: the notch opens over your work, a conversation is pulled off into its own
 // window, the windows of a house close while the light stays on, an instant photo says what a paragraph can't, a strip of film shows the
 // bug, a Bot lives on the wallpaper, and the evening shines through the window. Live scenes: ../scenes/desktop.
+import * as ask from '../scenes/desktop/ask.js';
 import * as desk from '../scenes/desktop/desk.js';
 import * as film from '../scenes/desktop/film.js';
 import * as glass from '../scenes/desktop/glass.js';
@@ -186,6 +187,15 @@ export default {
       lede: 'Pick a built-in theme or import the one from your editor, and every surface follows: text, controls, diffs and code. Turn on glass, and your desktop shows through, frosted just enough to read.',
       html: `${glass.html}${glass.more}`,
       mount: glass.mount,
+      bleed: true,
+    },
+    {
+      type: 'custom',
+      id: 'ask-for-a-look',
+      title: 'Or say what it should look like.<br>Watch it change.',
+      lede: 'Ask an agent for the look you have in mind. The whole app takes it on in front of you, and you keep it or undo it.',
+      html: `${ask.html}${ask.more}`,
+      mount: ask.mount,
       bleed: true,
     },
 

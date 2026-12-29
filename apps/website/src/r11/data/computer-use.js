@@ -836,6 +836,12 @@ export default {
           href: '/use-cases/it-support',
         },
         {
+          icon: 'file',
+          title: 'Not for a price in a spreadsheet',
+          text: 'For one place in an Excel, Word or PowerPoint file you don’t need the mouse. Point at it and say it.',
+          href: '/features/office-files',
+        },
+        {
           icon: 'lock',
           title: 'macOS permission helper',
           text: 'Guided Screen Recording and Accessibility setup on the Mac itself.',

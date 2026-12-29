@@ -119,7 +119,7 @@ const LAYERS = [
   ['Action', 'The approval policy', '/features/actions', ['Off', 'Ask first', 'Allowed', 'Per agent, automation, voice and CLI', 'Per machine']],
 ];
 const layers = `<dl class="en-own" aria-label="Who decides what">${LAYERS.map(([name, who, href, sets]) => `<div><dt>${link(href, name)}<small>${who}</small></dt><dd><ul>${sets.map((s) => `<li>${s}</li>`).join('')}</ul></dd></div>`).join('')}</dl>
-  <p class="en-foot">Each layer is set by its owner, and every change to Home settings is recorded in Activity. A feature turned off for the Home is hidden in every app instead of failing mid-run.</p>${more(['/security', 'How the encryption works'])}`;
+  <p class="en-foot">Each layer is set by its owner, and every change to Home settings is recorded in Activity. A feature turned off for the Home is hidden in every app instead of failing mid-run.</p>${more(['/features/teams#settings-levels', 'Whose setting counts'], ['/security', 'How the encryption works'])}`;
 
 /** Who can read a shared Session, wherever the Home runs. */
 const READERS = `<ol class="en-read"><li data-can="yes"><b>You and authorized teammates</b><em>Can read it</em><span>Your devices hold the keys and decrypt.</span></li><li><b>The Happier Home</b><em>Holds encrypted Session content</em><span>Syncs ciphertext, and runs membership and policy.</span></li><li><b>The machine that runs it</b><em>Sees what it runs</em><span>Reads what is sent to it, to run the agent.</span></li></ol>

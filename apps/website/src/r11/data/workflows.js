@@ -636,6 +636,7 @@ export default {
         { icon: 'lock', href: '#approvals', title: 'Approvals where you want them', text: 'Wait for you, Pause for review and Ask first, answered from your desk or your phone.' },
         { icon: 'check', href: '#action-checks', title: 'Checks around an Action', text: 'Hold a deploy until a workflow says yes, or start one after every commit.' },
         { icon: 'subagents', href: '#patterns', title: 'Ten team patterns', text: 'Debates, panels, parallel attempts and reviews that repeat until nothing is left to find.' },
+        { icon: 'flask', href: '/features/goals', title: 'Until it’s really true', text: 'No steps to plan? Give an agent a goal, and it goes on until every condition is checked.' },
         { icon: 'file', href: '#recipes', title: 'Ready-made recipes', text: 'Editable starters for code, servers and sessions, each with a trigger you can change.' },
         { icon: 'inbox', href: '#runs', title: 'Every run in one place', text: 'What needs you, what is running on each machine, and everything that finished.' },
         { icon: 'terminal', href: '#run-used', title: 'A record of every run', text: 'The agent, machine, inputs and version it used, and the result it owed you.' },

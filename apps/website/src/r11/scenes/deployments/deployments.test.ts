@@ -33,3 +33,21 @@ it('shows the part of the job you press, and never shows an agent a secret', () 
     [...secrets.querySelectorAll('button')].find((b) => b.textContent === 'What agents see')!.click();
     expect(secrets.textContent).not.toContain(value);
 });
+
+it('never runs more copies than you allow, and says so', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: () => {}, addListener: () => {} }));
+    vi.stubGlobal('IntersectionObserver', class { observe() {} });
+    vi.resetModules();
+    const { mount } = await import('./field.js');
+    document.body.innerHTML = renderEditorialHtml('deployments', deployments);
+    const section = document.getElementById('copies')!;
+    mount(section);
+    const running = () => section.querySelectorAll('.fd__c li[data-on]').length;
+    const press = (name: string) => section.querySelector<HTMLButtonElement>(name)!.click();
+    expect(running()).toBe(8);
+    for (let i = 0; i < 6; i += 1) press('[data-step="high-"]');
+    expect(running()).toBe(4);
+    expect(section.querySelector('.fd__l span')!.textContent).toContain('the most you allow');
+    press('.go');
+    expect(running()).toBe(2);
+});

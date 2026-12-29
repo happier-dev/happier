@@ -50,6 +50,7 @@ export default {
         ['It starts knowing', 'The agent gets the before-and-after crawl diff, the commit SHA from the deployment receipt, and your repository.'],
         ['No ticket, no copied URLs', 'Any critical SEO regression goes straight into a Session, one by one or all of them together.'],
         ['Your review, as always', 'It waits as a draft for you to read. Nothing merges or deploys until you approve it.'],
+        ['Even the missing picture', 'No image when somebody shares your page? The agent draws one <a href="/features/design">with your brand kit</a>. After the deploy you approved, the live page is checked for it.'],
       ]),
       mount: fix.mount,
     },

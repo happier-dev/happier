@@ -1,0 +1,20 @@
+/* Drawn scenes in which figures stand on points of a drawing 2400 wide whose middle is the middle of the screen (scenes/why/parts.js; /why, /open).
+   --k scales the whole scene. wy-e stands on --x, --y; wy-b is something said; wy-go and wy-keys are what can be pressed. */
+.ed--scenes .wy { --k: 1; position: relative; text-align: center; }
+@media (min-width: 1500px) { .ed--scenes .wy { --k: 1.1; } }
+@media (max-width: 1300px) { .ed--scenes .wy { --k: .92; } }
+@media (max-width: 1023px) { .ed--scenes .wy { --k: .84; } }
+@media (max-width: 819px) { .ed--scenes .wy { --k: .8; } }
+.ed--scenes .wy :is(p, ul, ol, li, h3) { margin: 0; padding: 0; list-style: none; }
+.ed--scenes .wy-s { position: relative; height: calc(var(--h) * var(--k) * 1px); overflow: clip; text-align: left; }
+.ed--scenes .wy-w { position: absolute; left: 50%; top: 0; width: 0; height: 0; transform: scale(var(--k)); transform-origin: 0 0; }
+.ed--scenes .wy-bg { position: absolute; left: -1200px; top: 0; width: 2400px; max-width: none; overflow: visible; }
+.ed--scenes .wy-e { position: absolute; left: 0; top: 0; width: var(--w, max-content); transform: translate(var(--x), var(--y)) translate(-50%, -100%); transform-origin: 50% 100%; }
+.ed--scenes .wy-e > svg { display: block; width: 100%; height: auto; overflow: visible; }
+.ed--scenes .wy-b.wy-b { z-index: 900; padding: 8px 14px 9px; border-radius: 15px; background: #fffdf7; color: #221d19; font-size: 16px; font-weight: 500; line-height: 1.3; letter-spacing: -.01em; white-space: nowrap; margin-top: -8px; filter: drop-shadow(0 1px 2px rgba(20, 20, 40, .3)); }
+.ed--scenes .wy-b::after { content: ""; position: absolute; left: 50%; top: calc(100% - 1px); width: 14px; height: 9px; margin-left: -7px; background: inherit; clip-path: polygon(0 0, 100% 0, 50% 100%); }
+.ed--scenes :is(.wy-go, .wy-keys button) { min-height: 44px; padding: 0 20px; border: 0; border-radius: 13px; background: #fffdf7; color: #221d19; font: 500 15.5px/1 var(--sans, inherit); cursor: pointer; box-shadow: 0 0 0 1px rgba(0, 0, 0, .1); transition: background-color .2s; }
+.ed--scenes :is(.wy-go, .wy-keys button):focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.ed--scenes .wy-go { position: relative; z-index: 2; margin-top: -22px; }
+.ed--scenes .wy-keys { position: relative; z-index: 2; display: inline-flex; gap: 6px; padding: 5px; margin-top: 26px; border-radius: 17px; background: rgba(0, 0, 0, .18); } .ed--scenes .wy-keys button { background: none; color: inherit; box-shadow: none; } .ed--scenes .wy-keys button[aria-pressed="true"] { background: #fffdf7; color: #221d19; }
+.ed--scenes .wy .wy-say { margin-top: 18px; min-height: 1.5em; padding-inline: var(--gutter); font-size: 17px; line-height: 1.45; }

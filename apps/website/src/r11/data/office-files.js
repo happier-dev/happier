@@ -122,7 +122,7 @@ export default {
       title: 'Seven “final” files.<br>Or one, with seven&nbsp;versions.',
       lede: 'When you correct a file an agent gave you, it gets another version instead of another name. The earlier ones still open, exactly as they went&nbsp;out.',
       ...scene(lineup, [
-        ['The computer can be off', 'You still read, download and share the file on any device, although the computer that made it is switched off.'],
+        ['The computer can be off', 'You still read, download and share the file on any device, although the computer that made it is switched off. <a href="/use-cases/fix-a-spreadsheet">Fix a price on the way to the customer</a>.'],
         ['Start from an earlier one', 'Happier asks first: should the change go into the latest file, or into a copy?'],
         ['You share what you see', 'If the file was replaced while you looked at it, nothing goes out until you’ve seen the other one.'],
         ['In a project folder', `There a file is an ordinary file: Undo waits until you press Keep. ${a('/features/artifacts', 'Save it as an Artifact')} to give it versions.`],

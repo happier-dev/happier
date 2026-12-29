@@ -74,7 +74,7 @@ export default {
         ['Dozens are built in', 'They cover your sessions, Projects, usage and machines, next to widgets from plugins and the ones you and your agents made.'],
         ['See it before you add it', 'Search the widgets, pick one, and it previews live with your own data. The same widget works on Home, a Project, a board or your Companion.'],
         ['Make one, or ask for one', 'Write it in Markdown or HTML, or ask an agent: it drafts the request in the composer, and nothing is sent until you do.'],
-        ['Your own numbers', 'Sign-ups, revenue, anything in your database: start with <a href="/features/data-views">shared data</a>.'],
+        ['Your own numbers', 'Sign-ups, revenue, anything in your database: start with <a href="/features/data-views">shared data</a>. Rather not watch it? <a href="/features/tell-me-when">Be told when it moves</a>.'],
       ])}</div>`,
       mount: pegs.mount,
       bleed: true,
@@ -127,7 +127,7 @@ export default {
       title: 'Work finds its place.<br>What needs you croaks.',
       lede: 'A Work Board sorts sessions, runs, tasks, workflows and machines by status, by itself. Press the frog that calls you.',
       html: frogs.html + `<div class="fg__x">${facts([
-        ['It fills itself', 'Choose what appears: Needs you, Running, your machines, or any Sessions filter you save. Add single items by hand.'],
+        ['It fills itself', 'Choose what appears: Needs you, Running, your machines, or any Sessions filter you save. Add single items by hand. A whole plan has <a href="/features/tasks#picture">a picture of its own</a>.'],
         ['Read and answer on the board', 'A card opens over the board. When it needs you, it opens its Inbox item, so you answer without leaving.'],
         ['By status, or by hand', 'Switch the same board to Canvas and arrange it yourself. Your positions are kept when you switch back.'],
         ['Talk about it', 'Start a Side Chat about the open board: the agent can read what you can.'],

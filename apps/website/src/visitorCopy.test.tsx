@@ -4,6 +4,7 @@ import { act } from 'react-dom/test-utils';
 import { describe, expect, it, vi } from 'vitest';
 
 import { INSTALL_COMMAND_UNIX, INSTALL_COMMAND_WINDOWS, INSTALL_SCRIPT_PS1_URL, INSTALL_SCRIPT_URL } from './data/downloads';
+import { ALPHA_MODE } from './r11/engines/alpha-shim.js';
 import { SECURITY_KEYS } from './data/security';
 import { render, routeManifest } from './entry-server';
 import { ISLANDS } from './entries/_islands';
@@ -18,7 +19,13 @@ function renderedPage(path: string) {
 }
 
 describe('public page output', () => {
-    it.each([
+    it.runIf(ALPHA_MODE)('shows no install command on /download while nobody can install 0.3', () => {
+        const main = renderedPage('/download').querySelector('#main')!;
+        expect(main.querySelector(`[${ISLAND_ATTR}="install-command"]`)).toBeNull();
+        for (const command of [INSTALL_COMMAND_UNIX, INSTALL_COMMAND_WINDOWS]) expect(main.textContent).not.toContain(command);
+    });
+
+    it.skipIf(ALPHA_MODE).each([
         ['Mozilla/5.0 (Windows NT 10.0; Win64; x64)', INSTALL_COMMAND_WINDOWS, INSTALL_SCRIPT_PS1_URL, 'notepad'],
         ['Mozilla/5.0 (X11; Linux x86_64)', INSTALL_COMMAND_UNIX, INSTALL_SCRIPT_URL, 'less'],
     ])('offers the same installer to run and inspect on %s', async (userAgent, command, script, reader) => {

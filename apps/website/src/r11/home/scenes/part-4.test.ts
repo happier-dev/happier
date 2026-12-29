@@ -3,12 +3,17 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 afterEach(() => { vi.unstubAllGlobals(); document.body.innerHTML = ''; });
 
+type Scene = { html: (words: { id: string; more: string }) => string; mount: (section: Element) => void };
+// Every scene exports `html` as a function on Home and as a string on the feature pages, so the shared declaration can't name it.
+const load = async (scene: Promise<unknown>) => (await scene) as Scene;
+const SCENES = { 'tell-me-when': () => load(import('./tell-me-when.js')), visitors: () => load(import('./visitors.js')), repeat: () => load(import('./repeat.js')) };
+
 /** A scene in its settled state, as somebody who asked for less motion sees it. */
 async function settled(name: 'tell-me-when' | 'visitors' | 'repeat') {
     vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: () => {} }));
     vi.stubGlobal('IntersectionObserver', class { observe() {} });
     vi.resetModules();
-    const { html, mount } = await { 'tell-me-when': () => import('./tell-me-when.js'), visitors: () => import('./visitors.js'), repeat: () => import('./repeat.js') }[name]();
+    const { html, mount } = await SCENES[name]();
     document.body.innerHTML = `<section>${html({ id: name, more: '' })}</section>`;
     const section = document.querySelector('section')!;
     mount(section);

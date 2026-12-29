@@ -15,6 +15,12 @@
  * (scripts/check-download-links.mjs) HEADs every one of them before a deploy.
  */
 
+/**
+ * How many times Happier was downloaded: totalDownloads of stats.happier.dev/downloads.json, read 2026-12-28 (asOf 2026-12-27).
+ * Every page starts from this number and replaces it with the live one, so the count is the same wherever it stands.
+ */
+export const DOWNLOAD_TOTAL = 66987;
+
 const DESKTOP_ASSET_BASE =
     'https://github.com/happier-dev/happier/releases/download/ui-desktop-stable';
 

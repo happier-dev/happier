@@ -162,7 +162,7 @@ export default {
         ['You’re out. Your computer’s at home', 'Start something you forgot, look something up, send yourself a file.'],
         ['The last yes comes with you', 'Whatever has to be confirmed asks on your phone. Give the last yes from wherever you are.'],
         ['No ports to open', 'The live picture is encrypted between your computer and your phone.'],
-      ])}${more(['/features/computer-use#phone-control', 'Take the controls from your phone'])}`,
+      ])}${more(['/features/computer-use#phone-control', 'Take the controls from your phone'], ['/use-cases/shop-without-code', 'Look after a shop like this'])}`,
       mount: arm.mount,
       bleed: true,
     },
@@ -191,7 +191,7 @@ export default {
       html: `<article id="watch">${fishing.html}</article>${facts([
         ['A box, a page or a session', 'Draw a box on your screen. Or share a Browser tab and ask Happier to read out a new value when text on the page changes.'],
         ['Only when you ask', 'Nothing starts watching by itself. Watching a page or a screen ends with the call; for a session that finishes, you can hang up and your phone tells you.'],
-        ['Once, or until you stop it', 'Happier reports once and stops watching by default. Say “keep telling me” to hear about every change.'],
+        ['Once, or until you stop it', 'Happier reports once and stops watching by default. Say “keep telling me” to hear about every change. For a number you want watched for weeks, there is <a href="/features/tell-me-when">Tell me when</a>.'],
       ])}`,
       mount: fishing.mount,
       bleed: true,

@@ -687,6 +687,65 @@
 .ed--desktop #themes .sc-facts { position: relative; border-color: rgba(255, 255, 255, .2); color: rgba(255, 255, 255, .74); }
 .ed--desktop #themes .sc-facts b { color: #fff; }
 
+/* ── A look you ask for: prefix ak. The section wears the look, too. ── */
+.ed--desktop #ask-for-a-look { --fg: #17181c; --fg-2: rgba(23, 24, 28, .84); --fg-3: rgba(23, 24, 28, .76); --line: rgba(23, 24, 28, .2); --line-2: rgba(23, 24, 28, .4); --ak-g: #e4e8ee; --ak-top: #c79a68; --ak-edge: #a87a4b; margin-top: clamp(104px, 12.5vw, 184px); padding: clamp(84px, 9vw, 132px) 0 clamp(64px, 6vw, 92px); overflow: clip; color: var(--fg); background: var(--ak-g); transition: background-color .7s; }
+:root:not([data-theme="light"]) .ed--desktop #ask-for-a-look { --fg: #fff; --fg-2: rgba(255, 255, 255, .84); --fg-3: rgba(255, 255, 255, .72); --line: rgba(255, 255, 255, .2); --line-2: rgba(255, 255, 255, .36); --ak-g: #20242c; --ak-top: #6b4a2c; --ak-edge: #4d3420; }
+.ed--desktop #ask-for-a-look:has(.ak[data-look="melon"]) { --ak-g: #bfe5b0; } .ed--desktop #ask-for-a-look:has(.ak[data-look="teapot"]) { --ak-g: #efc48a; }
+.ed--desktop #ask-for-a-look:has(.ak[data-look="wasp"]) { --ak-g: #fff0a3; } .ed--desktop #ask-for-a-look:has(.ak[data-look="egg"]) { --ak-g: #bfe1f3; }
+:root:not([data-theme="light"]) .ed--desktop #ask-for-a-look:has(.ak[data-look="melon"]) { --ak-g: #153b22; } :root:not([data-theme="light"]) .ed--desktop #ask-for-a-look:has(.ak[data-look="teapot"]) { --ak-g: #4a270f; }
+:root:not([data-theme="light"]) .ed--desktop #ask-for-a-look:has(.ak[data-look="wasp"]) { --ak-g: #3a3209; } :root:not([data-theme="light"]) .ed--desktop #ask-for-a-look:has(.ak[data-look="egg"]) { --ak-g: #16344a; }
+.ed--desktop .ak :is(p, h3) { margin: 0; }
+.ed--desktop .ak__st { padding: 0 var(--gutter); }
+.ed--desktop .ak__w { position: relative; width: min(880px, 100%); height: 432px; margin: 0 auto; }
+.ed--desktop .ak__win.ak__win { inset: 0; transition: none; border-radius: var(--ak-r, 12px); font-family: var(--ak-font, var(--sans)); box-shadow: 0 0 0 1px var(--t-line), 0 34px 60px -30px rgba(20, 12, 4, .55); }
+.ed--desktop .ak__win :is(.dk-th__top, .dk-th__side, .dk-th__main, .aui-comp, .dk-th__row) { transition: none; }
+.ed--desktop .ak__win :is(.dk-th__top, .dk-th__side) { --t-fg: var(--s-fg); --t-fg2: var(--s-fg2); --t-fg3: var(--s-fg2); --t-sel: var(--s-sel); --t-warn: var(--s-fg); --fg: var(--s-fg); --fg-2: var(--s-fg2); --fg-3: var(--s-fg2); color: var(--s-fg); background: var(--s-base); }
+.ed--desktop .ak__win .aui-comp { background: var(--t-elev); border-radius: var(--ak-c, 14px); }
+.ed--desktop .ak__win .aui-head { background: var(--t-elev); border-bottom: 1px solid var(--t-line); }
+.ed--desktop .ak__f { display: grid; align-content: start; justify-items: start; gap: 14px; flex: 1; min-height: 0; padding: 18px 20px 8px; font-size: 15.5px; }
+.ed--desktop .ak__you { justify-self: end; max-width: 82%; padding: 9px 14px; border-radius: var(--ak-c, 14px); color: var(--t-userFg, var(--t-fg)); background: var(--t-user); }
+.ed--desktop .ak__you b { font-weight: 600; }
+.ed--desktop .ak__card { display: grid; gap: 12px; width: min(400px, 100%); padding: 14px 16px; border: 1px solid var(--t-line); border-radius: var(--ak-c, 14px); background: var(--t-elev); line-height: 1.4; }
+.ed--desktop .ak__b { display: flex; gap: 8px; }
+.ed--desktop .ak__b button { min-height: 40px; padding: 0 18px; border-radius: var(--ak-b, 10px); font: 500 15px/1 inherit; font-family: inherit; color: var(--t-fg); background: var(--t-user); color: var(--t-userFg, var(--t-fg)); }
+.ed--desktop .ak__b button[data-keep] { color: var(--s-fg); background: var(--s-base); box-shadow: inset 0 0 0 1px var(--t-line); }
+.ed--desktop .ak__b button:disabled { opacity: .45; }
+/* What a look does besides colour. The old window under the new one keeps the plain corners. */
+.ed--desktop .ak[data-look="melon"] .ak__win:not([data-old]) { --ak-c: 22px; --ak-b: 20px; }
+.ed--desktop .ak[data-look="melon"] .ak__win:not([data-old]) .dk-th__main { background: radial-gradient(closest-side, #43090f 92%, transparent) 14px 18px / 78px 92px no-repeat, var(--t-canvas); background: radial-gradient(ellipse 4px 7px at 30px 40px, #5a0d17 95%, transparent) 0 0 / 92px 104px, radial-gradient(ellipse 4px 7px at 76px 92px, #5a0d17 95%, transparent) 0 0 / 92px 104px, var(--t-canvas); }
+.ed--desktop .ak[data-look="melon"] .ak__win:not([data-old]) .dk-th__side { border-right: 9px solid #e3f4c4; }
+.ed--desktop .ak[data-look="teapot"] .ak__win:not([data-old]) { --ak-font: Georgia, "Times New Roman", serif; --ak-r: 26px; --ak-c: 24px; --ak-b: 20px; }
+.ed--desktop .ak[data-look="teapot"] .ak__win:not([data-old]) .dk-th__main { background: radial-gradient(circle, #d8482f 0 7px, transparent 7.5px) 0 0 / 72px 72px, radial-gradient(circle at 50% 28%, #efa94f 0 9px, transparent 9.5px) 0 0 / 72px 72px, radial-gradient(circle at 50% 72%, #efa94f 0 9px, transparent 9.5px) 0 0 / 72px 72px, radial-gradient(circle at 28% 50%, #efa94f 0 9px, transparent 9.5px) 0 0 / 72px 72px, radial-gradient(circle at 72% 50%, #efa94f 0 9px, transparent 9.5px) 0 0 / 72px 72px, var(--t-canvas); }
+.ed--desktop .ak[data-look="wasp"] .ak__win:not([data-old]) { --ak-r: 4px; --ak-c: 3px; --ak-b: 3px; }
+.ed--desktop .ak[data-look="wasp"] .ak__win:not([data-old]) .dk-th__top { background: repeating-linear-gradient(115deg, #17150e 0 26px, #ffd21f 26px 44px); }
+.ed--desktop .ak__win .aui-head > :first-child { color: var(--t-userFg, var(--t-fg)); --fg: var(--t-userFg, var(--t-fg)); }
+.ed--desktop .ak[data-look="wasp"] .ak__win:not([data-old]) .ak__b [data-undo] { color: var(--t-fg); background: var(--t-canvas); }
+.ed--desktop .ak[data-look="wasp"] .ak__win:not([data-old]) .dk-th__crumb { padding: 3px 9px; background: #17150e; }
+.ed--desktop .ak[data-look="egg"] .ak__win:not([data-old]) { --ak-r: 74px 46px 92px 58px / 52px 84px 48px 78px; --ak-c: 28px 18px 34px 22px / 20px 32px 18px 28px; --ak-b: 20px; }
+.ed--desktop .ak[data-look="egg"] .ak__win:not([data-old]) .dk-tls { visibility: visible; margin-left: 26px; }
+/* The table the things lie on */
+.ed--desktop .ak__k { position: relative; display: flex; justify-content: center; gap: clamp(10px, 2.6vw, 44px); margin-top: 44px; padding: 0 var(--gutter) 26px; }
+.ed--desktop .ak__k::before { content: ""; position: absolute; inset: 78px 0 0; background: var(--ak-top); border-top: 7px solid var(--ak-edge); }
+.ed--desktop .ak__k button { position: relative; display: grid; justify-items: center; gap: 12px; width: 190px; padding: 0; font-size: 15.5px; font-weight: 500; line-height: 1.25; color: #1d1207; }
+:root:not([data-theme="light"]) .ed--desktop .ak__k button { color: #fff3e2; }
+.ed--desktop .ak__k svg { width: 150px; height: 112px; overflow: visible; filter: drop-shadow(0 8px 3px rgba(20, 10, 0, .28)); transition: transform .25s cubic-bezier(.2, .8, .3, 1.3), opacity .2s; }
+.ed--desktop .ak__k button:hover svg { transform: translateY(-9px) rotate(-3deg); }
+.ed--desktop .ak__k button span { padding: 4px 12px; border-radius: 12px; }
+.ed--desktop .ak__k button[aria-pressed="true"] span { background: rgba(255, 246, 230, .9); color: #1d1207; }
+.ed--desktop .ak__k .ak__fly { position: absolute; z-index: 9; top: 0; left: 20px; transition: none; pointer-events: none; }
+.ed--desktop .ak :focus-visible { outline: 3px solid var(--azure); outline-offset: 3px; }
+@keyframes ak-buzz { to { transform: rotate(5deg) translateY(-2px); } }
+@media (prefers-reduced-motion: no-preference) { .ed--desktop .ak-wing { transform-box: fill-box; transform-origin: 50% 100%; animation: ak-buzz .07s linear infinite alternate; } }
+@media (max-width: 819px) {
+  .ed--desktop .ak__w { height: 420px; }
+  .ed--desktop .ak__win .dk-th__side { display: none; } .ed--desktop .ak__win .dk-th__body { grid-template-columns: minmax(0, 1fr); }
+  .ed--desktop .ak__k { gap: 0; padding-inline: 8px; }
+  .ed--desktop .ak__k::before { top: 48px; }
+  .ed--desktop .ak__k button { flex: 1; width: auto; min-width: 0; align-content: start; font-size: 13.5px; }
+  .ed--desktop .ak__k svg { width: 84px; height: 66px; } .ed--desktop .ak__k .ak__fly { left: 4px; }
+  .ed--desktop .ak__k button span { padding: 4px 6px; }
+}
+
 /* macOS, Windows and Linux */
 .ed--desktop .os { list-style: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 40px clamp(32px, 5vw, 80px); margin: 0; padding: 0; }
 .ed--desktop .os > li > i { display: block; width: 34px; height: 34px; }

@@ -139,7 +139,7 @@ export default {
         ['A limit, a change, or “looks unusual”', 'Under 4%, more than last week at the same time, or outside its usual range for the last 4 weeks.'],
         ['Right the first time', 'Before you save it, you see when it would have told you in the last 30 days.'],
         ['You hear when it’s over, too', 'One message when it recovers.'],
-      ]),
+      ]) + `<p class="ed-more"><a href="/features/tell-me-when">Any number or list, not only shared ones →</a><a href="/use-cases/one-trusted-number">Three people, one number: follow the story →</a></p>`,
       mount: snail.mount,
       bleed: true,
     },

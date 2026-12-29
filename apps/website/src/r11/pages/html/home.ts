@@ -1,4 +1,4 @@
-import { LICENSE_URL } from '../../../data/downloads';
+import { DOWNLOAD_TOTAL, LICENSE_URL } from '../../../data/downloads';
 import { NAMED_AGENTS } from '../../agentRoster';
 import { ALPHA_MODE, alphaCtaHTML } from '../../engines/alpha-shim.js';
 import { scenesHTML } from '../../home/html.js';
@@ -328,11 +328,11 @@ export const HTML = `<svg width="0" height="0" style="position:absolute" aria-hi
     </div>
   </section>
 
-  <!-- Proof. Read 2026-11-05 from stats.happier.dev/downloads.json (totalDownloads 33122, asOf 2026-11-03). Not a live feed in this lab: that host answers CORS for happier.dev only. -->
+  <!-- Proof. The download count starts from data/downloads.ts; pages/home.js replaces it with the live one. -->
   <section class="s proof" aria-label="Happier in numbers">
     <div class="page"><div class="flush"><div class="ruled"><div class="ruled__in">
       <a class="tile-n" href="/agents"><b>${NAMED_AGENTS.length}</b><span>coding agents, one inbox</span></a>
-      <a class="tile-n" href="https://github.com/happier-dev/happier/releases" target="_blank" rel="noopener"><b>40,456</b><span>downloads</span></a>
+      <a class="tile-n" href="https://github.com/happier-dev/happier/releases" target="_blank" rel="noopener"><b>${DOWNLOAD_TOTAL.toLocaleString('en')}</b><span>downloads</span></a>
       <a class="tile-n" href="${LICENSE_URL}" target="_blank" rel="noopener"><b>MIT</b><span>client apps</span></a>
       <a class="tile-n" href="/security"><b>E2EE</b><span>on encrypted Accounts</span></a>
     </div></div></div></div>

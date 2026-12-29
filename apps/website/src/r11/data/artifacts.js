@@ -124,7 +124,7 @@ export default {
       type: 'custom',
       id: 'link-settings',
       label: 'The two sides of a public link',
-      html: `<div class="ed-spot ed-spot--flip"><div class="ed-spot__text" data-quiet><h3>You set the limits. They see the page.</h3><p>Every option of the link sits in the Share sheet, and adds up to one sentence. Change something, then look at it as your client does.</p><ul class="ed-spot__pts"><li>See how often a link was opened, and when</li><li>Ask for consent before the page opens</li><li>Served from your Home or Happier Cloud</li></ul></div><figure class="ed-spot__fig">${link.html}</figure></div>`,
+      html: `<div class="ed-spot ed-spot--flip"><div class="ed-spot__text" data-quiet><h3>You set the limits. They see the page.</h3><p>Every option of the link sits in the Share sheet, and adds up to one sentence. Change something, then look at it as your client does.</p><ul class="ed-spot__pts"><li>Send exactly the version you were looking at, to people, a link, Slack or a mailbox, and see who can open it before it goes</li><li>Add a question, such as “Is the second table right?”, and the answer comes back to you</li><li>See how often a link was opened, and when</li><li>Ask for consent before the page opens</li><li>Served from your Home or Happier Cloud</li></ul></div><figure class="ed-spot__fig">${link.html}</figure></div>`,
       mount: link.mount,
     },
 

@@ -27,6 +27,7 @@ import { IntegrationsPage } from './pages/IntegrationsPage';
 import { INTEGRATION_COUNT, INTEGRATION_GROUPS } from './r11/engines/integrations';
 import { Home } from './pages/Home';
 import { OpenPage } from './pages/OpenPage';
+import { R11OpenPage } from './pages/R11OpenPage';
 import { PlansPage } from './pages/PlansPage';
 import { R11HomePage } from './pages/R11HomePage';
 import { R11EnterprisePage } from './pages/R11EnterprisePage';
@@ -78,6 +79,10 @@ function AgentsIndexRoute() {
 
 function AgentDetailRoute({ agent }: { agent: (typeof AGENTS)[number] }) {
     return useI18n().locale === 'en' ? <R11AgentDetailPage agent={agent} /> : <AgentDetail slug={agent.slug} />;
+}
+
+function OpenRoute() {
+    return useI18n().locale === 'en' ? <R11OpenPage /> : <OpenPage />;
 }
 
 function SecurityRoute() {
@@ -634,12 +639,12 @@ const DOWNLOAD: Route = {
 const WHY: Route = {
     path: '/why',
     locales: ['en'],
-    title: 'Why Happier — 14 reasons developers switch and stay',
+    title: 'Why Happier — 20 reasons people switch and stay',
     description:
         `Run ${NAMED_AGENTS.length} coding agents with ${ACTIONS_TOTAL.toLocaleString('en-US')} actions, ${BUNDLED_PLUGIN_COUNT} built-in plugins, end-to-end encryption, and zero vendor lock-in.`,
     ogTitle: 'Why Happier — Same agents, a far better workspace',
     ogDescription:
-        'Fourteen concrete reasons developers run Claude Code, Codex, OpenCode, Cursor, and Antigravity inside Happier.',
+        'Twenty concrete reasons people run Claude Code, Codex, OpenCode, Cursor, and Antigravity inside Happier.',
     ogImage: '/images/og.png',
     ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
     jsonLd: [webPage('/why', 'webpage', 'Why Happier')],
@@ -748,7 +753,7 @@ const OPEN: Route = {
     ogImage: '/images/og.png',
     ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
     jsonLd: [webPage('/open', 'webpage', 'How Happier stays free')],
-    render: () => <OpenPage />,
+    render: () => <OpenRoute />,
 };
 
 const SUPPORTERS: Route = {

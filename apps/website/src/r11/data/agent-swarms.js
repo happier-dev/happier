@@ -66,7 +66,7 @@ export default {
       title: 'Type /swarm.<br>Get a plan, not a stampede.',
       lede: 'Rather see the plan first? Say what you want in a session, or open a Task and choose Start. The lead comes back with a goal, a check, who goes first, where it runs and which accounts pay.',
       ...scene('swarm-command', start, [
-        ['Change anything first', 'The goal, the checks or the people. Or save the tasks for tomorrow.'],
+        ['Change anything first', 'The people, the checks, or <a href="/features/goals">when it counts as done</a>. Or <a href="/features/tasks#start">save the tasks</a> for tomorrow.'],
         ['A small job stays small', 'One session can do it alone and bring in a crew when the work splits.'],
         ['Already in the middle of it?', '<a href="/use-cases/orchestration">Make a running session the lead</a> and put your other sessions under it.'],
         ['Or start from an issue', 'Choose Orchestrate this on it. The lead starts with a plan that several agents looked at.'],
@@ -79,7 +79,7 @@ export default {
       title: 'One goes first.<br>Then everybody.',
       lede: 'Try the plan on one real example before the whole swarm repeats it.',
       ...scene('try-one', penguins, [
-        ['You say what it has to show', 'One worker goes first. If it holds, the lead starts the rest of what you agreed. If it doesn’t, it stops and tells you. <a href="/features/software-factory#goal">How a goal works</a>.'],
+        ['You say what it has to show', 'One worker goes first. If it holds, the lead starts the rest of what you agreed. If it doesn’t, it stops and tells you. <a href="/features/software-factory#goal">How a goal works</a>, and <a href="/use-cases/change-it-everywhere">one change in 240 places</a>.'],
         ['Let attempts compete', 'Give three ideas a worker each, measure them the same way and keep the best one that passes. <a href="/features/software-factory#attempts">See attempts</a>.'],
         ['A different agent checks', 'The reviewer never wrote the code. It reads the exact change and leaves its findings beside the result. <a href="/features/reviews">More on reviews</a>.'],
       ]),
@@ -125,7 +125,7 @@ export default {
       lede: 'Mix Claude Code, Codex, Antigravity, OpenCode and others in one swarm: the right agent, model and computer for each job.',
       ...scene('mix', pitch, [
         ['Any mix, in one tree', 'A Claude Code lead can hand the build to Codex and the browser checks to a third agent on another computer. <a href="/features/agents">See the agents you can put to work</a>.'],
-        ['Same folder or separate', 'Let related work share a folder, or give each change its own Git worktree.'],
+        ['Same folder or separate', 'Let related work share a folder, or give each change <a href="/features/projects#worktrees">its own Git worktree</a>.'],
         ['Your own accounts', 'Workers use the subscriptions and keys you connected, and you see which one pays.'],
         ['Nothing hidden', 'Open any worker to see who it reports to, where it runs, its branch and its checks.'],
       ]),

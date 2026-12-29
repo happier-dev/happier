@@ -140,7 +140,7 @@ export default {
         ['Your mail server vouches for them', 'Only authenticated mail gets through (DMARC and DKIM, or Exchange internal mail), from the people and domains you allow.'],
         ['Only the message is left', 'Quoted history, signatures, scripts, hidden HTML, and tracking pixels go. Attachments stay, and a forward still says it is one.'],
         ['Answers like a colleague', 'Replies thread properly, go strictly to the verified sender, and never answer an auto-responder.'],
-        ['Your team mailbox', 'Microsoft 365 without a user password, or your own mail server.'],
+        ['Your team mailbox', 'Microsoft 365 without a user password, or your own mail server. <a href="/use-cases/answer-customers">Four complaints, answered the same day</a>.'],
       ]),
       mount: carwash.mount,
       bleed: true,

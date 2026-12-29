@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react';
+import type { CSSProperties, MouseEvent as ReactMouseEvent, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useTheme } from '../islands/themeStore';
 
@@ -140,7 +140,18 @@ const BADGE_STYLE = {
     color: 'var(--fg)',
 } as const;
 
-export function DownloadBadges({ webApp = false }: { webApp?: boolean } = {}) {
+// The leading badge swaps ink and ground for everything inside it; the wrapper reads the page's own colours before they are swapped.
+const LEAD_COLOURS = { '--lead': 'var(--fg)', '--on-lead': 'var(--bg)' } as CSSProperties;
+const LEAD_STYLE = {
+    ...BADGE_STYLE,
+    '--fg': 'var(--on-lead)',
+    '--muted': 'var(--on-lead)',
+    '--card': 'var(--lead)',
+    '--card-border': 'color-mix(in srgb, var(--on-lead) 24%, var(--lead))',
+} as CSSProperties;
+
+/** `desktopFirst` puts the desktop app in front, in the page's strongest colour, and the web app last beside the stores. */
+export function DownloadBadges({ webApp = false, desktopFirst = false }: { webApp?: boolean; desktopFirst?: boolean } = {}) {
     const { pageProse: { PAGE_PROSE } } = useSiteData();
 
     const { theme } = useTheme();
@@ -298,8 +309,151 @@ export function DownloadBadges({ webApp = false }: { webApp?: boolean } = {}) {
         },
     ];
 
+    // The desktop split button and its menu of builds.
+    const desktop = (
+        <div ref={desktopWrapperRef} className="relative" style={desktopFirst ? LEAD_COLOURS : undefined}>
+            <div
+                className="inline-flex items-stretch overflow-hidden rounded-2xl border"
+                style={desktopFirst ? LEAD_STYLE : BADGE_STYLE}
+            >
+                {mounted && !detectedPlatform ? (
+                    <button
+                        type="button"
+                        onClick={(event) => {
+                            desktopOpenerRef.current = event.currentTarget;
+                            setPopoverOpen(true);
+                        }}
+                        className={desktopClass}
+                        style={{ color: 'var(--fg)' }}
+                        aria-label={PAGE_PROSE.downloadBadges.p9}
+                        aria-expanded={popoverOpen}
+                        aria-haspopup="menu"
+                    >
+                        {desktopContent}
+                    </button>
+                ) : (
+                    <a
+                        href={detectedPlatform?.href ?? DESKTOP_RELEASES_PAGE}
+                        rel="noreferrer"
+                        data-detected={detectedPlatform ? 'true' : undefined}
+                        className={desktopClass}
+                        style={{ color: 'var(--fg)' }}
+                        aria-label={detectedPlatform
+                            ? PAGE_PROSE.downloadBadges.p8.replace('{platform}', desktopLabel)
+                            : PAGE_PROSE.downloadBadges.p9}
+                    >
+                        {desktopContent}
+                    </a>
+                )}
+
+                <div
+                    className="my-2 w-px self-stretch"
+                    style={{ background: 'var(--card-border)' }}
+                    aria-hidden
+                />
+
+                <button
+                    onClick={(event) => {
+                        desktopOpenerRef.current = event.currentTarget;
+                        setPopoverOpen((prev) => !prev);
+                    }}
+                    className="grid place-items-center px-2.5 transition-opacity hover:opacity-80"
+                    style={{ color: 'var(--fg)' }}
+                    aria-label={PAGE_PROSE.downloadBadges.p1}
+                    aria-expanded={popoverOpen}
+                    aria-haspopup="menu"
+                >
+                    <ChevronIcon open={popoverOpen} />
+                </button>
+            </div>
+
+            {popoverOpen && createPortal(
+                <div
+                    ref={popoverRef}
+                    role="menu"
+                    className="min-w-[260px] rounded-2xl border p-1.5"
+                    style={{
+                        position: 'fixed',
+                        left: popoverPos?.left ?? 0,
+                        top: popoverPos?.top ?? 0,
+                        visibility: popoverPos ? undefined : 'hidden',
+                        maxHeight: 'calc(100vh - 16px)',
+                        overflowY: 'auto',
+                        zIndex: 100,
+                        background: isDark ? 'rgba(15,15,18,0.92)' : 'rgba(252,250,245,0.96)',
+                        borderColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(10,10,11,0.08)',
+                        backdropFilter: 'blur(24px)',
+                        WebkitBackdropFilter: 'blur(24px)',
+                        boxShadow: isDark
+                            ? '0 24px 60px -10px rgba(0,0,0,0.6)'
+                            : '0 24px 60px -10px rgba(10,10,11,0.18)',
+                        transition: 'background-color 700ms ease, border-color 700ms ease, box-shadow 700ms ease',
+                    }}
+                >
+                    {PLATFORM_OPTIONS.map((p) => {
+                        const isDetected = p === detectedPlatform;
+                        return (
+                            <a
+                                key={p.id}
+                                href={p.href}
+                                rel="noreferrer"
+                                onClick={selectDesktopOption}
+                                role="menuitem"
+                                className="flex items-center justify-between gap-3 rounded-xl px-3 py-2.5"
+                                style={
+                                    isDetected
+                                        ? {
+                                              background: isDark
+                                                  ? 'rgba(255,255,255,0.06)'
+                                                  : 'rgba(10,10,11,0.05)',
+                                          }
+                                        : undefined
+                                }
+                            >
+                                <span className="flex items-center gap-2">
+                                    <span
+                                        className="text-[14px] font-medium tracking-tight"
+                                        style={{ color: 'var(--fg)' }}
+                                    >
+                                        {p.label}
+                                    </span>
+                                    {isDetected && (
+                                        <span
+                                            className="rounded-full px-1.5 py-[1px] text-[9px] font-semibold uppercase tracking-[0.12em]"
+                                            style={{
+                                                color: 'var(--bg)',
+                                                background: 'var(--fg)',
+                                            }}
+                                        >{rich(PAGE_PROSE.downloadBadges.p2)}</span>
+                                    )}
+                                </span>
+                                <span
+                                    className="text-[11.5px] font-medium"
+                                    style={{ color: 'var(--muted)' }}
+                                >
+                                    {p.sublabel}
+                                </span>
+                            </a>
+                        );
+                    })}
+                    <a
+                        href={LINUX_APPIMAGE_REQUIREMENTS_URL}
+                        role="menuitem"
+                        onClick={selectDesktopOption}
+                        className="block rounded-xl px-3 py-2 text-[11.5px] underline underline-offset-2"
+                        style={{ color: 'var(--muted)' }}
+                    >
+                        {PAGE_PROSE.downloadBadges.p12}
+                    </a>
+                </div>,
+                document.body,
+            )}
+        </div>
+    );
+
     return (
         <div className="flex flex-wrap items-center gap-2.5">
+            {desktopFirst && desktop}
             {storeBadges.map((badge) => (
                 <a
                     key={badge.label + badge.eyebrow}
@@ -401,145 +555,7 @@ export function DownloadBadges({ webApp = false }: { webApp?: boolean } = {}) {
                 ) : null}
             </div>
 
-            {/* Desktop split button + popover */}
-            <div ref={desktopWrapperRef} className="relative">
-                <div
-                    className="inline-flex items-stretch overflow-hidden rounded-2xl border"
-                    style={BADGE_STYLE}
-                >
-                    {mounted && !detectedPlatform ? (
-                        <button
-                            type="button"
-                            onClick={(event) => {
-                                desktopOpenerRef.current = event.currentTarget;
-                                setPopoverOpen(true);
-                            }}
-                            className={desktopClass}
-                            style={{ color: 'var(--fg)' }}
-                            aria-label={PAGE_PROSE.downloadBadges.p9}
-                            aria-expanded={popoverOpen}
-                            aria-haspopup="menu"
-                        >
-                            {desktopContent}
-                        </button>
-                    ) : (
-                        <a
-                            href={detectedPlatform?.href ?? DESKTOP_RELEASES_PAGE}
-                            rel="noreferrer"
-                            data-detected={detectedPlatform ? 'true' : undefined}
-                            className={desktopClass}
-                            style={{ color: 'var(--fg)' }}
-                            aria-label={detectedPlatform
-                                ? PAGE_PROSE.downloadBadges.p8.replace('{platform}', desktopLabel)
-                                : PAGE_PROSE.downloadBadges.p9}
-                        >
-                            {desktopContent}
-                        </a>
-                    )}
-
-                    <div
-                        className="my-2 w-px self-stretch"
-                        style={{ background: 'var(--card-border)' }}
-                        aria-hidden
-                    />
-
-                    <button
-                        onClick={(event) => {
-                            desktopOpenerRef.current = event.currentTarget;
-                            setPopoverOpen((prev) => !prev);
-                        }}
-                        className="grid place-items-center px-2.5 transition-opacity hover:opacity-80"
-                        style={{ color: 'var(--fg)' }}
-                        aria-label={PAGE_PROSE.downloadBadges.p1}
-                        aria-expanded={popoverOpen}
-                        aria-haspopup="menu"
-                    >
-                        <ChevronIcon open={popoverOpen} />
-                    </button>
-                </div>
-
-                {popoverOpen && createPortal(
-                    <div
-                        ref={popoverRef}
-                        role="menu"
-                        className="min-w-[260px] rounded-2xl border p-1.5"
-                        style={{
-                            position: 'fixed',
-                            left: popoverPos?.left ?? 0,
-                            top: popoverPos?.top ?? 0,
-                            visibility: popoverPos ? undefined : 'hidden',
-                            maxHeight: 'calc(100vh - 16px)',
-                            overflowY: 'auto',
-                            zIndex: 100,
-                            background: isDark ? 'rgba(15,15,18,0.92)' : 'rgba(252,250,245,0.96)',
-                            borderColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(10,10,11,0.08)',
-                            backdropFilter: 'blur(24px)',
-                            WebkitBackdropFilter: 'blur(24px)',
-                            boxShadow: isDark
-                                ? '0 24px 60px -10px rgba(0,0,0,0.6)'
-                                : '0 24px 60px -10px rgba(10,10,11,0.18)',
-                            transition: 'background-color 700ms ease, border-color 700ms ease, box-shadow 700ms ease',
-                        }}
-                    >
-                        {PLATFORM_OPTIONS.map((p) => {
-                            const isDetected = p === detectedPlatform;
-                            return (
-                                <a
-                                    key={p.id}
-                                    href={p.href}
-                                    rel="noreferrer"
-                                    onClick={selectDesktopOption}
-                                    role="menuitem"
-                                    className="flex items-center justify-between gap-3 rounded-xl px-3 py-2.5"
-                                    style={
-                                        isDetected
-                                            ? {
-                                                  background: isDark
-                                                      ? 'rgba(255,255,255,0.06)'
-                                                      : 'rgba(10,10,11,0.05)',
-                                              }
-                                            : undefined
-                                    }
-                                >
-                                    <span className="flex items-center gap-2">
-                                        <span
-                                            className="text-[14px] font-medium tracking-tight"
-                                            style={{ color: 'var(--fg)' }}
-                                        >
-                                            {p.label}
-                                        </span>
-                                        {isDetected && (
-                                            <span
-                                                className="rounded-full px-1.5 py-[1px] text-[9px] font-semibold uppercase tracking-[0.12em]"
-                                                style={{
-                                                    color: 'var(--bg)',
-                                                    background: 'var(--fg)',
-                                                }}
-                                            >{rich(PAGE_PROSE.downloadBadges.p2)}</span>
-                                        )}
-                                    </span>
-                                    <span
-                                        className="text-[11.5px] font-medium"
-                                        style={{ color: 'var(--muted)' }}
-                                    >
-                                        {p.sublabel}
-                                    </span>
-                                </a>
-                            );
-                        })}
-                        <a
-                            href={LINUX_APPIMAGE_REQUIREMENTS_URL}
-                            role="menuitem"
-                            onClick={selectDesktopOption}
-                            className="block rounded-xl px-3 py-2 text-[11.5px] underline underline-offset-2"
-                            style={{ color: 'var(--muted)' }}
-                        >
-                            {PAGE_PROSE.downloadBadges.p12}
-                        </a>
-                    </div>,
-                    document.body,
-                )}
-            </div>
+            {!desktopFirst && desktop}
 
             {/* Primary "open the web app" CTA shares the same wrap row so on
                 mobile it pairs next to the desktop badge (shorter labels make
@@ -549,11 +565,10 @@ export function DownloadBadges({ webApp = false }: { webApp?: boolean } = {}) {
                     href="https://cloud.happier.dev/"
                     target="_blank"
                     rel="noreferrer"
-                    className="group inline-flex items-center gap-2 self-stretch rounded-2xl px-5 text-[14px] font-semibold transition-transform hover:-translate-y-[1px]"
+                    className={`group inline-flex items-center gap-2 self-stretch rounded-2xl px-5 text-[14px] font-semibold transition-transform hover:-translate-y-[1px] ${desktopFirst ? 'border' : ''}`}
                     style={{
-                        background: 'var(--fg)',
-                        color: 'var(--bg)',
-                        boxShadow: isDark
+                        ...(desktopFirst ? BADGE_STYLE : { background: 'var(--fg)', color: 'var(--bg)' }),
+                        boxShadow: desktopFirst ? undefined : isDark
                             ? '0 20px 60px -20px rgba(255, 255, 255, 0.22)'
                             : '0 20px 60px -20px rgba(10, 10, 11, 0.35)',
                         transition: 'box-shadow 700ms ease',

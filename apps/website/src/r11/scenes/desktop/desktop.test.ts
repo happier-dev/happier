@@ -20,7 +20,7 @@ const mounted = (id: string) => {
 it('has every chapter a jump link or a saved link points to, and reads completely before a script runs', () => {
     const jumps = [...document.querySelectorAll<HTMLAnchorElement>('a[href^="#"]')].map((a) => a.getAttribute('href')!.slice(1));
     // Other pages and the docs link to these.
-    for (const id of [...jumps, 'windows', 'notch-settings', 'notch-yours', 'capture', 'themes', 'native']) expect(document.getElementById(id), id).not.toBeNull();
+    for (const id of [...jumps, 'windows', 'notch-settings', 'notch-yours', 'capture', 'themes', 'ask-for-a-look', 'native']) expect(document.getElementById(id), id).not.toBeNull();
     expect(document.querySelectorAll('h1')).toHaveLength(1);
     for (const text of ['MacBook notch', 'Side dock', 'Keep on top of full-screen apps', 'Also cover a 429 from Stripe', 'Restart', 'Ctrl+Shift+2', '2 frames pinned.', '18 built-in themes']) expect(document.body.textContent).toContain(text);
 });
@@ -58,4 +58,20 @@ it('asks the next question once the first is answered, and all of them again whe
     expect(opening.querySelector<HTMLElement>('.dk-ask')!.dataset.ask).toBe('scout');
     opening.querySelector<HTMLButtonElement>('.scn__again')!.click();
     expect(opening.querySelector<HTMLElement>('.dk-ask')!.dataset.ask).toBe('deploy');
+});
+
+it('puts a look on the whole app, and Undo brings back the one you had', () => {
+    vi.useFakeTimers();
+    const section = mounted('ask-for-a-look'), scene = section.querySelector<HTMLElement>('.ak')!;
+    const press = (name: string) => section.querySelector<HTMLButtonElement>(name)!.click();
+    press('[data-thing="egg"]');
+    expect(scene.dataset.look).toBe('egg');
+    press('[data-keep]');
+    press('[data-thing="wasp"]');
+    expect(section.querySelector('.ak__you')!.textContent).toContain('a wasp');
+    press('[data-undo]');
+    expect(scene.dataset.look).toBe('egg');
+    press('[data-undo]');
+    expect(scene.dataset.look).toBe('plain');
+    expect(section.querySelector<HTMLButtonElement>('[data-undo]')!.disabled).toBe(true);
 });

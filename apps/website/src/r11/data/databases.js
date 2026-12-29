@@ -8,6 +8,7 @@ import * as counter from '../scenes/databases/counter.js';
 import * as crowd from '../scenes/databases/crowd.js';
 import * as engines from '../scenes/databases/engines.js';
 import * as parrots from '../scenes/databases/parrots.js';
+import * as present from '../scenes/databases/present.js';
 import * as start from '../scenes/databases/start.js';
 import * as toaster from '../scenes/databases/toaster.js';
 import * as wipe from '../scenes/databases/wipe.js';
@@ -485,6 +486,21 @@ export default {
 
     {
       type: 'custom',
+      id: 'backup-vault',
+      title: 'We keep it for you.<br>We can’t look inside.',
+      lede: 'Backup Vault holds your backups away from your server, packed so that only your recovery phrase opens them. When the server is lost, they move into a new&nbsp;one.',
+      html: `${present.html}${facts([
+        ['What comes back', 'The databases and volumes you chose for an Environment, as they were when the last backup was made.'],
+        ['What doesn’t', 'Whatever was written after that. Your code comes from its repository, and a list tells you what isn’t backed up at all.'],
+        ['On the new server', 'Sign in to the same Account there, enter your phrase once in its terminal, choose the backup and restore it.'],
+        ['One thing to look after', 'Backups are encrypted on your own computer before they leave. If you lose the phrase and the computer that made them, nobody can restore them. <a href="/plans#addons">Backup Vault in Plans</a>'],
+      ])}`,
+      mount: present.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
       id: 'deploy-connect',
       title: 'Start one here.<br>Only your apps can reach it.',
       lede: 'Deploy a database on your own server or link a managed one, then connect it to your app over a private path.',
@@ -655,6 +671,10 @@ export default {
         [
           'How does internal networking between servers work without exposing database ports?',
           'Apps on the same server talk over Docker’s internal network. Across separate servers, Happier supports a joined Tailscale private network, locked to the private IP or Happier’s built-in Iroh forwarding for Linux Docker hosts, keeping your database completely off the public internet.',
+        ],
+        [
+          'Can Happier read what is in my Backup Vault?',
+          'No. Your computer encrypts each backup before it uploads it, and only your recovery phrase, or the computer that made the backups, can open them. The app reminds you to save the phrase until you say you have. If you lose both, nobody can restore those backups, and neither can we.',
         ],
         [
           'Can coding agents or Bots change my production database?',

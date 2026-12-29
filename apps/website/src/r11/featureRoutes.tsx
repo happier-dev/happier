@@ -382,7 +382,7 @@ const NEW_FEATURES: FeatureMeta[] = [
     },
     {
         slug: 'office-files',
-        title: 'Office files — edit Word, Excel & PowerPoint with agents | Happier',
+        title: 'Office files — Word, Excel & PowerPoint edits | Happier',
         description:
             'Open Word, Excel and PowerPoint files on any device, point at a place, say what should change, and keep or undo it. Everything else in the file stays.',
         ogTitle: 'Point at a cell, say it, and keep or undo the change',
@@ -444,7 +444,7 @@ const NEW_FEATURES: FeatureMeta[] = [
         slug: 'ci-releases',
         title: 'CI and releases — GitHub Actions & release notes | Happier',
         description:
-            'Follow GitHub Actions runs beside your sessions, hand a failed job to an agent, rerun only what failed, and write and publish the release, from your phone too.',
+            'Follow GitHub Actions runs beside your sessions, hand a failed job to an agent, rerun only what failed, and publish the release, from your phone too.',
         ogTitle: 'GitHub Actions and releases, beside your agents',
         ogDescription:
             'Runs, logs and artifacts in one place, a red job handed to an agent, and release notes from what shipped.',
@@ -454,7 +454,7 @@ const NEW_FEATURES: FeatureMeta[] = [
         slug: 'projects',
         title: 'Projects and worktrees — one place per repository | Happier',
         description:
-            'Give each repository one place for its code, changes, scripts, dev servers and sessions, a clean worktree for every agent, and one setup the whole team can use.',
+            'Give each repository one place for its code, changes, scripts, dev servers and sessions, a worktree for every agent, and one setup for the whole team.',
         ogTitle: 'One place for each repository, and a worktree for each agent',
         ogDescription:
             'Clone it and it runs: setup, scripts and dev servers in the project, and a separate copy of the code for each agent.',

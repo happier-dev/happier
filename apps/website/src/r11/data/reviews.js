@@ -202,6 +202,7 @@ export default {
         ['Wherever you are', 'It works the same on iOS, Android and desktop.'],
         ['Notes stay with their line', 'Even when the code around it moves.'],
         ['Long change?', 'Mark files as Viewed and carry on later.'],
+        ['GitHub threads, one by one', 'Open threads from a pull request stand beside the findings. Have it fixed, leave it, or reply.'],
       ])}</article>`,
       mount: notes.mount,
     },

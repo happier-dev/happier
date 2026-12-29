@@ -10,7 +10,7 @@ it('has every chapter a jump link or a saved link points to', () => {
     const jumps = [...document.querySelectorAll<HTMLAnchorElement>('a[href^="#"]')].map((a) => a.getAttribute('href')!.slice(1));
     expect(jumps.length).toBeGreaterThan(10);
     // Other pages and the docs link to these.
-    for (const id of [...jumps, 'data-views', 'saved-queries', 'deploy-selfhosted', 'private-networking', 'restic-backups', 'restore-drills', 'topology']) expect(document.getElementById(id), id).not.toBeNull();
+    for (const id of [...jumps, 'data-views', 'saved-queries', 'deploy-selfhosted', 'private-networking', 'restic-backups', 'restore-drills', 'backup-vault', 'topology']) expect(document.getElementById(id), id).not.toBeNull();
 });
 
 it('reads completely before a script runs', () => {
@@ -34,4 +34,18 @@ it('opens the glass only for whoever that database lets through', () => {
     // No approval on the laptop, yet a Bot still can't do more than the person it works for.
     pick('Your laptop');
     expect(said()).toEqual({ Priya: 'Can edit', 'Claude Code': 'Can edit', Jonas: 'Read only', 'Release captain': 'Read only' });
+});
+
+it('opens the backup with your phrase, and nobody can without it', async () => {
+    vi.stubGlobal('IntersectionObserver', class { observe() {} });
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, addListener() {} }));
+    vi.resetModules();
+    const { mount } = await import('./present.js');
+    document.body.innerHTML = renderEditorialHtml('databases', databases);
+    const section = document.getElementById('backup-vault')!, back = () => section.querySelectorAll('.bv__new li[data-in]').length;
+    mount(section);
+    expect(back()).toBe(4);
+    [...section.querySelectorAll('button')].find((b) => b.textContent === 'I’ve lost the phrase')!.click();
+    expect(back()).toBe(0);
+    expect(section.querySelector('.bv__t span')!.textContent).toContain('Nobody can open it then.');
 });

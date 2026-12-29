@@ -271,7 +271,7 @@ export default {
       id: 'dictation-or-voice',
       label: 'What Dictation and a Voice conversation each do',
       html: facts([
-        ['Dictation', 'The composer microphone writes editable text into your draft and never presses Send for you. It works with Voice conversations off, has its own speech engine and language, and lets you retry if a recording fails.'],
+        ['Dictation', 'The composer microphone writes editable text into your draft and never presses Send for you. <a href="/use-cases/without-typing">A whole day without the keyboard</a>. It works with Voice conversations off, has its own speech engine and language, and lets you retry if a recording fails.'],
         ['Read aloud', 'Dictation and Read aloud are separate tools from the voice agent. Read aloud plays replies without opening the mic.'],
         ['Voice conversation', 'Tap the Voice mark beside Send and just talk. Voice answers out loud and acts on real sessions. Mute and End are separate, and the turns are kept in the session or History.'],
       ]),

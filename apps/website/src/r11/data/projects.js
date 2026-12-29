@@ -34,7 +34,7 @@ export default {
       title: 'Everything about a project<br>at one window.',
       lede: 'What changed? Does it run? What is live? Open the project and look, instead of asking the terminal, the editor and three browser tabs.',
       ...scene(windows, [
-        ['Without an agent', 'Read the code, stage lines, commit and open a terminal. Start a <a href="/features/sessions">session</a> when you need one.'],
+        ['Without an agent', 'Read the code, stage lines, commit and open a terminal. Start a <a href="/features/sessions">session</a> when you need one. <a href="/use-cases/inherited-project">Take over a project nobody can explain</a>.'],
         ['As you left it', 'Your tabs, panels, drafts and the copy you were working in are there when you come back.'],
         ['An overview of your own', 'Branch, changes, scripts, sessions and the README as widgets. Arrange them, or make a second dashboard and share it.'],
         ['On your phone, too', 'Each page gets the whole screen, for the same project and the same copy of the code.'],

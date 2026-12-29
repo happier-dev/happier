@@ -5,7 +5,7 @@
 // Environment, browser and server ingest with a cookieless visitor hash that changes every day, live over the last 30 minutes, trends with
 // deploy markers from deployment receipts, breakdowns that filter, named funnels, and the live release compared with the one before it on
 // equal windows. SQLite by default, one ClickHouse node if you like.
-// Not claimed on purpose: experiments, feature flags, session replays, recognising somebody on another day without your own actorId.
+// Experiments and feature flags have pages of their own (ab-testing.js, feature-flags.js). Not claimed on purpose: session replays, recognising somebody on another day without your own actorId.
 import { agentData, investigate, mountInvestigate, mountWeek, week } from '../scenes/insights/app.js';
 import * as gym from '../scenes/insights/gym.js';
 import * as paper from '../scenes/insights/paper.js';
@@ -92,7 +92,7 @@ export default {
         ['The biggest shifts', '<code>checkout_started</code> −22%, <code>/checkout</code> −14%, both in the 14 min since v1.4.2.'],
         ['What went live', '4 commits, 11 files. <code>8a3f9c1</code> Validate postcodes on the address step, <code>2be41d0</code> Move delivery dates under the plan picker, <code>c91e7a2</code> Cache the shipping estimate, <code>5d03f88</code> Update the cold brew photography.'],
         ['The commit diff', 'Open it when both releases came from the same repository and you have a checkout.'],
-      ]) + more(['/features/growth', 'What a release did to your search results']),
+      ]) + more(['/features/ab-testing', 'Not sure it helped? Show both at once'], ['/features/growth', 'What a release did to your search results']),
       mount: posts.mount,
       bleed: true,
     },
@@ -105,8 +105,8 @@ export default {
       html: `<div class="ins-ask">${investigate}</div>${facts([
         ['Nothing to copy into a chat', 'The windows before and after, the release receipt, the event shifts, the commits and the <a href="/features/telemetry">Telemetry</a> errors come attached.'],
         ['The same numbers you see', 'Agents read them through the same Actions as you.'],
-        ['An alert that starts it', 'Try it on past data before you switch it on. Or send a snapshot on a schedule or when a number moves.'],
-        ['You decide what goes live', 'Any code change, rollback or deploy waits for your review and approval.'],
+        ['An alert that starts it', 'Try it on past data before you switch it on. Or send a snapshot on a schedule. <a href="/features/tell-me-when#look-back">See when it would have told you</a>.'],
+        ['You decide what goes live', 'Any code change, rollback or deploy waits for your review and approval. <a href="/features/feature-flags">Or switch only the new part off</a>.'],
       ])}`,
       mount: mountInvestigate,
     },

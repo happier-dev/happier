@@ -102,7 +102,7 @@ export default {
         ['People, groups, a share', 'Pick yourself, one customer by name, a plan or a group your app knows, a share of your visitors, or everybody.'],
         ['Test and Production apart', 'Each has its own switch and its own rules. Copy one to the other, and you see the difference first.'],
         ['You say when', 'Each step waits for your press. Or let it go on by itself, once the checks you chose have had good, complete numbers for this very step.'],
-      ])}${more(['/features/ab-testing', 'Compare two versions with an A/B test'])}`,
+      ])}${more(['/features/ab-testing', 'Compare two versions with an A/B test'], ['/use-cases/release-to-a-few-first', 'First you, then a few, then everybody'])}`,
       mount: pond.mount,
       bleed: true,
     },

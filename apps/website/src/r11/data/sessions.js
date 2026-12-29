@@ -1285,6 +1285,7 @@ export default {
         { icon: 'team', href: '/features/teams', title: 'Share a live session', text: 'Can view, Can steer or Admin for teammates, and read-only links for anyone.' },
         { icon: 'key', href: '/features/machines#places', title: 'Temporary computer', text: 'Run one session on a teammate’s computer after they approve it; it ends with the session.' },
         { icon: 'terminal', href: '/features/terminal', title: 'Claude’s own terminal, shared', text: 'Drive the real Claude Code terminal from the app and your keyboard at the same time.' },
+        { icon: 'heart', href: '/features/little-things#words', title: 'Noodling, moseying, reticulating', text: 'A busy session can say what it feels like. 87 words, or simply “working”.' },
         { icon: 'search', href: '/features/search', title: 'Find any turn', text: 'Jump through a long transcript, pin messages, and search every session and message.' },
         { icon: 'voice', href: '/features/voice', title: 'Talk to a session', text: 'Dictate the next instruction or hear a spoken brief of what changed.' },
       ],
@@ -1321,7 +1322,7 @@ export default {
         ],
         [
           'Does stopping a process end the session?',
-          'No. You can stop one process, or everything it started, and the session stays open. Happier asks before it stops anything. The reading covers sessions on your own computers; one that runs in a vendor’s cloud shows that it doesn’t apply.',
+          'No. You can stop one process, or everything it started, and the session stays open. Happier asks before it stops anything. The reading covers sessions on your own computers; one that runs in <a href="/features/agents#maker-clouds">a vendor’s cloud</a> shows that it doesn’t apply.',
         ],
         [
           'Can I put a session away and get it back later?',

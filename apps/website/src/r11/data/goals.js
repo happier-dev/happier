@@ -91,7 +91,7 @@ export default {
         ['Every try is counted the same way', 'The same page, the same data, the same computer, several times. Then a difference means something.'],
         ['The best one is always kept', 'The next try starts from it. A bad try costs a try, never your progress.'],
         ['It remembers what didn’t work', 'Each round gets a list of what was tried and what it taught, so nobody tries the bigger stone twice.'],
-        ['You can say something in between', '“Leave the photos alone.” Write it in the session, and the next try knows.'],
+        ['You can say something in between', '“Leave the photos alone.” Write it in the session, and the next try knows. <a href="/use-cases/overnight-research">Follow one night, twelve tries</a>.'],
       ]),
       id: 'experiments',
       title: 'Go to sleep.<br>It keeps trying.',

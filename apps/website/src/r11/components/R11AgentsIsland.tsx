@@ -11,6 +11,7 @@ const SCENES: Record<string, () => Promise<{ mount: (host: Element) => unknown }
     'vs-corridor': () => import('../scenes/vs/corridor.js'),
     'vs-landline': () => import('../scenes/vs/landline.js'),
     'vs-jacket': () => import('../scenes/vs/jacket.js'),
+    'download-puddles': () => import('../scenes/download/puddles.js'),
 };
 
 /**
@@ -38,7 +39,7 @@ export function R11AgentsIsland() {
 
         armCopy(root);
 
-        // The live scenes of /agents and its guides (scenes/agent-class) and of the comparison pages (scenes/vs); everything they show is already in the page.
+        // The live scenes of /agents and its guides (scenes/agent-class) of the comparison pages (scenes/vs) and of /download; everything they show is already in the page.
         root.querySelectorAll<HTMLElement>('[data-scene]').forEach((host) => void SCENES[host.dataset.scene!]?.().then((m) => m.mount(host)));
 
         // A use case's #journey: the shared walkthrough (editorialRenderer walkHTML), armed by the step rail's owner.

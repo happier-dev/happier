@@ -615,7 +615,7 @@ export default {
       title: 'Green outside.<br>Green inside.',
       lede: 'Workflows start in CI and run on your machine. CI only goes green when the run really succeeded. Cut one open.',
       html: `${avocado.html}${facts([
-        ['One command in any CI job', 'Commit a workflow to your repository, then start it from CI. It runs on the machine you name, step by step with the agents you chose.'],
+        ['One command in any CI job', 'Commit a workflow to your repository, then start it from CI. It runs on the machine you name, step by step with the agents you chose. <a href="/features/ci-releases">Read GitHub’s own runs in Happier</a>.'],
         ['Retry-safe', 'The same run id rejoins the same run after a dropped connection.'],
         ['Clear waiting', 'Needs-attention, paused and failed never count as passed.'],
         ['Watch it live', 'Every step and its conversation open in Workflows. <a href="/features/workflows">Workflows</a>'],

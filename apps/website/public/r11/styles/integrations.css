@@ -45,7 +45,7 @@
   .ig-list { grid-template-columns: minmax(0, 1fr); }
   .ig-group { gap: 18px; margin-top: 56px; }
   .ig-list a { padding: 11px 0 12px; }
-  .ig-body { padding-top: 28px; }
+  .ig-body { padding-top: 22px; }
   /* One line of names that scrolls sideways, so the first group shows on the first screen. */
   .ig-find { gap: 14px; }
   .ig-jump { flex-wrap: nowrap; justify-content: flex-start; gap: 20px; width: calc(100% + 2 * var(--gutter)); margin-inline: calc(-1 * var(--gutter)); padding-inline: var(--gutter); overflow-x: auto; scrollbar-width: none; }
@@ -56,3 +56,26 @@
   .ig-more span { display: block; padding: 13px 0 13px 42px; font-size: 15px; font-weight: 500; color: var(--fg); }
   .ig-more input:focus-visible + span { outline: 2px solid var(--fg); outline-offset: 2px; border-radius: 8px; }
 }
+
+/* The choir (src/r11/scenes/integrations/choir.js): four rows on wooden risers, wider than the screen; the stage moves to whoever sings. */
+.ch { --pw: clamp(62px, 4.4vw, 82px); --hall: #1d2f4d; --wood: #a8703f; --wood-2: #7d4f2c; position: relative; margin-top: clamp(28px, 2.2vw, 38px); background: var(--hall); contain: content; overflow: hidden; touch-action: pan-y; }
+:root[data-theme="light"] .ch { --hall: #b9d6e6; --wood: #d09a62; --wood-2: #b17c48; }
+.ch__all { position: relative; left: 50%; width: calc(var(--cols) * var(--pw) + var(--pw)); height: calc(var(--pw) * 4.95); margin-left: calc((var(--cols) + 1) * var(--pw) / -2); transition: transform .9s cubic-bezier(.4, 0, .2, 1); }
+.ch ul { margin: 0; padding: 0; list-style: none; }
+.ch li { position: absolute; z-index: calc(9 - var(--r)); left: calc((var(--c) + .5 * (var(--r) - 2 * round(down, var(--r) / 2, 1))) * var(--pw)); bottom: calc(var(--r) * var(--pw) * .92 + 14px); width: var(--pw); height: calc(var(--pw) * 1.36); cursor: pointer; }
+.ch i, .ch u { display: block; position: absolute; font-style: normal; text-decoration: none; }
+.ch__h { left: 16%; top: 0; width: 68%; height: 50%; border-radius: 30%; background: #fdf6e8; color: #1d1a22; transform-origin: 50% 100%; transition: transform .25s; }
+.ch__h svg { position: absolute; left: 28%; top: 13%; width: 44%; height: 46%; overflow: visible; fill: currentColor; } .ch__h b { position: absolute; left: 28%; top: 30%; width: 10%; height: 14%; border-radius: 50%; background: #1d1a22; } .ch__h b + b { left: 62%; }
+.ch__h u { left: 41%; bottom: 14%; width: 18%; height: 4px; border-radius: 4px; background: #5a1f28; }
+.ch__b { left: 9%; top: 46%; width: 82%; height: 70%; border-radius: 34% 34% 0 0; background: var(--robe); } .ch__b::before { content: ""; position: absolute; left: 24%; top: 34%; width: 52%; height: 27%; background: linear-gradient(90deg, #fff 48%, #cfd6dc 48% 52%, #fff 52%); border-radius: 2px; } .ch__b::after { content: ""; position: absolute; left: 36%; top: 0; border: solid transparent; border-width: 0 calc(var(--pw) * .115); border-top: calc(var(--pw) * .16) solid #fff; }
+.ch__steps i { left: -100vw; right: -100vw; bottom: calc((var(--r) - 1) * var(--pw) * .92 + 14px + var(--pw) * .92); z-index: calc(9 - var(--r)); height: calc(var(--pw) * .24); background: var(--wood); box-shadow: inset 0 -5px var(--wood-2); translate: 0 100%; }
+.ch li[data-on] .ch__h u { height: 28%; bottom: 7%; transform-origin: 50% 50%; animation: ch-aah .5s var(--d) ease-in-out infinite alternate; } .ch li[data-on] .ch__h { animation: ch-sway 1.1s calc(var(--d) * -1) ease-in-out infinite alternate; } .ch li[data-on]::after { content: "♪"; position: absolute; left: 68%; top: -14%; font-size: calc(var(--pw) * .3); color: #ffe08a; animation: ch-note 1.7s var(--d) ease-out infinite both; } :root[data-theme="light"] .ch li[data-on]::after { color: #7d2f35; }
+.ch__baton { position: absolute; z-index: 12; left: -4px; top: -4px; width: 96px; height: 96px; opacity: 0; pointer-events: none; transition: transform .8s cubic-bezier(.4, 0, .2, 1), opacity .3s; } .ch__baton[data-in] { opacity: 1; } .ch[data-hand] .ch__baton { transition: opacity .3s; } .ch[data-hand] .ch__all { cursor: none; } .ch[data-hand] li { cursor: none; }
+.ch__say { position: relative; z-index: 13; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 8px 20px; min-height: 84px; margin: 0; padding: 16px var(--gutter); background: var(--bg); font-size: 17px; } .ch__say a { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 2px 14px; min-height: 44px; } .ch__say b { font-size: 21px; font-weight: 500; letter-spacing: -.025em; } .ch__say span { color: var(--fg-2); }
+.ch__say button { min-height: 44px; padding: 0 16px; border: 0; border-radius: 22px; background: var(--fill-2); color: var(--fg-2); font: 500 14.5px/1 var(--sans); cursor: pointer; } .ch__say button[aria-pressed="true"] { background: var(--fg); color: var(--bg); }
+.ig-body { padding-top: 34px; }
+@media (max-width: 760px) { .ch__say { min-height: 128px; align-content: center; } .ch__say a { text-align: center; } }
+@media (prefers-reduced-motion: reduce) { .ch *, .ch li::after { animation: none !important; transition: none !important; } }
+@keyframes ch-aah { from { transform: scaleY(.5); } to { transform: scaleY(1.08); } }
+@keyframes ch-sway { from { transform: rotate(-5deg); } to { transform: rotate(5deg); } }
+@keyframes ch-note { 0% { opacity: 0; transform: translate(0, 10px) scale(.7); } 25% { opacity: 1; } 100% { opacity: 0; transform: translate(16px, -34px) rotate(16deg); } }

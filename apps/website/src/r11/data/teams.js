@@ -166,7 +166,7 @@ export default {
       html: `${cats.html}${facts([
         ['Four follow levels', 'Everything interrupts whenever something happens. Important, only when something needs attention, fails or stalls. Quiet waits in the Inbox. Not following hears nothing.'],
         ['Sharing signs nobody up', 'Shared sessions start at Not following. Following never changes who can open the session.'],
-        ['Post one update', 'Next to Send and Ask, Post update tells everyone following, each at their own level.'],
+        ['Post one update', 'Next to Send and Ask, Post update tells everyone following, each at their own level. <a href="/use-cases/across-time-zones">Lisbon stops, Singapore goes on</a>.'],
         ['Sessions follow, too', 'A lead session in the same Home can follow another and gets its updates on the next turn, without inheriting extra access or keys. <a href="/features/agents#orchestrate">See orchestrator sessions</a>'],
       ])}`,
       mount: cats.mount,

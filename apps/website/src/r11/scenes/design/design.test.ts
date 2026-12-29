@@ -20,7 +20,7 @@ const mounted = (id: string) => {
 const press = (root: Element, selector: string) => root.querySelector<HTMLButtonElement>(selector)!.click();
 
 it('has every chapter a saved link points to, and reads completely before a script runs', () => {
-    for (const id of ['canvas', 'one-canvas', 'side-chat-canvas', 'design-system', 'breakpoints', 'variants', 'export', 'insert-assets', 'media-and-assets', 'reviews', 'community-sharing', 'figma', 'figma-import', 'faq']) expect(document.getElementById(id), id).not.toBeNull();
+    for (const id of ['canvas', 'one-canvas', 'side-chat-canvas', 'design-system', 'breakpoints', 'variants', 'export', 'insert-assets', 'media-and-assets', 'reviews', 'in-the-repo', 'community-sharing', 'figma', 'figma-import', 'faq']) expect(document.getElementById(id), id).not.toBeNull();
     expect(document.querySelectorAll('h1')).toHaveLength(1);
     for (const text of ['A poster for a night swim', 'separate Judge', 'DESIGN.md', '834 × 1194', '1080 × 1350', 'CC BY 4.0', 'Remove background', 'SwimPoster.tsx', 'Duplicate to my Works', '184']) expect(document.body.textContent).toContain(text);
 });
@@ -76,4 +76,12 @@ it('turns a listing into your own copy that can be renamed', () => {
     press(section, '[data-dzp-use]');
     expect(section.textContent).toContain('In your Works · editable copy');
     expect(section.querySelector<HTMLElement>('[data-dzp-hl]')!.contentEditable).toBe('true');
+});
+
+it('shows the design and the code of one pull request, and who changed which', () => {
+    const section = mounted('in-the-repo');
+    expect(section.textContent).toContain('.happier/designs/burger/');
+    press(section, '.dbu__k button:nth-child(3)');
+    expect(section.querySelector('.dbu__b span')!.textContent).toBe('No onions on mine.');
+    expect(section.querySelector('.dbu__pr span')!.textContent).toBe('Open');
 });

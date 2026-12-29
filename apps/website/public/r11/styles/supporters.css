@@ -11,9 +11,9 @@
 .linked[data-tone="live"]::before { background: var(--live); }
 .linked[data-tone="attention"]::before { background: var(--attention); }
 .linked { display: flex; align-items: center; gap: 10px; margin-bottom: 18px; padding: 10px 14px; border-radius: var(--r-2); background: var(--fill); box-shadow: 0 0 0 1px var(--line) inset; font-size: 14.5px; color: var(--fg-2); text-wrap: pretty; }
-.entry-turn .pass { animation: passTurn 1s var(--ease-out) both; }
+.entry-turn .own { animation: passTurn 1s var(--ease-out) both; }
 @keyframes passTurn { from { transform: rotateY(-78deg) translateZ(-30px); opacity: 0; } 40% { opacity: 1; } }
-@media (prefers-reduced-motion: reduce) { .entry-turn .pass { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .entry-turn .own { animation: none; } }
 @media (max-width: 900px) { .shero, .shero--entry { grid-template-columns: minmax(0, 1fr); } .wp { order: 2; } }
 @media (max-width: 560px) { .entry { flex-direction: column; align-items: flex-start; } }
 
@@ -47,8 +47,6 @@
 .w-none { padding: 28px; text-align: center; color: var(--fg-2); }
 
 .thanks > * { min-width: 0; }
-.passes { overflow-x: clip; overflow-y: visible; }
-.thanks { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: clamp(32px, 5vw, 72px); align-items: center; }
 .perks { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 clamp(20px, 3vw, 40px); }
 .perks li { padding: 18px 0; border-top: 1px solid var(--line); min-width: 0; }
 .perks h3 { font-size: 16px; display: flex; align-items: center; gap: 8px; }
@@ -57,12 +55,7 @@
 .perk-no { font-size: 30px; line-height: 1; letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
 .perk-readme { font: 400 12.5px/1.2 var(--mono); color: var(--fg-3); }
 .fine { margin: 14px 0 0; font-size: 13.5px; line-height: 1.55; color: var(--fg-3); max-width: 66ch; text-wrap: pretty; }
-.passes { position: relative; display: flex; justify-content: center; align-items: center; min-height: 440px; }
-.passes .tilt { position: relative; z-index: 1; }
-.passes .tilt + .tilt { position: absolute; z-index: 0; transform: translate(34%, 5%) rotate(7deg) scale(.86); opacity: .98; }
-.passes .tilt:first-child { transform: translateX(-13%) rotate(-3deg); }
-@media (max-width: 900px) { .thanks { grid-template-columns: minmax(0, 1fr); } .passes { min-height: 420px; } }
-@media (max-width: 560px) { .perks { grid-template-columns: minmax(0, 1fr); } .passes { min-height: 380px; } .passes .tilt + .tilt { transform: translate(24%, 5%) rotate(7deg) scale(.82); } }
+@media (max-width: 560px) { .perks { grid-template-columns: minmax(0, 1fr); } }
 
 /* /thanks: one short task, the code and the way back into the app. */
 .thanks-page { min-height: 62svh; }

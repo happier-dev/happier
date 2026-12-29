@@ -109,7 +109,7 @@ export default {
       title: 'It says who won.<br>Or that it can’t know.',
       lede: 'One plain sentence at the end, with the people behind it. The same 5 and 3 in 100 can be a winner or nothing at all.',
       html: app.resultHTML + facts([
-        ['One calculation for everybody', 'You, your team and your agents read the same result. No agent does its own arithmetic.'],
+        ['One calculation for everybody', 'You, your team and your agents read the same result. No agent does its own arithmetic. <a href="/use-cases/let-visitors-decide">Follow a team that can’t agree</a>.'],
         ['One goal decides', 'Follow as many others as you like. They are marked as something to look at, because among twenty numbers one soon looks good by luck.'],
         ['A broken version can’t hide', 'Visitors who were given B and couldn’t see it still count for B. If that happens often, there is no winner, and it says why.'],
         ['Did they arrive as planned?', 'If you set half and half and got something clearly different, something is wrong. It says so instead of naming a winner.'],

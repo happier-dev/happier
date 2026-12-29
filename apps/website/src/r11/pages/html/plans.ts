@@ -27,6 +27,8 @@ import {
     type CloudPlanColumn,
 } from '../../data/cloudPlans';
 import { ALPHA_MODE, ZERO_TWO } from '../../engines/alpha-shim.js';
+import { html as beachHTML } from '../../scenes/plans/beach.js';
+import { html as keepHTML } from '../../scenes/plans/keep.js';
 import { FINANCES_PUBLISHED } from '../../engines/publicFinances.js';
 
 const WEB_PLAN_URL = 'https://cloud.happier.dev/settings/plan';
@@ -262,6 +264,8 @@ export function renderPlans(
     }).join('');
 
     const facts = planFacts(analytics, copy, locale);
+    // The two live scenes speak English only; every other language keeps the page as it was.
+    const scene = (name: string, html: string) => (locale === 'en' ? `<div data-plans-scene="${name}">${html}</div>` : '');
     const ladder = `${labels(facts)}${CLOUD_PLAN_COLUMNS.map((c) => column(c, facts)).join('')}`;
     return `
   <div class="wrap plainhero plainhero--center" data-sky="dawn" data-quiet>
@@ -269,6 +273,7 @@ export function renderPlans(
     <p class="lede">${esc(substitute(copy.setYourOwnLimitsOn, { teamSeats: teamSeatCopy }))}</p>
     <p class="lede plainhero__note"><span>${esc(copy.mitLicensedWithNoLock)}</span> <span>${esc(copy.builtInSwitzerlandHappierCloud)}</span></p>
   </div>
+  ${scene('beach', beachHTML)}
 
   <section class="wrap plans" data-sky="calm" aria-label="${esc(copy.plans)}">
     <div class="plansheet sheet" data-plansheet>
@@ -319,6 +324,7 @@ export function renderPlans(
         </ul>
       </div>
     </div>
+    ${scene('keep', keepHTML)}
   </div></section>
 
   <section class="s" id="runs-for-you" data-sky="dawn" aria-labelledby="runs-h"><div class="page">

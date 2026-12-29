@@ -74,7 +74,7 @@ const PAGES = {
   'little-things':      { palette: 'orchid', sky: 'warm', brief: 'Small pleasures of the App (all-features-1229/SOURCE.md)', related: ['desktop', 'mobile', 'sessions'] },
   // Featured doors
   'software-factory':  { label: 'Software factory', hint: 'From an issue to production, with a say at every step', icon: 'factory', palette: 'daybreak', sky: 'dawn', brief: `${A} § Software factory`, related: ['issues', 'workflows', 'reviews', 'deployments'] },
-  why:                 { label: 'Why Happier', hint: 'Ten reasons people switch, and stay', icon: 'heart', palette: 'sand', sky: 'warm', href: '/why' },
+  why:                 { label: 'Why Happier', hint: '20 reasons people switch and stay', icon: 'heart', palette: 'sand', sky: 'warm', href: '/why' },
 };
 
 /** Every page's identity: its catalog entry (label, hint, icon) plus its art and briefs. Featured doors carry their own. */

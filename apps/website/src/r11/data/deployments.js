@@ -7,6 +7,7 @@ import { facts } from '../scenes/markup.js';
 import * as cloud from '../scenes/deployments/cloud.js';
 import * as data from '../scenes/deployments/data.js';
 import * as describe from '../scenes/deployments/describe.js';
+import * as field from '../scenes/deployments/field.js';
 import * as job from '../scenes/deployments/job.js';
 import * as kit from '../scenes/deployments/kit.js';
 import * as launch from '../scenes/deployments/launch.js';
@@ -277,6 +278,21 @@ export default {
 
     {
       type: 'custom',
+      id: 'copies',
+      title: 'When it gets busy,<br>there’s more of it.',
+      lede: 'Run several copies of your app side by side. Happier adds some when there is a rush and takes them away afterwards, between two numbers you&nbsp;set.',
+      html: `${field.html}${facts([
+        ['A range, or always the same', 'On your own servers, each one decides within your two numbers by how hard its processor works. Or set one fixed number.'],
+        ['You see what happened', 'How many copies are running, and when that changed.'],
+        ['For apps, not for databases', 'A website or an API can run many times over. Whatever keeps the data stays one.'],
+        ['Be back soon', 'One switch puts a maintenance page on your app’s own addresses, and takes it off again.'],
+      ])}<p class="ed-more"><a href="/features/feature-flags">Show something to a few visitors first <span aria-hidden="true">→</span></a></p>`,
+      mount: field.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
       id: 'ops-tabs',
       title: 'And the parts nobody likes setting up.',
       lede: 'Your own address with HTTPS, secrets agents never read, backups you can restore, and an agent that writes the deploy setup for you.',
@@ -340,6 +356,8 @@ export default {
         { icon: 'cloud', href: '#multi-target', title: 'Your servers, Vercel, Cloudflare and Railway', text: 'Docker Compose, single images and hosted platforms, all managed the same way.' },
         { icon: 'apps', href: '#multi-target', title: 'Six tabs for every environment', text: 'Overview, history, variables, domains, permissions and settings, with a receipt for every deploy.' },
         { icon: 'server', href: '#multi-target', title: 'One app on several servers', text: 'Pick the servers. Health and rollback are tracked for each of them.' },
+        { icon: 'pulse', href: '#copies', title: 'More copies in a rush', text: 'Several copies of one app, a fixed number or a range you set, by how busy each server is.' },
+        { icon: 'check', href: '#copies', title: 'Maintenance page', text: 'Tell visitors you’ll be back soon, on all addresses of an app on your own servers, with one switch.' },
         { icon: 'branch', href: '#previews-rollback', title: 'Pull request previews', text: 'Previews on your own server clean up after themselves. Vercel and Cloudflare Pages previews open from their pull request.' },
         { icon: 'check', href: '#previews-rollback', title: 'Promote and roll back', text: 'Move a tested staging build to production, or return to any release you kept.' },
         { icon: 'cube', href: '#app-catalog', title: 'Self-hosted app catalog', text: 'PostgreSQL, Redis, MongoDB, Coder, and community templates from Coolify and Dokploy, on any VPS.' },

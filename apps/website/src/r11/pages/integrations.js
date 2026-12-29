@@ -3,8 +3,13 @@ import { paintMarks } from '../engines/marks-r11.js';
 import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
 import { onTheme, theme } from '../engines/runtime.ts';
 
+import { mount } from '../scenes/integrations/choir.js';
+
 const root = document.querySelector('[data-ig]');
 const groups = [...root.querySelectorAll('[data-ig-group]')];
+
+/* ── The choir above: it sings what you point at in the list of kinds, and what you type. ── */
+const choir = mount(document.querySelector('[data-choir]'), Object.fromEntries(groups.map((g) => { const all = [...g.querySelectorAll('[data-ig-item] b')].map((b) => b.textContent); return [g.id, { name: g.dataset.igGroup, names: `${all.slice(0, 5).join(', ')}${all.length > 5 ? ` and ${all.length - 5} more` : ''}` }]; })));
 
 /* ── Marks: a group is painted once when near, and again when the theme changes. ── */
 const near = new Set();
@@ -49,6 +54,7 @@ const filter = () => {
     group.hidden = !hits;
     found += hits;
   });
+  choir.find(words.length ? new Set(rows.flatMap(({ items }) => items.filter(({ el }) => !el.hidden).map(({ el }) => el.querySelector('b').textContent))) : null);
   jump.toggleAttribute('data-off', words.length > 0);
   root.toggleAttribute('data-filtered', words.length > 0);
   none.hidden = found > 0;
@@ -62,3 +68,5 @@ field.addEventListener('keydown', (e) => {
   filter();
 });
 if (field.value) filter();
+
+jump.querySelectorAll('a').forEach((a) => { const id = a.hash.slice(1); a.addEventListener('pointerenter', () => choir.section(id)); a.addEventListener('focus', () => choir.section(id)); a.addEventListener('pointerleave', () => choir.rest()); });

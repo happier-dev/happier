@@ -432,3 +432,54 @@
 @media (max-width: 380px) {
 .ed--databases .dbm__tr--head { font-size: 10.5px; }
 }
+
+/* ── Backup Vault: the present ── */
+.ed--databases #backup-vault { --wall: #f4bcc8; --dot: rgba(255, 255, 255, .5); --table: #c5607a; --edge: #9c405a; --fg: #35101c; --fg-2: rgba(53, 16, 28, .86); --fg-3: rgba(53, 16, 28, .8); --line: rgba(53, 16, 28, .22); --line-2: rgba(53, 16, 28, .4); --fill: rgba(255, 255, 255, .4); --fill-2: #fff; overflow: clip; margin-top: clamp(104px, 12.5vw, 184px); padding: clamp(76px, 7vw, 112px) 0 clamp(56px, 5vw, 80px); color: var(--fg); background: var(--wall); }
+:root:not([data-theme="light"]) .ed--databases #backup-vault { --wall: #47192a; --dot: rgba(255, 255, 255, .05); --table: #7a2f47; --edge: #5a1f33; --fg: #fff; --fg-2: rgba(255, 255, 255, .86); --fg-3: rgba(255, 255, 255, .8); --line: rgba(255, 255, 255, .2); --line-2: rgba(255, 255, 255, .4); --fill: rgba(255, 255, 255, .12); --fill-2: rgba(255, 255, 255, .24); }
+.ed--databases #backup-vault .ed-head { margin-bottom: 0; }
+.ed--databases :where(.bv) :where(p, ul) { list-style: none; margin: 0; padding: 0; } .ed--databases :where(.bv) i { font-style: normal; }
+.ed--databases .bv__s { position: relative; display: grid; grid-template-columns: 200px minmax(0, 1fr) 420px; align-items: end; width: min(1160px, 100% - 2 * var(--gutter)); height: 400px; margin: 0 auto; padding-bottom: 44px; box-sizing: border-box; }
+.ed--databases .bv__s::before { content: ""; position: absolute; inset: auto -100vw 0; height: 96px; background: var(--table); border-top: 8px solid var(--edge); }
+.ed--databases .bv__s::after { content: ""; position: absolute; z-index: 0; inset: 0 -100vw 104px; background: radial-gradient(circle, var(--dot) 0 7px, transparent 7.5px) 0 0 / 96px 96px, radial-gradient(circle, var(--dot) 0 7px, transparent 7.5px) 48px 48px / 96px 96px; -webkit-mask: linear-gradient(transparent, #000 40%); mask: linear-gradient(transparent, #000 40%); }
+.ed--databases .bv__s > * { position: relative; z-index: 1; }
+.ed--databases .bv__srv { width: 200px; padding: 14px; border-radius: 14px; background: #2c3140; box-shadow: inset 0 -8px 0 #1d212d, 0 14px 14px -8px rgba(40, 0, 14, .4); box-sizing: border-box; }
+.ed--databases .bv__srv ul { display: grid; gap: 7px; }
+.ed--databases .bv__srv li { display: flex; align-items: center; justify-content: space-between; height: 38px; padding: 0 12px; border-radius: 8px; font-size: 15px; color: #1b1c24; background: var(--c); transition: background-color .3s, color .3s; }
+.ed--databases .bv__srv li b { font-weight: 600; } .ed--databases .bv__srv li i { width: 9px; height: 9px; border-radius: 50%; background: #1f9d58; }
+.ed--databases .bv[data-back] .bv__new li, .ed--databases .bv__new li[data-in] { color: #1b1c24; background: var(--c); }
+.ed--databases .bv:not([data-back]) .bv__new li:not([data-in]) { background: #3d4456; } .ed--databases .bv:not([data-back]) .bv__new li:not([data-in]) :is(b, i) { opacity: 0; }
+.ed--databases .bv :is(.bv__a, .bv__c > div) > p:last-child { margin-top: 12px; font-size: 15px; font-weight: 500; text-align: center; color: #fff; }
+.ed--databases .bv__a[data-wet] .bv__old li { color: #cbb7a6; background: #4a3a30; } .ed--databases .bv__a[data-wet] .bv__old li i { background: #e5484d; }
+.ed--databases .bv__a[data-wet] .bv__old li:first-child b, .ed--databases .bv[data-back] .bv__old li:first-child b { opacity: 0; }
+.ed--databases .bv:is([data-back], [data-lost]) .bv__a .bv__old li { color: #cbb7a6; background: #4a3a30; }
+.ed--databases .bv__a .bv__drip { position: absolute; left: 0; bottom: 134px; width: 200px; height: 112px; opacity: 0; clip-path: inset(0 0 100%); transition: clip-path .7s ease-in, opacity .1s; border-radius: 14px 14px 0 0; }
+.ed--databases .bv :is(.bv__a[data-wet] .bv__drip), .ed--databases .bv[data-back] .bv__drip { opacity: 1; clip-path: inset(0); }
+.ed--databases .bv__mug { position: absolute; z-index: 1; left: 132px; top: -106px; width: 112px; transform-origin: 20% 20%; }
+.ed--databases .bv__pour { position: absolute; left: 134px; top: -62px; width: 22px; height: 64px; border-radius: 9px; background: #5a2f17; transform: scaleY(0); transform-origin: 50% 0; }
+.ed--databases .bv__b { justify-self: center; width: 330px; height: 300px; }
+.ed--databases .bv__pl { position: absolute; left: 0; bottom: -8px; width: 226px; overflow: visible; transform-origin: 50% 100%; }
+.ed--databases .bv__g { position: absolute; right: -4px; bottom: 4px; width: 148px; } .ed--databases .bv__g svg { display: block; width: 100%; overflow: visible; filter: drop-shadow(0 10px 6px rgba(40, 0, 14, .32)); }
+.ed--databases .bv__say { position: absolute; z-index: 2; left: 50%; bottom: 236px; width: max-content; padding: 10px 18px; border-radius: 18px; font-size: 18px; text-align: center; color: #35101c; background: #fff; translate: -62% 0; opacity: 0; transition: opacity .2s; }
+.ed--databases .bv__say::after { content: ""; position: absolute; left: 52%; bottom: -10px; border: solid transparent; border-width: 11px 9px 0; border-top-color: #fff; }
+.ed--databases .bv__say[data-on], .ed--databases .bv[data-back] .bv__say { opacity: 1; }
+.ed--databases .bv__c { display: flex; align-items: flex-end; justify-content: flex-end; gap: 18px; }
+.ed--databases .bv__you { position: relative; width: 150px; margin-bottom: 34px; } .ed--databases .bv__you svg { display: block; width: 150px; }
+.ed--databases .bv__you p { position: absolute; bottom: calc(100% + 10px); left: 50%; width: max-content; max-width: 230px; padding: 8px 16px 10px; border-radius: 16px; font-size: 17px; text-align: center; color: #35101c; background: #fff; translate: -50% 0; opacity: 0; transition: opacity .2s; }
+.ed--databases .bv__you small { display: block; font-size: 13.5px; color: #7c4a5a; } .ed--databases .bv__you p > * { grid-area: auto; }
+.ed--databases .bv__you[data-on] p, .ed--databases .bv[data-back] .bv__you p { opacity: 1; }
+.ed--databases .bv__fly { position: absolute !important; z-index: 5; inset: 0; pointer-events: none; }
+.ed--databases .bv__fly li { position: absolute; left: 0; top: 0; padding: 9px 16px; border-radius: 9px; font-size: 15px; font-weight: 600; color: #1b1c24; background: var(--c); opacity: 0; box-shadow: 0 8px 12px -4px rgba(40, 0, 14, .4); }
+.ed--databases .bv__k { display: flex; justify-content: center; gap: 4px; width: fit-content; max-width: calc(100% - 2 * var(--gutter)); margin: 24px auto 0; padding: 5px; border-radius: 18px; background: var(--fill); }
+.ed--databases .bv__k button { min-height: 42px; padding: 0 18px; border-radius: 13px; font-size: 15.5px; font-weight: 500; color: var(--fg-2); }
+.ed--databases .bv__k button[aria-pressed="true"] { color: var(--fg); background: var(--fill-2); }
+.ed--databases .bv__t { margin: 18px var(--gutter) 0 !important; font-size: 18px; line-height: 1.45; text-align: center; color: var(--fg-2); text-wrap: balance; } .ed--databases .bv__t b { font-weight: 500; color: var(--fg); }
+@media (max-width: 1160px) and (min-width: 820px) { .ed--databases .bv__s { grid-template-columns: 200px minmax(0, 1fr) 360px; } .ed--databases .bv__you, .ed--databases .bv__you svg { width: 120px; } }
+@media (max-width: 819px) {
+  .ed--databases .bv__s { grid-template-columns: 1fr 1fr; height: 590px; align-content: end; row-gap: 72px; padding-bottom: 20px; }
+  .ed--databases .bv__b { grid-area: 1 / 1 / 2 / 3; justify-self: start; transform: scale(.76); transform-origin: 0 100%; height: 270px; }
+  .ed--databases .bv__a { grid-area: 2 / 1; width: 150px; } .ed--databases .bv__c { grid-area: 2 / 2; } .ed--databases .bv__srv { width: 150px; padding: 10px; } .ed--databases .bv__srv li { height: 32px; font-size: 14px; }
+  .ed--databases .bv__a .bv__drip { width: 150px; bottom: 116px; height: 92px; } .ed--databases .bv__mug { left: 76px; top: -84px; width: 86px; } .ed--databases .bv__pour { left: 76px; top: -48px; width: 18px; height: 50px; }
+  .ed--databases .bv__you { position: absolute; z-index: 3; right: 0; bottom: 264px; width: 78px; margin: 0; } .ed--databases .bv__you svg { width: 78px; } .ed--databases .bv__you p { left: auto; right: 0; translate: none; font-size: 15px; max-width: 190px; }
+  .ed--databases .bv__s::before { height: 74px; } .ed--databases .bv__s::after { bottom: 82px; }
+}
+.ed--databases .bv-mouth { transform-box: fill-box; transform-origin: 50% 50%; transition: transform .25s; } .ed--databases .bv[data-lost] .bv-mouth { transform: scaleY(-1); }

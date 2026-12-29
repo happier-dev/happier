@@ -11,7 +11,7 @@ it('has every chapter a jump link or a saved link points to', () => {
     const jumps = [...document.querySelectorAll<HTMLAnchorElement>('a[href^="#"]')].map((a) => a.getAttribute('href')!.slice(1));
     expect(jumps.length).toBeGreaterThan(10);
     // Other pages, the docs and older links use these.
-    for (const id of [...jumps, 'ecosystem', 'capabilities', 'ask-by-name', 'spotlights', 'policies', 'drafts', 'second-opinion', 'item-comments', 'workflows', 'rounds', 'sync', 'room-tools', 'follow-levels', 'under-the-hood', 'faq']) expect(document.getElementById(id), id).not.toBeNull();
+    for (const id of [...jumps, 'ecosystem', 'capabilities', 'ask-by-name', 'spotlights', 'policies', 'drafts', 'second-opinion', 'item-comments', 'reactions', 'to-work', 'workflows', 'rounds', 'sync', 'room-tools', 'follow-levels', 'under-the-hood', 'faq']) expect(document.getElementById(id), id).not.toBeNull();
 });
 
 it('reads completely before a script runs', () => {
@@ -21,11 +21,11 @@ it('reads completely before a script runs', () => {
 });
 
 /** A scene in its settled state, as somebody who asked for less motion sees it, and its buttons by what stands on them. */
-async function settled(scene: 'quiz' | 'exam' | 'manuscript' | 'jars') {
+async function settled(scene: 'quiz' | 'exam' | 'manuscript' | 'jars' | 'paella' | 'thumb') {
     vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: () => {}, addListener: () => {} }));
     vi.stubGlobal('IntersectionObserver', class { observe() {} });
     vi.resetModules();
-    const { html, mount } = await { quiz: () => import('./quiz.js'), exam: () => import('./exam.js'), manuscript: () => import('./manuscript.js'), jars: () => import('./jars.js') }[scene]();
+    const { html, mount } = await { quiz: () => import('./quiz.js'), exam: () => import('./exam.js'), manuscript: () => import('./manuscript.js'), jars: () => import('./jars.js'), paella: () => import('./paella.js'), thumb: () => import('./thumb.js') }[scene]();
     document.body.innerHTML = html;
     mount(document.body);
     return (name: string) => [...document.querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') || b.textContent!).includes(name))!;
@@ -71,4 +71,24 @@ it('says when a decision has ended', async () => {
     const button = await settled('jars');
     button('Free delivery').click();
     expect(document.querySelector('dl')!.textContent).toContain('Expired after 31 December');
+});
+
+it('cooks only what you picked, and shows it to you before anybody else', async () => {
+    const button = await settled('paella'), scene = document.querySelector<HTMLElement>('.dpa')!, result = () => scene.querySelector('.dpa__d .ed-reserve > span')!.textContent;
+    button('The app shows old prices').click();
+    expect(scene.dataset.s).toBe('draft');
+    expect(result()).not.toContain('prices');
+    button('Who took my mug?').click();
+    expect(result()).toContain('Ben has the mug');
+    button('Decline').click();
+    expect(scene.dataset.s).toBe('no');
+    button('The app shows old prices').click();
+    button('Post').click();
+    expect(scene.dataset.s).toBe('served');
+});
+
+it('answers the reaction you hold out', async () => {
+    const button = await settled('thumb');
+    button('Thumbs down').click();
+    expect(document.querySelector('.dhi__b span')!.textContent).toContain('they stay');
 });

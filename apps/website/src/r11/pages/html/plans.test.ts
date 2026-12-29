@@ -238,3 +238,11 @@ it('promises a logo on the finances page only once finances are published', () =
     expect(plans(false)).not.toContain('open finances page');
     expect(plans(true)).toContain('Your logo on the README, the supporters page and the open finances page.');
 });
+
+it('shows the English scenes on the English page only, and every plan and price on both', () => {
+    const sceneNames = (locale: 'en' | 'fr') => [...page(plansPage.renderPlans(cloudPlans.CATALOG.analytics, PLANS_COPY, locale)).querySelectorAll<HTMLElement>('[data-plans-scene]')].map((el) => el.dataset.plansScene);
+    expect(sceneNames('en')).toEqual(['beach', 'keep']);
+    expect(sceneNames('fr')).toEqual([]);
+    const prices = (locale: 'en' | 'fr') => page(plansPage.renderPlans(cloudPlans.CATALOG.analytics, PLANS_COPY, locale)).querySelectorAll('[data-price]').length;
+    expect(prices('en')).toBe(prices('fr'));
+});

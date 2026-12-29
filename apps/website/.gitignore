@@ -24,3 +24,7 @@
 
 # Public Store export supplied by the dedicated refresh workflow.
 /public/r11/data/store/
+
+# The small pictures of the use case stories (scripts/generate-story-cards.mjs),
+# made whenever Vite starts on this site: build, dev server, Vitest.
+/public/r11/stories/

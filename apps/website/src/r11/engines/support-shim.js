@@ -1,7 +1,7 @@
 import { armReveals, armCopy, isDark, reduced, onTheme } from './lab-shim.js';
 import { createStage } from './stage.js';
 import { paintDotIcon, DOT_ICONS } from './doticon.js';
-import { planetDots, smileLight, smileSurface, smileCut, prep, drawDots, TINY, ringSvg, clamp, ART } from './badge-art.js';
+import { prep, ringSvg, clamp, ART } from './badge-art.js';
 import { QR } from './support-qr.js';
 
 export const $ = (s, r = document) => r.querySelector(s);
@@ -110,46 +110,6 @@ export function qrSvg(n) {
     const finder = (x, y) =>
         `<path fill-rule="evenodd" d="M${x + 1.6} ${y}h3.8a1.6 1.6 0 0 1 1.6 1.6v3.8a1.6 1.6 0 0 1-1.6 1.6h-3.8a1.6 1.6 0 0 1-1.6-1.6v-3.8a1.6 1.6 0 0 1 1.6-1.6Zm.2 1h3.4a.8.8 0 0 1 .8.8v3.4a.8.8 0 0 1-.8.8h-3.4a.8.8 0 0 1-.8-.8v-3.4a.8.8 0 0 1 .8-.8Z"/><rect x="${x + 2}" y="${y + 2}" width="3" height="3" rx=".7"/>`;
     return `<svg viewBox="0 0 ${S} ${S}" fill="#1c1a17" role="img" aria-label="QR code for happier.dev/s/${n}">${cells}${finder(0, 0)}${finder(S - 7, 0)}${finder(0, S - 7)}</svg>`;
-}
-
-export function passHtml({ edition = 'supporter', number = null, name = 'You', since = 'Today', w = 320 } = {}) {
-    const paper = edition === 'supporter';
-    const logo = paper ? '/r11/assets/logotype-dark.png' : '/r11/assets/logotype-light.png';
-    const label = number
-        ? `Happier ${paper ? 'Supporter' : 'Plus'} pass, number ${number}, ${name}, since ${since}`
-        : `Happier ${paper ? 'Supporter' : 'Plus'} pass, not joined yet`;
-    return `<article class="pass pass--${edition}" style="--w:${w}px" role="img" aria-label="${label}" data-pass="${edition}">
-    <canvas class="pass__art" aria-hidden="true"></canvas>
-    <div class="pass__top"><img src="${logo}" alt="" width="80" height="20"><span>${paper ? 'Supporter' : 'Plus'}</span></div>
-    <div class="pass__no"><small>Supporter number</small>${number ?? '<span style="opacity:.42">····</span>'}</div>
-    <div class="pass__fields"><div><small>Name</small><b>${name}</b></div><div><small>Since</small><b>${since}</b></div></div>
-    <div class="pass__foot">${
-        number
-            ? `<small>happier.dev/s/${number}</small>${QR[number] ? `<div class="pass__qr">${qrSvg(number)}</div>` : `<div class="pass__qr pass__qr--blank">${TINY.smile(22, { label: '' })}</div>`}`
-            : `<small>Your number comes here</small><div class="pass__qr pass__qr--blank">${TINY.smile(22, { label: '' })}</div>`
-    }</div>
-  </article>`;
-}
-
-export function paintPasses(root = document) {
-    $$('.pass', root).forEach((el) => {
-        const cv = $('.pass__art', el);
-        const W = el.clientWidth;
-        const H = el.clientHeight;
-        if (!W || !cv) return;
-        const c = prep(cv, W, H, { css: false });
-        const plus = el.dataset.pass === 'plus';
-        const scheme = plus ? 'night' : 'paper';
-        const r = W * 0.62;
-        const cx = W * 0.5;
-        const cy = W * 0.4;
-        const pitch = Math.max(2, W / 86);
-        const lit = plus ? 0.3 : 0.15;
-        const dots = planetDots({ r, pitch, light: smileLight(lit), surface: smileSurface(lit), cut: smileCut(lit), scheme, detail: 0.3, night: plus ? 0.26 : 0.16, halo: 0.34, reach: 11 });
-        c.save();
-        drawDots(c, dots, cx, cy);
-        c.restore();
-    });
 }
 
 export function armTilt(root = document) {

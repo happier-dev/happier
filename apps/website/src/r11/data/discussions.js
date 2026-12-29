@@ -10,10 +10,12 @@ import { facts } from '../scenes/markup.js';
 import * as quiz from '../scenes/discussions/quiz.js';
 import * as sauna from '../scenes/discussions/sauna.js';
 import * as theatre from '../scenes/discussions/theatre.js';
+import * as thumb from '../scenes/discussions/thumb.js';
 import * as exam from '../scenes/discussions/exam.js';
 import * as seesaw from '../scenes/discussions/seesaw.js';
 import * as manuscript from '../scenes/discussions/manuscript.js';
 import * as jars from '../scenes/discussions/jars.js';
+import * as paella from '../scenes/discussions/paella.js';
 import * as pigeons from '../scenes/discussions/pigeons.js';
 import { theme } from '../engines/runtime.ts';
 import { paintMarks } from '../engines/marks-r11.js';
@@ -451,6 +453,21 @@ export default {
 
     {
       type: 'custom',
+      id: 'reactions',
+      title: 'A thumbs-up<br>is an answer.',
+      lede: 'React to a message, even to one from this morning. In a session your agent hears it, together with the words you meant, and comes back to&nbsp;them.',
+      html: thumb.html + facts([
+        ['In a Discussion, everybody sees it', 'Who reacted, and with what. No agent is woken up by it there.'],
+        ['Only from people who may write', 'If you can only read a session, your reaction stays on the message, and the agent isn’t told.'],
+        ['Stickers and your own emoji', 'Install a pack, or make one of your own. They work in Discussions, in sessions and in comments on a design.'],
+        ['GIFs, if you like them', 'Search and post family-friendly GIFs from Klipy. Have Happier ask before it loads one, or remove them altogether.'],
+      ]),
+      mount: thumb.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
       id: 'decisions',
       title: 'Decide it once.<br>Keep the reason.',
       lede: 'Save a message as a decision: what was decided, why, who approved it, and when it ends. Keep it with a project, and every session there sees it.',
@@ -461,6 +478,21 @@ export default {
         ['Questions that wait for you', 'When an agent needs one answer to go on, it lands in your <a href="/features/decisions">Decisions inbox</a>.'],
       ]),
       mount: jars.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'to-work',
+      title: 'You talked about it.<br>Now it gets done.',
+      lede: 'Pick the messages that matter and make them a task. An agent does it, and you taste the result before anybody else gets a&nbsp;plate.',
+      html: paella.html + facts([
+        ['Only what you picked', 'The task quotes those messages, with who said them. What you leave out isn’t passed on.'],
+        ['You see it first', 'What came back stands in the conversation as a draft for you alone. Post it, or decline it.'],
+        ['Anybody can do it', 'An agent, a Crew or a teammate. <a href="/features/tasks">More on Tasks</a>'],
+        ['It finds its way back', 'The task remembers where it came from. The answer appears there, small, with room to reply.'],
+      ]),
+      mount: paella.mount,
       bleed: true,
     },
 

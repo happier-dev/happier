@@ -31,7 +31,10 @@ export function limitLogHTML(changes: readonly LimitChange[], copy: typeof OPEN_
         </div>`).join('')}</div>`;
 }
 
-/** "Where the money goes", drawn only once a finance month is published; it starts empty and pages/open.js fills it. */
+/** The place for the figures, empty until engines/money-sheet.js fills it. */
+export const moneyPlaceHTML = (copy: typeof OPEN_COPY = OPEN_COPY) => `<div data-money><div class="sheet mempty"><canvas data-cover="0" data-size="148" aria-hidden="true"></canvas><div><p>${esc(copy.theFirstMonthlyNumbersGo)}</p><small>${esc(copy.untilThenThisPlanetStays)}</small></div></div></div>`;
+
+/** "Where the money goes", drawn only once a finance month is published. */
 function moneySectionHTML(copy: typeof OPEN_COPY): string {
   return `  <section class="s" id="money" data-sky="warm" aria-labelledby="mo-h"><div class="page">
     <div class="mo-head" data-quiet>
@@ -40,7 +43,7 @@ function moneySectionHTML(copy: typeof OPEN_COPY): string {
         <p class="lede" data-money-line>${esc(copy.costsAndIncomeInUs)}</p>
       </div>
     </div>
-    <div data-money><div class="sheet mempty"><canvas data-cover="0" data-size="148" aria-hidden="true"></canvas><div><p>${esc(copy.theFirstMonthlyNumbersGo)}</p><small>${esc(copy.untilThenThisPlanetStays)}</small></div></div></div>
+    ${moneyPlaceHTML(copy)}
   </div></section>
 
 `;
