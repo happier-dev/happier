@@ -29,7 +29,8 @@ export function pageAtmosphereContext(
 ): AtmosphereRouteContext | null {
   const parts = pathname.split('/').filter(Boolean);
   if (parts.length === 0) return null;
-  if (parts[0] === 'projects' && parts.length > 1 && parts[1] !== 'open' && parts[1] !== 'sources') return null;
+  if (parts[0] === 'projects' && parts.length > 1 && parts[1] !== 'open' && parts[1] !== 'sources' && parts[1] !== 'deployments') return null;
+  if (parts[0] === 'session' && parts[1] === 'archived') return { place: 'pages' };
   if (parts[0] === 'session' && parts[1]) {
     if (parts.length === 2) return null;
     const session = normalizeSessionAddress(
