@@ -51,7 +51,9 @@ export function MachineServiceWatchMenu(props: Readonly<{
     : watcher.discovery.kind === 'listed' && watcher.discovery.failures[0]
       ? { ok: false as const, errorCode: watcher.discovery.failures[0].code } : null;
   const failure = watcher.outcome?.kind === 'failed' ? watcher.outcome.failure : discoveryFailure;
-  const presentation = failure ? presentActionExecutionFailure(failure, undefined, { closedCodesOnly: true }) : null;
+  const presentation = failure ? presentActionExecutionFailure(failure, undefined, {
+    closedCodesOnly: true, machine: { displayName: props.machineName },
+  }) : null;
   const empty = discoveryFailure && items.length === 0 ? null
     : watcher.discovery.kind === 'listed' ? t('machineServices.watch.none', { machine: props.machineName })
       : t('machineServices.watch.reading', { machine: props.machineName });
@@ -84,6 +86,9 @@ export function MachineServiceWatchMenu(props: Readonly<{
           {presentation && failure ? (
             <SurfaceStateCard testID="machine-services-watch-outcome" kind="error" size="line"
               title={presentation.reason} reason={outcome ?? undefined} diagnosticCode={failure.errorCode}
+              action={watcher.discovery.kind === 'unavailable' && watcher.outcome?.kind !== 'failed' ? {
+                label: t('common.retry'), onPress: watcher.retryDiscovery, testID: 'machine-services-watch-discovery-retry',
+              } : undefined}
               diagnosticDetail={presentation.technicalDetails.filter(detail => detail.key !== 'code')
                 .map(detail => `${detail.label}: ${detail.value}`).join('\n')} />
           ) :

@@ -28,8 +28,9 @@ export function useMachineServiceWatch({ serverId, machineId, active }: Readonly
   serverId: string; machineId: string; active: boolean;
 }>) {
   const { binding: lifetime } = useServerCredentialAccountScopeBinding(serverId);
-  const scope = React.useMemo(() => active && lifetime ? { lifetime, serverId, machineId } : null,
-    [active, lifetime, serverId, machineId]);
+  const [discoveryAttempt, retryDiscovery] = React.useReducer((attempt: number) => attempt + 1, 0);
+  const scope = React.useMemo(() => active && lifetime ? { lifetime, serverId, machineId, discoveryAttempt } : null,
+    [active, lifetime, serverId, machineId, discoveryAttempt]);
   const [observation, setObservation] = React.useState<Readonly<{
     scope: NonNullable<typeof scope>; discovery: MachineServiceDiscovery;
   }> | null>(null);
@@ -87,5 +88,5 @@ export function useMachineServiceWatch({ serverId, machineId, active }: Readonly
     return failed === 0 && !approval;
   }, [pending, lifetime, serverId, machineId]);
   const discovery: MachineServiceDiscovery = observation?.scope === scope ? observation.discovery : { kind: scope ? 'reading' : 'idle' };
-  return { discovery, watch, pending, outcome };
+  return { discovery, retryDiscovery, watch, pending, outcome };
 }

@@ -6,7 +6,7 @@ import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client'
 import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { describeAccountRoleSettingsStartRefusalV1, REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { REASONING_EFFORT_NOT_ALLOWED } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
-import { KEEP_ENCRYPTION_KEYS_COMMAND } from '@/sync/domains/machines/machineDaemonRpcErrors';
+import { isMachineDaemonRpcUnsupportedError, KEEP_ENCRYPTION_KEYS_COMMAND } from '@/sync/domains/machines/machineDaemonRpcErrors';
 import { describeMachineRestartBlockedFailure } from '@/sync/domains/machines/restartBlockedCopy';
 import { resolveSshSignInFailureCopy } from '@/sync/domains/machines/sshSignInFailureCopy';
 import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
@@ -786,6 +786,13 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
         ? targetDetails.machineDisplayName : undefined;
     const availabilityCopy = targetDetails && resolveMachineTargetUnavailableReasonCopy(targetDetails, options?.machine?.displayName ?? machineDisplayName);
     if (availabilityCopy) return availabilityCopy;
+    if (options?.machine && isMachineDaemonRpcUnsupportedError({ rpcErrorCode: code })) {
+        return t('errors.machineOperationUnsupported');
+    }
+    // A routing refusal alone establishes neither daemon availability nor method support.
+    if (code === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE) {
+        return options?.targetUnavailableMessage ?? t('errors.actionTargetUnavailable');
+    }
     const teardownPreviewCopy = resolveTeardownPreviewUnavailableMessage(code, record.error, cause);
     if (teardownPreviewCopy) return teardownPreviewCopy;
     if (code === 'workspace_unavailable' || targetDetails?.reason === 'workspace_unavailable') return t('errors.workspaceUnavailableOnMachine');

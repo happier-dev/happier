@@ -14,6 +14,7 @@ import { openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessio
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { PluginUiHostReadReferenceV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { resolvePluginUiHostReadActionIdV1 } from '@happier-dev/protocol/plugins/ui/subscriptions';
@@ -1967,6 +1968,36 @@ describe('MachineServicesTab rendered production wiring', () => {
         expect(screen.getTextContent()).not.toContain('foreign diagnostic prose');
     });
 
+    it.each([
+        { code: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, status: 400, diagnostic: undefined,
+            reason: t('errors.actionTargetUnavailable') },
+        { code: 'target_unavailable', status: 409,
+            diagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' },
+            reason: t('errors.machineNotAnsweringNamed', { machine: machineName }) },
+        { code: RPC_ERROR_CODES.METHOD_NOT_FOUND, status: 400, diagnostic: undefined,
+            reason: t('errors.machineOperationUnsupported') },
+    ])('retries discovery once after $code', async ({ code, status, diagnostic, reason }) => {
+        answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [] }));
+        const action = 'machines.services.discovery';
+        const path = `/v1/actions/${action}`;
+        homes.answer(serverId, path, { status,
+            body: { error: 'invalid_request', code, ...(diagnostic ? { diagnostic } : {}) } });
+        const { screen } = await mount();
+        await vi.waitFor(() => expect(screen.findHostByTestId('machine-services-empty')).not.toBeNull());
+        await screen.pressByTestIdAsync('machine-services-watch');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(reason));
+        expect(screen.findHostByTestId('machine-services-watch-discovery-retry')).not.toBeNull();
+        expect(homes.requestsFor(path)).toHaveLength(1);
+        answerAction(action, () => ({ kind: 'snapshot', candidates: [{
+            candidateId: 'candidate-web', revision: 'revision-web', name: 'web',
+            adapter: { pluginId: 'happier.machine.services', localId: 'systemd' }, nativeResourceId: 'web.service',
+            observation: { phase: 'running', readiness: 'not_reported', endpoint: null } }], failures: [] }));
+        await screen.pressByTestIdAsync('machine-services-watch-discovery-retry');
+        await vi.waitFor(() => expect(screen.findHostByTestId('machine-services-watch-candidate:candidate-web')).not.toBeNull());
+        expect(homes.requestsFor(path)).toHaveLength(2);
+        expect(screen.findHostByTestId('machine-services-watch-outcome')).toBeNull();
+    });
+
     it('SV-C10 keeps the first watch failure beside the failed count', async () => {
         answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [] }));
         answerAction('machines.services.discovery', () => ({ kind: 'snapshot', failures: [], candidates: [{
@@ -1983,6 +2014,8 @@ describe('MachineServicesTab rendered production wiring', () => {
         await screen.pressByTestIdAsync('machine-services-watch-confirm');
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('errors.machineNativeEffectFailed')));
         expect(screen.getTextContent()).toContain(t('machineServices.watch.failed', { count: 1 }));
+        expect(screen.findHostByTestId('machine-services-watch-discovery-retry')).toBeNull();
+        expect(screen.getTextContent()).toContain(t('machineServices.watch.confirm', { count: 1 }));
         expect(screen.getTextContent()).not.toContain('foreign diagnostic prose');
     });
 
