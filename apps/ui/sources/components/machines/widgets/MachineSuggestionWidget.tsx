@@ -235,10 +235,12 @@ function MachineSuggestionWidgetBody(
     }
     return rows;
   }, [listed]);
-  const { pending } = useInboxArtifactBodyHydration(candidates, home?.serverId, home?.accountId);
+  const { pending, failed, retry } = useInboxArtifactBodyHydration(candidates, home?.serverId, home?.accountId);
 
   if (!proposal) return pending
     ? <MachineWidgetState kind="loading" rows={2} testID={props.testID} />
+    : failed
+    ? <MachineWidgetState kind="error" title={t('machines.widgets.body.suggestion.loadFailed')} onRetry={retry} testID={props.testID} />
     : <MachineSuggestionFallback target={props.target} testID={props.testID} />;
   return (
     <MachineProposalSuggestion

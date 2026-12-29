@@ -14,6 +14,7 @@ import { AllChecksWidgetView, ServiceCheckWidgetLoading, ServiceCheckWidgetView 
 import type { ManagedConfiguredCheckRow } from '@/components/store/inventory/managedOperationalInventory';
 import { LocalServicesGlanceView } from '@/components/sessions/companion/glances/LocalServicesGlance';
 import { MachineFleetWidgetView } from '@/components/machines/widgets/MachineFleetWidget';
+import { MachineWidgetState } from '@/components/machines/widgets/machineWidgetKit';
 import { createHomeFleetWidgetFixture } from '@/dev/testkit/fixtures/homeFleetWidgetFixture';
 import { Text } from '@/components/ui/text/Text';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
@@ -152,6 +153,21 @@ function FleetCard(props: Readonly<{ size: WidgetSizeV1 }>) {
   );
 }
 
+/** The Suggestion widget whose proposal could not be loaded. */
+function SuggestionFailedCard(props: Readonly<{ size: WidgetSizeV1 }>) {
+  const widgetPresentation = React.useMemo(() => ({ size: props.size,
+    footprint: getWidgetSizeFootprintV1('home', props.size)! }), [props.size]);
+  const body = React.useMemo(() => ({
+    kind: 'content' as const,
+    children: <MachineWidgetState kind="error" title={t('machines.widgets.body.suggestion.loadFailed')} onRetry={NEVER_OPENS}
+      testID={`check-widget.suggestion.${props.size}.body`} />,
+  }), [props.size]);
+  return (
+    <WidgetFrame testID={`check-widget.suggestion.${props.size}`} frameStyle="card" placement="home" widgetPresentation={widgetPresentation}
+      mark="desktop" title={t('machines.widgets.machine_cleanup_suggestion')} body={body} />
+  );
+}
+
 function RunsCard(props: Readonly<{ size: WidgetSizeV1 }>) {
   const widgetPresentation = React.useMemo(() => ({ size: props.size,
     footprint: getWidgetSizeFootprintV1('home', props.size)! }), [props.size]);
@@ -258,6 +274,11 @@ export function ServiceCheckWidgetSpecimen(props: Readonly<{ phone: boolean; loa
         <View style={styles.cell}><AllChecksCard size="medium" /></View>
         {props.phone ? null : <View style={styles.cell}><FleetCard size="medium" /></View>}
       </View>
+      <View style={styles.row}>
+        <View style={styles.cell}><SuggestionFailedCard size="small" /></View>
+        {props.phone ? null : <View style={styles.cell}><SuggestionFailedCard size="medium" /></View>}
+      </View>
+      {props.phone ? <SuggestionFailedCard size="medium" /> : null}
       {props.phone ? null : <AllChecksCard size="large" />}
       {(props.phone ? CARDS.map((card) => [card]) : pairsOf(CARDS)).map((row) => (
         <View key={row.map((card) => card.id).join('+')} style={styles.row}>

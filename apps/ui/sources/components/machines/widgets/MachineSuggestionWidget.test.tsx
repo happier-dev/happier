@@ -406,6 +406,38 @@ describe('MachineSuggestionWidget', () => {
     }
   });
 
+  it('says a proposal could not be loaded and shows it after Retry', async () => {
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+    const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+    const active = getActiveServerSnapshot();
+    const credentials = await TokenStorage.getCredentialsForServerUrl(active.serverUrl, { serverId: active.serverId });
+    assert(credentials);
+    await restoreConnectionToActiveServer(credentials);
+    const request = proposal();
+    await seed(request);
+    putArtifact(request, 'approval-1', 1, true);
+    const project = home.artifacts(homeId);
+    let refused = true;
+    home.answer(homeId, 'POST /v1/artifacts/read', {
+      select: async (_input, { init }) => {
+        if (refused) return { status: 403, body: { error: 'refused' } };
+        const response = await project.handle('/v1/artifacts/read', init);
+        assert(response);
+        return { body: await response.json(), status: response.status };
+      },
+    });
+
+    const screen = await render('full', null);
+    await vi.waitFor(() => expect(screen.findByTestId('widget.error')).toBeTruthy());
+    expect(screen.findByTestId('widget.empty')).toBeNull();
+    refused = false;
+    await screen.pressByTestIdAsync('widget.error-action');
+    await vi.waitFor(() => expect(screen.findByTestId('widget.row.node-modules')).toBeTruthy());
+    expect(screen.findByTestId('widget.error')).toBeNull();
+    await screen.unmount();
+  });
+
   it('shows only Review and Not now where the items are not all visible (Small)', async () => {
     const screen = await render('small', proposal());
     await vi.waitFor(() => expect(calls(RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK)).toHaveLength(1));
