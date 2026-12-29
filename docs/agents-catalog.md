@@ -142,6 +142,12 @@ journal to supply task-origin continuations omitted by Kimi 2.4.1's ACP stream.
 Journal protocol 1.5 is supported. Unknown protocols, replacement, truncation,
 and read errors fail the session; historical records are skipped on load.
 
+After native `/compact`, Kimi can refuse a prompt before reading it
+(`turn.agent_busy`) while manual compaction continues. The Session keeps the
+same input pending until the native journal records completion or cancellation,
+then submits it once in the original order. Stop or provider exit settles the
+waiting input without submitting it again.
+
 When Kimi 2.9.1 reports a terminal foreground `Agent` result, the plugin
 matches its launch and child identifier to `subagent.spawned` in the active
 journal. It reads that child's journal through the admitted member-Machine

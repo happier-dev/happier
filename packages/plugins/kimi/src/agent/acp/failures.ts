@@ -1,5 +1,5 @@
 import { redactBugReportSensitiveText, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
-import { buildAgentProviderLimitDiagnostic, type AgentAcpTerminalEvidence } from '@happier-dev/plugin-sdk/agents/runtime';
+import { buildAgentProviderLimitDiagnostic, STEER_REQUIRES_OWN_TURN, type AgentAcpTerminalEvidence } from '@happier-dev/plugin-sdk/agents/runtime';
 
 /**
  * Kimi Code's quota and balance messages (429, "retrying won't help"). Each phrase is a fragment of the documented
@@ -44,5 +44,10 @@ export function projectKimiProviderFailure(providerMessage: string): PluginDiagn
 }
 
 export function projectKimiTerminalEvidence(evidence: AgentAcpTerminalEvidence): PluginDiagnosticData | null {
-  return evidence.kind === 'request_error' ? projectKimiProviderFailure(evidence.message) : null;
+  if (evidence.kind !== 'request_error') return null;
+  const { code, data } = evidence;
+  if (code === -32600 && data && typeof data === 'object' && 'code' in data && data.code === 'turn.agent_busy') {
+    return { code: STEER_REQUIRES_OWN_TURN, severity: 'warning' };
+  }
+  return projectKimiProviderFailure(evidence.message);
 }

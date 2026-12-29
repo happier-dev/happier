@@ -64,7 +64,7 @@ import { createAcpBackend, type CreateAcpBackendOptions } from '@/agent/acp/crea
 import { findReasoningEffortOption, PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { AGENT_STARTUP_FAILURE_PREVIEWS, readAgentStartupFailureCode } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1 } from '@happier-dev/protocol/runtime/agentSessionLimitsV1';
-import { STEER_REQUIRES_OWN_TURN } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { INPUT_STOPPED_BEFORE_READ, STEER_REQUIRES_OWN_TURN } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import type { AcpBackend, AcpBackendOptions } from '@/agent/acp/AcpBackend';
 import type { AcpFailedTurnContinuationDecider, AcpTurnOutcome } from '@/agent/acp/turn/outcome';
 import type {
@@ -3394,13 +3394,24 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         bufferedMessages?.dispose();
         bufferedMessages = null;
         bufferedMessageFailure = null;
-        const refusal = diagnostic('acp_input_rejected_before_effect', settledResult.error.message, settledResult.error);
+        const stoppedWhileWaiting = settledResult.interruptedWhileWaiting && turn.cancelCause !== null;
+        const terminatedWhileWaiting = settledResult.interruptedWhileWaiting ? pendingTransportTermination : null;
+        const projected = isRecord(settledResult.error) ? settledResult.error.diagnostic : undefined;
+        const refusal = stoppedWhileWaiting ? diagnostic(INPUT_STOPPED_BEFORE_READ)
+          : terminatedWhileWaiting ? diagnostic(
+            terminatedWhileWaiting.kind === 'processExit' ? 'acp_process_exited' : 'acp_connection_lost',
+            transportTerminationMessage(terminatedWhileWaiting),
+          ) : diagnostic(
+            'acp_input_rejected_before_effect',
+            settledResult.error.message,
+            isRecord(projected) && projected.code === STEER_REQUIRES_OWN_TURN ? undefined : settledResult.error,
+          );
         const details = refusal.details;
         const usageLimit = isRecord(details) && isRecord(details.usageLimit) ? details.usageLimit : null;
         publishAgentSessionInputCustody(sendRequest, {
           kind: 'rejected',
           diagnostic: refusal,
-          retryable: usageLimit?.limitCategory !== 'usage_limit' || usageLimit.quotaScope !== 'account',
+          retryable: !stoppedWhileWaiting && (usageLimit?.limitCategory !== 'usage_limit' || usageLimit.quotaScope !== 'account'),
         }, publish);
         if (pendingTransportTermination) {
           const termination = pendingTransportTermination;

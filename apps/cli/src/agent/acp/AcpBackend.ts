@@ -1,4 +1,5 @@
 import { projectSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { STEER_REQUIRES_OWN_TURN } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { ACP_MCP_STARTUP_TIMEOUT } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readNativeStartupFailureDetail } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
 /**
@@ -3360,10 +3361,19 @@ export class AcpBackend implements CatalogAcpBackend {
   }
 
   /** Wait for the preceding terminal turn's wire request before admitting the next prompt. */
-  async sendPrompt(
+  sendPrompt(
     sessionId: SessionId,
     prompt: string | readonly ContentBlock[],
     options: AcpPromptOptions = {},
+  ): Promise<AcpPromptSubmissionResult> {
+    return this.submitPrompt(sessionId, prompt, options, true);
+  }
+
+  private async submitPrompt(
+    sessionId: SessionId,
+    prompt: string | readonly ContentBlock[],
+    options: AcpPromptOptions,
+    allowDeferredDispatch: boolean,
   ): Promise<AcpPromptSubmissionResult> {
     if (this.sessionCancellation) {
       await this.sessionCancellation;
@@ -3565,6 +3575,8 @@ export class AcpBackend implements CatalogAcpBackend {
       const promptLivenessTimeoutMs = resolvePromptLivenessTimeoutMs(this.transport);
       let promptLivenessTimeout: ReturnType<typeof setTimeout> | null = null;
       const promptTransportWriteReceipt = this.createAcpPromptTransportWriteReceipt(promptRequest.sessionId);
+      const signal = this.connection.signal;
+      const recoverRefusal = allowDeferredDispatch ? this.providerTurns?.capturePromptRefusalRecovery() : undefined;
       this.dispatchedPromptTurnGeneration = turnGeneration;
       const promptPromise = this.connection.peer.prompt(promptRequest);
       this.rawPromptRequest = promptPromise;
@@ -3723,9 +3735,32 @@ export class AcpBackend implements CatalogAcpBackend {
 
       return { kind: 'accepted_by_prompt_response' };
       };
-      const settlement = settlePromptSubmission().catch((error: unknown) => {
+      const settlement = settlePromptSubmission().catch(async (error: unknown): Promise<AcpPromptSubmissionSettledResult> => {
         this.pendingPromptSubmissionEffectResolver = null;
         this.pendingPromptSubmissionTurnGeneration = null;
+        if (recoverRefusal && error instanceof RequestError && isAcpPromptRequestRejectedBeforeEffect(error)
+          && asRecord(asRecord(error)?.diagnostic)?.code === STEER_REQUIRES_OWN_TURN
+          && !this.sawPromptTurnEffectSincePrompt) {
+          const recovery = await recoverRefusal(signal).catch(recoveryError => {
+            logger.debug('[AcpBackend] Native prompt readiness unavailable', recoveryError);
+            return null;
+          });
+          if (recovery) {
+            // The input stays at the front of the current Session dispatch, under
+            // the same identity and admission. No outcome has been produced for it.
+            this.failPendingResponseWait(error);
+            const ready = await recovery.ready.catch(() => false);
+            if (!ready || signal.aborted || this.sessionCancellation || this.disposed) {
+              return { kind: 'rejected_before_effect', error, interruptedWhileWaiting: true };
+            }
+            try {
+              const next = await this.submitPrompt(sessionId, prompt, options, false);
+              return next.kind === 'submitted_to_transport' ? next.settlement : next;
+            } catch (dispatchError) {
+              return classifyPromptSubmissionError(dispatchError);
+            }
+          }
+        }
         const outcome = classifyPromptSubmissionError(error);
         if (outcome.kind === 'effect_may_have_occurred') {
           // The local generation settled. A late response can only release its own request.

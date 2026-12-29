@@ -219,8 +219,18 @@ export function createKimiWireSource(): AcpProviderTurnSourceFactory {
         const endedToolCalls = new Set<string>();
         const foregroundChildren = new Map<string, string>();
         let latestTurn = -1;
+        let latestCompaction: { finished: boolean } | null = null;
         const wakeups = new Set<() => void>();
         const wake = () => { for (const resolveWait of wakeups) resolveWait(); wakeups.clear(); };
+        const waitForJournalChange = (signal?: AbortSignal) => new Promise<void>(resolveWait => {
+            const done = () => {
+                wakeups.delete(done);
+                signal?.removeEventListener('abort', done);
+                resolveWait();
+            };
+            wakeups.add(done);
+            signal?.addEventListener('abort', done, { once: true });
+        });
         /** Latch the first live-source failure, notify the session owner, and wake requests blocked on missing journal evidence. */
         const fail = (error: unknown) => {
             if (failure || disposed) return;
@@ -330,6 +340,14 @@ export function createKimiWireSource(): AcpProviderTurnSourceFactory {
                         return;
                     }
                     if (version !== '1.5') throw new Error('Kimi journal protocol was not established');
+                    if (event.kind === 'manual-compaction-start') {
+                        latestCompaction = { finished: false };
+                        return;
+                    }
+                    if (event.kind === 'compaction-end') {
+                        if (latestCompaction) latestCompaction.finished = true;
+                        return;
+                    }
                     if (event.kind === 'turn-start') {
                         if (currentTurn !== null) throw new Error('Kimi started overlapping native turns');
                         if (Number(event.turnId) <= latestTurn) throw new Error('Kimi replayed a native turn during a live session');
@@ -394,6 +412,26 @@ export function createKimiWireSource(): AcpProviderTurnSourceFactory {
                     ?? (input => readLocalChildJournal(input, host.signal));
                 await replayChildJournal(read, childPath, childId, emit);
             },
+            capturePromptRefusalRecovery() {
+                const latestAtSend = latestCompaction;
+                const compactionAtSend = latestAtSend?.finished === false ? latestAtSend : null;
+                return async signal => {
+                    try {
+                        await follower.drainNow();
+                    } catch (error) {
+                        fail(error);
+                    }
+                    const hold = compactionAtSend ?? (latestAtSend !== latestCompaction ? latestCompaction : null);
+                    if (!hold) return null;
+                    const ready = async () => {
+                        while (!hold.finished && !disposed && !failure && !host.signal.aborted && !signal.aborted) {
+                            await waitForJournalChange(signal);
+                        }
+                        return hold.finished && !disposed && !failure && !host.signal.aborted && !signal.aborted;
+                    };
+                    return { ready: ready() };
+                };
+            },
             /** Drain journal evidence before permission admission and wait for the exact native turn or an ownership failure. */
             async catchUp(input) {
                 await follower.drainNow();
@@ -417,11 +455,7 @@ export function createKimiWireSource(): AcpProviderTurnSourceFactory {
                     if (!pendingTaskTurn && (Number(requested) <= latestTurn || (!input?.foregroundActive && tasks.size === 0))) {
                         throw new Error('Kimi permission request does not belong to an admitted native turn');
                     }
-                    await new Promise<void>((resolveWait) => {
-                        const done = () => { wakeups.delete(done); input?.signal?.removeEventListener('abort', done); resolveWait(); };
-                        wakeups.add(done);
-                        input?.signal?.addEventListener('abort', done, { once: true });
-                    });
+                    await waitForJournalChange(input?.signal);
                     await follower.drainNow();
                     await deliver();
                 }

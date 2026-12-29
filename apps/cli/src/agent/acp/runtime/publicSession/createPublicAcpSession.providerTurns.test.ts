@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { appendFile, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { createAntigravityBackgroundContinuation } from '../../../../../../../packages/plugins/antigravity/src/agent/runtime/backgroundContinuation';
+import { projectKimiTerminalEvidence } from '../../../../../../../packages/plugins/kimi/src/agent/acp/failures';
 import { createKimiWireSource } from '../../../../../../../packages/plugins/kimi/src/agent/acp/wireSource';
 import { kimiExternalSessionsContribution } from '../../../../../../../packages/plugins/kimi/src/agent/externalSessions/contribution';
 import { writeKimiFixture } from '../../../../../../../packages/plugins/kimi/src/agent/externalSessions/__fixtures__/kimiCode.test-support';
@@ -61,6 +62,61 @@ it('reopens the exact local Kimi journal reported at native ACP open', async () 
         ok: false, code: 'candidate_not_found',
       });
     } finally { await runtime.dispose(); }
+  });
+});
+
+it.each([
+  { nativeCode: 'turn.agent_busy', manualCompaction: true },
+  { nativeCode: 'turn.agent_busy', manualCompaction: false },
+  { nativeCode: 'turn.some_other_failure', manualCompaction: true },
+])('settles an unread input from $nativeCode with a manual compaction ($manualCompaction)', async ({
+  nativeCode, manualCompaction,
+}) => {
+  await withTempDir('kimi-compaction-acp-', async directory => {
+    const cwd = await realpath(directory);
+    const home = join(cwd, 'native-home');
+    const journal = await writeKimiFixture(home, 'owned');
+    const wire = (event: object) => JSON.stringify(event) + '\n';
+    await writeFile(journal.wirePath, wire({ type: 'metadata', protocol_version: '1.5' }));
+    await writeFile(join(home, 'session_index.jsonl'), wire({ sessionId: 'owned', sessionDir: journal.sessionDir, workDir: cwd }));
+    const script = writeProviderTurnAgent(cwd, { firstPromptError: {
+      code: -32600, message: 'another turn is already in progress', data: { code: nativeCode },
+    } });
+    const runtime = await createPublicAcpSession({ kind: 'create', sessionId: 'public', cwd }, {
+      transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'fixture' }, env: { KIMI_CODE_HOME: home } },
+      definition: { mcp: { policy: 'pass_through' }, sessionUpdates: { projectTerminalEvidence: projectKimiTerminalEvidence } },
+      providerTurnSource: createKimiWireSource(),
+    }, {
+      pluginId: 'happier.agent.kimi', agentId: 'kimi', signal: new AbortController().signal, isCurrent: () => true,
+      systemTools: { resolve: async () => ({ toolId: 'fixture', launch: { kind: 'binary', executablePath: process.execPath, args: [script] } }) },
+      interactions: new TestInteractions(async () => { throw new Error('Unexpected interaction'); }),
+      media: { async registerSourceRoot() { throw new Error('Unexpected media'); } },
+      models: { bind: () => ({ dispose() {} }) }, modes: { bind: () => ({ dispose() {} }) },
+    });
+    const events: AgentSessionRuntimeEvent[] = [];
+    const subscription = runtime.watch(event => { events.push(event); });
+    try {
+      if (manualCompaction) await appendFile(journal.wirePath, wire({ type: 'full_compaction.begin', agentId: 'main', source: 'manual' }));
+      const delivery = { kind: 'newTurn', turnId: 'original-turn' } as const;
+      await runtime.send({ inputIds: ['original-input'], input: { text: 'Follow up' }, delivery });
+      if (nativeCode === 'turn.agent_busy' && manualCompaction) {
+        expect(await runtime.requestExtension('test/status', {})).toMatchObject({ prompts: 1 });
+        await appendFile(journal.wirePath, wire({ type: 'full_compaction.complete', agentId: 'main' }));
+        await expect.poll(() => events.filter(event => event.kind === 'input-accepted')).toEqual([
+          expect.objectContaining({ inputIds: ['original-input'], delivery }),
+        ]);
+        await expect.poll(() => events.filter(event => event.kind === 'turn-complete')).toEqual([
+          expect.objectContaining({ turnId: delivery.turnId }),
+        ]);
+        expect(events).not.toContainEqual(expect.objectContaining({ kind: 'input-rejected' }));
+        expect(await runtime.requestExtension('test/status', {})).toMatchObject({ prompts: 2 });
+      } else {
+        await expect.poll(() => events.find(event => event.kind === 'input-rejected')).toMatchObject({
+          inputIds: ['original-input'], diagnostic: { code: 'acp_input_rejected_before_effect' },
+        });
+        expect(await runtime.requestExtension('test/status', {})).toMatchObject({ prompts: 1 });
+      }
+    } finally { subscription.dispose(); await runtime.dispose(); }
   });
 });
 
