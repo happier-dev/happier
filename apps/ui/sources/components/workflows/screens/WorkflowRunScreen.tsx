@@ -2699,6 +2699,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             definition: visibleDefinition,
             materializedLeaves: visibleAcceptedContext?.materializedLeaves,
             frozenChildren: visibleAcceptedContext?.frozenChildren,
+            replayRunId: summary?.id,
             agentOverride: runAgainOverrideShown?.engine === undefined ? undefined : {
                 sourceKey: runAgainOverrideShown.sourceKey, blockId: runAgainOverrideShown.blockId, ...runAgainOverrideShown.engine,
             },
@@ -2747,7 +2748,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             reconciling: runAgainState === 'reconciling',
             startProblem: runAgainRefusal,
         }),
-        [activeAccountScope?.serverId, admitRunAgain, runAgainOverrideShown, runAgainPending, runAgainRawTextValues, runAgainRefusal, runAgainRetained, runAgainState, runAgainTarget, runAgainValues, runMachineId, runMachineName, runMachineHomeDir, runNow.pendingApproval, runNow.pendingComputer, runNow.pendingStop, sourceRef, visibleAcceptedContext, visibleDefinition],
+        [activeAccountScope?.serverId, admitRunAgain, runAgainOverrideShown, runAgainPending, runAgainRawTextValues, runAgainRefusal, runAgainRetained, runAgainState, runAgainTarget, runAgainValues, runMachineId, runMachineName, runMachineHomeDir, runNow.pendingApproval, runNow.pendingComputer, runNow.pendingStop, sourceRef, summary?.id, visibleAcceptedContext, visibleDefinition],
     );
 
     // One host, one presentation for one composer: Run again anchors to its button on wide layouts and

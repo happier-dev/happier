@@ -1009,7 +1009,7 @@ async function resolveActionAccountOwnerCrypto(
     return { kind: 'account_owner', writePolicy, material: projectExternalActionAccountMaterialV2(material) };
 }
 
-async function readRunStartChoicesContentRoot(account: LazyActionAccountContext, signal: AbortSignal | undefined): Promise<Uint8Array | undefined> {
+export async function readRunStartChoicesContentRoot(account: LazyActionAccountContext, signal: AbortSignal | undefined): Promise<Uint8Array | undefined> {
     try {
         const { material } = await resolveActionAccountOwnerCrypto(account, signal, 'fresh-authority', undefined, { includeContentRoot: true });
         return material.contentRoot;
@@ -1019,7 +1019,8 @@ async function readRunStartChoicesContentRoot(account: LazyActionAccountContext,
     }
 }
 
-async function prepareAccountWorkflowReplaySource(account: LazyActionAccountContext, request: WorkflowRunStartRequestV1,
+export async function prepareAccountWorkflowReplaySource(account: LazyActionAccountContext,
+    request: Pick<WorkflowRunStartRequestV1, 'source' | 'inputs' | 'roleOverrides'> & Readonly<{ runId?: string }>,
     machineId: string, contentRoot: Uint8Array | undefined, signal: AbortSignal | undefined) {
     const replayRunId = readWorkflowStartSourceRunIdV1(request.source);
     if (!replayRunId || replayRunId === request.runId) return undefined;

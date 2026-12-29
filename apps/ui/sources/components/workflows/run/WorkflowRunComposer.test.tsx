@@ -341,7 +341,11 @@ describe('workflow composer admission', () => {
         { goesAlong: 'a saved secret', execution: { secretReferenceOverlay: { v: 1 as const, bindings: {
             SHOP_API_KEY: { ref: 'happier:shared-secret:v1:11111111-1111-4111-8111-111111111111', revision: 1 } } } }, purposes: 'SHOP_API_KEY' },
         { goesAlong: 'only the sign-in', execution: undefined, purposes: null },
-    ])('says once what goes to a shared computer with Restricted access: $goesAlong', async ({ execution, purposes }) => {
+        // The Workflow's key of today isn't what a repeat sends; the original Run can't be read here.
+        { goesAlong: 'what the repeated Run brought', execution: { secretReferenceOverlay: { v: 1 as const, bindings: {
+            SHOP_API_KEY: { ref: 'happier:shared-secret:v1:11111111-1111-4111-8111-111111111111', revision: 1 } } } }, purposes: null,
+        replayRunId: 'ada793c2-d4ee-4ee9-8938-d4619c526ee0' },
+    ])('says once what goes to a shared computer with Restricted access: $goesAlong', async ({ execution, purposes, replayRunId }) => {
         const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
         const { AccessibleMachineAccessV1Schema } = await import('@happier-dev/protocol/machines/machineAccessV1');
         const { createPromptLibraryCatalogBoundary } = await import('@/dev/testkit/harness/promptLibraryCatalogBoundary');
@@ -361,12 +365,13 @@ describe('workflow composer admission', () => {
         const definition = createWorkflowDefinitionFixture({ inputs: [], defaults: STARTABLE_DEFAULTS });
         const screen = await renderScreen(<WorkflowRunComposer machineId={machine.id} serverId={appliedHome.serverId}
             definition={execution ? { ...definition, defaults: { ...definition.defaults, ...execution } } : definition}
-            inputs={[]} values={{}} onChangeValues={() => {}} onRun={() => {}} onCancel={() => {}} />);
+            replayRunId={replayRunId} inputs={[]} values={{}} onChangeValues={() => {}} onRun={() => {}} onCancel={() => {}} />);
         const count = (text: string) => screen.getTextContent().split(text).length - 1;
         if (purposes) {
             await waitForHomeGovernance(() => expect(count(t('machineRequester.signInPurposes', { purposes, retention: 'run' }))).toBe(1));
         } else {
-            await waitForHomeGovernance(() => expect([...read]).toEqual(expect.arrayContaining(['/v1/account/entity-rows/mcp', '/v1/account/entity-rows/prompt-library'])));
+            await waitForHomeGovernance(() => expect([...read]).toEqual(expect.arrayContaining(replayRunId
+                ? ['/v3/automations/runs/workflow-storage'] : ['/v1/account/entity-rows/mcp', '/v1/account/entity-rows/prompt-library'])));
             await new Promise(resolve => setTimeout(resolve, 200));
             expect(screen.getTextContent()).not.toContain('machineRequester.signInPurposes');
         }

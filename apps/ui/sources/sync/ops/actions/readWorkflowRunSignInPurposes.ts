@@ -1,12 +1,16 @@
+import { openRunStartChoicesReceiptV1 } from '@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1';
 import { prepareRestrictedRunStartEnvironmentV1, prepareRestrictedStartContentOmissionsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
-import { readWorkflowRunMaterializationSourceV1, type WorkflowRunStartRequestV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { readWorkflowFullReplayRequestV1, readWorkflowRunMaterializationSourceV1, readWorkflowStartSourceRunIdV1, type WorkflowRunStartRequestV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { readWorkflowRunLaunchSelectionsV1, readWorkflowRunSignInNeedsV1, readWorkflowStartContentProbesV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { listRunProviderKeyRefsV1, readRunProvidersV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
 import { readWorkflowRunSavedSourcesV1 } from '@happier-dev/protocol/workflows/workflowRunSourcesV1';
 
 import { readAccountProviderDeclarations } from '@/providers/catalog/accountProviderDeclarations';
 import { readForeignRunLaunchProfile } from '@/sync/api/account/prepareForeignWorkflowLaunch';
+import { prepareAccountWorkflowReplaySource, readRunStartChoicesContentRoot } from '@/sync/api/externalActionAccountTransport';
 import { readProviderCatalogInContext } from '@/sync/api/account/apiProviderCatalog';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { storage } from '@/sync/domains/state/storageStore';
 import { readUiRequesterRoles } from '@/sync/ops/roles/roleSources';
 import { t } from '@/text';
 import type { LazyActionAccountContext } from './actionAccountContext';
@@ -14,13 +18,41 @@ import { createUiStartToolServerReader } from './readUiStartContentOmissions';
 import { createUiStartPromptPorts } from './readUiStartPrompts';
 import { readUiStartProjectKey, readUiStartSkillRules } from './readUiStartSkillRules';
 
+type RunStartChoicesRequest = Pick<WorkflowRunStartRequestV1, 'source' | 'inputs' | 'roleOverrides'>;
+
+/** What the original Run brought: a repeat sends those choices again, not the ones its Workflow would pick today. */
+async function readOriginalRunChoices(account: LazyActionAccountContext, request: RunStartChoicesRequest, machineId: string, signal?: AbortSignal): Promise<Readonly<{
+    request: RunStartChoicesRequest;
+    signInChoices?: NonNullable<Awaited<ReturnType<typeof prepareAccountWorkflowReplaySource>>>['signInChoices'];
+    secretNames?: readonly string[];
+}> | undefined> {
+    if (!readWorkflowStartSourceRunIdV1(request.source)) return undefined;
+    const contentRoot = await account.resolveAccountMode(signal) === 'e2ee' ? await readRunStartChoicesContentRoot(account, signal) : undefined;
+    const original = await prepareAccountWorkflowReplaySource(account, request, machineId, contentRoot, signal);
+    const replay = readWorkflowFullReplayRequestV1(request.source);
+    if (!replay) return original?.roleOverrides ? { request: { ...request, roleOverrides: original.roleOverrides } } : undefined;
+    if (!original) throw new Error('original_run_unavailable');
+    const { replacementReview, signInChoices, startChoicesReceipt } = original;
+    if (replacementReview) return { request: { source: { kind: 'inline' as const, definition: replacementReview.definition }, inputs: replacementReview.inputs } };
+    if (!startChoicesReceipt) return { request, signInChoices, secretNames: [] };
+    const { serverId, serverIdentityId, accountId } = account;
+    const installationId = resolveServerScopedMachine(storage.getState(), serverId, machineId)?.installationId;
+    const sent = contentRoot && serverIdentityId && installationId
+        ? openRunStartChoicesReceiptV1(contentRoot, { serverIdentityId, accountId, installationId, runId: replay.runId }, startChoicesReceipt) : null;
+    if (!sent) throw new Error('original_run_choices_unavailable');
+    // Another round brings them only within its own review.
+    const goesAgain = replay.intent !== 'another_round' || sent.some(choice => 'reviewId' in choice);
+    return { request, signInChoices, secretNames: goesAgain ? sent.flatMap(choice => 'sources' in choice ? Object.keys(choice.sources) : []) : [] };
+}
+
 /**
  * Names what a Restricted Workflow start sends to another person's computer besides its own sign-in, from the readers
  * that prepare the start. It opens no saved key.
  */
-export async function readWorkflowRunSignInPurposes(account: LazyActionAccountContext,
-    request: Pick<WorkflowRunStartRequestV1, 'source' | 'inputs' | 'roleOverrides'>,
+export async function readWorkflowRunSignInPurposes(account: LazyActionAccountContext, started: RunStartChoicesRequest,
     { machineId, directory }: Readonly<{ machineId: string; directory?: string | null }>, signal?: AbortSignal): Promise<readonly string[]> {
+    const original = await readOriginalRunChoices(account, started, machineId, signal);
+    const request = original?.request ?? started;
     const savedSources = await readWorkflowRunSavedSourcesV1(readWorkflowRunMaterializationSourceV1(request.source),
         artifactId => account.workflowArtifacts.read(artifactId, { signal, prepareRecipientKeys: false }), account.accountId);
     const sources = { request, savedSources };
@@ -31,7 +63,7 @@ export async function readWorkflowRunSignInPurposes(account: LazyActionAccountCo
         const prepared = await prepareRestrictedRunStartEnvironmentV1(selection, profile, async () => ({ value: '' }));
         return { names: prepared.ok ? Object.keys(prepared.sources) : [], launchProfile: profile?.launchProfile };
     }));
-    const choices = { ...sources, launchProfiles: launches.flatMap(({ launchProfile }) => launchProfile ? [launchProfile] : []) };
+    const choices = { ...(original?.signInChoices ?? sources), launchProfiles: launches.flatMap(({ launchProfile }) => launchProfile ? [launchProfile] : []) };
     const { roleIds } = readWorkflowRunSignInNeedsV1(choices);
     const roles = roleIds.size > 0 ? await readUiRequesterRoles(account, signal, roleIds) : undefined;
     const needs = readWorkflowRunSignInNeedsV1({ ...choices, roles });
@@ -67,6 +99,7 @@ export async function readWorkflowRunSignInPurposes(account: LazyActionAccountCo
     return [...new Set([
         ...providers.flatMap(provider => 'refusal' in provider.content || listRunProviderKeyRefsV1([provider], { machineId, own: false }).length === 0
             ? [] : provider.content.catalog.connections.map(({ displayName }) => displayName)),
+        ...(original?.secretNames ?? []),
         ...launches.flatMap(({ names }) => names),
         ...(goes('skill') ? [t('capabilities.notice.openSkills')] : []),
         ...(goes('mcp_server') ? [t('capabilities.notice.openMcp')] : []),

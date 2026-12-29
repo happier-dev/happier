@@ -35,6 +35,10 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { useMachinesDoor } from '@/components/machines/page/machinesDoor';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
+import { ReservedShape } from '@/components/ui/lists/ReservedShape';
+import { useWorkflowRunSignInPurposes } from '@/components/workflows/run/useWorkflowRunSignInPurposes';
+import { isRequesterAppWorkflowStartV1 } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
+import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { useMachineListForServer, useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { useTeamsDirectory } from '@/hooks/teams/useTeamsDirectory';
@@ -77,6 +81,10 @@ export const ApprovalPreviewSummary = React.memo(function ApprovalPreviewSummary
         : null;
     const profileLine = profileName ? `${t('workflows.triggers.guided.profile.title')} · ${profileName}` : null;
     if (request && destination) return <NamedApprovalPreview {...props} request={request} destination={destination} profileLine={profileLine} />;
+    if (request?.executionOriginV1 && isRequesterAppWorkflowStartV1({ ...request, preview: props.preview })
+        && readRecord(readRecord(props.preview).requesterCredentialDisclosure).effectiveAccessClass === 'restricted') {
+        return <RequesterWorkflowStartPreview {...props} request={request} profileLine={profileLine} />;
+    }
     return <ApprovalPreviewText summary={summary && profileLine ? `${summary}\n${profileLine}` : summary ?? profileLine} />;
 });
 
@@ -257,6 +265,32 @@ function MachineAdminAccessPreview(props: Readonly<{ request?: ApprovalSummaryIn
                 door, target: { machineId: input.machineId, ...((props.serverId ?? input.serverId) ? { serverId: (props.serverId ?? input.serverId)! } : {}) }, tab: { id: 'security' },
             }) as never) }} />
     );
+}
+
+/**
+ * A Workflow an Agent asked for on somebody else's Restricted computer: what goes along, in the one sentence the start form
+ * uses. The names arrive after the card, so their lines are held from the start and stay held: Approve never moves up or down
+ * for them, and a read that fails leaves the sentence without names.
+ */
+function RequesterWorkflowStartPreview(props: Readonly<{ preview: unknown; request: ApprovalSummaryInput; serverId?: string | null; profileLine: string | null }>) {
+    usePreferredLanguage();
+    const { request, preview, profileLine } = props;
+    // The names are of a start still to come. Answering keeps the ones the person read.
+    const [asked] = React.useState(request.status === 'open');
+    const start = React.useMemo(() => {
+        const target = request.executionOriginV1?.target;
+        const input = asked && target?.kind === 'machine' ? WorkflowRunStartRequestV1Schema.safeParse(request.actionArgs).data : undefined;
+        return input && target?.kind === 'machine' ? { request: input, machineId: target.machineId, directory: target.project?.directory } : null;
+    }, [asked, request]);
+    const names = useWorkflowRunSignInPurposes(props.serverId, start);
+    const heldHeight = React.useRef(0);
+    const say = (signInPurposes?: readonly string[]) => <ApprovalPreviewText summary={[
+        readApprovalPreviewSummary(preview, { ...request, signInPurposes }), profileLine].filter(Boolean).join('\n') || null} />;
+    if (!start) return say();
+    return names ? <View style={{ minHeight: heldHeight.current }}>{say(names)}</View>
+        : <View onLayout={event => { heldHeight.current = event.nativeEvent.layout.height; }}>
+            <ReservedShape shape={say([t('capabilities.notice.openSkills'), t('capabilities.notice.openMcp'), t('capabilities.notice.prompts')])}>{say()}</ReservedShape>
+        </View>;
 }
 
 function NamedApprovalPreview(props: Readonly<{ preview: unknown; request: ApprovalSummaryInput; serverId?: string | null;

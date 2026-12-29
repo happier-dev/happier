@@ -110,6 +110,8 @@ export type ActionApprovalPresentationInput = Readonly<{
     removedAccountKey?: 'recovery' | 'device' | 'device_or_password' | null;
     /** The shared credential being deleted may have been handed to a cloud provider, which keeps it until Happier removes it there. */
     heldByProvider?: boolean;
+    /** What a Restricted Workflow start sends to the shared computer, by name (`readWorkflowRunSignInPurposes`). */
+    signInPurposes?: readonly string[];
     /** The provider being removed uses a saved key, which removing it leaves under Secrets. */
     providerKeyStays?: boolean;
 }>;
@@ -175,7 +177,7 @@ function readGovernanceSummaryFromInput(spec: ReturnType<typeof getActionSpec>, 
 
 export type ApprovalSummaryInput = Readonly<{ actionId: string; actionArgs: unknown; status?: ApprovalRequest['status'];
     executionOriginV1?: StoredApprovalRequestV2['executionOriginV1']; execution?: ApprovalRequest['execution'];
-    approval?: ApprovalRequest['approval']; heldByProvider?: boolean }>;
+    approval?: ApprovalRequest['approval']; heldByProvider?: boolean; signInPurposes?: readonly string[] }>;
 
 export function readCarriedApprovalSummary(preview: unknown): string | null {
     const { summary } = readRecord(preview);
@@ -414,7 +416,7 @@ function describeRequesterAppWorkflowStart(input: ActionApprovalPresentationInpu
     const machine = readDisplayedMachineName(known) ?? target.machineId;
     const directory = target.project?.directory ?? null;
     return [t('machineRequester.startsFromApp', { machine, directory: directory && (input.formatPath?.(directory) ?? directory) }), formatRequesterDisclosureCopy({
-        owner: known?.access?.custodian.displayName?.trim() || (readNonEmptyString(readRecord(custodian).displayName) ?? null), retention: 'run', machine,
+        owner: known?.access?.custodian.displayName?.trim() || (readNonEmptyString(readRecord(custodian).displayName) ?? null), retention: 'run', machine, signInPurposes: input.signInPurposes,
         signIn: readRequesterSignIn(known?.accessClass ?? effectiveAccessClass, 'run'),
     }).description].join('\n\n');
 }

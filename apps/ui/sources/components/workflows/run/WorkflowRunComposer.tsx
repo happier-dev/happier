@@ -264,6 +264,8 @@ export type WorkflowRunComposerProps = Readonly<{
   materializedLeaves?: readonly WorkflowMaterializedLeafV1[];
   frozenChildren?: WorkflowAcceptedSnapshotV1['frozenChildren'];
   agentOverride?: WorkflowReplayAgentOverrideV1;
+  /** The Run this start repeats: what goes along is what that Run brought. */
+  replayRunId?: string;
   roleOverrides?: readonly RoleOverrideV1[];
   onChangeRoleOverrides?: (overrides: readonly RoleOverrideV1[]) => void;
   visibleTeamId?: string;
@@ -577,11 +579,14 @@ export function WorkflowRunComposer(
     [directoryInput]: (ownsPlacementDirectory ? props.directory : authoredValues[directoryInput] ?? props.directory) ?? '',
   } : authoredValues, [authoredValues, directoryInput, ownsPlacementDirectory, props.directory]);
   const scopedRequesterMachineId = requesterDisclosure?.signIn === 'scoped' ? reviewedMachineId : null;
+  const { replayRunId, agentOverride } = props;
+  const retainedReplay = retainedSource?.kind === 'inline' ? retainedSource.replay : undefined;
   const signInPurposes = useWorkflowRunSignInPurposes(props.serverId, React.useMemo(() => scopedRequesterMachineId && reviewedDefinition ? {
-    request: { source: { kind: 'inline' as const, definition: reviewedDefinition }, roleOverrides: [...startRoleOverrides],
+    request: { source: { kind: 'inline' as const, definition: reviewedDefinition,
+      ...(retainedReplay ? { replay: retainedReplay } : replayRunId ? { replay: { runId: replayRunId, agentOverride } } : {}) }, roleOverrides: [...startRoleOverrides],
       inputs: Object.fromEntries(Object.entries(values).flatMap(([name, value]) => value === undefined ? [] : [[name, value] as const])) },
     machineId: scopedRequesterMachineId, directory: reviewedProject?.directory,
-  } : null, [scopedRequesterMachineId, reviewedDefinition, startRoleOverrides, values, reviewedProject?.directory]));
+  } : null, [scopedRequesterMachineId, reviewedDefinition, retainedReplay, replayRunId, agentOverride, startRoleOverrides, values, reviewedProject?.directory]));
   const changeValues = React.useCallback((next: WorkflowRunComposerProps['values']) => {
     if (!directoryInput || !ownsPlacementDirectory) { props.onChangeValues(next); return; }
     const directory = next[directoryInput];
