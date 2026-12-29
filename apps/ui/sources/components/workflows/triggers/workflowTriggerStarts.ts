@@ -167,6 +167,8 @@ export function readWorkflowTriggerStartDetailGlyph(option: WorkflowTriggerStart
 
 /** A resource host ("Automate this…" on an environment): its own starts lead the menu under its name (Q5). */
 export type WorkflowTriggerStartContext = Readonly<{
+    /** The Workflow is a file in a repository: only a schedule starts it, always in the checkout that holds it. */
+    repositoryFile?: true;
     resource?: Readonly<{ title: string; startIds: readonly string[] }>;
     /** The host Session seeds new starts; an existing row's deliberate Any selection wins. */
     session?: Readonly<{
@@ -256,6 +258,7 @@ export function buildWorkflowTriggerStartOptions(
                 group: t('workflows.triggers.card.groupSessions'), section: 'builtin',
                 ...resolveTriggerEventGroup({ kind }), id: `session:${kind}` }] : [])),
     ];
+    if (context?.repositoryFile) return options.filter(option => option.id === SCHEDULE_ID);
     let offeredDeploy = false;
     const append = (event: WorkflowTriggerEventOption, group: string, section: WorkflowTriggerStartOption['section'], glyph?: IconName) => {
         if (eventId(event.eventRef) === eventId(DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1)) return;

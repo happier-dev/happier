@@ -11,7 +11,7 @@ import { t } from '@/text';
 import { formatAutomationSourceRemoval, formatAutomationSourceSetupWarning, formatAutomationWebhookTerminationReason } from '@/components/automations/list/automationListFormatting';
 
 import { formatTriggerSetSummary } from './formatTriggerSummary';
-import { describeLegacyTriggerSet, describeTriggerTarget, isWorkflowTriggerSourceGone } from './sessionTriggerGroups';
+import { describeLegacyTriggerSet, describeTriggerTarget, describeWorkflowTriggerUnavailableSource, isWorkflowTriggerSourceGone } from './sessionTriggerGroups';
 import { resolveTriggerEventGroup } from './triggerEventGroups';
 
 const OFF_SAID_BY_ROW = Object.freeze({ offSaidElsewhere: true });
@@ -86,6 +86,7 @@ export function projectAccountTriggerRows(params: Readonly<{
             // The editable Session trigger carries its turn policy, which the list-safe summary omits.
             const summary = trigger?.kind === 'sessionLifecycle' ? trigger : attachment.summary;
             const legacy = set ? describeLegacyTriggerSet(trigger ? { ...set, triggers: [trigger] } : set, params.resolveMachineTitle) : null;
+            const unavailable = set ? describeWorkflowTriggerUnavailableSource(set) : null;
             const clearRef = readPublicWorkflowRef(attachment.workflowDefinitionId);
             const target = set ? set.health === 'available' ? set.target : undefined
                 : clearRef ? { kind: 'workflow' as const, ref: clearRef } : undefined;
@@ -101,6 +102,7 @@ export function projectAccountTriggerRows(params: Readonly<{
                 title: formatTriggerSetSummary([summary], OFF_SAID_BY_ROW),
                 glyph: resolveTriggerEventGroup(attachment.summary).glyph,
                 subtitle: legacy ? `${legacy.title}\n${legacy.qualifier}`
+                    : unavailable !== null ? unavailable
                     : ownStepsUnread ? t('workflows.triggers.then.runWorkflow')
                     : describeTriggerTarget(target, params.resolveWorkflowTitle),
                 ...(!legacy && (ownStepsUnread ? params.setsPending
@@ -127,7 +129,8 @@ export function projectAccountTriggerRows(params: Readonly<{
         return triggers.map((trigger) => {
         const legacy = describeLegacyTriggerSet(trigger ? { ...set, triggers: [trigger] } : set, params.resolveMachineTitle);
         const when = formatTriggerSetSummary(trigger ? [trigger] : [], OFF_SAID_BY_ROW);
-        const then = legacy ? `${legacy.title}\n${legacy.qualifier}` : describeTriggerTarget(set.health === 'available' ? set.target : undefined, params.resolveWorkflowTitle);
+        const then = legacy ? `${legacy.title}\n${legacy.qualifier}`
+            : describeWorkflowTriggerUnavailableSource(set) ?? describeTriggerTarget(set.health === 'available' ? set.target : undefined, params.resolveWorkflowTitle);
         // A set with no event is run by hand: "Manual" says nothing that tells one such row from the next, so
         // what it runs leads and "Manual" is the quiet line (a legacy row keeps its own name).
         const leadsWithThen = trigger === null && !legacy;

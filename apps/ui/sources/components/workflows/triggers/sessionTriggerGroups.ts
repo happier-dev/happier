@@ -1,6 +1,7 @@
 import type { TriggerTargetV1} from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { isWorkflowTriggerSourceGoneV1 as isWorkflowTriggerSourceGone } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { workflowTriggerDisplayNameV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 
 import { t } from '@/text';
@@ -15,6 +16,27 @@ import { presentScheduleHold, readSetScheduleHold } from './scheduleHoldPresenta
  * for both. A retained 0.2 automation keeps its own locked copy.
  */
 export { isWorkflowTriggerSourceGone };
+
+/**
+ * Why a saved set can't start, for a source that may come back: its computer, its folder or its file. Null when it can
+ * start, when its source is gone for good, and for a retained 0.2 automation, which keep their own words.
+ */
+export function describeWorkflowTriggerUnavailableSource(set: Pick<WorkflowTriggerSetV1, 'health' | 'legacy' | 'sourceUnavailableCode' | 'target' | 'project'>,
+    machine: string | null = null): string | null {
+    if (set.health !== 'source_unavailable' || set.legacy !== undefined || isWorkflowTriggerSourceGone(set)) return null;
+    const code: string | undefined = set.sourceUnavailableCode;
+    if (code === 'machine_offline' || code === 'machine_unavailable') return t('workflows.triggers.row.sourceComputerOff', { machine });
+    const file = readRepositoryTriggerFile(set)?.name;
+    if (file === undefined || code === 'target_unavailable') return t('workflows.triggers.row.sourceFolderUnusable');
+    return t(code === 'invalid_input' ? 'workflows.triggers.row.sourceFileMistake' : 'workflows.triggers.row.sourceFileMissing', { file });
+}
+
+/** The repository file a set starts. */
+export function readRepositoryTriggerFile(set: Pick<WorkflowTriggerSetV1, 'target'>): Readonly<{ workflow: string; name: string }> | null {
+    if (set.target?.kind !== 'workflow') return null;
+    const ref = parseWorkflowDefinitionRefV1(set.target.ref);
+    return ref?.kind === 'repo' ? { workflow: set.target.ref, name: ref.path.slice(ref.path.lastIndexOf('/') + 1) } : null;
+}
 
 /** A row is named by what it runs (07 S16 presentation item 4). */
 export function describeTriggerTarget(target: TriggerTargetV1 | undefined, resolveWorkflowTitle: (ref: string) => string | null): string {

@@ -91,6 +91,8 @@ export function WorkflowTriggerSentenceLines(
     lines: readonly WorkflowTriggerSentenceLine[];
     hideEmptyPrompt?: boolean;
     startOptions: readonly WorkflowTriggerStartOption[];
+    /** The one start this Workflow can have: adding it needs no menu. */
+    onlyStart?: WorkflowTriggerStartOption;
     onAdd: (id: string, openSettings: (key: string) => void) => void;
     /** A start menu opened or closed: the plugin Event catalog is read while one is open. */
     onStartsOpenChange: (open: boolean) => void;
@@ -128,6 +130,26 @@ export function WorkflowTriggerSentenceLines(
     [props.startOptions, props.testIDPrefix, theme.colors.text.secondary],
   );
   const last = props.lines.length - 1;
+  const { onlyStart } = props;
+  const addTrigger = (label: string) => onlyStart ? (
+    <WorkflowSentenceChip
+      kind="add"
+      icon="plus"
+      label={t('workflows.triggers.composerSentence.addSchedule')}
+      onPress={() => add(onlyStart.id)}
+      testID={`${props.testIDPrefix}-sentence-add-trigger`}
+    />
+  ) : (
+    <WorkflowSentenceStartMenu
+      testID={`${props.testIDPrefix}-sentence-add-trigger`}
+      label={label}
+      items={items(null)}
+      onSelect={add}
+      onOpenChange={props.onStartsOpenChange}
+      footer={props.addFooter}
+      sheetTitle={t('workflows.triggers.card.add')}
+    />
+  );
   return (
     <>
       {props.lines.length === 0 ? props.hideEmptyPrompt ? null : (
@@ -140,17 +162,7 @@ export function WorkflowTriggerSentenceLines(
                   ? t('workflows.editor.runNow')
                   : t('workflows.triggers.card.manualSentence')}
               </WorkflowSentenceWord>
-              {props.editable ? (
-                <WorkflowSentenceStartMenu
-                  testID={`${props.testIDPrefix}-sentence-add-trigger`}
-                  label={t('workflows.sentence.orWhen')}
-                  items={items(null)}
-                  onSelect={add}
-                  onOpenChange={props.onStartsOpenChange}
-                  footer={props.addFooter}
-                  sheetTitle={t('workflows.triggers.card.add')}
-                />
-              ) : null}
+              {props.editable ? addTrigger(t('workflows.sentence.orWhen')) : null}
             </View>
           </WorkflowSentenceUnit>
         </View>
@@ -189,6 +201,7 @@ export function WorkflowTriggerSentenceLines(
                   kind="option"
                   struck={!line.enabled}
                   selectedId={line.startId}
+                  search={onlyStart === undefined}
                   items={[
                     ...items(line.startId),
                     {
@@ -248,17 +261,7 @@ export function WorkflowTriggerSentenceLines(
                 </Link>
               </WorkflowSentenceUnit>
             ) : null}
-            {index === last && props.editable ? (
-              <WorkflowSentenceStartMenu
-                testID={`${props.testIDPrefix}-sentence-add-trigger`}
-                label={t('workflows.sentence.orMore')}
-                items={items(null)}
-                onSelect={add}
-                onOpenChange={props.onStartsOpenChange}
-                footer={props.addFooter}
-                sheetTitle={t('workflows.triggers.card.add')}
-              />
-            ) : null}
+            {index === last && props.editable ? addTrigger(t('workflows.sentence.orMore')) : null}
           </View>
         ))
       )}
@@ -279,6 +282,8 @@ function WorkflowSentenceStartMenu(
     onOpenChange: (open: boolean) => void;
     footer?: React.ReactNode;
     sheetTitle: string;
+    /** Off where there is one start to find. */
+    search?: boolean;
     /** The current trigger's start: checked, and the open menu scrolls to it. */
     selectedId?: string | null;
   }>,
@@ -303,7 +308,7 @@ function WorkflowSentenceStartMenu(
       items={props.items}
       showCategoryTitles
       showEdgeIndicators={false}
-      search
+      search={props.search !== false}
       searchPlaceholder={t('workflows.triggers.card.searchTriggers')}
       emptyLabel={t('workflows.triggers.card.noTriggersFound')}
       placement="bottom"

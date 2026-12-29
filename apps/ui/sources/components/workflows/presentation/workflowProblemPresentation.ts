@@ -1,5 +1,6 @@
 import { isTeamAuthenticationFailureCode, presentTeamAuthenticationFailure, presentTeamEntryUnavailableReason } from '@/components/teams/entry/teamAuthenticationFailure';
 import { AUTOMATIC_DEPLOYMENT_ENVIRONMENT_OWNER_CHANGED_MESSAGE_V1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
+import { WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { readRoleLeftOutV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import { PQ_ACCOUNT_FOREIGN_MACHINE } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
@@ -491,6 +492,10 @@ function resolveWorkflowProblemCopy(
         if (authorizationCopy) {
             return present(null, { ...workflowProblemShape('access_denied'), messageKey: authorizationCopy.key });
         }
+        // A computer that keeps no usable sign-in of this person can't start their repository file on a schedule.
+        if (error.rawCode === WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1) return present(null, {
+            ...GENERIC_SHAPE, messageKey: 'workflows.destination.repository.scheduleRestricted', repair: 'none',
+        });
         if (error.rawCode === 'mcp_sign_in_required') return present(null, {
             ...GENERIC_SHAPE, messageKey: 'workflows.problem.mcpWebhookSignInRequired', repair: 'none',
         });

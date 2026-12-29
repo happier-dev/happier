@@ -54,7 +54,8 @@ import {
 import { useWorkflowTriggerSets } from './useWorkflowTriggerSets';
 import type { WorkflowActionCallerContext, WorkflowActionOperation } from '@/sync/domains/workflows/callWorkflowAction';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { accountWorkflowTriggerSets, matchesWorkflowTriggerQuery, workflowTriggerQueryKey } from '@/sync/domains/workflows/workflowTriggerQuery';
+import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
+import { accountWorkflowTriggerSets, matchesWorkflowTriggerQuery, repositoryWorkflowTriggerSet, workflowTriggerQueryKey } from '@/sync/domains/workflows/workflowTriggerQuery';
 
 /** A trigger Save that did not land: the words the save status shows, cause included. */
 export type WorkflowTriggerSaveFailure = Readonly<{
@@ -188,10 +189,15 @@ export function useWorkflowTriggerEditing(params: Readonly<{
     // A Session-lifetime page can contain other workflows and Account destinations,
     // so select this workflow within the admitted lifetime when one was supplied.
     const workflowQueryKey = params.definitionId === null ? null : workflowTriggerQueryKey({ workflow: params.definitionId });
+    const repositoryFile = params.definitionId !== null && parseWorkflowDefinitionRefV1(params.definitionId)?.kind === 'repo'
+        ? params.definitionId : null;
+    const shownRepositorySet = React.useRef<Readonly<{ identity: object; automationId: string }> | null>(null);
     const listedSet = workflowQueryKey === null ? null : lifetimeSessionId === undefined
-        ? accountWorkflowTriggerSets(sets)[0] ?? null
+        ? repositoryFile !== null ? repositoryWorkflowTriggerSet(sets, repositoryFile, params.projectTarget,
+            shownRepositorySet.current?.identity === identity ? shownRepositorySet.current.automationId : undefined) : accountWorkflowTriggerSets(sets)[0] ?? null
         : sets.find(candidate => candidate.scopeSessionId === lifetimeSessionId
             && matchesWorkflowTriggerQuery(workflowQueryKey, candidate) === true) ?? null;
+    if (repositoryFile !== null && listedSet) shownRepositorySet.current = { identity, automationId: listedSet.automationId };
     const set = params.definitionId === null && accepted ? accepted.set : listedSet;
     const sessionRows = React.useMemo((): readonly SessionWorkflowTriggerRow[] => {
         if (lifetimeSessionId !== undefined) return NO_SESSION_TRIGGER_ROWS;

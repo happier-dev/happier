@@ -168,6 +168,8 @@ type TriggerPopoverBaseProps = Readonly<{
     savedScheduleHold?: ScheduleHold;
     /** A retained Automation that cannot be edited remains visible with its owner's refusal. */
     submitRefusal?: string;
+    /** Opens the file that refusal is about. */
+    onOpenFile?: () => void;
     /** The owning editor controls this saved schedule; this surface still presents its placement. */
     readOnly?: Readonly<{ notice: string }>;
     /** A pushed host editor shares this shell and preserves the trigger draft underneath it. */
@@ -653,7 +655,8 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
         && when.expression === savedWhen.expression && when.timezone === savedWhen.timezone && when.everyMs === savedWhen.everyMs
         && when.once?.scheduledAt === savedWhen.once?.scheduledAt && when.once?.date === savedWhen.once?.date
         && when.once?.time === savedWhen.once?.time && when.once?.relative === savedWhen.once?.relative;
-    const preview = useProposedScheduleOccurrence(enabled && !scheduleUnchanged && props.pushedPage === undefined
+    // A refused trigger has no schedule to edit, so there is no occurrence to promise.
+    const preview = useProposedScheduleOccurrence(enabled && props.submitRefusal === undefined && !scheduleUnchanged && props.pushedPage === undefined
         && displayedTrigger?.kind === 'schedule' ? displayedTrigger.schedule : null, props.accountLifetime);
     const nextRunAt = enabled && scheduleUnchanged ? props.savedNextRunAt ?? null
         : preview?.status === 'ready' ? preview.nextRunAt : null;
@@ -743,7 +746,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                 // The floating theme surface every popover shares (DESIGN.md floating glass).
                 <FloatingOverlay maxHeight={maxHeight} scrollEnabled edgeFades={TRIGGER_POPOVER_EDGE_FADES} surfaceChrome="theme" arrow={placement ? { placement } : false} footer={<RoundButtonSizeScope size="small" presentation="uniform"><View style={styles.foot}>
                             {failureMessage === null ? null : <Text testID={`${props.testID}-failure`} accessibilityLiveRegion="polite" style={styles.failure}>{failureMessage}</Text>}
-                            {!isNew && failureMessage !== null ? completion : null}
+                            {!isNew && failureMessage !== null && props.submitRefusal === undefined ? completion : null}
                             {isNew ? (
                                 <>
                                     <RoundButton size="small" display="inverted"
@@ -764,6 +767,8 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                                 </>
                             ) : (
                                 <>
+                                    {props.onOpenFile ? <RoundButton size="small" display="secondary" testID={`${props.testID}-open-file`}
+                                        title={t('workflows.triggers.row.openFile')} onPress={props.onOpenFile} /> : null}
                                     {props.onHistory ? <RoundButton size="small" display="inverted" testID={`${props.testID}-history`}
                                         title={t("workflows.destination.history.title")} onPress={props.onHistory} /> : null}
                                     {props.onRunNow ? <RoundButton size="small" display="secondary" testID={`${props.testID}-run-now`}

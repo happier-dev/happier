@@ -3584,8 +3584,8 @@ describe('Account Workflow Library and settings', () => {
         expect(screen.findByTestId('workflows-column-trigger-popover')).not.toBeNull();
         expect(screen.findAllByType(WebAlertModal)).toHaveLength(0);
         expect(screen.findByTestId('workflows-column:trigger:digest')).not.toBeNull();
-        await screen.pressByTestIdAsync('workflows-column-trigger-popover-submit');
-        expect(writes()).toHaveLength(0);
+        // Nothing can be saved here, so nothing offers to.
+        expect(screen.findByTestId('workflows-column-trigger-popover-submit')).toBeNull();
         await screen.pressByTestIdAsync('workflows-column-trigger-popover-delete');
         await waitForHomeGovernance(() => expect(storage.getState().workflowTriggerSetsById.digest?.triggers).toEqual([]));
         expect(mutations).toMatchObject([{ automationId: 'digest', input: { removedTriggers: [{ triggerId: 't1', expectedRevision: 1 }], triggers: [] } }]);
@@ -4022,6 +4022,30 @@ describe('Account Workflow Library and settings', () => {
         await screen.pressByTestIdAsync('workflows-column-trigger-popover-submit');
         expect(writes()).toEqual([]);
         expect(storage.getState().workflowTriggerSetsById.digest?.revision).toBe(1);
+    });
+
+    it.each([
+        ['machine_offline', 'workflows.triggers.row.sourceComputerOff'],
+        ['invalid_input', 'workflows.triggers.row.sourceFileMistake'],
+    ])('says why a repository schedule cannot start, and still lets it be turned off or removed: %s', async (code, reason) => {
+        const { AccountTriggersReadContent } = await import('./AccountTriggersSection');
+        const workflow = 'repo:.happier/workflows/nightly.yaml';
+        // The read gives this shape; only the machine codes are in the stored contract today.
+        const sets = [{ ...fixture(), health: 'source_unavailable', sourceUnavailableCode: code, target: { kind: 'workflow', ref: workflow } } as never];
+        const screen = await renderAccountScreen(<AccountTriggersReadContent first
+            read={{ sets, focused: true, readCurrentSets: () => sets, healthSources: [], attachedPage: undefined,
+                loadMore: () => {}, status: 'ready', retry: () => {}, acknowledge: () => {} }} />);
+        await screen.pressByTestIdAsync('workflows-column:trigger:digest');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('workflows-column-trigger-popover-failure')).not.toBeNull());
+        expect(screen.findByTestId('workflows-column-trigger-popover-failure')?.props.children).toContain(reason);
+        expect(screen.getTextContent()).not.toContain('workflows.triggers.legacy.changeUnavailable');
+        expect(screen.findByTestId('workflows-column-trigger-popover-submit')).toBeNull();
+        expect(screen.findByTestId('workflows-column-trigger-popover-toggle')).not.toBeNull();
+        expect(screen.findByTestId('workflows-column-trigger-popover-delete')).not.toBeNull();
+        await screen.pressByTestIdAsync('workflows-column-trigger-popover-open-file');
+        const { readRepositoryWorkflowEditorSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
+        expect(readRepositoryWorkflowEditorSeed(routerPush.mock.lastCall?.[0].params.repositoryEditorSeedId)).toMatchObject({ workflow, project });
+        expect(writes()).toEqual([]);
     });
 
     it('keeps a manual legacy row manual when its prompt is edited', async () => {

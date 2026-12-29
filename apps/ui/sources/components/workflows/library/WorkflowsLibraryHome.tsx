@@ -78,7 +78,7 @@ import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountS
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
 import { useWorkflowAgentAuthoring } from '../authoring/useWorkflowAgentAuthoring';
 import { buildWorkflowAgentAuthoringSeed } from '@/sync/domains/workflows/workflowAgentAuthoringSeed';
-import { isWorkflowTriggerSourceGone } from '../triggers/sessionTriggerGroups';
+import { describeWorkflowTriggerUnavailableSource, isWorkflowTriggerSourceGone } from '../triggers/sessionTriggerGroups';
 import { formatWorkflowDefinitionContentUnavailableReason, formatWorkflowDefinitionLibraryTitle, formatWorkflowProblemMessage } from '../presentation/workflowProblemPresentation';
 import { useAccountWorkflowEditor } from '../triggers/useAccountWorkflowEditor';
 
@@ -702,9 +702,10 @@ function useLibraryAnatomy(
     return { anatomy, pluginDetails: extensions.details };
 }
 
-/** Why a row can't run as it is: a legacy Account trigger to review, or a saved definition that can't be read. */
+/** Why a row can't run as it is: an Account trigger to review or whose computer or file is unavailable, or a saved definition that can't be read. */
 function readLibraryRowReason(row: LibraryRow): string | null {
-    if (isAccountRow(row)) return row.reviewRequired ? t('workflows.triggers.legacy.reviewReason') : null;
+    if (isAccountRow(row)) return row.reviewRequired ? t('workflows.triggers.legacy.reviewReason')
+        : describeWorkflowTriggerUnavailableSource(row.accountTrigger);
     if (row.group === 'fromPlugins') return null;
     return row.definition.contentStatus === 'unavailable'
         ? formatWorkflowDefinitionContentUnavailableReason(row.definition.contentUnavailableReason) : null;

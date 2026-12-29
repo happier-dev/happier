@@ -33,12 +33,13 @@ import { usePrivateBrokerAvailable } from '@/sync/domains/plans/accountPlanResou
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { areServerAccountScopesEqual, serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { createRepositoryWorkflowEditorRoute } from '@/sync/domains/workflows/workflowRepositoryEditorSeed';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
-import { useGlobalSearchParams } from '@/components/appShell/workspace/destinationRoute';
+import { useGlobalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { publishWorkflowTriggerPostWriteFailure } from '@/components/workflows/presentation/workflowPostWriteNotice';
 import { useAutomationRunNowController } from '@/components/automations/list/useAutomationRunNowController';
@@ -62,7 +63,7 @@ import { HappyError } from '@/utils/errors/errors';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { accountTriggerRemoval, projectAccountTriggerRows, readAccountCloudDataViewSchedule, type AccountTriggerRow } from './accountTriggerRows';
-import { isWorkflowTriggerSourceGone } from './sessionTriggerGroups';
+import { isWorkflowTriggerSourceGone, readRepositoryTriggerFile } from './sessionTriggerGroups';
 import { FieldSelect, TriggerPopover } from './TriggerPopover';
 import { TriggerRow } from './TriggerRow';
 import { DeploymentPushTriggerFields, showDeploymentPushDeliveryResult } from './DeploymentPushTriggerFields';
@@ -208,6 +209,7 @@ export function AccountTriggerEditorPopover(props: Readonly<{
             anchorRef={open.anchor}
             workflowOptions={workflowOptions}
             refusal={open.refusal}
+            {...(open.sourceUnavailable ? { sourceUnavailable: true } : {})}
             {...actionOptions}
             onRequestClose={() => setOpen(null)}
             {...(openTrigger ? { onHistory: () => setOpen({ ...open, history: true }) } : {})}
@@ -219,7 +221,7 @@ export function AccountTriggerEditorPopover(props: Readonly<{
                     hold={liveSet?.enabled && liveTrigger?.enabled ? readTriggerScheduleHold(liveSet, liveTrigger.id) : undefined} /> } } : {})}
             onWritten={refresh}
             {...(openSpent ? { subtitle: joinHappierFacts(openSpent.line, t('workflows.triggers.once.runAgain')) } : {})}
-            {...(openSpent || open.refusal !== undefined || open.set.legacy?.lockedReason === 'review_required' ? {} : { onToggleEnabled: { enabled: openEnabled, onPress: () => {
+            {...(openSpent || (open.refusal !== undefined && !open.sourceUnavailable) || open.set.legacy?.lockedReason === 'review_required' ? {} : { onToggleEnabled: { enabled: openEnabled, onPress: () => {
                 setOpen(null);
                 void toggle({ automationId: open.set.automationId, triggerId: open.triggerId }, !openEnabled);
             } } })}
@@ -359,6 +361,7 @@ function AccountTriggerPopover(props: Readonly<{
     anchorRef: React.RefObject<View | null>;
     workflowOptions: ReturnType<typeof useTriggerThenOptions>['workflowOptions'];
     refusal?: string;
+    sourceUnavailable?: true;
     onRequestClose: () => void;
     onWritten: (written?: WorkflowTriggerSetV1) => void;
     onToggleEnabled?: React.ComponentProps<typeof TriggerPopover>['onToggleEnabled'];
@@ -375,7 +378,17 @@ function AccountTriggerPopover(props: Readonly<{
     const runNow = useAutomationRunNowController(props.accountLifetime);
     const form = readWorkflowTriggerSetForm(props.set, props.triggerId);
     const { set } = props;
+    const router = useRouter();
     const boundaryRef = usePopoverBoundaryRef();
+    // A file that can't start opens in its own editor, which says what is wrong in it.
+    const file = props.sourceUnavailable ? readRepositoryTriggerFile(set) : null;
+    const fileProject = set.project?.machineId === undefined ? undefined : set.project;
+    const openFile = file && fileProject ? () => {
+        const lifetime = props.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : props.accountLifetime;
+        if (!lifetime?.isCurrent()) return;
+        props.onRequestClose();
+        router.push(createRepositoryWorkflowEditorRoute({ project: fileProject, workflow: file.workflow }, lifetime) as never);
+    } : undefined;
     const project = set.deploymentEnvironment ? set.project ?? null : draftProject;
     const receipt = useWorkflowTriggerWriteReceipt(props.accountLifetime, props.onWritten);
     const needsReview = set.legacy?.lockedReason === 'review_required';
@@ -506,7 +519,9 @@ function AccountTriggerPopover(props: Readonly<{
             serverId={props.accountLifetime?.scope.serverId}
             accountLifetime={props.accountLifetime}
             initial={form}
-            newTitle={cloudSchedule ? formatTriggerSummary(cloudSchedule) : undefined}
+            newTitle={cloudSchedule ? formatTriggerSummary(cloudSchedule)
+                : props.sourceUnavailable && savedTrigger ? formatTriggerSummary(savedTrigger) : undefined}
+            onOpenFile={openFile}
             submitRefusal={props.refusal ?? (form === null ? t('workflows.triggers.legacy.changeUnavailable') : undefined)}
             savedNextRunAt={savedTrigger?.kind === 'schedule' ? savedTrigger.nextRunAt : null}
             savedScheduleHold={readTriggerScheduleHold(set, savedTrigger?.id)}

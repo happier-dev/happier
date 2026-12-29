@@ -252,6 +252,8 @@ export function WorkflowTriggerBlock(
   const startId = when === null ? null : readWorkflowTriggerStartId(when);
   const selected =
     props.startOptions.find((option) => option.id === startId);
+  // Where nothing else can start it, the title already says how it starts.
+  const onlyStart = startId !== null && props.startOptions.length === 1 && props.startOptions[0]!.id === startId;
   const glyph =
     readWorkflowTriggerStartDetailGlyph(selected) ??
     (when?.kind === 'prComment' ? 'git-pull-request' : 'lightning');
@@ -374,7 +376,7 @@ export function WorkflowTriggerBlock(
           {controls}
         </View>
       )}
-      <TrackRow
+      {onlyStart ? null : <TrackRow
         label={t('workflows.triggers.card.when')}
         trackKey={`${props.testID}-when`}
         labelAlign={startId === null ? 'center' : 'control'}
@@ -402,7 +404,7 @@ export function WorkflowTriggerBlock(
             />
           </View>
         )}
-      </TrackRow>
+      </TrackRow>}
       {when?.kind === 'schedule' ? (
         <ScheduleTrackRows
           testID={props.testID}

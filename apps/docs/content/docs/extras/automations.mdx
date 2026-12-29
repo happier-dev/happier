@@ -2038,6 +2038,15 @@ If the file changes before you save, the editor opens the comparison and
 keeps your unsaved draft. To reload the file, choose **Refresh** and confirm
 that you want to discard your edits.
 
+To start a file by itself, choose **Add schedule** in its editor and save. The
+schedule runs the file in the checkout you have open, on that computer, so
+other checkouts of the same repository keep their own schedules. A schedule is
+the only automatic start for a file. If the file changes after you approved it,
+the schedule doesn't start the new version. The editor says when the last start
+was due; choose **Review file**, then **Approve file** to allow that version.
+Somebody else's computer can refuse the schedule when it can't keep a sign-in
+for you. Open the file on one of your own computers instead.
+
 Choose **YAML** in the editor menu or **Steps** in YAML view to switch
 views without saving. If you have invalid YAML, fix it before switching to
 **Steps**.

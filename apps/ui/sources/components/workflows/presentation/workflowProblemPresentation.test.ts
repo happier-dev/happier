@@ -142,6 +142,11 @@ describe('workflowProblemPresentation', () => {
         expect(presentation.technicalDetails?.find(detail => detail.key === 'code')?.value).toBe('mcp_sign_in_required');
     });
 
+    it('says that a schedule cannot start a repository file on a computer that keeps no usable sign-in', () => {
+        expect(resolveWorkflowProblemPresentation(actionError('workflow_repository_sign_in_required'))).toMatchObject({
+            message: 'workflows.destination.repository.scheduleRestricted', repair: 'none' });
+    });
+
     it.each([
         actionError('automation_resource_consent_required'),
         new AutomationApiError({ code: 'automation_resource_consent_required', status: 400 }),

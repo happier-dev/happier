@@ -25,7 +25,7 @@ import { readWorkflowTriggerWebhookRefusal, WorkflowActionError } from '@/sync/d
 import { t } from '@/text';
 
 import { accountTriggerRemoval, type AccountTriggerRow } from './accountTriggerRows';
-import { isWorkflowTriggerSourceGone } from './sessionTriggerGroups';
+import { describeWorkflowTriggerUnavailableSource, isWorkflowTriggerSourceGone } from './sessionTriggerGroups';
 import { buildTriggerDefinition, readTriggerWhen, readWorkflowTriggerSetForm, type TriggerWhenValue } from './sessionTriggerForm';
 import { useTriggerThenOptions } from './useTriggerThenOptions';
 import { useOpenTriggerAsWorkflow } from './useOpenTriggerAsWorkflow';
@@ -37,6 +37,8 @@ export type AccountWorkflowEditorOpenState = Readonly<{
     triggerId: AccountTriggerRow['triggerId'];
     anchor: React.RefObject<View | null>;
     refusal?: string;
+    /** The refusal is that its computer, folder or file can't be used now: it can still be turned off, on and removed. */
+    sourceUnavailable?: true;
     history?: boolean;
 }>;
 
@@ -187,6 +189,11 @@ export function useAccountWorkflowEditor(props: Readonly<{
         }
         if (intent === 'history' && row.triggerId !== null) {
             setOpen({ set, triggerId: row.triggerId, anchor, history: true });
+            return;
+        }
+        const unavailable = describeWorkflowTriggerUnavailableSource(set);
+        if (unavailable !== null) {
+            setOpen({ set, triggerId: row.triggerId, anchor, refusal: unavailable, sourceUnavailable: true });
             return;
         }
         if (set.legacy?.lockedReason === 'review_required') {

@@ -45,6 +45,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
+import { RepositoryWorkflowFileReview } from '@/components/workflows/presentation/RepositoryWorkflowFileReview';
 import { DiffViewer } from '@/components/ui/code/diff/DiffViewer';
 import { useServerScopedMachineLabel, useSessionSelector } from '@/sync/store/hooks';
 import { SESSION_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -188,14 +189,7 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
   return <>
     {botRelease ? <BotTemplatePreview content={botRelease.content} /> : null}
     {hasSourceMove ? <ProjectSourceMoveFacts review={sourceMove} serverId={serverId} /> : null}
-    {repositoryReview ? <ItemGroup title={t('workflows.destination.repository.title')}>
-      {repositoryReview.files.map(file => <React.Fragment key={file.workflow}>
-        <Item title={file.path} subtitle={t(`workflows.destination.repository.${file.consent}`)} />
-        <SectionContentRow continuesRow>
-          <CodeBlockView code={file.yaml} language="yaml" wrap showCopyButton />
-        </SectionContentRow>
-      </React.Fragment>)}
-    </ItemGroup> : null}
+    {repositoryReview ? <RepositoryWorkflowFileReview files={repositoryReview.files} /> : null}
     <ApprovalPreviewFacts request={request} preview={preview} serverId={serverId} />
     {storeCancellations?.length ? <AttentionBanner testID={`${testID}.store-cancellation-warning`}
       title={t('settingsAccount.storeCancellationBillingContinues')} /> : null}

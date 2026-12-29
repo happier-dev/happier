@@ -1081,6 +1081,120 @@ describe('editor workflow composer', () => {
         }
     });
 
+    it('schedules a repository Workflow in its checkout, says why a changed file did not start and takes the yes there', async () => {
+        viewport.width = 1440;
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { storeRepositoryWorkflowTargetSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
+        const { WorkflowRepositoryEditorRoute } = await import('./WorkflowRepositoryEditor');
+        const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { AutomationSchedulePreviewRequestSchema } = await import('@happier-dev/protocol/automations/automationSchedule');
+        const { createPlainMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { t } = await import('@/text');
+        const serverId = appliedHome.serverId;
+        const features = createRootLayoutFeaturesResponse({ features: { workflows: { enabled: true } } });
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        home.answer(serverId, '/v1/features', { body: features });
+        home.answer(serverId, '/v1/features/authenticated', { body: features });
+        home.answer(serverId, 'POST /v1/machines/read-batch', { body: { results: [{ machineId: 'machine-1', status: 'found',
+            machine: createPlainMachineRowFixture({ id: 'machine-1', accountId: 'account-a' }) }] } });
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the active Account');
+        const path = '.happier/workflows/nightly.yaml';
+        const workflow = `repo:${path}`;
+        const project = { machineId: 'machine-1', directory: '/repository', workspaceRefId: 'this-checkout' };
+        const yaml = 'version: 1\n';
+        const digest = 'a'.repeat(64);
+        let consent: 'trusted' | 'changed_since_approved' = 'trusted';
+        const read = await answerExternalActionAccountForHome(home, serverId, {
+            machineId: project.machineId, tokenEpoch: 0, actionId: 'workflow.definition.get',
+            execute: () => ({ workflow, path, digest, consent, yaml,
+                document: { kind: 'happier.workflow', version: 1, definition: savedAgentDefinition() } }),
+        });
+        const updates: unknown[] = [];
+        const write = await answerExternalActionAccountForHome(home, serverId, {
+            machineId: project.machineId, tokenEpoch: 0, actionId: 'workflow.definition.update',
+            execute: input => {
+                updates.push(input);
+                consent = 'trusted';
+                return { workflow, path, digest, consent };
+            },
+        });
+        runBoundaries.set(new URL(appliedHome.serverUrl).origin, { ...read,
+            async handle(url, init) { return await read.handle(url, init) ?? write.handle(url, init); } });
+        const automationHome = createWorkflowAutomationHttpBoundary();
+        const answer = async (input: unknown, request: Readonly<{ url: string; init?: RequestInit }>) => {
+            if (AutomationSchedulePreviewRequestSchema.safeParse(input).success) {
+                return { body: { status: 'ready', nextRunAt: Date.now() + 60_000 } };
+            }
+            const response = await automationHome.handle(new URL(request.url), request.init);
+            if (!response) throw new Error('Expected the Home Automation persistence boundary');
+            return { status: response.status, body: await response.json() as unknown };
+        };
+        for (const endpoint of ['POST /v3/automations', 'POST /v3/automations/query', 'GET /v3/automations']) {
+            home.answer(serverId, endpoint, { select: answer });
+        }
+        const prefix = 'workflow-repository-editor';
+        const open = async (target: typeof project) => {
+            const screen = await renderScreen(<AppPaneProvider>
+                <WorkflowRepositoryEditorRoute lifetime={lifetime}
+                    seedId={storeRepositoryWorkflowTargetSeed({ workflow, project: target }, lifetime)} />
+            </AppPaneProvider>);
+            await waitForHomeGovernance(() => expect(screen.root.findAllByType(WorkflowEditorBody)).toHaveLength(1));
+            await waitForHomeGovernance(() => expect(screen.findByTestId(`${prefix}-triggers-add`)).not.toBeNull());
+            return screen;
+        };
+        const schedules = (screen: Awaited<ReturnType<typeof open>>) => screen.root.findAllByType(WorkflowTriggerSection)
+            .find(node => node.props.presentation !== 'sentence')!.props.set?.triggers ?? [];
+
+        const screen = await open(project);
+        try {
+            // A file can only start on a schedule, so no other start is offered and none is chosen first.
+            await screen.pressByTestIdAsync(`${prefix}-triggers-add`);
+            expect(screen.findByTestId(`${prefix}-triggers-add:action:before`)).toBeNull();
+            expect(screen.root.findAll(node => String(node.props.testID).endsWith('-starts'))).toEqual([]);
+            await waitForHomeGovernance(() => expect(screen.root.findByType(WorkflowEditorBody).props.saveStatus?.kind).toBe('unsaved'));
+            await screen.pressByTestIdAsync(`${prefix}-save`);
+            await waitForHomeGovernance(() => expect(automationHome.creates).toHaveLength(1));
+            // The file itself did not change, so only its schedule is written.
+            expect(updates).toEqual([]);
+            expect(automationHome.creates[0]).toMatchObject({ assignments: [{ machineId: 'machine-1' }],
+                triggers: [{ trigger: { kind: 'schedule', enabled: true } }] });
+            expect(JSON.stringify(automationHome.creates[0]!.executionRecipe)).toContain('this-checkout');
+            await waitForHomeGovernance(() => expect(screen.root.findByType(WorkflowEditorBody).props.saveStatus?.kind).toBe('saved'));
+            expect(screen.findByTestId(`${prefix}-schedule-consent`)).toBeNull();
+        } finally {
+            await screen.unmount();
+        }
+
+        // The same file in another checkout has its own schedules.
+        const elsewhere = await open({ ...project, directory: '/other-checkout', workspaceRefId: 'other-checkout' });
+        try { expect(schedules(elsewhere)).toHaveLength(0); }
+        finally { await elsewhere.unmount(); }
+
+        consent = 'changed_since_approved';
+        const automation = [...automationHome.rows.values()][0]!;
+        const missedAt = '2026-01-02T02:00:00.000Z';
+        const refused = createWorkflowRunSummaryFixture({ state: 'failed', errorCode: 'approval_required', createdAt: missedAt,
+            origin: { kind: 'automation', automationId: automation.id } });
+        home.answer(serverId, storageRoute, { body: { runs: [refused], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } });
+        const changed = await open(project);
+        try {
+            await waitForHomeGovernance(() => expect(schedules(changed)).toHaveLength(1));
+            await waitForHomeGovernance(() => expect(changed.getTextContent()).toContain(t('workflows.destination.repository.scheduleDidNotStart', { time: '' })));
+            await changed.pressByTestIdAsync(`${prefix}-schedule-consent-review`);
+            await waitForHomeGovernance(() => expect(changed.findByTestId('repository-workflow-review-approve')).not.toBeNull());
+            await changed.pressByTestIdAsync('repository-workflow-review-approve');
+            // The yes is for exactly the file shown, and starts nothing.
+            await waitForHomeGovernance(() => expect(updates).toEqual([{ workflow, expectedHash: digest, yaml }]));
+            await waitForHomeGovernance(() => expect(changed.findByTestId(`${prefix}-schedule-consent`)).toBeNull());
+            expect(startRequests()).toEqual([]);
+        } finally {
+            await changed.unmount();
+        }
+    });
+
     it.each([
         { name: 'whose step was removed', scope: [], notice: 'debug-removed' },
         { name: 'for a step inside a child Workflow', scope: [{ kind: 'workflow' as const, blockId: 'child' }], notice: 'debug-child-step' },
