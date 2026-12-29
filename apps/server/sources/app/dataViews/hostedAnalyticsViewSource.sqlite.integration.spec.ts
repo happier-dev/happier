@@ -773,12 +773,12 @@ describe('hosted analytics Data View source', () => {
             const homeSeries = WorkflowMetricSeriesV1Schema.parse('metricSeries' in home.body ? home.body.metricSeries : undefined);
 
             const unused = (): never => { throw new Error('Unexercised Actions service boundary'); };
-            const execute: ActionsService['execute'] = async (action, input, options) => {
+            const execute = (async (action: string, input: unknown, options?: { machineId?: string }) => {
                 if (action === 'artifact.get') return { artifact: { ...saved, ...viewRef,
                     ownerAccountId: 'owner', access: 'owner', publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1 } };
                 expect(options?.machineId).toBe('collector');
                 return readAnalyticsOverview(store, { ...TELEMETRY_ANALYTICS_SCHEMAS_V1.overview.input.parse(input), partition });
-            };
+            }) as ActionsService['execute'];
             const policy = { kind: 'threshold', direction: 'above', threshold: 0.5, seasonality: 'none' } as const;
             const range = deriveMetricSeriesRange(scheduledFor, bucketMs, policy.seasonality);
             const readSeries = async () => WorkflowMetricSeriesV1Schema.parse(await kit.invokeAction(WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1.localId,

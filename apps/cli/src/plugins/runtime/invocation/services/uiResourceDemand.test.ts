@@ -2,13 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import type { AccountKvTransaction, PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
+import type { AccountKvTransaction, DaemonDatabaseStorageScope, PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { DATABASE_CAPTURE_WORKTREE_QUERIES_RESOURCE_ID_V1 } from '@happier-dev/plugin-sdk/database';
 import {
     DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1,
     DatabaseCaptureResourceSnapshotV1Schema,
     databaseActionLocalIdV1,
 } from '@happier-dev/database-protocol';
+import { PluginHostAccessRequestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
 import { DATABASE_CAPTURE_PLUGIN, captureMigrations } from '@happier-dev/plugins-telemetry';
 import { createPluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
 import { resolveBuiltInContributions } from '@/plugins/projection/registry/resolveBuiltInContributions';
@@ -41,7 +42,9 @@ describe('authenticated Resource demand', () => {
                 async transaction(run) { return await run(kv); } },
             collection() { throw new Error('Unexpected Account collection'); },
         };
-        const daemonStorage = { async database() { return fixture.db; } };
+        const unused = (): never => { throw new Error('Unexpected daemon KV operation'); };
+        const daemonStorage: DaemonDatabaseStorageScope = { async database() { return fixture.db; },
+            getMany: unused, async get() { return null; }, set: unused, delete: unused, consistency: unused, list: unused, transaction: unused };
         for (const migration of captureMigrations) await migration.up(fixture.db);
         const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN,
             services: { storage: { daemon: daemonStorage, account: accountStorage } } });
@@ -56,13 +59,13 @@ describe('authenticated Resource demand', () => {
         const runtime = host.registration('resources', resourceId);
         if (!runtime) throw new Error('Expected the Worktree Queries resource');
         const resources = await createStablePluginResourcesOwner({
-            registry: { resources: resolveBuiltInContributions({ pluginIds: [pluginId] }).resources
+            registry: { resources: (resolveBuiltInContributions({ pluginIds: [pluginId] }).resources ?? [])
                 .filter(contribution => contribution.pluginId === pluginId && contribution.definition.id === resourceId) },
             generations: new Map(), dynamicOccurrenceIdsByPluginId: new Map([[pluginId, occurrenceId]]),
             dynamicProducers: [{ pluginId, localId: resourceId, runtime,
-                hostAccessRequests: DATABASE_CAPTURE_PLUGIN.manifest.hostAccess.required
+                hostAccessRequests: (DATABASE_CAPTURE_PLUGIN.manifest.hostAccess?.required ?? [])
                     .filter(request => request.capability === 'storage.account')
-                    .map(request => ({ request, required: true })) }],
+                    .map(request => ({ request: PluginHostAccessRequestV2Schema.parse(request), required: true })) }],
             readDemandAccountId: () => requesterAccount.accountId,
             bindDynamicResourceCustody: () => ({ requesterAccount, chosenMachine, accountStorage, daemonStorage }),
             // Workbench access runs across the Action transport. Capture itself runs below.

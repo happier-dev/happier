@@ -141,7 +141,7 @@ describe('workflow contributed Action leaves', () => {
               expect(savedQuery).toEqual(query.ref);
               return query.invokeStatement({ parameters }, accountId, { signal: options?.signal });
             }) as ActionsService['execute'];
-            const result = await kit.invokeAction(localId, input, { requesterAccount: { accountId }, surface: 'cli', signal: context.signal,
+            const result = await kit.invokeAction(localId, input as JsonValue, { requesterAccount: { accountId }, surface: 'cli', signal: context.signal,
               services: { actions: { execute, observe: unused, executeAdmittedTargetedOperation: unused,
                 observeAdmittedTargetedOperation: unused, executeWithExecutionOrigin: unused,
                 executeAdmittedTargetedOperationWithExecutionOrigin: unused } } });
