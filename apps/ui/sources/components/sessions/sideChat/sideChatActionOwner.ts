@@ -28,7 +28,9 @@ type MountedSideChatOwner = Readonly<{
     lifetime: ServerAccountScopeLifetime;
     presentation: SideChatPresentation;
     isWindowPresented: (chat: SideChat) => boolean;
-    open: (target: SessionAddress, recordRef?: CurrentUiContextRecordRef, isCurrent?: () => boolean) => Promise<SideChatOpenResult>;
+    open: (
+        target: SessionAddress, recordRef?: CurrentUiContextRecordRef, isCurrent?: () => boolean, requireSavedRecord?: true,
+    ) => Promise<SideChatOpenResult>;
     openDraft?: (options: Readonly<{ draftId: string; recordRef?: CurrentUiContextRecordRef }>) => boolean;
     placeDraft?: (placement: SideChatPlacement) => boolean;
     setDraftCollapsed?: (collapsed: boolean) => boolean;
@@ -179,7 +181,8 @@ export function invokeSideChatAction(actionId: SideChatActionId, input: unknown,
         if (!areServerProfileIdentifiersEquivalent(parsed.target.serverId, owner.lifetime.scope.serverId)) {
             return { status: 'unavailable' as const };
         }
-        return owner.open(parsed.target, parsed.record, () => !context.signal?.aborted);
+        return owner.open(parsed.target, parsed.record, () => !context.signal?.aborted,
+            'requireSavedRecord' in parsed ? parsed.requireSavedRecord : undefined);
     }
 
     const { target, placement, minimize }: SideChatWindowInput = AppShellActionInputSchemas[actionId].parse(input);

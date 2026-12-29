@@ -183,6 +183,7 @@ const SideChatRecordTargetSchema = lazyZodSchema(() => z.strictObject({
 }));
 const SideChatOpenInputSchema = lazyZodSchema(() => z.union([
   z.strictObject({ target: SideChatTargetSchema, record: z.optional(SessionRecordRefV1Schema) }),
+  z.strictObject({ target: SideChatTargetSchema, record: SessionRecordRefV1Schema, requireSavedRecord: z.literal(true) }),
   z.strictObject({
     fresh: z.literal(true),
     prompt: sideChatDraftPrompt(),

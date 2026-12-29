@@ -2934,11 +2934,14 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             const { sessionId, serverId } = pinnedAuthoringSession;
             const result = await openSideChatFromUi(executeSideChatAction, { sessionId, serverId }, {
                 expectedAccountId: accountLifetime?.scope.accountId,
-            }, recordRef);
+            }, recordRef, { requireSavedRecord: true });
             if (isSideChatOpenPresented(result) || !isCurrent()) return;
             if (result.status === 'unavailable' && result.reason !== 'not_found') {
                 presentSideChatOpenResult(result);
                 return;
+            }
+            if (locallyCreatedSession?.sessionId === sessionId && locallyCreatedSession.serverId === serverId) {
+                setAgentSession(current => current === locallyCreatedSession ? null : current);
             }
         }
         return openAgentAuthoring(buildWorkflowAgentAuthoringSeed({
@@ -2948,7 +2951,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             revision: saved.revision,
         }), { recordRef, onCreated: onAgentSessionCreated });
     }, [accountLifetime, canEditDefinition, captureSourceGeneration, onAgentSessionCreated,
-        executeSideChatAction, openAgentAuthoring, pinnedAuthoringSession, readShareName, saved, sideChat]);
+        executeSideChatAction, locallyCreatedSession, openAgentAuthoring, pinnedAuthoringSession, readShareName, saved, sideChat]);
     React.useEffect(() => {
         // The guard must receive the accepted draft and trigger snapshot before
         // replacement. Edits made during Save stay here until they are saved.

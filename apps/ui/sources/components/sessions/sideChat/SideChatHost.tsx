@@ -405,6 +405,7 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
         target: SideChatTarget,
         recordRef?: CurrentUiContextRecordRef,
         isCallerCurrent: () => boolean = () => true,
+        requireSavedRecord?: true,
     ): Promise<SideChatOpenResult> => {
         if (!presentation || !lifetime || !areServerProfileIdentifiersEquivalent(target.serverId, lifetime.scope.serverId)) {
             return { status: 'unavailable', reason: 'side_chat_target_unavailable' };
@@ -416,7 +417,8 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
         const isCurrent = () => lifetime.isCurrent() && isCallerCurrent();
         const openingDraft = draftPresented.current;
         const fromOutsideOverlay = !isSideChatOverlayPresented(presentation.read(), openingDraft !== null);
-        const result = await presentation.openExisting(address, recordRef, {
+        const result = await presentation.openExisting(address, requireSavedRecord ? undefined : recordRef, {
+            expectedRecord: requireSavedRecord ? recordRef : undefined,
             isCurrent,
             resolve: async ({ sessionId, serverId }) => {
                 const hydrated = await sync.ensureSessionVisibleForMessageRoute(sessionId, {

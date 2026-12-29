@@ -3570,7 +3570,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         });
         await act(async () => { next.onCreated?.({ sessionId: 'copy-author', serverId: boundary.scope.serverId }); });
         await act(async () => readBodyProps()!.onEditWithAgent!());
-        expect(openSession).toHaveBeenCalledWith({ sessionId: 'copy-author', serverId: boundary.scope.serverId }, next.recordRef, expect.any(Function));
+        expect(openSession).toHaveBeenCalledWith({ sessionId: 'copy-author', serverId: boundary.scope.serverId }, next.recordRef, expect.any(Function), true);
     });
 
     it.each(['add', 'remove'] as const)('Copy retires original pending trigger %s and its Undo history before normal Save', async (kind) => {

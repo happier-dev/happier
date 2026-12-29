@@ -34,8 +34,9 @@ export async function openSideChatFromUi(
     target: SideChatTarget | QualifiedSideChatDraft,
     context?: Parameters<FrontDoorActionExecute>[2],
     record?: CurrentUiContextRecordRef,
+    options?: Readonly<{ requireSavedRecord: true }>,
 ): Promise<SideChatOpenResult> {
-    const input = 'fresh' in target ? target : { target, ...(record ? { record } : {}) };
+    const input = 'fresh' in target ? target : { target, ...(record ? { record, ...options } : {}) };
     const result = await execute(SIDE_CHAT_ACTION_IDS.open, input, {
         ...context, surface: 'ui', serverId: target.serverId,
     });

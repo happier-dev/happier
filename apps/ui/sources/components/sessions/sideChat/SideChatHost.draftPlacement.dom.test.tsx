@@ -1115,6 +1115,42 @@ it.each([false, true])('edits a Workflow again after Send, route return, and rel
   }, true);
 }, 30_000);
 
+it('starts a new authoring chat when another renderer repins the closed Workflow chat', async () => {
+  await withSeedLifecycle('workflow-closed-chat-repinned', false, async h => {
+    await h.pressWorkflowEdit();
+    await vi.waitFor(() => expect(h.editor()).toBeTruthy());
+    await h.send();
+    await vi.waitFor(() => expect(h.submitted[0]).toBeDefined());
+    await act(async () => h.heldStart.resolve(undefined));
+    const sessionId = await h.waitForSession(0);
+    const original = storage.getState().sessions[sessionId]!;
+    expect(readSessionOwnerMetadataView(original)?.sideChatUiRouteV1?.recordPin).toEqual(initialWorkflow);
+    await h.closeSideChat(sessionId);
+    expect(h.sideChats()).toEqual([]);
+
+    const release = registerSessionRealtimeTranscriptConsumer(sessionId, h.scope.serverId);
+    try {
+      await h.pushSession(createSessionFixture({ ...original, metadataVersion: original.metadataVersion + 1,
+        metadata: { ...original.metadata!, sideChatUiRouteV1: {
+          rendererId: 'other-renderer', recordPin: otherWorkflow,
+        } } }));
+      await vi.waitFor(() => expect(readSessionOwnerMetadataView(storage.getState().sessions[sessionId]!)
+        ?.sideChatUiRouteV1?.recordPin).toEqual(otherWorkflow));
+
+      await h.pressWorkflowEdit();
+
+      expect(h.sideChats()).toEqual([]);
+      await vi.waitFor(() => expect(h.editor()?.disabled).toBe(false));
+      await h.send();
+      const replacementId = await h.waitForSession(1);
+      expect(replacementId).not.toBe(sessionId);
+      expect(h.submitted[1]?.route?.recordPin).toEqual(initialWorkflow);
+      expect(readSessionOwnerMetadataView(storage.getState().sessions[sessionId]!)?.sideChatUiRouteV1)
+        .toEqual({ rendererId: 'other-renderer', recordPin: otherWorkflow });
+    } finally { release(); }
+  }, true);
+}, 30_000);
+
 it.each(['archived', 'deleted'] as const)('edits a Workflow again when its authoring Session is %s', async state => {
   await withSeedLifecycle(`workflow-sent-${state}`, false, async h => {
     await h.pressWorkflowEdit();
