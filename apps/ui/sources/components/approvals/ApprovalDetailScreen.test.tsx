@@ -2734,6 +2734,35 @@ describe('ApprovalDetailScreen', () => {
   });
 
   it.each([
+    ['own request after removal', 'account-1', { revokedAt: 2 }, null],
+    ['colleague request after removal', 'account-colleague', { revokedAt: 2 }, 'machine.removedMachine'],
+    ['colleague request after replacement', 'account-colleague', { replacedByMachineId: 'machine-next', replacedAt: 2 }, 'machine.replacedMachine'],
+  ] as const)('shows the signed approval result for %s', async (_case, requesterAccountId, change, reason) => {
+    const settled = await produceSettledAgentApproval('rejected');
+    const { buildSettledSignedSessionApprovalOrigin } = await import('@/dev/testkit/fixtures/signedSessionApprovalOrigin');
+    const signed = ApprovalRequestV2Schema.parse({ ...settled, executionOriginV1: buildSettledSignedSessionApprovalOrigin({
+      serverId: account.serverId, serverIdentityId: approvalHomeFixture.serverIdentityId, accountId: 'account-1',
+      requesterAccountId, sessionId: 'session-1', machineId: 'machine-exact', installationId: 'installation-1',
+      ask: { actionId: 'session.title.set', input: { title: 'Review the API' } },
+    }) });
+    await account.publishMachines(account.serverId, [{ ...exactApprovalMachine(), ...change }]);
+    currentArtifact = { id: 'artifact-1', header: buildApprovalRequestArtifactHeaderV1(signed), body: JSON.stringify(signed) };
+    const screen = await renderScreen(<approvalDetailScreenModule.ApprovalDetailScreen artifactId="artifact-1" />);
+    try {
+      const row = approvalItem(screen, 'approvals.result-delivery');
+      expect(row?.props.detail).toBe(t('session.askRecord.notSent'));
+      if (reason) {
+        expect(row?.props.subtitle).toBe(t(reason));
+        expect(screen.findByTestId('approvals.result-send-again')).toBeNull();
+      } else {
+        expect(screen.findByTestId('approvals.result-send-again')).not.toBeNull();
+      }
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it.each([
     ['rejected', 'session.message.target_lookup', 'session_input_target_unavailable', t('approvals.deliveryAskingSessionUnavailable')],
     ['rejected', 'approval.result.delivery', 'requester_account_material_unavailable', t('approvals.deliveryRequesterAccountUnavailable')],
     ['accepted', null, null, null],

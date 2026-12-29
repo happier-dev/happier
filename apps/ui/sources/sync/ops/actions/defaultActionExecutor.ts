@@ -151,8 +151,7 @@ import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executo
 import { hasRuntimeSessionGoalControls } from '@/sync/domains/session/control/sessionGoalExecutionCapabilities';
 import { readCrewRunRowSelectorV1, startsRunsFromOwnDeviceV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { projectSessionReferenceFailure, resolveServerIdForSession, resolveSessionIdFromInput } from '@happier-dev/protocol/actions/executor/sessionScope';
-import { isSharedRequesterActionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
-import { resolveApprovalResultPublicationMachineIdV1 } from '@happier-dev/protocol/actions/executor/approvalOrigins';
+import { resolveAppApprovalResultPublicationRouteV1 } from '@happier-dev/protocol/actions/executor/approvalOrigins';
 import { readActionFailureEnvelope, readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { carriedAskForeignCustodyInput, createUiTargetActionApprovalReplay } from './targetActionApprovalReplay';
 import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -4970,14 +4969,9 @@ function deferActionPort<T>(create: () => T): () => T {
     approvalRequestOutcomePublication: async ({ artifactId, request: { executionOriginV1: origin }, context }) => {
       if (!accountContext || accountContext.credentialAuthorityKind !== 'account'
         || context.externalActionCredential || context.rpcSessionAuthorization) return null;
-      // A signed-in App can only send under its own Account. For another person's request, the
-      // asking Session's daemon can publish from the retained approval using its admitted requester.
-      if (origin.externalActionExecutionAuthorization
-        && !isSharedRequesterActionV1({ actionRequestAttributionV1: origin.actionRequestAttributionV1, runtimeAccountId: origin.accountId })) return null;
-      const machineId = origin.externalActionExecutionAuthorization
-        ? origin.requesterSessionMachineId
-        : resolveApprovalResultPublicationMachineIdV1(origin);
-      if (!machineId) return null;
+      const route = resolveAppApprovalResultPublicationRouteV1(origin);
+      if (!route) return null;
+      const { machineId } = route;
       return withAccountLifetime(context.signal, async signal => {
         const machine = readCurrentOwnActionMachine(accountContext, machineId)
           ?? await readOriginalAccountActionMachine(accountContext, machineId, signal);

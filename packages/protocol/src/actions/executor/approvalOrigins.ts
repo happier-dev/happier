@@ -1,4 +1,5 @@
 import { APPROVAL_REQUESTER_NOT_ASKABLE_MESSAGE_V1, ApprovalExecutionOriginV1Schema, ApprovalRequestOriginV1Schema, isApprovalRequesterConfirmationBoundToOriginV1, isOwnEncryptedSessionApprovalProposalV1, type ApprovalRequesterConfirmationV1, type ApprovalExecutionOriginCallerV1, type ApprovalExecutionOriginV1, type ApprovalRequest, type ApprovalRequestOriginV1 } from '../../approvals/approvalRequestV1.js';
+import { isSharedRequesterActionV1 } from '../actionRequestAttributionV1.js';
 import type { ActionExecuteResult } from '../actionExecutionResult.js';
 import { ACTION_ID_FAMILIES_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isOriginalAccountAskActionIdV1, isSessionMessageApprovalActionV1, type ActionId } from '../actionIds.js';
 import { SESSION_AGENT_TRANSITION_ACTION_ID_V1 } from '../sessionAgentTransitionActionIdsV1.js';
@@ -489,6 +490,20 @@ export function resolveApprovalResultPublicationMachineIdV1(
   origin: Pick<ApprovalExecutionOriginV1, 'requesterSessionMachineId' | 'machineId'>,
 ): string | undefined {
   return origin.requesterSessionMachineId ?? origin.machineId;
+}
+
+/**
+ * The App can follow a signed request's Session under its own Account. For another person's request, only the asking
+ * computer can publish using the retained requester. An older unsigned request may also have a transport fallback.
+ */
+export function resolveAppApprovalResultPublicationRouteV1(origin: ApprovalExecutionOriginV1) {
+  const { requesterSessionMachineId, externalActionExecutionAuthorization } = origin;
+  if (externalActionExecutionAuthorization && (!requesterSessionMachineId
+    || !isSharedRequesterActionV1({ actionRequestAttributionV1: origin.actionRequestAttributionV1, runtimeAccountId: origin.accountId }))) {
+    return undefined;
+  }
+  const machineId = resolveApprovalResultPublicationMachineIdV1(origin);
+  return machineId ? { machineId, isAskingComputer: requesterSessionMachineId !== undefined } : undefined;
 }
 
 export function isApprovalActionId(actionId: ActionId): boolean {

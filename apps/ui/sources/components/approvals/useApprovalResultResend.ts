@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { resolveAppApprovalResultPublicationRouteV1 } from '@happier-dev/protocol/actions/executor/approvalOrigins';
 import { isTargetApproval } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { canSendApprovalResultAgainV1 } from '@happier-dev/protocol/approvals/approvalRequestTransition';
@@ -20,12 +21,12 @@ function readRecordedDecision(request: ApprovalRequest | TargetActionApprovalReq
 }
 
 /**
- * The asking computer, when this answer can only travel to it. A signed request's answer goes through its Session
- * instead, which may run on another computer by now.
+ * The required asking computer. A signed request from this Account can follow its Session to another computer.
  */
 function readOnlyDestinationMachineId(request: ApprovalRequest | TargetActionApprovalRequestV1 | null): string | undefined {
   const origin = request && (isTargetApproval(request) || request.v === 2) ? request.executionOriginV1 : undefined;
-  return origin?.externalActionExecutionAuthorization ? undefined : origin?.requesterSessionMachineId;
+  const route = origin && resolveAppApprovalResultPublicationRouteV1(origin);
+  return route?.isAskingComputer ? route.machineId : undefined;
 }
 
 /**
