@@ -38,7 +38,7 @@ import { readRoleEngineSessionModelSelectionV1, readRoleStartKindRefusalV1, role
 import { parseQualifiedPluginContributionKey } from '../../plugins/contributionIdentity.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { ManagedAcquireAgentStartV1Schema } from '../../machines/managed/agentStartV1.js';
-import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1, parseProfileActionRequestV1 } from '../../profiles/profileActionsV1.js';
+import { ProfileOwnerReadResultV1Schema, parseProfileActionRequestV1 } from '../../profiles/profileActionsV1.js';
 import { RoleActionOutputSchemasV1 } from '../../prompts/roles/roleActionsV1.js';
 import { projectAccountRoleActionRefusalV1 } from '../../prompts/roles/accountRoleActions.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
@@ -216,7 +216,7 @@ export async function readSessionStartPresetV1(id: string,
     }
     const response = await deps.profileActionExecute(parseProfileActionRequestV1('launch_profiles.read', { id }), context);
     if (!response.ok) return response;
-    const read = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.read'].safeParse(response.result);
+    const read = ProfileOwnerReadResultV1Schema.safeParse(response.result);
     if (!read.success || read.data.status !== 'present') {
         return actionStartTargetUnavailableV1(context, 'agent_start_context', 'profile_unavailable');
     }

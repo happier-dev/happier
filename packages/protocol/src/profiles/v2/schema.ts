@@ -12,7 +12,7 @@ import { LaunchProfileCheckoutPreferenceV1Schema } from '../launchPreferencesV1.
 import { SessionSetupBodyV1Schema, SessionPresetStartsAsV1Schema } from '../../sessions/creation/sessionSetupBodyV1.js';
 import { SetupNeedsV1Schema } from '../../sessions/creation/setupNeedsV1.js';
 import { TranscriptToolCallsSchema } from '../../sessions/metadata/transcriptToolCalls.js';
-import { EnvironmentVariableSchema, EnvVarRequirementSchema } from '../environmentVariables.js';
+import { EnvironmentVariableSchema, EnvVarRequirementSchema, ProfileActionEnvironmentVariableV1Schema, type ProfileActionEnvironmentVariableV1 } from '../environmentVariables.js';
 import { LaunchProfileIdV2Schema, ProfileRecordIdV1Schema } from './profileId.js';
 
 /**
@@ -46,7 +46,7 @@ export function numberSessionPresetName(name: string, copy: number): string {
 }
 
 type LaunchProfileEnvironmentDeclaration = Readonly<{
-  extraEnvironmentVariables: readonly Readonly<{ name: string; value: string }>[];
+  extraEnvironmentVariables: readonly Pick<ProfileActionEnvironmentVariableV1, 'name' | 'value'>[];
   envVarRequirements?: readonly Readonly<{ name: string; kind: 'secret' | 'config' }>[];
 }>;
 
@@ -58,12 +58,14 @@ function readReservedLaunchProfileNames(profile: LaunchProfileEnvironmentDeclara
   return new Set([...reserved].filter(name => !secrets.has(name)));
 }
 
-export const LaunchProfileV2Schema = lazyZodSchema(() => z.safeExtend(SessionSetupBodyV1Schema, {
+const buildLaunchProfileBodySchema = <Variable extends typeof EnvironmentVariableSchema | typeof ProfileActionEnvironmentVariableV1Schema>(
+  variable: Variable,
+) => z.safeExtend(SessionSetupBodyV1Schema, {
   v: z.literal(SESSION_PRESET_BODY_VERSION),
   id: LaunchProfileIdV2Schema,
   name: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_SESSION_PRESET_NAME_LENGTH)),
   description: z.optional(z.string().check(z.maxLength(500))),
-  extraEnvironmentVariables: z._default(z.array(EnvironmentVariableSchema).check(z.maxLength(256)), []),
+  extraEnvironmentVariables: z._default(z.array(variable).check(z.maxLength(256)), []),
   envVarRequirements: z.optional(z.array(EnvVarRequirementSchema).check(z.maxLength(256))),
   compatibilityByTargetKey: z._default(z.record(BackendTargetKeyV2InputSchema, z.boolean()), {}),
   startsAs: z.optional(SessionPresetStartsAsV1Schema),
@@ -96,7 +98,10 @@ export const LaunchProfileV2Schema = lazyZodSchema(() => z.safeExtend(SessionSet
       ctx.addIssue({ code: 'custom', path: ['envVarRequirements', index, 'name'], message: 'Environment requirement is owned by agent/provider routing' });
     }
   });
-})));
+}));
+
+export const LaunchProfileV2Schema = lazyZodSchema(() => buildLaunchProfileBodySchema(EnvironmentVariableSchema));
+export const LaunchProfileActionBodyV1Schema = lazyZodSchema(() => buildLaunchProfileBodySchema(ProfileActionEnvironmentVariableV1Schema));
 
 export type LaunchProfileV2 = z.infer<typeof LaunchProfileV2Schema>;
 
@@ -104,14 +109,17 @@ export type LaunchProfileV2 = z.infer<typeof LaunchProfileV2Schema>;
  * safeExtend preserves the sole owner's routing, uniqueness and target refinements.
  * New logical Profile authoring continues to use LaunchProfileV2Schema;
  * publication retains the admitted body's identity through this schema. */
-const createStoredLaunchProfileBodySchema = () => z.safeExtend(LaunchProfileV2Schema, {
+export const buildStoredLaunchProfileBodySchema = <Variable extends typeof EnvironmentVariableSchema | typeof ProfileActionEnvironmentVariableV1Schema>(
+  variable: Variable,
+) => z.safeExtend(buildLaunchProfileBodySchema(variable), {
   id: ProfileRecordIdV1Schema,
   name: z.string().check(z.minLength(1), z.maxLength(MAX_SESSION_PRESET_NAME_LENGTH)),
-  extraEnvironmentVariables: z._default(z.array(EnvironmentVariableSchema), []),
+  extraEnvironmentVariables: z._default(z.array(variable), []),
   envVarRequirements: z.optional(z.array(EnvVarRequirementSchema)),
 });
 
-export const StoredLaunchProfileV2Schema = lazyZodSchema(createStoredLaunchProfileBodySchema);
+export const StoredLaunchProfileV2Schema = lazyZodSchema(() => buildStoredLaunchProfileBodySchema(EnvironmentVariableSchema));
+export const StoredLaunchProfileActionBodyV1Schema = lazyZodSchema(() => buildStoredLaunchProfileBodySchema(ProfileActionEnvironmentVariableV1Schema));
 
 // Normalize persisted predecessor content before validation, keeping every field
 // available for callers that require the closed sharing schema.
@@ -122,7 +130,7 @@ export function normalizeRetainedLaunchProfileVersion(raw: unknown): unknown {
 }
 
 defineStoredReadProjection(StoredLaunchProfileV2Schema, () => z.pipe(
-  z.transform(normalizeRetainedLaunchProfileVersion), createStoredReadSchema(createStoredLaunchProfileBodySchema()),
+  z.transform(normalizeRetainedLaunchProfileVersion), createStoredReadSchema(buildStoredLaunchProfileBodySchema(EnvironmentVariableSchema)),
 ));
 
 export function validateLaunchProfileV2ReservedEnvironment(

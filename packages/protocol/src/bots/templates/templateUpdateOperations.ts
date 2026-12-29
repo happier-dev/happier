@@ -8,8 +8,7 @@ import { compareThreeWayTextV1, resolveThreeWayTextV1 } from '../../diff/threeWa
 import { RoleActionOutputSchemasV1 } from '../../prompts/roles/roleActionsV1.js';
 import { readRoleInlineInstructionsV1, replaceRoleInlineInstructionsV1 } from '../../prompts/roles/roleInstructionsV1.js';
 import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1 } from '../../profiles/profileActionsV1.js';
-import { LaunchProfileV2Schema } from '../../profiles/v2/schema.js';
-import { createStoredReadSchema } from '../../json/storedReadSchema.js';
+import { LaunchProfileActionBodyV1Schema } from '../../profiles/v2/schema.js';
 import { readSessionCapabilitySelectionFromMetadataV1 } from '../../reach/sessionCapabilityMetadataV1.js';
 import { readSessionCapabilityOverrideV1 } from '../../reach/sessionCapabilitySelectionV1.js';
 import { SKILL_ACTION_OUTPUT_SCHEMAS_V1, SkillInstallAcknowledgedEffectsV1Schema } from '../../prompts/library/skills/skillActionSchemasV1.js';
@@ -31,7 +30,7 @@ import { bestEffortReportBotTemplateAcceptedVersionV1 } from './templateAccepted
 import { BOT_TEMPLATE_SETUP_APPLY_ROLE_V1 } from './botTemplateActionIdsV1.js';
 import { SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1 } from '../../actions/actionIds.js';
 
-const fail = (code: string): never => { throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code }); };
+const fail = (code: string, message = code): never => { throw createActionExecuteFailureError({ ok: false, errorCode: code, error: message }); };
 function failure(error: unknown): ActionExecuteFailure {
   const observed = readActionFailureEnvelope(error);
   if (observed) return observed;
@@ -54,7 +53,6 @@ function changedNeeds(base: BotTemplateReleaseV1, upstream: BotTemplateReleaseV1
     ...(upstream.content.needs.channels ? { channels: changed(base.content.needs.channels ?? [], upstream.content.needs.channels) } : {}) };
 }
 
-const storedPreset = createStoredReadSchema(LaunchProfileV2Schema);
 type StartRead = (child: { action: 'roles.get' | 'launch_profiles.read'; role: string; input: { roleId: string } | { id: string } }) =>
   Promise<ActionExecuteResult>;
 type FieldChange = BotTemplateUpdateDiffResultV1['startsAs']['preset']['fields'][number];
@@ -107,7 +105,7 @@ async function prepareUpdateReview(port: BotTemplateOperationPortV1, input: unkn
   }));
   if (preset.status !== 'present') return fail(preset.status === 'conflict' ? 'currentness_conflict' : preset.reason);
   if (!('record' in preset) || preset.location.kind !== 'account_row' || preset.record.definition.kind !== 'inline') return fail('read-only');
-  const localPreset = storedPreset.safeParse(preset.record.definition.profile);
+  const localPreset = LaunchProfileActionBodyV1Schema.safeParse(preset.record.definition.profile);
   if (!localPreset.success) return fail('invalid-definition');
 
   const baseStart = accepted.release.content.startsAs;
@@ -318,7 +316,10 @@ export async function prepareBotTemplateUpdateV1(port: BotTemplateOperationPortV
               const stored = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.save'].parse(await invoke('launch_profiles.save', 'update_template_preset', {
                 id: review.startsAs.preset.id, expectedRevision: presetSelection.expectedRevision, profile: start.mergedPreset,
               }));
-              if (stored.status !== 'updated') return fail(stored.status === 'conflict' ? 'currentness_conflict' : stored.reason);
+              if (stored.status !== 'updated') {
+                return fail(stored.status === 'conflict' ? 'currentness_conflict' : stored.reason,
+                  'message' in stored ? stored.message : undefined);
+              }
               if (stored.revision === undefined) return fail('invalid_action_output');
               installedPreset = { id: stored.id, revision: stored.revision };
               applied.push('preset');

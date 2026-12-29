@@ -1,10 +1,10 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
-import { AIBackendProfileSchema } from './backendProfileSchema.js';
+import { AIBackendProfileSchema, AIBackendProfileActionSchema } from './backendProfileSchema.js';
 import { getBuiltInBackendProfile } from './builtInBackendProfiles.js';
 import { isHistoricalBuiltInAiLaunchProfileIdV1 } from './historicalCompatibilityV1.js';
-import { LaunchProfileV2Schema, StoredLaunchProfileV2Schema } from './v2/schema.js';
+import { LaunchProfileV2Schema, StoredLaunchProfileV2Schema, StoredLaunchProfileActionBodyV1Schema } from './v2/schema.js';
 import { ProfileRecordIdV1Schema, LaunchProfileIdV2Schema } from './v2/profileId.js';
 export { ProfileRecordIdV1Schema } from './v2/profileId.js';
 import { ProfileRowRevisionV1Schema } from './launchProfileRevisionV1.js';
@@ -46,12 +46,15 @@ export function resolveEffectiveProfileSecretBindingsV1(defaultBindings: Readonl
   return bindings;
 }
 
-export const ProfileRecordV1Schema = lazyZodSchema(() => z.strictObject({
+const buildProfileRecordSchemaV1 = <
+  Inline extends typeof StoredLaunchProfileV2Schema | typeof StoredLaunchProfileActionBodyV1Schema,
+  Legacy extends typeof AIBackendProfileSchema | typeof AIBackendProfileActionSchema,
+>(inline: Inline, legacy: Legacy) => z.strictObject({
   v: z.literal(1), id: ProfileRecordIdV1Schema,
   definition: z.discriminatedUnion('kind', [
-    z.strictObject({ kind: z.literal('inline'), profile: StoredLaunchProfileV2Schema }),
+    z.strictObject({ kind: z.literal('inline'), profile: inline }),
     z.strictObject({ kind: z.literal('artifact'), artifactId: z.string().check(z.minLength(1)) }),
-    z.strictObject({ kind: z.literal('legacy'), profile: (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(AIBackendProfileSchema) }),
+    z.strictObject({ kind: z.literal('legacy'), profile: (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(legacy) }),
   ]),
   enabled: z.boolean(), promptStack: z._default(z.array(PromptStackEntryV1Schema), []),
   /** Private conversion of attachments on a retained Artifact or legacy definition. */
@@ -61,11 +64,19 @@ export const ProfileRecordV1Schema = lazyZodSchema(() => z.strictObject({
   })),
   skillSeeds: z._default(z.array(z.string().check(z.minLength(1))), []),
   secretBindings: ProfileSecretBindingOverridesV1Schema,
-}).check(z.superRefine((record, context) => {
+});
+const checkProfileRecordIdentity = () => z.superRefine((record: {
+  id: string;
+  definition: { kind: 'artifact' } | { kind: 'inline' | 'legacy'; profile: { id: string } };
+}, context) => {
   if (record.definition.kind !== 'artifact' && record.definition.profile.id !== record.id) {
     context.addIssue({ code: 'custom', path: ['definition', 'profile', 'id'], message: 'Profile definition must match its record identity' });
   }
-})));
+});
+export const ProfileRecordV1Schema = lazyZodSchema(() =>
+  buildProfileRecordSchemaV1(StoredLaunchProfileV2Schema, AIBackendProfileSchema).check(checkProfileRecordIdentity()));
+export const ProfileActionRecordV1Schema = lazyZodSchema(() =>
+  buildProfileRecordSchemaV1(StoredLaunchProfileActionBodyV1Schema, AIBackendProfileActionSchema).check(checkProfileRecordIdentity()));
 export type ProfileRecordV1 = z.infer<typeof ProfileRecordV1Schema>;
 
 export function buildProfileArtifactReferenceRecordV1(artifactId: string): ProfileRecordV1 {

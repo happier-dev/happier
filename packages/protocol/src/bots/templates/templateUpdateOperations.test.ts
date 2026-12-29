@@ -40,6 +40,7 @@ const baseId = '70f7dabe-1f05-44b7-8e44-d98f2127f523';
 const ref = { serverId: 'home', sessionId: 'recipient-bot' };
 const roleId = '20f7dabe-1f05-44b7-8e44-d98f2127f523';
 const presetId = '30f7dabe-1f05-44b7-8e44-d98f2127f523';
+const privateVariable = { name: 'PRIVATE_CONFIG', value: 'recipient-environment-value', isSecret: true };
 const roleRevision = { headerVersion: 1, bodyVersion: 1 };
 const base: BotTemplateReleaseV1 = { v: 1, version: '1.0.0', changelog: '', releasedAtMs: 1,
   content: { v: 1, identity: { name: 'Helper', description: '' }, startsAs: {
@@ -71,7 +72,8 @@ async function fixture(options: Pick<ActionExecutorDeps, 'machineSetupPlan' | 'm
     revision: roleRevision, ownerAccountId: 'recipient', access: 'owner', shared: false });
   let presetRevision = 1;
   let presetRecord: ProfileRecordV1 = { v: 1, id: presetId, enabled: true, promptStack: [], secretBindings: {}, definition: {
-    kind: 'inline', profile: { ...base.content.startsAs.preset, id: presetId, name: 'My setup', startsAs: { kind: 'role', roleId } },
+    kind: 'inline', profile: { ...base.content.startsAs.preset, id: presetId, name: 'My setup', startsAs: { kind: 'role', roleId },
+      extraEnvironmentVariables: [privateVariable] },
   } };
   const roleActionExecute = createAccountRoleActionExecutorV1({ generateId: () => roleId,
     artifactStore: { ...boundary.transport, read: localArtifacts.read, create: localArtifacts.create } });
@@ -252,6 +254,19 @@ describe('template update composition', () => {
     expect(f.preset().definition).toMatchObject({ kind: 'inline', profile: { name: 'My setup', toolCalls: 'hidden', startsAs: { kind: 'role', roleId } } });
     expect(f.state().instance).toMatchObject({ installedRole: { id: roleId, revision: { bodyVersion: 2 } }, installedPreset: { id: presetId, revision: 2 } });
     expect(f.docs.get(f.memory.artifactId)?.body).toContain('learned private fact');
+  });
+
+  it('keeps a withheld Preset value when applying an offered template change', async () => {
+    const f = await fixture({}, undefined, { surface: 'cli' });
+    const read = await f.executor.execute('launch_profiles.read', { id: presetId }, f.context);
+    expect(read).toMatchObject({ ok: true, result: { status: 'present' } });
+    expect(JSON.stringify(read)).not.toContain(privateVariable.value);
+    const review = await f.diff();
+    const result = await f.apply(review, { startsAs: { preset: { expectedRevision: 1 } } });
+    expect(result).toMatchObject({ ok: true, result: { applied: ['preset'] } });
+    expect(f.preset().definition).toMatchObject({ kind: 'inline', profile: {
+      toolCalls: 'hidden', extraEnvironmentVariables: [privateVariable],
+    } });
   });
 
   it('reconciles recovered skill bytes with a newly reviewed release before accepting its base', async () => {

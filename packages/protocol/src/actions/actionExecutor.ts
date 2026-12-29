@@ -411,8 +411,8 @@ import { prepareWidgetDefinitionPublicationV1 } from '../widgets/widgetDefinitio
 import type { HomeHubLayoutActionId } from './specs/homeHub.js';
 import { executeWorkBoardActionV1 } from '../boards/executeWorkBoardActionV1.js';
 import { LaunchProfilePublishInputV1Schema } from '../launchProfiles/publishLaunchProfile.js';
-import { isProfileActionIdV1, parseProfileActionRequestV1, PROFILE_ACTION_OUTPUT_SCHEMAS_V1, savesOtherLaunchProfileApprovalV1 } from '../profiles/profileActionsV1.js';
-import { PROFILE_CREATE_ACTION_ID_V1 } from '../profiles/profileActionIdsV1.js';
+import { isProfileActionIdV1, parseProfileActionRequestV1, PROFILE_ACTION_OUTPUT_SCHEMAS_V1, projectPublicLaunchProfileReadV1, savesOtherLaunchProfileApprovalV1 } from '../profiles/profileActionsV1.js';
+import { PROFILE_CREATE_ACTION_ID_V1, PROFILE_READ_ACTION_ID_V1 } from '../profiles/profileActionIdsV1.js';
 import { isMcpServerActionIdV1 } from '../mcp/servers/serverActionIdsV1.js';
 import { isProviderActionIdV1, parseProviderActionRequestV1 } from '../providers/providerActionsV1.js';
 import { isRemoteHostActionIdV1, REMOTE_HOST_ACTION_OUTPUT_SCHEMAS_V1, type RemoteHostActionRequestV1 } from '../remoteHosts/remoteHostActionsV1.js';
@@ -7165,7 +7165,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       if (isProfileActionIdV1(actionId)) {
         if (!deps.profileActionExecute) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
         const request = { actionId, input: parsed.data } as ReturnType<typeof parseProfileActionRequestV1>;
-        return await deps.profileActionExecute(request, ctx);
+        const result = await deps.profileActionExecute(request, ctx);
+        if (actionId === PROFILE_READ_ACTION_ID_V1 && !(ctx.surface === 'ui' && isPresentUserHostInvocation(ctx))) {
+          return projectPublicLaunchProfileReadV1(result);
+        }
+        return result;
       }
 
       if (actionId === 'skills.rules.set') {

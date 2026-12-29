@@ -2,7 +2,7 @@ import * as React from 'react';
 import { isActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 import type { ProfileLegacyCloneSourceV1, ProfileRecordV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
-import type { ProfileOperationResult } from '@happier-dev/protocol/profiles/profileOperations';
+import type { ProfileSaveResultV1 } from '@happier-dev/protocol/profiles/profileOperations';
 import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 
 import { Modal } from '@/modal';
@@ -24,7 +24,7 @@ function readBuiltInProfileNames(): string[] {
 }
 
 export type SavedLaunchProfile = Readonly<{ profile: AiLaunchProfile; created: boolean }>;
-export type LaunchProfileSaveRefusal = Exclude<ProfileOperationResult, { status: 'updated' }> | ActionExecuteFailure;
+export type LaunchProfileSaveRefusal = Exclude<ProfileSaveResultV1, { status: 'updated' }> | ActionExecuteFailure;
 
 /** The stored version changed after this one was opened. */
 export function isLaunchProfileSaveConflict(refusal: LaunchProfileSaveRefusal): boolean {
@@ -34,6 +34,7 @@ export function isLaunchProfileSaveConflict(refusal: LaunchProfileSaveRefusal): 
 export function describeLaunchProfileSaveRefusal(refusal: LaunchProfileSaveRefusal): string {
     if (isActionExecuteFailure(refusal)) return refusal.errorCode;
     if (refusal.status === 'conflict') return 'profile_revision_conflict';
+    if ('message' in refusal) return refusal.message;
     return refusal.status === 'invalid' && refusal.reason === 'duplicate-name'
         ? t('profiles.duplicateName')
         : refusal.reason;

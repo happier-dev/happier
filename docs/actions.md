@@ -10021,6 +10021,14 @@ and `deliveryMode: 'brokered'`. To use the saved preference, pass the Profile's
 admits the Team selection against the caller's current Team access and the
 chosen Machine. An explicit model choice takes precedence.
 
+Public reads of a Preset expose each set environment value marked as secret
+as `{ "kind": "withheld" }` in both the opened profile and its row definition.
+Saving that marker preserves the current value and visibility for the same
+variable name in the addressed Preset. Create and save refuse the marker if
+the variable has no saved value, with `withheld-value-missing` and a message.
+This Action contract is unreleased in 0.3. Storage and Session start use
+literal environment values.
+
 A Session `configuration` is an optional full snapshot. Its `mode`, `model` and
 `permissionIntent` each carry `{ value, updatedAtMs }`; unset values are `null`.
 Its `options` map carries `{ value, updatedAtMs }` for each option id. Model values

@@ -19,6 +19,16 @@ export const EnvironmentVariableSchema = lazyZodSchema(() => z.strictObject({
 
 export type EnvironmentVariable = z.infer<typeof EnvironmentVariableSchema>;
 
+export const WITHHELD_PROFILE_ENVIRONMENT_VALUE = Object.freeze({ kind: 'withheld' as const });
+
+/** Only Action I/O can carry a withheld value. Stored and executable profiles require strings. */
+export const ProfileActionEnvironmentVariableV1Schema = lazyZodSchema(() => z.strictObject({
+  ...EnvironmentVariableSchema.shape,
+  value: z.union([EnvironmentVariableSchema.shape.value,
+    z.strictObject({ kind: z.literal(WITHHELD_PROFILE_ENVIRONMENT_VALUE.kind) })]),
+}));
+export type ProfileActionEnvironmentVariableV1 = z.infer<typeof ProfileActionEnvironmentVariableV1Schema>;
+
 const RequiredEnvironmentVariableKindSchema = lazyZodSchema(() => z.enum(['secret', 'config']));
 
 export const EnvVarRequirementSchema = lazyZodSchema(() => z.strictObject({
