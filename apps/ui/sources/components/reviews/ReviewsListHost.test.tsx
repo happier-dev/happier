@@ -1243,10 +1243,14 @@ describe('/reviews live host', () => {
             expect(screen.findByTestId('reviews:empty:start')).not.toBeNull();
             expect(screen.findByTestId('reviews-space-title')).toBeNull();
             expect(screen.findByTestId('reviews:search:toggle')).toBeNull();
-            expect(screen.findByTestId('reviews:add')).toBeNull();
             expect(screen.findByTestId('reviews-space-filter-open')).toBeNull();
             expect(screen.findByTestId('reviews:scope-line')).toBeNull();
             expect(screen.findByTestId('reviews-space-strip:release')).toBeNull();
+            // A saved review can be the first one: the "+" offers both ways in, and the bar's Create opens the same menu.
+            expect(screen.findHostByTestId('reviews:add')).not.toBeNull();
+            await act(async () => { readPageCreateAction()?.onPress(); });
+            await waitForHomeGovernance(() => expect(screen.findByTestId('reviews:import')).not.toBeNull());
+            expect(screen.findByTestId('reviews:start')).not.toBeNull();
             // The shell's line is a lazy part of the shared head, so it arrives after the first paint.
             await waitForHomeGovernance(() => expect(screen.findHostByTestId('main-header-home-line')).not.toBeNull());
         } finally {

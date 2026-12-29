@@ -348,7 +348,7 @@ function ReviewsColumnList({ view, add, commandOwner, notices, children }: Reado
 
 /**
  * A phone with Reviews opens on the main-screen head: the saved view is its title, with search and the "+" on its row,
- * and spaces underneath. First run keeps only the Reviews title because its invitation owns Start a review. The open
+ * and spaces underneath. First run keeps the title and the "+", which also imports a saved review. The open
  * search ends in the filter, which the title's menu opens too.
  */
 function ReviewsPhoneHead({ view, add }: Readonly<{ view: ReviewsCollectionView; add?: ReviewsAdd }>): React.ReactElement {
@@ -359,10 +359,11 @@ function ReviewsPhoneHead({ view, add }: Readonly<{ view: ReviewsCollectionView;
         value: searchQuery, onChangeText: setSearchQuery, placeholder: t('reviewWalkthrough.collection.search'),
         testID: 'reviews:search', trailing: header.filterButton, disclosure,
     }), [disclosure, header.filterButton, searchQuery, setSearchQuery]);
-    if (view.isFirstRun) return <MainScreenHeader testID="reviews:header" title={t('homeSettings.groups.reviews')} />;
+    const createTrigger = add ? <ReviewsAddMenu add={add} /> : null;
+    if (view.isFirstRun) return <MainScreenHeader testID="reviews:header" title={t('homeSettings.groups.reviews')} createTrigger={createTrigger} />;
     return <>
         <MainScreenHeader testID="reviews:header" title={t('homeSettings.groups.reviews')} titleControl={header.titleControl}
-            search={search} createTrigger={add ? <ReviewsAddMenu add={add} /> : null}
+            search={search} createTrigger={createTrigger}
             band={header.strip} conditions={header.conditionRow} status={searchQuery.trim() ? <ReviewsSearchScope /> : null} />
         {header.overlays}
     </>;
