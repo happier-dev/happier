@@ -46,19 +46,20 @@ describe('signed-in Artifact link fragment custody', () => {
         const captured = captureArtifactSignedInLinkSecret({ lookupId: 'invite',
             url: `https://home.test/share/artifact/invite#k=${secret}`, replaceUrl });
         expect(replaceUrl).toHaveBeenCalledWith('/share/artifact/invite');
-        expect(await captured.consumeSecret('another-link')).toBeNull();
-        expect(await captured.consumeSecret('invite')).toBe(secret);
-        expect(await captured.consumeSecret('invite')).toBeNull();
+        expect(await captured?.consumeSecret('another-link')).toBeNull();
+        expect(await captured?.consumeSecret('invite')).toBe(secret);
+        expect(await captured?.consumeSecret('invite')).toBeNull();
     });
 
     it('clears unusable fragments and discards an unconsumed secret when the surface closes', async () => {
         const replaceUrl = vi.fn();
         const invalid = captureArtifactSignedInLinkSecret({ lookupId: 'invite',
             url: 'https://home.test/share/artifact/invite#k=bad', replaceUrl });
-        expect(await invalid.consumeSecret('invite')).toBeNull();
+        expect(invalid).toBeNull();
+        expect(replaceUrl).toHaveBeenCalledWith('/share/artifact/invite');
         const captured = captureArtifactSignedInLinkSecret({ lookupId: 'invite',
             url: `https://home.test/share/artifact/invite#k=${'a'.repeat(43)}`, replaceUrl });
-        captured.dispose();
-        expect(await captured.consumeSecret('invite')).toBeNull();
+        captured?.dispose();
+        expect(await captured?.consumeSecret('invite')).toBeNull();
     });
 });

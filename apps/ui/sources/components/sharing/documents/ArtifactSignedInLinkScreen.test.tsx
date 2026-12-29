@@ -203,6 +203,23 @@ describe('authenticated template link opening', () => {
         await screen.unmount();
     });
 
+    it('asks to reopen incomplete native Artifact links before offering sign-in or open', async () => {
+        const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+        for (const fragment of ['', '#k=invalid']) {
+            const lookupId = 'incomplete';
+            expect(resolveNativeAppLinkHref(`happier://share/artifact/incomplete${fragment}`))
+                .toBe('/share/artifact/incomplete');
+            const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+                <ArtifactSignedInLinkScreen lookupId={lookupId} />
+            </InjectedAuthProvider>);
+            try {
+                expect(screen.getTextContent()).toContain(t('botTemplates.reopenLink'));
+                expect(screen.findByTestId('artifact-signed-in-link-sign-in')).toBeNull();
+                expect(screen.findByTestId('artifact-signed-in-link-open')).toBeNull();
+            } finally { await screen.unmount(); }
+        }
+    });
+
     it('signs in from the link and opens it afterwards without reopening it', async () => {
         const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
         const { getActiveServerId } = await import('@/sync/domains/server/serverProfiles');
