@@ -150,17 +150,18 @@ const DirectoryGroupMappings = React.memo(function DirectoryGroupMappings(props:
     });
     const selectedGroup = choosingFor === null
         ? null
-        : directoryGroups.rows.find((group) => group.id === choosingFor) ?? null;
-    const chooserOpen = selectedGroup !== null;
+        : directoryGroups.rows.find((group) => group.id === choosingFor
+            && (group.state === 'active' || group.mapping.state === 'bound')) ?? null;
+    const canSetSelectedMapping = selectedGroup?.state === 'active';
     const nativeGroups = useTeamGroups({
         scope: props.scope,
         address: props.address,
         archived: 'active',
-        enabled: props.groupMappingsAvailable && chooserOpen,
+        enabled: props.groupMappingsAvailable && canSetSelectedMapping,
     });
     const groupLabelInputs = React.useMemo(() => {
         const groups = new Map<string, { id: string; name: (typeof nativeGroups.rows)[number]['name'] }>();
-        if (chooserOpen) {
+        if (canSetSelectedMapping) {
             for (const group of nativeGroups.rows) groups.set(group.id, { id: group.id, name: group.name });
         }
         for (const group of directoryGroups.rows) {
@@ -172,7 +173,7 @@ const DirectoryGroupMappings = React.memo(function DirectoryGroupMappings(props:
             }
         }
         return [...groups.values()];
-    }, [chooserOpen, directoryGroups.rows, nativeGroups.rows]);
+    }, [canSetSelectedMapping, directoryGroups.rows, nativeGroups.rows]);
     const openedGroupDisplayNames = useTeamGroupNameProjectionDisplayNames({
         scope: props.scope,
         groups: groupLabelInputs,
@@ -259,13 +260,15 @@ const DirectoryGroupMappings = React.memo(function DirectoryGroupMappings(props:
             // can reach it directly, even on a long directory page.
             const chooser = selectedGroup === null ? null : (
                 <ItemGroup title={t('identityAdministration.chooseGroup')}>
-                    <Item testID="directory-group-map-create" pressableRef={focusChooser} onKeyDown={onChooserKeyDown} title={t('identityAdministration.mapCreate')} disabled={pendingGroupId !== null || !mappingAvailable} onPress={() => void changeMapping(selectedGroup, { kind: 'directory_created' })} showChevron={false} />
-                    {nativeGroups.status === 'loading' && nativeGroups.rows.length === 0 ? <Item title={t('common.loading')} loading showChevron={false} /> : null}
-                    {nativeGroups.isCurrent && nativeGroups.rows.length === 0 ? <Item testID="directory-native-groups-empty" title={t('teams.groups.emptyTitle')} showChevron={false} /> : null}
-                    {nativeGroups.rows.map((group) => <Item key={group.id} testID={`directory-group-native-target:${group.id}`} onKeyDown={onChooserKeyDown} title={openedGroupDisplayNames.get(group.id) ?? t('common.unavailable')} subtitle={t('teams.groups.memberCount', { count: group.memberCount })} disabled={pendingGroupId !== null || !mappingAvailable || !nativeGroups.isCurrent} onPress={() => void changeMapping(selectedGroup, { kind: 'native_target', teamGroupId: group.id })} showChevron={false} />)}
-                    {nativeGroups.error && !nativeReadFailureCovered ? <DirectoryListFailure testID="directory-native-groups" failure={nativeGroups.error} address={props.address} retry={nativeGroups.reload} /> : null}
-                    {nativeGroups.hasMore && nativeGroups.status !== 'loading' && !nativeGroups.error ? <Item onKeyDown={onChooserKeyDown} title={t('identityAdministration.loadMore')} loading={nativeGroups.status === 'loading_more'} disabled={nativeGroups.status === 'loading_more'} onPress={() => void nativeGroups.loadMore()} showChevron={false} /> : null}
-                    {selectedGroup.mapping.state === 'bound' ? <Item testID="directory-group-remove-mapping" onKeyDown={onChooserKeyDown} title={t('identityAdministration.removeMapping')} destructive disabled={pendingGroupId !== null || !mappingAvailable} onPress={() => void changeMapping(selectedGroup, null)} showChevron={false} /> : null}
+                    {canSetSelectedMapping ? <>
+                        <Item testID="directory-group-map-create" pressableRef={focusChooser} onKeyDown={onChooserKeyDown} title={t('identityAdministration.mapCreate')} disabled={pendingGroupId !== null || !mappingAvailable} onPress={() => void changeMapping(selectedGroup, { kind: 'directory_created' })} showChevron={false} />
+                        {nativeGroups.status === 'loading' && nativeGroups.rows.length === 0 ? <Item title={t('common.loading')} loading showChevron={false} /> : null}
+                        {nativeGroups.isCurrent && nativeGroups.rows.length === 0 ? <Item testID="directory-native-groups-empty" title={t('teams.groups.emptyTitle')} showChevron={false} /> : null}
+                        {nativeGroups.rows.map((group) => <Item key={group.id} testID={`directory-group-native-target:${group.id}`} onKeyDown={onChooserKeyDown} title={openedGroupDisplayNames.get(group.id) ?? t('common.unavailable')} subtitle={t('teams.groups.memberCount', { count: group.memberCount })} disabled={pendingGroupId !== null || !mappingAvailable || !nativeGroups.isCurrent} onPress={() => void changeMapping(selectedGroup, { kind: 'native_target', teamGroupId: group.id })} showChevron={false} />)}
+                        {nativeGroups.error && !nativeReadFailureCovered ? <DirectoryListFailure testID="directory-native-groups" failure={nativeGroups.error} address={props.address} retry={nativeGroups.reload} /> : null}
+                        {nativeGroups.hasMore && nativeGroups.status !== 'loading' && !nativeGroups.error ? <Item onKeyDown={onChooserKeyDown} title={t('identityAdministration.loadMore')} loading={nativeGroups.status === 'loading_more'} disabled={nativeGroups.status === 'loading_more'} onPress={() => void nativeGroups.loadMore()} showChevron={false} /> : null}
+                    </> : null}
+                    {selectedGroup.mapping.state === 'bound' ? <Item testID="directory-group-remove-mapping" pressableRef={canSetSelectedMapping ? undefined : focusChooser} onKeyDown={onChooserKeyDown} title={t('identityAdministration.removeMapping')} destructive disabled={pendingGroupId !== null || !mappingAvailable} onPress={() => void changeMapping(selectedGroup, null)} showChevron={false} /> : null}
                     <Item testID="directory-group-chooser-cancel" onKeyDown={onChooserKeyDown} title={t('common.cancel')} onPress={closeChooser} showChevron={false} />
                 </ItemGroup>
             );
@@ -290,7 +293,9 @@ const DirectoryGroupMappings = React.memo(function DirectoryGroupMappings(props:
                                 loading={pendingGroupId === group.id}
                                 pressableRef={choosingFor === group.id ? triggerRef : undefined}
                                 accessibilityExpanded={choosingFor === group.id}
-                                disabled={pendingGroupId !== null || !mappingAvailable}
+                                titleQualifier={group.state === 'deleted' ? t('teams.authentication.directory.people.state.deleted') : null}
+                                disabled={pendingGroupId !== null || !mappingAvailable
+                                    || (group.state === 'deleted' && group.mapping.state === 'unbound')}
                                 onPress={() => setChoosingFor((current) => current === group.id ? null : group.id)}
                                 showChevron={false}
                             />
@@ -306,7 +311,7 @@ const DirectoryGroupMappings = React.memo(function DirectoryGroupMappings(props:
         if (directoryGroups.hasMore && directoryGroups.status !== 'loading' && !directoryGroups.error) result.push({ key: 'groups-more', element: <ItemGroup><Item testID="directory-groups-load-more" title={t('identityAdministration.loadMore')} loading={directoryGroups.status === 'loading_more'} disabled={directoryGroups.status === 'loading_more'} onPress={() => void directoryGroups.loadMore()} showChevron={false} /></ItemGroup> });
         if (failure) result.push({ key: 'groups-failure', element: <ItemGroup><SurfaceStateCard testID="directory-group-mapping-failure" kind="error" size="line" title={failure} accessibilitySemantics="alert" /></ItemGroup> });
         return [...result, ...(props.afterRows ?? [])];
-    }, [props.afterRows, changeMapping, choosingFor, closeChooser, focusChooser, onChooserKeyDown, directoryGroups.error, directoryGroups.hasMore, directoryGroups.loadMore, directoryGroups.reload, directoryGroups.rows, directoryGroups.status, failure, mappingAvailable, nativeGroups.error, nativeGroups.hasMore, nativeGroups.isCurrent, nativeGroups.loadMore, nativeGroups.reload, nativeGroups.rows, nativeGroups.status, openedGroupDisplayNames, pendingGroupId, props.address, props.beforeRows, props.groupMappingsAvailable, props.peopleReadFailure, props.sourceReadFailure, query, selectedGroup]);
+    }, [props.afterRows, changeMapping, choosingFor, closeChooser, focusChooser, onChooserKeyDown, directoryGroups.error, directoryGroups.hasMore, directoryGroups.loadMore, directoryGroups.reload, directoryGroups.rows, directoryGroups.status, failure, mappingAvailable, nativeGroups.error, nativeGroups.hasMore, nativeGroups.isCurrent, nativeGroups.loadMore, nativeGroups.reload, nativeGroups.rows, nativeGroups.status, openedGroupDisplayNames, pendingGroupId, props.address, props.beforeRows, props.groupMappingsAvailable, props.peopleReadFailure, props.sourceReadFailure, query, selectedGroup, canSetSelectedMapping]);
 
     const chooserIndex = rows.findIndex((row) => row.key === `groups-choice:${choosingFor}`);
     React.useEffect(() => {

@@ -443,6 +443,21 @@ describe('DirectorySourceDetailScreen through real Home governance', () => {
         expect(screen.findByTestId('directory-group-map-create')).toBeNull();
         expect(focusedItems.at(-1)).toBe('directory-group:external-group-0');
     });
+    it('does not offer mapping controls for a deleted Directory Group', async () => {
+        const mapped = directoryGroup('deleted-mapped-group', {
+            state: 'bound', mode: 'native_target', bindingId: 'binding-1', teamGroupId: 'team-group-1', teamGroupName: null,
+        });
+        answerGroups([directoryGroup(), { ...directoryGroup('deleted-group'), state: 'deleted' }, { ...mapped, state: 'deleted' }]);
+        const screen = await renderDetail('directory-group:deleted-group');
+        expect(screen.findByTestId('directory-group:external-group-1')?.props.disabled).not.toBe(true);
+        expect(screen.findByTestId('directory-group:deleted-group')?.props.disabled).toBe(true);
+        expect(textOf(screen, 'directory-group:deleted-group')).toContain('teams.authentication.directory.people.state.deleted');
+
+        await screen.pressByTestIdAsync('directory-group:deleted-mapped-group');
+        expect(screen.findByTestId('directory-group-map-create')).toBeNull();
+        expect(screen.findByTestId('directory-group-remove-mapping')?.props.disabled).not.toBe(true);
+        expect(screen.findByTestId('directory-group-remove-mapping')).not.toBeNull();
+    });
     it('shows existing Groups directly and closes the chooser with Cancel', async () => {
         answerNativeGroups([teamGroupFixture({ id: 'team-group-1', name: 'Platform Engineering' })]);
         const screen = await renderDetail();
