@@ -1542,7 +1542,7 @@ describe('Database workbench surfaces', () => {
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
       handlers: { ...connectionResourceHandlers(), watchResource, replacePageLocation,
         ...(state === 'session-file' ? { async executeAction() {
-          throw new PluginError({ code: 'ENOENT', message: 'File no longer exists.' });
+          throw new PluginError({ code: 'database_target_unavailable', message: 'Database is offline.' });
         } } : {}) },
     });
     const recovery = stopped ? 'Start' : 'Try again';
@@ -1550,6 +1550,12 @@ describe('Database workbench surfaces', () => {
       .filter(row => ['Overview', 'Console', 'Insights'].includes(row.textContent ?? ''));
     try {
       await fixture.findByRole('button', { name: recovery });
+      if (state === 'session-file') {
+        expect(document.body.textContent).toContain('This SQLite file can’t be opened');
+        expect(document.body.textContent).toContain('Check the path or open another file.');
+        await fixture.press(await fixture.getByRole('button', { name: 'Details' }));
+        expect(await fixture.getByText('database_target_unavailable')).toBeTruthy();
+      }
       // The rail names the database it is beside and keeps its places, with one Tab stop for its rows.
       expect(document.body.textContent).toContain(state === 'session-file' ? 'selected.sqlite' : 'billing_devpostgres · web');
       expect(railRows().map(row => row.textContent)).toEqual(['Overview', 'Console', 'Insights']);

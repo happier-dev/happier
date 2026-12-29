@@ -16,7 +16,15 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
 import { prepareRequesterNativeOperation } from '@/daemon/agentIsolation/prepareNativeOperation';
 import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
+import { writeSessionMarker } from '@/daemon/sessionRegistry';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { createPackedTestConnectedAccountsRuntime } from '@/plugins/daemon/packedTestConnectedAccounts';
+import { createDaemonPluginRuntimeOwner } from '@/plugins/daemon/runtimeOwner';
+import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
+import type { ResolveRequesterSessionFile } from '@/rpc/handlers/fileSystem/readFileExecution';
 import { projectAdmittedExternalActionMachineContext } from '@/daemon/externalActions/execution';
+import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import * as persistence from '@/persistence';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -99,34 +107,51 @@ const sharedConnection = { kind: 'connection', ownerAccountId: ownerId, connecti
 
 async function openHarness(input: Readonly<{ directory: string; requester: 'owner' | 'guest'; rootPath: string;
     separateUsers: boolean | 'unread'; agent?: true; sharedConnectionGrant?: 'view' | 'edit';
-    sessionAccess?: () => boolean; recordedMachineId?: string | null; replacedMachine?: boolean }>) {
+    sessionAccess?: () => boolean; recordedMachineId?: string | null; replacedMachine?: boolean;
+    daemonHomeForEncryptedGuest?: string }>) {
     const accountId = input.requester === 'owner' ? ownerId : guestId;
     const custodianAccountId = input.sharedConnectionGrant ? accountId : ownerId;
+    const accountEncryptionMode = input.daemonHomeForEncryptedGuest ? 'e2ee' : 'plain';
     const workspace = { serverId, machineId, workspaceId: `${accountId}-ref`, rootPath: input.rootPath };
     const rows = [createPlainProjectAccountRefRow({ id: workspace.workspaceId, serverId, machineId, rootPath: input.rootPath,
         createdAtMs: 1, projectKey: 'project' })];
     vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
         if (String(url).includes('/encryption/currentness')) {
-            return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+            return { status: 200, data: createAccountEncryptionCurrentnessFixture({
+                mode: config?.headers?.Authorization === `Bearer ${token(accountId)}` ? accountEncryptionMode : 'plain',
+            }) };
         }
         if (new URL(url).pathname === '/v1/machines') {
             return { status: 200, data: [{ id: machineId }, { id: 'other-machine',
                 ...(input.replacedMachine ? { replacedByMachineId: machineId } : {}) }] };
         }
+        if (new URL(url).pathname === `/v1/access-keys/${fileSessionId}/${machineId}`) {
+            expect(config?.headers?.Authorization).toBe(`Bearer ${token(accountId)}`);
+            return { status: 200, data: { accessKey: { id: 'guest-session-machine-binding' } } };
+        }
         if (new URL(url).pathname === `/v2/sessions/${fileSessionId}`) {
             expect(config?.headers?.Authorization).toBe(`Bearer ${token(accountId)}`);
             return input.sessionAccess?.()
-                ? { status: 200, data: { session: { ...createSessionNotificationContextFixture(fileSessionId), encryptionMode: 'plain',
-                    metadata: JSON.stringify({ machineId: input.recordedMachineId === null ? undefined : input.recordedMachineId ?? machineId,
-                        host: 'devbox', homeDir: '/home/dev', path: input.rootPath }) } } }
+                ? { status: 200, data: { session: { ...createSessionNotificationContextFixture(fileSessionId), encryptionMode: accountEncryptionMode,
+                    metadata: accountEncryptionMode === 'e2ee' ? 'encrypted-session-metadata'
+                        : JSON.stringify({ machineId: input.recordedMachineId === null ? undefined : input.recordedMachineId ?? machineId,
+                            host: 'devbox', homeDir: '/home/dev', path: input.rootPath }) } } }
                 : { status: 404, data: { error: 'Session not found' } };
         }
-        return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+        return { status: 200, data: {
+            mode: config?.headers?.Authorization === `Bearer ${token(accountId)}` ? accountEncryptionMode : 'plain',
+            updatedAt: 1,
+        } };
     });
     const emptyIntent = { availabilityCursor: 1, hostingCapability: { enabled: false }, intent: null,
         release: null, uiArtifacts: [], packageAssets: [] };
     const availability = PluginAvailabilityActionHttpPathsV1;
     vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+        if (input.daemonHomeForEncryptedGuest && String(url).endsWith(availability['account.plugins.availability.intents.list'])) {
+            const { pluginIds = [] } = PluginAvailabilityIntentsListActionInputV1Schema.parse(typeof body === 'string' ? JSON.parse(body) : body);
+            return { status: 200, data: { availabilityCursor: 1, pluginIds, failedPluginIds: [],
+                intentReads: pluginIds.map(pluginId => ({ pluginId, response: emptyIntent })) } };
+        }
         if (input.sharedConnectionGrant && String(url).endsWith(availability['account.plugins.availability.intents.list'])) {
             const { pluginIds = [] } = PluginAvailabilityIntentsListActionInputV1Schema.parse(body);
             return { status: 200, data: { availabilityCursor: 1, pluginIds: [], failedPluginIds: [],
@@ -178,80 +203,119 @@ async function openHarness(input: Readonly<{ directory: string; requester: 'owne
     };
     const credentials = { token: token(custodianAccountId, 'computer'), encryption: null };
     if (input.sharedConnectionGrant) vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
-    const runtime = await runWithServerHttpBaseUrl(origin, () => createAdmittedPluginRuntimeFixture({ runtimeOptions: {
-        pluginIds: ['happier.database'], resolveCurrentMachineId: () => machineId, resolveRequesterWorkspaceReader,
-        resolveRequesterSessionFile: request => {
-            const target = request.read.input.target;
-            const placement = { serverId, machineId, accountId: request.requesterAccountId, installationId };
-            const configuration = { workingDirectory: input.rootPath, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY,
-                requesterAccountId: request.requesterAccountId, machineId };
-            return resolveLocalSessionSqliteFile(request, {
-                effectAdmission, placement, ...configuration, getAdditionalAllowedReadDirs: () => [],
-                openNative: native => prepareNativeFilesystemEffect({ prepareNativeOperation, configuration,
-                    identity: native.identity, releaseRequester: native.requester.dispose,
-                    signal: request.signal, operationKey: '' }),
-                readWorkspace: () => target.kind !== 'session_file' ? Promise.resolve(null) : readOwnSessionMachineWorkspace({
-                    credentials: { token: token(request.requesterAccountId), encryption: null }, serverHttpBaseUrl: origin,
+    const resolveRequesterSessionFile: ResolveRequesterSessionFile = request => {
+        const target = request.read.input.target;
+        const placement = { serverId, machineId, accountId: request.requesterAccountId, installationId };
+        const configuration = { workingDirectory: input.rootPath, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY,
+            requesterAccountId: request.requesterAccountId, machineId };
+        return resolveLocalSessionSqliteFile(request, {
+            effectAdmission, placement, ...configuration, getAdditionalAllowedReadDirs: () => [],
+            openNative: native => prepareNativeFilesystemEffect({ prepareNativeOperation, configuration,
+                identity: native.identity, releaseRequester: native.requester.dispose,
+                signal: request.signal, operationKey: '' }),
+            readWorkspace: () => {
+                if (target.kind !== 'session_file') return Promise.resolve(null);
+                const requester = input.daemonHomeForEncryptedGuest
+                    ? readRequesterAccountActionTransportContext(request.context.externalActionExecutionAuthorization)
+                    : { credentials: { token: token(request.requesterAccountId), encryption: null }, serverHttpBaseUrl: origin };
+                if (!requester) return Promise.resolve(null);
+                return readOwnSessionMachineWorkspace({
+                    credentials: requester.credentials, serverHttpBaseUrl: requester.serverHttpBaseUrl,
                     sessionId: target.sessionId, machineId, currentMachineHomeDir: '/home/dev', currentMachineHost: 'devbox',
                     signal: request.signal, useRetainedFolder: true,
-                }),
-            });
-        },
-        ...(input.sharedConnectionGrant ? {
-            externalActionHomeBinding: { serverId, serverIdentityId: serverId },
-            readDaemonRequesterWorkAttribution: () => ({ serverId, accountId: custodianAccountId, machineId, installationId }),
-            accountStorageDependencies: {
-                readCredentials: async () => credentials, isCurrentAccount: () => true,
-                resolveAccountScopeKey: () => resolveAccountSettingsScopeKey(credentials), resolveBaseUrl: () => origin,
-                resolveAccountEncryptionCurrentness: async () => createAccountEncryptionCurrentnessFixture({ mode: 'plain' }),
+                });
             },
-        } : { scopedActionRuntime: { credentials, actionsSettingsProvider: createActionSettingsProvider() } }),
-    } }));
-    onTestFinished(() => runtime.dispose());
-    const activation = runtime.registry.targetActivationFacts.find(fact => fact.pluginId === 'happier.database');
+        });
+    };
+    const registry = await runWithServerHttpBaseUrl(origin, async () => {
+        if (input.daemonHomeForEncryptedGuest) {
+            const happyHomeDir = input.daemonHomeForEncryptedGuest;
+            const reloadController = createPluginReloadController({ happyHomeDir });
+            const runtimeOwner = createDaemonPluginRuntimeOwner({
+                happyHomeDir, reloadController, staleCandidateCleanup: 'disabled',
+                connectedAccounts: createPackedTestConnectedAccountsRuntime({ happyHomeDir, pluginId: 'happier.database' }).owner,
+                resolveCurrentMachineId: () => machineId,
+                externalActionHomeBinding: { serverId, serverIdentityId: serverId },
+                readDaemonRequesterWorkAttribution: () => ({ serverId, accountId: ownerId, machineId, installationId }),
+                accountStorageDependencies: {
+                    readCredentials: async () => credentials, isCurrentAccount: () => true,
+                    resolveAccountScopeKey: () => resolveAccountSettingsScopeKey(credentials), resolveBaseUrl: () => origin,
+                    resolveAccountEncryptionCurrentness: async () => createAccountEncryptionCurrentnessFixture({ mode: 'plain' }),
+                },
+                resolveRequesterSessionFile,
+            });
+            onTestFinished(async () => {
+                await runtimeOwner.changeService.shutdown();
+                await reloadController.shutdown();
+            });
+            await runtimeOwner.initialize();
+            const published = reloadController.getState().activeRegistry;
+            if (!published) throw new Error('Daemon did not publish its plugin registry');
+            return published;
+        }
+        const runtime = await createAdmittedPluginRuntimeFixture({ runtimeOptions: {
+            pluginIds: ['happier.database'], resolveCurrentMachineId: () => machineId,
+            resolveRequesterWorkspaceReader, resolveRequesterSessionFile,
+            ...(input.sharedConnectionGrant ? {
+                externalActionHomeBinding: { serverId, serverIdentityId: serverId },
+                readDaemonRequesterWorkAttribution: () => ({ serverId, accountId: custodianAccountId, machineId, installationId }),
+                accountStorageDependencies: {
+                    readCredentials: async () => credentials, isCurrentAccount: () => true,
+                    resolveAccountScopeKey: () => resolveAccountSettingsScopeKey(credentials), resolveBaseUrl: () => origin,
+                    resolveAccountEncryptionCurrentness: async () => createAccountEncryptionCurrentnessFixture({ mode: 'plain' }),
+                },
+            } : { scopedActionRuntime: { credentials, actionsSettingsProvider: createActionSettingsProvider() } }),
+        } });
+        onTestFinished(() => runtime.dispose());
+        return runtime.registry;
+    });
+    const activation = registry.targetActivationFacts?.find(fact => fact.pluginId === 'happier.database');
     expect(activation?.status, JSON.stringify(activation?.diagnostics)).toBe('active');
     const scope = { kind: 'worktree', accountId, installationId, projectKey: 'project', workspace };
     const invoke = async (qualifiedId: string, body: JsonValue) => {
         const { pluginId, localId } = parseQualifiedPluginActionId(qualifiedId)!;
         const target = { kind: 'machine', machineId } as const;
         const ingress = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'verified-ingress-fixture', binding: {
-                accountId, custodianAccountId, authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
+                accountId, custodianAccountId, authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode,
                 serverIdentityId: serverId, machineId, installationId, actionId: 'action.invoke', requestId: 'database-request',
                 admittedMachineRole: accountId === custodianAccountId ? 'manage' : 'use', target, requestEnvelopeDigest: 'a'.repeat(43),
                 ...(input.agent ? { sessionActionSource: { machineId, installationId }, sessionActionOrigin: { v: 1, caller: agentCaller,
                     sourceTurnId: 'database-turn', callerPermissionMode: null, requestId: 'database-request' } } : {}) } });
         // Machine ingress attaches the signed HTTP custody; the rows owner reads the requester's Home through it.
         Object.defineProperty(ingress, 'requesterHttpProjection', { enumerable: false, value: {
-            accountId, serverId, serverIdentityId: serverId, serverHttpBaseUrl: origin, accountEncryptionMode: 'plain',
+            accountId, serverId, serverIdentityId: serverId, serverHttpBaseUrl: origin, accountEncryptionMode,
             isCurrent: async () => true, createRequestHeaders: async () => ({ Authorization: `Bearer ${token(accountId)}` }),
         } });
         const authorization = await projectRequesterAccountActionAuthorization({ serverIdentityId: serverId, authorization: ingress,
+            ...(input.daemonHomeForEncryptedGuest ? { accountMaterialWithheld: true as const } : {}),
             bootstrap: { credentials: { token: token(accountId), encryption: null }, attribution: { serverId, accountId, machineId, installationId },
                 serverHttpBaseUrl: origin, isCurrent: async () => true, ...(input.agent ? { getBoundSessionId: () => agentCaller.sessionId } : {}) } });
         if (!authorization) throw new Error('Requester custody did not project');
-        return runWithServerHttpBaseUrl(origin, () => runtime.registry.targetActionInvocations.invoke({ pluginId, localId, input: body, surface: 'plugin',
+        return runWithServerHttpBaseUrl(origin, () => registry.targetActionInvocations.invoke({ pluginId, localId, input: body, surface: 'plugin',
             ...(input.sharedConnectionGrant ? { invocationSurface: 'agent' as const,
                 requestCurrentIntent: async () => ({ status: 'deferred' as const, artifactId: 'person-review' }) } : {}),
             approvalContext: projectAdmittedExternalActionMachineContext({ ...(input.agent
                 ? { surface: 'agent', authority: 'account_automation', actionCaller: agentCaller } as const
                 : { surface: 'ui', authority: 'present_user' } as const), runtimeAccountId: custodianAccountId, actionRequestId: 'database-request',
             externalActionTarget: target, externalActionExecutionAuthorization: authorization,
-            ...(input.sharedConnectionGrant ? { serverIdentityId: serverId } : {}),
-            verifyMachineAdmissionCurrent: async () => true }, machineId, 'plain') }));
+            ...(input.sharedConnectionGrant || input.daemonHomeForEncryptedGuest ? { serverIdentityId: serverId } : {}),
+            verifyMachineAdmissionCurrent: async () => true }, machineId, accountEncryptionMode) }));
     };
     const target = (source: JsonValue) => ({ ...scope, source });
     const readRows = (source: JsonValue, schema: string) => invoke(DATABASE_ROWS_READ_ACTION_ID_V1, { operation: 'rows.read',
         target: target(source), relation: { schema, name: 'orders' }, columns: ['label'], order: [], page: { rows: 10 } });
     const dotenv = { kind: 'env_file', path: '.env', variable: 'DATABASE_URL' };
     const file = { kind: 'sqlite_file', path: 'app.sqlite' };
+    const sessionFile = { kind: 'session_file', sessionId: fileSessionId, path: join(input.rootPath, 'selected.sqlite') };
     return {
+        describeSessionFile: () => invoke(DATABASE_DESCRIBE_ACTION_ID_V1, { operation: 'describe', target: sessionFile }),
         list: () => invoke(DATABASE_TARGETS_LIST_ACTION_ID_V1, { scope }),
         describe: () => invoke(DATABASE_DESCRIBE_ACTION_ID_V1, { operation: 'describe', target: target(dotenv) }),
         dotenvRows: () => readRows(dotenv, 'public'),
         describeFile: () => invoke(DATABASE_DESCRIBE_ACTION_ID_V1, { operation: 'describe', target: target(file) }),
         fileRows: () => readRows(file, 'main'),
         sessionRows: () => invoke(DATABASE_ROWS_READ_ACTION_ID_V1, { operation: 'rows.read',
-            target: { kind: 'session_file', sessionId: fileSessionId, path: join(input.rootPath, 'selected.sqlite') },
+            target: sessionFile,
             relation: { schema: 'main', name: 'orders' }, columns: ['label'], order: [], page: { rows: 10 } }),
         readSharedAccess: () => invoke(DATABASE_ACCESS_READ_ACTION_ID_V1, { target: sharedConnection }),
         writeShared: () => invoke(DATABASE_STATEMENT_RUN_ACTION_ID_V1, {
@@ -261,6 +325,30 @@ async function openHarness(input: Readonly<{ directory: string; requester: 'owne
     };
 }
 const text = (value: unknown) => JSON.stringify(value);
+
+it('opens an encrypted guest’s Session SQLite from the Workbench on the owner’s daemon without the guest key', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'database-encrypted-guest-' }, async ({ homeDir }) => {
+        const directory = join(homeDir, 'session-folder');
+        await mkdir(directory);
+        const writer = openSqliteDatabaseSync(join(directory, 'selected.sqlite'));
+        try {
+            writer.exec("CREATE TABLE orders(label TEXT); INSERT INTO orders VALUES ('guest-session-row');");
+            await writeSessionMarker({ trackingKey: legacyPidSessionTrackingKey(process.pid), pid: process.pid,
+                processStartTimeMs: 1, happySessionId: fileSessionId, respawn: { version: 1, directory },
+                requesterWorkAttributionV1: { serverId, accountId: guestId, machineId, installationId },
+            });
+            const guest = await openHarness({ directory, rootPath: directory, requester: 'guest', separateUsers: false,
+                sessionAccess: () => true, daemonHomeForEncryptedGuest: homeDir });
+            const described = await guest.describeSessionFile();
+            expect(described, text(described)).toMatchObject({ status: 'executed',
+                value: { ok: true, descriptor: { label: 'selected.sqlite', access: { canRead: true, canWrite: false } } },
+            });
+            const rows = await guest.sessionRows();
+            expect(rows, text(rows)).toMatchObject({ status: 'executed' });
+            expect(text(rows)).toContain('guest-session-row');
+        } finally { writer.close(); }
+    });
+});
 
 it.each(['owner', 'guest'] as const)('reads the plain Session WAL as the %s, then refuses the next read after Files access ends', async requester => {
     await withTempDir('database-session-', async directory => {
