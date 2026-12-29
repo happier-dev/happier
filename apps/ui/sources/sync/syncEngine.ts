@@ -6484,8 +6484,8 @@ class Sync {
         }, undefined, options?.serverId, options?.accountLifetime);
     }
 
-    isSessionTargetRemoteToActiveServer = (sessionId: string): boolean => {
-        const preferredServerId = resolvePreferredServerIdForSessionId(sessionId);
+    isSessionTargetRemoteToActiveServer = (sessionId: string, serverId?: string | null): boolean => {
+        const preferredServerId = serverId ?? resolvePreferredServerIdForSessionId(sessionId);
         const activeServerId = this.appliedServerTarget?.serverId;
         return Boolean(preferredServerId && !areServerProfileIdentifiersEquivalent(preferredServerId, activeServerId));
     }
@@ -6540,8 +6540,8 @@ class Sync {
             refreshSessionForSubmit: (targetSessionId, options) => {
                 assertScope(); return this.refreshSessionForSubmit(targetSessionId, options);
             },
-            isSessionTargetRemoteToActiveServer: (targetSessionId) =>
-                this.isSessionTargetRemoteToActiveServer(targetSessionId),
+            isSessionTargetRemoteToActiveServer: (targetSessionId, serverId) =>
+                this.isSessionTargetRemoteToActiveServer(targetSessionId, serverId),
         };
     }
 

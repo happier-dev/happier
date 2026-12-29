@@ -287,7 +287,10 @@ function shouldRejectUnsupportedRemoteVoiceTarget(
     return opts.hostAdmissionOrigin === 'voice'
         && !usesExistingDurablePendingMessage(opts)
         && isPendingQueueSubmitKnownUnsupported(opts.session)
-        && port.isSessionTargetRemoteToActiveServer(opts.sessionId);
+        && port.isSessionTargetRemoteToActiveServer(
+            opts.sessionId,
+            opts.accountLifetime?.scope.serverId ?? opts.serverId,
+        );
 }
 
 function rejectUnsupportedRemoteVoiceTarget(): SubmitSessionUserMessageResult {

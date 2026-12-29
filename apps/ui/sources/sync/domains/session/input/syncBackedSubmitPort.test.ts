@@ -94,8 +94,8 @@ describe('createSyncBackedSubmitPort', () => {
             { v: 1, kind: 'steer_now' },
             { serverId: 'server-1', accountLifetime },
         );
-        expect(port.isSessionTargetRemoteToActiveServer('session-1')).toBe(true);
-        expect(isSessionTargetRemoteToActiveServer).toHaveBeenCalledWith('session-1');
+        expect(port.isSessionTargetRemoteToActiveServer('session-1', 'server-2')).toBe(true);
+        expect(isSessionTargetRemoteToActiveServer).toHaveBeenCalledWith('session-1', 'server-2');
 
         await port.switchSessionControlToRemote?.('session-1', {
             serverId: 'server-1',

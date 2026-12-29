@@ -301,5 +301,5 @@ export interface SessionSubmitPort {
      * uses it only to prevent an incompatible remote target from taking the
      * active-socket direct fallback.
      */
-    isSessionTargetRemoteToActiveServer(sessionId: string): boolean;
+    isSessionTargetRemoteToActiveServer(sessionId: string, serverId?: string | null): boolean;
 }
