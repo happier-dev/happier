@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { applyPlannedChangeActions } from './changesApplier';
+import { runWithInFlightDedupe } from './runWithInFlightDedupe';
 import { planSyncActionsFromChanges, plannedChangesAffectUsageQuery, type PlannedChangeActions } from './changesPlanner';
 import { buildSessionFollowReceiverChangeEntityIdV1 } from '@happier-dev/protocol/sessions/follow/changes';
 import type { ApiChangeEntry } from '@/sync/api/types/apiTypes';
@@ -80,6 +81,54 @@ function buildChange(params: {
 }
 
 describe('changesApplier', () => {
+    it('holds a failed page until its Session refresh settles before admitting a retry', async () => {
+        const failedArtifact = createDeferred<void>();
+        const sessionStarted = createDeferred<void>();
+        const sessionReply = createDeferred<void>();
+        const failure = new Error('Artifact fetch failed');
+        const changes = [
+            buildChange({ cursor: 8, kind: 'artifact', entityId: 'artifact-a' }),
+            buildChange({ cursor: 9, kind: 'session', entityId: 'session-a', hint: { lastMessageSeq: 4, lastMessageId: 'm4' } }),
+        ];
+        const planned = planSyncActionsFromChanges(changes, { isSessionListMember: () => true });
+        const artifacts = vi.fn(async () => {}).mockImplementationOnce(() => failedArtifact.promise);
+        const sessionRows = vi.fn(async () => {}).mockImplementationOnce(async () => {
+            sessionStarted.resolve();
+            await sessionReply.promise;
+        });
+        const apply = () => applyPlannedChangeActions({
+            planned, credentials, concurrencyLimit: 2,
+            isSessionMessagesLoaded: () => false,
+            invalidate: { artifacts, sessionRows },
+            invalidateMessagesForSession: async () => {},
+            invalidateScmStatusForSession: () => {},
+            applyTodoSocketUpdates: async () => {},
+            kvBulkGet: async () => ({ values: [] }),
+        });
+        let inFlight: ReturnType<typeof apply> | null = null;
+        const wake = () => runWithInFlightDedupe({ get: () => inFlight, set: value => { inFlight = value; } }, apply);
+        const first = wake().catch(error => error);
+        const turn = () => new Promise<void>(resolve => setImmediate(resolve));
+        try {
+            await sessionStarted.promise;
+            failedArtifact.reject(failure);
+            await turn();
+            const queued = wake().catch(error => error);
+            await turn();
+
+            expect(sessionRows).toHaveBeenCalledTimes(1);
+
+            sessionReply.resolve();
+            await expect(first).resolves.toBe(failure);
+            await expect(queued).resolves.toBe(failure);
+            await expect(wake()).resolves.toMatchObject({ status: 'complete', safeAdvanceCursor: '9' });
+            expect(sessionRows).toHaveBeenCalledTimes(2);
+        } finally {
+            sessionReply.resolve();
+            await first;
+        }
+    });
+
     it('drains a retired real queue wait without admitting queued actions or a safe checkpoint', async () => {
         // The deferred reply is the HTTP boundary; the planner, queue and applier stay real.
         const reply = createDeferred<void>();

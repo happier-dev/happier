@@ -668,6 +668,11 @@ export async function waitForServerReachable(params: Readonly<{
         // A timed-out observer must not keep an unanswered probe alive forever.
         startupLifetime.abort();
         await startup.catch(() => {});
+        if (params.signal?.aborted) {
+            await stopEntryIfUnused(entry).catch(error => {
+                console.warn('[serverReachability] Failed to stop unused supervisor', error);
+            });
+        }
     }
 }
 
@@ -868,7 +873,10 @@ export async function invalidateServerReachabilitySupervisor(params: Readonly<{
      */
     supersede?: boolean;
 }>): Promise<void> {
-    const entry = getOrCreateEntry(params.serverUrl, params.token, params.certificateEndpoint);
+    const entry = params.token === null
+        ? findEntryForRead(params.serverUrl, params.token, params.certificateEndpoint)
+        : getOrCreateEntry(params.serverUrl, params.token, params.certificateEndpoint);
+    if (!entry) return;
     const tokenChanged = entry.token !== params.token;
     entry.token = params.token;
     await invalidateEntrySupervisor(entry, { supersede: params.supersede, tokenChanged });
