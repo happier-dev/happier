@@ -61,7 +61,7 @@ afterAll(async () => { await harness?.close(); });
 it.each([
     'publish', 'cancel', 'remove', 'failed edit', 'saved Ask', 'foreign page', 'agent', 'mcp', 'background',
     'approve cancel row', 'decline cancel row', 'decline cancel schedule', 'cancel row error', 'cancel schedule error', 'running',
-    'cancel group', 'decline edit row', 'decline edit schedule', 'edit projection error', 'decline remove',
+    'cancel group', 'decline edit row', 'decline edit schedule', 'edit projection error', 'decline remove', 'delete schedule',
 ] as const)(
     'takes the Cloud Social %s through the Actions and Home routes', async operation => {
         harness.resetEnv({ HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) });
@@ -81,7 +81,7 @@ it.each([
             display: { name: 'Cloud Social post', description: null }, workspace: { directory: '/repo' }, executionTarget: { kind: 'detached_run' },
             inlineDefinition: WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [{ kind: 'action', id: 'notice',
                 actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Social post' } } }] }) };
-        const hasSchedule = operation === 'publish' || operation === 'saved Ask' || editing
+        const hasSchedule = operation === 'publish' || operation === 'saved Ask' || operation === 'delete schedule' || editing
             || operation.includes('cancel') || operation === 'running';
         const automation = hasSchedule ? await db.automation.create({ data: {
             accountId: owner.id, name: 'Automation', enabled: true, templateVersion: 1,
@@ -142,6 +142,21 @@ it.each([
                 const linked = await app.inject({ method: 'PUT', url: rowPath, headers,
                     payload: { value: { ...initial, automationId: automation.id }, expectedRevision: 1 } });
                 expect(linked.statusCode, linked.body).toBe(200);
+                if (operation === 'delete schedule') {
+                    const historyNotice = () => db.accountChange.findFirst({
+                        where: { accountId: owner.id, entityId: buildPluginDomainAccountChangeEntityId({
+                            pluginDomain: 'dataKv', pluginId: social.manifest.id, full: true,
+                        }) }, select: { cursor: true },
+                    });
+                    const beforeDeletion = await historyNotice();
+                    expect(beforeDeletion?.cursor).toBeGreaterThan(0);
+                    const deleted = await app.inject({ method: 'DELETE', url: `/v3/automations/${automation.id}`, headers });
+                    expect(deleted.statusCode, deleted.body).toBe(200);
+                    expect(await db.automation.findUnique({ where: { id: automation.id }, select: { deletedAt: true } }))
+                        .toEqual({ deletedAt: expect.any(Date) });
+                    expect((await historyNotice())?.cursor ?? 0).toBeGreaterThan(beforeDeletion?.cursor ?? 0);
+                    return;
+                }
                 if (operation === 'failed edit') {
                     const stored = await createHostedGrowthStore(owner.id).readScheduledSocialPost(scheduledPostId);
                     if (!stored) throw new Error('Expected the Cloud post');

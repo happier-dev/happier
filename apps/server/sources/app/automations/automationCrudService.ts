@@ -4011,6 +4011,16 @@ export async function markAutomationChangedTx(tx: Tx, params: {
         const homeTriggers = (item: AutomationMutationPublication['current']) => item?.enabled && !item.deletedAt
             ? item.triggers.filter(isHomeMonitorTrigger).map(trigger => `${trigger.id}:${trigger.revision}`).join(',') : '';
         if (homeTriggers(previous) !== homeTriggers(current)) afterTx(tx, publishHomeMonitorWake);
+
+        const socialSchedule = (item: AutomationMutationPublication['current']) =>
+            item?.cloudJobKind === 'social_publish' && !item.deletedAt ? item : undefined;
+        const before = socialSchedule(previous);
+        const after = socialSchedule(current);
+        const selectedRevision = (item: typeof before) =>
+            item?.triggers.find(trigger => !trigger.deletedAt && trigger.kind === 'schedule' && trigger.scheduleKind === 'once')?.revision;
+        if (previous && (before?.enabled !== after?.enabled || selectedRevision(before) !== selectedRevision(after))) {
+            await signalSocialHistoryChanged(tx, params.accountId);
+        }
     }
     return cursor;
 }
@@ -6705,14 +6715,6 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
             automationId: existing.id,
         });
         if (!result) throw new Error("Failed to load reconciled Automation");
-        if (existing.cloudJobKind === 'social_publish' || result.cloudJobKind === 'social_publish') {
-            const selectedRevision = (item: AutomationListItem) => item.cloudJobKind === 'social_publish'
-                ? item.triggers.find(trigger => !trigger.deletedAt && trigger.kind === 'schedule' && trigger.scheduleKind === 'once')?.revision
-                : undefined;
-            if (existing.enabled !== result.enabled || selectedRevision(existing) !== selectedRevision(result)) {
-                await signalSocialHistoryChanged(tx, params.accountId);
-            }
-        }
         const cursor = await markAutomationChangedTx(tx, {
             accountId: params.accountId,
             automationId: existing.id,

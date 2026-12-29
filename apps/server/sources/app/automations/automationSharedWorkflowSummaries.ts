@@ -512,7 +512,7 @@ export async function readAutomationActorConsentReferencesInTx(tx: Tx, input: Re
     return [...references.values()];
 }
 
-type PublishedAutomationDefinition = AutomationActionIndexDefinition & Pick<AutomationListItem, 'deploymentEnvironmentId'> & Readonly<{
+type PublishedAutomationDefinition = AutomationActionIndexDefinition & Pick<AutomationListItem, 'deploymentEnvironmentId' | 'cloudJobKind'> & Readonly<{
     assignments: readonly Pick<AutomationListItem['assignments'][number], 'machineId' | 'enabled'>[];
     triggers: readonly (AutomationActionIndexDefinition['triggers'][number] & Pick<AutomationTrigger,
         'scheduleKind' | 'remainingOccurrences' | 'observationTransport' | 'watcherMachineId' | 'watcherMachineInstallationId'>)[];
