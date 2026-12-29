@@ -342,10 +342,13 @@ export async function waitForIdleObservation(params: Readonly<{
           || observedTurnProgress
           || activeTaskInFlight
           || projectedTurnStatus === 'in_progress';
-        if (!canUseTerminalProjection && projectedTurnStatus && params.recheckTurnActivity) {
-          // Completion can precede this subscriber's first native output.
-          // The caller's current-input reader distinguishes it from an older
-          // turn; missing busy delivery is not evidence that work remains.
+        // A terminal status can arrive independently of the queue projection.
+        // Reconcile retained input with its owner before deciding it is idle.
+        const terminalWithoutInputProjection = !projectedActivity
+          && projectedTurnStatus !== 'in_progress'
+          && pendingInputTurnsAwaitingMaterialization > 0
+          && isIdle(projectedSummary ?? latestSummary);
+        if (projectedTurnStatus && params.recheckTurnActivity && (!canUseTerminalProjection || terminalWithoutInputProjection)) {
           if (projectedSummary) {
             latestSummary = projectedSummary;
             hasFreshAgentStateObservation = true;
