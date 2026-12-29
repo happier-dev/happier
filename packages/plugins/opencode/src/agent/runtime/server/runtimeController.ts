@@ -1489,8 +1489,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         const message = consumedByCompaction
           ? 'OpenCode finished compacting instead of answering. Send the message again.'
           : terminalWithoutText
-            ? 'OpenCode completed without publishing assistant text.'
-            : 'OpenCode did not publish assistant text before the completion grace expired.';
+            ? 'OpenCode finished without writing an answer.'
+            : 'OpenCode stopped without writing an answer.';
         const issue = buildOpenCodeRuntimeIssue({
           code: 'opencode_empty_provider_response',
           source: 'agent_session_error',
