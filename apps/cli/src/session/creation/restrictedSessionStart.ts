@@ -227,7 +227,8 @@ export function prepareCliRestrictedRunStartContent(input: StartCapabilityContex
 
 export function prepareCliKeptWorkflowStartContent(input: StartCapabilityContext & Readonly<{ machineId: string; serverId: string; isCurrent(): Promise<boolean> }>,
   requester: Pick<ReturnType<typeof createRequesterAgentReads>, 'readOperation' | 'readSavedSecretValues'>,
-  starts: Parameters<typeof prepareRestrictedWorkflowStartContentV1>[0], keepStartContent: boolean) {
+  starts: Parameters<typeof prepareRestrictedWorkflowStartContentV1>[0], keepStartContent: boolean,
+): ReturnType<typeof prepareRestrictedWorkflowStartContentV1> {
   return prepareRestrictedWorkflowStartContentV1(starts, input.machineId, {
     ...createCliStartOmissionPorts(input, requester.readOperation, true),
     readProjectContent: async directory => {

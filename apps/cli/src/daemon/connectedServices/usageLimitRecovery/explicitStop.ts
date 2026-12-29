@@ -15,7 +15,9 @@ type StoredWaitAddress = Readonly<{
   signal?: AbortSignal;
 }>;
 
-export async function readStoredSessionUsageLimitWait(input: StoredWaitAddress) {
+export async function readStoredSessionUsageLimitWait(input: StoredWaitAddress): Promise<Readonly<{
+  metadata: Record<string, unknown>; rawSession: RawSessionRecord; recovery: SessionUsageLimitRecoveryV1 | null;
+}> | undefined> {
   const token = input.credentials.token.trim();
   if (!token) return;
   const currentnessHeaders = await input.resolveAuthorizationHeaders?.({ method: 'GET', path: '/v1/account/encryption/currentness' });

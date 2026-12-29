@@ -31,7 +31,7 @@ export function readPressedWorkflowMaterial(authorization: ExternalActionExecuti
 }
 
 export async function openClaimedRestrictedWorkflowBirth(input: Omit<Parameters<typeof openManagedControllerActionCodecV1>[0], 'installationXWing'>
-  & Readonly<{ loadInstallationXWingSeed: () => Promise<Uint8Array> }>) {
+  & Readonly<{ loadInstallationXWingSeed: () => Promise<Uint8Array> }>): Promise<RestrictedWorkflowBirthV1 | null> {
   const { loadInstallationXWingSeed, ...opening } = input;
   return await withInstallationXWingSeed(loadInstallationXWingSeed, installationXWing => {
     const opened = openManagedControllerActionCodecV1({ ...opening, includeInvocation: true, installationXWing });

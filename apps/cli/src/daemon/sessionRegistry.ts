@@ -339,7 +339,9 @@ export async function listKeptScopedSessionIds(): Promise<ReadonlySet<string>> {
 }
 
 /** Finds the kept start for an exact Workflow step whose plain Session id is assigned by Home. */
-export async function findKeptScopedWorkflowStepSession(input: Readonly<{ runId: string; requesterAccountId: string; creationKey: string }>) {
+export async function findKeptScopedWorkflowStepSession(input: Readonly<{
+  runId: string; requesterAccountId: string; creationKey: string;
+}>): Promise<StoppedScopedSession | null> {
   const { kept } = await readKeptScopedSessions();
   return [...kept.values()].find(record => {
     const binding = record.scopedSessionRequester.start?.binding;
