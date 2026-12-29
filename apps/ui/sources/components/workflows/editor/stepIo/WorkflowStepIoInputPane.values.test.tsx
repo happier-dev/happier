@@ -633,6 +633,30 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
     expect(bodyReads).toEqual([decision.id, producer.id]);
   });
 
+  it.each(['until', 'evaluate'] as const)('shows the accepted maximum in a reopened %s round', async kind => {
+    const definition = createWorkflowDefinitionFixture({ blocks: [{
+      kind: 'loop', id: 'rounds',
+      repetition: kind === 'until'
+        ? { kind, maxIterations: 7, stopWhen: { kind: 'exists', value: { kind: 'literal', value: true } } }
+        : { kind, maxIterations: 7, history: 'all', evaluator: { kind: 'step', id: 'verdict',
+            document: { text: 'Evaluate', references: [], attachments: [] }, input: [],
+            result: { kind: 'decision', decisions: ['continue', 'stop'] } } },
+      body: [{ kind: 'code', id: 'consumer', code: 'return input;', input: [] }],
+    }] });
+    const draft = buildWorkflowEditorDraftFromDefinition({ draftId: sourceArtifactId, name: 'Check rounds', definition });
+    const edited = updateWorkflowBlock(draft, 'rounds', block => block.kind === 'loop'
+      && (block.repetition.kind === 'until' || block.repetition.kind === 'evaluate')
+      ? { ...block, repetition: { ...block.repetition, maxIterations: 11 } } : block);
+    const screen = await renderScreen(<WorkflowStepIoInputPane draftStore={createWorkflowEditorReadable(edited)}
+      blockId="consumer" runId={runId} runDefinition={definition} pins={[]} testIDPrefix="editor-step-io"
+      occurrencePath={{ blockId: 'consumer', scope: [{ kind: 'iteration', blockId: 'rounds', index: 2 }] }} />);
+    await screen.pressByTestIdAsync('editor-step-io-input-mode:values');
+    const valueFor = (field: 'position' | 'count') => screen.findAllByType(Item).find(row =>
+      row.props.testID === `editor-step-io-input-option-${JSON.stringify({ kind: 'iteration', field })}`)?.props.detail;
+    expect(valueFor('position')).toBe('3');
+    expect(valueFor('count')).toBe('7');
+  });
+
   it('reads the chosen earlier loop item in Values after the draft changes its selection', async () => {
     const authored = {
       kind: 'result' as const,

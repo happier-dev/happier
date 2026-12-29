@@ -67,9 +67,12 @@ function readLoopRepetitionInput(draft: WorkflowEditorDraft, blockId: string): R
 }> | undefined {
   const loop = findWorkflowBlock(draft, blockId);
   if (loop?.kind !== 'loop') return undefined;
-  if (loop.repetition.kind === 'items') return { kind: 'items', reference: loop.repetition.items };
-  if (loop.repetition.kind === 'count') return { kind: 'count', reference: loop.repetition.count };
-  return undefined;
+  const { repetition } = loop;
+  if (repetition.kind === 'items') return { kind: 'items', reference: repetition.items };
+  if (repetition.kind === 'count') return { kind: 'count', reference: repetition.count };
+  return { kind: 'count', reference: typeof repetition.maxIterations === 'number'
+    ? { kind: 'literal', value: repetition.maxIterations }
+    : repetition.maxIterations };
 }
 
 /**
