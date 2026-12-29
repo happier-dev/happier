@@ -328,6 +328,14 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
         const answer = params.schema.safeParse({ status: 'unavailable', reason: 'connection_required' });
         return answer.success ? { ok: true, value: answer.data } : failure('invalid', false);
     };
+    const projectResult = (result: HomeDomainResult<TValue, TCode | HomeDomainErrorCode>) => {
+        try {
+            params.projectCurrentAccountResult?.(result);
+        } catch {
+            console.warn('Failed to apply a settled Home Action result to local state');
+        }
+        return result;
+    };
     try {
         if (params.certificateEvidence && !requestAuthority) return connectionRequired();
         const carry = async (authority: Readonly<{ request: ServerFetch }>
@@ -406,8 +414,7 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
         };
         if (requestAuthority) {
             const result = await carry(requestAuthority);
-            if (requestAuthority.isAccountCurrent?.() === true) params.projectCurrentAccountResult?.(result);
-            return result;
+            return requestAuthority.isAccountCurrent?.() === true ? projectResult(result) : result;
         }
         const requestScoped = () => runWithServerRequestAuthorityForServerAccountScope({
             scope: params.scope,
@@ -417,12 +424,10 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
                 throw new Error('Home domain requests require an explicit Home target');
             },
         }, carry);
-        const project = params.projectCurrentAccountResult;
-        if (!project) return await requestScoped();
+        if (!params.projectCurrentAccountResult) return await requestScoped();
         return await runWithHomeCredentialRequestSignal(params.scope.serverId, async (credentialSignal) => {
             const result = await requestScoped();
-            if (!credentialSignal.aborted) project(result);
-            return result;
+            return credentialSignal.aborted ? result : projectResult(result);
         });
     } catch (error) {
         // Cancellation is the caller's own supersession, not a Home failure.

@@ -26,6 +26,7 @@ import { createPluginSurfaceLaunchAuthority } from '@/components/plugins/surface
 
 import { createMachineFixture, createSessionFixture, createSessionAccessFixture, createRootLayoutFeaturesResponse, flushHookEffects, renderHook, renderScreen, standardCleanup, withPopoverWebGlobals } from '@/dev/testkit';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { loadPreparedSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -791,6 +792,7 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         const { SessionListActionCommands } = await import('@/components/sessions/shell/selection/SessionListActionCommands');
         const { createSessionActionTarget } = await import('./sessionActionContext');
+        await loadPreparedSyncSingletonForTests({ prepareSessionDrafts: true });
         const home = homes.homes.projection!;
         const credentials = (await TokenStorage.getCredentialsForServerUrl(home.serverUrl))!;
         const session = { ...storage.getState().sessions.sess_1!, active: false, metadata: { path: '/workspace', host: 'projection.local' } };
@@ -825,6 +827,7 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
             await vi.waitFor(() => expect(deleteRequest).toHaveBeenCalledOnce());
             await flushHookEffects();
             expect(modalAlert).not.toHaveBeenCalled();
+            expect(storage.getState().sessions[session.id]).toBeUndefined();
             expect(vi.mocked(router.back).mock.calls.length + vi.mocked(router.replace).mock.calls.length)
                 .toBe(surface === 'detail' ? 1 : 0);
         } finally {
