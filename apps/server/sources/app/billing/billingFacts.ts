@@ -169,6 +169,7 @@ export function deriveRevenueCatFacts(
 ): DerivedBillingFacts & {
     planCandidates: readonly DerivedPlanFacts[]; subscriberTerms: readonly SubscriberTerm[];
     paid: DerivedPaidPlans; refundedPaidPlans: readonly PaidPlan[]; standaloneSupporterPurchasedAt: number | null;
+    refundedStandaloneSupporterPurchaseDates: readonly number[];
 } {
     const sandboxEarns = options.sandboxEarnsSupporter === true;
     const planOrder = plans.map(({ id }) => id);
@@ -179,6 +180,7 @@ export function deriveRevenueCatFacts(
     const paidPlans: PaidPlan[] = [];
     const refundedPaidPlans: PaidPlan[] = [];
     let standaloneSupporterPurchasedAt: number | null = null;
+    const refundedStandaloneSupporterPurchaseDates: number[] = [];
     const paidEnds: (Date | null)[] = [];
     const refunds = options.supporterRefunds?.filter(notice => !notice.reversed
         && (sandboxEarns || !notice.sandbox) && !subscriber?.subscriptions[notice.productId]) ?? [];
@@ -199,6 +201,12 @@ export function deriveRevenueCatFacts(
         const supporterRefunds = kind === "supporter" ? refunds.filter(refund => refund.productId === entitlement.product_identifier) : [];
         const listedPurchases = kind === "supporter" ? subscriber?.non_subscriptions[entitlement.product_identifier] ?? [] : [];
         const refundedIndexes = new Set(supporterRefunds.map(refund => findRevenueCatSupporterRefundPurchase(listedPurchases, refund)));
+        for (const index of refundedIndexes) {
+            const purchase = listedPurchases[index];
+            if (!purchase || purchase.is_sandbox) continue;
+            const purchasedAt = Date.parse(purchase.purchase_date);
+            if (Number.isFinite(purchasedAt)) refundedStandaloneSupporterPurchaseDates.push(purchasedAt);
+        }
         const purchases = listedPurchases.filter((item, index) => !refundedIndexes.has(index) && (sandboxEarns || !item.is_sandbox));
         const activePurchases = purchases.filter(item => !item.refunded_at);
         if (kind === "supporter" && activePurchases.length === 1) {
@@ -257,5 +265,6 @@ export function deriveRevenueCatFacts(
     return {
         ...combineBillingFacts(facts, planOrder), planCandidates: currentCandidates, subscriberTerms,
         paid: { plans: paidPlans, endedAt: latestDate(paidEnds) }, refundedPaidPlans, standaloneSupporterPurchasedAt,
+        refundedStandaloneSupporterPurchaseDates,
     };
 }

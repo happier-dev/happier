@@ -508,6 +508,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
             let movedFrom: string | null = null;
             let periodTransfer: { from: string; at: Date } | null = null;
             const [destination, ...verifiedSources] = freshEntries;
+            const refundSource = destination?.id === first && rest.length === 1 ? verifiedSources[0]?.id : undefined;
             if (destination?.id === first && verifiedSources.length > 0) {
                 const { revenueCat, subscriberFacts } = destination;
                 const current = subscriberFacts.paid.plan;
@@ -562,6 +563,8 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                     accountId: account?.id ?? null,
                     code: account ? null : id,
                     facts: facts.supporter,
+                    transferredRefundPurchaseDates: id === refundSource
+                        ? destination?.revenueCat.refundedStandaloneSupporterPurchaseDates : undefined,
                     now,
                 });
                 changed ||= supporter.changed;
@@ -619,7 +622,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                     hasUnresolvedStoreRenewal(account, providerPlans, now));
                 const clearRing = (supporter.revokedNow || id === movedFrom)
                     && await shouldClearSupporterRingAfterGrantLossInTx(tx, account.id);
-                const ringHint = (id === first && (supporter.changed || movedFrom !== null)) || id === movedFrom
+                const ringHint = supporter.revokedNow || (id === first && (supporter.changed || movedFrom !== null)) || id === movedFrom
                     ? { supporterRing: true as const } : undefined;
                 const plan = await writeAccountPlanStateInTx(tx, account.id, {
                     ...planColumns, ...(clearRing ? { supporterRing: false } : {}),

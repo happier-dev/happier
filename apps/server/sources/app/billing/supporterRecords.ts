@@ -148,6 +148,8 @@ export async function applySupporterPurchaseFactsInTx(tx: Tx, params: Readonly<{
     /** Set when `ref` is a supporter code carried from another server. */
     code: string | null;
     facts: SupporterPurchaseFacts;
+    /** Refunded Store purchases verified at the destination of a transfer from this ref. */
+    transferredRefundPurchaseDates?: readonly number[];
     now: Date;
 }>): Promise<Readonly<{ changed: boolean; revokedNow: boolean }>> {
     const existing = params.accountId
@@ -162,8 +164,10 @@ export async function applySupporterPurchaseFactsInTx(tx: Tx, params: Readonly<{
     const independentlyEarned = existing?.kind === "github_sponsor" && existing.revokedAt === null;
     // An empty provider read cannot restore a refunded purchase. Keep its revocation until
     // there is positive purchase evidence again.
+    const transferredPurchaseRevoked = !facts.earned && existing?.kind === "supporter_once" && existing.grantedAt !== null
+        && params.transferredRefundPurchaseDates?.includes(existing.grantedAt.getTime());
     let revokedAt = existing?.revokedAt ?? null;
-    if (facts.revoked && !independentlyEarned) revokedAt ??= params.now;
+    if ((facts.revoked || transferredPurchaseRevoked) && !independentlyEarned) revokedAt ??= params.now;
     else if (facts.earned) revokedAt = null;
     const grantedAt = facts.firstPurchaseAt ?? params.now;
     const recurringSince = facts.recurringActive ? facts.latestRecurringPurchaseAt ?? null : null;
