@@ -256,9 +256,9 @@ type PlainArtifactTeamTransferPreparation = Readonly<{ ok: true; apply: () => Pr
     | Readonly<{ ok: false; artifactId: string; reason: PlainArtifactTeamTransferFailure }>;
 
 /** If the removed file was the head, retain the newest inline revision as the head. */
-export function readInlineArtifactTransferHistory<T extends { bodyVersion: number; body: Uint8Array; provenance: Uint8Array | null }>(
-    row: T & { currentBlobId: string | null; revisions: readonly (T & { blobId: string | null })[] },
-): readonly T[] {
+export function readInlineArtifactTransferHistory<T extends { bodyVersion: number; body: Uint8Array; provenance: Uint8Array | null; blobId: string | null }>(
+    row: Omit<T, 'blobId'> & { currentBlobId: string | null; revisions: readonly T[] },
+): readonly Omit<T, 'blobId'>[] {
     const inline = row.revisions.filter(revision => revision.blobId === null);
     return row.currentBlobId === null ? [row, ...inline] : inline.sort((a, b) => b.bodyVersion - a.bodyVersion);
 }
