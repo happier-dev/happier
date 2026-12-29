@@ -93,7 +93,7 @@ function buildRuntime(params: Readonly<{
     ...(params.publishSessionEvent ? { publishSessionEvent: params.publishSessionEvent } : {}),
     ...(params.sessionWriteAgentState ? { sessionWriteAgentState: params.sessionWriteAgentState } : {}),
   });
-  const envelope = expectRuntimeEnvelope(createClaudeUnifiedTerminalTurnOperations({
+  const nativeRuntime = createClaudeUnifiedTerminalTurnOperations({
     ctx,
     activeInput: createClaudeLegacyActiveInputStatusPublisher(ctx),
     directory: '/tmp/claude-project',
@@ -105,8 +105,9 @@ function buildRuntime(params: Readonly<{
     ...(params.initialModelId ? { initialModelId: params.initialModelId } : {}),
     ...(params.providerModel ? { providerModel: params.providerModel } : {}),
     tuiControl: { timings: FAST_TIMINGS },
-  }));
-  envelope.nativeRuntime.publishInitialSteerStatus();
+  });
+  nativeRuntime.publishInitialSteerStatus();
+  const envelope = expectRuntimeEnvelope(nativeRuntime);
   return { envelope, runtime: envelope.operations, fakePort, terminalHost, ctx };
 }
 
