@@ -120,7 +120,8 @@ export function createCliMachineInventoryActionDeps(
           }
           const binding = context.externalActionExecutionAuthorization?.binding;
           const isForeignBinding = Boolean(binding && binding.accountId !== binding.custodianAccountId);
-          const needsAccountCatalog = !isForeignBinding && (!args.agentId || Boolean(args.definitionId)) && !catalog;
+          const needsAccountCatalog = args.appliedAcpCatalog === undefined && !isForeignBinding
+            && (!args.agentId || Boolean(args.definitionId)) && !catalog;
           if (needsAccountCatalog && !inventoryDeps) throw new MachineAgentInventoryUnavailableError(args.agentId ?? 'unknown');
           const catalogPromise = needsAccountCatalog
             ? (() => {
@@ -143,12 +144,12 @@ export function createCliMachineInventoryActionDeps(
           }
           const agents = buildMachineAgentInventoryDescriptors(roster)
             .filter(({ agentId }) => !args.agentId || args.agentId === agentId);
-          // A foreign root admits Machine facts, not this executor's Account catalog.
-          // Requester-owned definitions arrive only through the draft path above.
-          const observedDefinitions: ReturnType<typeof projectAcpCatalogForMachineInventory> = isForeignBinding
+          // Only the free list can supply a foreign requester's observed Account catalogue.
+          const withheldCatalog = args.appliedAcpCatalog === null || args.appliedAcpCatalog === undefined && isForeignBinding;
+          const observedDefinitions: ReturnType<typeof projectAcpCatalogForMachineInventory> = withheldCatalog
             ? { definitionCatalog: { status: 'unavailable', reason: REQUESTER_DEFINITION_CATALOG_WITHHELD_REASON } }
             : !args.agentId || args.definitionId
-              ? projectAcpCatalogForMachineInventory(catalog ?? await catalogPromise!) : {};
+              ? projectAcpCatalogForMachineInventory(args.appliedAcpCatalog ?? catalog ?? await catalogPromise!) : {};
           const definitionInventory = args.definitionId && 'definitions' in observedDefinitions
             ? { ...observedDefinitions, definitions: observedDefinitions.definitions?.filter(definition => definition.definitionId === args.definitionId) }
             : observedDefinitions;

@@ -29,6 +29,22 @@ type AccountRead = Readonly<{
   'serverIdentityId' | 'externalActionMachineInstallationId' | 'externalActionMachineRequestPrivateKey'> & AccountServerActionFixedHome;
 type Input = AccountRead & Readonly<{ choices: SessionStartConnectedAccountLayersV1; heldAgentTarget?: AgentExecutionTargetV1 }>;
 
+type BoundConnectedCredentialHome = AccountServerActionFixedHome
+  & Pick<Parameters<typeof createAccountServerActionDeps>[0],
+    'serverIdentityId' | 'externalActionMachineInstallationId' | 'externalActionMachineRequestPrivateKey' | 'isCredentialCurrent'>
+  & Readonly<{ credentials: StoredCredentials; context: ActionExecutorContext; openedRequester?: boolean }>;
+
+export function bindSessionConnectedCredentialHome(input: BoundConnectedCredentialHome) {
+  const { context: rootContext, openedRequester, credentials, ...home } = input;
+  const { externalActionExecutionAuthorization: _root, externalActionTarget: _target, ...ownContext } = rootContext;
+  const context = openedRequester ? ownContext : rootContext;
+  let deps: ReturnType<typeof createAccountServerActionDeps> | undefined;
+  return ((request) => {
+    deps ??= createAccountServerActionDeps({ ...home, credentials, token: credentials.token });
+    return deps.homeDomainAction!({ ...request, context });
+  }) satisfies NonNullable<ReturnType<typeof createAccountServerActionDeps>['homeDomainAction']>;
+}
+
 /** The start as the token's owner, or null when this start's API token doesn't stand for the owner of this computer. */
 export async function readTokenOwnerContext(input: Pick<Input, 'context' | 'executionMachineId' | 'credentials' | 'serverHttpBaseUrl'
   | 'externalActionMachineInstallationId' | 'externalActionMachineRequestPrivateKey'>): Promise<ActionExecutorContext | null> {
@@ -63,9 +79,8 @@ export async function readSessionStartConnectedServiceFacts(input: Input): Promi
     throw createActionExecuteFailureError({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
       details: { reason: 'requester_account_unavailable' }, effectAttempted: false });
   }
-  const { externalActionExecutionAuthorization: _root, externalActionTarget: _target, ...ownContext } = input.context;
   const { credentials, operationContext, context, serverHttpBaseUrl } = requester
-    ? { credentials: requester.credentials, operationContext: undefined, context: ownContext, serverHttpBaseUrl: requester.serverHttpBaseUrl }
+    ? { credentials: requester.credentials, operationContext: undefined, context: input.context, serverHttpBaseUrl: requester.serverHttpBaseUrl }
     : tokenOwner ? { ...input, context: tokenOwner } : input;
   const purposes = await (async () => {
     const declared = readAgentPurposeDefaults(agent);
@@ -99,17 +114,15 @@ export async function readSessionStartConnectedServiceFacts(input: Input): Promi
   if (!resourceIds.length) return { purposes };
   const fixedHome: AccountServerActionFixedHome = input.serverId === undefined ? {}
     : { serverId: input.serverId, serverHttpBaseUrl: serverHttpBaseUrl ?? input.serverHttpBaseUrl };
-  const { homeDomainAction } = createAccountServerActionDeps({ credentials, token: credentials.token,
-    ...fixedHome, ...(requester ? { isCredentialCurrent: () => requester.isCurrent() } : {}), serverIdentityId: input.serverIdentityId,
+  const homeDomainAction = bindSessionConnectedCredentialHome({ credentials, context,
+    ...fixedHome, ...(requester ? { openedRequester: true, isCredentialCurrent: () => requester.isCurrent() } : {}), serverIdentityId: input.serverIdentityId,
     externalActionMachineInstallationId: input.externalActionMachineInstallationId,
     externalActionMachineRequestPrivateKey: input.externalActionMachineRequestPrivateKey,
   });
-  if (!homeDomainAction) throw createActionExecuteFailureError({ ok: false, errorCode: 'resource_unavailable',
-    error: 'resource_unavailable', effectAttempted: false });
   try {
     const failures: NonNullable<SessionStartConnectedServiceFactsV1['resourceDiscovery']>['failures'][number][] = [];
     const resources = await readSessionTeamCredentialResourceCatalog({ resourceIds, applications: [],
-      homeDomainAction: request => homeDomainAction({ ...request, context }), executionMachineId: input.executionMachineId, signal,
+      homeDomainAction, executionMachineId: input.executionMachineId, signal,
       onDiscoveryFailures: page => failures.push(...page) });
     return { purposes, resources, resourceDiscovery: { resourceIds, failures } };
   } catch (error) {

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
@@ -8,7 +9,7 @@ import { buildBackendTargetKeyV2, convertBackendTargetRefV2ToV1, parseBackendTar
 import { isLegacyConfiguredAcpFlavorCarrier } from '@happier-dev/protocol/backends/targets/compat/customAcp';
 import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import type { AccountProfile, ActionExecutorContext, ActionExecutorDeps, BackendTargetRefV2 } from '@happier-dev/protocol';
-import type { configuration } from '@/configuration';
+import { configuration } from '@/configuration';
 import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { AgentModelsProbeObservationSchema, AgentSessionModesProbeObservationSchema,
   AgentConfigOptionsProbeObservationSchema, projectProbedConfigOptionDefinitions } from '@happier-dev/protocol/capabilities';
@@ -426,7 +427,7 @@ export function createCliActionInventoryDeps(params: Readonly<{
     operation: params.savedSecretOperationContext,
     credentials: params.credentials ?? params.savedSecretOperationContext?.credentials ?? null,
   };
-  const readAcpCatalogSnapshot = async (signal?: AbortSignal, { operation, credentials } = installedInventoryAccount) => runWithServerHttpBaseUrl(acpServerHttpBaseUrl, async () => {
+  const readAcpCatalogSnapshot = async (signal?: AbortSignal, { operation, credentials } = installedInventoryAccount) => runWithServerHttpBaseUrl(operation?.serverHttpBaseUrl ?? acpServerHttpBaseUrl, async () => {
     if (!credentials) throw await acpSnapshotUnavailable('not-authenticated');
     if (operation?.settingsWithheld) {
       // This computer can't open the person's Settings or their own Agent definitions. Its built-in Agents still answer.
@@ -464,11 +465,15 @@ export function createCliActionInventoryDeps(params: Readonly<{
     if (!account || account.source === 'none') throw await acpSnapshotUnavailable('account-settings-unavailable');
     return { account, catalog, assertCurrent };
   });
-  /** Whose Account a list on this computer is read with. A plugin's tool also works here for another person. */
-  const readLocalInventoryAccount = async (context: ActionExecutorContext | undefined, usesConfiguredBackend: boolean, signal?: AbortSignal) => {
+  /** Inventory and its launch readiness answer for the same admitted Account. */
+  const resolveInventoryAccount = (context?: ActionExecutorContext) => {
     const { requesterAccount, requesterSavedSecretCustodyWithheld: withheld } = resolvePluginInvocationSecretCustody(context);
-    const operation = requesterAccount ?? (withheld ? undefined : params.savedSecretOperationContext);
-    const credentials = operation?.credentials ?? (withheld ? null : params.credentials ?? null);
+    const operation = requesterAccount ?? (withheld ? undefined : installedInventoryAccount.operation);
+    const credentials = operation?.credentials ?? (withheld ? null : installedInventoryAccount.credentials);
+    return { requesterAccount, withheld, operation, credentials };
+  };
+  const readLocalInventoryAccount = async (context: ActionExecutorContext | undefined, usesConfiguredBackend: boolean, signal?: AbortSignal) => {
+    const { requesterAccount, withheld, operation, credentials } = resolveInventoryAccount(context);
     const captured = usesConfiguredBackend
       ? await readAcpCatalogSnapshot(signal, requesterAccount || withheld ? { operation, credentials } : undefined) : null;
     const { requireReadyAcpCatalog } = await import("@/agent/acp/catalog/configured/resolveBackend");
@@ -733,11 +738,12 @@ export function createCliActionInventoryDeps(params: Readonly<{
       await captured?.assertCurrent();
       return { sessionId, ...inventory, ...(executionRunProfiles ? { executionRunProfiles } : {}) };
     },
-    agentsBackendsList: async (args) => {
-      const credentials = params.credentials;
+    agentsBackendsList: async (args, context, onAcpCatalog) => {
+      const account = resolveInventoryAccount(context);
+      const { credentials, withheld } = account;
       const heldCatalog = credentials?.heldWorkflowRun
         ? (await import('../workflowMaterializationHost')).readAdmittedWorkflowAcpCatalog(credentials) : undefined;
-      const captured = heldCatalog ? undefined : await readAcpCatalogSnapshot();
+      const captured = heldCatalog || withheld ? undefined : await readAcpCatalogSnapshot(context?.signal, account);
       const agentCatalogSnapshot = params.getSessionRoleContext?.().readAgentCatalogSnapshot?.()
         ?? await (await import('@/agent/catalog/snapshot')).readAdmittedAgentCatalogSnapshotForRequest();
       const items = await (await import('./buildAgentBackendInventoryItemsLazy')).buildAgentBackendInventoryItemsLazy({
@@ -749,18 +755,35 @@ export function createCliActionInventoryDeps(params: Readonly<{
         agentCatalogSnapshot,
       });
       await captured?.assertCurrent();
+      onAcpCatalog?.(heldCatalog ?? captured?.catalog ?? null);
       return { items };
     },
-    agentsConnectedDefaultRoutesRead: async ({ agentIds, signal }, context) => {
-      const settings = await readAccountSettings();
-      if (!settings) return {};
+    agentsConnectedDefaultRoutesRead: async ({ machineId, agentIds, signal }, context) => {
+      const { operation, credentials, requesterAccount, withheld } = resolveInventoryAccount(machineId ? context : undefined);
+      if (withheld || operation?.accountMaterialWithheld) {
+        return Object.fromEntries(agentIds.map(agentId => [agentId, 'unavailable'] as const));
+      }
+      if (!credentials || !requesterAccount && !await readAccountSettings(operation)) return {};
       const { readAgentConnectedDefaultRoutes } = await import('@/session/services/agentConnectedDefaultRoutes');
-      const { dispositions } = await readAgentConnectedDefaultRoutes({ agentIds,
-        credentials: params.savedSecretOperationContext?.credentials ?? params.credentials,
-        operationContext: params.savedSecretOperationContext,
-        authorizeRequest: params.authorizeConnectedAccountRequest
-          ? request => params.authorizeConnectedAccountRequest!(context, request) : undefined,
-        ...(signal ? { signal } : {}) });
+      const { createSpawnConnectedServicesTeamResourceCatalogResolver } = await import('@/session/services/spawnConnectedServicesDefaults');
+      const serverId = context.serverId ?? params.serverId ?? configuration.activeServerId;
+      const serverHttpBaseUrl = operation?.serverHttpBaseUrl ?? acpServerHttpBaseUrl;
+      const accountId = machineId ? readAccountIdFromToken(credentials.token) : null;
+      const homeDomainAction = accountId ? (await import('@/session/creation/readSessionStartConnectedServiceFacts')).bindSessionConnectedCredentialHome({
+        credentials, serverId, serverHttpBaseUrl, serverIdentityId: params.serverIdentityId, context,
+        openedRequester: Boolean(requesterAccount),
+        ...(operation ? { isCredentialCurrent: () => operation.isCurrent(signal) } : {}),
+      }) : undefined;
+      const resolveTeamCredentialResourceCatalog = homeDomainAction && accountId ? createSpawnConnectedServicesTeamResourceCatalogResolver({
+        serverId, accountId, executionMachineId: machineId, homeDomainAction,
+      }) : undefined;
+      const authorizeRequest = !requesterAccount && params.authorizeConnectedAccountRequest
+        ? (request: Parameters<NonNullable<typeof params.authorizeConnectedAccountRequest>>[1]) =>
+          params.authorizeConnectedAccountRequest!(context, request)
+        : undefined;
+      const { dispositions } = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readAgentConnectedDefaultRoutes({
+        agentIds, credentials, operationContext: operation, authorizeRequest, resolveTeamCredentialResourceCatalog, signal,
+      }));
       return Object.fromEntries([...dispositions].map(([agentId, disposition]) => [agentId, disposition.kind]));
     },
     agentsModelsList: async (args, context) => {

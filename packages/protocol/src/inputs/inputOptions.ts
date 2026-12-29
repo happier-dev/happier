@@ -952,7 +952,7 @@ export async function resolveInputOptions(params: Readonly<{
       ...(optionsMachineId === undefined ? {} : { machineId: optionsMachineId }),
     };
     const result = readsReadiness
-      ? await listAgentBackendsWithReadinessV1(deps, args, ctx)
+      ? await listAgentBackendsWithReadinessV1(deps, args, ctx, actionId === null)
       : await deps.agentsBackendsList(args);
     const failure = params.readFailure(result);
     if (failure) return failure;

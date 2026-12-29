@@ -3073,14 +3073,17 @@ export type ActionExecutorDeps = Readonly<{
   }> | null;
   formatAgentReadinessDescription?: (state: MachineAgentExecutionStateV1) => string;
   /** `catalogOnly`: the Agents there are, without waiting for what the Machine finds out about each. Launch admission checks the chosen one. */
-  agentsBackendsList?: (args: Readonly<{ includeDisabled?: boolean; limit?: number; machineId?: string; sessionCreateOnly?: boolean; cloudTargetKey?: string; catalogOnly?: true }>) => Promise<AgentsBackendsListOutput>;
+  agentsBackendsList?: (args: Readonly<{ includeDisabled?: boolean; limit?: number; machineId?: string; sessionCreateOnly?: boolean; cloudTargetKey?: string; catalogOnly?: true }>, context?: ActionExecutorContext,
+    onAcpCatalog?: (catalog: AcpCatalogSnapshotV1 | null) => void) => Promise<AgentsBackendsListOutput>;
   /** Per Agent routing id: the Account's connected-service default satisfies authentication, cannot be read, or is native. */
-  agentsConnectedDefaultRoutesRead?: (args: Readonly<{ agentIds: readonly string[]; signal?: AbortSignal }>, context: ActionExecutorContext) => Promise<Readonly<Record<string, 'connected' | 'unavailable' | 'native'>>>;
+  agentsConnectedDefaultRoutesRead?: (args: Readonly<{ machineId?: string; agentIds: readonly string[]; signal?: AbortSignal }>, context: ActionExecutorContext) => Promise<Readonly<Record<string, 'connected' | 'unavailable' | 'native'>>>;
   machineAgentSignInStart?: (args: MachinesAgentsSignInStartInput & { serverId?: string; signal?: AbortSignal }, context: ActionExecutorContext) => Promise<MachinesAgentsSignInStartOutput>;
   machineAgentSignInStatus?: (args: MachinesAgentsSignInStatusInput & { serverId?: string; signal?: AbortSignal }, context: ActionExecutorContext) => Promise<AgentSignInStatusResponse>;
   machineAgentSignInCancel?: (args: MachinesAgentsSignInCancelInput & { serverId?: string; signal?: AbortSignal }, context: ActionExecutorContext) => Promise<MachinesAgentsSignInCancelOutput>;
   machineAgentSignInRestart?: (args: MachinesAgentsSignInRestartInput & { serverId?: string; signal?: AbortSignal }, context: ActionExecutorContext) => Promise<MachinesAgentsSignInStartOutput>;
-  machinesAgentsList?: (args: MachinesAgentsListInput & Readonly<{ draftDefinitions?: readonly MachineAcpInventoryDefinition[] }>, context: ActionExecutorContext) => Promise<MachinesAgentsListOutput | ActionExecuteFailure>;
+  machinesAgentsList?: (args: MachinesAgentsListInput & Readonly<{ draftDefinitions?: readonly MachineAcpInventoryDefinition[];
+    /** The free list has already read its Account catalogue. Null means its custody is withheld. */
+    appliedAcpCatalog?: AcpCatalogSnapshotV1 | null }>, context: ActionExecutorContext) => Promise<MachinesAgentsListOutput | ActionExecuteFailure>;
   workflowEventsList?: (args: WorkflowEventsListInputV1, context: ActionExecutorContext) => Promise<WorkflowEventsListOutputV1 | ActionExecuteFailure>;
   organizationPolicy?: OrganizationPolicyLoadResult;
   workspaceFilesSearch?: (args: PublicActionInputById['workspace.files.search'], context: ActionExecutorContext) => Promise<DaemonWorkspaceFileSearchResponse | ActionExecuteFailure>;

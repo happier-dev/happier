@@ -1831,7 +1831,8 @@ describe('createActionExecutor (inventory/discovery)', () => {
 
     const res = await executor.execute('agents.backends.list', { includeDisabled: false, limit: 2, machineId: 'm1' });
     expect(res.ok).toBe(true);
-    expect(deps.agentsBackendsList).toHaveBeenCalledWith({ includeDisabled: false, limit: 2, machineId: 'm1' });
+    expect(deps.agentsBackendsList).toHaveBeenCalledWith({ includeDisabled: false, limit: 2, machineId: 'm1' },
+      expect.objectContaining({ authority: 'present_user', surface: 'ui' }), expect.any(Function));
   });
 
   it('marks Agent backends by the Machine readiness the shared picker uses, composed with connected defaults', async () => {
@@ -3060,7 +3061,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
     });
 
     expect(res.ok).toBe(true);
-    expect(deps.agentsBackendsList).toHaveBeenCalledWith({ includeDisabled: false, limit: undefined });
+    expect(deps.agentsBackendsList).toHaveBeenCalledWith({ includeDisabled: false });
     expect((res as any).result).toEqual({
       actionId: 'subagents.plan.start',
       fieldPath: 'backendTargetKeys',
@@ -3462,8 +3463,11 @@ describe('createActionExecutor (inventory/discovery)', () => {
       .resolves.toMatchObject({ ok: true, result: { options } });
     await expect(executor.execute('action.options.resolve', { ...request, sessionId: 's1' },
       { defaultSessionId: 's1', defaultSessionMachineId: 'm1' })).resolves.toMatchObject({ ok: true, result: { options } });
-    expect(vi.mocked(deps.agentsBackendsList).mock.calls).toEqual(Array.from({ length: 2 }, () =>
-      [{ includeDisabled: false, sessionCreateOnly: true, machineId: 'm1' }]));
+    const expectedInventory = { includeDisabled: false, sessionCreateOnly: true, machineId: 'm1' };
+    expect(deps.agentsBackendsList).toHaveBeenNthCalledWith(1, expectedInventory,
+      expect.objectContaining({ authority: 'present_user', surface: 'ui' }), expect.any(Function));
+    expect(deps.agentsBackendsList).toHaveBeenNthCalledWith(2, expectedInventory,
+      expect.objectContaining({ defaultSessionId: 's1', defaultSessionMachineId: 'm1' }), expect.any(Function));
   });
 
   it('preserves unlimited dynamic choices through the public result parser and honors an explicit limit', async () => {
