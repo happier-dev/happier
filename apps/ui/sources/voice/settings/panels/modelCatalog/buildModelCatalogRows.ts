@@ -236,8 +236,7 @@ export function buildModelCatalogRowsForKind(
           ? actionError?.operation === 'install'
           : installed || state === 'not_installed' || isUnfinishedInstall(state)),
       removal: installedByDaemon ? 'common.remove'
-        : ((!actionFailed || actionError?.operation === 'install') && isUnfinishedInstall(resolved.state))
-          ? 'common.discard' : null,
+        : isUnfinishedInstall(resolved.state) ? 'common.discard' : null,
       canSetDefault: !statusUnavailable && runtimeSupported && installed
         && (entry.kind === 'tts_sherpa' || entry.streamingCapable),
       licenseReview: status?.licenseReview ?? null,

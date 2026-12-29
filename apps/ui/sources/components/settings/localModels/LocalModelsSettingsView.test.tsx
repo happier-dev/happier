@@ -579,6 +579,40 @@ describe('LocalModelsSettingsView', () => {
         await screen.unmount();
     });
 
+    it('keeps Discard available on the same Machine after a failed discard', async () => {
+        const { serverId } = await restore();
+        await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
+        const packId = BIREFNET_LITE_MODEL_PACK_ID;
+        const unfinished = status(packId, { installState: 'error', lastError: 'Download interrupted' });
+        reply([unfinished]);
+        const read = respond;
+        const refusal = 'Partial files could not be removed';
+        let attempts = 0;
+        respond = async (request, context) => {
+            if (!request.method.endsWith('.models.remove')) return read(request, context);
+            expect(request.method).toBe('machine-b:daemon.inference.models.remove');
+            expect(request.params).toMatchObject({ packId });
+            attempts++;
+            return attempts === 1 ? { ok: false, errorCode: 'internal_error', error: refusal } : { ok: true };
+        };
+        const screen = await renderScreen(<LocalModelsSettingsView />, { wrapper: ModalProvider });
+        await settle();
+        const actions = `local-model-${packId}-more`;
+        const discard = async () => {
+            await screen.pressByTestIdAsync(actions);
+            expect(screen.getTextContent()).toContain(t('common.discard'));
+            await screen.pressByTestIdAsync('remove');
+            await vi.waitFor(() => expect(screen.findHostByTestId('web-modal-confirm')).not.toBeNull());
+            await screen.pressByTestIdAsync('web-modal-confirm');
+        };
+        await discard();
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(refusal));
+        expect(screen.findHostByTestId(actions)).not.toBeNull();
+        await discard();
+        await vi.waitFor(() => expect(attempts).toBe(2));
+        await screen.unmount();
+    });
+
     it('retries a failed download on the same Machine from its accessible control', async () => {
         const { serverId } = await restore();
         await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
