@@ -109,8 +109,9 @@ describe('native Usage history deletion through the collector and Home', () => {
             let onSourceChange: (() => void) | undefined;
             let offset = 100;
             collector = createNativeUsageCollector({ store, storage, authority, budgetRegistry: new ExecutionBudgetRegistry(),
+                // The CLI's own types resolve differently from the Server package; the collector validates this row.
                 discoverSources: async () => [{ agent, sourceKey: directory, root: directory, supported: true,
-                    source: { kind: 'piAgentDir' as const, agentDir: directory } }],
+                    source: { kind: 'piAgentDir', agentDir: directory } } as never],
                 resolveRoot: async () => { throw new Error('No root change in this journey'); },
                 readAccounting: async () => ({ ok: true, value: { outcome: 'advanced', nextCursor: String(offset),
                     coverage: { complete: true }, observations: observations(offset) } }),
