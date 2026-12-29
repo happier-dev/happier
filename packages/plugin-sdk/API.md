@@ -1631,6 +1631,7 @@
 | `./agents/runtime` | `readDistinctNativeForkChildSessionId` | value | daemon |
 | `./agents/runtime` | `readLegacyCodexRuntimeHandle` | value | daemon |
 | `./agents/runtime` | `readNonBlankOpaqueIdentifier` | value | daemon |
+| `./agents/runtime` | `requestAcpPlanReview` | value | any |
 | `./agents/runtime` | `requireAcpExecutionRunConversation` | value | any |
 | `./agents/runtime` | `requireAgentLaunchModelId` | value | any |
 | `./agents/runtime` | `resolveAcpToolPermissionPolicy` | value | daemon |
@@ -4106,6 +4107,7 @@
 | `./secrets` | `HostedWorkerSecretPurposeV1` | type | any |
 | `./secrets` | `HostedWorkerSecretPurposeV1Schema` | value | any |
 | `./secrets` | `MachineConnectorSecretsService` | type | cli |
+| `./secrets` | `SAVED_SECRET_DISPLAY_NAME_MAX_LENGTH_V1` | value | any |
 | `./secrets` | `SecretMutationResult` | type | daemon |
 | `./secrets` | `SecretStatus` | type | daemon |
 | `./secrets` | `SecretStringV1Schema` | value | any |

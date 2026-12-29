@@ -50,12 +50,11 @@ export type MachinePresetsActionInputById = {
         homeId: string;
         contentEncryptionMode: 'e2ee' | 'plain';
         recipients: ActionDtoShape_a8ee82c47d6ac76f[];
-        lastUsedAt?: number | undefined;
         controller?: ActionDtoShape_b1514a53343d4182;
-        retention?: ActionDtoShape_356f021077171815;
         setupRevision?: number | undefined;
-        configurationRevision?: number | undefined;
+        retention?: ActionDtoShape_356f021077171815;
         wakeOnAcceptedMessage?: boolean | undefined;
+        configurationRevision?: number | undefined;
         controllerPoolId?: string | undefined;
         stopWhenQuiet?: boolean | undefined;
         workflowRunEndEffect?: 'delete' | 'keep' | 'stop' | undefined;
@@ -63,6 +62,7 @@ export type MachinePresetsActionInputById = {
         simultaneousLimit?: undefined | {
             maximum: number;
         };
+        lastUsedAt?: number | undefined;
     };
     readonly "machines.presets.update": {
         homeId: string;

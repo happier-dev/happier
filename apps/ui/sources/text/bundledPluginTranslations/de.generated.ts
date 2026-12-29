@@ -9960,7 +9960,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.state.notConfirmed.reason": "{network} hat nicht rechtzeitig geantwortet",
   "plugins.social.state.notConfirmed.reconnect": "Melde dich erneut an, um zu prüfen, ob dieser Beitrag veröffentlicht wurde.",
   "plugins.social.state.partial": "Teilweise gepostet",
-  "plugins.social.state.partial.reason": "{posted} von {total} sind rausgegangen",
+  "plugins.social.state.partial.reason": "Rausgegangen: {posted} von {total}",
   "plugins.social.tab.calendar": "Kalender",
   "plugins.social.tab.campaigns": "Kampagnen",
   "plugins.social.tab.published": "Veröffentlicht",

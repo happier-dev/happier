@@ -139,10 +139,10 @@ export type DiscoveryActionResultById = {
         optionsSourceId: null | string;
         options: readonly ActionDtoShape_9408c239b63ab8aa[];
         composerOptionsInput?: undefined | {
-            sessionModelsV1?: ActionDtoShape_75ad042638f7b271;
-            acpSessionModelsV1?: ActionDtoShape_75ad042638f7b271;
             permissionMode?: string | undefined;
             permissionModeUpdatedAt?: number | undefined;
+            sessionModelsV1?: ActionDtoShape_75ad042638f7b271;
+            acpSessionModelsV1?: ActionDtoShape_75ad042638f7b271;
             modelSelectionIntentV1?: undefined | {
                 v: 1;
                 updatedAt: number;

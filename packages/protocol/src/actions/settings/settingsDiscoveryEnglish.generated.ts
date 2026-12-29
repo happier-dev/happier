@@ -530,7 +530,6 @@ export const SETTINGS_DISCOVERY_ENGLISH_TITLE_ALIASES: Readonly<Record<string, s
   "sessionRowLayout.title": "Customize rows",
   "sessionTags.editTagsLabel": "Edit tags",
   "sessionWork.putUnder.title": "Report to…",
-  "sessionWork.title": "Agents",
   "sessionsList.appearance.setColor": "Set color",
   "sessionsList.filtersTitle": "Session filters",
   "sessionsList.moveToFolder": "Move to section",
