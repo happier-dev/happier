@@ -199,7 +199,6 @@ const ON_GITHUB = /^packages\/tests\/suites\/(?:ui-e2e\/|core-e2e\/.*\.slow\.e2e
 const STACK_TEST = /^apps\/stack\/(?:scripts|tests)\/.*\.test\.mjs$/u;
 const NODE_TEST = /^(?:apps\/stack\/(?:scripts|tests)\/|scripts\/).*\.test\.mjs$/u;
 const TEXT = /\.(?:md|txt|css|svg|png|jpe?g|gif|webp|ico|woff2?|ttf|mp[34]|wav)$/u;
-const pause = folder => (folder === 'apps/cli' ? 0 : 120) * MINUTE; // between the starts of two readings of a large one; most sessions work on the CLI
 const FIRST = ['apps/cli', 'apps/server', 'packages/protocol', 'apps/ui'];
 
 /** The packages whose types can differ after a change, `changed` missing means all. A source file reaches what imports it,
@@ -250,9 +249,11 @@ function revisionOf(sha) {
 }
 
 const ASCII = 'not ASCII ';
+const IMPORT = 'forbidden import ';
 /** The setup package and the installer refuse code with a regular expression that is not ASCII, and that showed only when
- *  somebody built them. This asks their own check about the changed files that can get into them. */
-async function asciiRules({ entry, sha, tell, text }) {
+ *  somebody built them. This asks their own check about the changed files that can get into them, and the check of the
+ *  plugins' imports about changed plugin files: what it said before the change already is not named. */
+async function sourceRules({ entry, sha, tell, text }) {
   const from = entry.ascii ?? sha;
   if (from === sha) { entry.ascii = sha; return; }
   const refused = Object.entries(entry.failures).filter(([key]) => key.startsWith(ASCII)).map(([, { file }]) => file);
@@ -275,7 +276,17 @@ async function asciiRules({ entry, sha, tell, text }) {
       failures.set(`${ASCII}${file}`, { file, from, text: `${file}(${originalLine + 1}): a regular expression with a character that is not ASCII; the setup package and the installer refuse it, write it as \\u....: ${why}` });
     }
   }
-  const events = compare(entry, { failures, keep: (failure, key) => !key.startsWith(ASCII) }, sha, 'types', text);
+  const known = Object.entries(entry.failures).filter(([key]) => key.startsWith(IMPORT));
+  const plugins = [...new Set([...known.map(([, { file }]) => file), ...lines(git('diff', '--no-renames', '--diff-filter=d', '--name-only', from, sha, '--', 'packages/plugins'))])].filter(file => SOURCE.test(file) && !inTests({ file }));
+  if (plugins.length) {
+    const { validateExtensionImportBoundaries } = await import(pathToFileURL(join(root, 'scripts/testing/migrations/lib/extensionImportBoundaries.ts')));
+    const read = commit => new Map(validateExtensionImportBoundaries({ rootDir: root, inventory: plugins.map(filePath => [filePath, spawnSync('git', ['show', `${commit}:${filePath}`], { cwd: root, encoding: 'utf8', maxBuffer: 2 ** 30 })])
+      .filter(([, { status }]) => status === 0).map(([filePath, { stdout }]) => ({ filePath, content: stdout })) })
+      .violations.map(({ filePath, specifier, kind, details }) => [`${IMPORT}${filePath} ${kind} ${specifier}`, { file: filePath, from, text: `${filePath}: ${kind} ${specifier}: ${details}` }]));
+    const before = read(from);
+    for (const [key, failure] of read(sha)) if (entry.failures[key] || !before.has(key)) failures.set(key, failure);
+  }
+  const events = compare(entry, { failures, keep: (failure, key) => !key.startsWith(ASCII) && !key.startsWith(IMPORT) }, sha, 'types', text);
   entry.ascii = sha;
   tellLanes([...failures.keys()].map(key => entry.failures[key]).filter(({ since }) => since === sha));
   tell({ events });
@@ -291,14 +302,13 @@ export async function types({ entry, sha, tell, large }) {
   entry.packages = Object.fromEntries(packages.filter(({ checked }) => checked).map(({ folder }) => [folder, { ...known[folder] }]));
   entry.failures = Object.fromEntries(Object.entries(entry.failures).filter(([, { folder }]) => !folder || entry.packages[folder]));
   entry.sha = sha;
-  await asciiRules({ entry, sha, tell, text });
+  await sourceRules({ entry, sha, tell, text });
   // Each package was read at its own revision. What no change since then can reach is as good as read at this one.
   let due = [];
   // Of those never read, the ones somebody works on come first.
   const recent = new Set(Object.values(entry.packages).every(one => one.sha) ? [] : lines(git('log', '--since=2 days ago', '--format=', '--name-only', sha, '--', 'apps', 'packages')).map(packageOf));
   for (const [folder, one] of Object.entries(entry.packages).filter(([folder]) => large ? large.includes(folder) : !LARGE.flat().includes(folder))) {
     if (one.sha && !since(one.sha).reached.has(folder)) one.sha = sha;
-    else if (large && Date.now() < one.began + pause(folder)) one.next = one.began + pause(folder);
     else if (one.tried !== sha) due.push({ folder, changed: one.sha ? since(one.sha).own.has(folder) : recent.has(folder) });
   }
   if (!due.length) return;
@@ -311,7 +321,7 @@ export async function types({ entry, sha, tell, large }) {
     const found = diagnostics(run.output, folder);
     // The compiler runner says itself when a project did not get to its end. A failure without any message never got to the compiler.
     const unbuilt = /^\[typecheck-declaration-failure\].*$/mu.exec(run.output)?.[0] ?? /^\[hstack-exec\] (the database clients could not be generated)$/mu.exec(run.output)?.[1];
-    const broken = unbuilt ?? /^\[typecheck-failure\] (?!.*reason=compiler-exit).*$/mu.exec(run.output)?.[0];
+    const broken = unbuilt ?? /^\[typecheck-reference-cycle\].*$/mu.exec(run.output)?.[0] ?? /^\[typecheck-failure\] (?!.*reason=compiler-exit).*$/mu.exec(run.output)?.[0];
     const complete = run.code === 0 || (found.size > 0 && !broken && ![75, 124, 137].includes(run.code));
     const from = entry.packages[folder].sha ?? null;
     for (const failure of found.values()) Object.assign(failure, { folder, from });
@@ -329,7 +339,7 @@ export async function types({ entry, sha, tell, large }) {
     const events = compare(entry, { failures: found, keep: failure => failure.folder !== folder }, sha, 'types', text);
     if (from) tellLanes(Object.values(entry.failures).filter(failure => failure.folder === folder && failure.since === sha && failure.known && !inTests(failure) && !borrowed(entry, failure)));
     const change = from ? { before, fresh: perLane(entry, folder, failure => failure.known && failure.since === sha) } : undefined;
-    entry.packages[folder] = { began: started, change, tried: sha, sha, worker: run.worker, seconds, waited: run.waited, prepared: run.prepared,
+    entry.packages[folder] = { began: started, read: Date.now(), change, tried: sha, sha, worker: run.worker, seconds, waited: run.waited, prepared: run.prepared,
       projects: [...run.output.matchAll(new RegExp(COMPILED, 'gmu'))]
         .map(([, project, size, time]) => `${basename(project).replace(/^source-tsconfig\.|\.?json$/gu, '') || 'one project'} ${(size / 2 ** 20).toFixed(1)} GB ${Math.round(time / 1000)} s`) };
     const own = Object.values(entry.failures).filter(failure => packageOf(failure.file) === folder && !borrowed(entry, failure));
@@ -911,6 +921,13 @@ function apart(name, entry, newest) {
   ];
 }
 
+/** A line of LANDED-types.txt stays until the next reading of its package has ended, so the file says how old each one is. */
+export function lastChecked({ packages = {}, failures = {} } = {}) {
+  const named = new Set([...LARGE.flat(), ...Object.values(failures).map(({ folder }) => folder)]);
+  const own = Object.entries(packages).filter(([folder, one]) => named.has(folder) && one.sha).sort(([, a], [, b]) => (a.read ?? 0) - (b.read ?? 0));
+  return own.map(([folder, one]) => `# ${folder}: last checked ${clock(one.read ?? one.began)} at ${one.sha.slice(0, 11)}${one.reason ? `; ${one.reason}` : ''}\n`).join('');
+}
+
 /** What people read: the state of each step, what is new, and older failures as numbers per folder. */
 export function render(state, { running = {}, landing, note, restart }) {
   const out = ['# What has landed on v0.3: generated files, types, tests', '', ...state.still ? [`**Generated files: ${standsStill(state.still)}`.replace(', ', '**, '), ''] : [], ...note ? [note, ''] : []];
@@ -955,7 +972,7 @@ export function render(state, { running = {}, landing, note, restart }) {
     if (shown.length) out.push('', '| package | different errors in product code | in tests | seconds | memory and time of its compiler runs, worker | read at |', '|---|---|---|---|---|---|');
     const order = ([folder]) => (FIRST.indexOf(folder) + FIRST.length + 1) % (FIRST.length + 1);
     for (const [folder, one] of shown.sort((a, b) => order(a) - order(b) || sum(b[0], false) - sum(a[0], false) || sum(b[0], true) - sum(a[0], true))) {
-      const now = [`${one.sha?.slice(0, 11) ?? 'not run yet'}${one.reason ? `, tried ${one.tried.slice(0, 11)} and interrupted, see below` : ''}`, ...reading.has(folder) ? [`next reading runs since ${clock(reading.get(folder))}`] : one.next > Date.now() ? [`next reading after ${clock(one.next)}`] : []].join(', ');
+      const now = [`${one.sha?.slice(0, 11) ?? 'not run yet'}${one.reason ? `, tried ${one.tried.slice(0, 11)} and interrupted, see below` : ''}`, ...reading.has(folder) ? [`next reading runs since ${clock(reading.get(folder))}`] : []].join(', ');
       const counts = one.sha ? `${told(folder, false)} | ${told(folder, true)}` : ' | ';
       out.push(`| ${folder} | ${counts} | ${one.seconds ?? ''} | ${took(one)} | ${now} |`);
     }
@@ -1014,7 +1031,7 @@ async function follow(folder) {
   const running = {};
   const publish = () => {
     write('landed-state.json', JSON.stringify(state));
-    for (const name of steps) write(`LANDED-${name}.txt`, `${untried(state[name]) && `NOT COMPLETE, a file that is not in this list is not green for that: ${untried(state[name])}\n`}${Object.values(state[name]?.failures ?? {}).filter(failure => !borrowed(state[name], failure)).sort((a, b) => inTests(a) - inTests(b)).map(failure => `${row(failure)}\n`).join('')}`);
+    for (const name of steps) write(`LANDED-${name}.txt`, `${name === 'types' ? lastChecked(state.types) : ''}${untried(state[name]) && `NOT COMPLETE, a file that is not in this list is not green for that: ${untried(state[name])}\n`}${Object.values(state[name]?.failures ?? {}).filter(failure => !borrowed(state[name], failure)).sort((a, b) => inTests(a) - inTests(b)).map(failure => `${row(failure)}\n`).join('')}`);
     write('LANDED.md', render(state, { running, landing, note: get('Note'), restart }));
   };
   const heard = (name, { now, events, notes = {} }) => {

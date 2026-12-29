@@ -31,7 +31,7 @@ node scripts/git/commitFromPrivateIndex.mjs --message-file message.txt -- <your 
 
 ## 3. See what broke after landing
 
-Types, the builds of packages, generated files and the tests that a change touches are checked on what has landed: mostly within minutes, the types of the CLI one reading after the other, of the other apps every two hours.
+Types, the builds of packages, generated files and the tests that a change touches are checked on what has landed: mostly within minutes, the types of the apps and of `packages/tests` one reading after the other. The top of `LANDED-types.txt` says when each package was last checked.
 The result, with the commit that broke something, is in `.project/tmp/P03-ASSESS-1223/LANDED.md` of the `0.3` folder.
 It also names what was not read yet. Land without waiting for an app's types: your own check of an app needs a large place and often waits an hour. For a change in `packages/`, check that package first (4).
 Whoever broke it repairs it first. Don't land generated files yourself: they follow within minutes.

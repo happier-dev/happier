@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const source = dirname(fileURLToPath(import.meta.url));
 const tooling = join(source, '../..');
-const { diagnostics, importersOf, packagesToCheck, render, untried } = await import('./check.mjs');
+const { diagnostics, importersOf, lastChecked, packagesToCheck, render, untried } = await import('./check.mjs');
 const { refusedPlugins, whyFailed } = await import('./generated.mjs');
 
 const skip = spawnSync('systemctl', ['--user', 'show-environment']).status !== 0 && 'needs systemd';
@@ -234,9 +234,6 @@ test('an interrupted reading leaves the one before as it was, and says so until 
   const complete = structuredClone((await types()).packages['apps/ui']);
   says([['src/two.ts', 'Two'], ['src/three.ts', 'Three']], '[typecheck-failure] compiler: exit=unavailable signal=SIGTERM reason=compiler-signal project=tsconfig.source.json\n');
   commit('feat: go on', 'TWO');
-  // The large ones wait between two readings. This one is due again.
-  const due = () => { entry.packages['apps/ui'].began = 0; };
-  due();
   const cut = await types();
   write('notes.md', 'x\n');
   commit('docs: unrelated', 'THREE');
@@ -246,12 +243,11 @@ test('an interrupted reading leaves the one before as it was, and says so until 
     const own = now.packages['apps/ui'];
     assert.deepEqual(Object.values(now.failures).map(({ text }) => text), ['apps/ui/src/one.ts(1): TS1: One']);
     assert.deepEqual([own.sha, own.seconds, own.projects], [complete.sha, complete.seconds, complete.projects]);
-    assert.match(page, new RegExp(`\\| apps/ui \\| 1 \\| 0 \\| [^\\n]*\\| ${complete.sha.slice(0, 11)}, tried ${cut.sha.slice(0, 11)} and interrupted, see below`, 'u'));
-    assert.match(page, new RegExp(`- not run: types of apps/ui: tried ${cut.sha.slice(0, 11)}, interrupted after \\d+ s on right, 2 errors seen until then: [^\\n]*SIGTERM`, 'u'));
+    assert.match(page, new RegExp(`\\| apps/ui \\| 1 \\| 0 \\| [^\\n]*\\| ${complete.sha.slice(0, 11)}, tried ${now.sha.slice(0, 11)} and interrupted, see below`, 'u'));
+    assert.match(page, new RegExp(`- not run: types of apps/ui: tried ${now.sha.slice(0, 11)}, interrupted after \\d+ s on right, 2 errors seen until then: [^\\n]*SIGTERM`, 'u'));
   }
   says([]);
   commit('fix: repair all', 'FOUR');
-  due();
   const repaired = await types();
   assert.deepEqual([repaired.failures, repaired.packages['apps/ui'].reason], [{}, undefined]);
   assert.doesNotMatch(render({ types: repaired }, { restart: 'R' }), /tried|SIGTERM/u);
@@ -285,16 +281,18 @@ test('an error that another package\'s check reports is left out, until the own 
   assert.match(render({ types: own }, { restart: 'R' }), /\| packages\/a \| 1 \| 0 \|/u);
 });
 
-test('reads the App and the Server every two hours in turn and before other runs, the others whenever they change', async t => {
+test('reads the large packages before other runs, and all of them whenever they change', async t => {
   const { repo, write, commit, start, types, entry } = repository(t);
   for (const folder of ['apps/ui', 'apps/cli', 'packages/a', 'packages/tests']) {
     write(`${folder}/package.json`, JSON.stringify({ name: folder.split('/')[1], scripts: { typecheck: 'true' } }));
     write(`${folder}/src/own.ts`, "import 'node:fs';\nexport const own = 1;\n");
   }
   write('apps/ui/package.json', JSON.stringify({ name: 'ui', scripts: { typecheck: 'echo "src/own.ts(1,1): error TS1: One"; exit 1' } }));
-  write('apps/cli/package.json', JSON.stringify({ name: 'cli', scripts: { typecheck: 'echo no memory; exit 3' } }));
+  write('apps/cli/package.json', JSON.stringify({ name: 'cli', scripts: { typecheck: 'echo "[typecheck-failure] preparation:CYCLE"; echo "[typecheck-reference-cycle] one.json -> two.json -> one.json"; exit 3' } }));
   start();
   const first = await types();
+  assert.match(first.packages['apps/cli'].reason, /one\.json -> two\.json/u);
+  assert.match(lastChecked(first), new RegExp(`^# apps/ui: last checked \\d{4}[^\n]* UTC at ${first.sha.slice(0, 11)}$`, 'mu'));
   assert.deepEqual([first.checked, Object.keys(first.failures).length, first.events], [['apps/ui', 'apps/cli', 'packages/tests', 'packages/a'], 1, []], 'a first reading is where counting starts, not news');
   const asked = readFileSync(join(repo, 'asked'), 'utf8').trim().split('\n');
   assert.deepEqual(asked.map(line => line.includes('--queue-first ')), [true, true, true, false], 'the types with a large place each go in the order they asked');
@@ -303,10 +301,7 @@ test('reads the App and the Server every two hours in turn and before other runs
   for (const folder of ['apps/ui', 'apps/cli', 'packages/a']) write(`${folder}/src/own.ts`, "import 'node:fs';\nexport const own = 2;\n");
   commit('feat: change both', 'ONE');
   const second = await types();
-  assert.deepEqual([second.checked, second.notes], [['apps/cli', 'packages/a'], {}], 'the CLI goes on with what landed meanwhile, the App has a pause');
-  assert.match(render({ types: second }, { restart: 'R' }), /\| apps\/ui \|.*next reading after/u);
-  entry.packages['apps/ui'].began -= 121 * 60_000;
-  assert.deepEqual((await types()).checked, ['apps/ui']);
+  assert.deepEqual([...second.checked].sort(), ['apps/cli', 'apps/ui', 'packages/a']);
 });
 
 test('CLI has a turn independent of Server and App, which still go oldest first', async t => {
@@ -340,6 +335,7 @@ test('names a regular expression that the setup package refuses, with file, line
   symlinkSync(realpathSync(createRequire(join(tooling, 'packages/cli-common/package.json')).resolve('esbuild/package.json').replace(/\/package\.json$/u, '')), join(repo, 'node_modules/esbuild'));
   write('packages/a/package.json', JSON.stringify({ name: 'a', scripts: { typecheck: 'true' } }));
   write('packages/a/src/one.ts', 'export const one: string = "\u00e9"; // \u00e9\n');
+  write('scripts/testing/migrations/lib/extensionImportBoundaries.ts', 'export const validateExtensionImportBoundaries = () => ({ violations: [] });\n');
   start();
   await types();
   const rule = "// \u03c2\nexport const word = '\u03c2';\nexport const rule: RegExp = /\u03c2/gu;\n";
@@ -356,6 +352,30 @@ test('names a regular expression that the setup package refuses, with file, line
   write('packages/a/src/one.ts', "export const rule: RegExp = /\\u03c2/gu;\n");
   commit('fix: escape it', 'TWO');
   assert.deepEqual((await types()).failures, {});
+});
+
+test('names a forbidden import that a landing brings into a plugin, and none that was there before', async t => {
+  const { write, commit, start, types } = repository(t);
+  write('packages/a/package.json', JSON.stringify({ name: 'a', scripts: { typecheck: 'true' } }));
+  const checker = 'scripts/testing/migrations/lib/extensionImportBoundaries.ts';
+  write(checker, `export const validateExtensionImportBoundaries = ({ inventory }) => ({ violations: inventory.flatMap(({ filePath, content }) =>
+    [...content.matchAll(/'(@happier-dev\\/protocol[^']*)'/gu)].map(([, specifier]) => ({ filePath, specifier, kind: 'forbidden', details: 'use the SDK' }))) });`);
+  const plugin = 'packages/plugins/b/src/own.ts';
+  write(plugin, "import '@happier-dev/protocol/old';\n");
+  start();
+  await types();
+  write(plugin, "import '@happier-dev/protocol/old';\nimport '@happier-dev/protocol/new';\n");
+  write('packages/plugins/b/src/own.test.ts', "import '@happier-dev/protocol/new';\n");
+  commit('feat: import more', 'TWO');
+  const named = ({ failures }) => Object.values(failures).map(({ text, by }) => [text, by.lane]);
+  const expected = [[`${plugin}: forbidden @happier-dev/protocol/new: use the SDK`, 'TWO']];
+  assert.deepEqual(named(await types()), expected);
+  write('packages/a/notes.md', 'a note\n');
+  commit('docs: add a note', 'THREE');
+  assert.deepEqual(named(await types()), expected);
+  write(plugin, "import '@happier-dev/protocol/old';\n");
+  commit('fix: import less', 'TWO');
+  assert.deepEqual(named(await types()), []);
 });
 
 test('reads first what was never read and changed lately', async t => {
