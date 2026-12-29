@@ -12,7 +12,7 @@ const ORDER_HOLD_AFTER_POINTER_MS = 5_000;
 export function useStableProcessOrder(fresh: readonly ProcessesItem[], signature: string) {
   const [held, setHeld] = React.useState(false);
   const freshKeys = React.useMemo(() => fresh.map((item) => item.key), [fresh]);
-  const displayedKeys = React.useRef(freshKeys);
+  const displayedKeys = React.useRef<readonly string[]>(freshKeys);
   const order = React.useMemo(
     () => held ? mergeStableProcessOrder(displayedKeys.current, freshKeys) : null,
     [freshKeys, held],
