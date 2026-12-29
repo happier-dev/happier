@@ -1,14 +1,18 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createAccountEncryptionMigrateRequestBindingDigestV1 } from '@happier-dev/protocol/account/encryptionMigrate';
 import { AUTH_ENTRY_RESPONSE_MAX_UTF8_BYTES_V1 } from '@happier-dev/protocol/auth/entry';
 
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountEncryptionFirstKeyFixture } from '@/dev/testkit/fixtures/accountEncryptionFirstKey';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { initializeAuthRouteRuntimeForTests } from '@/dev/testkit/harness/authRouteRuntimeHarness';
 
 // Real HTTP client and Account request authority over the runtimeFetch network boundary.
 await initializeAuthRouteRuntimeForTests();
 const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
-const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+const { ACCOUNT_ENCRYPTION_FIRST_KEY_PENDING_TTL_MS, TokenStorage } = await import('@/auth/storage/tokenStorage');
+const { createServerFetchAtEndpoint } = await import('@/sync/http/client');
 const { upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
 const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
 const { fetchAuthEntry, fetchHomeAuthEntry } = await import('./authEntryClient');
@@ -16,8 +20,9 @@ const { resetServerReachabilitySupervisors } = await import('@/sync/runtime/conn
 
 type SentRequest = Readonly<{ url: string; method: string; body: unknown; authorization: string | null }>;
 const sent: SentRequest[] = [];
-let answer: (url: URL) => Response = () => new Response('{}', { status: 404 });
+let answer: (url: URL, authorization: string | null) => Response = () => new Response('{}', { status: 404 });
 let reachabilityAnswers = true;
+let heldProbe: Readonly<{ origin: string; response: Promise<Response> }> | null = null;
 
 function unavailableProjection(scope: Readonly<{ kind: string }>) {
     return Response.json({ v: 1, state: 'unavailable', scope, reason: 'entry_not_available', autoRedirect: null });
@@ -31,22 +36,24 @@ beforeEach(async () => {
     sent.length = 0;
     answer = () => new Response('{}', { status: 404 });
     reachabilityAnswers = true;
+    heldProbe = null;
     setRuntimeFetch(async (input, init) => {
         const url = new URL(String(input));
+        const authorization = new Headers(init?.headers).get('authorization');
         sent.push({
             url: url.href,
             method: String(init?.method ?? 'GET'),
             body: typeof init?.body === 'string' ? JSON.parse(init.body) : null,
-            authorization: new Headers(init?.headers).get('authorization'),
+            authorization,
         });
-        if (url.pathname === '/v1/auth/entry') return answer(url);
         // A Plain Account Home: the request authority observes its Account encryption currentness.
         if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') {
+            if (heldProbe?.origin === url.origin) return await heldProbe.response;
             return reachabilityAnswers ? Response.json({ ok: true }) : await new Promise<Response>(() => {});
         }
         if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
         if (url.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
-        return new Response('{}', { status: 404 });
+        return answer(url, authorization);
     });
     await upsertAndActivateServer({ serverUrl: 'https://focused.example.test', name: 'Focused Home' });
 });
@@ -136,6 +143,9 @@ describe('fetchHomeAuthEntry', () => {
 
     it('asks as the exact authenticated Account when a caller supplies its scope', async () => {
         const home = await addHomeWithAccount('account_1');
+        await resetServerReachabilitySupervisors();
+        const releaseProbe = createDeferred<Response>();
+        heldProbe = { origin: new URL(home.serverUrl).origin, response: releaseProbe.promise };
         answer = () => Response.json({
             v: 1,
             state: 'already_member',
@@ -147,20 +157,72 @@ describe('fetchHomeAuthEntry', () => {
             autoRedirect: null,
         });
 
-        await expect(fetchAuthEntry({
+        let result: Awaited<ReturnType<typeof fetchAuthEntry>> | undefined;
+        const request = fetchAuthEntry({
             scope: { kind: 'team', teamId: 'team_1' },
             endpointUrl: home.serverUrl,
             serverId: home.id,
             accountScope: { serverId: home.id, accountId: 'account_1' },
-        })).resolves.toMatchObject({ kind: 'ready', projection: { state: 'already_member' } });
+        }).then(value => { result = value; });
+        try {
+            // The exact Account's projection and bearer are available before its Home answers the probe.
+            await vi.waitFor(() => {
+                expect(entryRequests()).toEqual([{
+                    url: `${home.serverUrl}/v1/auth/entry`,
+                    method: 'POST',
+                    body: { v: 1, scope: { kind: 'team', teamId: 'team_1' } },
+                    authorization: `Bearer ${home.token}`,
+                }]);
+                expect(result).toMatchObject({ kind: 'ready', projection: { state: 'already_member' } });
+            });
+        } finally {
+            releaseProbe.resolve(Response.json({ ok: true }));
+            await request;
+        }
+    });
 
-        // The bearer is that exact Home Account's, never ambient focused-Home state or an anonymous request.
-        expect(entryRequests()).toEqual([{
-            url: `${home.serverUrl}/v1/auth/entry`,
-            method: 'POST',
-            body: { v: 1, scope: { kind: 'team', teamId: 'team_1' } },
-            authorization: `Bearer ${home.token}`,
-        }]);
+    it('refuses exact Account entry when the Home has already rejected its retained first-key sign-in', async () => {
+        const accountId = 'retained_first_key';
+        const home = await addHomeWithAccount(accountId);
+        const firstKey = await createAccountEncryptionFirstKeyFixture({ accountId, token: home.token });
+        const createdAt = Date.now();
+        expect(await TokenStorage.setPendingExternalAuth({
+            provider: 'github', proof: 'proof-a', secret: firstKey.proposedCredentials.secret,
+            serverId: home.id, serverUrl: home.serverUrl,
+            accountEncryptionFirstKey: {
+                accountId,
+                requestDigest: createAccountEncryptionMigrateRequestBindingDigestV1({
+                    request: firstKey.request, accountId, sourceMode: 'plain',
+                }),
+                requestJson: JSON.stringify(firstKey.request), pending: 'pending-a', createdAt,
+                expiresAt: createdAt + ACCOUNT_ENCRYPTION_FIRST_KEY_PENDING_TTL_MS,
+                migrationSubmissionAttempted: true,
+            },
+        })).toBe(true);
+        answer = (url, authorization) => {
+            if (url.pathname === '/v1/auth/entry' && !authorization) return unavailableProjection({ kind: 'team' });
+            return Response.json({ error: 'invalid_token' }, { status: 401 });
+        };
+
+        const signedIn = createServerFetchAtEndpoint({
+            endpointUrl: home.serverUrl, serverId: home.id, credentials: firstKey.currentCredentials,
+            recoverStoredCredentials: true,
+        });
+        expect((await signedIn('/v1/machines', undefined, { retry: 'none' })).status).toBe(401);
+        expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id }))
+            .toEqual(firstKey.currentCredentials);
+        expect(await TokenStorage.classifyPendingExternalAuthFirstKeyRejectedCredential({
+            serverId: home.id, serverUrl: home.serverUrl, token: home.token,
+        })).toMatchObject({ kind: 'rejected' });
+
+        const result = await fetchAuthEntry({
+            scope: { kind: 'team', teamId: 'team_1' },
+            endpointUrl: home.serverUrl,
+            serverId: home.id,
+            accountScope: { serverId: home.id, accountId },
+        });
+        expect.soft(result).toEqual({ kind: 'unavailable' });
+        expect(entryRequests().map(entry => Boolean(entry.authorization))).toEqual([]);
     });
 
     it('does not fall back to an anonymous projection when exact authority fails', async () => {

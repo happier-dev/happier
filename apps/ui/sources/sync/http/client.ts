@@ -91,6 +91,8 @@ export type ServerFetchOptions = Readonly<{
     /** Read-only POSTs opt in. Unpaged native reads remain cancellable without a total deadline. */
     recoveryRead?: 'paged' | 'unbounded' | false;
     includeAuth?: boolean;
+    /** Refuse before dispatch when no usable bearer remains. */
+    requireBearer?: true;
     requestOrigin?: RequestOriginDeclaration;
     requestTraceId?: string;
     expectedActiveServer?: ExpectedActiveServerFetchBasis;
@@ -747,6 +749,7 @@ async function requestAtEndpoint<T>(
         }
     });
     useCurrentBearer?.();
+    if (options.requireBearer && !usedToken) throw createNotAuthenticatedError();
     const hasAuthorization = (headers.get('Authorization') ?? '').trim().length > 0;
     if (hasAuthorization) {
         const logSafeRequestUrl = redactUrlForLogs(requestUrl);
