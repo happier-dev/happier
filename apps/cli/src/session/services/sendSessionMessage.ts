@@ -289,6 +289,8 @@ export type WaitForSessionInputResultParams = Readonly<{
   onAttentionRequired?: (attention: SessionInputAttention) => Promise<void>;
   /** Same-invocation transport target already resolved by `sendSessionMessage` for this exact Session. */
   resolvedSessionTarget?: ResolvedSessionTransportTarget;
+  /** Keep the exact opened Session available to the caller that owns input cleanup. */
+  onResolvedSessionTarget?: (target: ResolvedSessionTransportTarget) => void;
 }> & (
   | Readonly<{
       /** Incumbent bounded observer contract retained for Automation V1. */
@@ -1554,6 +1556,7 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
       };
     }
 
+    params.onResolvedSessionTarget?.(sessionTarget);
     const usesHomeReplyWait = params.observeThroughHomeReplyWait || params.throughSignedStart;
     const observePublisherLoss = params.observePublisherLoss === true && observation?.kind !== 'snapshot';
     let heldReply: OriginalReplyRead | undefined;

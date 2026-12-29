@@ -171,7 +171,8 @@ type SessionTransportContextRequest = Readonly<{
     usage?: 'read' | 'transcript-read' | 'owner-read' | 'fresh-read';
     /**
      * This exact Session's record, read fresh by the same caller operation moments ago (for example a
-     * watch wake's summary read). It replaces the selector's own record read; signed requests ignore it.
+     * watch wake's summary read), or opened while observing an exact input whose admitted wait is now ending.
+     * It replaces the selector's own record read; signed requests ignore it.
      */
     session?: RawSessionRecord;
 }>;

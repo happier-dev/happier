@@ -84,7 +84,7 @@ import type { WorkflowProducerBinding } from './workflowScopeBinding';
 import { resolveSessionRuntimeSnapshot, type SessionRuntimeSnapshot } from '@/daemon/sessions/runtimeSnapshot/resolveSessionRuntimeSnapshot';
 import { requestInactiveSessionResume } from '@/session/services/requestInactiveSessionResume';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
-import { consumeVerifiedWorkflowSessionAuthorization, findCommittedWorkflowStartupSession, resolveWorkflowAuthorizedSession, resolveWorkflowSessionInputStopTarget } from './invocationRecoveryObserver';
+import { consumeVerifiedWorkflowSessionAuthorization, findCommittedWorkflowStartupSession, resolveWorkflowAuthorizedSession, createWorkflowSessionInputStopTargetResolver } from './invocationRecoveryObserver';
 import { resolveSessionModeOverrideValue } from '@/agent/runtime/permissions/modeFromMetadata';
 import { buildAcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/overrides';
 import type { SessionSpawnNewSelectionV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewSelectionV2';
@@ -812,11 +812,14 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
     let inputDeadlineMs = params.invocation.observationDeadline?.kind === 'at'
       ? Date.parse(params.invocation.observationDeadline.expiresAt)
       : undefined;
+    const stopTarget = createWorkflowSessionInputStopTargetResolver({ credentials: deps.credentials,
+      machineId: params.workspace.machineId });
     const observeSessionInput: typeof observeWorkflowSessionInputResult = input => {
       const onInputMaterialized = input.onInputMaterialized;
       return sessionInput.observe({
         ...input,
         ...(onAgentTurnStarted ? { onObservedWorkflowTurn: turnId => onAgentTurnStarted(input.sessionId, turnId) } : {}),
+        ...(deps.readInputContinuation ? { onResolvedSessionTarget: stopTarget.remember } : {}),
         ...(onInputMaterialized && deps.readInputContinuation ? { onInputMaterialized: async (acceptedAtMs: number) => {
           const acceptedDeadlineMs = await onInputMaterialized(acceptedAtMs);
           inputDeadlineMs ??= acceptedDeadlineMs ?? (params.step.timeoutMs === undefined ? undefined : acceptedAtMs + params.step.timeoutMs);
@@ -889,8 +892,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       // Machine must still match before any Pending or turn mutation.
       let authorizedTarget: NonNullable<Awaited<ReturnType<typeof resolveWorkflowAuthorizedSession>>>['target'] | undefined;
       try {
-        const target = await resolveWorkflowSessionInputStopTarget({ credentials: deps.credentials,
-          sessionId, machineId: params.workspace.machineId });
+        const target = await stopTarget.resolve(sessionId, failureIssue);
         if (!target) return { kind: 'needs_attention' as const, code: 'workflow_conversation_unavailable' };
         authorizedTarget = target.resolvedSessionTarget;
       } catch {

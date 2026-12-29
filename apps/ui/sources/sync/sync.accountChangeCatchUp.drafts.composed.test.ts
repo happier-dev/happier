@@ -16,6 +16,64 @@ describe('sync AccountChange catch-up projection · Session drafts', () => {
         });
     });
 
+    it('applies a contiguous pushed draft page during Retry-After and paces the next HTTP read', async () => {
+        const draftId = '00000000-0000-4000-8000-000000000001';
+        const address = { kind: 'newSession' as const, draftId };
+        const entityId = `session-draft:new-session/${draftId}`;
+        const reads: { after: number; at: number }[] = [];
+        let armed = false;
+        await restoreTestAccount({
+            connectedSocket: true, draftsEnabled: true,
+            runtimeRequest: path => path === '/v2/account/session-drafts/read'
+                ? jsonResponse({ status: 'deleted', record: { address, revision: 2, content: null, createdAt: 1, updatedAt: 2 } })
+                : undefined,
+            physicalRequest: input => {
+                const url = new URL(input);
+                if (!armed || url.pathname !== '/v2/changes') return undefined;
+                reads.push({ after: Number(url.searchParams.get('after')), at: Date.now() });
+                return Promise.resolve(reads.length === 1
+                    ? new Response(null, { status: 429, headers: { 'Retry-After': '2' } })
+                    : jsonResponse({ changes: [], nextCursor: 2 }));
+            },
+        });
+        const { sync } = await import('./syncEngine');
+        const harness = sync as unknown as SyncAccountChangeWakeSchedulingHarness;
+        const { loadChangesCursor } = await import('./domains/state/persistence');
+        const wake = (id: string, seq: number) => harness.handleUpdate({ ...accountChangeWake(id), seq });
+        const join = () => harness.resumeInFlight?.catch(() => undefined);
+        await join();
+        expect(harness.changesCursor).toBe('0');
+        armed = true;
+        await wake('refused-feed-read', 1);
+        await vi.waitFor(() => expect(reads).toHaveLength(1));
+        await join();
+
+        await wake('paced-feed-read', 1);
+        // Let the active resume enter its durable-page read before the push.
+        await new Promise<void>(resolve => setImmediate(resolve));
+        await harness.handleUpdate({
+            ...accountChangeWake('contiguous-draft-during-retry'), seq: 1,
+            body: { t: 'account-change', changeKinds: ['account'], entityIds: [entityId],
+                rows: { v: 1, after: 0, page: { changes: [{
+                    cursor: 1, kind: 'account', entityId, changedAt: 2,
+                    hint: { v: 2, sessionDraftV2: true, address, revision: 2, status: 'deleted' },
+                }], nextCursor: 1 } },
+            },
+        });
+        let appliedWithinPause = true;
+        try {
+            await vi.waitFor(() => expect(loadChangesCursor(harness.getChangesCursorScope())).toBe('1'), { timeout: 750 });
+        } catch { appliedWithinPause = false; }
+        expect.soft(appliedWithinPause, 'the pushed page checkpoints during Retry-After').toBe(true);
+        expect.soft(reads).toHaveLength(1);
+
+        await wake('next-feed-read', 2);
+        await vi.waitFor(() => expect(reads).toHaveLength(2), { timeout: 3_000 });
+        await join();
+        expect(reads.map(read => read.after)).toEqual([0, 1]);
+        expect(reads[1]!.at - reads[0]!.at).toBeGreaterThanOrEqual(2_000);
+    });
+
     it('recovers draft changes and persists the cursor across Account-change wakes without rereading 188 held drafts', async () => {
         const drafts = await import('./ops/sessionDrafts/sessionDraftRepository');
         const { createSessionDraftCipher } = await import('./encryption/sessionDraftEncryption');

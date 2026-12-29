@@ -6,7 +6,7 @@ import { readNativeScheduledSources, subscribeNativeScheduledChanges, type Sched
 /** One native observation per Machine. Closed views retain facts, never a scan loop. */
 export function createScheduledObservation(adapter: Readonly<{
   read(options?: Readonly<{ signal?: AbortSignal }>): Promise<ScheduledSource[]>;
-  subscribe(changed: () => void, unavailable: (source: string, reason: string) => void): () => void;
+  subscribe(changed: (attachedSource?: string) => void, unavailable: (source: string, reason: string) => void): () => void;
 }> = { read: readNativeScheduledSources, subscribe: subscribeNativeScheduledChanges }) {
   type ObservedSource = ScheduledSource & Readonly<{ observation?: Readonly<{ kind: 'unavailable'; reason: string }> }>;
   let sources: ObservedSource[] | undefined;
@@ -19,7 +19,18 @@ export function createScheduledObservation(adapter: Readonly<{
   const listeners = new Set<() => void>();
   const lifetime = new AbortController();
   const watches = createParkWatch({ onWatcherCountChanged: count => { if (count && dirty) wake(); } });
-  function changed() { if (!disposed) { dirty = true; if (watches.watcherCount()) wake(); } }
+  function changed(attachedSource?: string) {
+    if (disposed) return;
+    if (attachedSource !== undefined) unavailable.delete(attachedSource);
+    dirty = true;
+    if (watches.watcherCount()) wake();
+  }
+  function reset() {
+    release?.();
+    release = undefined;
+    unavailable.clear();
+    dirty = true;
+  }
   function wake() { void refresh().catch(error => {
     sources = [{ source: 'native_observation', kind: 'unavailable', reason: error && typeof error === 'object' && 'code' in error ? String(error.code) : 'native_read_failed' }];
     revision = Math.max(Date.now(), revision + 1);
@@ -61,12 +72,13 @@ export function createScheduledObservation(adapter: Readonly<{
   }
   return {
     async list(input: MachineScheduledInputV1): Promise<MachineScheduledResultV1> {
-      if (input.refresh) { release?.(); release = undefined; unavailable.clear(); dirty = true; }
+      if (input.refresh) reset();
       if (!pending) dirty = true;
       await refresh(); return page(input);
     },
     async watch(input: MachineScheduledInputV1, signal?: AbortSignal): Promise<MachineScheduledResultV1> {
       if (disposed || signal?.aborted) return { kind: 'unchanged' };
+      if (input.refresh) reset();
       await refresh();
       const result = await watches.parkWatch({ isNewer: () => input.sinceRevision !== revision,
         subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },

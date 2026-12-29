@@ -270,6 +270,16 @@ export async function observeAgentIsolationMemberLaunchReadiness(input: Readonly
   }
 }
 
+/** Probe work must release its resources before the caller can clean up scratch. */
+async function settleProbeWork<Value>(work: readonly Promise<Value>[]): Promise<Value[]> {
+  try {
+    return await Promise.all(work);
+  } catch (error) {
+    await Promise.allSettled(work);
+    throw error;
+  }
+}
+
 /** Finite native qualification, demanded by startup, explicit CHECK or Apply. No Session is invented: this
  * endpoint has no tools or Account authority and retires before publication.
  * Actual Sessions still supply their own live MCP/materialization lease. */
@@ -323,7 +333,7 @@ export async function observeAgentIsolationNativeReadiness(input: Readonly<{
     const privateFile = join(dirname(context.socketPath), 'daemon-private');
     await writeFile(privateFile, randomBytes(32), { mode: 0o600, flag: 'wx' });
     phase = 'workspace_not_ready';
-    const orderedScratch = (await Promise.all(input.roots.map(async (root) => {
+    const orderedScratch = (await settleProbeWork(input.roots.map(async (root) => {
       const path = await mkdtemp(join(root, '.happier-isolation-probe-')).catch(error => {
         // A deleted folder has nothing to check. A launch in it is refused until it exists again.
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
@@ -357,10 +367,10 @@ export async function observeAgentIsolationNativeReadiness(input: Readonly<{
     if (!Buffer.from(result.stdout).equals(challenge)) return probeUnavailable({ check: 'output', exitCode: 0, identity: selected });
     if (!authenticated || !anonymousDenied) return probeUnavailable({ check: !authenticated ? 'mcp_authentication' : 'mcp_anonymous',
       exitCode: 0, identity: selected });
-    const verifiedRoots = await Promise.all(orderedScratch.map(async (entry) => {
+    const verifiedRoots = await settleProbeWork(orderedScratch.map(async (entry) => {
       // Agent-writable names cannot grant the daemon authority over a symlink
       // or replaced ancestor. Pin our own directory and open only regular files.
-      const files = await Promise.all(([['daemon', 'daemonagent'], ['agent', 'agent']] as const).map(async ([name, expected]) => {
+      const files = await settleProbeWork(([['daemon', 'daemonagent'], ['agent', 'agent']] as const).map(async ([name, expected]) => {
         const file = await open(`/proc/self/fd/${entry.directory.fd}/${name}`, constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK);
         try {
           if (!(await file.stat()).isFile() || await file.readFile('utf8') !== expected) return false;

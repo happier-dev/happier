@@ -131,14 +131,15 @@ export async function readNativeScheduledSources(options: { signal?: AbortSignal
 }
 
 /** Owns only demanded native subscriptions; no timer, polling or retry loop. */
-export function subscribeNativeScheduledChanges(onChange: () => void, onUnavailable?: (source: string, reason: string) => void): () => void {
+export function subscribeNativeScheduledChanges(onChange: (attachedSource?: string) => void, onUnavailable?: (source: string, reason: string) => void): () => void {
     let active = true;
     const stops: (() => void)[] = [];
-    const changed = () => { if (active) onChange(); };
+    const changed = (attachedSource?: string) => { if (active) onChange(attachedSource); };
     const unavailable = (source: string, reason: string) => { if (active) onUnavailable?.(source, reason); };
     const watch = (path: string, source: string) => {
         try {
-            stops.push(startFileWatcher(path, changed, { emitInitial: false, recovery: 'events', onWatcherAttached: changed,
+            stops.push(startFileWatcher(path, () => changed(), { emitInitial: false, recovery: 'events',
+                onWatcherAttached: () => changed(source),
                 onWatcherUnavailable: error => unavailable(source, `watch_${nativeReason(error)}`) }));
         } catch (error) { unavailable(source, `watch_${nativeReason(error)}`); }
     };

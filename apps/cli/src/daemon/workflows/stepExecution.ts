@@ -574,6 +574,7 @@ export async function observeWorkflowSessionInputResult(params: Readonly<{
   observeReply?: boolean;
   /** Same-invocation Session target already authorized by the caller. */
   resolvedSessionTarget?: ResolvedSessionTransportTarget;
+  onResolvedSessionTarget?: (target: ResolvedSessionTransportTarget) => void;
   beforeInputObservation?: () => Promise<void>;
   onInputMaterialized?: (acceptedAtMs: number) => Promise<number | void>;
   onObservedWorkflowTurn?: (turnId: string) => void;
@@ -598,6 +599,7 @@ export async function observeWorkflowSessionInputResult(params: Readonly<{
     observation,
     ...(resolvedSessionTarget ? { resolvedSessionTarget } : {}),
     ...(resolvedSessionTarget?.accountEncryptionCurrentness === null ? { throughSignedStart: true as const } : {}),
+    ...(params.onResolvedSessionTarget ? { onResolvedSessionTarget: params.onResolvedSessionTarget } : {}),
     ...(params.beforeInputObservation ? { beforeInputObservation: params.beforeInputObservation } : {}),
     ...(params.onInputMaterialized ? { onInputMaterialized: params.onInputMaterialized } : {}),
     ...(params.onObservedWorkflowTurn ? { onObservedWorkflowTurn: params.onObservedWorkflowTurn } : {}),

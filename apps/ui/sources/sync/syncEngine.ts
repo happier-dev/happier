@@ -1571,6 +1571,7 @@ class Sync {
       private resumeInFlight: Promise<void> | null = null;
       private resumeWaitController: AbortController | null = null;
       private changesRetryNotBefore = 0;
+      private offerPushedChangesPage?: (page: PushedAccountChangesPageV1) => void;
       private manualResumeGeneration = 0;
       private changesCatchUpQueuedAfterResume: number | 'unknown' | null = null;
       private pendingOutboxRearmInFlightByScope = new Map<string, Promise<void>>();
@@ -9844,6 +9845,8 @@ class Sync {
               return;
           }
 
+          if (pushedPage) this.offerPushedChangesPage?.(pushedPage);
+
           // The active read can include a concurrent publication. Keep the
           // highest requested cursor and check it once the read has settled.
           // A wake without a cursor still needs a follow-up.
@@ -15930,17 +15933,36 @@ class Sync {
               this.changesRetryNotBefore = Math.max(this.changesRetryNotBefore,
                   Date.now() + Math.max(retryAfterMs, this.syncTuning.invalidateSyncBackoffMinDelayMs));
           };
-          const readWithChangesRetryPacing = async <Result extends { status: 'ok' | 'cursor-gone' } | ChangesReadError>(
+          const waitForChangesRetry = async (cursor?: number) => {
+              if (this.changesRetryNotBefore <= Date.now()) return null;
+              const pending: { page: ReturnType<typeof projectContiguousPushedAccountChangesPage> } = { page: null };
+              const wake = cursor !== undefined && !embedScope ? new AbortController() : undefined;
+              const offer = wake && cursor !== undefined ? (page: PushedAccountChangesPageV1) => {
+                  if (pending.page || !canReadChanges()) return;
+                  pending.page = projectContiguousPushedAccountChangesPage(page, cursor);
+                  if (pending.page) wake.abort();
+              } : undefined;
+              if (offer) this.offerPushedChangesPage = offer;
+              const cancellation = mergeAbortSignals([wake?.signal, opts.signal]);
+              try {
+                  for (let delay = this.changesRetryNotBefore - Date.now(); delay > 0 && !pending.page;
+                      delay = this.changesRetryNotBefore - Date.now()) {
+                      if (!canReadChanges()) throw new SupersededOperationError();
+                      // Longer Retry-After values must not overflow the native timer.
+                      await delayUnlessAborted(Math.min(delay, 2_147_483_647), cancellation.signal).catch(() => {
+                          if (!wake?.signal.aborted) throw new SupersededOperationError();
+                      });
+                  }
+                  if (!canReadChanges()) throw new SupersededOperationError();
+                  return pending.page;
+              } finally {
+                  cancellation.dispose();
+                  if (offer && this.offerPushedChangesPage === offer) this.offerPushedChangesPage = undefined;
+              }
+          };
+          const readChanges = async <Result extends { status: 'ok' | 'cursor-gone' } | ChangesReadError>(
               read: () => Promise<Result>,
           ): Promise<Result> => {
-              for (let delay = this.changesRetryNotBefore - Date.now(); delay > 0;
-                  delay = this.changesRetryNotBefore - Date.now()) {
-                  if (!canReadChanges()) throw new SupersededOperationError();
-                  // Longer Retry-After values must not overflow the native timer.
-                  await delayUnlessAborted(Math.min(delay, 2_147_483_647), opts.signal).catch(() => {
-                      throw new SupersededOperationError();
-                  });
-              }
               if (!canReadChanges()) throw new SupersededOperationError();
               const result = await read();
               if (result.status === 'error' && result.failure) {
@@ -15968,17 +15990,22 @@ class Sync {
               changesPageLimit: CHANGES_PAGE_LIMIT,
                 fetchChanges: async (params) => {
                     const cursor = params.afterCursor === null ? -1 : Number(params.afterCursor);
-                    const pushed = opts.pushedPage && Number.isSafeInteger(cursor)
-                        ? projectContiguousPushedAccountChangesPage(opts.pushedPage, cursor) : null;
+                    const pageCursor = Number.isSafeInteger(cursor) ? cursor : undefined;
+                    const pushed = (opts.pushedPage && pageCursor !== undefined
+                        ? projectContiguousPushedAccountChangesPage(opts.pushedPage, pageCursor) : null)
+                        ?? await waitForChangesRetry(pageCursor);
                     if (pushed) {
                         return { status: 'ok', changes: pushed.page.changes, nextCursor: String(pushed.page.nextCursor), full: pushed.full };
                     }
-                    return readWithChangesRetryPacing(() => fetchChanges({
+                    return readChanges(() => fetchChanges({
                         ...params, request, serverId: transportTarget.serverId,
                         ...(embedScope ? { sessionId: embedScope.scope.sessionId } : {}),
                     }));
                 },
-                fetchCurrentCursor: (params) => readWithChangesRetryPacing(() => fetchCurrentChangesCursor({ ...params, request })),
+                fetchCurrentCursor: async (params) => {
+                    await waitForChangesRetry();
+                    return readChanges(() => fetchCurrentChangesCursor({ ...params, request }));
+                },
                 checkpointCursor: async (cursor, context) => {
                     if (!canWriteCursor()) {
                         return false;

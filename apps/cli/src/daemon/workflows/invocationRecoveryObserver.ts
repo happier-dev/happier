@@ -106,6 +106,7 @@ export async function resolveWorkflowAuthorizedSession(params: Readonly<{
   /** A signed API-token requester reads through its signed Home requests, never a bearer. */
   resolveAuthorizationHeaders?: WorkflowSessionAuthorizationHeaders;
   onUnavailable?: (details: WorkflowConversationUnavailableDetailsV1) => void;
+  observedSession?: ResolvedSessionTransportTarget['rawSession'];
 }>): Promise<WorkflowAuthorizedSession | null> {
   const heldRun = params.credentials.heldWorkflowRun !== undefined;
   const enrolled = isEnrolledRunCredentials(params.credentials) ? await openEnrolledStepSession(params) : undefined;
@@ -118,6 +119,7 @@ export async function resolveWorkflowAuthorizedSession(params: Readonly<{
     usage: heldRun ? 'read' : 'owner-read',
     credentials: params.credentials, idOrPrefix: params.sessionId,
     ...(heldRun && params.creationKey !== undefined ? { exact: true } : {}),
+    ...(!heldRun && params.observedSession ? { session: params.observedSession } : {}),
     ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
     ...(params.signal ? { signal: params.signal } : {}),
   });
@@ -154,13 +156,24 @@ export async function resolveWorkflowAuthorizedSession(params: Readonly<{
   return { target, metadata, machineId: metadata.machineId };
 }
 
-/** An enrolled Run's kept step start admits Stop at the Session owner. Other Runs resolve the owning Machine. */
-export async function resolveWorkflowSessionInputStopTarget(params: Readonly<{
-  credentials: StoredCredentials; sessionId: string; machineId: string | undefined;
-}>): Promise<Pick<Parameters<typeof cancelSessionInput>[0], 'resolvedSessionTarget'> | null> {
-  if (isEnrolledRunCredentials(params.credentials)) return {};
-  const authorized = params.machineId ? await resolveWorkflowAuthorizedSession(params) : null;
-  return authorized ? { resolvedSessionTarget: authorized.target } : null;
+/** An enrolled Run uses its kept start. For an observed account wait, reuse the exact Session already opened by this invocation. */
+export function createWorkflowSessionInputStopTargetResolver(params: Readonly<{
+  credentials: StoredCredentials; machineId: string | undefined;
+}>) {
+  let observedSession: ResolvedSessionTransportTarget['rawSession'] | undefined;
+  return {
+    remember: (target: ResolvedSessionTransportTarget) => { observedSession = target.rawSession; },
+    resolve: async (sessionId: string, failureIssue?: SessionRuntimeIssueV1): Promise<
+      Pick<Parameters<typeof cancelSessionInput>[0], 'resolvedSessionTarget'> | null
+    > => {
+      if (isEnrolledRunCredentials(params.credentials)) return {};
+      if (!params.machineId) return null;
+      const authorized = await resolveWorkflowAuthorizedSession({ ...params, sessionId,
+        ...(failureIssue && observedSession?.id === sessionId ? { observedSession } : {}),
+      });
+      return authorized ? { resolvedSessionTarget: authorized.target } : null;
+    },
+  };
 }
 
 /** Recover the Session committed by an admitted startup, using its original requester's authority. */
@@ -1007,11 +1020,14 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
         ? Date.parse(input.progress.observationDeadline.expiresAt) : undefined;
       type SessionInputProgress = Parameters<NonNullable<Extract<WorkflowInvocationRecoveryObservation,
         { kind: 'unresolved' }>['waitForCompletion']>>[0];
+      const readContinuation = input.observationOnly ? undefined : params.readInputContinuation;
+      const stopTarget = createWorkflowSessionInputStopTargetResolver({ credentials: params.credentials,
+        machineId: input.progress.workspace?.descriptor?.machineId });
       const readExact = (localId: string, options: Pick<Parameters<typeof observeSession>[0],
         'snapshotAtMs' | 'deadlineMs' | 'observeThroughHomeReplyWait' | 'observeReply' | 'onInputMaterialized'>) =>
         observeSession({ credentials: params.credentials, sessionId, localId, ...options,
+          ...(readContinuation ? { onResolvedSessionTarget: stopTarget.remember } : {}),
           ...(input.signal ? { signal: input.signal } : {}) });
-      const readContinuation = input.observationOnly ? undefined : params.readInputContinuation;
       const observeReply = (localId: string, sessionInput: SessionInputProgress) => {
         const onInputMaterialized = sessionInput?.onInputMaterialized;
         return readExact(localId, deadlineMs !== undefined ? { deadlineMs }
@@ -1021,8 +1037,7 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
           } } : {});
       };
       const stopSessionInput = async (localId: string, failureIssue?: SessionRuntimeIssueV1) => {
-        const target = await resolveWorkflowSessionInputStopTarget({ credentials: params.credentials,
-          sessionId, machineId: input.progress.workspace?.descriptor?.machineId });
+        const target = await stopTarget.resolve(sessionId, failureIssue);
         return target ? await cancelSession({
           credentials: params.credentials,
           sessionId,

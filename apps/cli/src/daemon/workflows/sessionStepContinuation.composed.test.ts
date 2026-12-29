@@ -386,10 +386,14 @@ async function createWorkflow({
     id: `row-${seq}`, seq, localId, createdAt, updatedAt: createdAt,
     content: encrypted ? { t: 'encrypted', c: encryptForAccount(value) } : { t: 'plain', v: value },
   });
+  let sessionSummaryAvailable = true;
   vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
     const { pathname, searchParams } = new URL(url);
     if (pathname === '/v1/account/encryption/currentness') return await readCurrentness();
     if (pathname === `/v2/sessions/${sessionId}`) {
+      if (!sessionSummaryAvailable) {
+        return { status: 503, data: {} };
+      }
       if (nativeRunner) return { status: 200, data: { session: nativeRawSession() } };
       const metadata = { machineId: local ? workspace.machineId : 'other-machine', path: workspace.directory };
       return { status: 200, data: { session: createSessionRecordFixture({
@@ -550,6 +554,7 @@ async function createWorkflow({
       });
     },
     stopSingleAccountRunner: () => { nativeRunner?.dispose(); nativeRunnerRunning = false; },
+    setSessionSummaryAvailable: (available: boolean) => { sessionSummaryAvailable = available; },
     cancelRecovery: (attemptId: string) => scheduler.cancelExact({ sessionId, attemptId }),
     readRecovery: (inputLocalId: string) => scheduler.readInputContinuation({
       sessionId, inputLocalId, failureOccurredAt: (inputs.get(inputLocalId)?.issue ?? quota).occurredAt,
@@ -764,7 +769,7 @@ it('leaves a person’s newer Session input outside the Workflow when the pool s
   expect(world.sent).toHaveLength(1);
 });
 
-it('stops only its own refused input when a nested Workflow is cancelled in a shared Session', async () => {
+it.each([false, true])('stops its own refused input in a shared Session when the Home summary is offline: %s', async (offline) => {
   const world = await createWorkflow({ nested: true, refuseBeforeAcceptance: true });
   const stop = new AbortController();
   onTestFinished(() => stop.abort());
@@ -784,6 +789,7 @@ it('stops only its own refused input when a nested Workflow is cancelled in a sh
   world.addInput('other-step-input', 'failed');
   const otherAttempt = await world.settleRecovery('other-step-input', true, 'second', 'other-group');
   expect(await world.readRecovery('other-step-input')).toEqual({ kind: 'waiting' });
+  if (offline) world.setSessionSummaryAvailable(false);
   stop.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
   await expect(running).resolves.toMatchObject({ state: 'cancelled' });
   expect(await world.readRecovery(firstInput)).toEqual({ kind: 'ended', reason: 'usage_limit_recovery_cancelled' });
@@ -935,7 +941,9 @@ it('stops the input still running immediately after indexed startup recovery', a
 });
 
 
-it.each(['running', 'restarted'] as const)('ends a %s Workflow step at its authored deadline while both accounts wait', async phase => {
+it.each([
+  ['running', true], ['restarted', true], ['running', false], ['restarted', false],
+] as const)('ends a %s Workflow wait at its authored deadline (Home summary available: %s)', async (phase, summaryAvailable) => {
   const world = await createWorkflow({ durable: true, timeoutMs: 900 });
   const control = new AbortController();
   const waiting = Promise.withResolvers<string>();
@@ -957,6 +965,7 @@ it.each(['running', 'restarted'] as const)('ends a %s Workflow step at its autho
       world.restart();
       await world.createRecovery()('startup');
     }
+    world.setSessionSummaryAvailable(summaryAvailable);
     await vi.waitFor(async () => expect(await readStep()).toMatchObject({
       lifecycle: 'failed', reason: 'workflow_step_timeout',
     }), { timeout: 1_900 });
@@ -964,6 +973,7 @@ it.each(['running', 'restarted'] as const)('ends a %s Workflow step at its autho
     const firstInput = world.sent[0].localId;
     expect(await world.readRecovery(firstInput)).toEqual({ kind: 'ended', reason: 'usage_limit_recovery_cancelled' });
     expect(await world.recordContinuation(attemptId!, 'after-timeout')).toBe(false);
+    world.setSessionSummaryAvailable(true);
     await world.createRecovery()('control');
     expect(await readStep()).toMatchObject({ lifecycle: 'failed', reason: 'workflow_step_timeout' });
     expect(world.sent).toHaveLength(1);

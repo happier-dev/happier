@@ -858,7 +858,10 @@ export async function runObservedWorkflowSessionStartup(
             const { resolveTokenStartContext } = await import('@/session/actions/tokenStartContext');
             const started = await resolveTokenStartContext(input.actionAdmission.context, { machineId: host.machineId, credentials: input.request.credentials,
               installation: host.sessionCreationInstallation, serverHttpBaseUrl, workflowStep: true, signal: operation.signal });
-            if (!started.ok) return started;
+            if (!started.ok) {
+              try { await host.cleanupOnFailure(); } catch { /* Preserve the original startup refusal. */ }
+              return started;
+            }
             const { enrichCliActionApprovalContext } = await import('@/session/actions/enrichCliActionApprovalContext');
             const context = await enrichCliActionApprovalContext({ context: started.context,
               fixedServerId: host.serverId, machineId: host.machineId,

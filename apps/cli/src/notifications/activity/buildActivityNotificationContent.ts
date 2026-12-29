@@ -174,7 +174,7 @@ export function buildActivityNotificationContent(
       ? `The ${notice.evidence.level} memory alert condition ${recovered ? 'cleared' : 'held'} over ${window}.`
       : notice.kind === 'cpu_busy'
         ? `CPU stayed ${recovered ? 'at or below' : 'above'} ${notice.evidence.abovePct}% over ${window}; latest ${notice.evidence.busyPct}%.`
-        : `${notice.volumeLabel || 'Volume'} ${recovered ? 'has recovered from' : 'is below'} its free-space threshold over ${window}; ${notice.evidence.freeBytes} bytes free of ${notice.evidence.totalBytes}.`;
+        : `Disk alert for ${notice.volumeLabel || 'this volume'} ${recovered ? 'cleared' : 'held'} over ${window}; ${notice.evidence.freeBytes} bytes free of ${notice.evidence.totalBytes}.`;
     const working = notice.workingSessionCount === undefined ? ''
       : ` ${notice.workingSessionCount} ${notice.workingSessionCount === 1 ? 'session is' : 'sessions are'} currently working.`;
     return {
