@@ -726,6 +726,12 @@ for (const { name, running, retire, reply, expectedCode, expectedError, shutdown
       await writeFile(file, 'content');
     }
 
+    if (!retire) {
+      const hosts = join(identityHome, 'servers', 'home', 'session-rpc');
+      await mkdir(hosts, { recursive: true });
+      for (const pid of [process.pid, 2147483647]) await writeFile(join(hosts, `session-host-${pid}.json`), '{}');
+    }
+
     const result = await command('stop', ...(retire ? ['--retire'] : []));
 
     assert.equal(result.code, expectedCode, result.stdout + result.stderr);
@@ -737,6 +743,10 @@ for (const { name, running, retire, reply, expectedCode, expectedError, shutdown
     const outcome = JSON.parse(result.stdout);
     assert.equal(outcome.ok, expectedCode === 0);
     assert.equal(outcome.retired, retire ? expectedCode === 0 : undefined);
+    if (!retire) {
+      assert.match(outcome.status, new RegExp(`PID ${process.pid}\\).*--identity=${identity} --retire`, 's'),
+        'a plain stop names the live Session host it leaves, and how to end its Sessions');
+    }
     assert.equal(outcome.error, expectedError);
     assert.deepEqual(outcome.sessionResults, reply?.sessionResults);
     assert.deepEqual(downloads.map(existsSync), downloads.map(() => outcome.retired !== true),

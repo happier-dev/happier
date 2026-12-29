@@ -1,4 +1,4 @@
-import { mkdir } from 'node:fs/promises';
+import { glob, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { findExistingStackCredentialPath } from '../utils/auth/credentials_paths.mjs';
@@ -6,6 +6,7 @@ import { parseArgs } from '../utils/cli/args.mjs';
 import { printResult, wantsHelp } from '../utils/cli/cli.mjs';
 import { isTty, promptSelect, withRl } from '../utils/cli/wizard.mjs';
 import { getComponentDir, getRepoDir, resolveStackBaseDir, resolveStackEnvPath } from '../utils/paths/paths.mjs';
+import { isPidAlive } from '../utils/proc/pids.mjs';
 import { redactFailureDiagnostic, run } from '../utils/proc/proc.mjs';
 import { resolveServerUrls } from '../utils/server/urls.mjs';
 import { parseCliIdentityOrThrow, resolveCliHomeDirForIdentity } from '../utils/stack/cli_identities.mjs';
@@ -24,6 +25,19 @@ import { applyStackActiveServerScopeEnv } from '../utils/auth/stable_scope_id.mj
 import { loadDevTargetsConfig } from '../utils/dev_targets/config.mjs';
 import { resolveObservedDevTargetService } from '../utils/dev_targets/service_placement.mjs';
 import { runRemoteStackOperation } from './remote_stack_operation.mjs';
+
+/** A stopped computer's Sessions stay in its Session host, which records itself under the computer's home. */
+async function describeRunningSessionHosts({ cliHomeDir, stackName, identity }) {
+  const pids = [];
+  for await (const path of glob('servers/*/session-rpc/session-host-*.json', { cwd: cliHomeDir })) {
+    const pid = Number(/session-host-(\d+)\.json$/.exec(path)?.[1]);
+    if (isPidAlive(pid)) pids.push(pid);
+  }
+  if (pids.length === 0) return '';
+  const command = `hstack stack daemon ${stackName} stop --identity=${identity} --retire`;
+  return `The Session host is still running (PID ${pids.join(', ')}). It keeps this computer's Sessions for the next start.`
+    + (identity === 'default' ? '' : `\nTo end them too, run: ${command}`);
+}
 
 export async function resolveStackDaemonCommandContext({
   rootDir,
@@ -335,7 +349,9 @@ export async function runStackDaemonCommand({ rootDir, stackName, argv, json, em
           stackName,
           cliIdentity: identity,
         }).catch(() => '');
-        return { ok: true, action, cliIdentity: identity, cliHomeDir, status: status.trim() || null };
+        const sessionHosts = await describeRunningSessionHosts({ cliHomeDir, stackName, identity });
+        return { ok: true, action, cliIdentity: identity, cliHomeDir,
+          status: [status.trim(), sessionHosts].filter(Boolean).join('\n\n') || null };
       }
 
       const status = await daemonStatusSummary({
