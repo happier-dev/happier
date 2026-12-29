@@ -21,7 +21,7 @@ export function flattenLazyDirectoryTree(input: {
 
     // A capped listing signals incompleteness before its children fill the viewport.
     const metadata = input.directoryMetadataByPath.get(input.directoryPath);
-    if (metadata?.truncated && !metadata.nextContinuation) {
+    if (metadata?.truncated && !metadata.nextContinuation && !metadata.continuationError) {
         out.push({
             path: `${input.directoryPath}#truncated`,
             name: '',
@@ -87,7 +87,7 @@ export function flattenLazyDirectoryTree(input: {
         }
     }
 
-    if (metadata?.nextContinuation) {
+    if (metadata?.nextContinuation || metadata?.continuationError) {
         out.push({
             path: `${input.directoryPath}\u0000more`,
             name: '',

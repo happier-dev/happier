@@ -11,8 +11,8 @@ export type RepositoryDirectoryEntry = {
 };
 
 export type ListRepositoryDirectoryEntriesResult =
-    | { ok: true; entries: RepositoryDirectoryEntry[]; gitIgnoreAvailable?: boolean; truncated?: boolean; nextContinuation?: FilesystemDirectoryContinuation }
-    | { ok: false; error: string; errorCode?: Extract<WorkspaceListDirectoryResponse, { success: false }>['errorCode']; directoryMissing?: true };
+    | { ok: true; entries: RepositoryDirectoryEntry[]; gitIgnoreAvailable?: boolean; truncated?: boolean; nextContinuation?: FilesystemDirectoryContinuation; loadedThrough?: FilesystemDirectoryContinuation }
+    | { ok: false; error: string; errorCode?: Extract<WorkspaceListDirectoryResponse, { success: false }>['errorCode']; directoryMissing?: true; refreshPageFailed?: true };
 
 export function sortRepositoryDirectoryEntries(entries: RepositoryDirectoryEntry[]): RepositoryDirectoryEntry[] {
     return sortDirectoryEntries(entries);

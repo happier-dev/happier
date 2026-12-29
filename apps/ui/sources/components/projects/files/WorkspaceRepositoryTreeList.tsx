@@ -546,13 +546,13 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
 
     const renderRow = React.useCallback(({ node, showDivider }: FilesystemBrowserRowRenderInput) => {
         const rowState = rowRenderStateRef.current;
-        if (node.infoKind === 'more' && node.continuation && node.parentDirectoryPath !== undefined) {
+        if (node.infoKind === 'more' && (node.continuation || node.errorMessage) && node.parentDirectoryPath !== undefined) {
             const { parentDirectoryPath, continuation } = node;
             const onPress = () => {
                 if (node.errorMessage) {
                     void (parentDirectoryPath === (rowState.rootDirectoryPath ?? '')
                         ? rowState.retryRoot() : rowState.retryDirectory(parentDirectoryPath));
-                } else {
+                } else if (continuation) {
                     void rowState.loadMoreDirectory(parentDirectoryPath, continuation);
                 }
             };

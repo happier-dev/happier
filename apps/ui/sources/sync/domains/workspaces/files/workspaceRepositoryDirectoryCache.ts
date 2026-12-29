@@ -3,7 +3,13 @@ import type { RepositoryDirectoryEntry } from '@/sync/domains/input/repositoryDi
 import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { markMountedWorkspaceRepositoryDirectoriesChanged } from './workspaceRepositoryDirectoryRevision';
 
-type DirectoryCacheEntry = Readonly<{ entries: RepositoryDirectoryEntry[]; gitIgnoreAvailable?: boolean; truncated?: boolean; nextContinuation?: FilesystemDirectoryContinuation }>;
+type DirectoryCacheEntry = Readonly<{
+    entries: RepositoryDirectoryEntry[];
+    gitIgnoreAvailable?: boolean;
+    truncated?: boolean;
+    nextContinuation?: FilesystemDirectoryContinuation;
+    loadedThrough?: FilesystemDirectoryContinuation;
+}>;
 const directoryCache = new Map<string, DirectoryCacheEntry>();
 
 /** A workspace key names no Account: a tree read belongs to the Account that read it. */
@@ -39,9 +45,9 @@ export function getCachedWorkspaceRepositoryGitIgnoreAvailable(input: Readonly<{
 export function getCachedWorkspaceRepositoryDirectoryMetadata(input: Readonly<{
     workspaceCacheKey: string;
     directoryPath: string;
-}>): Pick<DirectoryCacheEntry, 'truncated' | 'nextContinuation'> | null {
+}>): Pick<DirectoryCacheEntry, 'truncated' | 'nextContinuation' | 'loadedThrough'> | null {
     const cached = directoryCache.get(cacheKey(input.workspaceCacheKey, input.directoryPath));
-    return cached ? { truncated: cached.truncated, nextContinuation: cached.nextContinuation } : null;
+    return cached ? { truncated: cached.truncated, nextContinuation: cached.nextContinuation, loadedThrough: cached.loadedThrough } : null;
 }
 
 export function setCachedWorkspaceRepositoryDirectoryEntries(input: Readonly<{
@@ -51,6 +57,7 @@ export function setCachedWorkspaceRepositoryDirectoryEntries(input: Readonly<{
     gitIgnoreAvailable?: boolean;
     truncated?: boolean;
     nextContinuation?: FilesystemDirectoryContinuation;
+    loadedThrough?: FilesystemDirectoryContinuation;
 }>): void {
     evictOnHomeAccountRetirement();
     const key = cacheKey(input.workspaceCacheKey, input.directoryPath);
@@ -66,7 +73,7 @@ export function setCachedWorkspaceRepositoryDirectoryEntries(input: Readonly<{
     }
     directoryCache.set(key, {
         entries: input.entries.slice(), gitIgnoreAvailable: input.gitIgnoreAvailable, truncated: input.truncated,
-        nextContinuation: input.nextContinuation,
+        nextContinuation: input.nextContinuation, loadedThrough: input.loadedThrough,
     });
 }
 

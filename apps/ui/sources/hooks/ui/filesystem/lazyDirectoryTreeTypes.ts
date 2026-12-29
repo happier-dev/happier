@@ -12,12 +12,13 @@ export type LazyDirectoryTreeEntry = Readonly<{
 export type LazyDirectoryTreeMetadata = Readonly<{
     truncated?: boolean;
     nextContinuation?: FilesystemDirectoryContinuation;
+    loadedThrough?: FilesystemDirectoryContinuation;
     continuationError?: string;
 }>;
 
 export type LazyDirectoryTreeLoadResult =
     | ({ ok: true; entries: LazyDirectoryTreeEntry[] } & LazyDirectoryTreeMetadata)
-    | { ok: false; error: string; errorCode?: string; directoryMissing?: true };
+    | { ok: false; error: string; errorCode?: string; directoryMissing?: true; refreshPageFailed?: true };
 
 export type LazyDirectoryTreeNode = Readonly<{
     path: string;

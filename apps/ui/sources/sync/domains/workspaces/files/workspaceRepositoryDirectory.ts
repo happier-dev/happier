@@ -1,4 +1,5 @@
-import type { FilesystemDirectoryContinuation } from '@happier-dev/protocol/actions/filesystemActionFamily';
+import { compareFilesystemDirectoryPositions, type FilesystemDirectoryContinuation } from '@happier-dev/protocol/actions/filesystemActionFamily';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 
 import { workspaceListDirectory } from '@/sync/ops/workspaceFileSystem/directoryBrowsing';
 import { workspaceFileSystemTargetFromScope } from '@/sync/ops/workspaceFileSystem/workspaceTarget';
@@ -10,7 +11,7 @@ import {
 } from '@/sync/domains/input/repositoryDirectoryEntries';
 import { warmInFlight, type WarmInFlightRequest } from '@/sync/domains/input/warmInFlight';
 import { tryBuildWorkspaceCacheKey, type WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
-import { markWorkspaceRepositoryDirectoryChanged } from './workspaceRepositoryDirectoryRevision';
+import { getWorkspaceRepositoryDirectoryRevision, markWorkspaceRepositoryDirectoryChanged } from './workspaceRepositoryDirectoryRevision';
 import {
     clearWorkspaceRepositoryDirectoryCacheEntries,
     getCachedWorkspaceRepositoryDirectoryEntries,
@@ -52,7 +53,11 @@ export function clearCachedWorkspaceRepositoryDirectoryEntries(input: Readonly<{
     clearWorkspaceRepositoryDirectoryCacheEntries(input);
     if (directoryPath != null) {
         const key = getCacheKey(input.workspaceCacheKey, directoryPath);
-        workspaceRepositoryDirectoryWarmInFlight.delete(key);
+        for (const inFlightKey of workspaceRepositoryDirectoryWarmInFlight.keys()) {
+            if (inFlightKey === key || inFlightKey.startsWith(`${key}\u0000`)) {
+                workspaceRepositoryDirectoryWarmInFlight.delete(inFlightKey);
+            }
+        }
         markWorkspaceRepositoryDirectoryChanged(input.workspaceCacheKey, { directoryPath });
         return;
     }
@@ -105,11 +110,13 @@ export async function listWorkspaceRepositoryDirectoryEntries(input: Readonly<{
     directoryPath: string;
     signal?: AbortSignal;
     continuation?: FilesystemDirectoryContinuation;
+    loadedThrough?: FilesystemDirectoryContinuation;
 }>): Promise<ListRepositoryDirectoryEntriesResult> {
     const workspaceCacheKey = tryBuildWorkspaceCacheKey(input.scope);
     if (!workspaceCacheKey) return { ok: false, error: 'unknown_error' };
     if (input.continuation) return fetchWorkspaceRepositoryDirectoryEntries({ ...input, workspaceCacheKey });
-    const key = getCacheKey(workspaceCacheKey, input.directoryPath);
+    const directoryKey = getCacheKey(workspaceCacheKey, input.directoryPath);
+    const key = input.loadedThrough ? `${directoryKey}\u0000${JSON.stringify(input.loadedThrough)}` : directoryKey;
     return await warmInFlight(workspaceRepositoryDirectoryWarmInFlight, key, signal => (
         fetchWorkspaceRepositoryDirectoryEntries({ ...input, workspaceCacheKey, signal })
     ), input.signal);
@@ -121,57 +128,80 @@ async function fetchWorkspaceRepositoryDirectoryEntries(input: Readonly<{
     directoryPath: string;
     signal?: AbortSignal;
     continuation?: FilesystemDirectoryContinuation;
+    loadedThrough?: FilesystemDirectoryContinuation;
 }>): Promise<ListRepositoryDirectoryEntriesResult> {
     const { workspaceCacheKey } = input;
+    const revision = getWorkspaceRepositoryDirectoryRevision(workspaceCacheKey);
+    const isCurrent = () => revision === getWorkspaceRepositoryDirectoryRevision(workspaceCacheKey);
 
     const departures = captureDirectoryReadDepartures(input.scope.serverId);
-    const response = await workspaceListDirectory(workspaceFileSystemTargetFromScope(input.scope), input.directoryPath,
-        { signal: input.signal, includeGitIgnore: true, continuation: input.continuation ?? null });
-    input.signal?.throwIfAborted();
-    if (departures !== readHomeAccountDepartures(input.scope.serverId)) return { ok: false, error: 'unknown_error' };
-    if (!response.success) {
-        const directoryMissing = response.errorCode === 'ENOENT' || response.errorCode === 'ENOTDIR';
-        if (directoryMissing) {
-            clearWorkspaceRepositoryDirectoryCacheEntries({ workspaceCacheKey, directoryPath: input.directoryPath });
-        }
-        return {
-            ok: false, error: response.error || 'unknown_error',
-            ...(response.errorCode ? { errorCode: response.errorCode } : {}),
-            ...(directoryMissing ? { directoryMissing: true } : {}),
-        };
-    }
-
+    const target = workspaceFileSystemTargetFromScope(input.scope);
     const entries: RepositoryDirectoryEntry[] = [];
-    for (const entry of response.entries) {
-        if (!entry || typeof entry.name !== 'string') continue;
-        const name = entry.name;
-        if (!name) continue;
-        if (entry.type !== 'file' && entry.type !== 'directory') continue;
-        const sizeBytes = typeof entry.size === 'number' && Number.isFinite(entry.size) && entry.size >= 0
-            ? Math.floor(entry.size)
-            : undefined;
-        const modifiedMs = typeof entry.modified === 'number' && Number.isFinite(entry.modified)
-            ? Math.floor(entry.modified)
-            : undefined;
-        entries.push({ name, type: entry.type, sizeBytes, modifiedMs,
-            ...(response.gitIgnoreAvailable === true && typeof entry.gitIgnored === 'boolean' ? { gitIgnored: entry.gitIgnored } : {}),
-        });
-    }
-
-    const cacheAddress = { workspaceCacheKey, directoryPath: input.directoryPath };
-    let listing = response.nextContinuation ? entries : sortRepositoryDirectoryEntries(entries);
-    if (input.continuation) {
-        const previous = getCachedWorkspaceRepositoryDirectoryMetadata(cacheAddress)?.nextContinuation;
-        if (previous?.type !== input.continuation.type || previous.name !== input.continuation.name) {
-            // A refresh in another view may have replaced the listing during this read.
-            return { ok: false, error: 'The directory listing changed. Refresh Files to continue.' };
+    let cursor = input.continuation;
+    let readMoreThanOnePage = false;
+    while (true) {
+        const response = await workspaceListDirectory(target, input.directoryPath,
+            { signal: input.signal, includeGitIgnore: true, continuation: cursor ?? null });
+        input.signal?.throwIfAborted();
+        if (departures !== readHomeAccountDepartures(input.scope.serverId)) return { ok: false, error: 'unknown_error' };
+        if (!response.success) {
+            const directoryMissing = response.errorCode === 'ENOENT' || response.errorCode === 'ENOTDIR';
+            if (directoryMissing && isCurrent()) {
+                clearWorkspaceRepositoryDirectoryCacheEntries({ workspaceCacheKey, directoryPath: input.directoryPath });
+            }
+            return {
+                ok: false, error: response.error || 'unknown_error',
+                ...(response.errorCode ? { errorCode: response.errorCode } : {}),
+                ...(directoryMissing ? { directoryMissing: true } : {}),
+                ...(readMoreThanOnePage ? { refreshPageFailed: true } : {}),
+            };
         }
-        const accumulated = getCachedWorkspaceRepositoryDirectoryEntries(cacheAddress) ?? [];
-        const seen = new Set(accumulated.map(entry => entry.name));
-        listing = [...accumulated, ...entries.filter(entry => !seen.has(entry.name))];
+
+        for (const entry of response.entries) {
+            if (!entry || typeof entry.name !== 'string') continue;
+            const name = entry.name;
+            if (!name) continue;
+            if (entry.type !== 'file' && entry.type !== 'directory') continue;
+            const sizeBytes = typeof entry.size === 'number' && Number.isFinite(entry.size) && entry.size >= 0
+                ? Math.floor(entry.size)
+                : undefined;
+            const modifiedMs = typeof entry.modified === 'number' && Number.isFinite(entry.modified)
+                ? Math.floor(entry.modified)
+                : undefined;
+            entries.push({ name, type: entry.type, sizeBytes, modifiedMs,
+                ...(response.gitIgnoreAvailable === true && typeof entry.gitIgnored === 'boolean' ? { gitIgnored: entry.gitIgnored } : {}),
+            });
+        }
+
+        const next = response.nextContinuation;
+        if (input.loadedThrough && !next && response.truncated) {
+            return { ok: false, error: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, refreshPageFailed: true };
+        }
+        if (next && cursor && compareFilesystemDirectoryPositions(next, cursor) <= 0) {
+            return { ok: false, error: 'invalid_action_output', ...(readMoreThanOnePage ? { refreshPageFailed: true } : {}) };
+        }
+        if (next && input.loadedThrough && !input.continuation && compareFilesystemDirectoryPositions(next, input.loadedThrough) < 0) {
+            cursor = next;
+            readMoreThanOnePage = true;
+            continue;
+        }
+
+        const cacheAddress = { workspaceCacheKey, directoryPath: input.directoryPath };
+        let listing = (next || cursor) ? entries : sortRepositoryDirectoryEntries(entries);
+        if (input.continuation) {
+            const previous = getCachedWorkspaceRepositoryDirectoryMetadata(cacheAddress)?.nextContinuation;
+            if (previous?.type !== input.continuation.type || previous.name !== input.continuation.name) {
+                // A refresh in another view may have replaced the listing during this read.
+                return { ok: false, error: 'The directory listing changed. Refresh Files to continue.' };
+            }
+            const accumulated = getCachedWorkspaceRepositoryDirectoryEntries(cacheAddress) ?? [];
+            const seen = new Set(accumulated.map(entry => entry.name));
+            listing = [...accumulated, ...entries.filter(entry => !seen.has(entry.name))];
+        }
+        const last = input.continuation || readMoreThanOnePage ? listing.at(-1) : undefined;
+        const result = { ok: true as const, entries: listing, gitIgnoreAvailable: response.gitIgnoreAvailable === true,
+            truncated: response.truncated, nextContinuation: next, loadedThrough: last && { type: last.type, name: last.name } };
+        if (isCurrent()) setCachedWorkspaceRepositoryDirectoryEntries({ ...cacheAddress, ...result });
+        return result;
     }
-    const result = { ok: true as const, entries: listing, gitIgnoreAvailable: response.gitIgnoreAvailable === true,
-        truncated: response.truncated, nextContinuation: response.nextContinuation };
-    setCachedWorkspaceRepositoryDirectoryEntries({ ...cacheAddress, ...result });
-    return result;
 }

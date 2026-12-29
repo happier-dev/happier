@@ -58,6 +58,16 @@ const FilesystemDirectoryContinuationSchema = lazyZodSchema(() => z.strictObject
 }));
 export type FilesystemDirectoryContinuation = ReturnType<typeof FilesystemDirectoryContinuationSchema.parse>;
 
+const compareDirectoryNames = new Intl.Collator('en', { sensitivity: 'base' }).compare;
+
+export function compareFilesystemDirectoryPositions(left: FilesystemDirectoryContinuation, right: FilesystemDirectoryContinuation): number {
+  const folderFirst = Number(right.type === 'directory') - Number(left.type === 'directory');
+  if (folderFirst) return folderFirst;
+  const byName = compareDirectoryNames(left.name.normalize('NFKC'), right.name.normalize('NFKC'));
+  // Distinct filenames can collate equally. The raw name gives the cursor a strict position.
+  return byName || (left.name < right.name ? -1 : Number(left.name > right.name));
+}
+
 export const FilesystemDirectoryEntrySchema = lazyZodSchema(() => z.strictObject({
   name: z.string(), type: filesystemDirectoryEntryType(), size: z.optional(z.number()),
   modified: z.optional(z.number()), gitIgnored: z.optional(z.boolean()),
