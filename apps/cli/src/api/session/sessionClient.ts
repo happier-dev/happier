@@ -668,6 +668,7 @@ export type ApiSessionClientOptions = Readonly<{
     localMachineId?: string | null;
     initialRegisteredSessionStateFieldMutations?: readonly RegisteredSessionStateFieldMutationV1[];
     durableMutationDeliveryInitiallyActive?: boolean;
+    sessionBirth?: Readonly<{ ready: Promise<boolean>; cancel: () => void }>;
     /** Exact destination Session update/reconnect hint for the shared host Follow reconciler; names this Session. */
     onSessionFollowInvalidated?: (sessionId: string, workflowOriginMayHaveChanged?: boolean) => void;
     /** Publishes Runner wake support only for the lifetime of the installed Session receiver. */
@@ -713,6 +714,7 @@ export class ApiSessionClient extends EventEmitter {
     private readonly machineAdmissionTransport: ApiSessionClientOptions['machineAdmissionTransport'];
     private readonly runtimePrincipalCredentials: ApiSessionClientOptions['runtimePrincipalCredentials'];
     private readonly localMachineId: ApiSessionClientOptions['localMachineId'];
+    private readonly sessionBirth: ApiSessionClientOptions['sessionBirth'];
     private readonly readServerFeaturesSnapshot: () => CliServerFeaturesSnapshot | undefined;
     private readonly readInjectedOwnerCredentials: (() => Promise<StoredCredentials | null>) | null;
     private mcpRequestAuth: import('@/mcp/runtime/mcpRequestAuth').McpRequestAuthPort | undefined;
@@ -1482,6 +1484,7 @@ export class ApiSessionClient extends EventEmitter {
             this.machineAdmissionTransport = options.machineAdmissionTransport;
             this.runtimePrincipalCredentials = options.runtimePrincipalCredentials;
             this.localMachineId = options.localMachineId;
+            this.sessionBirth = options.sessionBirth;
 	        this.serverBinding = Object.freeze({
                 serverId: options.transport.serverId,
                 serverUrl: options.transport.serverUrl,
@@ -2543,6 +2546,7 @@ export class ApiSessionClient extends EventEmitter {
             transport: options.transport,
             sessionId: this.sessionId,
             localMachineId: options.localMachineId,
+            sessionBirthReady: options.sessionBirth?.ready,
             userScopedAccountUpdates: this.hasOwnerMetadataAuthority(),
             getMetadataSnapshot: () => this.metadata,
             setSessionSocket: (socket) => {
@@ -6504,6 +6508,7 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     async endSessionAndClose(): Promise<void> {
+        this.sessionBirth?.cancel();
         if (this.endSessionAndClosePromise) {
             await this.endSessionAndClosePromise;
             return;
@@ -6578,6 +6583,7 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     async close() {
+        this.sessionBirth?.cancel();
         this.releaseProtectedSessionSettings?.();
         this.releaseProtectedSessionSettings = undefined;
         this.usageLimitRecoveryRuntime.dispose();

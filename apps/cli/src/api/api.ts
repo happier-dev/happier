@@ -372,6 +372,32 @@ async function readStartAttachmentRequester(sessionId: string, homeServerIdentit
     requester: { serverId: person.serverId, accountId: person.accountId, machineId: person.machineId, installationId: installation.installationId } } };
 }
 
+type SessionCreationOptions = import('@happier-dev/protocol').SessionCreateOriginFieldsV1 & {
+    tag: string,
+    metadata: SessionMetadata,
+    state: AgentState | null,
+    organizationPlacement?: import('@happier-dev/protocol').SessionOrganizationPlacementV1,
+    initialAccess?: import('@happier-dev/protocol').SessionInitialAccessDraftV1,
+    initialTriggers?: readonly import('@happier-dev/protocol').SessionInitialTriggerAdmissionV1[],
+    preparedFinalSessionId?: string,
+    manager?: import('@happier-dev/protocol').SessionManagerV1,
+    primaryTeamId?: string | null,
+    teamCredentialBindings?: import('@happier-dev/protocol/teams').SessionTeamCredentialBindingIntentListV1,
+    /** The Agent's own computer keeps the messages; the Home stores none. */
+    currentStorageState?: 'machine_only',
+    /** A daemon launch can consume the authenticated fresh-only attach projection. */
+    requestLaunchWitness?: boolean,
+    initialProjectKey?: string | null,
+    /** The admitted Action's creation token and, for Action-child births, its body-proof signer. */
+    creationAuthorization?: import('@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1').SessionCreationAuthorizationV1,
+    /** Machine chosen by admitted requester custody for the daemon's installation proof. */
+    localBirthMachineId?: string,
+    signal?: AbortSignal,
+};
+
+type PendingSessionBirthObservation = Required<Pick<Parameters<typeof resolveSessionCreateEncryptionMode>[0],
+  'acceptedOfflineAccountMode' | 'accountEncryptionCurrentness' | 'serverFeaturesSnapshot'>>;
+
 export class ApiClient {
 
   static async create(credential: StoredCredentials) {
@@ -642,28 +668,27 @@ export class ApiClient {
    * accepts the canonical protocol metadata shape because a pre-committed
    * Session may not have runtime-owned workspace identity until attach.
    */
-  async getOrCreateSession(opts: import('@happier-dev/protocol').SessionCreateOriginFieldsV1 & {
-    tag: string,
-    metadata: SessionMetadata,
-    state: AgentState | null,
-    organizationPlacement?: import('@happier-dev/protocol').SessionOrganizationPlacementV1,
-    initialAccess?: import('@happier-dev/protocol').SessionInitialAccessDraftV1,
-    initialTriggers?: readonly import('@happier-dev/protocol').SessionInitialTriggerAdmissionV1[],
-    preparedFinalSessionId?: string,
-    manager?: import('@happier-dev/protocol').SessionManagerV1,
-    primaryTeamId?: string | null,
-    teamCredentialBindings?: import('@happier-dev/protocol/teams').SessionTeamCredentialBindingIntentListV1,
-    /** The Agent's own computer keeps the messages; the Home stores none. */
-    currentStorageState?: 'machine_only',
-    /** A daemon launch can consume the authenticated fresh-only attach projection. */
-    requestLaunchWitness?: boolean,
-    initialProjectKey?: string | null,
-    /** The admitted Action's creation token and, for Action-child births, its body-proof signer. */
-    creationAuthorization?: import('@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1').SessionCreationAuthorizationV1,
-    /** Machine chosen by admitted requester custody for the daemon's installation proof. */
-    localBirthMachineId?: string,
-    signal?: AbortSignal,
-  }, olderFormatRefusal?: OlderSessionFormatRefusal): Promise<SessionCreateOrLoadResult | null> {
+  async getOrCreateSession(opts: SessionCreationOptions, olderFormatRefusal?: OlderSessionFormatRefusal): Promise<SessionCreateOrLoadResult | null> {
+    return await (await this.prepareSessionCreation(opts, olderFormatRefusal)).submit(opts.signal);
+  }
+
+  async preparePendingSessionCreation(
+    opts: SessionCreationOptions,
+    accepted: PendingSessionBirthObservation,
+  ): Promise<Readonly<{
+    sessionId: string;
+    attachPayload: import('@/agent/runtime/sessionAttachPayload').SessionAttachFilePayload;
+    submit(signal: AbortSignal): Promise<SessionCreateOrLoadResult | null>;
+  }>> {
+    const prepared = await this.prepareSessionCreation(opts, undefined, accepted);
+    return { ...prepared.openPreparedSession(), submit: prepared.submit };
+  }
+
+  private async prepareSessionCreation(
+    opts: SessionCreationOptions,
+    olderFormatRefusal?: OlderSessionFormatRefusal,
+    acceptedOffline?: PendingSessionBirthObservation,
+  ) {
     const environment = sessionProcessEnvironment();
     opts.signal?.throwIfAborted();
     const correspondence = SessionCreationCorrespondenceV1ReadSchema.safeParse(opts.metadata.sessionCreationCorrespondenceV1);
@@ -745,6 +770,7 @@ export class ApiClient {
     const encryptionModeResolution = await resolveSessionCreateEncryptionMode({
       credentials: this.credential,
       serverBaseUrl,
+      ...acceptedOffline,
       ...(opts.signal ? { signal: opts.signal } : {}),
     });
     if (encryptionModeResolution.status === 'currentness_unavailable') {
@@ -752,7 +778,7 @@ export class ApiClient {
       // Keep the stable authentication contract, but do not erase the phase of
       // an unavailable observation or turn it into proof that the Home is offline.
       const status = readHttpStatus(error.cause ?? error);
-      if (status === 401 || status === 403) return settleGetOrCreateSessionFailure(error.cause ?? error);
+      if (status === 401 || status === 403) settleGetOrCreateSessionFailure(error.cause ?? error);
       throw error;
     }
     const {
@@ -765,7 +791,7 @@ export class ApiClient {
     const initialAccessCreateFields = buildSessionInitialAccessCreateFields(opts, serverFeaturesSnapshot);
     const creationMetadata = addSessionInitialAccessShareStatement(opts.metadata, initialAccessCreateFields, desiredSessionEncryptionMode);
     const preparedFinalSessionId = opts.preparedFinalSessionId
-      ?? (desiredSessionEncryptionMode === 'e2ee' ? randomUUID() : undefined);
+      ?? (acceptedOffline || desiredSessionEncryptionMode === 'e2ee' ? randomUUID() : undefined);
     const requesterEncryption = this.credential.encryption;
     // The requester runtime supplies this Machine only after own-Account custody is admitted.
     const usesRequesterAccountRoot = opts.localBirthMachineId !== undefined
@@ -825,220 +851,322 @@ export class ApiClient {
       ...(opts.signal ? { signal: opts.signal } : {}),
     });
 
-    const resolvePositiveIntEnv = (raw: string | undefined, fallback: number, bounds: { min: number; max: number }): number => {
-      const value = (raw ?? '').trim();
-      if (!value) return fallback;
-      const parsed = Number.parseInt(value, 10);
-      if (!Number.isFinite(parsed)) return fallback;
-      return Math.min(bounds.max, Math.max(bounds.min, Math.trunc(parsed)));
-    };
-
-    const retryMaxAttempts = resolvePositiveIntEnv(environment.HAPPIER_API_CREATE_SESSION_RETRY_MAX_ATTEMPTS, 10, { min: 1, max: 50 });
-    const retryBaseDelayMs = resolvePositiveIntEnv(environment.HAPPIER_API_CREATE_SESSION_RETRY_BASE_DELAY_MS, 250, { min: 0, max: 30_000 });
-    const retryMaxDelayMs = resolvePositiveIntEnv(environment.HAPPIER_API_CREATE_SESSION_RETRY_MAX_DELAY_MS, 2_000, { min: 0, max: 30_000 });
-
-    const sleep = async (ms: number): Promise<void> => {
-      if (ms <= 0) return;
-      await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => {
-          opts.signal?.removeEventListener('abort', onAbort);
-          resolve();
-        }, ms);
-        const onAbort = () => {
-          clearTimeout(timer);
-          reject(opts.signal?.reason ?? new Error('Session creation cancelled'));
-        };
-        if (opts.signal?.aborted) {
-          onAbort();
-          return;
-        }
-        opts.signal?.addEventListener('abort', onAbort, { once: true });
-      });
-    };
-
-    const e2eCreateSessionDelayMs = resolvePositiveIntEnv(
-      environment.HAPPIER_E2E_DELAY_CREATE_SESSION_MS,
-      0,
-      { min: 0, max: 30_000 },
-    );
-    if (e2eCreateSessionDelayMs > 0) {
-      await sleep(e2eCreateSessionDelayMs);
-    }
-
-    // The same creation tag reconciles a lost receipt as well as transient 5xx.
-    // A later failed attempt cannot prove that an earlier ambiguous birth rolled back.
-    let unresolvedCreationError: Error | null = null;
-    let awaitedOwnKeyConfirmation = false;
-    for (let attempt = 1; attempt <= retryMaxAttempts; attempt += 1) {
-      if (opts.signal?.aborted && unresolvedCreationError) throw unresolvedCreationError;
-      opts.signal?.throwIfAborted();
-      let preparingSessionAccess = false;
-      try {
-        const { ownerMetadataValue: submittedOwnerMetadata, ...metadataEnvelopeFields } = desiredSessionEncryptionMode === 'plain'
-          ? buildSessionMetadataEnvelopeFields({
-              credentials: resourceCredentials,
-              accountEncryptionMode: accountEncryptionCurrentness.mode,
-              writePolicy: accountWritePolicy,
-              metadata: creationMetadata,
-              agentState: opts.state,
-              storedContentMode: 'plain',
-            })
-          : (() => {
-              if (!encryptionContext) {
-                throw new Error('Session encryption context is unavailable');
-              }
-              return buildSessionMetadataEnvelopeFields({
-                credentials: resourceCredentials,
-                accountEncryptionMode: accountEncryptionCurrentness.mode,
-                writePolicy: accountWritePolicy,
-                metadata: creationMetadata,
-                agentState: opts.state,
-                preparedFinalSessionId,
-                storedContentMode: 'e2ee',
-                encryptionKey: encryptionContext.encryptionKey,
-                encryptionVariant: encryptionContext.encryptionVariant,
-              });
-            })();
-
-        const response = await postSessionCreationRequest<CreateSessionResponse>({
-          serverUrl: serverBaseUrl,
-          token: this.credential.token,
-          ...((!recipe?.managedCreation || ownerRecipientFingerprint !== undefined) && localBirthMachineId && 'sharedMetadata' in metadataEnvelopeFields
-            ? { localBirthMachineId } : {}),
-          ...(launchInstallationId && localBirthMachineId ? { launchMachineId: localBirthMachineId, launchInstallationId } : {}),
-          ...('sharedMetadata' in metadataEnvelopeFields && typeof creationMetadata.profileId === 'string'
-            ? { launchProfileId: creationMetadata.profileId } : {}),
-          body: {
-            tag: opts.tag,
-            ...(recipe?.recordAssociationKey === undefined ? {} : { recordAssociationKey: recipe.recordAssociationKey }),
-            ...pickSessionCreateOriginFields(opts),
-            ...(managedCreation ? { managedCreation } : {}),
-            ...(opts.manager !== undefined ? { manager: opts.manager } : {}),
-            ...(opts.currentStorageState ? { currentStorageState: opts.currentStorageState } : {}),
-            ...materializedInitialAccessCreateFields,
-            ...(opts.initialTriggers !== undefined ? { initialTriggers: opts.initialTriggers } : {}),
-            ...(preparedFinalSessionId !== undefined ? { preparedFinalSessionId } : {}),
-            ...metadataEnvelopeFields,
-            dataEncryptionKey: submittedDataEncryptionKey,
-            ...(ownerRecipientFingerprint !== undefined
-              ? { ownerRecipientContentPublicKeyFingerprint: ownerRecipientFingerprint } : {}),
-            ...(serverSupportsFeatureSnapshot ? { encryptionMode: desiredSessionEncryptionMode } : {}),
-            ...(opts.organizationPlacement ? { organizationPlacement: opts.organizationPlacement } : {}),
-            ...(opts.teamCredentialBindings !== undefined ? { teamCredentialBindings: opts.teamCredentialBindings } : {}),
-          },
-          ...(opts.requestLaunchWitness ? { requestLaunchWitness: true } : {}),
-          ...('sharedMetadata' in metadataEnvelopeFields && opts.initialProjectKey !== undefined
-            ? { initialProjectKey: opts.initialProjectKey } : {}),
-          ...(opts.creationAuthorization ? { creationAuthorizationToken: opts.creationAuthorization.token } : {}),
-          ...(opts.creationAuthorization?.prepareRequestProof
-            ? { prepareCreationAuthorizationProof: opts.creationAuthorization.prepareRequestProof } : {}),
-          ...(opts.signal ? { signal: opts.signal } : {}),
-        });
-
-        logger.debug(`Session created/loaded: ${response.data.session.id} (tag: ${opts.tag})`)
-        const raw = response.data.session;
-        const sessionEncryptionMode = admitSessionCreateReceiptMode(
-          raw, desiredSessionEncryptionMode, response.data.created === false,
-        );
-        assertSessionEncryptionModeAllowedByEffectiveClientRequirement(sessionEncryptionMode);
-        const manager = SessionManagerV1Schema.safeParse(raw.manager);
-        const origin = SessionAwarenessOriginV1Schema.safeParse(raw.origin);
-        const parsedOrganizationPlacement = SessionOrganizationPlacementV1Schema.safeParse(
-          response.data.organizationPlacement,
-        );
-        const sessionCreationOutcome = typeof response.data.created === 'boolean'
-          && parsedOrganizationPlacement.success
-          ? {
-              disposition: response.data.created ? 'created' as const : 'rejoined' as const,
-              organizationPlacement: parsedOrganizationPlacement.data,
-            }
-          : undefined;
-        let launchWitness: SessionCreateOrLoadResult['launchWitness'];
-        if (opts.requestLaunchWitness && sessionCreationOutcome?.disposition === 'created'
-          && response.data.launchWitness !== undefined) {
-          const { accountEncryptionMode, acceptedTeamCredentialBinding, pendingExecutionRunIds, projectKey } =
-            SessionBirthLaunchWitnessV1Schema.parse(response.data.launchWitness);
-          launchWitness = {
-            accountEncryptionMode,
-            ownerReadAuthority: { serverHttpBaseUrl: serverBaseUrl, tokenHash: hashCommittedLaunchBearer(this.credential.token) },
-            ...(accountEncryptionCurrentness.mode === accountEncryptionMode ? { accountEncryptionCurrentness } : {}),
-            rawSession: V2SessionRecordSchema.parse({ ...raw, acceptedTeamCredentialBinding, pendingExecutionRunIds, projectKey }),
-          };
-        }
-        const machineAccessBindingCommittedFor = response.data.created === true
-          && typeof response.data.machineAccessBindingCommittedFor === 'string'
-          ? response.data.machineAccessBindingCommittedFor : undefined;
-        const ensureLocalMachineAccess = async () => {
-          if (!this.localMachineId || machineAccessBindingCommittedFor === this.localMachineId) return;
-          // Machine admission may begin as soon as creation settles. The
-          // Session socket also ensures this binding, but can connect later.
-          preparingSessionAccess = true;
-          await ensureSessionMachineAccessKeyBinding({
-            serverUrl: serverBaseUrl,
-            token: this.credential.token,
-            sessionId: raw.id,
-            machineId: this.localMachineId,
-            sessionCreatedByCaller: response.data.created === true,
+    const { ownerMetadataValue: submittedOwnerMetadata, ...metadataEnvelopeFields } = desiredSessionEncryptionMode === 'plain'
+      ? buildSessionMetadataEnvelopeFields({
+          credentials: resourceCredentials,
+          accountEncryptionMode: accountEncryptionCurrentness.mode,
+          writePolicy: accountWritePolicy,
+          metadata: creationMetadata,
+          agentState: opts.state,
+          storedContentMode: 'plain',
+        })
+      : (() => {
+          if (!encryptionContext) {
+            throw new Error('Session encryption context is unavailable');
+          }
+          return buildSessionMetadataEnvelopeFields({
+            credentials: resourceCredentials,
+            accountEncryptionMode: accountEncryptionCurrentness.mode,
+            writePolicy: accountWritePolicy,
+            metadata: creationMetadata,
+            agentState: opts.state,
+            preparedFinalSessionId,
+            storedContentMode: 'e2ee',
+            encryptionKey: encryptionContext.encryptionKey,
+            encryptionVariant: encryptionContext.encryptionVariant,
           });
-          preparingSessionAccess = false;
-        };
+        })();
 
-        const metadataLayoutVersion = readSessionMetadataLayoutVersion(raw.metadataLayoutVersion);
-        const rawOwnerMetadata = raw.ownerMetadata;
-        const parsedOwnerMetadataEnvelope =
-          StoredSessionOwnerMetadataEnvelopeV1Schema.safeParse(
-            rawOwnerMetadata,
-          );
-        const resolveReturnedMetadata = (decodedMetadata: unknown): Readonly<{
-          metadata: Metadata;
-          ownerMetadata: SessionOwnerMetadataV1 | null;
-        }> => {
-          const metadata = tryReadApiSessionMetadataForLayout(
-            decodedMetadata,
-            metadataLayoutVersion,
-          );
-          if (!metadata) {
-            throw new Error('Session metadata does not match its declared privacy layout');
-          }
-          if (metadataLayoutVersion !== SESSION_METADATA_LAYOUT_VERSION_V1) {
-            return { metadata, ownerMetadata: null };
-          }
-          // The authenticated Home accepted the ciphertext this operation just
-          // sealed. Rejoins and changed envelopes must open the returned owner data.
-          const submittedEnvelope = metadataEnvelopeFields.ownerMetadata;
-          const returnedEnvelope = parsedOwnerMetadataEnvelope.success ? parsedOwnerMetadataEnvelope.data : null;
-          const ownerMetadata = response.data.created === true
-            && submittedEnvelope.t === 'encrypted'
-            && returnedEnvelope?.t === 'encrypted'
-            && returnedEnvelope.c === submittedEnvelope.c
-            ? submittedOwnerMetadata
-            : tryDecryptSessionOwnerMetadata({
-                credentials: resourceCredentials,
-                accountEncryptionMode: accountEncryptionCurrentness.mode,
-                rawSession: { metadataLayoutVersion: raw.metadataLayoutVersion, ownerMetadata: rawOwnerMetadata },
-              });
-          if (!ownerMetadata) {
-            throw new SessionMetadataPrivacyUpgradeRequiredError([]);
-          }
-          return {
-            metadata: projectSessionOwnerCompatibilityViewV1({
-              sharedMetadata: StoredSessionSharedMetadataV1Schema.parse(decodedMetadata),
-              ownerMetadata,
-            }) as Metadata,
-            ownerMetadata,
+    const request: Parameters<typeof postSessionCreationRequest<CreateSessionResponse>>[0] = {
+      serverUrl: serverBaseUrl,
+      token: this.credential.token,
+      ...((!recipe?.managedCreation || ownerRecipientFingerprint !== undefined) && localBirthMachineId && 'sharedMetadata' in metadataEnvelopeFields
+        ? { localBirthMachineId } : {}),
+      ...(launchInstallationId && localBirthMachineId ? { launchMachineId: localBirthMachineId, launchInstallationId } : {}),
+      ...('sharedMetadata' in metadataEnvelopeFields && typeof creationMetadata.profileId === 'string'
+        ? { launchProfileId: creationMetadata.profileId } : {}),
+      body: {
+        tag: opts.tag,
+        ...(recipe?.recordAssociationKey === undefined ? {} : { recordAssociationKey: recipe.recordAssociationKey }),
+        ...pickSessionCreateOriginFields(opts),
+        ...(managedCreation ? { managedCreation } : {}),
+        ...(opts.manager !== undefined ? { manager: opts.manager } : {}),
+        ...(opts.currentStorageState ? { currentStorageState: opts.currentStorageState } : {}),
+        ...materializedInitialAccessCreateFields,
+        ...(opts.initialTriggers !== undefined ? { initialTriggers: opts.initialTriggers } : {}),
+        ...(preparedFinalSessionId !== undefined ? { preparedFinalSessionId } : {}),
+        ...metadataEnvelopeFields,
+        dataEncryptionKey: submittedDataEncryptionKey,
+        ...(ownerRecipientFingerprint !== undefined
+          ? { ownerRecipientContentPublicKeyFingerprint: ownerRecipientFingerprint } : {}),
+        ...(serverSupportsFeatureSnapshot ? { encryptionMode: desiredSessionEncryptionMode } : {}),
+        ...(opts.organizationPlacement ? { organizationPlacement: opts.organizationPlacement } : {}),
+        ...(opts.teamCredentialBindings !== undefined ? { teamCredentialBindings: opts.teamCredentialBindings } : {}),
+      },
+      ...(opts.requestLaunchWitness ? { requestLaunchWitness: true } : {}),
+      ...('sharedMetadata' in metadataEnvelopeFields && opts.initialProjectKey !== undefined
+        ? { initialProjectKey: opts.initialProjectKey } : {}),
+      ...(opts.creationAuthorization ? { creationAuthorizationToken: opts.creationAuthorization.token } : {}),
+      ...(opts.creationAuthorization?.prepareRequestProof
+        ? { prepareCreationAuthorizationProof: opts.creationAuthorization.prepareRequestProof } : {}),
+    };
+
+    const openPreparedSession = (): Readonly<{
+      sessionId: string;
+      attachPayload: import('@/agent/runtime/sessionAttachPayload').SessionAttachFilePayload;
+    }> => {
+      if (!preparedFinalSessionId) throw new Error('Pending Session birth requires a final Session id');
+      const metadata = encryptionContext
+        ? decrypt(encryptionContext.encryptionKey, encryptionContext.encryptionVariant,
+            decodeBase64(metadataEnvelopeFields.sharedMetadata.ciphertext))
+        : JSON.parse(metadataEnvelopeFields.sharedMetadata.ciphertext);
+      const snapshot = {
+        metadata: StoredSessionSharedMetadataV1Schema.parse(metadata),
+        metadataVersion: 0,
+        metadataLayoutVersion: metadataEnvelopeFields.metadataLayoutVersion,
+        ownerMetadata: submittedOwnerMetadata,
+        ownerMetadataEnvelope: metadataEnvelopeFields.ownerMetadata,
+        agentState: opts.state,
+        agentStateVersion: 0,
+      };
+      return {
+        sessionId: preparedFinalSessionId,
+        attachPayload: encryptionContext
+          ? { v: 2, snapshot, encryptionMode: 'e2ee', encryptionKeyBase64: encodeBase64(encryptionContext.encryptionKey),
+              encryptionVariant: encryptionContext.encryptionVariant }
+          : { v: 2, snapshot, encryptionMode: 'plain' },
+      };
+    };
+
+    const submit = async (signal?: AbortSignal): Promise<SessionCreateOrLoadResult | null> => {
+      const resolvePositiveIntEnv = (raw: string | undefined, fallback: number, bounds: { min: number; max: number }): number => {
+        const value = (raw ?? '').trim();
+        if (!value) return fallback;
+        const parsed = Number.parseInt(value, 10);
+        if (!Number.isFinite(parsed)) return fallback;
+        return Math.min(bounds.max, Math.max(bounds.min, Math.trunc(parsed)));
+      };
+
+      const retryMaxAttempts = resolvePositiveIntEnv(environment.HAPPIER_API_CREATE_SESSION_RETRY_MAX_ATTEMPTS, 10, { min: 1, max: 50 });
+      const retryBaseDelayMs = resolvePositiveIntEnv(environment.HAPPIER_API_CREATE_SESSION_RETRY_BASE_DELAY_MS, 250, { min: 0, max: 30_000 });
+      const retryMaxDelayMs = resolvePositiveIntEnv(environment.HAPPIER_API_CREATE_SESSION_RETRY_MAX_DELAY_MS, 2_000, { min: 0, max: 30_000 });
+
+      const sleep = async (ms: number): Promise<void> => {
+        if (ms <= 0) return;
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(() => {
+            signal?.removeEventListener('abort', onAbort);
+            resolve();
+          }, ms);
+          const onAbort = () => {
+            clearTimeout(timer);
+            reject(signal?.reason ?? new Error('Session creation cancelled'));
           };
-        };
+          if (signal?.aborted) {
+            onAbort();
+            return;
+          }
+          signal?.addEventListener('abort', onAbort, { once: true });
+        });
+      };
 
-        const projectKey = readSessionProjectKeyProjection(raw);
-        if (sessionEncryptionMode === 'plain') {
-          const decodedMetadata = JSON.parse(String(raw.metadata ?? 'null'));
+      const e2eCreateSessionDelayMs = resolvePositiveIntEnv(
+        environment.HAPPIER_E2E_DELAY_CREATE_SESSION_MS,
+        0,
+        { min: 0, max: 30_000 },
+      );
+      if (e2eCreateSessionDelayMs > 0) {
+        await sleep(e2eCreateSessionDelayMs);
+      }
+
+      // The same creation tag reconciles a lost receipt as well as transient 5xx.
+      // A later failed attempt cannot prove that an earlier ambiguous birth rolled back.
+      let unresolvedCreationError: Error | null = null;
+      let awaitedOwnKeyConfirmation = false;
+      for (let attempt = 1; attempt <= retryMaxAttempts; attempt += 1) {
+        if (signal?.aborted && unresolvedCreationError) throw unresolvedCreationError;
+        signal?.throwIfAborted();
+        let preparingSessionAccess = false;
+        try {
+          const response = await postSessionCreationRequest<CreateSessionResponse>({ ...request, signal });
+
+          logger.debug(`Session created/loaded: ${response.data.session.id} (tag: ${opts.tag})`)
+          const raw = response.data.session;
+          if (acceptedOffline && (raw.id !== preparedFinalSessionId || (raw.dataEncryptionKey ?? null) !== submittedDataEncryptionKey)) {
+            throw new SessionStoredContentError('session_content_unavailable');
+          }
+          const sessionEncryptionMode = admitSessionCreateReceiptMode(
+            raw, desiredSessionEncryptionMode, !acceptedOffline && response.data.created === false,
+          );
+          assertSessionEncryptionModeAllowedByEffectiveClientRequirement(sessionEncryptionMode);
+          const manager = SessionManagerV1Schema.safeParse(raw.manager);
+          const origin = SessionAwarenessOriginV1Schema.safeParse(raw.origin);
+          const parsedOrganizationPlacement = SessionOrganizationPlacementV1Schema.safeParse(
+            response.data.organizationPlacement,
+          );
+          const sessionCreationOutcome = typeof response.data.created === 'boolean'
+            && parsedOrganizationPlacement.success
+            ? {
+                disposition: response.data.created ? 'created' as const : 'rejoined' as const,
+                organizationPlacement: parsedOrganizationPlacement.data,
+              }
+            : undefined;
+          let launchWitness: SessionCreateOrLoadResult['launchWitness'];
+          if (opts.requestLaunchWitness && sessionCreationOutcome?.disposition === 'created'
+            && response.data.launchWitness !== undefined) {
+            const { accountEncryptionMode, acceptedTeamCredentialBinding, pendingExecutionRunIds, projectKey } =
+              SessionBirthLaunchWitnessV1Schema.parse(response.data.launchWitness);
+            launchWitness = {
+              accountEncryptionMode,
+              ownerReadAuthority: { serverHttpBaseUrl: serverBaseUrl, tokenHash: hashCommittedLaunchBearer(this.credential.token) },
+              ...(accountEncryptionCurrentness.mode === accountEncryptionMode ? { accountEncryptionCurrentness } : {}),
+              rawSession: V2SessionRecordSchema.parse({ ...raw, acceptedTeamCredentialBinding, pendingExecutionRunIds, projectKey }),
+            };
+          }
+          const machineAccessBindingCommittedFor = response.data.created === true
+            && typeof response.data.machineAccessBindingCommittedFor === 'string'
+            ? response.data.machineAccessBindingCommittedFor : undefined;
+          const ensureLocalMachineAccess = async () => {
+            if (!this.localMachineId || machineAccessBindingCommittedFor === this.localMachineId) return;
+            // Machine admission may begin as soon as creation settles. The
+            // Session socket also ensures this binding, but can connect later.
+            preparingSessionAccess = true;
+            await ensureSessionMachineAccessKeyBinding({
+              serverUrl: serverBaseUrl,
+              token: this.credential.token,
+              sessionId: raw.id,
+              machineId: this.localMachineId,
+              sessionCreatedByCaller: response.data.created === true,
+            });
+            preparingSessionAccess = false;
+          };
+
+          const metadataLayoutVersion = readSessionMetadataLayoutVersion(raw.metadataLayoutVersion);
+          const rawOwnerMetadata = raw.ownerMetadata;
+          const parsedOwnerMetadataEnvelope =
+            StoredSessionOwnerMetadataEnvelopeV1Schema.safeParse(
+              rawOwnerMetadata,
+            );
+          const resolveReturnedMetadata = (decodedMetadata: unknown): Readonly<{
+            metadata: Metadata;
+            ownerMetadata: SessionOwnerMetadataV1 | null;
+          }> => {
+            const metadata = tryReadApiSessionMetadataForLayout(
+              decodedMetadata,
+              metadataLayoutVersion,
+            );
+            if (!metadata) {
+              throw new Error('Session metadata does not match its declared privacy layout');
+            }
+            if (metadataLayoutVersion !== SESSION_METADATA_LAYOUT_VERSION_V1) {
+              return { metadata, ownerMetadata: null };
+            }
+            // The authenticated Home accepted the ciphertext this operation just
+            // sealed. Rejoins and changed envelopes must open the returned owner data.
+            const submittedEnvelope = metadataEnvelopeFields.ownerMetadata;
+            const returnedEnvelope = parsedOwnerMetadataEnvelope.success ? parsedOwnerMetadataEnvelope.data : null;
+            const ownerMetadata = response.data.created === true
+              && submittedEnvelope.t === 'encrypted'
+              && returnedEnvelope?.t === 'encrypted'
+              && returnedEnvelope.c === submittedEnvelope.c
+              ? submittedOwnerMetadata
+              : tryDecryptSessionOwnerMetadata({
+                  credentials: resourceCredentials,
+                  accountEncryptionMode: accountEncryptionCurrentness.mode,
+                  rawSession: { metadataLayoutVersion: raw.metadataLayoutVersion, ownerMetadata: rawOwnerMetadata },
+                });
+            if (!ownerMetadata) {
+              throw new SessionMetadataPrivacyUpgradeRequiredError([]);
+            }
+            return {
+              metadata: projectSessionOwnerCompatibilityViewV1({
+                sharedMetadata: StoredSessionSharedMetadataV1Schema.parse(decodedMetadata),
+                ownerMetadata,
+              }) as Metadata,
+              ownerMetadata,
+            };
+          };
+
+          const projectKey = readSessionProjectKeyProjection(raw);
+          if (sessionEncryptionMode === 'plain') {
+            const decodedMetadata = JSON.parse(String(raw.metadata ?? 'null'));
+            const { metadata: runtimeMetadata, ownerMetadata } = resolveReturnedMetadata(decodedMetadata);
+            assertSessionCreationCorrespondenceMatches(
+              opts.metadata.sessionCreationCorrespondenceV1,
+              ownerMetadata,
+            );
+            await ensureLocalMachineAccess();
+            signal?.throwIfAborted();
+            return {
+              id: raw.id,
+              ...(projectKey !== undefined ? { projectKey } : {}),
+              seq: raw.seq,
+              ...(raw.archivedAt === undefined ? {} : { archivedAt: raw.archivedAt }),
+              ...(raw.externalLinkedRuntimeBound ? { externalLinkedRuntimeBound: true as const } : {}),
+              ...(raw.currentStorageState ? { currentStorageState: raw.currentStorageState } : {}),
+              workDepth: typeof raw.workDepth === 'number' ? raw.workDepth : 0,
+              ...(manager.success ? { manager: manager.data } : {}),
+              ...(origin.success ? { origin: origin.data } : {}),
+              encryptionMode: 'plain' as const,
+              metadata: runtimeMetadata,
+              metadataLayoutVersion,
+              ...(ownerMetadata && parsedOwnerMetadataEnvelope.success
+                ? {
+                    ownerMetadata,
+                    ownerMetadataEnvelope:
+                      parsedOwnerMetadataEnvelope.data,
+                  }
+                : {}),
+              metadataVersion: raw.metadataVersion,
+              agentState: raw.agentState
+                ? JSON.parse(String(raw.agentState))
+                : null,
+              agentStateVersion: raw.agentStateVersion,
+              ...(sessionCreationOutcome ? { sessionCreationOutcome } : {}),
+              ...(launchWitness ? { launchWitness } : {}),
+              ...(machineAccessBindingCommittedFor ? { machineAccessBindingCommittedFor } : {}),
+            };
+          }
+
+          const keyedCredential = requireAccountEncryptionCredentials(resourceCredentials);
+          const responseEncryptionContext = response.data.created === true && encryptionContext
+            && submittedDataEncryptionKey !== null && raw.dataEncryptionKey === submittedDataEncryptionKey
+            ? encryptionContext
+            : await openSessionEncryptionContextFromCredentials(keyedCredential, raw);
+          if (!responseEncryptionContext) throw new Error('Failed to open session dataEncryptionKey');
+          const sessionEncryptionKey = responseEncryptionContext.encryptionKey;
+          const decodedMetadata = decrypt(
+            sessionEncryptionKey,
+            responseEncryptionContext.encryptionVariant,
+            decodeBase64(raw.metadata),
+          );
           const { metadata: runtimeMetadata, ownerMetadata } = resolveReturnedMetadata(decodedMetadata);
           assertSessionCreationCorrespondenceMatches(
             opts.metadata.sessionCreationCorrespondenceV1,
             ownerMetadata,
           );
+          preparingSessionAccess = true;
+          await prepareSessionInitialAccessDataKeyEnvelopes({
+            fields: initialAccessCreateFields,
+            sessionId: raw.id,
+            sessionEncryptionMode,
+            credentials: this.credential,
+            session: raw,
+            token: this.credential.token,
+            serverHttpBaseUrl: serverBaseUrl,
+            ...(signal ? { signal: signal } : {}),
+          });
+          preparingSessionAccess = false;
           await ensureLocalMachineAccess();
-          opts.signal?.throwIfAborted();
+          signal?.throwIfAborted();
+          const agentState = raw.agentState
+            ? decrypt(
+                sessionEncryptionKey,
+                responseEncryptionContext.encryptionVariant,
+                decodeBase64(raw.agentState),
+              )
+            : null;
+
           return {
             id: raw.id,
             ...(projectKey !== undefined ? { projectKey } : {}),
@@ -1049,7 +1177,9 @@ export class ApiClient {
             workDepth: typeof raw.workDepth === 'number' ? raw.workDepth : 0,
             ...(manager.success ? { manager: manager.data } : {}),
             ...(origin.success ? { origin: origin.data } : {}),
-            encryptionMode: 'plain' as const,
+            encryptionMode: 'e2ee' as const,
+            encryptionKey: sessionEncryptionKey,
+            encryptionVariant: responseEncryptionContext.encryptionVariant,
             metadata: runtimeMetadata,
             metadataLayoutVersion,
             ...(ownerMetadata && parsedOwnerMetadataEnvelope.success
@@ -1060,169 +1190,111 @@ export class ApiClient {
                 }
               : {}),
             metadataVersion: raw.metadataVersion,
-            agentState: raw.agentState
-              ? JSON.parse(String(raw.agentState))
-              : null,
+            agentState,
             agentStateVersion: raw.agentStateVersion,
             ...(sessionCreationOutcome ? { sessionCreationOutcome } : {}),
-            ...(launchWitness ? { launchWitness } : {}),
+            ...(launchWitness ? {
+              launchWitness: {
+                ...launchWitness,
+                openedBirth: { metadata: decodedMetadata, ownerMetadata, agentState, crypto: responseEncryptionContext },
+              },
+            } : {}),
             ...(machineAccessBindingCommittedFor ? { machineAccessBindingCommittedFor } : {}),
           };
-        }
+        } catch (error) {
+          const outcomeUnknown = error instanceof Error && 'code' in error && error.code === 'outcome_unknown';
+          if (outcomeUnknown) unresolvedCreationError ??= error;
+          if (signal?.aborted) {
+            throw unresolvedCreationError ?? signal.reason ?? error;
+          }
+          const homeStatus = readHttpStatus(error);
+          const contentRootUpgradePending = error instanceof HttpStatusError
+            && 'code' in error && error.code === SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE;
+          const clientRefusal = homeStatus !== null && homeStatus >= 400 && homeStatus < 500;
+          const endpointFailure = clientRefusal ? classifyServerEndpointError(error) : undefined;
+          const retryableHomeRefusal = endpointFailure?.kind === 'rate_limited'
+            || endpointFailure?.kind === 'server_error' || (acceptedOffline !== undefined && contentRootUpgradePending);
+          if (acceptedOffline && clientRefusal && !retryableHomeRefusal) {
+            return settleGetOrCreateSessionFailure(error);
+          }
+          const formatRefusal = acceptedOffline || unresolvedCreationError ? null
+            : readOlderSessionFormatRefusal({ format, writePolicy: accountWritePolicy, previous: olderFormatRefusal }, error);
+          if (formatRefusal) return await this.getOrCreateSession(opts, formatRefusal);
+          // A new Account's first start can arrive before this computer has confirmed its key to Home.
+          if (!acceptedOffline && !awaitedOwnKeyConfirmation && !unresolvedCreationError && usesLocalMachineAccountRoot && this.ownMachineClient
+            && contentRootUpgradePending) {
+            awaitedOwnKeyConfirmation = true;
+            const confirmation = this.ownMachineClient.confirmOwnContentRoot();
+            await (signal ? waitForObservation(confirmation, signal) : confirmation);
+            attempt -= 1; // Home stored nothing, so this isn't one of the lost-receipt retries.
+            continue;
+          }
+          if ((!acceptedOffline && contentRootUpgradePending) || (error instanceof HttpStatusError
+            && 'code' in error && error.code === SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_CODE)) {
+            throw unresolvedCreationError ?? error;
+          }
+          const terminalCreationDetail = readSessionCreationTerminalSpawnErrorDetail(error);
+          if (error instanceof AccountModeDowngradeUnverifiedError || error instanceof SessionStoredContentError
+            || error instanceof SessionCreationCorrespondenceConflictError
+            || terminalCreationDetail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_MANAGED_TARGET_BUSY) {
+            throw error;
+          }
+          if (error instanceof SessionTeamCredentialBindingUpdateRequiredError
+            || terminalCreationDetail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_TEAM_CREDENTIAL_REFUSED) {
+            throw unresolvedCreationError ?? error;
+          }
+          const upgradeRequired = readCliClientUpgradeRequired(error);
+          if (
+            upgradeRequired?.requirement
+            && 'kind' in upgradeRequired.requirement
+            && upgradeRequired.requirement.kind
+              === 'account-stored-content'
+          ) {
+            if (unresolvedCreationError) throw unresolvedCreationError;
+            throw Object.assign(
+              new Error(
+                'Session creation requires a stored-content-compatible server',
+              ),
+              {
+                code: 'client-upgrade-required' as const,
+                retryable: false as const,
+                requirement: upgradeRequired.requirement,
+              },
+            );
+          }
+          const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+          const initialTriggerError = axios.isAxiosError(error) && typeof status === 'number'
+            ? readSessionCreationInitialTriggerError(error.response?.data, status)
+            : null;
+          if (initialTriggerError) throw unresolvedCreationError ?? initialTriggerError;
+          const initialAccessServerError = axios.isAxiosError(error) && typeof status === 'number'
+            ? readSessionInitialAccessServerError(error.response?.data, status)
+            : null;
+          if (initialAccessServerError) throw unresolvedCreationError ?? initialAccessServerError;
+          const isRetryable5xx = typeof status === 'number' && status >= 500 && status < 600;
+          // A Session already exists when access-key preparation starts.
+          // Reconcile it by replaying the same creation tag.
+          const retryableSessionAccessFailure = preparingSessionAccess && classifyServerEndpointError(error).retryable;
+          if ((outcomeUnknown || isRetryable5xx || retryableHomeRefusal || retryableSessionAccessFailure) && attempt < retryMaxAttempts) {
+            // Do not log raw Axios errors: they can contain bearer tokens or vendor keys.
+            logger.debug('[API] [WARN] getOrCreateSession creation receipt unavailable, retrying the same tag:', serializeAxiosErrorForLog(error));
+            const delayMs = Math.min(retryMaxDelayMs, retryBaseDelayMs * Math.pow(2, attempt - 1));
+            await sleep(delayMs).catch((cause: unknown) => { throw unresolvedCreationError ?? cause; });
+            continue;
+          }
 
-        const keyedCredential = requireAccountEncryptionCredentials(resourceCredentials);
-        const responseEncryptionContext = response.data.created === true && encryptionContext
-          && submittedDataEncryptionKey !== null && raw.dataEncryptionKey === submittedDataEncryptionKey
-          ? encryptionContext
-          : await openSessionEncryptionContextFromCredentials(keyedCredential, raw);
-        if (!responseEncryptionContext) throw new Error('Failed to open session dataEncryptionKey');
-        const sessionEncryptionKey = responseEncryptionContext.encryptionKey;
-        const decodedMetadata = decrypt(
-          sessionEncryptionKey,
-          responseEncryptionContext.encryptionVariant,
-          decodeBase64(raw.metadata),
-        );
-        const { metadata: runtimeMetadata, ownerMetadata } = resolveReturnedMetadata(decodedMetadata);
-        assertSessionCreationCorrespondenceMatches(
-          opts.metadata.sessionCreationCorrespondenceV1,
-          ownerMetadata,
-        );
-        preparingSessionAccess = true;
-        await prepareSessionInitialAccessDataKeyEnvelopes({
-          fields: initialAccessCreateFields,
-          sessionId: raw.id,
-          sessionEncryptionMode,
-          credentials: this.credential,
-          session: raw,
-          token: this.credential.token,
-          serverHttpBaseUrl: serverBaseUrl,
-          ...(opts.signal ? { signal: opts.signal } : {}),
-        });
-        preparingSessionAccess = false;
-        await ensureLocalMachineAccess();
-        opts.signal?.throwIfAborted();
-        const agentState = raw.agentState
-          ? decrypt(
-              sessionEncryptionKey,
-              responseEncryptionContext.encryptionVariant,
-              decodeBase64(raw.agentState),
-            )
-          : null;
-
-        return {
-          id: raw.id,
-          ...(projectKey !== undefined ? { projectKey } : {}),
-          seq: raw.seq,
-          ...(raw.archivedAt === undefined ? {} : { archivedAt: raw.archivedAt }),
-          ...(raw.externalLinkedRuntimeBound ? { externalLinkedRuntimeBound: true as const } : {}),
-          ...(raw.currentStorageState ? { currentStorageState: raw.currentStorageState } : {}),
-          workDepth: typeof raw.workDepth === 'number' ? raw.workDepth : 0,
-          ...(manager.success ? { manager: manager.data } : {}),
-          ...(origin.success ? { origin: origin.data } : {}),
-          encryptionMode: 'e2ee' as const,
-          encryptionKey: sessionEncryptionKey,
-          encryptionVariant: responseEncryptionContext.encryptionVariant,
-          metadata: runtimeMetadata,
-          metadataLayoutVersion,
-          ...(ownerMetadata && parsedOwnerMetadataEnvelope.success
-            ? {
-                ownerMetadata,
-                ownerMetadataEnvelope:
-                  parsedOwnerMetadataEnvelope.data,
-              }
-            : {}),
-          metadataVersion: raw.metadataVersion,
-          agentState,
-          agentStateVersion: raw.agentStateVersion,
-          ...(sessionCreationOutcome ? { sessionCreationOutcome } : {}),
-          ...(launchWitness ? {
-            launchWitness: {
-              ...launchWitness,
-              openedBirth: { metadata: decodedMetadata, ownerMetadata, agentState, crypto: responseEncryptionContext },
-            },
-          } : {}),
-          ...(machineAccessBindingCommittedFor ? { machineAccessBindingCommittedFor } : {}),
-        };
-      } catch (error) {
-        const outcomeUnknown = error instanceof Error && 'code' in error && error.code === 'outcome_unknown';
-        if (outcomeUnknown) unresolvedCreationError ??= error;
-        if (opts.signal?.aborted) {
-          throw unresolvedCreationError ?? opts.signal.reason ?? error;
-        }
-        const formatRefusal = unresolvedCreationError ? null
-          : readOlderSessionFormatRefusal({ format, writePolicy: accountWritePolicy, previous: olderFormatRefusal }, error);
-        if (formatRefusal) return await this.getOrCreateSession(opts, formatRefusal);
-        // A new Account's first start can arrive before this computer has confirmed its key to Home.
-        if (!awaitedOwnKeyConfirmation && !unresolvedCreationError && usesLocalMachineAccountRoot && this.ownMachineClient
-          && error instanceof HttpStatusError && 'code' in error && error.code === SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE) {
-          awaitedOwnKeyConfirmation = true;
-          const confirmation = this.ownMachineClient.confirmOwnContentRoot();
-          await (opts.signal ? waitForObservation(confirmation, opts.signal) : confirmation);
-          attempt -= 1; // Home stored nothing, so this isn't one of the lost-receipt retries.
-          continue;
-        }
-        if (error instanceof HttpStatusError && 'code' in error && (error.code === SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE
-          || error.code === SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_CODE)) {
-          throw unresolvedCreationError ?? error;
-        }
-        const terminalCreationDetail = readSessionCreationTerminalSpawnErrorDetail(error);
-        if (error instanceof AccountModeDowngradeUnverifiedError || error instanceof SessionStoredContentError
-          || error instanceof SessionCreationCorrespondenceConflictError
-          || terminalCreationDetail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_MANAGED_TARGET_BUSY) {
-          throw error;
-        }
-        if (error instanceof SessionTeamCredentialBindingUpdateRequiredError
-          || terminalCreationDetail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_TEAM_CREDENTIAL_REFUSED) {
-          throw unresolvedCreationError ?? error;
-        }
-        const upgradeRequired = readCliClientUpgradeRequired(error);
-        if (
-          upgradeRequired?.requirement
-          && 'kind' in upgradeRequired.requirement
-          && upgradeRequired.requirement.kind
-            === 'account-stored-content'
-        ) {
           if (unresolvedCreationError) throw unresolvedCreationError;
-          throw Object.assign(
-            new Error(
-              'Session creation requires a stored-content-compatible server',
-            ),
-            {
-              code: 'client-upgrade-required' as const,
-              retryable: false as const,
-              requirement: upgradeRequired.requirement,
-            },
-          );
+          if (retryableSessionAccessFailure) throw error;
+          // The Machine connection can offer the same prepared birth again.
+          if (acceptedOffline && retryableHomeRefusal) return null;
+          return settleGetOrCreateSessionFailure(error);
         }
-        const status = axios.isAxiosError(error) ? error.response?.status : undefined;
-        const initialTriggerError = axios.isAxiosError(error) && typeof status === 'number'
-          ? readSessionCreationInitialTriggerError(error.response?.data, status)
-          : null;
-        if (initialTriggerError) throw unresolvedCreationError ?? initialTriggerError;
-        const initialAccessServerError = axios.isAxiosError(error) && typeof status === 'number'
-          ? readSessionInitialAccessServerError(error.response?.data, status)
-          : null;
-        if (initialAccessServerError) throw unresolvedCreationError ?? initialAccessServerError;
-        const isRetryable5xx = typeof status === 'number' && status >= 500 && status < 600;
-        // A Session already exists when access-key preparation starts.
-        // Reconcile it by replaying the same creation tag.
-        const retryableSessionAccessFailure = preparingSessionAccess && classifyServerEndpointError(error).retryable;
-        if ((outcomeUnknown || isRetryable5xx || retryableSessionAccessFailure) && attempt < retryMaxAttempts) {
-          // Do not log raw Axios errors: they can contain bearer tokens or vendor keys.
-          logger.debug('[API] [WARN] getOrCreateSession creation receipt unavailable, retrying the same tag:', serializeAxiosErrorForLog(error));
-          const delayMs = Math.min(retryMaxDelayMs, retryBaseDelayMs * Math.pow(2, attempt - 1));
-          await sleep(delayMs).catch((cause: unknown) => { throw unresolvedCreationError ?? cause; });
-          continue;
-        }
-
-        if (unresolvedCreationError) throw unresolvedCreationError;
-        if (retryableSessionAccessFailure) throw error;
-        return settleGetOrCreateSessionFailure(error);
       }
-    }
 
-    // Unreachable (retryMaxAttempts is min 1); keep TS happy.
-    return null;
+      // Unreachable (retryMaxAttempts is min 1); keep TS happy.
+      return null;
+    };
+    return { openPreparedSession, submit };
   }
 
   /**
@@ -2250,6 +2322,7 @@ export class ApiClient {
       | 'workingDirectory'
       | 'initialRegisteredSessionStateFieldMutations'
       | 'durableMutationDeliveryInitiallyActive'
+      | 'sessionBirth'
       | 'transformSessionInputBeforeCommit'
       | 'afterComposerAttachmentMessageAccepted'
       | 'pendingMessageComposerAdmissionControls'
@@ -2372,6 +2445,7 @@ export class ApiClient {
       readDiscussionAutonomousCheckIn,
       initialRegisteredSessionStateFieldMutations: sessionOptions.initialRegisteredSessionStateFieldMutations,
       durableMutationDeliveryInitiallyActive: sessionOptions.durableMutationDeliveryInitiallyActive,
+      sessionBirth: sessionOptions.sessionBirth,
     });
     return client;
   }

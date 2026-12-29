@@ -32,6 +32,8 @@ const BoundedIdSchema = z.string().check(z.trim(), z.minLength(1), z.maxLength(2
 
 export const FOREGROUND_AGENT_RUNTIME_ADMISSION_PATH =
   '/agent-runtime/foreground/admit';
+export const FOREGROUND_AGENT_RUNTIME_COMMIT_BIRTH_PATH =
+  '/agent-runtime/foreground/commit-birth';
 export const FOREGROUND_AGENT_RUNTIME_CLAIM_PATH =
   '/agent-runtime/foreground/claim';
 export const FOREGROUND_AGENT_RUNTIME_RELEASE_PATH =
@@ -220,6 +222,22 @@ export type BirthPending = Omit<Admitted, 'birth' | 'sessionCreation'> & Readonl
   birth: z.infer<typeof PendingForegroundBirthSchema>;
   sessionCreation: NonNullable<Admitted['sessionCreation']>;
 }>;
+
+export const ForegroundPendingBirthRequestV1Schema = z.strictObject({
+  attemptId: BoundedIdSchema,
+  capability: z.string().check(z.minLength(1), z.maxLength(4_096)),
+  waitForHome: z.optional(z.literal(true)),
+});
+
+export type ForegroundPendingBirthRequestV1 = z.infer<typeof ForegroundPendingBirthRequestV1Schema>;
+
+export const ForegroundPendingBirthResultV1Schema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('waiting_for_home') }),
+  z.strictObject({ kind: z.literal('committed'), sessionCreation: ForegroundSessionCreationSchema }),
+  z.strictObject({ kind: z.literal('refused'), error: SessionSpawnLaunchErrorV1Schema }),
+]);
+
+export type BirthResult = Readonly<z.infer<typeof ForegroundPendingBirthResultV1Schema>>;
 
 export const ForegroundAgentRuntimeClaimRequestV1Schema = z.strictObject({
   v: z.literal(1),

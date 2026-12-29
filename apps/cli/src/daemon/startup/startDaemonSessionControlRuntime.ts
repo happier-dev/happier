@@ -648,7 +648,8 @@ import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { observePublishedTerminalHostAttachments, readTerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
-import { peekObservedAccountEncryptionCurrentness, readAccountEncryptionCurrentnessForRead, readLastAcceptedAccountEncryptionMode } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { isRetryableAccountEncryptionCurrentnessError } from '@/api/client/accountEncryptionCurrentness';
+import { peekObservedAccountEncryptionCurrentness, readAccountEncryptionCurrentnessForRead, readLastAcceptedAccountEncryptionMode, readLastAcceptedAccountEncryptionCurrentness, waitForObservation } from '@/api/client/accountEncryptionCurrentnessObservation';
 
 import {
   persistUsageLimitRecoveryFieldDurably,
@@ -665,7 +666,12 @@ import { prepareDaemonProviderLaunch } from '../spawn/prepareDaemonProviderLaunc
 import { readSessionModelSelectionProviderConnectionId, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { normalizeDaemonBackendTargetV2Input } from '../backendTargetRouting';
 import { createSpawnConcurrencyGate } from '../spawn/createSpawnConcurrencyGate';
-import { createForegroundAgentRuntimeAdmissionOwner } from '../agentRuntime/foregroundAdmission';
+import {
+  createForegroundAgentRuntimeAdmissionOwner,
+  type PreparedForegroundAgentRuntimeAdmission,
+} from '../agentRuntime/foregroundAdmission';
+import type { BirthResult } from '../agentRuntime/foregroundAdmissionContract';
+import { readHttpStatus } from '@/api/client/httpStatusError';
 import {
   createExternalSessionHostOperationOwner,
   type ExternalSessionHostOperationOwner,
@@ -7667,6 +7673,7 @@ export async function startDaemonSessionControlRuntime(
         let releaseUnlaunchedBirth: (() => Promise<void>) | undefined;
         let attachFile: Awaited<ReturnType<typeof createSessionAttachFile>> | undefined;
         let sessionCreation: Readonly<{ sessionId: string; attachFilePath: string }> | undefined;
+        let pendingBirth: PreparedForegroundAgentRuntimeAdmission['pendingBirth'];
         let releasePreparation: (() => void | Promise<void>) | undefined;
         let runnerClaimStarted = false;
         let cleanupPromise: Promise<void> | undefined;
@@ -7851,6 +7858,25 @@ export async function startDaemonSessionControlRuntime(
                 serverHttpBaseUrl: requester.bootstrap.serverHttpBaseUrl,
               }).homeDomainAction
             : undefined;
+          const acceptedCurrentness = acceptedOfflineAccountMode === null ? null : readLastAcceptedAccountEncryptionCurrentness({
+            token: params.credentials.token, serverBaseUrl: params.serverBaseUrl, accountId: params.externalActionAccountId,
+          });
+          // A cold daemon joins its existing feature read. A ready retained snapshot stays usable during an outage.
+          const featureRead = acceptedCurrentness ? params.resolveServerFeaturesSnapshot?.() : undefined;
+          const acceptedHomeFeatures = featureRead ? await waitForObservation(featureRead, signal) : undefined;
+          signal.throwIfAborted();
+          const firstBirthNeedsHome = () => ({ ok: false as const, error: {
+            kind: 'launch_error' as const, code: 'account_encryption_mode_unavailable',
+            message: 'Connect to your Home once before starting a Session offline.',
+          } });
+          if (acceptedHomeFeatures?.status === 'error'
+            && (acceptedHomeFeatures.reason === 'network' || acceptedHomeFeatures.reason === 'timeout')) {
+            return firstBirthNeedsHome();
+          }
+          const acceptedBirth = acceptedHomeFeatures?.status === 'ready' && acceptedCurrentness
+            && acceptedOfflineAccountMode !== null && acceptedCurrentness.mode === acceptedOfflineAccountMode
+            ? { acceptedOfflineAccountMode, serverFeaturesSnapshot: acceptedHomeFeatures, accountEncryptionCurrentness: acceptedCurrentness }
+            : null;
           const sessionBirth = request.sessionBirth;
           const commitSessionBirth = sessionBirth ? async (facts: ForegroundSessionBirthFacts) => {
             const { agentModeId, agentModeUpdatedAt, ...birthOptions } = sessionBirth;
@@ -7865,6 +7891,7 @@ export async function startDaemonSessionControlRuntime(
             const admittedRecipe = sessionCreationCorrespondence?.recipe;
             const bindingOwner = params.prepareNativeTeamCredentialBinding;
             const birthSignal = AbortSignal.any([signal, shutdownCancellationDomains.daemonWorkSignal]);
+            const accountSettings = requester?.readAccountSettingsSnapshot() ?? getActiveAccountSettingsSnapshot();
             const committed = await withSessionAccountHome(requester, () => commitDaemonLaunchSession({
               api: requester?.api ?? params.api,
               credentials: requester?.bootstrap.credentials ?? params.credentials,
@@ -7873,7 +7900,10 @@ export async function startDaemonSessionControlRuntime(
               agentIsolation: params.agentIsolation, // Whether a guest's Direct Session could be read here.
               signal: birthSignal,
               initialTriggerDrafts: facts.initialTriggerDrafts,
-              accountSettings: (requester?.readAccountSettingsSnapshot() ?? getActiveAccountSettingsSnapshot())?.settings,
+              ...(accountSettings && accountSettings.source !== 'none' ? { accountSettings: accountSettings.settings } : {}),
+              ...(acceptedBirth && !admittedRecipe?.managedCreation && !admittedRecipe?.inPlaceWorkspace
+                ? { preparePendingBirth: options => params.api.preparePendingSessionCreation(options, acceptedBirth) }
+                : {}),
               onCommitted: birth => { committedBirth = birth; },
               startingMachineId: requester && !requester.bootstrap.allowNativeAccountCredentials ? null : params.machineId,
               agentModeId,
@@ -7906,7 +7936,12 @@ export async function startDaemonSessionControlRuntime(
               ...(bindingOwner && modelSelection ? { prepareNativeTeamCredentialBinding: binding => bindingOwner({
                 ...binding, agentTargetKey: modelSelection.ref.agentTargetKey, modelId: modelSelection.ref.modelId, signal: birthSignal,
               }) } : {}),
-            }));
+            })).catch((error: unknown) => {
+              birthSignal.throwIfAborted();
+              if (mayPrepareOfflineBirth && isRetryableAccountEncryptionCurrentnessError(error)) return null;
+              throw error;
+            });
+            if (committed === null) return firstBirthNeedsHome();
             if (!committed.ok) {
               const { errorCode, errorMessage, errorDetail } = committed.result;
               const code = errorDetail && 'code' in errorDetail && typeof errorDetail.code === 'string'
@@ -7916,7 +7951,66 @@ export async function startDaemonSessionControlRuntime(
             }
             releaseUnlaunchedBirth = committed.session.releaseNativeBindingOnLaunchFailure;
             attachFile = await createSessionAttachFile({ happySessionId: committed.session.sessionId, payload: committed.session.attachPayload });
-            sessionCreation = { sessionId: committed.session.sessionId, attachFilePath: attachFile.filePath };
+            const attach = { sessionId: committed.session.sessionId, attachFilePath: attachFile.filePath };
+            sessionCreation = attach;
+            const preparedBirth = committed.session.pendingBirth;
+            if (preparedBirth) {
+              let unresolvedConnection: number | null | undefined;
+              pendingBirth = {
+                sessionCreationTag: preparedBirth.sessionCreationTag,
+                commit: async (requestSignal, waitForHome): Promise<BirthResult> => {
+                  const signal = AbortSignal.any([birthSignal, requestSignal]);
+                  const machine = params.getApiMachineForSessions();
+                  const refuse = (code: string, message: string): BirthResult => ({
+                    kind: 'refused', error: { kind: 'launch_error', code, message },
+                  });
+                  if (!machine) return refuse('target_unavailable', 'The computer no longer has a Home connection.');
+                  while (true) {
+                    signal.throwIfAborted();
+                    let unsubscribe: (() => void) | undefined;
+                    let onAbort: (() => void) | undefined;
+                    const connection = await new Promise<
+                      { kind: 'online'; connectedAt: number | null } | { kind: 'waiting' | 'refused' }
+                    >((resolve, reject) => {
+                      onAbort = () => reject(signal.reason);
+                      signal.addEventListener('abort', onAbort, { once: true });
+                      unsubscribe = machine.onConnectionStateChange(state => {
+                        if (state.phase === 'auth_failed' || state.phase === 'shutting_down') resolve({ kind: 'refused' });
+                        else if (state.phase === 'online' && state.lastConnectedAt !== unresolvedConnection) {
+                          resolve({ kind: 'online', connectedAt: state.lastConnectedAt });
+                        } else if (!waitForHome && (state.phase === 'offline' || state.phase === 'online'
+                          || (state.phase === 'connecting' && state.reason !== 'initial_connect'))) {
+                          resolve({ kind: 'waiting' });
+                        }
+                      });
+                    }).finally(() => {
+                      unsubscribe?.();
+                      if (onAbort) signal.removeEventListener('abort', onAbort);
+                    });
+                    if (connection.kind === 'refused') return refuse('provider_authorization_changed', 'The Home connection was closed or the sign-in was refused.');
+                    if (connection.kind !== 'online') return { kind: 'waiting_for_home' };
+                    signal.throwIfAborted();
+                    try {
+                      const receipt = await preparedBirth.submit(signal);
+                      signal.throwIfAborted();
+                      if (receipt) return { kind: 'committed', sessionCreation: attach };
+                    } catch (error) {
+                      signal.throwIfAborted();
+                      if (!(error instanceof Error && 'code' in error && error.code === 'outcome_unknown')) {
+                        const status = readHttpStatus(error);
+                        const code = readHomeRefusalCode(error)
+                          ?? (error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'target_unavailable');
+                        return refuse(code, status === 401
+                          ? 'The Home no longer accepts this sign-in.'
+                          : `The Home refused this Session (${code}).`);
+                      }
+                    }
+                    unresolvedConnection = connection.connectedAt;
+                    if (!waitForHome) return { kind: 'waiting_for_home' };
+                  }
+                },
+              };
+            }
             return { ok: true as const, sessionId: committed.session.sessionId };
           } : undefined;
           const prepared = await withSessionAccountHome(requester, () =>
@@ -8125,7 +8219,8 @@ export async function startDaemonSessionControlRuntime(
             ok: true as const,
             prepared: {
               ...prepared.prepared,
-              ...(sessionCreation ? { sessionCreation } : {}),
+              ...(pendingBirth && sessionCreation ? { sessionCreation, pendingBirth }
+                : { ...(sessionCreation ? { sessionCreation } : {}) }),
               claim: async (claim: Parameters<typeof prepared.prepared.claim>[0]) => {
                 try {
                   const result = await prepared.prepared.claim(claim);

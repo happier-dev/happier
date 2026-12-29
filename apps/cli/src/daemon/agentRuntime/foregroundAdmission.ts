@@ -8,6 +8,9 @@ import {
   type AgentRuntimeDaemonServiceAuthorityRunnerIdentity,
 } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
 import type {
+  BirthPending,
+  BirthResult,
+  ForegroundPendingBirthRequestV1,
   ForegroundAgentRuntimeAdmissionOwnerRequestV1,
   ForegroundAgentRuntimeAdmissionResponseV1,
   ForegroundAgentRuntimeClaimRequestV1,
@@ -44,7 +47,6 @@ export type PreparedForegroundAgentRuntimeAdmission = Readonly<{
   /** Host-only custody transferred to the existing tracked Session on promotion. */
   requesterSessionRuntimeContext?: RequesterSessionRuntimeContext;
   authorization: ForegroundAgentRuntimeBootstrapAuthorization;
-  sessionCreation?: Extract<ForegroundAgentRuntimeAdmissionResponseV1, { ok: true }>['sessionCreation'];
   startRecipe?: Omit<import('@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1').SessionCreationRecipeInputV1,
     'execution' | 'organization'>;
   initialSessionRolesV1?: import('@happier-dev/protocol/prompts/roles/sessionRolesSnapshot').SessionRolesV1;
@@ -107,13 +109,27 @@ export type PreparedForegroundAgentRuntimeAdmission = Readonly<{
       }>
   >;
   cleanup: Cleanup;
-}>;
+}> & (
+  | Readonly<{
+      sessionCreation?: BirthPending['sessionCreation'];
+      pendingBirth?: undefined;
+    }>
+  | Readonly<{
+      sessionCreation: BirthPending['sessionCreation'];
+      pendingBirth: Readonly<{
+        sessionCreationTag: BirthPending['birth']['sessionCreationTag'];
+        commit(signal: AbortSignal, waitForHome?: true): Promise<BirthResult>;
+      }>;
+    }>
+);
 
 type Admission = {
   requesterSessionRuntimeContext?: RequesterSessionRuntimeContext;
   request: ForegroundAgentRuntimeAdmissionOwnerRequestV1;
   authorization: ForegroundAgentRuntimeBootstrapAuthorization;
-  committedSessionId?: string;
+  readonly admittedSessionId?: string;
+  pendingBirth?: PreparedForegroundAgentRuntimeAdmission['pendingBirth'];
+  birthPromise?: Promise<BirthResult | null>;
   runtimeSessionId: string | null;
   reservedEnvironmentVariableNames: readonly string[];
   profileSecretRequirementNamesMissingBinding: readonly string[];
@@ -262,7 +278,9 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
     byAttemptId.delete(admission.request.attemptId);
     releaseReservation(admission.request, admission.runtimeSessionId);
     const claimPromise = admission.claimPromise;
+    const birthPromise = admission.birthPromise;
     admission.releasePromise = (async () => {
+      await birthPromise?.catch(() => undefined);
       await claimPromise?.catch(() => undefined);
       await admission.cleanup(outcome);
     })();
@@ -349,7 +367,8 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
             ? { requesterSessionRuntimeContext: prepared.requesterSessionRuntimeContext } : {}),
           request,
           authorization: prepared.authorization,
-          committedSessionId: prepared.sessionCreation?.sessionId,
+          admittedSessionId: prepared.sessionCreation?.sessionId,
+          pendingBirth: prepared.pendingBirth,
           runtimeSessionId: null,
           reservedEnvironmentVariableNames: Object.freeze([
             ...prepared.reservedEnvironmentVariableNames,
@@ -406,6 +425,9 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
             descriptor: prepared.authorization.descriptor,
           },
           ...(prepared.sessionCreation ? { sessionCreation: prepared.sessionCreation } : {}),
+          ...(prepared.pendingBirth ? { birth: {
+            kind: 'pending' as const, sessionCreationTag: prepared.pendingBirth.sessionCreationTag,
+          } } : {}),
           launchPolicy: {
             ...(prepared.modelSelection === undefined ? {} : { modelSelection: prepared.modelSelection }),
             ...(prepared.permissionMode === undefined ? {} : { permissionMode: prepared.permissionMode }),
@@ -477,6 +499,39 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
       }
       return { ok: true, options };
     },
+    async commitPendingBirth(
+      request: ForegroundPendingBirthRequestV1,
+      requestSignal?: AbortSignal,
+    ): Promise<BirthResult | null> {
+      const admission = byAttemptId.get(request.attemptId);
+      const pending = admission?.pendingBirth;
+      if (
+        !admission || !pending || admission.released
+        || !verifyAgentRuntimeSessionBridgeToken({
+          providedToken: request.capability,
+          expectedTokenHash: admission.authorization.capabilityHash,
+        })
+      ) {
+        return null;
+      }
+      if (admission.retirementSignal.aborted || !admission.isCurrent() || !isForegroundOwnerAlive(admission)) {
+        await releaseAdmission(admission);
+        return null;
+      }
+      if (admission.birthPromise) return await admission.birthPromise;
+      const signal = requestSignal
+        ? AbortSignal.any([admission.cancellation.signal, requestSignal]) : admission.cancellation.signal;
+      const birthPromise = pending.commit(signal, request.waitForHome).then(result => {
+        if (signal.aborted || result.kind === 'waiting_for_home') admission.birthPromise = undefined;
+        return signal.aborted ? null : result;
+      }, (error: unknown) => {
+        admission.birthPromise = undefined;
+        if (signal.aborted) return null;
+        throw error;
+      });
+      admission.birthPromise = birthPromise;
+      return await birthPromise;
+    },
     async claimEnvironment(
       claimRequest: ForegroundAgentRuntimeClaimRequestV1,
     ): Promise<ForegroundAgentRuntimeClaimResponseV1> {
@@ -502,8 +557,8 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
           providedToken: claimRequest.capability,
           expectedTokenHash: admission.authorization.capabilityHash,
         })
-        || ((admission.committedSessionId ?? admission.request.existingSessionId) !== undefined
-          && (admission.committedSessionId ?? admission.request.existingSessionId) !== claimRequest.canonicalSessionId)
+        || ((admission.admittedSessionId ?? admission.request.existingSessionId) !== undefined
+          && (admission.admittedSessionId ?? admission.request.existingSessionId) !== claimRequest.canonicalSessionId)
         || admission.claimState !== 'available'
         || (
           admission.nativeHomeSourceEnvironmentKey !== undefined

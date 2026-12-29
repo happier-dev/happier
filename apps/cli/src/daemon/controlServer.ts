@@ -220,12 +220,15 @@ import type { ForegroundAgentRuntimeAdmissionOwner, ForegroundDaemonServiceSubje
 import {
   FOREGROUND_AGENT_RUNTIME_ADMISSION_PATH,
   FOREGROUND_AGENT_RUNTIME_CLAIM_PATH,
+  FOREGROUND_AGENT_RUNTIME_COMMIT_BIRTH_PATH,
   FOREGROUND_AGENT_RUNTIME_RELEASE_PATH,
   FOREGROUND_AGENT_RUNTIME_SESSION_OPTIONS_PATH,
   ForegroundAgentRuntimeAdmissionRequestV1Schema,
   ForegroundAgentRuntimeAdmissionResponseV1Schema,
   ForegroundAgentRuntimeClaimRequestV1Schema,
   ForegroundAgentRuntimeClaimResponseV1Schema,
+  ForegroundPendingBirthRequestV1Schema,
+  ForegroundPendingBirthResultV1Schema,
   ForegroundAgentRuntimeReleaseRequestV1Schema,
   ForegroundAgentRuntimeReleaseResponseV1Schema,
   ForegroundAgentRuntimeSessionOptionsRequestV1Schema,
@@ -4222,6 +4225,46 @@ export function createDaemonControlApp({
     }
   });
 
+  const readForegroundCapabilityHeaderRefusal = (rawCapability: string | string[] | undefined, capability: string) => {
+    const providedCapability = (Array.isArray(rawCapability) ? rawCapability[0] : rawCapability)?.trim();
+    if (!providedCapability) return 401;
+    return constantTimeEqualUtf8(providedCapability, capability) ? null : 403;
+  };
+
+  typed.post(FOREGROUND_AGENT_RUNTIME_COMMIT_BIRTH_PATH, {
+    serializerCompiler: serializeProjectedResponse,
+    schema: {
+      body: ForegroundPendingBirthRequestV1Schema,
+      response: {
+        200: ForegroundPendingBirthResultV1Schema,
+        401: authSchema401,
+        403: authSchema401,
+        503: daemonAdmissionRefusedRouteResponseSchema,
+      },
+    },
+  }, async (request, reply) => {
+    const refusalStatus = readForegroundCapabilityHeaderRefusal(request.headers['x-happier-daemon-token'], request.body.capability);
+    if (refusalStatus) {
+      reply.code(refusalStatus);
+      return { success: false as const, error: 'Unauthorized' };
+    }
+    if (isDaemonQuiescing()) {
+      reply.code(503);
+      return daemonAdmissionRefusedResponse();
+    }
+    const disconnected = new AbortController();
+    const onClose = () => disconnected.abort();
+    reply.raw.once('close', onClose);
+    try {
+      const result = await foregroundAgentRuntimeAdmission?.commitPendingBirth(request.body, disconnected.signal);
+      if (result) return result;
+      reply.code(403);
+      return { success: false as const, error: 'Unauthorized' };
+    } finally {
+      reply.raw.off('close', onClose);
+    }
+  });
+
   typed.post(FOREGROUND_AGENT_RUNTIME_CLAIM_PATH, {
     serializerCompiler: serializeProjectedResponse,
     schema: {
@@ -4234,25 +4277,9 @@ export function createDaemonControlApp({
       },
     },
   }, async (request, reply) => {
-    const rawCapability =
-      request.headers['x-happier-daemon-token'];
-    const providedCapability =
-      typeof rawCapability === 'string'
-        ? rawCapability.trim()
-        : Array.isArray(rawCapability)
-          ? rawCapability[0]?.trim() ?? ''
-          : '';
-    if (!providedCapability) {
-      reply.code(401);
-      return { success: false as const, error: 'Unauthorized' };
-    }
-    if (
-      !constantTimeEqualUtf8(
-        providedCapability,
-        request.body.capability,
-      )
-    ) {
-      reply.code(403);
+    const refusalStatus = readForegroundCapabilityHeaderRefusal(request.headers['x-happier-daemon-token'], request.body.capability);
+    if (refusalStatus) {
+      reply.code(refusalStatus);
       return { success: false as const, error: 'Unauthorized' };
     }
     if (isDaemonQuiescing()) {

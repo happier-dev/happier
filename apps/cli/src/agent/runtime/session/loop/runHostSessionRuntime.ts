@@ -816,6 +816,7 @@ type TerminalDisplayController = Readonly<{
 }>;
 
 export type HostSessionRuntimeRunOptions = {
+  pendingBirthAdmission?: import('@/daemon/agentRuntime/foregroundAdmissionContract').BirthPending['capability'];
   credentials: import('@/persistence').StoredCredentials;
   /** Machine admitted by the daemon for this Session Host launch. */
   admittedMachineId?: string;
@@ -1241,6 +1242,47 @@ async function runHostedSessionRuntime(
   const runtimeOpts = runtimeAuthority.scope === 'session'
     ? { ...canonicalRuntimeOpts, accountSettingsContext: null }
     : canonicalRuntimeOpts;
+  const birthAdmission = runtimeOpts.pendingBirthAdmission;
+  let settlePendingBirth!: (ready: boolean) => void;
+  let pendingBirthUnsettled = birthAdmission !== undefined;
+  const sessionBirth = birthAdmission ? {
+    ready: new Promise<boolean>(resolve => { settlePendingBirth = resolve; }),
+    cancel: () => { startupStop.abort(); },
+  } : undefined;
+  if (sessionBirth) {
+    startupStop.signal.addEventListener('abort', () => {
+      if (!pendingBirthUnsettled) return;
+      pendingBirthUnsettled = false;
+      settlePendingBirth(false);
+      process.stderr.write('Session ended before its Home confirmed the start. Queued messages remain on this computer.\n');
+    }, { once: true });
+  }
+  const submitPendingBirth = async () => {
+    if (!birthAdmission || startupStop.signal.aborted) return;
+    let message: string;
+    try {
+      const { commitPendingBirth } = await import('../process/foregroundAgentRuntimeAdmissionClient');
+      let result = await commitPendingBirth(birthAdmission, startupStop.signal);
+      if (result.kind === 'waiting_for_home') {
+        process.stderr.write('Your Home is away. This Session will start there when it returns.\n');
+        result = await commitPendingBirth(birthAdmission, startupStop.signal, true);
+      }
+      if (!pendingBirthUnsettled) return;
+      if (result.kind === 'committed') {
+        pendingBirthUnsettled = false;
+        settlePendingBirth(true);
+        return;
+      }
+      message = result.kind === 'refused' ? result.error.message : 'The Home is unavailable.';
+    } catch (error) {
+      if (!pendingBirthUnsettled) return;
+      logger.debug('[session] Pending birth control unavailable', error);
+      message = 'The daemon could not confirm the start.';
+    }
+    pendingBirthUnsettled = false;
+    settlePendingBirth(false);
+    process.stderr.write(`Session could not start on its Home: ${message} It will continue on this computer.\n`);
+  };
   const hasLateEnvironmentAdmission =
     typeof runtimeOpts.resolveLateEnvironment === 'function'
     || config.providerBindingAdmission === 'runtime';
@@ -1614,7 +1656,7 @@ async function runHostedSessionRuntime(
         ],
       });
   const startupBootstrap =
-    config.startupBootstrap?.create && (config.startupBootstrap.shouldCreate?.({
+    !sessionBirth && config.startupBootstrap?.create && (config.startupBootstrap.shouldCreate?.({
       opts: runtimeOpts,
       seed: startupSeed,
     }) ?? true)
@@ -1664,6 +1706,7 @@ async function runHostedSessionRuntime(
             agentRuntimeApplicability: runtimeActivityApplicability,
           })],
           durableMutationDeliveryInitiallyActive: false,
+          ...(sessionBirth ? { sessionBirth } : {}),
           transformSessionInputBeforeCommit,
           afterComposerAttachmentMessageAccepted,
           pendingMessageComposerAdmissionControls: createPendingMessageComposerAdmissionControls(sessionRow.id),
@@ -1732,6 +1775,7 @@ async function runHostedSessionRuntime(
     const initializedSession = await initializeBackendRunSessionFn({
       api: runtimeSessionApi,
       credentials: runtimeOpts.credentials,
+      ...(sessionBirth ? { sessionClientOptions: { sessionBirth } } : {}),
       metadata,
       state: createdSessionMetadata.state,
       existingSessionId: runtimeOpts.existingSessionId,
@@ -1993,6 +2037,7 @@ async function runHostedSessionRuntime(
     if (publisherAuthority.status === 'unsupported') {
       modelTransitionOwnerCurrent = false;
     }
+    if (sessionBirth) await publishDeferredMetadata?.();
     if (!persistedTakeoverAdmission) {
       await traceStartupAuthority('durable_delivery_activation', claimedSession,
         () => claimedSession.activateDurableMutationDelivery());
@@ -2006,6 +2051,10 @@ async function runHostedSessionRuntime(
     publishDeferredMetadata?: () => Promise<void>,
   ): Promise<void> => {
     claimedSessionForAuthorityPreparation = claimedSession;
+    if (sessionBirth) {
+      void submitPendingBirth();
+      return;
+    }
     const preparation = establishClaimedSessionCustody(claimedSession, publishDeferredMetadata);
     claimedSessionAuthorityPreparation = preparation;
     // Daemon launches already captured the policy. Start the Account read once the attached
@@ -4546,14 +4595,24 @@ async function runHostedSessionRuntime(
 
   const claimedSession = claimedSessionForAuthorityPreparation;
   const preparation = claimedSessionAuthorityPreparation;
-  if (!claimedSession || !preparation) {
+  if (!claimedSession) {
     throw new Error('Session runtime startup requires established Session custody');
   }
-  await completeClaimedSessionAuthorityPreparation(
-    claimedSession,
-    await preparation,
-  );
-  modelTransitionRpc.settle(modelTransitionCoordinator);
+  if (sessionBirth) {
+    void sessionBirth.ready.then(async ready => {
+      if (!ready || startupStop.signal.aborted) return;
+      const authority = establishClaimedSessionCustody(claimedSession, publishDeferredOwnerStartupMetadata);
+      claimedSessionAuthorityPreparation = authority;
+      await completeClaimedSessionAuthorityPreparation(claimedSession, await authority);
+      modelTransitionRpc.settle(modelTransitionCoordinator);
+    }).catch(error => {
+      if (!startupStop.signal.aborted) logger.warn('[session] Deferred Session publisher preparation failed', error);
+    });
+  } else {
+    if (!preparation) throw new Error('Session runtime startup requires established Session custody');
+    await completeClaimedSessionAuthorityPreparation(claimedSession, await preparation);
+    modelTransitionRpc.settle(modelTransitionCoordinator);
+  }
   recordStartupPhase('model_authority_publication');
   const initialGoal = readInitialGoalFromEnv();
   if (initialGoal) {
@@ -5469,6 +5528,7 @@ function createCanonicalHostSessionRuntimeRunOptions(
     : null;
   return {
     credentials: opts.credentials,
+    ...(opts.pendingBirthAdmission ? { pendingBirthAdmission: opts.pendingBirthAdmission } : {}),
     ...(opts.admittedMachineId !== undefined ? { admittedMachineId: opts.admittedMachineId } : {}),
     ...(opts.initialAccess !== undefined ? { initialAccess: opts.initialAccess } : {}),
     ...(opts.primaryTeamId !== undefined ? { primaryTeamId: opts.primaryTeamId } : {}),

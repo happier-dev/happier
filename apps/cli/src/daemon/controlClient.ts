@@ -21,6 +21,7 @@ import { configuration } from '@/configuration';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { SpawnDaemonSessionRequest } from '@/rpc/handlers/spawnSessionOptionsContract';
 import type {
+  BirthResult,
   ForegroundAgentRuntimeAdmissionRequestV1,
   ForegroundAgentRuntimeAdmissionResponseV1,
   ForegroundAgentRuntimeClaimRequestV1,
@@ -28,6 +29,7 @@ import type {
   ForegroundAgentRuntimeReleaseRequestV1,
   ForegroundAgentRuntimeSessionOptionsRequestV1,
   ForegroundAgentRuntimeSessionOptionsResponseV1,
+  ForegroundPendingBirthRequestV1,
 } from './agentRuntime/foregroundAdmissionContract';
 import type { ConnectedServiceBindingsV2, ConnectedAccountServiceKey, ConnectedServiceUsageSourceV1, ProviderAccountUsageSnapshotV1, RestartAllSessionRunnersRequestV1, RestartAllSessionRunnersResultV1, RestartSessionRunnerRequestV1, RestartSessionRunnerRequestV2, RestartSessionRunnerResultV1, SessionRunnerRestartModeV1, SessionMetadataPublisherPreconditionV1, SshTunnelEnsureRequest, SshTunnelEnsureResponse, SshTunnelListResponse, SshTunnelMutationResponse, SshTunnelProbeResponse, SessionUsageLimitRecoveryResumePromptModeV1, SpawnSessionNonceResolution } from '@happier-dev/protocol';
 import type { StopSessionResult } from './sessions/stopSessionContract';
@@ -825,6 +827,30 @@ function readForegroundAdmissionAnswer<Answer>(
       message: 'The Happier daemon returned an invalid foreground admission response.',
     },
   };
+}
+
+export async function commitDaemonForegroundBirth(
+  request: ForegroundPendingBirthRequestV1,
+  options: DaemonControlRequestOptions = {},
+): Promise<BirthResult> {
+  const {
+    FOREGROUND_AGENT_RUNTIME_COMMIT_BIRTH_PATH,
+    ForegroundPendingBirthRequestV1Schema,
+    ForegroundPendingBirthResultV1Schema,
+  } = await import('./agentRuntime/foregroundAdmissionContract');
+  const body = ForegroundPendingBirthRequestV1Schema.parse(request);
+  options.signal?.throwIfAborted();
+  const result = await daemonPost(FOREGROUND_AGENT_RUNTIME_COMMIT_BIRTH_PATH, body, {
+    ...options,
+    authTokenOverride: body.capability,
+    timeoutMs: options.timeoutMs ?? null,
+    includeFailureDiagnostics: true,
+    mutation: true,
+  });
+  options.signal?.throwIfAborted();
+  await throwIfDaemonAdmissionRefused(result);
+  const answer = readForegroundAdmissionAnswer(ForegroundPendingBirthResultV1Schema, result);
+  return 'kind' in answer ? answer : { kind: 'refused', error: answer.error };
 }
 
 export async function claimDaemonForegroundAgentRuntime(

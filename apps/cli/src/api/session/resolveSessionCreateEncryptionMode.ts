@@ -37,13 +37,15 @@ export async function resolveSessionCreateEncryptionMode(params: Readonly<{
   credentials: StoredCredentials;
   serverBaseUrl: string;
   accountEncryptionCurrentness?: AccountEncryptionCurrentnessResponse;
+  serverFeaturesSnapshot?: Extract<CliServerFeaturesSnapshot, { status: 'ready' }>;
+  acceptedOfflineAccountMode?: AccountEncryptionCurrentnessResponse['mode'];
   signal?: AbortSignal;
 }>): Promise<SessionCreateEncryptionModeResolution> {
   params.signal?.throwIfAborted();
   // Both observations belong to this creation preflight, but neither consumes
   // the other. Join their lifetimes before deciding the mode or exposing failure.
   const [featuresResult, accountResult] = await Promise.allSettled([
-    fetchServerFeaturesSnapshot({ serverUrl: params.serverBaseUrl,
+    params.serverFeaturesSnapshot ?? fetchServerFeaturesSnapshot({ serverUrl: params.serverBaseUrl,
       ...(params.signal ? { signal: params.signal } : {}) }),
     params.accountEncryptionCurrentness
       ? Promise.resolve(params.accountEncryptionCurrentness)
@@ -67,11 +69,8 @@ export async function resolveSessionCreateEncryptionMode(params: Readonly<{
       : 'required_e2ee';
 
   const accountEncryptionCurrentness = accountResult.value;
-  const desiredSessionEncryptionMode = storagePolicy === 'plaintext_only'
-    ? 'plain'
-    : storagePolicy === 'optional'
-      ? accountEncryptionCurrentness.mode
-      : 'e2ee';
+  const desiredSessionEncryptionMode = params.acceptedOfflineAccountMode
+    ?? (storagePolicy === 'plaintext_only' ? 'plain' : storagePolicy === 'optional' ? accountEncryptionCurrentness.mode : 'e2ee');
   // A plain Account observation has already passed admission. The Home's separate
   // storage policy can also request plain even when the Account reports E2EE.
   if (desiredSessionEncryptionMode === 'plain' && accountEncryptionCurrentness.mode !== 'plain') {

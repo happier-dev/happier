@@ -3579,6 +3579,19 @@ authority and the remaining composed-validation boundary.
 
 ## Session path and owners
 
+An eligible fresh local terminal Session can start while its Home is away.
+Foreground daemon admission fixes the Session ID, creation tag and content
+envelope using the exact sign-in's last accepted Account mode and the Home's
+known feature and write policy. The ordinary host reads its initial metadata
+and content key from the private attach file and queues messages in the
+durable outbox. The Machine connection's return lets the pending admission
+submit the prepared create. The host enables its first Home connection,
+publisher and snapshot reads after the create confirms its ID, key envelope
+and mode. If the Home has yet to supply the required information, the first
+start needs the Home. An ended Session or a final refusal keeps its unsent
+messages on the computer. A daemon restart before confirmation ends the
+pending admission while the terminal continues locally.
+
 In 0.3 development source, Session awareness carries task progress from the
 compact work-state display. The work-state owner counts completed task and
 todo items against the total task and todo items. The count is private Session

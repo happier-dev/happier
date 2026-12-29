@@ -43,6 +43,7 @@ export function initializeSessionClientConnection(
         token: string;
         transport: SessionClientTransport;
         sessionId: string;
+        sessionBirthReady?: Promise<boolean>;
         localMachineId?: string | null;
         /**
          * Account-wide user-scoped updates. A restricted Session-runtime
@@ -328,6 +329,11 @@ export function initializeSessionClientConnection(
         userSocket,
         sessionConnectionSupervisor: {
             ...sessionConnectionSupervisor,
+            ...(params.sessionBirthReady ? {
+                start: async () => {
+                    if (await params.sessionBirthReady) await sessionConnectionSupervisor.start();
+                },
+            } : {}),
             reportProbeResult: (probe, scope) => {
                 if (probe.status === 'auth_failed') void reportSignInRefusal(scope);
                 else sessionConnectionSupervisor.reportProbeResult?.(probe, scope);

@@ -1,10 +1,17 @@
 import { createForegroundAdmissionError } from '@/cli/foregroundAdmissionFailure';
 import { projectAgentCliSessionCommandCatalogEntry } from '@/plugins/projection/registry/agentCliSessionCommandCatalogEntry';
-import { ForegroundAgentRuntimeSessionOptionsResponseV1Schema } from './foregroundAdmissionContract';
+import { FOREGROUND_AGENT_RUNTIME_COMMIT_BIRTH_PATH, ForegroundAgentRuntimeAdmissionResponseV1Schema, ForegroundAgentRuntimeSessionOptionsResponseV1Schema } from './foregroundAdmissionContract';
+import { createDaemonControlApp } from '../controlServer';
 import { describe, expect, it, vi } from 'vitest';
 import { createProviderErrorV1 } from '@happier-dev/protocol';
+import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 
-import { hashAgentRuntimeSessionBridgeToken } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
+import { commitPendingBirth } from '@/agent/runtime/session/process/foregroundAgentRuntimeAdmissionClient';
+import { configuration } from '@/configuration';
+import { createForegroundAgentRuntimeBootstrapAuthorization, hashAgentRuntimeSessionBridgeToken } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
+import { closeDaemonControlHttpDispatcher } from '@/daemon/controlHttp';
+import { writeDaemonState } from '@/persistence';
+import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 
 import {
   createForegroundAgentRuntimeAdmissionOwner,
@@ -150,6 +157,217 @@ function claimRequest(
 }
 
 describe('foreground Agent runtime admission', () => {
+  const birthAttach = { sessionId: 'home-session', attachFilePath: '/private/session-attach.json' };
+
+  it('keeps pending birth on the authenticated start and reuses the result after a lost reply', async () => {
+    const tag = deriveSessionCreationTagV1({ callerCreationNamespace: 'account', creationKey: 'typed-start' });
+    const arrival = Promise.withResolvers<void>();
+    let commits = 0;
+    const owner = createForegroundAgentRuntimeAdmissionOwner({
+      isProcessAlive: () => true,
+      getHttpPort: () => 4000,
+      prepare: async () => ({
+        ok: true,
+        prepared: {
+          ...createPrepared(async () => {}, new AbortController()),
+          sessionCreation: birthAttach,
+          pendingBirth: {
+            sessionCreationTag: tag,
+            commit: async () => {
+              await arrival.promise;
+              commits++;
+              return { kind: 'committed', sessionCreation: birthAttach };
+            },
+          },
+        },
+      }),
+    });
+    try {
+      const admitted = await owner.admit({ ...admissionRequest, sessionBirth: { sessionCreationTag: tag } });
+      expect(ForegroundAgentRuntimeAdmissionResponseV1Schema.parse(admitted)).toMatchObject({
+        ok: true, sessionCreation: birthAttach, birth: { kind: 'pending', sessionCreationTag: tag },
+      });
+      if (!admitted.ok) throw new Error('Pending birth was not admitted');
+      const { sessionCreation: attach, ...withoutAttach } = admitted;
+      expect(attach).toEqual(birthAttach);
+      expect(ForegroundAgentRuntimeAdmissionResponseV1Schema.safeParse(withoutAttach).success).toBe(false);
+
+      const request = { attemptId: admissionRequest.attemptId, capability: 'correct-token' };
+      await expect(owner.commitPendingBirth({ ...request, capability: 'wrong-token' })).resolves.toBeNull();
+      await expect(owner.claimEnvironment(claimRequest())).rejects.toThrow();
+      await expect(owner.claimEnvironment({
+        ...claimRequest(), canonicalSessionId: birthAttach.sessionId,
+      })).resolves.toMatchObject({ ok: true });
+
+      const first = owner.commitPendingBirth(request);
+      const replay = owner.commitPendingBirth(request);
+      arrival.resolve();
+      const committed = { kind: 'committed', sessionCreation: birthAttach };
+      await expect(first).resolves.toEqual(committed);
+      await expect(replay).resolves.toEqual(committed);
+      await expect(owner.commitPendingBirth(request)).resolves.toEqual(committed);
+      expect(commits).toBe(1);
+
+      await expect(owner.claimEnvironment(claimRequest())).rejects.toThrow();
+    } finally {
+      arrival.resolve();
+      await owner.dispose();
+    }
+  });
+
+  it('withdraws an unfinished birth when the foreground owner exits', async () => {
+    const tag = deriveSessionCreationTagV1({ callerCreationNamespace: 'account', creationKey: 'typed-stop' });
+    const waiting = Promise.withResolvers<void>();
+    const home = Promise.withResolvers<void>();
+    const processExited = vi.fn();
+    const createSession = vi.fn();
+    let foregroundAlive = true;
+    const owner = createForegroundAgentRuntimeAdmissionOwner({
+      isProcessAlive: () => foregroundAlive,
+      getHttpPort: () => 4000,
+      prepare: async () => ({
+        ok: true,
+        prepared: {
+          ...createPrepared(processExited, new AbortController()),
+          sessionCreation: birthAttach,
+          pendingBirth: {
+            sessionCreationTag: tag,
+            commit: async signal => {
+              waiting.resolve();
+              await new Promise<void>((resolve, reject) => {
+                const onAbort = () => reject(signal.reason);
+                signal.addEventListener('abort', onAbort, { once: true });
+                void home.promise.then(() => {
+                  signal.removeEventListener('abort', onAbort);
+                  resolve();
+                });
+              });
+              signal.throwIfAborted();
+              createSession();
+              return { kind: 'committed', sessionCreation: birthAttach };
+            },
+          },
+        },
+      }),
+    });
+    try {
+      await owner.admit({ ...admissionRequest, sessionBirth: { sessionCreationTag: tag } });
+      const request = { attemptId: admissionRequest.attemptId, capability: 'correct-token' };
+      const pending = owner.commitPendingBirth(request);
+      const settlement = expect(pending).resolves.toBeNull();
+      await waiting.promise;
+
+      foregroundAlive = false;
+      await owner.releaseExitedForegroundOwners();
+      await settlement;
+      expect(processExited).toHaveBeenCalledOnce();
+      home.resolve();
+      await expect(owner.commitPendingBirth(request)).resolves.toBeNull();
+      expect(createSession).not.toHaveBeenCalled();
+    } finally {
+      home.resolve();
+      await owner.dispose();
+    }
+  });
+
+  it('uses the scoped handoff on the loopback route and preserves the Home refusal', async () => {
+    const tag = deriveSessionCreationTagV1({ callerCreationNamespace: 'account', creationKey: 'typed-start' });
+    const error = { kind: 'launch_error' as const, code: 'session_limit_reached', message: 'Session limit reached' };
+    const owner = createForegroundAgentRuntimeAdmissionOwner({
+      isProcessAlive: () => true,
+      prepare: async () => ({
+        ok: true,
+        prepared: {
+          ...createPrepared(async () => {}, new AbortController()),
+          sessionCreation: birthAttach,
+          pendingBirth: { sessionCreationTag: tag, commit: async () => ({ kind: 'refused', error }) },
+        },
+      }),
+    });
+    const app = createDaemonControlApp({
+      getChildren: () => [],
+      machineId: admissionRequest.machineId,
+      stopSession: async () => ({ status: 'not_found' }),
+      spawnSession: async () => ({ type: 'success', sessionId: 'unused' }),
+      requestShutdown: () => undefined,
+      onHappySessionWebhook: () => undefined,
+      controlToken: 'control-token',
+      foregroundAgentRuntimeAdmission: owner,
+    });
+    try {
+      await owner.admit({ ...admissionRequest, sessionBirth: { sessionCreationTag: tag } });
+      const commit = (token: string, capability = token) => app.inject({
+        method: 'POST',
+        url: FOREGROUND_AGENT_RUNTIME_COMMIT_BIRTH_PATH,
+        headers: { 'x-happier-daemon-token': token },
+        payload: { attemptId: admissionRequest.attemptId, capability },
+      });
+      expect((await commit('control-token', 'correct-token')).statusCode).toBe(403);
+      expect((await commit('wrong-token')).statusCode).toBe(403);
+      const refused = await commit('correct-token');
+      expect(refused.statusCode).toBe(200);
+      expect(refused.json()).toEqual({ kind: 'refused', error });
+    } finally {
+      await app.close();
+      await owner.dispose();
+    }
+  });
+
+  it('commits through the protected admission handoff and returns the Home refusal to the host', () =>
+    withConfiguredDaemonTestHome({ prefix: 'offlinebirth-host-' }, async ({ homeDir }) => {
+      const tag = deriveSessionCreationTagV1({ callerCreationNamespace: 'account', creationKey: 'typed-host' });
+      const retirement = new AbortController();
+      const prepared = createPrepared(async () => {}, retirement);
+      const handoff = await createForegroundAgentRuntimeBootstrapAuthorization({
+        happyHomeDir: homeDir,
+        publicReleaseRing: configuration.publicReleaseRing,
+        capability: 'correct-token',
+        descriptor: prepared.authorization.descriptor,
+      });
+      const error = { kind: 'launch_error' as const, code: 'session_limit_reached', message: 'Session limit reached' };
+      const owner = createForegroundAgentRuntimeAdmissionOwner({
+        isProcessAlive: () => true,
+        prepare: async () => ({
+          ok: true,
+          prepared: {
+            ...prepared,
+            authorization: handoff.authorization,
+            sessionCreation: birthAttach,
+            pendingBirth: { sessionCreationTag: tag, commit: async () => ({ kind: 'refused', error }) },
+            cleanup: handoff.cleanupBootstrapFiles,
+          },
+        }),
+      });
+      const app = createDaemonControlApp({
+        getChildren: () => [],
+        machineId: admissionRequest.machineId,
+        stopSession: async () => ({ status: 'not_found' }),
+        spawnSession: async () => ({ type: 'success', sessionId: 'unused' }),
+        requestShutdown: () => undefined,
+        onHappySessionWebhook: () => undefined,
+        controlToken: 'control-token',
+        foregroundAgentRuntimeAdmission: owner,
+      });
+      try {
+        const address = await app.listen({ host: '127.0.0.1', port: 0 });
+        writeDaemonState({
+          pid: process.pid,
+          httpPort: Number(new URL(address).port),
+          startedAt: Date.now(),
+          startedWithCliVersion: 'test',
+          controlToken: 'control-token',
+        });
+        const admitted = await owner.admit({ ...admissionRequest, sessionBirth: { sessionCreationTag: tag } });
+        if (!admitted.ok || !admitted.birth) throw new Error('Pending birth was not admitted');
+        await expect(commitPendingBirth(admitted.capability, new AbortController().signal))
+          .resolves.toEqual({ kind: 'refused', error });
+      } finally {
+        await closeDaemonControlHttpDispatcher();
+        await app.close();
+        await owner.dispose();
+      }
+    }));
+
   it('retains one native input only in the current authenticated foreground authority', async () => {
     const retirement = new AbortController();
     const capability = 'R'.repeat(43);

@@ -8,7 +8,7 @@ import { pickDefinedSpawnSessionOptions, SpawnDaemonSessionRequestSchema } from 
 import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { SPAWN_SESSION_ERROR_DETAIL_KINDS } from '@happier-dev/protocol/spawnSession';
 import { canStartDirectSessionV1, startsDirectBySavedChoiceV1 } from '@happier-dev/protocol/sessions/creation/resolveSessionStartV1';
-import { SessionCreationTagV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { SessionCreationTagV1Schema, type SessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 
 import type { ApiClient } from '@/api/api';
 import { readSessionCreationTerminalSpawnErrorDetail } from '@/api/session/sessionCreationTerminalSpawnErrorDetail';
@@ -80,6 +80,10 @@ export type CommittedDaemonLaunchSession = Readonly<{
   attachPayload: SessionAttachFilePayload;
   /** The launch continues as an attach to this Session with these options. */
   options: SpawnSessionOptions;
+  pendingBirth?: Readonly<{
+    sessionCreationTag: SessionCreationTagV1;
+    submit: Awaited<ReturnType<ApiClient['preparePendingSessionCreation']>>['submit'];
+  }>;
   releaseNativeBindingOnLaunchFailure?: () => Promise<void>;
   restrictedEnvironment?: Readonly<Record<string, string>>;
   /** Each picked connected account's credential, opened from this Session's own grant; never read from an Account. */
@@ -101,6 +105,8 @@ export type CommittedDaemonLaunchSession = Readonly<{
  */
 export async function commitDaemonLaunchSession(input: Readonly<{
   api: Pick<ApiClient, 'getOrCreateSession'>;
+  preparePendingBirth?: (options: Parameters<ApiClient['preparePendingSessionCreation']>[0]) =>
+    ReturnType<ApiClient['preparePendingSessionCreation']>;
   credentials: StoredCredentials;
   options: SpawnSessionOptions;
   /** The Agent this launch runs. Only a Direct start needs it. */
@@ -408,37 +414,53 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     materializationIdentity: mintedIdentity,
     ...(accountSettings ? { accountSettings } : {}),
   });
-  const starting = startingMachineId === null ? undefined : await beginDaemonSessionStarting({
+  const preparePendingBirth = direct || initialTriggers?.length || options.initialAccess
+    || options.primaryTeamId || options.teamCredentialBindings?.length ? undefined : input.preparePendingBirth;
+  const starting = preparePendingBirth || startingMachineId === null ? undefined : await beginDaemonSessionStarting({
     credentials: input.credentials, tag, machineId: startingMachineId, startingAt,
   });
+  const creationOptions: Parameters<ApiClient['getOrCreateSession']>[0] = {
+    ...pickSessionCreateOriginFields(options),
+    ...(signal ? { signal } : {}),
+    tag,
+    ...(!preparePendingBirth ? { requestLaunchWitness: true } : {}),
+    ...(direct ? { currentStorageState: 'machine_only' as const } : {}),
+    ...(input.localBirthMachineId ? { localBirthMachineId: input.localBirthMachineId } : {}),
+    ...(options.creationAuthorization ? { creationAuthorization: options.creationAuthorization } : {}),
+    ...(project ? { initialProjectKey: project.projectKey } : {}),
+    metadata: {
+      ...(starting ? applySessionLifecycle(birthMetadata, 'starting', startingAt) : birthMetadata),
+      ...(project && project.projectKey !== null ? { workspaceId: project.workspaceId, projectId: project.projectKey } : {}),
+    },
+    state: { controlledByUser: false },
+    ...(options.initialAccess !== undefined ? { initialAccess: options.initialAccess } : {}),
+    ...(initialTriggers !== undefined ? { initialTriggers } : {}),
+    ...(preparedFinalSessionId ? { preparedFinalSessionId } : {}),
+    ...(options.manager !== undefined ? { manager: options.manager } : {}),
+    ...(options.primaryTeamId !== undefined ? { primaryTeamId: options.primaryTeamId } : {}),
+    ...(options.teamCredentialBindings !== undefined
+      ? { teamCredentialBindings: options.teamCredentialBindings }
+      : {}),
+    ...(options.sessionCreationCorrespondence
+      ? { organizationPlacement: options.sessionCreationCorrespondence.recipe.organization }
+      : {}),
+  };
   let created: Awaited<ReturnType<ApiClient['getOrCreateSession']>>;
   try {
-    created = await input.api.getOrCreateSession({
-      ...pickSessionCreateOriginFields(options),
-      ...(signal ? { signal } : {}),
-      tag,
-      requestLaunchWitness: true,
-      ...(direct ? { currentStorageState: 'machine_only' as const } : {}),
-      ...(input.localBirthMachineId ? { localBirthMachineId: input.localBirthMachineId } : {}),
-      ...(options.creationAuthorization ? { creationAuthorization: options.creationAuthorization } : {}),
-      ...(project ? { initialProjectKey: project.projectKey } : {}),
-      metadata: {
-        ...(starting ? applySessionLifecycle(birthMetadata, 'starting', startingAt) : birthMetadata),
-        ...(project && project.projectKey !== null ? { workspaceId: project.workspaceId, projectId: project.projectKey } : {}),
-      },
-      state: { controlledByUser: false },
-      ...(options.initialAccess !== undefined ? { initialAccess: options.initialAccess } : {}),
-      ...(initialTriggers !== undefined ? { initialTriggers } : {}),
-      ...(preparedFinalSessionId ? { preparedFinalSessionId } : {}),
-      ...(options.manager !== undefined ? { manager: options.manager } : {}),
-      ...(options.primaryTeamId !== undefined ? { primaryTeamId: options.primaryTeamId } : {}),
-      ...(options.teamCredentialBindings !== undefined
-        ? { teamCredentialBindings: options.teamCredentialBindings }
-        : {}),
-      ...(options.sessionCreationCorrespondence
-        ? { organizationPlacement: options.sessionCreationCorrespondence.recipe.organization }
-        : {}),
-    });
+    if (preparePendingBirth) {
+      const prepared = await preparePendingBirth(creationOptions);
+      return {
+        ok: true,
+        session: {
+          sessionId: prepared.sessionId,
+          created: false,
+          attachPayload: prepared.attachPayload,
+          pendingBirth: { sessionCreationTag: SessionCreationTagV1Schema.parse(tag), submit: prepared.submit },
+          options: withoutFreshSessionCreationFields({ ...options, existingSessionId: prepared.sessionId }),
+        },
+      };
+    }
+    created = await input.api.getOrCreateSession(creationOptions);
   } catch (error) {
     starting?.releasePreparation();
     if (error instanceof AccountModeDowngradeUnverifiedError || error instanceof SessionStoredContentError) {
