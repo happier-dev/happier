@@ -9,6 +9,7 @@ import type {
 } from '@happier-dev/protocol/storage/storageV1';
 
 import { useMotionPreferences } from '@/components/instrument/motion/useMotionPreferences';
+import { describeProcessStartAgainFailure } from '@/components/machines/processes/describeProcessStartAgainFailure';
 import { useMachineTabCompactLayout } from '@/components/machines/page/useMachineTabCompactLayout';
 import { PileBar } from '@/components/machines/storage/PileBar';
 import { StorageRestoreRecovery, useTrackedRestoreRefusals } from '@/components/machines/storage/StorageRestoreRecovery';
@@ -150,7 +151,7 @@ const ProposalRow = React.memo(function ProposalRow(
     onRetry?: ResourceProposalController['retryItem'];
     /** Stopped: the process owner's Start again. */
     onStartAgain?: ((key: string) => unknown) | null;
-    startAgainStatus?: MachineProcessesStartAgainResultV1['status'];
+    startAgainResult?: MachineProcessesStartAgainResultV1;
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -252,10 +253,10 @@ const ProposalRow = React.memo(function ProposalRow(
   } else if (!row.selectable) {
     lead = <Icon name="lock" size={14} color={theme.colors.text.tertiary} />;
   }
-  const { startAgainStatus } = props;
-  const startAgainMessage = startAgainStatus === 'started'
+  const { startAgainResult } = props;
+  const startAgainMessage = startAgainResult?.status === 'started'
     ? t('resourceProposal.startedAgain')
-    : startAgainStatus === 'already_wakes_on_next_message'
+    : startAgainResult?.status === 'already_wakes_on_next_message'
       ? t('machineProcesses.results.resumesOnMessage')
       : null;
   const rowAction = skipped && props.onRetry && !(revealLoss && row.needsConfirm) ? (
@@ -268,8 +269,8 @@ const ProposalRow = React.memo(function ProposalRow(
   ) : props.outcome?.status === 'done' && props.onStartAgain ? (
     startAgainMessage ? <Text style={styles.onDisk}>{startAgainMessage}</Text> : (
       <>
-        {startAgainStatus === 'refused' || startAgainStatus === 'failed' ? (
-          <Text style={styles.lossText}>{t('machineProcesses.results.startAgainFailed', { name: title })}</Text>
+        {startAgainResult ? (
+          <Text style={styles.lossText}>{describeProcessStartAgainFailure(startAgainResult, t('machineProcesses.results.startAgainFailed', { name: title }))}</Text>
         ) : null}
         <HappierPressable testID={`resource-proposal-start-again-${row.item.key}`} accessibilityRole="button"
           onPress={() => { void props.onStartAgain?.(row.item.key); }}>
@@ -529,7 +530,7 @@ function ResourceProposalItemRows(props: Readonly<{
         interactive={controls?.interactive ?? false} arrive={controls?.arrive ?? false} compact={compact}
         showDivider={index < rows.length - 1 || props.showNotIncluded && model.notIncluded.length > 0}
         onToggle={controls?.onToggle} onConfirmKeep={controls?.onConfirmKeep} onRetry={controls?.onRetry}
-        onStartAgain={controls?.onStartAgain} startAgainStatus={controls?.startAgainResults.get(row.item.key)?.status} />)}
+        onStartAgain={controls?.onStartAgain} startAgainResult={controls?.startAgainResults.get(row.item.key)} />)}
     </View>
     {props.showNotIncluded && model.notIncluded.length > 0 ? <View>
       <View style={styles.leftOutHead}>

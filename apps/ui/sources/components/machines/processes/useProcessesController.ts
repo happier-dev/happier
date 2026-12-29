@@ -31,6 +31,7 @@ import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
+import { describeProcessStartAgainFailure } from './describeProcessStartAgainFailure';
 import { showLeftBehindReview } from './LeftBehindReview';
 import { describeEndedOwner, describeProcessRequester } from './processOwnerIdentity';
 import { resolveProcessesOwnerStopTarget } from './resolveProcessesOwnerStopTarget';
@@ -354,7 +355,9 @@ export function useProcessesController(
                 ? t('machineProcesses.results.resumesOnMessage')
                 : result.kind === 'approval'
                   ? t('machineProcesses.results.approvalPending')
-                  : resolveActionExecutionErrorMessage(outcome.processAction, t('machineProcesses.results.startAgainFailed', { name })),
+                  : result.kind === 'ok'
+                    ? describeProcessStartAgainFailure(result.value, t('machineProcesses.results.startAgainFailed', { name }))
+                    : resolveActionExecutionErrorMessage(outcome.processAction, t('machineProcesses.results.startAgainFailed', { name })),
           });
         })(),
         { tag: 'MachineProcesses.startAgain' },

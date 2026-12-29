@@ -233,6 +233,7 @@ const LOCAL_SERVICE_LAUNCHER_KEYS = {
     local_services_machine_unavailable: 'localServices.launcher.unavailableReason.machineRequired',
     launch_unavailable: 'localServices.launcher.unavailableReason.launchUnavailable',
     launcher_start_declaration_unavailable: 'localServices.launcher.unavailableReason.declarationUnavailable',
+    launcher_target_unknown: 'localServices.launcher.unavailableReason.declarationUnavailable',
     preview_registration_unavailable: 'localServices.launcher.unavailableReason.previewRegistrationUnavailable',
     browser_target_unavailable: 'localServices.launcher.unavailableReason.browserTargetUnavailable',
     starting: 'localServices.launcher.unavailableReason.starting',
@@ -1031,7 +1032,8 @@ function resolveKnownMessage(kind: ReasonCopyKind, reasonCode: string, servicesA
                 : key ? t(key, { servicesActionOffered })
                 : Object.hasOwn(HOME_QUICK_TUNNEL_REASON_KEYS, reasonCode)
                     ? t(HOME_QUICK_TUNNEL_REASON_KEYS[reasonCode as keyof typeof HOME_QUICK_TUNNEL_REASON_KEYS])
-                    : resolveLocalServicePublicPreviewPolicyReasonText(reasonCode);
+                    : resolveLocalServicePublicPreviewPolicyReasonText(reasonCode)
+                        ?? resolveKnownMessage('localServiceLauncher', reasonCode, servicesActionOffered);
         }
         case 'simulatorPreview': {
             const key = SIMULATOR_PREVIEW_KEYS[reasonCode as keyof typeof SIMULATOR_PREVIEW_KEYS];

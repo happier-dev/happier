@@ -1729,7 +1729,7 @@ describe('MachineProcessesTab', () => {
     await vi.waitFor(() => expect(screen.findByTestId('machine-processes-start-again')).not.toBeNull());
     await act(async () => { screen.pressByTestId('machine-processes-start-again'); });
     await vi.waitFor(() => expect(readPresentationNotice()).toMatchObject({
-      key: 'machine-processes:start-again:website', severity: 'error',
+      key: 'machine-processes:start-again:website', severity: 'error', message: t('errors.permissionDenied'),
     }));
   });
 

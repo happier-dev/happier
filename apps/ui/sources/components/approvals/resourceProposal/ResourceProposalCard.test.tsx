@@ -1774,10 +1774,14 @@ describe('resource proposal card', () => {
   it.each([
     { status: 'started', message: 'resourceProposal.startedAgain' },
     { status: 'already_wakes_on_next_message', message: 'machineProcesses.results.resumesOnMessage' },
-    { status: 'refused', message: 'machineProcesses.results.startAgainFailed' },
+    { status: 'refused', reasonCode: 'access_denied', message: 'errors.permissionDenied' },
+    { status: 'refused', reasonCode: 'launcher_target_unknown', message: 'localServices.launcher.unavailableReason.declarationUnavailable' },
     { status: 'failed', message: 'machineProcesses.results.startAgainFailed' },
-  ] as const)('shows the Start again result $status in the receipt', async ({ status, message }) => {
-    const stopArgs = { machineId: MACHINE, targets: [{ ref: 'cHJvYzox', expect: { level: 'proven' as const, owner: { kind: 'browser_sidecar' as const } } }] };
+  ] as const)('shows the Start again result $status in the receipt', async ({ status, message, ...cause }) => {
+    const targetId = 'managed:website';
+    const missingService = cause.reasonCode === 'launcher_target_unknown';
+    const owner = missingService ? { kind: 'service' as const, serviceId: targetId } : { kind: 'browser_sidecar' as const };
+    const stopArgs = { machineId: MACHINE, targets: [{ ref: 'cHJvYzox', expect: { level: 'proven' as const, owner } }] };
     const base = proposal();
     const actionId = 'machines.processes.stop';
     const request = signed(ApprovalRequestV2Schema.parse({
@@ -1786,7 +1790,14 @@ describe('resource proposal card', () => {
     }));
     const boundary = daemonRpc.getMockImplementation()!;
     daemonRpc.mockImplementation(async call => {
-      if (call.method === RPC_METHODS.MACHINES_PROCESSES_START_AGAIN) return { status };
+      if (call.method === RPC_METHODS.MACHINES_PROCESSES_START_AGAIN) return {
+        status, ...cause,
+        ...(missingService ? { serviceStart: {
+          request: { machineId: MACHINE, targetId },
+          response: { protocolVersion: 1, machineId: MACHINE, targetId, status: 'denied', ...cause,
+            snapshot: { v: 1, machineId: MACHINE, updatedAt: 1000, targets: [] } },
+        } } : {}),
+      };
       if (call.method === RPC_METHODS.MACHINES_PROCESSES_CHECK) {
         return { checks: [{ ref: stopArgs.targets[0].ref, ...stopArgs.targets[0].expect, present: true, identityEqual: true, memoryBytes: GB }] };
       }
