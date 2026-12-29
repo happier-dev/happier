@@ -1,4 +1,4 @@
-import { MACHINE_REGISTRATION_LIMIT_REACHED, MACHINE_REGISTRATION_SIGN_IN_CONFLICT, MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { MACHINE_REGISTRATION_LIMIT_REACHED, MACHINE_REGISTRATION_SIGN_IN_CONFLICT, MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE } from '@happier-dev/protocol/machines/identity/machineSignInReasons';
 import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 /** The way out when this computer can't be paired again as the Machine it was. */

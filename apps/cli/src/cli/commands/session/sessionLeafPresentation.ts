@@ -1,7 +1,6 @@
 import chalk from 'chalk';
 import { ok } from '@happier-dev/cli-common/output';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { describeMachineReachabilityActionWarning } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { SessionStatusResultSchema, SessionStopResultSchema, SessionWaitResultSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionRollbackRangePublicationFailureSchema } from '@happier-dev/protocol/sessions/rollback';
 
@@ -252,6 +251,10 @@ export const SESSION_ROLLBACK_PRESENTATION: ActionCliPresentation = {
 
 /** A decision carries the approved Action's result under `execution`. */
 export const APPROVAL_DECISION_PRESENTATION: ActionCliPresentation = {
-  describeSuccessWarning: payload => describeUnrecordedRewind(readRecord(readRecord(payload).execution).result)
-    ?? describeMachineReachabilityActionWarning(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, payload),
+  async describeSuccessWarning(payload) {
+    const rewind = describeUnrecordedRewind(readRecord(readRecord(payload).execution).result);
+    if (rewind !== null) return rewind;
+    const { describeMachineReachabilityActionWarning } = await import('@happier-dev/protocol/actions/actionApprovalPresentation');
+    return describeMachineReachabilityActionWarning(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, payload);
+  },
 };

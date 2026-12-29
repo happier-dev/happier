@@ -1,7 +1,6 @@
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import type { StoredCredentials } from '@/persistence';
 import { resolveServerProfileHomeIdentityId, type getServerProfile } from '@/server/serverProfiles';
-import { observeAuthenticatedHomeConnection, observeServerProfileHomeConnection } from '@/server/profileObservation';
 import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveServerProfileApiUrl } from '@/configuration/serverSelection';
@@ -88,6 +87,7 @@ export async function resolveActionCliCredentialTarget(params: Readonly<{
     }
     // URL-only profiles can authenticate a Home even while its descriptor is
     // withheld. Keep that identity invocation-scoped at the observation owner.
+    const { observeServerProfileHomeConnection } = await import('@/server/profileObservation');
     const observation = await observeServerProfileHomeConnection({ profileId: profile.id,
       serverUrl: profile.localServerUrl ?? profile.serverUrl, token: credentials.token,
     }).catch(() => null);
@@ -112,6 +112,7 @@ export async function resolveActionCliCredentialTarget(params: Readonly<{
     const credentials = await readAmbientCredentials();
     if (!credentials || !params.requireServerIdentityId) return { credentials, fixedServer: null };
     // URL-selected Homes need the same authenticated identity as saved Homes.
+    const { observeAuthenticatedHomeConnection } = await import('@/server/profileObservation');
     const observedHome = await observeAuthenticatedHomeConnection({
       serverUrl: resolveServerHttpBaseUrl(),
       token: credentials.token,

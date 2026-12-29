@@ -73,7 +73,7 @@ export type ActionCliPresentation = Readonly<{
    * something undone. The generic invocation routes print it on stderr beside
    * the unchanged result; JSON and MCP callers read the typed field instead.
    */
-  describeSuccessWarning?: (payload: unknown) => string | null;
+  describeSuccessWarning?: (payload: unknown) => string | null | Promise<string | null>;
 }>;
 
 const ACTION_POLICY_PRESENTATION: ActionCliPresentation = {
@@ -362,6 +362,6 @@ export async function classifyActionCliResult(actionId: ActionId, payload: unkno
 
 /** Human output only: the Action already ran, so this never changes its result or exit code. */
 export async function printActionCliSuccessWarning(actionId: ActionId, payload: unknown): Promise<void> {
-  const warning = (await loadActionCliPresentation(actionId))?.describeSuccessWarning?.(payload);
+  const warning = await (await loadActionCliPresentation(actionId))?.describeSuccessWarning?.(payload);
   if (warning) console.error(`Warning: ${warning}`);
 }
