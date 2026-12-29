@@ -3038,12 +3038,9 @@ Resolved MCP servers and skills have one carrier into Agents: the Session or Run
 open request. ACP reads MCP from that request for both `session/new` and native
 config preparation; its composer dependencies carry no second MCP binding.
 
-In 0.3 development, an ACP Agent launched locally under the Session's OS user
-can read a file outside the project when Home verifies that the present
-Session owner sent the foreground turn. Guest turns, workspace restrictions,
-separate execution identities, and requests without a proven owner turn keep
-their existing filesystem boundaries. Project reads and ACP write approvals
-follow their existing rules.
+In 0.3 development, an ACP Agent that works on the computer's own files reads
+and writes them itself, under its own permission rules. Happier offers the ACP
+file methods only when the workspace is a separate target.
 
 We do **not** runtime-probe ACP `loadSession` support in normal UI/CLI flows.
 
