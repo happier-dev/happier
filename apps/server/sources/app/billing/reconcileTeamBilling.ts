@@ -21,7 +21,7 @@ import { isOccupyingPolarSubscription, TEAM_SUBSCRIBER_OFFER_ID, writeSubscriber
 import { latestDate } from "./subscriberPeriods";
 import { PolarRequestError, teamCustomerId, type PolarClient, type PolarOrder, type PolarReferralDiscountClient, type PolarTeamClient, type PolarUnitSubscription } from "./polarClient";
 import { findTeamPolarCheckoutOrder, provePolarCustomer, type PaidPolarCheckout } from "./polarCheckoutReceipt";
-import { isMonthlySubscription, readRemainingPolarPeriodShare } from "./polarProductFacts";
+import { isMonthlySubscription, readPolarSubscriptionPayment, readRemainingPolarPeriodShare } from "./polarProductFacts";
 import { acceptBillingReconcileEpochInTx, issueBillingReconcileEpochInTx, supersedeBillingReconcileEpochInTx } from "./reconcileEpoch";
 import {
     isReversedPolarReferralOrder, removeRevokedPolarReferralCredits, schedulePlayReferralCredits, schedulePolarReferralCreditsForRenewal,
@@ -486,9 +486,8 @@ async function reconcileTeamSubscription(
         const endsAt = candidate.current_period_end ? new Date(candidate.current_period_end) : null;
         return endsAt && !Number.isFinite(endsAt.getTime()) ? [] : [{ planId: TEAM_SUBSCRIBER_OFFER_ID, endsAt }];
     });
-    const paying = subscription.status !== "trialing";
-    const paid = { plan: paying ? { planId: TEAM_SUBSCRIBER_OFFER_ID,
-        startedAt: subscription.started_at ? new Date(subscription.started_at) : null } : null, endedAt: null };
+    const { paid: payment } = readPolarSubscriptionPayment(subscription);
+    const paid = { plan: payment ? { planId: TEAM_SUBSCRIBER_OFFER_ID, ...payment } : null, endedAt: null };
     const applied = await applyProjection(async tx => {
         if (converting) {
             await fitTeamMembershipsToPurchasedSeatsInTx(tx, { teamId, purchasedSeats: purchasedUnits });

@@ -1597,26 +1597,48 @@ describe("Polar billing end to end on a real database", () => {
         const app = await buildApp(CLOUD_ENV, polar.fetchImpl);
         const { accountId } = await createAccountWithSessions(0);
         vi.useFakeTimers({ toFake: ["Date"] });
+        const readPlan = async () => AccountPlanResponseV1Schema.parse((await app.inject({
+            url: "/v1/account/plan", headers: { "x-test-user-id": accountId },
+        })).json());
         /** Polar tells the Home twice that something about this Account's subscription changed. */
         const deliverAt = async (now: string) => {
             vi.setSystemTime(new Date(now));
             const body = JSON.stringify({ type: "subscription.updated", timestamp: now, data: { id: "sub", metadata: { reference_id: accountId } } });
+            const calls = polar.state.calls;
             for (let delivery = 0; delivery < 2; delivery++) {
                 const response = await app.inject({ method: "POST", url: "/v1/billing/polar", headers: signedWebhookHeaders(body), payload: body });
                 expect(response.statusCode, response.body).toBe(200);
             }
+            // Each delivery reads one subscriptions page and one orders page.
+            expect(polar.state.calls - calls).toBe(4);
             return (await db.planSubscriberPeriod.findMany({ where: { subjectId: accountId }, orderBy: { recordedMonth: "asc" } }))
                 .map(({ planId, startedMonth, startedByChange, endedMonth, endedByChange }) =>
                     `${planId} ${startedMonth}${startedByChange ? " changed" : ""} to ${endedMonth}${endedByChange ? " changed" : ""}`);
         };
         try {
-            const trial = subscription(accountId, "plus", { status: "trialing", started_at: "2027-01-10T08:00:00Z" });
+            const trialStart = "2027-01-24T08:00:00Z";
+            const trialEnd = "2027-02-01T08:00:00Z";
+            const trial = subscription(accountId, "plus", {
+                status: "trialing", started_at: trialStart, trial_start: trialStart, trial_end: trialEnd,
+                current_period_start: trialStart, current_period_end: trialEnd,
+            });
             polar.state.subscriptions.push(trial);
-            expect(await deliverAt("2027-01-10T08:00:01Z")).toEqual([]);
+            polar.state.orders.push({ ...order(accountId, "plus", "paid"),
+                subscription_id: trial.id, billing_reason: "subscription_create", net_amount: 0, created_at: trialStart,
+            });
+            expect(await deliverAt("2027-01-24T08:00:01Z")).toEqual([]);
+            expect(await readPlan()).toMatchObject({ plan: { id: "plus" }, supporter: { active: false, since: null, recurringSince: null } });
 
-            Object.assign(trial, { status: "active" });
-            const running = ["plus 2027-01 to null"];
-            expect(await deliverAt("2027-01-24T08:00:00Z")).toEqual(running);
+            Object.assign(trial, { status: "active", current_period_start: trialEnd, current_period_end: "2027-03-01T08:00:00Z" });
+            polar.state.orders.push({ ...order(accountId, "plus", "paid"),
+                subscription_id: trial.id, billing_reason: "subscription_cycle", net_amount: 699, created_at: trialEnd,
+            });
+            const running = ["plus 2027-02 to null"];
+            expect(await deliverAt("2027-02-01T08:00:01Z")).toEqual(running);
+            expect(await readPlan()).toMatchObject({
+                plan: { id: "plus" },
+                supporter: { active: true, since: Date.parse(trialEnd), recurringSince: Date.parse(trialEnd) },
+            });
             // The provider still retries a refused payment.
             Object.assign(trial, { status: "past_due" });
             expect(await deliverAt("2027-02-10T08:00:00Z")).toEqual(running);
@@ -1627,7 +1649,7 @@ describe("Polar billing end to end on a real database", () => {
 
             // The end happens in February; the Home hears of it in March.
             Object.assign(trial, { status: "canceled", ended_at: "2027-02-28T23:00:00Z" });
-            const first = "plus 2027-01 to 2027-02";
+            const first = "plus 2027-02 to 2027-02";
             expect(await deliverAt("2027-03-01T01:00:00Z")).toEqual([first]);
 
             const again = subscription(accountId, "entry", { started_at: "2027-04-02T08:00:00Z" });

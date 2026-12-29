@@ -22,7 +22,7 @@ import { recoverPendingPolarAddOnChanges } from "./polarAddOnChange";
 import { finishAddOnChangesSeenInBillingSnapshotInTx, type ObservedAlwaysOnAddOnChanges } from "./polarAddOnSnapshot";
 import type { PolarClient, PolarOrder, PolarSubscription } from "./polarClient";
 import { findAccountPolarCheckoutOrder, isPolarOrderOfCustomer, provePolarCustomer, type PaidPolarCheckout } from "./polarCheckoutReceipt";
-import { isMonthlySubscription, readLiveBackupVaultTier, readPolarAccountPlanFacts, resolvePolarBillingProductKind } from './polarProductFacts';
+import { isMonthlySubscription, readLiveBackupVaultTier, readPolarAccountPlanFacts, readPolarSubscriptionPayment, resolvePolarBillingProductKind } from './polarProductFacts';
 import { applySupporterPurchaseFactsInTx, isSupporterCode, shouldClearSupporterRingAfterGrantLossInTx, transferSupporterRecordInTx, type SupporterPurchaseFacts } from "./supporterRecords";
 import type { RevenueCatClient, RevenueCatSubscriber, RevenueCatSupporterRefund } from "./revenueCatClient";
 import { recordVerifiedPolarOrdersInTx } from './revenueLedger';
@@ -162,7 +162,8 @@ export function deriveBillingFacts(input: Readonly<{
     const isSupportKind = (kind: string | null) => qualifiesForSupporterPack(kind, planOrder);
     const subscriptions = input.subscriptions.map(item => {
         const plan = readPolarAccountPlanFacts(item, input.plans);
-        return { item, plan, kind: plan?.planId ?? resolvePolarBillingProductKind(item, input.plans) };
+        return { item, plan, kind: plan?.planId ?? resolvePolarBillingProductKind(item, input.plans),
+            payment: readPolarSubscriptionPayment(item) };
     });
     const orders = input.orders.map(item => ({ item, kind: resolvePolarBillingProductKind(item, input.plans) }));
 
@@ -170,14 +171,14 @@ export function deriveBillingFacts(input: Readonly<{
     const paidPlans: PaidPlan[] = [];
     const paidEnds: (Date | null)[] = [];
     const subscriberTerms: SubscriberTerm[] = [];
-    for (const { item: subscription, plan } of subscriptions) {
+    for (const { item: subscription, plan, payment } of subscriptions) {
         if (!plan) continue;
         if (!LIVE_SUBSCRIPTION_STATUSES.has(subscription.status)) {
             paidEnds.push(toDate(subscription.ended_at));
             continue;
         }
-        // A subscription Polar still retries is paying; a trial isn't yet.
-        if (subscription.status !== "trialing") paidPlans.push({ planId: plan.planId, startedAt: toDate(subscription.started_at) });
+        // Past due still counts as a paid period while Polar retries.
+        if (payment.paid) paidPlans.push({ planId: plan.planId, ...payment.paid });
         const endsAt = toDate(subscription.current_period_end);
         if (isOccupyingPolarSubscription(subscription.status) && (endsAt !== null || !subscription.current_period_end)) {
             subscriberTerms.push({ planId: plan.planId, endsAt });
@@ -191,8 +192,12 @@ export function deriveBillingFacts(input: Readonly<{
 
     const supportSubscriptions = subscriptions.filter(({ item, kind, plan }) => isSupportKind(kind)
         && (plan !== null || (kind === SUPPORTER_PRODUCT_KIND && isMonthlySubscription(item))));
-    const supportOrders = orders.filter(({ kind }) => isSupportKind(kind));
-    const liveSupportSubscriptions = supportSubscriptions.filter(({ item }) => LIVE_SUBSCRIPTION_STATUSES.has(item.status));
+    const trialSubscriptionIds = new Set(supportSubscriptions.flatMap(({ item, payment }) => payment.beganWithTrial ? [item.id] : []));
+    // Polar issues a paid, zero-cost checkout invoice for an initial trial.
+    const supportOrders = orders.filter(({ item, kind }) => isSupportKind(kind)
+        && !(item.billing_reason === "subscription_create" && item.net_amount === 0
+            && item.subscription_id && trialSubscriptionIds.has(item.subscription_id)));
+    const liveSupportSubscriptions = supportSubscriptions.filter(({ item, payment }) => payment.paid && LIVE_SUBSCRIPTION_STATUSES.has(item.status));
     const paidOrders = supportOrders.filter(({ item }) => PAID_ORDER_STATUSES.has(item.status));
     const refundedOrders = supportOrders.filter(({ item }) => item.status === "refunded");
 
@@ -202,10 +207,10 @@ export function deriveBillingFacts(input: Readonly<{
 
     const purchaseDates = [
         ...supportOrders.map(({ item }) => toDate(item.created_at)),
-        ...supportSubscriptions.map(({ item }) => toDate(item.started_at)),
+        ...supportSubscriptions.map(({ payment }) => payment.paid?.startedAt ?? null),
     ].filter((date): date is Date => date !== null);
-    const recurringDates = liveSupportSubscriptions.flatMap(({ item }) => {
-        const startedAt = toDate(item.started_at);
+    const recurringDates = liveSupportSubscriptions.flatMap(({ payment }) => {
+        const startedAt = payment.paid?.startedAt;
         return startedAt ? [startedAt.getTime()] : [];
     });
 

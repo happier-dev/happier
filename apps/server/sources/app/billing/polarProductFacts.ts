@@ -50,6 +50,21 @@ export function hasYearlyPlusProductTag(item: PolarSubscription | PolarOrder): b
     return interval === 'year' && kind !== null && isPolarAccountPlanInterval(kind, interval);
 }
 
+/** Polar keeps the checkout date after conversion and advances the current period each renewal. */
+export function readPolarSubscriptionPayment(subscription: PolarSubscription): Readonly<{
+    beganWithTrial: boolean;
+    paid: Readonly<{ startedAt: Date | null }> | null;
+}> {
+    const startedAt = Date.parse(subscription.started_at ?? '');
+    const beganWithTrial = startedAt === Date.parse(subscription.trial_start ?? '');
+    if (subscription.status === 'trialing' || subscription.status === 'trial_ended') {
+        return { beganWithTrial, paid: null };
+    }
+    // Polar can add a trial to an already-paid subscription. Only an initial trial shifts the start.
+    const paidStart = beganWithTrial ? Date.parse(subscription.trial_end ?? '') : startedAt;
+    return { beganWithTrial, paid: { startedAt: Number.isFinite(paidStart) ? new Date(paidStart) : null } };
+}
+
 /** The share of the paid period that is left: what Polar charges for a change that starts now. */
 export function readRemainingPolarPeriodShare(
     subscription: Pick<PolarSubscription, 'current_period_start' | 'current_period_end'>, now: Date,

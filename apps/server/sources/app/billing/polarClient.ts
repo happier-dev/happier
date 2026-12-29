@@ -88,6 +88,8 @@ const PolarSubscriptionSchema = z.object({
     currency: z.nullish(z.string()),
     cancel_at_period_end: z.nullish(z.boolean()),
     started_at: z.nullish(z.string()),
+    trial_start: z.nullish(z.string()),
+    trial_end: z.nullish(z.string()),
     ended_at: z.nullish(z.string()),
     customer_id: z.nullish(z.string()),
     customer: z.nullish(z.object({ email: z.nullish(z.string()), external_id: z.nullish(z.string()) })),
