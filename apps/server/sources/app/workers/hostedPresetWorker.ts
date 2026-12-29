@@ -803,7 +803,7 @@ async function settleRunOfEndedPrivateAllocation(row: StoredManagedMachine, end:
     await inTx(async tx => {
         let machineEndCode: WorkflowRunMachineEndCodeV1 | undefined;
         if (end.reachedTimeLimit) machineEndCode = WORKFLOW_RUN_MACHINE_TIME_LIMIT_V1;
-        else if (refusal?.heldUntil === end.deadline) {
+        else if (refusal && refusal.heldUntil >= end.deadline && refusal.heldUntil - end.deadline < PRIVATE_TIME_LIMIT_ROOM_MS) {
             machineEndCode = refusal.code === 'insufficient_credits' ? WORKFLOW_RUN_MACHINE_HOURS_USED_V1 : refusal.code;
         } else if (!refusal && await areHostedSandboxHoursUsedUpInTx(tx, { managedMachineId: row.id, now })) {
             // Preserve the end reason for admissions made before Home recorded renewal refusals.

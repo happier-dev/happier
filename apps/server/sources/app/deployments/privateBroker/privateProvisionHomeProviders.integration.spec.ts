@@ -73,6 +73,7 @@ async function openHomeAndBroker(lists: Readonly<{ home: readonly string[]; brok
     const web = createBoatWeb(homeId);
     const vendor: { calls: { key: string; call: string }[]; answersCreate?: (key: string) => Response | undefined; losesRenewal?: boolean;
         answersSandbox?: (id: string, method: string) => Response | undefined;
+        roundRenewalExpiry?: boolean;
         /** Happens after the provider moved its delete time and before the Broker hears of it. */
         onRenewed?: () => Promise<void> } = { calls: [] };
     const brokerEnv: NodeJS.ProcessEnv = { ...computeProviderSettings(lists.broker, 'boat') };
@@ -91,7 +92,14 @@ async function openHomeAndBroker(lists: Readonly<{ home: readonly string[]; brok
                 if (sandboxAnswer) return sandboxAnswer;
             }
             const response = await web.request(url, init);
-            if (init?.method === 'PATCH') await vendor.onRenewed?.();
+            if (init?.method === 'PATCH') {
+                await vendor.onRenewed?.();
+                if (vendor.roundRenewalExpiry && response.ok) {
+                    const reply: { sandbox: { archiveAfter: string } } = await response.json();
+                    const expiresAt = Math.floor(Date.parse(reply.sandbox.archiveAfter) / 1000) * 1000;
+                    return Response.json({ ...reply, sandbox: { ...reply.sandbox, archiveAfter: new Date(expiresAt).toISOString() } });
+                }
+            }
             return response;
         } });
     let broker = await openBroker();
@@ -603,6 +611,47 @@ it.each(['an old admission without a refusal', 'a refused renewal followed by an
     start(() => end);
     await vi.waitFor(async () => { expect(await run(), why()).toMatchObject({ state: 'outcome_uncertain', errorCode: 'workflow_machine_hours_used' }); }, soon);
     await vi.waitFor(() => { expect(web.sandboxes.size, why()).toBe(0); }, soon);
+}, 120_000);
+
+it('attributes a rounded Broker expiry to the refused renewal', async () => {
+    const startAt = new Date();
+    startAt.setMilliseconds(750);
+    vi.useFakeTimers({ toFake: ['Date'], now: startAt });
+    const { web, vendor, run, row, runGoesOn, lease, start, addHours, endsAt, why } = await openHomeAndBroker(
+        { home: ['first'], broker: ['first'] }, undefined, undefined, undefined, undefined, { maxLeaseSeconds: 24 * 60 * 60, credits: 500 });
+    let worker = start();
+    await vi.waitFor(async () => { expect(await lease(), why()).toMatchObject({ status: 'running' }); }, soon);
+    await runGoesOn();
+    const firstEnd = (await lease())!.expiresAt.getTime();
+    await worker.stop();
+
+    const renewAt = new Date(firstEnd - 25 * 60_000);
+    vi.setSystemTime(renewAt);
+    await addHours(500, 'next-hour');
+    vendor.roundRenewalExpiry = true;
+    worker = start(() => renewAt);
+    await worker.settled();
+    const heldUntil = (await lease())!.expiresAt.getTime();
+    expect(heldUntil).toBe(firstEnd + 3600_000);
+    const providerEnd = Math.floor(heldUntil / 1000) * 1000;
+    expect(await endsAt(), why()).toBe(providerEnd);
+    expect(providerEnd).toBeLessThan(heldUntil);
+    await worker.stop();
+
+    const refusalAt = new Date(heldUntil - 25 * 60_000);
+    vi.setSystemTime(refusalAt);
+    worker = start(() => refusalAt);
+    await worker.settled();
+    expect(readManagedAdmissionState((await row()).admittedInput).privateProvisionBroker?.renewalRefusal)
+        .toEqual({ code: 'insufficient_credits', heldUntil });
+    expect(await run()).toMatchObject({ state: 'running' });
+    await worker.stop();
+
+    const end = new Date(providerEnd);
+    vi.setSystemTime(end);
+    start(() => end);
+    await vi.waitFor(() => { expect(web.sandboxes.size, why()).toBe(0); }, soon);
+    expect(await run(), why()).toMatchObject({ state: 'outcome_uncertain', errorCode: 'workflow_machine_hours_used' });
 }, 120_000);
 
 it.each(['monthly provider limit', 'daily Home limit across UTC midnight', 'monthly limit lifted before the hold ends'] as const)('keeps the Broker Run outcome for the %s', async reason => {
