@@ -142,6 +142,32 @@ it.each(['native', 'team'] as const)('offers the selected Machine and Team model
     await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('GPT-6.1-Sol'));
 });
 
+it('changes a specimen permission without submitting a Team policy write', async () => {
+    const { serverId } = await account.restore({
+        accountId: 'admin', currentAccount: true,
+        features: createRootLayoutFeaturesResponse({ features: { teams: { enabled: true } } }),
+    });
+    const home = account.home;
+    const team = teamSummaryFixture({ id: 'team-platform', capabilities: teamCapabilitiesFixture({ manageSettings: true }) });
+    home.answer(serverId, '/v1/teams/policy/set', { body: team });
+
+    const { default: TeamDefaultsDevScreen } = await import('@/app/(app)/dev/team-defaults');
+    const screen = await renderScreen(<ModalProvider><TeamDefaultsDevScreen /></ModalProvider>);
+    const prefix = 'dev-team-defaults';
+    await openOtherAgents(screen, prefix);
+    const agent = screen.findAll(node => node.props.testID === prefix + '-agent:codex'
+        && typeof node.props.onExpandedChange === 'function')[0];
+    expect(agent).toBeDefined();
+    await act(async () => { agent!.props.onExpandedChange(true); });
+    const permissionId = prefix + '-agent:codex:permission';
+    await screen.pressByTestIdAsync(permissionId);
+    const menu = screen.findAll(node => Array.isArray(node.props.items)
+        && node.props.items.some((item: { testID?: string }) => item.testID === permissionId + ':read-only'))[0];
+    expect(menu).toBeDefined();
+    await act(async () => { menu!.props.onSelect('read-only'); });
+    expect(home.requestsFor('/v1/teams/policy/set').length).toBe(0);
+});
+
 it('shows a failed Team model catalog and reloads it without losing native choices', async () => {
     const { serverId } = await account.restore({ accountId: 'admin', currentAccount: true, waivedActions: ['providers.models.refresh'],
         machines: [createMachineFixture({ id: 'machine-5964', activeAt: Date.now(), storageMode: 'plain' })],

@@ -98,6 +98,7 @@ type TeamScopeDefaultsProps = Readonly<{
   access: MemberDefaultsAccess;
   writable: boolean;
   testID: string;
+  save?: SaveDefaults;
   /** The page already says who changes these (its lock banner), so the section does not repeat it. */
   readOnlyReasonOnPage?: boolean;
 }> | Readonly<{
@@ -154,7 +155,7 @@ function TeamScopeDefaults(props: TeamScopeDefaultsProps) {
       access.editable && !(repairRequired && scope.kind === 'group');
     const defaults = home ? props.homeDefaults ?? {} : readMemberDefaults(stored, scope);
 
-    const save = React.useCallback<SaveDefaults>(
+    const savePolicy = React.useCallback<SaveDefaults>(
       (next) => {
         if (inFlightRef.current) return;
         inFlightRef.current = true;
@@ -201,6 +202,7 @@ function TeamScopeDefaults(props: TeamScopeDefaultsProps) {
       [context, scope, repairRequired, props.testID],
     );
 
+    const save = ('save' in props ? props.save : undefined) ?? savePolicy;
     const sessionConflicts = home ? NO_CONFLICTS : memberDefaultsConflicts(stored, scope, '', policy?.homeDefaults);
     // The people a Team or Group default reaches: the audience a picked profile is offered to.
     const audience = React.useMemo<readonly PrincipalRefV1[] | undefined>(() => {
