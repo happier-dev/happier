@@ -1258,7 +1258,7 @@ describe('useResolvedSettingsPageCatalog', () => {
         { server: 'one offering only the Supporter pack', off: ['plans', 'plans.paid'], title: 'planSurface.titleSupport', subtitle: 'planSurface.rowSubtitleSupport',
             found: ['/settings/plan', '/settings/credits'] },
         { server: 'one enforcing base limits only', off: ['plans.paid', 'supporter'], title: 'planSurface.titlePlans', subtitle: 'artifacts.browser.storageView.settingsSubtitle',
-            found: ['/settings/plan', '/settings/plan/funded'] },
+            found: ['/settings/plan'] },
         { server: 'one offering neither', off: ['plans', 'plans.paid', 'supporter'], title: undefined, subtitle: undefined, found: [] },
     ])('finds Plans, Support Happier, Credits and Funding only where the server has them: $server', async ({ off, title, subtitle, found }) => {
         featureGateState.enabled = (featureId) => !off.includes(featureId);
