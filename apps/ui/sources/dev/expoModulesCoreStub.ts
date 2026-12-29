@@ -93,7 +93,6 @@ export function requireNativeViewManager<P extends object>(moduleName: string): 
                 setSelection: () => undefined,
                 offsetAtPoint: async () => null,
                 setDropCaret: () => undefined,
-                measureInWindow: callback => callback(0, 0, 0, 0),
                 ...hostRef.current,
             }));
             return React.createElement(moduleName, { ...props, ref: hostRef });

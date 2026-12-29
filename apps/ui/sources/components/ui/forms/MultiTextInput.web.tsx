@@ -32,8 +32,6 @@ export interface MultiTextInputHandle {
     flushPendingTextChange: () => string;
     focus: () => void;
     blur: () => void;
-    measureInWindow: (callback: (x: number, y: number, width: number, height: number) => void) => void;
-    getReactNodeTag: () => number | null;
     getCaretRect: () => ComposerEditorCaretRect | null;
     subscribeCaretRect: (listener: () => void) => () => void;
     offsetAtPoint: (point: Readonly<{ x: number; y: number }>) => Promise<number | null>;
@@ -485,8 +483,6 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
             view.dispatch(view.state.tr.scrollIntoView());
         },
         blur: () => controllerRef.current?.editor.view.dom.blur(),
-        measureInWindow: callback => { const rect = hostRef.current?.getBoundingClientRect(); if (rect) callback(rect.left, rect.top, rect.width, rect.height); },
-        getReactNodeTag: () => null,
         getCaretRect: () => controllerRef.current?.getCaretRect() ?? null,
         subscribeCaretRect: listener => { caretListeners.current.add(listener); return () => { caretListeners.current.delete(listener); }; },
         offsetAtPoint: async point => controllerRef.current?.offsetAtPoint(point) ?? null,

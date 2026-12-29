@@ -8,7 +8,6 @@ import { OPAQUE_MODULE, UI_PACKAGE_ROOT, evaluateMetroModule, transformLikeMetro
 const bridgeCounts = vi.hoisted(() => ({
     runOnJS: 0,
     scheduleOnRN: 0,
-    focusedHandler: {} as { onSelectionChange?: (e: unknown) => void },
     reactions: [] as Array<{ prepare: () => unknown; react: (next: unknown, prev: unknown) => void; prev: unknown }>,
 }));
 
@@ -46,9 +45,7 @@ vi.mock('react-native-worklets', () => ({
 }));
 
 vi.mock('react-native-keyboard-controller', () => ({
-    useFocusedInputHandler: vi.fn((handlers: { onSelectionChange?: (e: unknown) => void }) => {
-        bridgeCounts.focusedHandler = handlers;
-    }),
+    useFocusedInputHandler: vi.fn(),
     KeyboardAvoidingView: 'KeyboardAvoidingView',
     KeyboardProvider: ({ children }: { children: unknown }) => children,
     useKeyboardState: () => ({ height: 0, isVisible: false, progress: 0 }),
@@ -65,7 +62,7 @@ import { resolvePetNativeDragAnimationState } from '@/components/pets/interactio
 import { ScrubLens } from '@/components/settings/usage/UsageScrubLens';
 import { EntityFlatReorderList, EntityFlatReorderRow, type EntityFlatReorderBinding } from '@/components/ui/treeDragDrop/ui/EntityFlatReorder';
 import { EntityDragGripTrigger } from '@/components/ui/treeDragDrop/ui/EntityReleasePreview';
-import { useTextInputCaretRect } from '@/hooks/ui/textInputCaretRect/useTextInputCaretRect.native';
+import { useTextInputCaretRect, type CaretRect } from '@/hooks/ui/textInputCaretRect';
 
 const COLD_OPEN_DEFERRED_ROUTES = [
     'sources/app/(app)/dev/approval-checks.tsx',
@@ -113,7 +110,6 @@ describe('W28-I Native Mobile Pass 3 — Cold-Open Deferral & 120fps Gesture/Scr
         standardCleanup();
         bridgeCounts.runOnJS = 0;
         bridgeCounts.scheduleOnRN = 0;
-        bridgeCounts.focusedHandler = {};
         bridgeCounts.reactions.length = 0;
     });
 
@@ -298,10 +294,15 @@ describe('W28-I Native Mobile Pass 3 — Cold-Open Deferral & 120fps Gesture/Scr
     });
 
     it('deduplicates unchanged native caret rects in useTextInputCaretRect to avoid redundant renders', async () => {
+        let rect: CaretRect | null = null;
+        const listeners = new Set<() => void>();
         const inputRef = {
             current: {
-                measureInWindow: (cb: (x: number, y: number, w: number, h: number) => void) => cb(100, 200, 300, 100),
-                getReactNodeTag: () => 42,
+                getCaretRect: () => rect,
+                subscribeCaretRect(listener: () => void) {
+                    listeners.add(listener);
+                    return () => { listeners.delete(listener); };
+                },
             },
         };
         let renderCount = 0;
@@ -313,13 +314,8 @@ describe('W28-I Native Mobile Pass 3 — Cold-Open Deferral & 120fps Gesture/Scr
         const baseRenders = renderCount;
         for (let i = 0; i < 10; i += 1) {
             await act(async () => {
-                bridgeCounts.focusedHandler.onSelectionChange?.({
-                    target: 42,
-                    selection: {
-                        start: { x: 50, y: 10, position: 5 },
-                        end: { x: 50, y: 10, position: 5 },
-                    },
-                });
+                rect = { left: 150, top: 210, height: 16 };
+                for (const listener of listeners) listener();
             });
         }
 

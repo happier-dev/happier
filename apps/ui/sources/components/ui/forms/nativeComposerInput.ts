@@ -50,7 +50,6 @@ export type NativeComposerInputHandle = Readonly<{
     setSelection: (selection: Selection) => Promise<void> | void;
     offsetAtPoint: (x: number, y: number) => Promise<number | null>;
     setDropCaret: (offset: number | null) => Promise<void> | void;
-    measureInWindow: (callback: (x: number, y: number, width: number, height: number) => void) => void;
 }>;
 
 // Expo direct events share React Native's global registry with bubbling TextInput events.
