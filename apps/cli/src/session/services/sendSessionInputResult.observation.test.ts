@@ -171,7 +171,7 @@ it.each(failedOriginalReplyScenarios)(
   const progress = opened.content;
   expect(progress.replyOutcome).toMatchObject(replyOutcome);
   expect(progress.reason).toMatchObject({
-    code: providerRateLimit ? 'provider_endpoint_rate_limited' : 'session_input_failed',
+    code: issue.code,
     runtimeIssueV1: {
       code: issue.code, source: issue.source,
       ...(attentionRequired ? { usageLimit: issue.usageLimit } : {}),
@@ -830,7 +830,7 @@ it.each([1_900_000_000_000, null, undefined])('carries the exact failed turn usa
     kind: 'happier.workflow-progress.v1', blockKind: 'step', invocationPath: { blockId: 'work', scope: [] },
     attempt: '0', logicalInvocationRecordId: 'leaf',
   }), { reason: result.code, ...('runtimeIssueV1' in result ? { runtimeIssueV1: result.runtimeIssueV1 } : {}) });
-  expect(progress.reason).toEqual({ code: 'session_input_failed', ...(issue ? { runtimeIssueV1: issue } : {}) });
+  expect(progress.reason).toEqual({ code: issue?.code ?? 'session_input_failed', ...(issue ? { runtimeIssueV1: issue } : {}) });
 });
 
 it.each(['single', 'shared', 'quiet'] as const)('captures only the host-settled final reply with %s inputs and exact turn anchors', async (mode) => {
