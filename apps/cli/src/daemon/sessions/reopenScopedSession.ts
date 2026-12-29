@@ -43,6 +43,8 @@ type ScopedReopenHost = ScopedSessionHost & Readonly<{
 /** What the Home asked for: it checked the person's access when it accepted their request. */
 export type ScopedReopenRequest = Readonly<{ requestId: string; requestedAt: number }>;
 
+type ReopenInput = ScopedReopenRequest & Readonly<{ activation?: true }>;
+
 type DetailProof = () => Promise<Readonly<Record<string, string>> | null>;
 
 type UntakenMessageScope = Readonly<{ kind: 'returned' }> | Readonly<{ kind: 'ended'; startedFor?: ScopedReopenRequest }>;
@@ -68,7 +70,7 @@ export async function reopenScopedSessionAtHomeRequest(host: ScopedReopenHost, i
   await reopenOnce(host, stopped, async (detailProof, _authority, waitedForHandoff) => {
     // A direct send can publish this hint before it finishes starting its Session with the sign-in it brought.
     const waitedForSend = await host.settleMessageSends?.(target.sessionId);
-    if (!waitedForHandoff && !waitedForSend) return request;
+    if (!waitedForHandoff && !waitedForSend) return { ...request, activation: true };
     const waiting = await readWaitingRequest(host, stopped, detailProof);
     return waiting?.requestId === request.requestId && waiting.requestedAt === request.requestedAt ? waiting : null;
   });
@@ -149,13 +151,13 @@ export async function readScopedSessionHere(host: Pick<ScopedSessionHost, 'token
 
 /** Reads the admitted start, or the input covered by this recovery trigger. */
 async function readWaitingRequest(host: ScopedSessionHost, stopped: StoppedScopedSession, detailProof: DetailProof,
-  untaken?: Readonly<{ authority: ScopedSessionAuthority; scope: UntakenMessageScope }>): Promise<ScopedReopenRequest | null> {
+  untaken?: Readonly<{ authority: ScopedSessionAuthority; scope: UntakenMessageScope }>): Promise<ReopenInput | null> {
   const detail = await readScopedSessionHere(host, stopped, detailProof);
   if (!detail || detail === 'no_access') return null;
   const waiting = detail.session.pendingActivationAuthorization;
   const { machineId, installationId } = stopped.scopedSessionRequester.attribution;
   if (waiting?.status === 'waiting' && waiting.admittedTarget?.machineId === machineId
-    && waiting.admittedTarget.installationId === installationId) return waiting;
+    && waiting.admittedTarget.installationId === installationId) return { ...waiting, activation: true };
   if (!untaken) return null;
   if (untaken.scope.kind === 'returned' && (detail.session.pendingBlockedCount ?? detail.session.pendingCount ?? 0) === 0) return null;
   return await readUntakenMessage(host, untaken.authority, stopped.sessionId, untaken.scope);
@@ -182,7 +184,7 @@ async function readUntakenMessage(host: ScopedSessionHost, authority: ScopedSess
 }
 
 async function reopenOnce(host: ScopedReopenHost, stopped: StoppedScopedSession,
-  readRequest: (detailProof: DetailProof, authority: ScopedSessionAuthority, waitedForHandoff: boolean) => Promise<ScopedReopenRequest | null>,
+  readRequest: (detailProof: DetailProof, authority: ScopedSessionAuthority, waitedForHandoff: boolean) => Promise<ReopenInput | null>,
   logEmptyExit = false): Promise<void> {
   const { sessionId } = stopped;
   for (let running = reopening.get(sessionId); running; running = reopening.get(sessionId)) {
@@ -280,7 +282,15 @@ async function reopen(host: ScopedReopenHost, stopped: StoppedScopedSession, rea
     ...(result.type === 'error' ? { spawnErrorCode: result.errorCode,
       refusal: readSpawnSessionRefusalCode(result.errorDetail) ?? result.runtimeFailureReason } : {}),
   });
-  if (outcome.status !== 'rejected') return true;
+  if (outcome.status !== 'rejected') {
+    if (request.activation && outcome.reason === 'held' && result.type === 'error'
+      && readSpawnSessionRefusalCode(result.errorDetail) === 'held_by_person') {
+      await reportFailedStart(host, authority, sessionId, request, {
+        reason: 'ineligible', spawnErrorCode: result.errorCode, runtimeReason: 'held_by_person',
+      });
+    }
+    return true;
+  }
   // The Home may have refused because the Session ended meanwhile; then nothing is kept for it. The person reads the refusal either way.
   await readScopedSessionHere(host, stopped, detailProof).catch(error => logger.warn('[DAEMON RUN] A refused scoped Session could not be looked up', {
     sessionId, error: error instanceof Error ? error.message : String(error),

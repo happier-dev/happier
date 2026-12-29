@@ -1120,6 +1120,7 @@ export async function readPendingQueueV2MessageByLocalIdFromServer(params: {
     token: string;
     sessionId: string;
     localId: string;
+    activationRequestId?: string;
     signal?: AbortSignal;
     resolveAuthorizationHeaders?: ResolvePendingQueueAuthorizationHeaders;
 }): Promise<Readonly<{ content: SessionMessageContent; personMessageAt?: number }> | null> {
@@ -1137,6 +1138,7 @@ export async function readPendingQueueV2MessageByLocalIdFromServer(params: {
                 ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
                 ...authorizationHeaders,
             },
+            ...(params.activationRequestId ? { params: { activationRequestId: params.activationRequestId } } : {}),
             timeout: 10_000,
             ...(params.signal ? { signal: params.signal } : {}),
         },

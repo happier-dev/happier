@@ -1,25 +1,27 @@
-import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
-import { SESSION_INPUT_REQUEST_META_KEY, buildTrustedHostSessionInputAdmissionV1, projectSettledSessionInputMeta,
-    settleSessionInputRequest } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
+import { inTx } from '@/storage/inTx';
+import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { SESSION_INPUT_REQUEST_META_KEY, buildTrustedHostSessionInputAdmissionV1, projectSettledSessionInputMeta,
+    settleSessionInputRequest } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { auth } from '@/app/auth/auth';
+import { preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { materializeNextPendingMessage } from './materializeNextPendingMessage';
 import { blockPendingDelivery, resolveAcceptedPendingDelivery, settlePendingInputAdmission } from './pendingMessageService';
 import { db } from '@/storage/db';
-import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 
 describe('a message from a person who may steer a stopped Session', () => {
     const homeId = 'srv_01234567890123456789012345678901';
     let harness: LightSqliteHarness;
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-guest-message-wake-', initAuth: false,
-            env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_SERVER_IDENTITY_ID: homeId } });
+        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-guest-message-wake-', initAuth: true,
+            env: { AUTH_REQUIRED_LOGIN_PROVIDERS: '', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_SERVER_IDENTITY_ID: homeId } });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
@@ -50,13 +52,13 @@ describe('a message from a person who may steer a stopped Session', () => {
             sessionId: session.id, machineId: machine.id, installationId: machine.installationId! } } });
         await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id, createdByAccountId: owner.id,
             accountId: guest.id, accessLevel: input.level ?? 'edit', canApprovePermissions: false } });
-        const request = async (personId: string, method: 'POST' | 'PATCH' | 'GET', path: string, payload?: object) => {
+        const request = async (personId: string, method: 'POST' | 'PATCH' | 'GET', path: string, payload?: object, bearer?: string) => {
             let answer = { status: 0, body: '' };
             await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
                 const response = await app.inject({ method, url: `/v2/sessions/${session.id}/pending${path}`,
-                    headers: { 'x-test-user-id': personId }, ...(payload ? { payload } : {}) });
+                    headers: bearer ? { authorization: `Bearer ${bearer}` } : { 'x-test-user-id': personId }, ...(payload ? { payload } : {}) });
                 answer = { status: response.statusCode, body: response.body };
-            });
+            }, bearer ? { authentication: 'real' } : undefined);
             return answer;
         };
         const send = async (personId: string, ask: Readonly<{ resumeWhenAvailable?: boolean }> = { resumeWhenAvailable: true }, meta?: object) => {
@@ -152,6 +154,85 @@ describe('a message from a person who may steer a stopped Session', () => {
         await press(chat.guest.id);
         expect(await chat.start()).toEqual({ status: 'waiting', message: localId });
         expect(await askedByOwner()).toBeUndefined();
+        const exact = await chat.request(chat.owner.id, 'GET', `?activationRequestId=${localId}`);
+        expect(exact.status, exact.body).toBe(200);
+        expect(JSON.parse(exact.body).pending).toEqual([expect.not.objectContaining({ personMessageAt: expect.any(Number) })]);
+    });
+
+    it('lets the owner’s API token ask for a guest’s start without lifting a Stop', async () => {
+        const chat = await shared({ online: false });
+        const sent = await chat.send(chat.guest.id);
+        expect(sent.status, sent.body).toBe(200);
+        expect(await chat.start()).toBeNull();
+        const pat = await auth.createApiToken({ accountId: chat.owner.id, tokenId: randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(chat.owner.id, 'Start guest messages') });
+        const ask = () => chat.request(chat.owner.id, 'PATCH', `/${sent.localId}/action`,
+            { requestedAction: { v: 1, kind: 'enqueue' }, resumeWhenAvailable: true }, pat.token);
+        const exact = async () => {
+            const response = await chat.request(chat.owner.id, 'GET', `?activationRequestId=${sent.localId}`);
+            expect(response.status, response.body).toBe(200);
+            return JSON.parse(response.body).pending[0];
+        };
+        const automated = await ask();
+        expect(automated.status, automated.body).toBe(200);
+        expect(await chat.start()).toEqual({ status: 'waiting', message: sent.localId });
+        const tokenRequest = await exact();
+        expect(tokenRequest).toMatchObject({ localId: sent.localId, startAskedByOwner: true });
+        expect(tokenRequest).not.toHaveProperty('personMessageAt');
+
+        const pressed = await chat.request(chat.owner.id, 'PATCH', `/${sent.localId}/action`,
+            { requestedAction: { v: 1, kind: 'enqueue' }, resumeWhenAvailable: true });
+        expect(pressed.status, pressed.body).toBe(200);
+        const present = await exact();
+        expect(present).toHaveProperty('personMessageAt', expect.any(Number));
+        expect(present).not.toHaveProperty('inputAdmissionReceipt');
+        const rearmed = await ask();
+        expect(rearmed.status, rearmed.body).toBe(200);
+        const tokenRearm = await exact();
+        expect(tokenRearm).toMatchObject({ localId: sent.localId, startAskedByOwner: true });
+        expect(tokenRearm).not.toHaveProperty('personMessageAt');
+    });
+
+    it.each(['enqueue', 'send_now'] as const)('uses the owner’s fresh %s request to lift an older Stop', async kind => {
+        const chat = await shared({ computerOf: 'somebody else', encryptionMode: 'e2ee' });
+        const sent = await chat.send(chat.owner.id, { resumeWhenAvailable: false });
+        expect(sent.status, sent.body).toBe(200);
+        const old = new Date(Date.now() - 10_000);
+        await db.sessionPendingMessage.update({ where: { sessionId_localId: { sessionId: chat.session.id, localId: sent.localId } },
+            data: { createdAt: old } });
+        const respond = await chat.request(chat.owner.id, 'PATCH', `/${sent.localId}/action`,
+            { requestedAction: { v: 1, kind }, resumeWhenAvailable: true });
+        expect(respond.status, respond.body).toBe(200);
+        const session = await db.session.findUniqueOrThrow({ where: { id: chat.session.id } });
+        expect(session.pendingActivationRequestedAt!.getTime()).toBeGreaterThan(old.getTime());
+        const exact = await chat.request(chat.owner.id, 'GET', `?activationRequestId=${sent.localId}`);
+        expect(exact.status, exact.body).toBe(200);
+        expect(JSON.parse(exact.body).pending).toMatchObject([{ localId: sent.localId,
+            personMessageAt: session.pendingActivationRequestedAt!.getTime() }]);
+    });
+
+    it('settles only the refused activation and leaves the stopped input queued', async () => {
+        const chat = await shared({ computerOf: 'somebody else', encryptionMode: 'e2ee' });
+        const sent = await chat.send(chat.owner.id);
+        expect(sent.status, sent.body).toBe(200);
+        const waiting = await db.session.findUniqueOrThrow({ where: { id: chat.session.id } });
+        expect(waiting.pendingActivationStatus).toBe('waiting');
+        const requestedAt = waiting.pendingActivationRequestedAt!.getTime();
+        const details = encodeURIComponent(JSON.stringify({ reason: 'ineligible', runtimeReason: 'held_by_person' }));
+        const fail = (stamp: number) => chat.request(chat.owner.id, 'POST', `/activation/fail?failureDetails=${details}`,
+            { requestId: sent.localId, requestedAt: stamp, failureCode: 'runtime_start_failed' });
+        const stale = await fail(requestedAt - 1);
+        expect(stale.status, stale.body).toBe(200);
+        expect(JSON.parse(stale.body)).toEqual({ ok: true, didFail: false });
+        expect(await chat.start()).toEqual({ status: 'waiting', message: sent.localId });
+        const current = await fail(requestedAt);
+        expect(current.status, current.body).toBe(200);
+        expect(JSON.parse(current.body)).toEqual({ ok: true, didFail: true });
+        expect(await chat.start()).toEqual({ status: 'failed', message: sent.localId });
+        const queue = await chat.request(chat.owner.id, 'GET', '');
+        expect(queue.status, queue.body).toBe(200);
+        expect(JSON.parse(queue.body).pending).toMatchObject([{ localId: sent.localId,
+            status: 'queued', deliveryStatus: { status: 'queued' } }]);
     });
 
     it('delivers a re-queued message after the refused one that was sent again', async () => {

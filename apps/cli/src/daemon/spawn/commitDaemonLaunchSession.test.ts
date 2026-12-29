@@ -588,6 +588,8 @@ describe('commitDaemonLaunchSession', () => {
         let waitingTransportError: Error | undefined;
         let recordedBindingReadUnavailable = false;
         let personMessageAt: number | undefined;
+        /** The Home names this time only to a request about the start that waits. */
+        let waitingStartMessageAt: number | undefined;
         let refusesProjectRead = false;
         let returnedBeforeDispatchAt: number | undefined;
         // A kept start signs its own calls; before that the fixture's two proofs stand for the runner's.
@@ -727,7 +729,8 @@ describe('commitDaemonLaunchSession', () => {
             && signedBy(config, 'installed-session-signature')) {
             if (waitingTransportError) throw waitingTransportError;
             return { status: 200, data: { pending: waitingMessage === undefined ? [] : [{
-              localId: 'waiting-message', content: waitingMessage, personMessageAt,
+              localId: 'waiting-message', content: waitingMessage,
+              personMessageAt: config.params?.activationRequestId === 'waiting-message' ? waitingStartMessageAt ?? personMessageAt : personMessageAt,
               ...(returnedBeforeDispatchAt === undefined ? {} : { createdAt: returnedBeforeDispatchAt,
                 requestedAction: { v: 1, kind: 'enqueue' },
                 deliveryStatus: { status: 'blocked', reason: 'host_retired_before_dispatch' } }),
@@ -1000,9 +1003,9 @@ describe('commitDaemonLaunchSession', () => {
                 expect(await reconnect()).toMatchObject({ ok: false, result: { errorDetail: { code: 'held_by_person' } } });
                 personMessageAt = undefined;
                 expect(await reconnect()).toMatchObject({ ok: false, result: { errorDetail: { code: 'held_by_person' } } });
-                personMessageAt = 21;
+                waitingStartMessageAt = 21;
                 expect(await reconnect()).toMatchObject({ ok: true, session: { sessionId, created: false } });
-                personMessageAt = undefined;
+                waitingStartMessageAt = undefined;
                 bornSession = beforeStop;
                 if (startSecret) {
                   // This request follows the earlier explicit stop.
@@ -1063,7 +1066,7 @@ describe('commitDaemonLaunchSession', () => {
                 await keepWith(picked);
                 // Their Resume without a message starts it the same way.
                 expect(await reopen(seal(ownKey, SESSION_OPEN_REQUEST_V1))).toMatchObject({ ok: true, session: { sessionId, created: false } });
-                expect(failedStarts).toHaveLength(5);
+                expect(failedStarts).toHaveLength(7);
 
                 const agentTargetKey = 'agent:happier.agent.codex/codex';
                 const teamModel = (resourceId: string, modelId: string) => ({

@@ -1,6 +1,6 @@
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
-import { SessionInputAdmissionReceiptV1Schema, type SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import type { SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { isFromAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -8,19 +8,7 @@ import type { AutonomousExchangeRootV1 } from '@happier-dev/protocol/sessions/me
 import { deriveDiscussionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { DiscussionMessageAddressingV1Schema } from '@happier-dev/protocol/discussions/references';
 import { SessionMessageReplyProgressV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
-import { readVerifiedSessionInputActorAccountId } from './sessionInputAdmission';
-
-let resolvedStoredReceiptSchema: typeof SessionInputAdmissionReceiptV1Schema | null = null;
-function getStoredReceiptSchema(): typeof SessionInputAdmissionReceiptV1Schema {
-    if (resolvedStoredReceiptSchema === null) {
-        const stored = createStoredReadSchema(SessionInputAdmissionReceiptV1Schema);
-        void stored._zod;
-        resolvedStoredReceiptSchema = getResolvedLazyDefinitionValue(
-            stored,
-        ) as typeof SessionInputAdmissionReceiptV1Schema;
-    }
-    return resolvedStoredReceiptSchema;
-}
+import { readStoredSessionInputAdmissionReceipt, readVerifiedSessionInputActorAccountId } from './sessionInputAdmission';
 
 let resolvedStoredAddressingSchema: typeof DiscussionMessageAddressingV1Schema | null = null;
 function getStoredAddressingSchema(): typeof DiscussionMessageAddressingV1Schema {
@@ -67,11 +55,11 @@ type SourceInput = Readonly<{
 export type AutonomousExchangeRoot = AutonomousExchangeRootV1;
 
 export function readAutonomousExchangeRootReceiptForAccount(value: unknown, accountId: string, sessionId: string): SessionInputAdmissionReceiptV1 | null {
-    const receipt = getStoredReceiptSchema().safeParse(value);
-    return receipt.success && (receipt.data.issuer === 'authenticatedAccount'
-        ? receipt.data.actorAccountId === accountId
-        : receipt.data.admittedTarget?.accountId === accountId && receipt.data.admittedTarget.sessionId === sessionId)
-        ? receipt.data : null;
+    const receipt = readStoredSessionInputAdmissionReceipt(value);
+    return receipt && (receipt.issuer === 'authenticatedAccount'
+        ? receipt.actorAccountId === accountId
+        : receipt.admittedTarget?.accountId === accountId && receipt.admittedTarget.sessionId === sessionId)
+        ? receipt : null;
 }
 
 /** A receiving Account controls its own admitted root, never a foreign actor. */
@@ -165,13 +153,13 @@ export async function readInputlessTurnExchangeRootInTx(tx: Tx, input: Readonly<
 
 /** Whether another person, whom the owner lets steer this Session, wrote the input themselves. */
 function isColleagueInput(value: unknown, accountId: string): boolean {
-    const receipt = getStoredReceiptSchema().safeParse(value);
-    return receipt.success && receipt.data.issuer === 'authenticatedAccount' && receipt.data.actorAccountId !== accountId;
+    const receipt = readStoredSessionInputAdmissionReceipt(value);
+    return receipt?.issuer === 'authenticatedAccount' && receipt.actorAccountId !== accountId;
 }
 
 /** Whether another person is behind an input they didn't write: through a Discussion, a Workflow, or a Session that worked for them. */
 function isAskedForByColleague(row: Readonly<{ inputAdmissionReceipt: unknown; replyProgress: unknown }>, accountId: string): boolean {
-    const receipt = getStoredReceiptSchema().safeParse(row.inputAdmissionReceipt).data;
+    const receipt = readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt);
     if (receipt?.followSetByAnotherPerson || receipt?.sentByEmbedVisitor) return true;
     return row.replyProgress !== null
         && isFromAnotherPersonV1(getStoredReplyProgressSchema().safeParse(row.replyProgress).data?.actionRequestAttributionV1, accountId);

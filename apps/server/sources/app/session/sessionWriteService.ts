@@ -19,7 +19,6 @@ import { normalizeSessionMessageContentForStorage, stripUnboundHomePictureCustod
 import { projectSessionInputRepliesFromTurnInTx } from './messages/sessionMessageReply';
 import * as z from 'zod/mini';
 import { buildSessionInputAdmissionReceipt, isSameSessionInputAdmissionIssuer, readRetainedSessionMachineBinding, readStoredSessionInputAdmissionReceipt, SessionInputPermissionModesDisjointError } from "./messages/sessionInputAdmission";
-import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import type { MachineReachDenialDetailsV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import type { MachineDriveCaller, VerifiedMachineDriveReach } from '@/app/machines/machineDriveReach';
 import { isPostQuantumAccount, postQuantumAccountSelect, readSessionStartOnMachine, resolveEffectiveMachineAccessClassInTx } from '@/app/machines/machineAccess';
@@ -73,7 +72,7 @@ import { sanitizeSessionRuntimeIssueV1, type PrimaryTurnStatusV1, type SessionRu
 import { parseSessionRuntimeActivityProjectionFields, sessionRuntimeScheduledWakesEqual, SessionRuntimeActivitySnapshotSchema, SessionRuntimeScheduledWakeSchema, type SessionRuntimeScheduledWakeOutcome, type SessionRuntimeActivityState, type SessionRuntimeScheduledWake } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import { SessionTranscriptObservationProvenanceV1Schema, isRecoveredHistoryTranscriptObservationProvenance, type SessionTranscriptObservationProvenanceV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
-import { SessionInputAdmissionReceiptV1Schema, type SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import type { SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { deriveSessionMessageAuthorAccountIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionSharedMetadataV1, validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1, SessionSharedMetadataV1Schema, SessionMetadataTuplePatchV1Schema, SessionMetadataInactiveModelIntentOwnerPatchV1Schema, SESSION_METADATA_LAYOUT_VERSION_V1, type SessionMetadataInactiveModelIntentExpectationV1, type SessionOwnerMetadataEnvelopeV1, type SessionMetadataOwnerMigrationPatchV1, type SessionMetadataOwnerPatchV1, type SessionMetadataInactiveModelIntentOwnerPatchV1, type SessionMetadataPublisherPreconditionV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SessionUserActionRequiredOccurrenceV1Schema, type SessionNewAgentRequestV1, type SessionUserActionRequiredOccurrenceV1 } from '@happier-dev/protocol/sessions/userActionRequiredOccurrenceV1';
@@ -2373,15 +2372,15 @@ async function createSessionMessageAttempt(
 
                     const resolvedRole = resolveRoleForStorageMode(access.sessionEncryptionMode, access.sessionOwnerId);
                     const storedReceipt = existing.inputAdmissionReceipt == null ? null
-                        : createStoredReadSchema(SessionInputAdmissionReceiptV1Schema).safeParse(existing.inputAdmissionReceipt);
+                        : readStoredSessionInputAdmissionReceipt(existing.inputAdmissionReceipt);
                     const admittedReceipt = params.inputAdmission === "authenticatedAccount"
                         && (resolvedRole === "user" || access.access.level !== "owner" || params.authentication.sentByEmbedVisitor !== undefined)
                         ? buildSessionInputAdmissionReceipt({ issuer: "authenticatedAccount", access: access.access,
                             sentByEmbedVisitor: params.authentication.sentByEmbedVisitor,
                             callerInputConstraints: params.authentication.callerInputConstraints ?? params.authentication.apiTokenGrant })
                         : null;
-                    if (storedReceipt !== null && (!storedReceipt.success
-                        || admittedReceipt !== null && !isSameSessionInputAdmissionIssuer(storedReceipt.data, admittedReceipt))) {
+                    if (storedReceipt !== null && (!storedReceipt
+                        || admittedReceipt !== null && !isSameSessionInputAdmissionIssuer(storedReceipt, admittedReceipt))) {
                         return { ok: false as const, error: "local-id-conflict" as const };
                     }
                     // Every row another Account wrote carries that Account's receipt. A row without one
@@ -2390,7 +2389,7 @@ async function createSessionMessageAttempt(
                     if (storedReceipt === null && actorUserId !== access.sessionOwnerId) {
                         return { ok: false as const, error: "local-id-conflict" as const };
                     }
-                    const settledReceipt = storedReceipt?.success ? storedReceipt.data : admittedReceipt;
+                    const settledReceipt = storedReceipt ?? admittedReceipt;
                     const derivedAuthor = deriveSessionMessageAuthorAccountIdV1({
                         messageRole: parseSessionMessageRole(existing.messageRole) ?? resolvedRole,
                         inputAdmissionReceipt: settledReceipt,

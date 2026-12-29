@@ -14,7 +14,6 @@ import type { SessionPendingEnqueueByMachineRequestV1 } from '@happier-dev/proto
 import { isDeepStrictEqual } from 'node:util';
 import { AutonomousExchangeStateV1Schema, createAutonomousExchangeStateV1,
     readAutonomousExchangeAdmissionV1 } from '@happier-dev/protocol/sessions/messages/autonomousExchangeV1';
-import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { isPlainMachineDataKeyMarker } from '@happier-dev/protocol/machines/machineStoredContent';
 import { type FollowSourceRelationV1, type ListSessionFollowSourcesQuery, type SessionFollowSourceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
@@ -92,8 +91,8 @@ import { readCurrentCommittedSessionInputMachineTargetForSessionInTx, readCurren
     readStoredSessionInputAdmissionReceipt, readStoredSessionMachineBinding } from '@/app/session/messages/sessionInputAdmission';
 import type { RestrictedMachineSessionPlacement } from '@/app/api/utils/apiTokenRouteAdmission';
 import { readAdmittedSessionFollowInputInTx, readSessionFollowOriginalOccurrenceFrontiersInTx, resolveSessionFollowInputSelectedDelivery, sessionFollowInputFrontiers, settleSessionFollowInputReasonsInTx, type SessionFollowInputRelation } from './sessionFollowRuleProgress';
-import { readAutonomousExchangeSourceRoot, readInputlessTurnExchangeRootInTx, readReceiverAutonomousExchangeRootInTx,
-    isAutonomousExchangeRootReceiptForAccount, readOwnWorkAskedByColleagueInTx, AUTONOMOUS_EXCHANGE_SOURCE_INPUT_SELECT, type AutonomousExchangeRoot } from '@/app/session/messages/readAutonomousExchangeSourceRoot';
+import { readAutonomousExchangeRootReceiptForAccount, readAutonomousExchangeSourceRoot, readInputlessTurnExchangeRootInTx, readReceiverAutonomousExchangeRootInTx,
+    readOwnWorkAskedByColleagueInTx, AUTONOMOUS_EXCHANGE_SOURCE_INPUT_SELECT, type AutonomousExchangeRoot } from '@/app/session/messages/readAutonomousExchangeSourceRoot';
 import { observeDiscussionFollowSourcesInTx } from './discussionFollowSource';
 import { observeAccountDiscussionFollowOccurrenceInTx, type DiscussionFollowOccurrenceUnavailableCode } from './discussionFollowSource';
 import { SessionFollowRunOccurrenceRoutesRequestV1Schema, type SessionFollowSourceOccurrenceRoutesRequestV1,
@@ -1660,11 +1659,11 @@ async function readFollowWakeAdmissionInTx(tx: Tx, input: Readonly<{
     const original = await tx.sessionMessage.findUnique({ where: { sessionId_localId: {
         sessionId: commonRoot.sessionId, localId: commonRoot.localId } },
         select: { inputAdmissionReceipt: true, autonomousExchangeState: true, session: { select: { accountId: true } } } });
-    if (!original || original.session.accountId !== input.destinationAccountId
-        || !isAutonomousExchangeRootReceiptForAccount(original.inputAdmissionReceipt, input.destinationAccountId, commonRoot.sessionId)) return unavailableWake('session.follow.root_custody');
+    const receipt = original?.session.accountId === input.destinationAccountId
+        ? readAutonomousExchangeRootReceiptForAccount(original.inputAdmissionReceipt, input.destinationAccountId, commonRoot.sessionId) : null;
+    if (!original || !receipt) return unavailableWake('session.follow.root_custody');
     // Only the exact validated exchange root decides which Discussion's
     // preference the owner client reads, including later inherited Follow wakes.
-    const receipt = createStoredReadSchema(SessionInputAdmissionReceiptV1Schema).parse(original.inputAdmissionReceipt);
     const originatingDiscussion = receipt.issuer === 'authenticatedMachine' && receipt.discussionAddressing
         ? { serverId: receipt.admittedTarget!.homeId, discussionId: receipt.discussionAddressing.discussionId } : null;
     if (!choice) return { ...unavailableWake('session.follow.check_in_choice'), originatingDiscussion };

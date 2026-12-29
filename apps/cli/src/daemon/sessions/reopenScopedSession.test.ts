@@ -24,7 +24,7 @@ import type { ScopedSessionRequester } from '@/daemon/spawn/scopedSessionLaunch'
 import type { DeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import type { SessionRunnerRespawnDescriptorV1 } from '@/daemon/processSupervision/sessionRunnerRespawnDescriptor';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
-import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
+import { projectSpawnValidationFailure, SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { createReplayMessagesPage } from '@/session/replay/replayMessagesFixture.testkit';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
@@ -44,6 +44,7 @@ describe('reopening a stopped Session of another person', () => {
   let started: SpawnSessionOptions[];
   /** What this Machine told the Home about a start that failed. */
   let reported: unknown[];
+  let reportedDetails: unknown[];
   /** The Sessions whose waiting start this Machine gave back to the Home as its own answer. */
   let refusedStarts: string[];
 
@@ -52,6 +53,7 @@ describe('reopening a stopped Session of another person', () => {
     reportAnswer = { status: 200, body: { didFail: true } };
     started = [];
     reported = [];
+    reportedDetails = [];
     refusedStarts = [];
     agentAnsweredAt = undefined;
     pending = [];
@@ -61,10 +63,12 @@ describe('reopening a stopped Session of another person', () => {
       const chunks: Buffer[] = [];
       request.on('data', chunk => chunks.push(chunk));
       request.on('end', () => {
-        const { pathname } = new URL(request.url ?? '', 'http://home.test');
+        const { pathname, searchParams } = new URL(request.url ?? '', 'http://home.test');
         asked.push(pathname);
         if (pathname === `/v2/sessions/${sessionId}/pending/activation/fail`) {
           reported.push(decodeExternalActionHttpBodyV1(JSON.parse(Buffer.concat(chunks).toString('utf8')))?.body);
+          const failureDetails = searchParams.get('failureDetails');
+          if (failureDetails) reportedDetails.push(JSON.parse(failureDetails));
           response.writeHead(reportAnswer.status, { 'content-type': 'application/json' });
           response.end(JSON.stringify(reportAnswer.body));
           return;
@@ -468,6 +472,16 @@ describe('reopening a stopped Session of another person', () => {
     // Named exactly, so that the Home leaves a newer request alone.
     expect(reported).toEqual([{ requestId: 'waiting-message', requestedAt: 5, failureCode: 'runtime_start_failed' }]);
     expect(await readKeptText()).toContain(typedPresetValue);
+  });
+
+  it('settles the exact Home request when reopening is refused because the person stopped the Session', async () => {
+    const { installationId } = await stopGuestSession();
+    const target = { homeId: 'home', accountId: 'guest', sessionId, machineId: 'machine', installationId };
+    answer = () => detail({ pendingActivationAuthorization: { status: 'waiting', requestId: 'waiting-message', requestedAt: 5, admittedTarget: target } });
+    await (await machine(projectSpawnValidationFailure('held_by_person'))).hint(target);
+    expect(reported).toEqual([{ requestId: 'waiting-message', requestedAt: 5, failureCode: 'runtime_start_failed' }]);
+    expect(reportedDetails).toEqual([{ reason: 'ineligible', spawnErrorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+      runtimeReason: 'held_by_person' }]);
   });
 
   it.each([

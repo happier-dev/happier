@@ -6428,6 +6428,7 @@ class Sync {
         requestedAction: PendingMessageRequestedActionV1,
         options?: Readonly<{
             resumeWhenAvailable?: boolean;
+            authorityCeiling?: 'account_automation';
             serverId?: string | null;
             accountLifetime?: ServerAccountScopeLifetime;
             signal?: AbortSignal;
@@ -6450,6 +6451,7 @@ class Sync {
                     ...(options?.resumeWhenAvailable !== undefined
                         ? { resumeWhenAvailable: options.resumeWhenAvailable }
                         : {}),
+                    ...(options?.authorityCeiling ? { authorityCeiling: options.authorityCeiling } : {}),
                     request,
                     outboxScope,
                     isOutboxScopeCurrent: isCurrent,

@@ -149,6 +149,7 @@ import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/act
 import { log, warn } from "@/utils/logging/log";
 import {
     armPendingActivationAuthorizationInTx,
+    hasPresentOwnerStartRequest,
     PENDING_ACTIVATION_ARMING_SESSION_SELECT,
     markPendingActivationAuthorizationFailedInTx,
     reconcilePendingActivationAuthorizationForRemovedRequestInTx,
@@ -761,9 +762,14 @@ export async function listPendingMessages(
                     session: { pendingActivationStatus: 'waiting', pendingActivationRequestId: params.activationRequestId },
                     ...visibility,
                 },
-                select: PENDING_MESSAGE_ROW_SELECT,
+                select: { ...PENDING_MESSAGE_ROW_SELECT, session: { select: { pendingActivationRequestedAt: true } } },
             });
             const pending = row ? await inReadSnapshot(tx => projectPendingMessageRows(tx, [row]), { singleStatementRead: true }) : [];
+            const [candidate] = pending;
+            const requestedAt = row?.session.pendingActivationRequestedAt;
+            if (candidate && requestedAt && hasPresentOwnerStartRequest(row?.inputAdmissionReceipt)) {
+                return { ok: true, pending: [{ ...candidate, personMessageAt: requestedAt.getTime() }] };
+            }
             return { ok: true, pending };
         } catch {
             return { ok: false, error: 'internal' };
@@ -1018,11 +1024,10 @@ function isAuthenticatedAccountRetryOfHostVerifiedEncryptedBytes(params: Readonl
     ) {
         return false;
     }
-    const receipt = createStoredReadSchema(SessionInputAdmissionReceiptV1Schema).safeParse(params.inputAdmissionReceipt);
+    const receipt = readStoredSessionInputAdmissionReceipt(params.inputAdmissionReceipt);
     const evidence = createStoredReadSchema(SessionInputRequestEqualityEvidenceV1Schema).safeParse(params.requestEqualityEvidenceV1);
-    return receipt.success
-        && receipt.data.issuer === "authenticatedAccount"
-        && receipt.data.actorAccountId === params.actorUserId
+    return receipt?.issuer === "authenticatedAccount"
+        && receipt.actorAccountId === params.actorUserId
         && evidence.success
         && evidence.data.kind === "e2eeTag";
 }
@@ -1805,22 +1810,21 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 }
                 const existingReceipt = existing.inputAdmissionReceipt == null
                     ? null
-                    : createStoredReadSchema(SessionInputAdmissionReceiptV1Schema).safeParse(existing.inputAdmissionReceipt);
+                    : readStoredSessionInputAdmissionReceipt(existing.inputAdmissionReceipt);
                 const matchedAccountAdmissionIssuer = admission.kind === "account"
                     && (existing.authorAccountId === null || existing.authorAccountId === actorUserId)
                     && (existingReceipt === null
                         ? existing.authorAccountId === actorUserId
-                        : existingReceipt.success
-                            && existingReceipt.data.issuer === "authenticatedAccount"
-                            && existingReceipt.data.actorAccountId === actorUserId
-                            && isSameSessionInputAdmissionIssuer(existingReceipt.data, inputAdmissionReceipt));
+                        : existingReceipt?.issuer === "authenticatedAccount"
+                            && existingReceipt.actorAccountId === actorUserId
+                            && isSameSessionInputAdmissionIssuer(existingReceipt, inputAdmissionReceipt));
                 if (
                     admission.kind === "account"
                         ? !matchedAccountAdmissionIssuer
                         : existing.authorAccountId !== null
                             || existingReceipt === null
-                            || !existingReceipt.success
-                            || !isSameSessionInputAdmissionIssuer(existingReceipt.data, inputAdmissionReceipt)
+                            || !existingReceipt
+                            || !isSameSessionInputAdmissionIssuer(existingReceipt, inputAdmissionReceipt)
                 ) {
                     return {
                         ok: false,
@@ -1829,8 +1833,8 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     } as const;
                 }
                 if (existing.status === 'discarded' && existing.discardedReason === 'session_input_muted'
-                    && existingReceipt?.success && (existingReceipt.data.followDeliveryV1 && inputAdmissionReceipt.followDeliveryV1
-                        && deriveSessionFollowOriginalOccurrenceKeyV1(existingReceipt.data.followDeliveryV1.original)
+                    && existingReceipt && (existingReceipt.followDeliveryV1 && inputAdmissionReceipt.followDeliveryV1
+                        && deriveSessionFollowOriginalOccurrenceKeyV1(existingReceipt.followDeliveryV1.original)
                             === deriveSessionFollowOriginalOccurrenceKeyV1(inputAdmissionReceipt.followDeliveryV1.original)
                         || suppressedDiscussionReplay)) {
                     return { ok: false, error: 'invalid-params', admissionRejectionCode: 'session_input_muted' } as const;
@@ -1840,7 +1844,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     ok: true, terminal: true, didWrite: false,
                     message: {
                         id: existing.id, seq: 0, localId, sidechainId: null, requestedAction,
-                        inputAdmissionReceipt: existingReceipt?.success ? existingReceipt.data : null,
+                        inputAdmissionReceipt: existingReceipt ?? null,
                         authorAccountId: existing.authorAccountId ?? null,
                         messageRole: parseSessionMessageRole(existing.messageRole),
                         content: existing.content as PrismaJson.SessionMessageContent, deliveryResolution: null,
@@ -1849,12 +1853,12 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     pendingCount: session.pendingCount ?? 0, pendingBlockedCount: session.pendingBlockedCount ?? 0,
                     pendingVersion: session.pendingVersion ?? 0, recipientCursors: noRecipientCursors,
                 } as const : null;
-                const retainedFollow = existingReceipt?.success && existingReceipt.data.issuer === 'authenticatedAccount'
-                    ? existingReceipt.data.followDeliveryV1 : undefined;
+                const retainedFollow = existingReceipt && existingReceipt.issuer === 'authenticatedAccount'
+                    ? existingReceipt.followDeliveryV1 : undefined;
                 const currentFollow = inputAdmissionReceipt.issuer === 'authenticatedAccount'
                     ? inputAdmissionReceipt.followDeliveryV1 : undefined;
                 let frozenAccountFollowReplay = false;
-                if (existingReceipt?.success && retainedFollow && currentFollow) {
+                if (existingReceipt && retainedFollow && currentFollow) {
                     const retainedKey = deriveSessionFollowOriginalOccurrenceKeyV1(retainedFollow.original);
                     const currentKey = deriveSessionFollowOriginalOccurrenceKeyV1(currentFollow.original);
                     const sameEvent = 'event' in retainedFollow && 'event' in currentFollow
@@ -1866,13 +1870,13 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     frozenAccountFollowReplay = existing.status === 'queued'
                         && (existing.messageRole === null || existing.messageRole === messageRole)
                         && existing.content.t === content.t
-                        && isDeepStrictEqual(existingReceipt.data, inputAdmissionReceipt)
+                        && isDeepStrictEqual(existingReceipt, inputAdmissionReceipt)
                         && await tx.sessionMessage.findUnique({ where: { sessionId_localId: { sessionId, localId } }, select: { id: true } }) !== null;
                     // A complete, freshly admitted fanout can change while its
                     // ordinary original is still an editable draft. Replace
                     // that draft atomically, including reasons-only changes;
                     // never treat changed sealed bytes as generic equality.
-                    const changed = !isDeepStrictEqual(existingReceipt.data, inputAdmissionReceipt)
+                    const changed = !isDeepStrictEqual(existingReceipt, inputAdmissionReceipt)
                         || !isDeepStrictEqual(existing.content, content);
                     if (!frozenAccountFollowReplay && changed) {
                         if (admission.kind !== 'account' || requestedAction.kind !== 'enqueue' || targetExecutionRunId !== null
@@ -2027,7 +2031,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 }
                 const terminalReceipt = terminalTranscript.inputAdmissionReceipt == null
                     ? null
-                    : createStoredReadSchema(SessionInputAdmissionReceiptV1Schema).safeParse(terminalTranscript.inputAdmissionReceipt);
+                    : readStoredSessionInputAdmissionReceipt(terminalTranscript.inputAdmissionReceipt);
                 const terminalAuthorAccountId = deriveSessionMessageAuthorAccountIdV1({
                     messageRole: terminalTranscript.messageRole,
                     inputAdmissionReceipt: terminalTranscript.inputAdmissionReceipt,
@@ -2044,7 +2048,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 }
                 if (
                     terminalReceipt !== null
-                    && (!terminalReceipt.success || !isSameSessionInputAdmissionIssuer(terminalReceipt.data, inputAdmissionReceipt))
+                    && (!terminalReceipt || !isSameSessionInputAdmissionIssuer(terminalReceipt, inputAdmissionReceipt))
                     || admission.kind === "machine" && terminalReceipt === null
                 ) {
                     return {
@@ -2069,8 +2073,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 const matchedTerminalOpaqueEquality = requestEqualityEvidenceV1?.kind === "e2eeTag"
                     && terminalEqualityEvidence !== null
                     && isDeepStrictEqual(terminalEqualityEvidence.data, requestEqualityEvidenceV1);
-                const matchedTerminalAccountEncryptedRequest = terminalReceipt?.success === true
-                    && terminalReceipt.data.issuer === "authenticatedAccount"
+                const matchedTerminalAccountEncryptedRequest = terminalReceipt?.issuer === "authenticatedAccount"
                     && matchesAccountEncryptedRequestDigest(terminalEqualityEvidence?.data, { content, requestedAction });
                 const matchedTerminalAccountRetryAfterHostEquality = requestEqualityEvidenceV1 === undefined
                     && isAuthenticatedAccountRetryOfHostVerifiedEncryptedBytes({
@@ -2121,7 +2124,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                         seq: terminalTranscript.seq,
                         localId: terminalTranscript.localId ?? localId,
                         sidechainId: terminalTranscript.sidechainId,
-                        inputAdmissionReceipt: terminalReceipt?.success ? terminalReceipt.data : null,
+                        inputAdmissionReceipt: terminalReceipt ?? null,
                         authorAccountId: terminalTranscript.authorAccountId,
                         messageRole: existingMessageRole,
                         content: terminalTranscript.content as PrismaJson.SessionMessageContent,
@@ -2741,8 +2744,8 @@ async function validateInputSettlementDomainFactsInTx(params: Readonly<{
         sessionId: params.targetSessionId, localId: params.localId,
     } }, select: SETTLEMENT_ORIGINAL_PROJECTION });
     const originalProgress = SessionMessageReplyProgressV1Schema.safeParse(original?.replyProgress);
-    const originalReceipt = SessionInputAdmissionReceiptV1Schema.safeParse(original?.inputAdmissionReceipt);
-    const followDelivery = originalReceipt.data?.followDeliveryV1;
+    const originalReceipt = readStoredSessionInputAdmissionReceipt(original?.inputAdmissionReceipt);
+    const followDelivery = originalReceipt?.followDeliveryV1;
     // A next-turn original enters retained context at first admission. Wakes
     // reach this check when they rejoin transcript custody before dispatch.
     if (followDelivery && 'sourceSessionId' in followDelivery.original && original?.turnStartWitnessId === null
@@ -2758,12 +2761,12 @@ async function validateInputSettlementDomainFactsInTx(params: Readonly<{
         ? { sessionId: original.autonomousExchangeRootSessionId, localId: original.autonomousExchangeRootLocalId }
         : undefined;
     if (originalProgress.success && originalProgress.data.humanOrigin) {
-        if (!originalReceipt.success || originalReceipt.data.issuer !== 'authenticatedAccount') {
+        if (originalReceipt?.issuer !== 'authenticatedAccount') {
             return { ok: false, rejectionCode: 'session_input_unauthorized' };
         }
     }
-    const addressing = originalReceipt.success && originalReceipt.data.issuer === 'authenticatedMachine'
-        ? originalReceipt.data.discussionAddressing : undefined;
+    const addressing = originalReceipt?.issuer === 'authenticatedMachine'
+        ? originalReceipt.discussionAddressing : undefined;
     let ambientDiscussionWatch = false;
     if (addressing) {
         if (!originalProgress.success || !isDeepStrictEqual(originalProgress.data.discussion, addressing)
@@ -2775,8 +2778,7 @@ async function validateInputSettlementDomainFactsInTx(params: Readonly<{
         const snapshot = createStoredReadSchema(DiscussionMessageAddressingV1Schema).safeParse(question?.addressingV1);
         ambientDiscussionWatch = snapshot.success && snapshot.data.watcherSessionIds?.includes(params.targetSessionId) === true;
     }
-    const runDelivery = originalReceipt.success && originalReceipt.data.followDeliveryV1
-        && isRunFollowOriginalV1(originalReceipt.data.followDeliveryV1.original) ? originalReceipt.data.followDeliveryV1 : undefined;
+    const runDelivery = followDelivery && isRunFollowOriginalV1(followDelivery.original) ? followDelivery : undefined;
     // The protected receipt supplies Follow's source; direct sends supply
     // their own source assertion through validation.
     const followWake = followDelivery?.delivery === 'wake' && 'sourceSessionId' in followDelivery.original
@@ -2957,8 +2959,8 @@ async function validateInputSettlementDomainFactsInTx(params: Readonly<{
         // With no local input yet, the protected incoming input itself becomes
         // the receiving Account's root when this admission materializes it.
         if (!root && exchangeRoot.sessionId === params.targetSessionId && exchangeRoot.localId === params.localId
-            && originalReceipt.success && isAutonomousExchangeRootReceiptForAccount(
-                originalReceipt.data, params.accountId, params.targetSessionId)) {
+            && originalReceipt && isAutonomousExchangeRootReceiptForAccount(
+                originalReceipt, params.accountId, params.targetSessionId)) {
             exchangeRootState = await initializeAutonomousExchangeRootStateInTx(params.tx, initialAfterTurns, addressing?.discussionId);
         } else {
             const rootReceipt = root?.session.accountId === params.accountId
@@ -3295,21 +3297,21 @@ export async function settlePendingInputAdmission(params: Readonly<{
                 }).then(row => decodeStoredSessionMessage(row));
                 const state = await readCurrentPendingMutationState(tx, sessionId);
                 if (!committed) return { ok: false, error: "not-found" } as const;
-                const receipt = createStoredReadSchema(SessionInputAdmissionReceiptV1Schema).safeParse(committed.inputAdmissionReceipt);
+                const receipt = readStoredSessionInputAdmissionReceipt(committed.inputAdmissionReceipt);
                 const progress = committed.replyProgress == null ? null : SessionMessageReplyProgressV1Schema.safeParse(committed.replyProgress);
                 if (progress && (!progress.success || !usesRetainedHomeReply && !matchesOriginalReplyAdmission(progress.data, assertedReply, committed.content, localId))
                     || !progress && assertedReply !== undefined) return { ok: false, error: 'conflict' } as const;
                 // Materialization is custody, not permission for a later provider
                 // effect. Reuse the original destination admission decision here.
-                const unstartedRunWake = receipt.success && receipt.data.followDeliveryV1?.delivery === 'wake'
-                    && isRunFollowOriginalV1(receipt.data.followDeliveryV1.original) && committed.turnStartWitnessId === null
+                const unstartedRunWake = receipt && receipt.followDeliveryV1?.delivery === 'wake'
+                    && isRunFollowOriginalV1(receipt.followDeliveryV1.original) && committed.turnStartWitnessId === null
                     && readStoredSessionMessageDeliveryResolutionV1(committed.deliveryResolution)?.kind !== 'provider_accepted';
-                const unstartedSessionFollow = receipt.success && receipt.data.followDeliveryV1
-                    && 'sourceSessionId' in receipt.data.followDeliveryV1.original && committed.turnStartWitnessId === null
+                const unstartedSessionFollow = receipt && receipt.followDeliveryV1
+                    && 'sourceSessionId' in receipt.followDeliveryV1.original && committed.turnStartWitnessId === null
                     && readStoredSessionMessageDeliveryResolutionV1(committed.deliveryResolution)?.kind !== 'provider_accepted';
-                if (receipt.success && (receipt.data.issuer === 'authenticatedMachine' && receipt.data.discussionAddressing
+                if (receipt && (receipt.issuer === 'authenticatedMachine' && receipt.discussionAddressing
                     || progress?.success && progress.data.humanOrigin || unstartedRunWake || unstartedSessionFollow)) {
-                    if (!await isSessionInputTargetCurrentForPublisherInTx(tx, receipt.data, params.publisherAuthority)) {
+                    if (!await isSessionInputTargetCurrentForPublisherInTx(tx, receipt, params.publisherAuthority)) {
                         return { ok: false, error: 'forbidden' } as const;
                     }
                     const validation = await validateInputSettlementDomainFactsInTx({
@@ -3333,7 +3335,7 @@ export async function settlePendingInputAdmission(params: Readonly<{
                     }
                     if ((unstartedRunWake || unstartedSessionFollow) && validation.exchangeRoot
                         && !await bindAutonomousExchangeInputRootInTx(tx, {
-                            sessionId, localId, receipt: receipt.data, root: validation.exchangeRoot,
+                            sessionId, localId, receipt: receipt, root: validation.exchangeRoot,
                             cause: validation.exchangeCause,
                             ...(validation.exchangeRootState ? { state: validation.exchangeRootState } : {}),
                         })) return { ok: false, error: 'conflict' } as const;
@@ -3351,7 +3353,7 @@ export async function settlePendingInputAdmission(params: Readonly<{
                         localId: committed.localId ?? localId,
                         messageRole: parseSessionMessageRole(committed.messageRole),
                         content: committed.content as PrismaJson.SessionMessageContent,
-                        inputAdmissionReceipt: receipt.data ?? null,
+                        inputAdmissionReceipt: receipt ?? null,
                         deliveryResolution: readStoredSessionMessageDeliveryResolutionV1(committed.deliveryResolution),
                     },
                 } as const;
@@ -3372,15 +3374,15 @@ export async function settlePendingInputAdmission(params: Readonly<{
                 } as const;
             }
             if (existing.deliveryState !== "delivering") return { ok: false, error: "conflict" } as const;
-            const receipt = createStoredReadSchema(SessionInputAdmissionReceiptV1Schema).safeParse(existing.inputAdmissionReceipt);
+            const receipt = readStoredSessionInputAdmissionReceipt(existing.inputAdmissionReceipt);
             // 0.2 queued ordinary Session input without a receipt. It has no protected authority to settle, so only
             // its exact stored original may be admitted; refusing it would hold everything queued behind it for good.
             const isReleasedInput = existing.inputAdmissionReceipt == null
                 && existing.targetExecutionRunId === null
                 && params.decision.validation === undefined
                 && (params.decision.kind === "reject" || isDeepStrictEqual(existing.content, params.decision.finalContent));
-            if (!receipt.success && !isReleasedInput) return { ok: false, error: "conflict" } as const;
-            const admissionReceipt = receipt.success ? receipt.data : null;
+            if (!receipt && !isReleasedInput) return { ok: false, error: "conflict" } as const;
+            const admissionReceipt = receipt ?? null;
             if (!await isSessionInputTargetCurrentForPublisherInTx(tx, admissionReceipt, params.publisherAuthority)) {
                 return { ok: false, error: "forbidden" } as const;
             }
@@ -3398,8 +3400,7 @@ export async function settlePendingInputAdmission(params: Readonly<{
             // domain continuation asks for a current Account preference.
             const settledOriginal = committedAdmission !== null
                 && isDeepStrictEqual(committedAdmission.content, existing.content)
-                && isSameSessionInputAdmission(createStoredReadSchema(SessionInputAdmissionReceiptV1Schema)
-                    .safeParse(committedAdmission.inputAdmissionReceipt).data ?? null, admissionReceipt)
+                && isSameSessionInputAdmission(readStoredSessionInputAdmissionReceipt(committedAdmission.inputAdmissionReceipt) ?? null, admissionReceipt)
                 // Without a message row, what settlement wrote on this entry is that proof.
                 || repeatsStoredContent && keptOutsideHome && (existing.content.t === "encrypted"
                     // A tag can arrive with the message; only settlement writes the digest of the replaced envelope.
@@ -3960,6 +3961,7 @@ export async function updatePendingRequestedAction(params: Readonly<{
                         requestId: localId,
                         currentAccess: activationAccess,
                         askedByOwner, askedWithLimitedAccess,
+                        verifiedPresentAccountCredential: params.authentication.verifiedPresentAccountCredential,
                         ...(params.resumeWhenAvailable === true ? { resumeWhenAvailable: true as const } : {}),
                     })
                     : undefined;
@@ -4018,6 +4020,7 @@ export async function updatePendingRequestedAction(params: Readonly<{
                     requestId: localId,
                     currentAccess: activationAccess,
                     askedByOwner, askedWithLimitedAccess,
+                    verifiedPresentAccountCredential: params.authentication.verifiedPresentAccountCredential,
                     ...(params.resumeWhenAvailable === true ? { resumeWhenAvailable: true as const } : {}),
                 })
                 : undefined;
@@ -4781,7 +4784,8 @@ export async function markPendingActivationFailed(params: Readonly<{
             });
             const blockedReason = params.failureCode === 'runtime_start_failed' && params.failureDetails?.reason === 'spawn-rejected'
                 ? 'runtime_config_blocked' : 'session_input_target_unavailable';
-            if (didFail && !retainQueueForManualStart && params.failureCode === 'runtime_start_failed' && params.failureDetails) {
+            if (didFail && !retainQueueForManualStart && params.failureCode === 'runtime_start_failed' && params.failureDetails
+                && params.failureDetails.runtimeReason !== 'held_by_person') {
                 const blocked = await blockUnclaimedPendingInputInTx(tx, params.sessionId, params.requestId, blockedReason, 'activation');
                 if (blocked === 'blocked' || blocked === 'blocked-run') {
                     // Keep the exact failed activation stamp for diagnostics and retries.
@@ -5056,12 +5060,12 @@ async function commitResolvedPendingDelivery(
     }
     const inputAdmissionReceipt = params.existing.inputAdmissionReceipt == null
         ? undefined
-        : createStoredReadSchema(SessionInputAdmissionReceiptV1Schema).safeParse(params.existing.inputAdmissionReceipt);
+        : readStoredSessionInputAdmissionReceipt(params.existing.inputAdmissionReceipt);
     const requestEqualityEvidenceV1 = params.existing.requestEqualityEvidenceV1 == null
         ? undefined
         : StoredPendingRequestEqualityEvidenceV1Schema.safeParse(params.existing.requestEqualityEvidenceV1);
     if (
-        inputAdmissionReceipt !== undefined && !inputAdmissionReceipt.success
+        params.existing.inputAdmissionReceipt != null && !inputAdmissionReceipt
         || requestEqualityEvidenceV1 !== undefined && !requestEqualityEvidenceV1.success
     ) {
         return { ok: false, error: "invalid-params" };
@@ -5099,7 +5103,7 @@ async function commitResolvedPendingDelivery(
         deliveryUsageTimingV1: params.deliveryUsageTimingV1,
         ...(inputAdmissionReceipt === undefined
             ? {}
-            : { inputAdmissionReceipt: inputAdmissionReceipt.data }),
+            : { inputAdmissionReceipt }),
         ...(requestEqualityEvidenceV1 === undefined
             ? {}
             : { requestEqualityEvidenceV1: requestEqualityEvidenceV1.data }),
@@ -5149,7 +5153,7 @@ async function commitResolvedPendingDelivery(
         };
     }
     if (params.target.reason === 'provider_accepted') {
-        const receipt = inputAdmissionReceipt?.data;
+        const receipt = inputAdmissionReceipt;
         const originalKey = receipt?.followDeliveryV1
             ? deriveSessionFollowOriginalOccurrenceKeyV1(receipt.followDeliveryV1.original) : null;
         if (originalKey && receipt && (params.acceptedDelivery || params.acceptedTurn)) {
@@ -5358,7 +5362,7 @@ export async function resolveAcceptedPendingDelivery(params: {
                             seq: committed.seq,
                             localId: committed.localId ?? localId,
                             sidechainId: committed.sidechainId,
-                            inputAdmissionReceipt: createStoredReadSchema(SessionInputAdmissionReceiptV1Schema).safeParse(committed.inputAdmissionReceipt).data ?? null,
+                            inputAdmissionReceipt: readStoredSessionInputAdmissionReceipt(committed.inputAdmissionReceipt) ?? null,
                             authorAccountId: committed.authorAccountId,
                             messageRole: parseSessionMessageRole(committed.messageRole),
                             content: committed.content as PrismaJson.SessionMessageContent,

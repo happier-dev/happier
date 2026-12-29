@@ -3,10 +3,9 @@ import type { SessionRuntimeScheduledWake } from '@happier-dev/protocol/sessions
 import type { HomeSessionLifecycleReason } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import type { Prisma } from "@prisma/client";
-import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { PrimaryTurnStatusV1Schema, type PrimaryTurnStatusV1, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { SESSION_UPDATED_MESSAGE_HINT_KEYS, SessionSystemRecordChangeHintV1Schema } from '@happier-dev/protocol/sessions/board/changeHint';
-import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { readStoredSessionInputAdmissionReceipt } from './messages/storedSessionInputAdmissionReceipt';
 import { readStoredSessionMessageDeliveryResolutionV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { type ParticipantExecutionRunRecipientRoutingIdentityV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 
@@ -679,7 +678,6 @@ export function resolveExternalShareableTranscriptTurnSettlementBlockedFromSeq(p
         return false;
     };
 
-    const storedAdmissionReceiptSchema = createStoredReadSchema(SessionInputAdmissionReceiptV1Schema);
     for (const message of [...params.messages].sort((left, right) => {
         const leftSeq = readServerSequence(left.seq) ?? Number.MAX_SAFE_INTEGER;
         const rightSeq = readServerSequence(right.seq) ?? Number.MAX_SAFE_INTEGER;
@@ -687,7 +685,7 @@ export function resolveExternalShareableTranscriptTurnSettlementBlockedFromSeq(p
     })) {
         const seq = readServerSequence(message.seq);
         if (seq === null) continue;
-        if (!storedAdmissionReceiptSchema.safeParse(message.inputAdmissionReceipt).success) continue;
+        if (!readStoredSessionInputAdmissionReceipt(message.inputAdmissionReceipt)) continue;
         if (readStoredSessionMessageDeliveryResolutionV1(message.deliveryResolution)?.kind === "manual_handled") continue;
         if (hasTerminalOwner(seq)) continue;
 

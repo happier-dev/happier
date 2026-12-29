@@ -286,7 +286,8 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     }
     refusal = undefined;
     const attach = await resolveRestrictedDaemonSessionAttach({ ...sessionRead,
-      ...(scopedSessionReopen ? { waitingMessageId: scopedSessionReopen.waitingMessageId, localPersonStopAt: scopedSessionReopen.localPersonStopAt } : {}),
+      ...(scopedSessionReopen ? { waitingMessageId: scopedSessionReopen.waitingMessageId, requestedAt: scopedSessionReopen.requestedAt,
+        localPersonStopAt: scopedSessionReopen.localPersonStopAt } : {}),
       // Once the Agent has answered here it resumes its own conversation instead.
       ...(movesSession && !options.resume ? { goesOnFromRecap: { directory: input.directory, recap: requester?.startValues?.recap } } : {}),
     }).catch(unreadRecap);

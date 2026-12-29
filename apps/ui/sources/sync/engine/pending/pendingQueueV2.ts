@@ -1,3 +1,4 @@
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { readSessionAttachmentDescriptorsV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { readSessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import type { SessionPendingWithdrawReasonV1 } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
@@ -3654,6 +3655,7 @@ export async function updatePendingRequestedActionV2(params: {
     localId: string;
     requestedAction: PendingMessageRequestedActionV1;
     resumeWhenAvailable?: boolean;
+    authorityCeiling?: 'account_automation';
     serverWireMode?: PendingInputServerWireMode;
     request: (path: string, init?: RequestInit) => Promise<Response>;
     outboxScope: ServerAccountScope;
@@ -3687,7 +3689,8 @@ export async function updatePendingRequestedActionV2(params: {
     }
     const response = await params.request(`${pendingMessagePath(params.sessionId, localId, recipient)}/action`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json',
+            ...(params.authorityCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: params.authorityCeiling } : {}) },
         body: JSON.stringify(body),
     });
     if (response.ok) {

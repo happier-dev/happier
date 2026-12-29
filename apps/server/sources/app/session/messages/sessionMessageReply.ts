@@ -30,7 +30,7 @@ import { afterTx, inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx 
 import { db } from '@/storage/db';
 import { eventRouter } from '@/app/events/eventRouter';
 import { SESSION_TRANSCRIPT_MAX_PAGE_ROWS_V1 } from '@happier-dev/protocol/sessions/messages/sessionTranscriptPageLimits';
-import { SessionInputAdmissionReceiptV1Schema, deriveWorkflowSessionInputLocalIdV2, type SessionInputWorkflowV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { deriveWorkflowSessionInputLocalIdV2, type SessionInputWorkflowV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { SessionInputSourceSessionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { resolveMachineAdmissionInTx, resolveMachineAdmissionsInTx } from '@/app/machines/machineAccess';
 import { getDbProviderFromEnv } from '@/storage/prisma';
@@ -42,6 +42,7 @@ import { markDiscussionReadersChangedInTx } from '@/app/discussions/changes';
 import { deriveDiscussionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import type { SessionMessageReplyPublicationFailureV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { readStoredSessionInputAdmissionReceipt } from './storedSessionInputAdmissionReceipt';
 
 const selection = { id: true, replyProgress: true, targetExecutionRunId: true, inputAdmissionReceipt: true } as const;
 type Original = { sessionId: string; localId: string; pendingId?: string; messageId?: string; progress: SessionMessageReplyProgressV1 | null; malformed: boolean;
@@ -55,7 +56,6 @@ function parseProgress(value: unknown): SessionMessageReplyProgressV1 | null {
 
 type ReplyKey = Readonly<{ sessionId: string; localId: string }>;
 const replyKey = (key: ReplyKey) => JSON.stringify([key.sessionId, key.localId]);
-const storedAdmissionReceipt = createStoredReadSchema(SessionInputAdmissionReceiptV1Schema);
 const storedReplyProgress = createStoredReadSchema(SessionMessageReplyProgressV1Schema);
 const pendingOriginalSelection = { ...selection, sessionId: true, localId: true } as const;
 const pendingDeliverySelection = { status: true, deliveryState: true, deliveryBlockedReason: true } as const;
@@ -65,10 +65,10 @@ type PendingOriginalRow = Prisma.SessionPendingMessageGetPayload<{ select: typeo
 type MessageOriginalRow = Prisma.SessionMessageGetPayload<{ select: typeof messageOriginalSelection }>;
 
 export function hasDiscussionInputAdmissionReceipt(value: unknown, address: DiscussionAddressingV1): boolean {
-    const receipt = storedAdmissionReceipt.safeParse(value);
-    return receipt.success && receipt.data.issuer === 'authenticatedMachine'
-        && receipt.data.admittedTarget?.sessionId === address.participantSessionId
-        && isDeepStrictEqual(receipt.data.discussionAddressing, address);
+    const receipt = readStoredSessionInputAdmissionReceipt(value);
+    return receipt?.issuer === 'authenticatedMachine'
+        && receipt.admittedTarget?.sessionId === address.participantSessionId
+        && isDeepStrictEqual(receipt.discussionAddressing, address);
 }
 
 /** Exact demanded keys only; the shared provider boundary chunks bindings, never results. */
@@ -100,16 +100,16 @@ async function readOriginals(tx: Tx, keys: readonly ReplyKey[]): Promise<Readonl
         // Pending retains custody until its retirement; a materialized copy is not a second authority.
         const raw = pending?.replyProgress ?? message?.replyProgress;
         const progress = parseProgress(raw);
-        const receipt = SessionInputAdmissionReceiptV1Schema.safeParse(pending?.inputAdmissionReceipt ?? message?.inputAdmissionReceipt);
+        const receipt = readStoredSessionInputAdmissionReceipt(pending?.inputAdmissionReceipt ?? message?.inputAdmissionReceipt);
         originals.set(key, { ...identity, ...(pending ? { pendingId: pending.id } : {}), ...(message ? { messageId: message.id } : {}), progress,
             storedProgress: raw ?? null, ...(message ? { messageSeq: message.seq } : {}), malformed: raw != null && progress === null,
             targetExecutionRunId: pending?.targetExecutionRunId ?? message?.targetExecutionRunId ?? null,
             sidechainId: message?.sidechainId ?? null,
-            requesterAccountId: receipt.success && receipt.data.issuer === 'authenticatedAccount'
-                ? receipt.data.actorAccountId : null,
-            targetMachineId: receipt.success && (receipt.data.issuer === 'authenticatedMachine'
-                || receipt.data.issuer === 'authenticatedAccount' && progress?.humanOrigin !== undefined)
-                ? receipt.data.admittedTarget?.machineId ?? null : null });
+            requesterAccountId: receipt?.issuer === 'authenticatedAccount'
+                ? receipt.actorAccountId : null,
+            targetMachineId: receipt && (receipt.issuer === 'authenticatedMachine'
+                || receipt.issuer === 'authenticatedAccount' && progress?.humanOrigin !== undefined)
+                ? receipt.admittedTarget?.machineId ?? null : null });
     });
     return originals;
 }
@@ -1084,11 +1084,11 @@ export async function mutateSessionMessageReplyForAccountInTx(tx: Tx, params: Re
         { requesterAccountId: original.requesterAccountId, sessionId: original.sessionId })) return { v: 1, ok: false, error: 'unavailable' };
     const row = original.pendingId ? await tx.sessionPendingMessage.findUnique({ where: { id: original.pendingId }, select: { inputAdmissionReceipt: true } })
         : await tx.sessionMessage.findUnique({ where: { id: original.messageId }, select: { inputAdmissionReceipt: true } });
-    const receipt = SessionInputAdmissionReceiptV1Schema.safeParse(row?.inputAdmissionReceipt);
-    const accountRequester = receipt.success && receipt.data.issuer === 'authenticatedAccount' && receipt.data.actorAccountId === params.accountId;
-    const machineRequester = receipt.success && receipt.data.issuer === 'authenticatedMachine'
+    const receipt = readStoredSessionInputAdmissionReceipt(row?.inputAdmissionReceipt);
+    const accountRequester = receipt?.issuer === 'authenticatedAccount' && receipt.actorAccountId === params.accountId;
+    const machineRequester = receipt?.issuer === 'authenticatedMachine'
         && !original.progress.humanOrigin
-        && receipt.data.admittedTarget?.accountId === params.accountId
+        && receipt.admittedTarget?.accountId === params.accountId
         && await tx.session.findFirst({ where: { id: params.sessionId, accountId: params.accountId }, select: { id: true } }) !== null;
     if (!accountRequester && !machineRequester) {
         return { v: 1, ok: false, error: 'forbidden' };
@@ -1139,8 +1139,8 @@ async function acknowledgeReturnedInputInTx(tx: Tx, original: Original, returned
     } }, select: { inputAdmissionReceipt: true, targetExecutionRunId: true } }) ?? await tx.sessionMessage.findUnique({ where: { sessionId_localId: {
         sessionId: destinationSessionId, localId: returnedInputLocalId,
     } }, select: { inputAdmissionReceipt: true, targetExecutionRunId: true } });
-    const receipt = SessionInputAdmissionReceiptV1Schema.safeParse(returned?.inputAdmissionReceipt);
-    if (!receipt.success || receipt.data.issuer !== 'authenticatedMachine'
+    const receipt = readStoredSessionInputAdmissionReceipt(returned?.inputAdmissionReceipt);
+    if (receipt?.issuer !== 'authenticatedMachine'
         || returned?.targetExecutionRunId !== await resolveReturnExecutionRunIdInTx(tx, current)) return { v: 1, ok: false, error: 'conflict' };
     const progress: SessionMessageReplyProgressV1 = { ...current, disposition: 'returned', returnedInputLocalId };
     return { v: 1, ok: true, progress: await writeOriginal(tx, original, progress) };

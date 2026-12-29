@@ -4489,12 +4489,16 @@ function deferActionPort<T>(create: () => T): () => T {
       const requestedAction = canDeliverHeldInputByResume(session)
         ? readDirectPendingDeliveryAction(pending, undefined, session) : null;
       if (!requestedAction) return { ok: false, errorCode: 'held_by_person', error: 'held_by_person' };
+      // A request sent to this App, or an Agent's that somebody approved, is as old as the message.
+      const isPersonsOwnPress = opts?.admittedClientActionId === undefined && isPresentUserHostInvocation(context)
+        && (context.approvedActionReplay?.origin?.caller.kind ?? 'host') === 'host';
       const { machineId, stopHold } = projectSessionMessageTarget({ session, target });
       if (machineId && isMachineStartedByWaitingInput(resolveServerScopedMachine(storage.getState(), accountContext.serverId, machineId))) {
         // Such a Machine starts the Session for the held message itself, which the Home releases.
         await sync.updatePendingRequestedAction(sessionId, localId, requestedAction, {
-          serverId: accountContext.serverId, accountLifetime: accountContext.accountLifetime, resumeWhenAvailable: true, signal: context.signal });
-        if (!isOwnerAgent) endSessionStopHold({ accountLifetime: accountContext.accountOnlyLifetime, sessionId, seen: stopHold });
+          serverId: accountContext.serverId, accountLifetime: accountContext.accountLifetime, resumeWhenAvailable: true, signal: context.signal,
+          ...(isPersonsOwnPress ? {} : { authorityCeiling: 'account_automation' }) });
+        if (isPersonsOwnPress) endSessionStopHold({ accountLifetime: accountContext.accountOnlyLifetime, sessionId, seen: stopHold });
         return { type: 'retry_scheduled' };
       }
       if (!target) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
@@ -4505,10 +4509,7 @@ function deferActionPort<T>(create: () => T): () => T {
       }
       const resumed = await resumeAccountSession({ account: accountContext, session, machineTarget: target,
         actionRequestId: localId, signal: context.signal,
-        // The person's own press here is a Resume of now. A request sent to this App, or an Agent's that
-        // somebody approved, is as old as the message.
-        heldOriginal: opts?.admittedClientActionId === undefined && isPresentUserHostInvocation(context)
-          && (context.approvedActionReplay?.origin?.caller.kind ?? 'host') === 'host' ? {} : { queuedAt: pending.createdAt },
+        heldOriginal: isPersonsOwnPress ? {} : { queuedAt: pending.createdAt },
       });
       if (!resumed) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
       if (resumed.type === 'error') {

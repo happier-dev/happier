@@ -163,7 +163,7 @@ export async function openOwnSessionHere(input: Readonly<{
 }
 
 /** With `waitingMessageId` an encrypted Session attaches only when that message, or the person's Resume without one, opens with its key. */
-export async function resolveRestrictedDaemonSessionAttach(input: RestrictedDaemonSessionRead & Readonly<{ waitingMessageId?: string; localPersonStopAt?: number;
+export async function resolveRestrictedDaemonSessionAttach(input: RestrictedDaemonSessionRead & Readonly<{ waitingMessageId?: string; requestedAt?: number; localPersonStopAt?: number;
   /** The Agent goes on from this Session's messages: it has no conversation of its own here yet. */
   goesOnFromRecap?: Pick<Parameters<typeof buildScopedMoveRecap>[0], 'directory' | 'recap'>;
 }>) {
@@ -184,10 +184,13 @@ export async function resolveRestrictedDaemonSessionAttach(input: RestrictedDaem
       const { localPersonStopAt } = input;
       let personMessageAt: number | undefined;
       if (crypto.mode === 'e2ee' || localPersonStopAt !== undefined || controlMetadata?.[SESSION_EXPLICIT_STOP_METADATA_KEY] !== undefined) {
-        const { waitingMessageId: localId } = input;
+        const { waitingMessageId: localId, requestedAt } = input;
+        const activation = rawSession.pendingActivationAuthorization;
+        const forWaitingStart = activation?.status === 'waiting' && activation.requestId === localId && activation.requestedAt === requestedAt;
         const proof = await signRuntimeCall();
         const waiting = proof && await runWithServerHttpBaseUrl(authority.projection.serverHttpBaseUrl, () => opensWaitingSessionMessage({
-          crypto, token, sessionId, localId, signal, resolveAuthorizationHeaders: () => ({ ...proof, Authorization: `Bearer ${token}` }) })).catch(error => {
+          crypto, token, sessionId, localId, signal, ...(forWaitingStart ? { activationRequestId: localId } : {}),
+          resolveAuthorizationHeaders: () => ({ ...proof, Authorization: `Bearer ${token}` }) })).catch(error => {
           signal?.throwIfAborted();
           if (!classifyServerEndpointError(error).retryable) throw error;
           return { transportUnavailable: true as const };
@@ -195,6 +198,9 @@ export async function resolveRestrictedDaemonSessionAttach(input: RestrictedDaem
         if (waiting && 'transportUnavailable' in waiting) return { ok: false as const, transportUnavailable: true as const };
         if (crypto.mode === 'e2ee' && !waiting) return { ok: false as const, unopenedMessage: true as const };
         personMessageAt = waiting?.personMessageAt;
+        if (forWaitingStart && personMessageAt !== undefined && requestedAt !== undefined && personMessageAt > requestedAt) {
+          personMessageAt = undefined;
+        }
       }
       const admission = resolveSessionAutoResumeAdmissionV1({ metadata: controlMetadata, archivedAt: rawSession.archivedAt,
         machineAvailable: true, authorityAvailable: controlMetadata != null, personMessageAt, localPersonStopAt });

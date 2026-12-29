@@ -14496,6 +14496,16 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, an exact Pending activation read can project the time a
+verified Session owner directly asked to deliver a queued input. It uses the
+retained activation and a Home-private receipt fact. Agent requests from the App
+carry the existing automation authority ceiling, including approved requests.
+The existing guest and Embed start permission also accepts eligible automation
+requests. Earlier Homes project the original message time. The existing failure report can carry the already
+defined Stop refusal `held_by_person` as a diagnostic so Home can settle the
+exact activation and keep its input queued. The updated diagnostic readers ship
+with Home and the CLI.
+
 In unreleased 0.3, the daemon can include the optional `homeRenewal` descriptor
 inside its managed SEP-3415 subscription grant. It carries the public endpoint
 and encoded HTTP headers derived from Plain event arguments. Configured headers

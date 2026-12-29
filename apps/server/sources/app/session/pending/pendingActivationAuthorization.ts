@@ -298,6 +298,12 @@ export function mapPendingActivationAuthorization(row: object): PendingActivatio
     return undefined;
 }
 
+/** This Pending receipt fact belongs to the exact activation, independent of the original sender. */
+export function hasPresentOwnerStartRequest(receipt: unknown): boolean {
+    return receipt !== null && typeof receipt === 'object'
+        && 'startRequestedByPresentOwner' in receipt && receipt.startRequestedByPresentOwner === true;
+}
+
 export async function armPendingActivationAuthorizationInTx(params: Readonly<{
     tx: Tx;
     sessionId: string;
@@ -310,6 +316,8 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
     resumeWhenAvailable?: boolean;
     /** The Session's owner asks for this start themselves. It then starts the computer even for an Embed visitor's message. */
     askedByOwner?: boolean;
+    /** The verified credential on an explicit request to deliver existing Pending input. */
+    verifiedPresentAccountCredential?: true;
     /** An Embed's visitor, or a token with its own models or permission modes, asks through the owner's Account for a message that may be somebody else's. */
     askedWithLimitedAccess?: boolean;
     /** This transaction wrote the row from its own target admission while holding the placement's controller locks. */
@@ -435,13 +443,19 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
         || inputAdmissionReceipt.sentByEmbedVisitor || inputAdmissionReceipt.callerInputConstraints)
         ? inputAdmissionReceipt : undefined;
     const ownerAsks = params.askedByOwner === true ? true as const : undefined;
-    if (sender !== ownerAdmission || guestReceipt && guestReceipt.startAskedByOwner !== ownerAsks) await params.tx.sessionPendingMessage.update({
-        where: { sessionId_localId: { sessionId: params.sessionId, localId: params.requestId } },
-        data: { inputAdmissionReceipt: { ...inputAdmissionReceipt, ...sender, ...(guestReceipt ? { startAskedByOwner: ownerAsks } : {}) } }, select: { id: true } });
     const startRefused = managedTarget !== undefined
         && await isEmbedVisitorStartRefusedInTx(params.tx, { actorAccountId, machineId: managedTarget.enrolledMachineId, sender });
     // A start that is already on its way brings this message along; taking its place would cancel it.
-    if (startRefused && session.pendingActivationStatus === 'waiting' && session.pendingActivationRequestId !== params.requestId) return undefined;
+    const keepsCurrentActivation = startRefused && session.pendingActivationStatus === 'waiting' && session.pendingActivationRequestId !== params.requestId;
+    const hadPresentOwnerRequest = hasPresentOwnerStartRequest(eligible.inputAdmissionReceipt);
+    const presentOwnerAsked = keepsCurrentActivation ? hadPresentOwnerRequest
+        : admittedTarget !== undefined && ownerAsks === true && resumeRequested && params.verifiedPresentAccountCredential === true;
+    if (sender !== ownerAdmission || guestReceipt && guestReceipt.startAskedByOwner !== ownerAsks
+        || hadPresentOwnerRequest !== presentOwnerAsked) await params.tx.sessionPendingMessage.update({
+        where: { sessionId_localId: { sessionId: params.sessionId, localId: params.requestId } },
+        data: { inputAdmissionReceipt: { ...inputAdmissionReceipt, ...sender, ...(guestReceipt ? { startAskedByOwner: ownerAsks } : {}),
+            ...(presentOwnerAsked ? { startRequestedByPresentOwner: true } : {}) } }, select: { id: true } });
+    if (keepsCurrentActivation) return undefined;
     await params.tx.session.update({
         where: { id: params.sessionId },
         data: {

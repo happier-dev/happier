@@ -4,7 +4,7 @@ import {
     HOME_PICTURE_UPLOAD_IDS_META_KEY,
     HomePictureUploadIdsV1Schema,
 } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
-import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { readStoredSessionInputAdmissionReceipt } from '../messages/storedSessionInputAdmissionReceipt';
 
 import { readAdmittedHomeSessionInputPictureBytes } from './homeSessionInputPictures';
 
@@ -26,8 +26,8 @@ export async function readCommittedHomeSessionInputPicture(input: Readonly<{
     if (!row?.localId || !row.authorAccountId || row.messageRole !== 'user') return null;
     const content = committedPictureContent.safeParse(row.content);
     if (!content.success || !content.data.v.meta[HOME_PICTURE_UPLOAD_IDS_META_KEY].includes(uploadId)) return null;
-    const receipt = SessionInputAdmissionReceiptV1Schema.safeParse(row.inputAdmissionReceipt);
-    if (!receipt.success || receipt.data.actorAccountId !== row.authorAccountId) return null;
+    const receipt = readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt);
+    if (receipt?.actorAccountId !== row.authorAccountId) return null;
     return readAdmittedHomeSessionInputPictureBytes({ sessionId, uploadId, actorAccountId: row.authorAccountId,
         localId: content.data.v.meta[HOME_PICTURE_CUSTODY_LOCAL_ID_META_KEY] ?? row.localId });
 }
