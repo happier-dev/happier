@@ -6,21 +6,34 @@ export { DEFAULT_LOCALE, LOCALES, LOCALE_META, localeFromPathname, localePath, l
 export type { Locale, LocaleMeta } from './locales';
 
 const CHOSEN_LOCALE_KEY = 'happier.locale.chosen';
+const localeChoiceListeners = new Set<() => void>();
+let chosenWithoutStorage = false;
 
 export function rememberLocaleChoice(locale: Locale): void {
     try {
         localStorage.setItem(CHOSEN_LOCALE_KEY, locale);
     } catch {
-        // Language links still work when storage is disabled.
+        chosenWithoutStorage = true;
     }
+    for (const listener of localeChoiceListeners) listener();
 }
 
-export function hasChosenLocale(): boolean {
+function hasChosenLocale(): boolean {
+    if (chosenWithoutStorage) return true;
     try {
         return Boolean(localStorage.getItem(CHOSEN_LOCALE_KEY));
     } catch {
         return false;
     }
+}
+
+function subscribeToLocaleChoice(listener: () => void): () => void {
+    localeChoiceListeners.add(listener);
+    return () => localeChoiceListeners.delete(listener);
+}
+
+export function useHasChosenLocale(): boolean {
+    return useSyncExternalStore(subscribeToLocaleChoice, hasChosenLocale, () => false);
 }
 
 function subscribeToHash(listener: () => void): () => void {

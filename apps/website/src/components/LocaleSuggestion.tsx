@@ -1,6 +1,6 @@
 import { useEffect, useState, type CSSProperties } from 'react';
 
-import { hasChosenLocale, LOCALE_META, pathForLocale, rememberLocaleChoice, suggestLocale, useI18n, useLocationHash, type Locale } from '../i18n';
+import { LOCALE_META, pathForLocale, rememberLocaleChoice, suggestLocale, useHasChosenLocale, useI18n, useLocationHash, type Locale } from '../i18n';
 
 const DISMISSED_KEY = 'happier.locale.dismissed';
 
@@ -49,8 +49,6 @@ export function LocaleSuggestion() {
             // so the banner simply shows and dismissal lasts the session.
         }
 
-        if (hasChosenLocale()) return;
-
         const languages = navigator.languages?.length
             ? [...navigator.languages]
             : [navigator.language].filter(Boolean);
@@ -58,7 +56,7 @@ export function LocaleSuggestion() {
         setSuggested(candidate && availableLocales.includes(candidate) ? candidate : null);
     }, [current, availableLocales]);
 
-    if (!suggested) return null;
+    if (useHasChosenLocale() || !suggested) return null;
 
     const meta = LOCALE_META[suggested];
 

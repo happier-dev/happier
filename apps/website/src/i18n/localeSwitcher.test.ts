@@ -81,6 +81,8 @@ describe('the footer locale switcher only ever links to pages that exist', () =>
                 localesFor(route).includes('ja') ? pathForLocale('ja', path) : null,
             );
             if (link) {
+                const page = document.getElementById('root')!;
+                expect(link.compareDocumentPosition(page) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
                 await act(async () => {
                     history.replaceState(null, '', path + '#details');
                     window.dispatchEvent(new HashChangeEvent('hashchange'));
@@ -91,10 +93,8 @@ describe('the footer locale switcher only ever links to pages that exist', () =>
                 choice.addEventListener('click', event => event.preventDefault());
                 await act(async () => choice.click());
                 expect.soft(localStorage.getItem('happier.locale.chosen')).toBe('en');
+                expect.soft(document.querySelector('[data-section="locale-suggestion"]')).toBeNull();
             }
-            // Read before the page in document and keyboard order, as in the App tree, not after its footer.
-            const page = document.getElementById('root')!;
-            if (link) expect(link.compareDocumentPosition(page) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
             expect([...document.querySelectorAll('[data-section="locale-switcher"] a')].map((a) => a.getAttribute('href'))).toEqual(
                 localesFor(route).map((locale) => pathForLocale(locale, path, link ? '#details' : '')),
             );
