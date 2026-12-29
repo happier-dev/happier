@@ -6,7 +6,7 @@ import type {
     PluginInvocableActionId,
 } from '@happier-dev/plugin-sdk/actions';
 import { isPluginActionApprovalRequestCreated, parsePluginHostActionInvocation } from '@happier-dev/plugin-sdk/actions';
-import { SessionStatusActionResultV1Schema } from '@happier-dev/plugin-sdk/sessions';
+import { SessionStatusActionResultV1Schema, type SessionStatusActionResultV1 } from '@happier-dev/plugin-sdk/sessions';
 
 /** Read exactly the selected pool through the captured Account, without a Machine. */
 export async function readSelectedAccountPool(context: PluginAccountActionContext,
@@ -16,7 +16,8 @@ export async function readSelectedAccountPool(context: PluginAccountActionContex
 
 /** Development-source example: only the host supplies Home/Account identity
  * and exact Session operands; neither comes from a plugin input bag. */
-export async function readSelectedAccountSession(context: PluginAccountActionContext, sessionId: string) {
+export async function readSelectedAccountSession(context: PluginAccountActionContext, sessionId: string):
+Promise<Extract<SessionStatusActionResultV1, { session: unknown }> | null> {
     if (!context.accountScope) return null;
     const targets = context.sessionTargetsV1?.targets;
     const address = targets?.length === 1 ? targets[0] : undefined;

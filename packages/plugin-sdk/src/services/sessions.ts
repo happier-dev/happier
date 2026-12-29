@@ -130,6 +130,8 @@ export type SessionAuthoringCheckoutCreationDraftV1 = {
     displayName: string;
     baseRef: string | null;
     branchMode?: 'new' | 'existing';
+    /** Set by New Session when the worktree comes from the person's saved choice. Leave it out when you name a worktree yourself. */
+    automatic?: true;
 };
 export const SessionAuthoringCheckoutCreationDraftV1Schema:
     SessionSchema<SessionAuthoringCheckoutCreationDraftV1> = protocolSessionAuthoringCheckoutCreationDraftV1Schema;
