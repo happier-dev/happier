@@ -692,8 +692,8 @@ export async function executeManualSessionSpawnNewAction(
                 ?? (error && typeof error === 'object' && 'code' in error ? error.code : undefined);
             if (context.signal?.aborted || typeof code !== 'string'
                 || !(isSessionStartOutcomeUnknownV1(code)
-                    // An older CLI that lacks the Action method refuses before any spawn request: the typed update guidance and launch custody read this code.
-                    || code === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE)) throw error;
+                    || code === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE
+                    || code === RPC_ERROR_CODES.METHOD_NOT_FOUND)) throw error;
             action = { ok: false, errorCode: code, error: code,
                 ...(readRpcRequestDisposition(error) === 'notSent' ? { effectAttempted: false } : {}) };
         }

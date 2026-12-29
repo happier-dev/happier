@@ -2154,7 +2154,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     }
   });
 
-  it('shows typed update guidance when an older CLI does not implement session.spawn_new', async () => {
+  it('shows daemon reachability guidance when Home cannot route session.spawn_new', async () => {
     const { useCreateNewSession, sessionSpawnNewRpcSpy } = await setupHarness();
     const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
     const activeServer = getActiveServerSnapshot();
@@ -2261,7 +2261,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       }
     }
     // The refusal keeps its Technical details action (e5c68e969e6), on the line above the composer.
-    expect(startFailureLine).toMatchObject({ text: 'newSession.actionMethodUnavailable',
+    expect(startFailureLine).toMatchObject({ text: 'newSession.daemonRpcUnavailableBody',
       secondaryAction: { label: 'approvals.technicalDetails' } });
     expect(modalAlertSpy).not.toHaveBeenCalled();
     expect(await TokenStorage.removeCredentialsForServerUrl(

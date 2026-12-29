@@ -563,13 +563,13 @@ type FailurePresentationResolver = (result: Readonly<{
     ok: false;
     errorCode: string;
     error: string;
-}>) => 'update_required' | 'generic_failure';
+}>) => 'update_required' | 'daemon_unavailable' | 'generic_failure';
 
 type FailureMessageKeyResolver = (result: Readonly<{
     ok: false;
     errorCode: string;
     error: string;
-}>) => 'newSession.actionMethodUnavailable' | 'newSession.failedToStart';
+}>) => 'newSession.actionMethodUnavailable' | 'newSession.daemonRpcUnavailableBody' | 'newSession.failedToStart';
 
 type ResultFailureMessageKeyResolver = typeof import('./sessionSpawnFailurePresentation').resolveSessionSpawnNewResultFailureMessageKey;
 
@@ -695,7 +695,7 @@ describe('session.spawn_new Action failure presentation', () => {
         })).toBe(t('newSession.launchStillPendingBody'));
         expect(sessionSpawnNewAction.resolveSessionSpawnNewActionFailureMessage({
             ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, error: 'RPC method not available',
-        })).toBe(t('newSession.actionMethodUnavailable'));
+        })).toBe(t('newSession.daemonRpcUnavailableBody'));
     });
 
     it('renders the redacted child exit reason from a strict spawn result', () => {
@@ -749,7 +749,7 @@ describe('session.spawn_new Action failure presentation', () => {
         expect(failed('daemon_private_cause')).toContain('daemon_private_cause');
     });
 
-    it('reserves update guidance for an unavailable Action method', () => {
+    it('distinguishes an unreachable daemon from an Action method known to be absent', () => {
         const resolveFailurePresentation = (
             sessionSpawnNewAction as unknown as Readonly<{
                 resolveSessionSpawnNewActionFailurePresentation?: FailurePresentationResolver;
@@ -758,8 +758,8 @@ describe('session.spawn_new Action failure presentation', () => {
 
         expect(resolveFailurePresentation?.({
             ok: false,
-            errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
-            error: 'RPC method not available',
+            errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND,
+            error: 'RPC method not found',
         })).toBe('update_required');
         expect(resolveFailurePresentation?.({
             ok: false,
@@ -776,6 +776,11 @@ describe('session.spawn_new Action failure presentation', () => {
             ok: false,
             errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
             error: 'RPC method not available',
+        })).toBe('newSession.daemonRpcUnavailableBody');
+        expect(resolveFailureMessageKey?.({
+            ok: false,
+            errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND,
+            error: 'RPC method not found',
         })).toBe('newSession.actionMethodUnavailable');
         expect(resolveFailureMessageKey?.({
             ok: false,

@@ -58,10 +58,12 @@ export function isSessionSpawnGuestReconnectFailure(result: Exclude<SessionSpawn
 
 export type SessionSpawnNewActionFailurePresentation =
     | 'update_required'
+    | 'daemon_unavailable'
     | 'generic_failure';
 
 export type SessionSpawnNewActionFailureMessageKey =
     | 'newSession.actionMethodUnavailable'
+    | 'newSession.daemonRpcUnavailableBody'
     | 'newSession.failedToStart';
 
 export type SessionSpawnNewResultFailureMessageKey =
@@ -80,26 +82,23 @@ export type SessionSpawnNewResultFailureMessageKey =
     | 'session.collaboration.accessUnavailableReason'
     | 'newSession.failedToStart';
 
-/**
- * Keeps the strict creation callers on one typed compatibility presentation.
- * An older CLI can reject the Action method before it sees a spawn request;
- * that is distinct from an ordinary creation failure and never authorizes a
- * private-RPC retry.
- */
+// Home can report a missing receiver while the daemon is still registering.
+// Only a definitive method absence supports the update guidance.
 export function resolveSessionSpawnNewActionFailurePresentation(
     result: Extract<SessionSpawnNewActionResult, Readonly<{ ok: false }>>,
 ): SessionSpawnNewActionFailurePresentation {
-    return result.errorCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE
-        ? 'update_required'
-        : 'generic_failure';
+    if (result.errorCode === RPC_ERROR_CODES.METHOD_NOT_FOUND) return 'update_required';
+    return result.errorCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE ? 'daemon_unavailable' : 'generic_failure';
 }
 
 export function resolveSessionSpawnNewActionFailureMessageKey(
     result: Extract<SessionSpawnNewActionResult, Readonly<{ ok: false }>>,
 ): SessionSpawnNewActionFailureMessageKey {
-    return resolveSessionSpawnNewActionFailurePresentation(result) === 'update_required'
-        ? 'newSession.actionMethodUnavailable'
-        : 'newSession.failedToStart';
+    switch (resolveSessionSpawnNewActionFailurePresentation(result)) {
+        case 'update_required': return 'newSession.actionMethodUnavailable';
+        case 'daemon_unavailable': return 'newSession.daemonRpcUnavailableBody';
+        case 'generic_failure': return 'newSession.failedToStart';
+    }
 }
 
 /** Incompatibility reasons that mean the target Machine's Happier predates what this start needs. */
