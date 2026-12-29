@@ -231,7 +231,7 @@ async function runInstalledManagedFirstStart(input: PrivateFirstStartTransport &
       controls.storageSignal.throwIfAborted();
       return await input.coordinate({ runId, automationId: automation.id, automationName: automation.name,
         attempt: run.attempt, expectedRevision: run.revision, accountCurrentness: claim.accountCurrentness,
-        definitionEnvelope: run.executionInputEnvelope, automationCause: run.cause, causeWorkDepth: run.causeWorkDepth,
+        definitionEnvelope: run.executionInputEnvelope ?? undefined, automationCause: run.cause, causeWorkDepth: run.causeWorkDepth,
         ...(run.invokedByOwner ? { invokedByOwner: true as const } : {}),
         scopeSessionId: automation.scopeSessionId, workflowDefinitionId: automation.workflowDefinitionId,
         ...(creationSetupFailure === null ? {} : { creationSetupFailure }),
@@ -364,8 +364,8 @@ export function createInstalledRestrictedWorkflowFirstStartWorker(input:
         return;
       }
       if (paused || signal.aborted) return;
-      const result = await runInstalledRestrictedWorkflowFirstStart({ ...input, signal, creationSetupRun, interruptedRunIds,
-        onActive: (run, accountId) => {
+      const progress = { signal, interruptedRunIds,
+        onActive: (run: ActiveAutomationRun, accountId: string) => {
           attempt.active = { run, accountId };
           if (runId === undefined) {
             dispatchPending = true;
@@ -373,7 +373,9 @@ export function createInstalledRestrictedWorkflowFirstStartWorker(input:
           }
           publishActivity();
         },
-      });
+      };
+      const result = await runInstalledRestrictedWorkflowFirstStart(input.managedEnrollment === undefined
+        ? { ...input, ...progress } : { ...input, ...progress, creationSetupRun });
       transportUnknown = false;
       if (result === null) {
         if (announcedInFlight) dispatchPending = true;

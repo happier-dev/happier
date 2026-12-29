@@ -97,6 +97,7 @@ function toWorkerClaimResponse(response: AutomationV3WorkerClaimResponse): Autom
       },
       automation: null,
       ...(response.pressedWorkflowStart ? { pressedWorkflowStart: response.pressedWorkflowStart } : {}),
+      ...(response.workflowRunProviderSignIns ? { workflowRunProviderSignIns: response.workflowRunProviderSignIns } : {}),
       ...(response.workflowSnapshot ? { workflowSnapshot: response.workflowSnapshot } : {}),
       accountCurrentness: response.accountCurrentness,
     };
