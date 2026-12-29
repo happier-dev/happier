@@ -494,7 +494,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     } };
     const send = mock.nativePort.postMessage.getMockImplementation()!;
     mock.nativePort.postMessage.mockImplementation(frame => { bridge.handleIncomingBridgeMessage(frame); send(frame); });
-    const disconnect = bridge.attachBridgeWriter(mock.emitNativeMessage);
+    const disconnect = bridge.attachBridgeWriter(mock.emitNativeMessage, { id: 'native-browser', close: () => {} });
     try {
       await controller.init();
       await mock.sendPopupMessage({ kind: 'popup_connect' });
@@ -791,6 +791,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     await controller.handleNativeMessage({ kind: 'detach_all', requestId: 'withdraw' });
 
     expect(mock.postedNativeMessages).toEqual([
+      expect.objectContaining({ kind: 'tab_lifecycle', event: 'detached', targetId: 'tab-88', reason: 'group_exit' }),
       { kind: 'tab_groups', groups: [] },
       { kind: 'bridge_reply', requestId: 'withdraw', ok: true, result: { detached: true } },
     ]);
@@ -873,6 +874,8 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       url: 'https://example.com/a',
     });
 
+    expect(mock.postedNativeMessages).toContainEqual(expect.objectContaining({ kind: 'hello' }));
+    mock.emitNativeMessage({ kind: 'bridge_ready' });
     mock.emitDebuggerDetach(10, 'canceled_by_user');
     await expect(mock.sendPopupMessage({ kind: 'popup_status' })).resolves.toMatchObject({
       attachedCount: 0,
@@ -1461,7 +1464,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     expect(mock.postedNativeMessages.filter(message => (message as { kind?: string }).kind === 'tab_groups'))
       .toEqual([{ kind: 'tab_groups', groups: [] }]);
     expect(mock.postedNativeMessages.filter(message => (message as { kind?: string }).kind === 'tab_lifecycle'))
-      .toEqual([51, 52].map(tabId => expect.objectContaining({ event: 'detached', targetId: `tab-${tabId}`, reason: 'user_revoked' })));
+      .toEqual([51, 52].map(tabId => expect.objectContaining({ event: 'detached', targetId: `tab-${tabId}`, reason: 'group_exit' })));
   });
 
   it('keys Chrome tab groups by stable sessionId so two independent unlabeled sessions create distinct groups', async () => {
@@ -1842,6 +1845,9 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       });
       port.postMessage = vi.fn((msg: unknown) => {
         mock.postedNativeMessages.push(msg);
+        if (msg && typeof msg === 'object' && 'kind' in msg && msg.kind === 'hello') {
+          queueMicrotask(() => onMessageCallback?.({ kind: 'bridge_ready' }));
+        }
         if (msg && typeof msg === 'object' && 'kind' in msg && msg.kind === 'drag_in_authorize'
             && 'requestId' in msg && typeof msg.requestId === 'string') {
           queueMicrotask(() => {
@@ -2072,6 +2078,9 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       });
       port.postMessage = vi.fn((msg: unknown) => {
         mock.postedNativeMessages.push(msg);
+        if (msg && typeof msg === 'object' && 'kind' in msg && msg.kind === 'hello') {
+          queueMicrotask(() => extensionPort.deliver?.({ kind: 'bridge_ready' }));
+        }
         if (msg && typeof msg === 'object' && 'kind' in msg && msg.kind === 'drag_in_authorize'
             && 'requestId' in msg && typeof msg.requestId === 'string') {
           pendingDragInRequestId = msg.requestId;
@@ -2291,6 +2300,9 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       });
       port.postMessage = vi.fn((msg: unknown) => {
         mock.postedNativeMessages.push(msg);
+        if (msg && typeof msg === 'object' && 'kind' in msg && msg.kind === 'hello') {
+          queueMicrotask(() => onMessageCallback?.({ kind: 'bridge_ready' }));
+        }
         if (msg && typeof msg === 'object' && 'kind' in msg && msg.kind === 'drag_in_authorize'
             && 'requestId' in msg && typeof msg.requestId === 'string') {
           queueMicrotask(() => {

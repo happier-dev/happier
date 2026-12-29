@@ -398,10 +398,22 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
               kind: 'bridge_reply',
               requestId: frame.requestId,
               ok: true,
-              result: { targetId: `chrome-tab-${String(frame.tabId)}`, sessionId: 'cdp-sess-attach-1' },
+              result: {
+                targetId: `chrome-tab-${String(frame.tabId)}`, sessionId: 'cdp-sess-attach-1',
+                attachmentId: 'attached-tab-1', browserSessionId: frame.browserSessionId, mine: false,
+              },
             }),
           });
         } else if (frame.kind === 'detach_all' && typeof frame.requestId === 'string') {
+          await fetch(`${baseUrl}${EXTENSION_BRIDGE_REPLY_PATH}`, {
+            method: 'POST',
+            headers: authHeaders,
+            body: JSON.stringify({
+              kind: 'tab_lifecycle', event: 'detached', reason: 'group_exit',
+              targetId: 'chrome-tab-42', sessionId: 'cdp-sess-attach-1', attachmentId: 'attached-tab-1',
+              browserSessionId: 'sess-bridge-1', mine: false,
+            }),
+          });
           await fetch(`${baseUrl}${EXTENSION_BRIDGE_REPLY_PATH}`, {
             method: 'POST',
             headers: authHeaders,

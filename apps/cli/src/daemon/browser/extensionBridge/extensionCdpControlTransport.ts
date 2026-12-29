@@ -110,7 +110,7 @@ export type ExtensionBridgeTabLifecycleEvent = Readonly<{
   viewId?: string;
   url?: string;
   mine?: boolean;
-  reason?: 'user_revoked' | 'debugger_detached' | 'group_exit' | 'tab_closed';
+  reason?: 'user_revoked' | 'debugger_detached' | 'group_exit' | 'tab_closed' | 'view_closed';
 }>;
 
 export type ExtensionBridgeAttachedTabInventoryItem = Readonly<{
@@ -154,7 +154,7 @@ type BridgeEventStream = Readonly<{
 type BridgeConnection = {
   write(frame: Record<string, unknown>): void;
   readonly stream?: BridgeEventStream;
-  readonly attachedTabs: Set<string>;
+  readonly attachedTabs: Map<string, string | undefined>;
   tabGroups: readonly BrowserBridgeTabGroupSummaryV1[];
   browserName?: 'Chromium' | 'Firefox';
   supportsCdpAutomation?: boolean;
@@ -180,6 +180,7 @@ export type ExtensionCdpControlTransport = Omit<BrowserSidecarCdpEventCapableTra
   }>): Promise<ExtensionBridgeAttachedTabHandle>;
   closeTab(input: BrowserSidecarCdpCommandScope & Readonly<{
     targetId: string;
+    attachmentId?: string;
   }>): Promise<Readonly<{ closed: boolean }>>;
   detachAll(scope?: BrowserSidecarCdpCommandScope): Promise<void>;
   subscribeLifecycle(listener: (event: ExtensionBridgeTabLifecycleEvent) => void): () => void;
@@ -245,12 +246,6 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     settleClosed = resolve;
   });
 
-  function updateReplyAttachment(inventory: Set<string> | undefined, targetId: string, attached: boolean): void {
-    if (!inventory || inventory.has(targetId) === attached) return;
-    if (attached) inventory.add(targetId);
-    else inventory.delete(targetId);
-    if (activeConnection?.attachedTabs === inventory) emitConnection({ connected: true });
-  }
 
   function assertCustody(scope?: BrowserCommandScope): void {
     const decision = checkExtensionBridgeCustodyAccess({
@@ -318,6 +313,17 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
       timeoutError: () => new ExtensionBridgeTransportError('request_timeout', 'Browser extension bridge request timed out.'),
       sendError: () => new ExtensionBridgeTransportError('adapter_unavailable', 'Browser extension bridge stream failed.'),
       dispatch: () => connection.write({ ...frame, requestId }),
+    }).catch((error: unknown) => {
+      if (frame.kind === 'attach_tab' && activeConnection === connection
+        && error instanceof ExtensionBridgeTransportError
+        && (error.code === 'request_aborted' || error.code === 'request_timeout')) {
+        try {
+          connection.write({ kind: 'cancel_attach_tab', requestId, tabId: frame.tabId });
+        } catch {
+          // The caller still receives its original cancellation or timeout.
+        }
+      }
+      throw error;
     });
     if (activeConnection !== connection) {
       throw new ExtensionBridgeTransportError('adapter_unavailable', 'Browser extension disconnected.');
@@ -426,7 +432,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
         for (const entry of rawTabs) {
           if (!isRecord(entry) || typeof entry.targetId !== 'string') continue;
           const targetId = qualifyTargetId(entry.targetId);
-          inventory?.add(targetId);
+          inventory?.set(targetId, typeof entry.attachmentId === 'string' ? entry.attachmentId : undefined);
           attachedTabs.push({
             targetId,
             ...(typeof entry.sessionId === 'string' ? { sessionId: entry.sessionId } : {}),
@@ -452,21 +458,25 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     }
 
     if (kind === 'bridge_reply' && typeof message.requestId === 'string') {
-      if (!pending.has(message.requestId)) {
-        const result = message.result;
-        // An open reply can outlive its caller. Only open_tab returns an owned tab.
-        // This frame is admitted on the originating stream and the target has never entered inventory.
-        if (message.ok === true && isRecord(result) && result.mine === true && typeof result.targetId === 'string'
-          && activeConnection && !activeConnection.attachedTabs.has(qualifyTargetId(result.targetId))) {
-          void sendBridgeRequest({ kind: 'close_tab', targetId: result.targetId }).catch(() => {
-            console.warn('Happier could not close an abandoned browser tab.');
-          });
-        }
-        return;
-      }
+      const result = message.result;
       if (message.ok === true) {
-        pending.resolve(message.requestId, message.result);
-      } else {
+        const awaited = pending.has(message.requestId);
+        if (awaited) pending.resolve(message.requestId, result);
+        if (isRecord(result) && isRecord(result.released)) {
+          handleIncomingBridgeMessage({ ...result.released, kind: 'tab_lifecycle', event: 'detached', reason: 'view_closed' });
+        } else if (!awaited && isRecord(result) && typeof result.targetId === 'string' && activeConnection) {
+          const inventory = activeConnection.attachedTabs;
+          const attachmentId = typeof result.attachmentId === 'string' ? result.attachmentId : undefined;
+          const targetId = qualifyTargetId(result.targetId);
+          // The caller left before the reply. Release only this attachment, including on borrowed tabs.
+          if ((result.mine === true || (result.mine === false && attachmentId !== undefined))
+            && (!inventory.has(targetId) || (attachmentId !== undefined && inventory.get(targetId) !== attachmentId))) {
+            void sendBridgeRequest({ kind: 'close_tab', targetId: result.targetId, attachmentId }).catch(() => {
+              console.warn('Happier could not release an abandoned browser tab attachment.');
+            });
+          }
+        }
+      } else if (pending.has(message.requestId)) {
         const rawCode = typeof message.errorCode === 'string' ? message.errorCode : 'bridge_command_failed';
         const code: ExtensionBridgeErrorCode =
           rawCode === 'user_revoked' ||
@@ -494,14 +504,20 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
         message.reason === 'user_revoked' ||
         message.reason === 'debugger_detached' ||
         message.reason === 'group_exit' ||
-        message.reason === 'tab_closed'
+        message.reason === 'tab_closed' ||
+        message.reason === 'view_closed'
           ? message.reason
           : 'debugger_detached';
 
-      if (event === 'detached') {
+      const targetId = qualifyTargetId(message.targetId);
+      const inventory = activeConnection?.attachedTabs;
+      const attachmentId = typeof message.attachmentId === 'string' ? message.attachmentId : undefined;
+      const currentAttachmentId = inventory?.get(targetId);
+      if (event === 'detached' && (currentAttachmentId === undefined || attachmentId === undefined || currentAttachmentId === attachmentId)) {
+        const wasAttached = inventory?.delete(targetId);
         const errorCode: ExtensionBridgeErrorCode =
           reason === 'user_revoked' ? 'user_revoked' : 'debugger_detached';
-        pending.rejectAll(
+        if (wasAttached || attachmentId === undefined) pending.rejectAll(
           new ExtensionBridgeTransportError(
             errorCode,
             reason === 'user_revoked'
@@ -512,9 +528,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
         );
       }
 
-      const targetId = qualifyTargetId(message.targetId);
-      if (event === 'attached') activeConnection?.attachedTabs.add(targetId);
-      else activeConnection?.attachedTabs.delete(targetId);
+      if (event === 'attached') inventory?.set(targetId, attachmentId);
       const lifecycleEvent: ExtensionBridgeTabLifecycleEvent = {
         event,
         targetId,
@@ -607,7 +621,8 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
         throw new ExtensionBridgeTransportError('bridge_command_failed', 'Extension open_tab returned malformed targetId.');
       }
       const targetId = qualifyTargetId(result.targetId);
-      updateReplyAttachment(inventory, targetId, true);
+      inventory?.set(targetId, typeof result.attachmentId === 'string' ? result.attachmentId : undefined);
+      if (inventory && activeConnection?.attachedTabs === inventory) emitConnection({ connected: true });
       return {
         targetId,
         ...(typeof result.sessionId === 'string' ? { sessionId: result.sessionId } : {}),
@@ -616,7 +631,6 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     },
     async attachTab(input) {
       assertCustody(input);
-      const inventory = activeConnection?.attachedTabs;
       const result = await sendBridgeRequest(
         {
           kind: 'attach_tab',
@@ -631,7 +645,11 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
         throw new ExtensionBridgeTransportError('bridge_command_failed', 'Extension attach_tab returned malformed targetId.');
       }
       const targetId = qualifyTargetId(result.targetId);
-      updateReplyAttachment(inventory, targetId, true);
+      handleIncomingBridgeMessage({
+        ...result, kind: 'tab_lifecycle', event: 'attached',
+        browserSessionId: result.browserSessionId ?? input.browserSessionId,
+        viewId: result.viewId ?? input.viewId,
+      });
       return {
         targetId,
         ...(typeof result.sessionId === 'string' ? { sessionId: result.sessionId } : {}),
@@ -643,22 +661,24 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
       assertCustody(input);
       const targetId = readLocalTargetId(input.targetId);
       const inventory = activeConnection?.attachedTabs;
+      const attachmentId = input.attachmentId ?? inventory?.get(input.targetId);
       const result = await sendBridgeRequest(
         {
           kind: 'close_tab',
           targetId,
+          ...(attachmentId ? { attachmentId } : {}),
         },
-        { ...input, targetId },
+        input,
       );
-      updateReplyAttachment(inventory, input.targetId, false);
+      // Older peers return no released attachment in the reply.
+      if (inventory && inventory.get(input.targetId) === attachmentId && inventory.delete(input.targetId)
+        && activeConnection?.attachedTabs === inventory) emitConnection({ connected: true });
       const closedTab = isRecord(result) && result.closed === true;
       return { closed: closedTab };
     },
     async detachAll(scope) {
       assertCustody(scope);
-      const inventory = activeConnection?.attachedTabs;
       await sendBridgeRequest({ kind: 'detach_all' }, scope);
-      inventory?.clear();
     },
     async dispatchPageCommand(input) {
       assertCustody(input);
@@ -720,7 +740,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
       };
     },
     attachBridgeWriter(write, stream) {
-      const connection: BridgeConnection = { write, stream, attachedTabs: new Set(), tabGroups: [] };
+      const connection: BridgeConnection = { write, stream, attachedTabs: new Map(), tabGroups: [] };
       if (stream && activeConnection) {
         besideConnections.set(stream.id, connection);
       } else {

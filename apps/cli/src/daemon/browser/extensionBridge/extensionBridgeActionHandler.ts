@@ -58,7 +58,7 @@ export type BrowserBridgeActionHandler = Readonly<{
 export type CreateExtensionBridgeActionHandlerInput = Readonly<{
   bridge: ExtensionCdpControlTransport;
   custodianAccountId?: string;
-  adapter?: Pick<ExtensionBridgeControlAdapter, 'listViews'> & Partial<Pick<ExtensionBridgeControlAdapter, 'bindAttachedTab'>>;
+  adapter?: Pick<ExtensionBridgeControlAdapter, 'listViews'>;
   hostExecutablePath?: string;
   defaultExtensionIds?: readonly string[];
   installHost?: typeof installNativeHostManifests;
@@ -301,13 +301,6 @@ export function createExtensionBridgeActionHandler(
             browserSessionId: input.browserSessionId,
             ...(input.viewId ? { viewId: input.viewId } : {}),
             ...(input.sessionLabel ? { sessionLabel: input.sessionLabel } : {}),
-          });
-          options.adapter?.bindAttachedTab?.({
-            browserSessionId: input.browserSessionId,
-            ...(input.viewId ? { viewId: input.viewId } : {}),
-            targetId: handle.targetId,
-            ...(handle.sessionId ? { sessionId: handle.sessionId } : {}),
-            ...(handle.attachmentId ? { attachmentId: handle.attachmentId } : {}),
           });
           return {
             status: 'attached',

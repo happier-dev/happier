@@ -108,23 +108,39 @@ export function createBrowserDaemonControlBroker(): BrowserDaemonControlBroker {
             : 'No Browser daemon adapter can open this target. Open workspace-owned targets with browser.workspace.open; a mounted Browser pane is not required.',
         });
       }
-      const previous = [...adapters].filter(other => other !== adapter && other.releaseView
+      const otherOwners = () => [...adapters].filter(other => other !== adapter && other.releaseView
         && (other.ownsView(command)
           || other.listTerminalViews?.(command.browserSessionId, scope).some(view => view.viewId === command.viewId)));
+      const retirement = {
+        kind: 'closeView' as const, commandId: command.commandId, browserSessionId: command.browserSessionId, viewId: command.viewId,
+      };
+      const previous = otherOwners();
       for (const other of previous) {
-        const denied = other.getCommandAccessFailure?.({
-          kind: 'closeView', commandId: command.commandId, browserSessionId: command.browserSessionId, viewId: command.viewId,
-        }, scope);
+        const denied = other.getCommandAccessFailure?.(retirement, scope);
         if (denied) return denied;
       }
       const result = normalizeAdapterResult(adapter, command, await adapter.dispatchCommand(command, scope));
-      if (result.status === 'dispatched') {
-        for (const other of previous) {
-          try { await other.releaseView?.(command); }
-          catch { logger.warn('[browser] The previous Browser binding could not be retired.'); }
+      if (result.status !== 'dispatched') return result;
+      // Another open may have already transferred this binding while its reply was in flight.
+      if (adapter.releaseView && !adapter.ownsView(command)) return { ...result, events: [] };
+
+      const current = otherOwners();
+      for (const other of current) {
+        if (previous.includes(other)) continue;
+        // A newly arrived binding was outside the earlier admission.
+        const denied = other.getCommandAccessFailure?.(retirement, scope);
+        if (denied) {
+          try { await adapter.releaseView?.(command); }
+          catch { logger.warn('[browser] The new Browser binding could not be retired.'); }
+          return denied;
         }
       }
-      return result;
+      // Both adapters give up their binding before waiting for physical page cleanup.
+      await Promise.all(current.map(async other => {
+        try { await other.releaseView?.(command); }
+        catch { logger.warn('[browser] The previous Browser binding could not be retired.'); }
+      }));
+      return adapter.releaseView && !adapter.ownsView(command) ? { ...result, events: [] } : result;
     }
 
     const adapter = Array.from(adapters).find((candidate) => candidate.ownsView({
