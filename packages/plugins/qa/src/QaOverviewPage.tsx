@@ -1,12 +1,13 @@
 import { createContext, useCallback, useContext, useMemo, useState, type ReactElement, type ReactNode } from 'react';
 import { useWindowDimensions, View } from 'react-native';
 import {
-    applyCollectionConditionEdit, Badge, Button, Card, CheckStatusGlyph, Collection, CollectionToolbar, conditionModelFromFilter,
+    Action, applyCollectionConditionEdit, Badge, Button, Card, CheckStatusGlyph, Collection, CollectionToolbar, conditionModelFromFilter,
     ContentInset, HAPPIER_PAGE_METRICS, HappierListOverflowFooter, Icon, Item, ItemGroup, leadHappierListRows, PageHeader, Row, Select, Stack, SurfaceState, TaskStatusGlyph, Text, TextField,
     useCollectionConditionEditorLabels, useHappierCollection, usePluginTheme, usePluginTranslation, useSurfaceContext,
     type CheckStatusKind, type CollectionAnatomy, type CollectionConditionValueCountRequest, type CollectionFilter,
     type CollectionRowActions,
 } from '@happier-dev/plugin-ui';
+import { isPluginUiAccessDeniedCode, projectPluginActionRejectionV1 } from '@happier-dev/plugin-ui/actionSettlement';
 
 import type { QaOverview, QaProject, QaVerdictRun } from './overview.js';
 import {
@@ -146,6 +147,20 @@ function NeedsYou({ waiting, red, readDone, phone, onOpenRun }: Readonly<{
     );
 }
 
+/** A Project whose tests couldn't be read, with the host's own reason. Reading again can't help where the person has no access. */
+function ProjectReadFailure({ project, error, onRetry }: Readonly<{ project: QaProject; error: unknown; onRetry: () => void }>): ReactElement {
+    const t = usePluginTranslation();
+    const execution = useMemo(() => projectPluginActionRejectionV1(error, t), [error, t]);
+    const title = t('plugins.qa.failed.project', 'The tests in {project} couldn’t be read.', { project: project.label });
+    const testID = `qa.notice.${project.key}`;
+    const label = t('plugins.qa.action.retry', 'Try again');
+    // While the page's own connection is being replaced the host has no reason to give.
+    return execution.status === 'error' || execution.status === 'outcomeUnknown'
+        ? <Action.Failure execution={execution} title={title} testID={testID}
+            {...(isPluginUiAccessDeniedCode(execution.code) ? {} : { onRetry, retryLabel: label })} />
+        : <SurfaceState kind="error" size="line" title={title} testID={testID} action={{ label, onPress: onRetry }} />;
+}
+
 /** Which Project couldn't be read, or only in part. Its tests are missing below, so the page says it in words. */
 function ReadNotices({ overview, onRetry }: Readonly<{ overview: QaOverview; onRetry: () => void }>): ReactElement | null {
     const t = usePluginTranslation();
@@ -157,12 +172,13 @@ function ReadNotices({ overview, onRetry }: Readonly<{ overview: QaOverview; onR
     if (overview.library?.error !== undefined) say('library', t('plugins.qa.failed.library', 'The tests in your Workflows couldn’t be read.'), true);
     else if (overview.library?.value?.runSummariesError !== undefined) say('results', t('plugins.qa.failed.results', 'The last results couldn’t be read.'), true);
     if (overview.projects?.error !== undefined) say('projects', t('plugins.qa.failed.projects', 'Your projects couldn’t be read.'), true);
-    for (const { key, label, offline, target } of overview.projects?.value ?? []) {
+    for (const project of overview.projects?.value ?? []) {
+        const { key, label, offline, target } = project;
         const tests = overview.tests.get(key);
         if (target === undefined) say(key, t('plugins.qa.failed.noComputer', 'The tests in {project} can’t be shown, because no computer has its folder.', { project: label }), false);
-        else if (tests?.error !== undefined) say(key, offline
-            ? t('plugins.qa.failed.offline', 'The tests in {project} can’t be shown while its computer is offline.', { project: label })
-            : t('plugins.qa.failed.project', 'The tests in {project} couldn’t be read.', { project: label }), true);
+        else if (tests?.error !== undefined && offline) say(key,
+            t('plugins.qa.failed.offline', 'The tests in {project} can’t be shown while its computer is offline.', { project: label }), true);
+        else if (tests?.error !== undefined) notices.push(<ProjectReadFailure key={key} project={project} error={tests.error} onRetry={onRetry} />);
         else if (tests?.value?.truncated) say(key, t('plugins.qa.failed.truncated', '{project} has more Workflow files than are shown here.', { project: label }), false);
         else if (tests?.value?.issues.length) say(key, tests.value.issues.length === 1
             ? t('plugins.qa.failed.file', '1 Workflow file in {project} couldn’t be read.', { project: label })

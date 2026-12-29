@@ -193,6 +193,7 @@ export {
 export { CountedDisclosureItem, type CountedDisclosureItemProps } from './CountedDisclosureItem.js';
 export { WorkflowRunsForSubject, type WorkflowRunsForSubjectProps } from './WorkflowRunsForSubject.js';
 export { describeWorkflowLocator, type WorkflowControlKind, type WorkflowControlWords } from './workflowLocatorWords.js';
+export { createWorkflowInvocationRoute, createWorkflowRunRoute, resolveWorkflowRunOccurrenceTarget } from './workflowRunRoute.js';
 export { WorkflowRunFoldHeader, type WorkflowRunFoldHeaderProps } from './WorkflowRunFoldHeader.js';
 export {
   TechnicalDetailsDisclosure, type TechnicalDetailsDisclosureProps, type TechnicalDetailsLine,

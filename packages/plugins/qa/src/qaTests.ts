@@ -1,6 +1,7 @@
 import {
-    collectionConditionValueCountsFromFacts, compileEntityListFilterV1, createEntityFilterConditionCodecV1, defineEntityFilterFieldV1,
-    matchEntityFilterKnownV1, matchEntityFilterSetV1, type EntityFilterRegistryV1, type SetSelectionV1,
+    collectionConditionValueCountsFromFacts, compileEntityListFilterV1, createEntityFilterConditionCodecV1,
+    createWorkflowInvocationRoute, createWorkflowRunRoute, defineEntityFilterFieldV1,
+    matchEntityFilterKnownV1, matchEntityFilterSetV1, resolveWorkflowRunOccurrenceTarget, type EntityFilterRegistryV1, type SetSelectionV1,
 } from '@happier-dev/plugin-ui';
 import { repositoryTestKey, savedTestKey, type QaOutcome, type QaOverview, type QaPurpose, type QaSavedDefinition, type QaVerdict, type QaVerdictRun } from './overview.js';
 
@@ -172,13 +173,9 @@ export function qaTestHref(open: QaOpen, serverId: string | undefined): string {
 /** The page of a Run, at its first failed step. The person's own Automation keeps its Runs on a page of its own. */
 export function qaRunHref({ runId, failedStepInvocationId, origin, ownerAccountId }: QaVerdictRun,
     viewer: Readonly<{ serverId: string; accountId?: string | null }> | undefined): string {
-    const query = [
-        ...(origin?.kind === 'automation' && viewer?.accountId && ownerAccountId === viewer.accountId
-            ? ['target=occurrence', `automationId=${encodeURIComponent(origin.automationId)}`] : []),
-        ...(failedStepInvocationId ? [`invocationId=${encodeURIComponent(failedStepInvocationId)}`] : []),
-        ...(viewer ? [`serverId=${encodeURIComponent(viewer.serverId)}`] : []),
-    ].join('&');
-    return `/workflows/runs/${encodeURIComponent(runId)}${query && `?${query}`}`;
+    const target = (origin && ownerAccountId ? resolveWorkflowRunOccurrenceTarget(runId, { origin, ownerAccountId }, viewer?.accountId) : null) ?? runId;
+    return failedStepInvocationId ? createWorkflowInvocationRoute(target, failedStepInvocationId, viewer?.serverId)
+        : createWorkflowRunRoute(target, viewer?.serverId);
 }
 
 type Selection = SetSelectionV1<string>;

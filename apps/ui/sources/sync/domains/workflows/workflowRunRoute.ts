@@ -2,8 +2,8 @@ import type { WorkflowRunUpdateNotificationV1 } from '@happier-dev/protocol/acti
 import { WorkflowInvocationRecordIdSchema, WorkflowRunIdV1Schema } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
-import { appendWorkflowRunHome, createWorkflowRunRoute, WORKFLOWS_ROUTE, type WorkflowRunRouteTarget } from '@happier-dev/protocol/workflows/workflowRunRouteV1';
-export { createWorkflowRunRoute, WORKFLOWS_ROUTE, type WorkflowRunRouteTarget };
+import { createWorkflowInvocationRoute, createWorkflowRunRoute, resolveWorkflowRunOccurrenceTarget, WORKFLOWS_ROUTE, type WorkflowRunRouteTarget } from '@happier-dev/protocol/workflows/workflowRunRouteV1';
+export { createWorkflowInvocationRoute, createWorkflowRunRoute, resolveWorkflowRunOccurrenceTarget, WORKFLOWS_ROUTE, type WorkflowRunRouteTarget };
 
 function routeParam(value: unknown): string | null {
     const first = Array.isArray(value) ? value[0] : value;
@@ -53,17 +53,6 @@ export function readWorkflowReviewOverviewIntent(params: Readonly<Record<string,
 
 export function readWorkflowFailedStepEditIntent(params: Readonly<Record<string, unknown>>): boolean {
     return routeParam(params.editFailedStep) === '1';
-}
-
-/** An Automation occurrence uses the owner-scoped reader. Shared Runs use the managed reader. */
-export function resolveWorkflowRunOccurrenceTarget(
-    runId: string,
-    run: Pick<WorkflowRunSummaryV1, 'origin' | 'ownerAccountId'>,
-    viewerAccountId: string | null | undefined,
-): Extract<WorkflowRunRouteTarget, { kind: 'occurrence' }> | null {
-    return run.origin.kind === 'automation' && run.ownerAccountId === viewerAccountId
-        ? { kind: 'occurrence', automationId: run.origin.automationId, runId }
-        : null;
 }
 
 export function createWorkflowRunListRowRoute(row: Readonly<{
@@ -122,15 +111,6 @@ export function createAdmittedWorkflowRunRoute(
     if (workflowRun === undefined) return null;
     const runId = readWorkflowRunId(workflowRun.workflowRunId);
     return runId === null ? null : createWorkflowRunRoute(runId, serverId);
-}
-
-/** Address one exact invocation while retaining the Run as the route owner. */
-export function createWorkflowInvocationRoute(
-    target: string | WorkflowRunRouteTarget, invocationId: string, serverId?: string | null, invocationAttempt?: string,
-): ReturnType<typeof createWorkflowRunRoute> {
-    const route = createWorkflowRunRoute(target);
-    const attemptQuery = invocationAttempt === undefined ? '' : `&invocationAttempt=${encodeURIComponent(invocationAttempt)}`;
-    return appendWorkflowRunHome(`${route}${route.includes('?') ? '&' : '?'}invocationId=${encodeURIComponent(invocationId)}${attemptQuery}`, serverId);
 }
 
 /**

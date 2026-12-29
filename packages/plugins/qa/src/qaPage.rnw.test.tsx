@@ -140,6 +140,17 @@ describe('QA overview page', () => {
         expect(byId('qa.notice.storefront')).toBeNull();
     });
 
+    it('says why the tests of a Project couldn’t be read, and offers to try again only where that can help', async () => {
+        const refused = (code: string, reason: string) => Object.assign(new Error(reason), { code });
+        await mount({ ...LEDGER_AND_STORE, files: {
+            '/work/ledger': refused('permission_denied', 'You can’t use this computer.'), '/work/storefront': refused('machine_unreachable', 'This computer doesn’t answer.') } });
+        await vi.waitFor(() => expect(byId('qa.notice.storefront')?.textContent).toContain('This computer doesn’t answer.'));
+        expect(byId('qa.notice.storefront')?.textContent).toContain('The tests in storefront couldn’t be read.');
+        expect(byId('qa.notice.storefront')?.textContent).toContain('Try again');
+        expect(byId('qa.notice.ledger')?.textContent).toContain('You can’t use this computer.');
+        expect(byId('qa.notice.ledger')?.textContent).not.toContain('Try again');
+    });
+
     it('offers the way back when nothing matches', async () => {
         await mount(LEDGER_AND_STORE);
         await vi.waitFor(() => expect(text()).toContain('add-to-cart'));
