@@ -158,7 +158,7 @@ async function requestCoordinator(options: StartSessionHandoffOptions): Promise<
             return operation ? readActionOperationTerminalResultV1(operation) ?? result : result;
         };
         try {
-            const handoffAdmission = projectExternalActionHandoffAdmissionV1({
+            const handoffAdmission = source.sourceMachineId === null ? undefined : projectExternalActionHandoffAdmissionV1({
                 actionId: 'session.handoff', input: payload, sourceMachineId: source.sourceMachineId,
             });
             if (options.onHandoffRecapFrame && !handoffAdmission) {

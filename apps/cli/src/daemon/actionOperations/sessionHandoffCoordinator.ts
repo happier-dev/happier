@@ -426,10 +426,10 @@ export async function coordinateTrackedSessionHandoff(
     input.signal.throwIfAborted();
     cancellationClosed = true;
     input.publishOwnerUpdate({ cancellation: 'unsupported', progress: { phase: 'resuming_target', label: 'Starting target session' } });
-    const target = await input.recap.start().catch(() => ({
+    const target = await input.recap.start().catch((): Failure => ({
       // A missing reply may mean the App already started the Session. Keep the
       // finalized workspace so that Session can use it.
-      ok: false as const, errorCode: 'outcome_unknown', error: 'outcome_unknown',
+      ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown',
     }));
     if (!target.ok) {
       if (target.effectAttempted !== false && (isSessionStartOutcomeUnknownV1(target.errorCode)
