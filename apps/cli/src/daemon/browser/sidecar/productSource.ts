@@ -93,7 +93,7 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
         type SessionLaunch = { promise?: Promise<BrowserSidecarControlAdapterFactoryResult>; result?: Launched;
             har?: { owner?: string; recording: ReturnType<typeof beginBrowserHarRecording> };
             stop: () => Promise<void>; closing: boolean; pendingCommands: number;
-            terminalViews: readonly BrowserDaemonViewV1[]; retainedPage?: OpenViewCommand;
+            terminalViews: readonly BrowserDaemonViewV1[]; retainedPage?: OpenViewCommand; retainedPageWrite?: Promise<void>;
             profileId: string; extensionDirectories: readonly string[]; presentation: 'headless' | 'window' };
         const sessions = new Map<string, SessionLaunch>();
         const requestRules = createBrowserRequestRulesOwner({
@@ -242,19 +242,24 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             const currentIds = new Set([...(adapter.listViews?.(sessionId) ?? []), ...terminalViews].map(view => view.viewId));
             return [...session.terminalViews.filter(view => !currentIds.has(view.viewId)), ...terminalViews];
         }
+        function persistRetainedPage(sessionId: string, session: SessionLaunch): Promise<void> {
+            // Read the latest page at the head of the queue, after any in-flight save or forget.
+            const write = (session.retainedPageWrite ?? Promise.resolve()).catch(() => {}).then(() => {
+                const page = session.retainedPage;
+                return page ? profileStore.retainSessionPage(page) : profileStore.forgetSessionPage(sessionId);
+            });
+            session.retainedPageWrite = write;
+            return write;
+        }
         async function retainOpenPage(sessionId: string, commandId: string, preferredViewId: string | undefined, forgetWhenEmpty: boolean) {
             // The page can only reopen with the prepared answers, which belong to this launch.
-            if (requestRules.sealed(sessionId)) return;
             const session = sessions.get(sessionId);
+            if (!session || requestRules.sealed(sessionId)) return;
             try {
                 const page = readOpenPage(sessionId, commandId, preferredViewId);
-                if (page) {
-                    if (session) session.retainedPage = page;
-                    await profileStore.retainSessionPage(page);
-                } else if (forgetWhenEmpty) {
-                    if (session) session.retainedPage = undefined;
-                    await profileStore.forgetSessionPage(sessionId);
-                }
+                if (!page && !forgetWhenEmpty) return;
+                session.retainedPage = page ?? undefined;
+                await persistRetainedPage(sessionId, session);
             } catch {
                 logger.warn('[browser] Restart recovery metadata could not be saved.');
             }
@@ -314,16 +319,13 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                 stopping ??= (async () => {
                     const result = await session.promise?.catch(() => undefined);
                     const adapter = result?.ok ? result.adapter : undefined;
-                    const terminalViews = adapter?.listTerminalViews?.(sessionId) ?? [];
-                    const lostViews = terminalViews.filter(view => view.events.some(event => event.kind === 'adapterUnavailable'));
+                    const lostViews = adapter?.listTerminalViews?.(sessionId)
+                        .filter(view => view.events.some(event => event.kind === 'adapterUnavailable')) ?? [];
                     const endingViews = [...(adapter?.listViews?.(sessionId) ?? []), ...lostViews];
-                    const retained = session.retainedPage;
-                    // A headless target can disappear before either CDP or the process reports exit.
-                    // An acknowledged Close already forgets the page through retainOpenPage.
-                    const headlessPageEnded = session.presentation === 'headless' && result?.ok
-                        && (result.isProcessAlive?.() === false || terminalViews.some(view => view.viewId === retained?.viewId));
+                    const retained = preparedRequests ? undefined : session.retainedPage;
+                    const headlessEngineExited = session.presentation === 'headless' && result?.ok && result.isProcessAlive?.() === false;
                     const leftPage = retained && (readOpenPage(sessionId, retained.commandId, retained.viewId)
-                        ?? (headlessPageEnded || lostViews.some(view => view.viewId === retained.viewId) ? retained : null));
+                        ?? (headlessEngineExited || lostViews.some(view => view.viewId === retained.viewId) ? retained : null));
                     const retire = () => {
                         session.terminalViews = [...terminalViewsForSession(sessionId).filter(view => view.viewId !== leftPage?.viewId),
                             ...(leftPage ? [reopenableView(leftPage)] : [])];
@@ -337,8 +339,13 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                             }
                         }
                     };
-                    if (leftPage) await profileStore.retainSessionPage(leftPage)
-                        .catch(() => logger.warn('[browser] Restart recovery metadata could not be saved.'));
+                    if (leftPage) {
+                        session.retainedPage = leftPage;
+                        await persistRetainedPage(sessionId, session)
+                            .catch(() => logger.warn('[browser] Restart recovery metadata could not be saved.'));
+                    } else {
+                        await session.retainedPageWrite?.catch(() => {});
+                    }
                     try {
                         const disposal = result?.ok ? result.dispose?.() : undefined;
                         await disposal;
@@ -417,9 +424,14 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                             replacement.closedEvent = event;
                             return;
                         }
-                        // A link moves the page without a command; an engine that dies can no longer say where it was.
-                        if (event.kind === 'navigationStateChanged' && session.retainedPage?.viewId === event.viewId) {
-                            session.retainedPage = readOpenPage(sessionId, session.retainedPage.commandId, event.viewId) ?? session.retainedPage;
+                        const retained = session.retainedPage;
+                        // Links commit without a Browser command, and shutdown may never reach disposal.
+                        if (!preparedRequests && !session.closing && event.kind === 'navigationStateChanged' && event.currentUrl
+                            && retained?.viewId === event.viewId && retained.target.kind === 'externalUrl'
+                            && retained.target.url !== event.currentUrl) {
+                            session.retainedPage = { ...retained, target: { ...retained.target, url: event.currentUrl } };
+                            void persistRetainedPage(sessionId, session)
+                                .catch(() => logger.warn('[browser] Restart recovery metadata could not be saved.'));
                         }
                         emit(browserEventListeners, event);
                     });
@@ -684,6 +696,7 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                     session.terminalViews = session.terminalViews.filter(ended => ended.viewId !== view.viewId);
                     await session.result?.adapter.releaseView?.(view);
                     if (forgetRetained) await retainOpenPage(view.browserSessionId, 'transfer-view', undefined, true);
+                    else await session.retainedPageWrite?.catch(() => {});
                     await stopEmptySession(view.browserSessionId, session, 0);
                 },
                 listTerminalViews: (browserSessionId, scope) => {
