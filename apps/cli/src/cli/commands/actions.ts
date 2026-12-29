@@ -13,6 +13,7 @@ import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { isSessionBoardReadOrUpsertActionIdV1 } from '@happier-dev/protocol/sessions/board/actionIds';
 import type { ActionDefinitionV1, ActionExecuteResult, ActionSpec, SignedRootActionId } from '@happier-dev/protocol';
 import { ActionApprovalRequestCreatedResultSchema, parseActionExecuteFailure, withActionAutomationNoticesV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { PQ_ACCOUNT_FOREIGN_MACHINE, TEAM_PRESET_ENCRYPTED_ACCOUNT_REASON } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { throwCliActionFailure as throwActionFailure } from './session/shared/cliActionFailureError';
 import { ACTION_CLI_PROJECT_TARGET_VALUE_FLAGS, readActionCliExecutionTarget } from '@/cli/actions/executionTarget';
 import { finiteActionExitCode, supportsFiniteActionOutcome, readFiniteActionOperationAddress, readFiniteActionOutcome } from '@/cli/actions/finiteOutcome';
@@ -932,7 +933,16 @@ export async function handleActionsCommand(
     if (wantsJson(args)) await printJsonEnvelope({ ok: false, kind: `actions_${args[0] ?? 'help'}`, error: projectCliActionFailure(mapped.failure, requestId, { actionId, serverApiUrl }),
       ...('automationNotices' in mapped.failure && mapped.failure.automationNotices
         ? { automationNotices: mapped.failure.automationNotices } : {}) }, { exitCode });
-    else {
+    else if (mapped.failure.errorCode === PQ_ACCOUNT_FOREIGN_MACHINE && failureCause && 'nativeErrorReason' in failureCause
+      && failureCause.nativeErrorReason === TEAM_PRESET_ENCRYPTED_ACCOUNT_REASON) {
+      const { configuration } = await import('@/configuration');
+      const selectedHome = readActionCliServerId(args, true);
+      const webappUrl = selectedHome && selectedHome !== configuration.activeServerId
+        ? (await (deps.getServerProfileFn ?? getServerProfile)(selectedHome).catch(() => null))?.webappUrl
+        : configuration.webappUrl;
+      console.error(webappUrl ? `${mapped.failure.errorMessage}\n${stripVTControlCharacters(webappUrl).replace(/\p{Cc}/gu, '')}` : mapped.failure.errorMessage);
+      process.exitCode = exitCode;
+    } else {
       console.error(fail(formatCliActionFailureText(undefined, mapped.failure, { requestId, actionId, serverApiUrl })));
       if (mapped.failure.candidates?.length) {
         console.error(`Candidates: ${mapped.failure.candidates.join(', ')}`);

@@ -108,7 +108,7 @@ export function createAccountUpgradeRequiredFailure(): ActionExecuteFailure & Re
     failureCause: { ...failure.failureCause!, nativeErrorReason: ACCOUNT_UPGRADE_REQUIRED_REASON } };
 }
 
-export const TEAM_PRESET_ENCRYPTED_ACCOUNT_MESSAGE = "This Team’s cloud computers can’t be started from an encrypted account yet. Choose one of your own computers, or a computer someone shared with you.";
+export const TEAM_PRESET_ENCRYPTED_ACCOUNT_MESSAGE = "Open this preset in the App and start it there with one press. From an encrypted account, the command line can't approve the Team's new computer.";
 export const TEAM_PRESET_ENCRYPTED_ACCOUNT_REASON = 'team_preset_encrypted_account';
 
 /** A Team Preset's start on another person's controller has no encrypted form yet. */

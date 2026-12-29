@@ -2920,6 +2920,7 @@ async function prepareOriginalAccountAction(
       ...(originalInputMintCeiling === undefined ? {} : { authorityCeiling: originalInputMintCeiling }),
       ...(input.signal ? { signal: input.signal } : {}) }));
     if (!minted.ok) return { ...fail(minted.code),
+      ...(minted.error === undefined ? {} : { error: minted.error }),
       ...(minted.diagnostic?.reason === 'machine_offline' ? { error: await describeOfflineReceiver(destinationId) } : {}),
       ...(minted.details === undefined ? minted.diagnostic ? { details: minted.diagnostic } : {} : { details: minted.details }),
       ...(minted.requestId === undefined ? {} : { requestId: minted.requestId }),

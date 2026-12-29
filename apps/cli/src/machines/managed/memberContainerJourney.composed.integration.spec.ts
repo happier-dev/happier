@@ -390,6 +390,40 @@ it.skipIf(process.platform !== 'linux').each(memberJourneys)('$name', async ({ u
             ...(unprepared ? {} : {
                 ...(scenario === 'pool' ? {} : { controller }), retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
             }) });
+        if (unprepared) {
+            const webappUrl = 'https://app.team-home.example';
+            const firstMessage = 'Start with the private task in this terminal';
+            const accountCliHome = await mkdtemp(join(home.baseDir, 'account-cli-'));
+            await seedCliDataKeyAuthForServer({
+                cliHome: accountCliHome, serverUrl: home.baseUrl, token: requester.token, ...requester.encryption,
+            });
+            const spawn = {
+                directory: { kind: 'path', path: homeDirectory },
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+                sessionPlacement: { kind: 'preset', homeId: home.serverId, presetId },
+                initialInput: { text: firstMessage },
+            };
+            const sourceRuntime = fileURLToPath(new URL('../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url));
+            const entry = fileURLToPath(new URL('../../index.ts', import.meta.url));
+            const beforeStart = await db.managedMachine.count({ where: { presetId } });
+            const invoke = (json: boolean) => promisify(execFile)(process.execPath, [
+                '--conditions=happier-source', '--import', sourceRuntime, entry, 'actions', 'invoke', 'session.spawn_new',
+                '--input-json', JSON.stringify(spawn), '--yes', ...(json ? ['--json'] : []),
+            ], {
+                env: { ...process.env, HAPPIER_HOME_DIR: accountCliHome, HAPPIER_SERVER_URL: home.baseUrl,
+                    HAPPIER_WEBAPP_URL: webappUrl, HAPPIER_CLI_INVOKER_NAME: 'happier', NO_COLOR: '1' },
+            });
+            await expect(invoke(true)).rejects.toMatchObject({
+                code: 1, stdout: expect.stringContaining('team_preset_encrypted_account'),
+            });
+            const refusal = await invoke(false).catch((error: unknown) => error);
+            expect(await db.managedMachine.count({ where: { presetId } })).toBe(beforeStart);
+            expect(refusal).toMatchObject({
+                code: 1,
+                stdout: '',
+                stderr: "Open this preset in the App and start it there with one press. From an encrypted account, the command line can't approve the Team's new computer.\n" + webappUrl + '\n',
+            });
+        }
         const injected = scenario === 'admin' ? fault : scenario;
         let guestStartupError: unknown;
         const journey = acquireEnrollmentJourneyGuest(controllerHome, { requester: owner,
