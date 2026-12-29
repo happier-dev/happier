@@ -246,6 +246,9 @@ export const DetailsSplitWorkspace = React.memo((props: DetailsSplitWorkspacePro
         closeDetailsGroup: (...args) => paneRef.current.closeDetailsGroup?.(...args),
     }), [props.pane.scopeId]);
     const details = getDetailsView(props.pane);
+    // The cockpit's phone file page presents the focused group. Keep the saved split for wider layouts.
+    const showFocusedGroup = phone && props.preferPhoneWorkspaceRail === true && details.groups.length > 1;
+    const visibleGroupId = showFocusedGroup ? details.focusedGroupId : details.maximizedGroupId;
     const overlay = details.overlay?.presentation ? null : details.overlay ?? null;
     const localOpeningFocusReturnRef = React.useRef<FocusReturnTarget>(null);
     const openingFocusReturnRef = props.pane.detailsOverlayFocusReturnRef ?? localOpeningFocusReturnRef;
@@ -282,7 +285,7 @@ export const DetailsSplitWorkspace = React.memo((props: DetailsSplitWorkspacePro
                     resolveTabHref={props.resolveTabHref}
                     // A maximized group is the only one on screen; its siblings stay
                     // mounted for continuity and must not report their tabs presented.
-                    presented={!details.maximizedGroupId || group.id === details.maximizedGroupId}
+                    presented={!visibleGroupId || group.id === visibleGroupId}
                     renderTabContent={props.renderTabContent}
                     renderHeaderLeadingActions={isFocused ? props.renderHeaderLeadingActions : null}
                     renderStripActions={isFocused ? props.renderStripActions : null}
@@ -296,7 +299,6 @@ export const DetailsSplitWorkspace = React.memo((props: DetailsSplitWorkspacePro
         );
     }, [
         details.groups.length,
-        details.maximizedGroupId,
         groupPanelTestIds,
         props.headerPaddingTop,
         props.paddingTop,
@@ -315,6 +317,7 @@ export const DetailsSplitWorkspace = React.memo((props: DetailsSplitWorkspacePro
         props.resolveTabPresentation,
         props.resolveTabHref,
         styles.groupFrame,
+        visibleGroupId,
     ]);
 
     const renderEmptyWorkspace = React.useCallback(() => (
@@ -401,9 +404,9 @@ export const DetailsSplitWorkspace = React.memo((props: DetailsSplitWorkspacePro
         () => createDetailsWorkspaceSplitCanvasState({
             root: details.root,
             focusedGroupId: details.focusedGroupId,
-            maximizedGroupId: details.maximizedGroupId,
+            maximizedGroupId: visibleGroupId,
         }),
-        [details.focusedGroupId, details.maximizedGroupId, details.root],
+        [details.focusedGroupId, details.root, visibleGroupId],
     );
 
     const renderDetailsLeaf = React.useCallback(({ leaf, isFocused }: Readonly<{
@@ -450,10 +453,11 @@ export const DetailsSplitWorkspace = React.memo((props: DetailsSplitWorkspacePro
     });
     const renderWorkspace = details.root ? (
         <SplitCanvasHost<DetailsLeafPayload>
-            keyboardEnabled
+            keyboardEnabled={!showFocusedGroup}
+            chrome={showFocusedGroup ? 'flat' : undefined}
             state={splitCanvasState}
             dispatch={dispatch}
-            onRequestSplitLeaf={props.pane.splitDetailsGroup ? handleRequestSplitLeaf : undefined}
+            onRequestSplitLeaf={!showFocusedGroup && props.pane.splitDetailsGroup ? handleRequestSplitLeaf : undefined}
             renderLeaf={renderDetailsLeaf}
             renderLeafLabel={renderDetailsLeafLabel}
         />

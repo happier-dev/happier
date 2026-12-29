@@ -1,9 +1,9 @@
 import * as React from 'react';
-import { act } from 'react-test-renderer';
+import { act, type ReactTestInstance } from 'react-test-renderer';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { resolveHref } from 'expo-router/build/link/href';
-import { flushHookEffects, invokeTestInstanceHandler, standardCleanup } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, invokeTestInstanceHandler, standardCleanup } from '@/dev/testkit';
 import { createSessionFilesViewFixture, fileViewSnapshot, installSessionFilesViewBoundaries,
     prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
 import type { WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
@@ -33,7 +33,9 @@ vi.doMock('expo-router', async () => {
                 if (typeof window !== 'undefined' && new URL(route.href, window.location.href).href !== window.location.href) {
                     window.history.replaceState(window.history.state, '', route.href);
                 }
-                route.params = { id: 's1', ...Object.fromEntries(new URL(route.href, 'https://happier.test').searchParams) };
+                const address = new URL(route.href, 'https://happier.test');
+                const sessionId = address.pathname.match(/^\/session\/([^/]+)/)?.[1];
+                route.params = { ...(sessionId ? { id: decodeURIComponent(sessionId) } : {}), ...Object.fromEntries(address.searchParams) };
                 // Replacing an Expo route replaces its params; setParams overlays
                 // from the departing route must not survive in this boundary.
                 resetRouteParams();
@@ -60,18 +62,17 @@ vi.mock('@react-navigation/native', async importOriginal => {
         </navigation.BaseNavigationContainer>
     ) };
 });
-vi.mock('@react-navigation/bottom-tabs', () => ({
-    BottomTabView: ({ state, descriptors, navigation, tabBar }: Readonly<{
-        state: { index: number; routes: readonly { key: string }[] };
-        descriptors: Readonly<Record<string, { render: () => React.ReactNode }>>;
-        navigation: unknown;
-        tabBar: (props: object) => React.ReactNode;
-    }>) => <>{descriptors[state.routes[state.index].key].render()}{tabBar({ state, descriptors, navigation })}</>,
-}));
-
-
 await prepareSessionFilesViewTestkit();
 await import('./SessionCockpitShell');
+
+function isPresented(nodes: readonly ReactTestInstance[]): boolean {
+    return nodes.some(node => {
+        for (let ancestor: ReactTestInstance | null = node; ancestor; ancestor = ancestor.parent) {
+            if (typeof ancestor.type === 'string' && (ancestor.props.inert || ancestor.props['aria-hidden'] === true)) return false;
+        }
+        return true;
+    });
+}
 
 it.each(['clean', 'file', 'retained'] as const)('returns from phone Files through Chat to the list that opened the Session (%s)', async (entry) => {
     const { Platform } = await import('react-native');
@@ -86,10 +87,15 @@ it.each(['clean', 'file', 'retained'] as const)('returns from phone Files throug
     onTestFinished(() => { setPreferredLanguageFromSettings(previousLanguage); });
 
     const rootPath = '/tmp/repo';
+    const fileName = entry === 'retained' ? 'untracked.txt' : 'README.md';
+    const fileRowTestId = `repository-tree-row-${fileName}`;
     const snapshot = fileViewSnapshot({ rootPath, ...(entry === 'clean' ? {} : { entries: [{
-        path: 'README.md', kind: 'modified', includeStatus: 'unmodified', pendingStatus: 'modified',
+        path: fileName,
+        ...(entry === 'retained'
+            ? { kind: 'untracked', includeStatus: '?', pendingStatus: '?' }
+            : { kind: 'modified', includeStatus: 'unmodified', pendingStatus: 'modified' }),
         hasIncludedDelta: false, hasPendingDelta: true, previousPath: null,
-        stats: { includedAdded: 0, includedRemoved: 0, pendingAdded: 1, pendingRemoved: 1, isBinary: false },
+        stats: { includedAdded: 0, includedRemoved: 0, pendingAdded: 1, pendingRemoved: entry === 'retained' ? 0 : 1, isBinary: false },
     }] }) });
     const fixture = await createSessionFilesViewFixture({
         serverUrl: 'https://phone-intents.test',
@@ -97,7 +103,7 @@ it.each(['clean', 'file', 'retained'] as const)('returns from phone Files throug
         rootPath,
         rpc: request => {
             if (request.method === RPC_METHODS.LIST_DIRECTORY) {
-                return { success: true, truncated: false, entries: [{ name: 'README.md', type: 'file' }] };
+                return { success: true, truncated: false, entries: [{ name: fileName, type: 'file' }] };
             }
             if (request.method === 'scm.status.snapshot') return { success: true, snapshot };
             return { success: true, exists: true, kind: 'file', sizeBytes: 16 };
@@ -106,16 +112,26 @@ it.each(['clean', 'file', 'retained'] as const)('returns from phone Files throug
     onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); resetRouteParams(); });
     fixture.setSnapshot(snapshot);
     fixture.storage.getState().applySettingsLocal({ mobileWorkspaceExperienceV1: 'cockpit' });
-    fixture.storage.setState({ isDataReady: true });
+    fixture.storage.setState(state => ({
+        isDataReady: true,
+        localSettings: {
+            ...state.localSettings,
+            navigationSurfacePlacementsV1: { sessionTabBar: { orderedIds: [], placements: { browse: 'overflow' } } },
+        },
+    }));
 
     const { installBrowserRuntimeForTests } = await import('@/dev/testkit/harness/browserRuntimeHarness');
-    const browser = await installBrowserRuntimeForTests({ url: 'https://happier.test/' });
+    route.href = '/sessions';
+    route.params = {};
+    route.back.mockClear();
+    route.replace.mockClear();
+    const browser = await installBrowserRuntimeForTests({ url: 'https://happier.test/sessions' });
     onTestFinished(() => browser.restore());
 
     const { WorkspaceShell } = await import('@/components/appShell/workspace/WorkspaceShell');
     const { registerWorkspaceRouteContext } = await import('@/components/appShell/workspace/workspaceRouteContext');
     registerWorkspaceRouteContext(key => {
-        if (key === './(app)/index.tsx') return { WorkspaceRouteBody: () => null };
+        if (key === './(app)/index.tsx' || key === './(app)/sessions.tsx') return { WorkspaceRouteBody: () => null };
         throw new Error(`Unexpected workspace route: ${key}`);
     });
     const { WorkspaceProvider } = await import('@/components/appShell/workspace/WorkspaceProvider');
@@ -148,57 +164,225 @@ it.each(['clean', 'file', 'retained'] as const)('returns from phone Files throug
         await flushHookEffects({ cycles: 20 });
     };
 
+    const openFiles = async () => {
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        await screen.pressByTestIdAsync('session-cockpit-tab-more');
+        const openMenu = () => screen.tree.findAll(node => node.type === DropdownMenu && node.props.open
+            && (node.props.items as { id: string }[]).some(item => item.id === 'browse'))[0];
+        await vi.waitFor(() => expect(openMenu()).toBeDefined());
+        await act(async () => { (openMenu()!.props.onSelect as (id: string) => void)('browse'); });
+        await settle();
+        await vi.waitFor(() => {
+            expect(new URL(window.location.href).searchParams.get('mobileSurface')).toBe('browse');
+            expect(isPresented(screen.findAllHostsByTestId(fileRowTestId))).toBe(true);
+            expect(isPresented(screen.findAllHostsByTestId('session-cockpit-scene:browse'))).toBe(true);
+        });
+    };
+
     await settle();
     const params = new URLSearchParams({ serverId: fixture.home.id });
     await act(async () => { workspace.openHref(`/session/s1?${params}`); });
     await settle();
-    expect(screen.findHostByTestId('session-cockpit-scene:chat')).not.toBeNull();
+    await vi.waitFor(() => expect(isPresented(screen.findAllHostsByTestId('session-cockpit-scene:chat'))).toBe(true));
 
-    await screen.pressByTestIdAsync('session-cockpit-tab-browse');
-    await settle();
-    await vi.waitFor(() => expect(screen.findHostByTestId('repository-tree-row-README.md')).not.toBeNull());
+    await openFiles();
 
     if (entry !== 'clean') {
-        await screen.pressByTestIdAsync('repository-tree-row-README.md');
+        await screen.pressByTestIdAsync(fileRowTestId);
         await settle();
         const fileUrl = new URL(window.location.href);
         expect(fileUrl.pathname).toBe('/session/s1/details');
-        expect(fileUrl.searchParams.get('path')).toBe('README.md');
-        await vi.waitFor(() => expect(screen.findHostByTestId('file-details-header')).not.toBeNull());
+        expect(fileUrl.searchParams.get('path')).toBe(fileName);
+        await vi.waitFor(() => expect(isPresented(screen.findAllHostsByTestId('file-details-header'))).toBe(true));
 
         if (entry === 'retained') {
             const fileTabId = workspace.state.groups[workspace.state.focusedGroupId].activeTabId;
             expect(workspace.state.tabs[fileTabId]?.target).toMatchObject({
-                kind: 'sessionDetails', params: { path: 'README.md' },
+                kind: 'sessionDetails', params: { path: fileName },
             });
-            await act(async () => { workspace.openHref('/', { section: true, mode: 'newTab' }); });
+            await act(async () => { workspace.openHref('/sessions', { section: true, mode: 'newTab' }); });
             await settle();
-            expect(window.location.pathname).toBe('/');
+            expect(window.location.pathname).toBe('/sessions');
             await act(async () => { workspace.openHref(`/session/s1?${params}`); });
             await settle();
             expect(workspace.state.tabs[fileTabId]?.target).toMatchObject({
-                kind: 'sessionDetails', params: { path: 'README.md' },
+                kind: 'sessionDetails', params: { path: fileName },
             });
-            await screen.pressByTestIdAsync('session-cockpit-tab-browse');
+            await openFiles();
+            await screen.pressByTestIdAsync(fileRowTestId);
             await settle();
-        } else {
-            await screen.pressByTestIdAsync('session-header-back');
-            await settle();
+            expect(workspace.state.groups[workspace.state.focusedGroupId].activeTabId).toBe(fileTabId);
+            await vi.waitFor(() => expect(isPresented(screen.findAllHostsByTestId('file-details-header'))).toBe(true));
         }
+        await screen.pressByTestIdAsync('session-header-back');
+        await settle();
         expect(window.location.pathname).toBe('/session/s1');
         expect(new URL(window.location.href).searchParams.get('mobileSurface')).toBe('browse');
-        expect(screen.findHostByTestId('repository-tree-row-README.md')).not.toBeNull();
+        expect(isPresented(screen.findAllHostsByTestId(fileRowTestId))).toBe(true);
     }
 
+    expect(screen.findAllHostsByTestId('session-header-back')).toHaveLength(1);
     await screen.pressByTestIdAsync('session-header-back');
     await settle();
-    expect(screen.findHostByTestId('session-cockpit-scene:chat')).not.toBeNull();
-
-    const surfaceAfterFirstBack = new URL(window.location.href).searchParams.get('mobileSurface');
+    await vi.waitFor(() => {
+        expect(new URL(window.location.href).searchParams.get('mobileSurface')).toBe('chat');
+        expect(isPresented(screen.findAllHostsByTestId('session-cockpit-scene:chat'))).toBe(true);
+    });
 
     await screen.pressByTestIdAsync('session-header-back');
     await settle();
-    await vi.waitFor(() => expect(window.location.pathname).toBe('/'));
-    expect(surfaceAfterFirstBack).toBe('chat');
+    await vi.waitFor(() => expect(window.location.pathname).toBe('/sessions'));
     expect(route.back).not.toHaveBeenCalled();
 });
+
+
+it.each(['addressed-home', 'home-resolved-by-read', 'stack-addressed-home', 'stack-home-resolved-by-read'] as const)(
+    'opens the addressed phone file when a cold Session read follows device pane restore (%s)',
+    async entry => {
+        const { Platform } = await import('react-native');
+        const platform = Platform.OS;
+        Object.assign(Platform, { OS: 'web' });
+        onTestFinished(() => { Object.assign(Platform, { OS: platform }); });
+
+        const { createPlainSessionByIdResponseFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { WorkspaceProvider } = await import('@/components/appShell/workspace/WorkspaceProvider');
+        const { WorkspaceShell } = await import('@/components/appShell/workspace/WorkspaceShell');
+        const { createWorkspaceState } = await import('@/components/appShell/workspace/workspaceState');
+        const { serializeWorkspaceLayout, workspaceLayoutScopeKey } = await import('@/components/appShell/workspace/workspacePersistence');
+        const { resolveCompactAppDestinations } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
+        const { InboxSummaryProvider } = await import('@/hooks/inbox/useInboxSummary');
+        const { MainAppTabStateProvider } = await import('@/components/navigation/mobile/chrome/MainAppTabStateProvider');
+        const { SessionCockpitChromeRegistryProvider } = await import('./SessionCockpitChromeRegistry');
+        const { MobileBottomChromeHost } = await import('@/components/navigation/mobile/chrome/MobileBottomChromeHost');
+        const { createSessionPaneScopeId } = await import('@/components/sessions/panes/sessionPaneScopeId');
+        const { buildActiveDetailsRouteParams, createSessionPaneDetailsTab } = await import('@/components/sessions/panes/url/sessionPaneUrlState');
+        const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+        const { appPaneReduce, createAppPaneState } = await import('@/components/appShell/panes/model/appPaneReducer');
+        const { serializePersistedPaneScope } = await import('@/components/appShell/panes/model/paneScopePersistence');
+        const { paneUiState, workspaceLayoutsState } = await import('@/sync/domains/state/filePaneUiState');
+        const { installBrowserRuntimeForTests } = await import('@/dev/testkit/harness/browserRuntimeHarness');
+        const { createSessionReadBatchFetchBoundary } = await import('@/dev/testkit/harness/sessionReadBatchHttpBoundary');
+        const readStarted = vi.fn();
+        const releaseRead = createDeferred<void>();
+        const sessionId = `cold-phone-file-${entry}`;
+        const path = 'r24-untracked-keep.txt';
+        const content = 'cold phone file content';
+        let byId: ReturnType<typeof createPlainSessionByIdResponseFixture> | undefined;
+        const fixture = await createSessionFilesViewFixture({
+            sessionId,
+            serverUrl: 'https://phone-intents.test',
+            serverIdentityId: 'srv_phone_intents',
+            rootPath: '/tmp/repo',
+            settings: { mobileWorkspaceExperienceV1: 'cockpit' },
+            rpc: request => {
+                if (request.method === RPC_METHODS.DAEMON_FILESYSTEM_READ_FILE || request.method === RPC_METHODS.READ_FILE) {
+                    return { success: true, content: Buffer.from(content).toString('base64') };
+                }
+                if (request.method === 'scm.status.snapshot') return { success: true, snapshot: fileViewSnapshot({ rootPath: '/tmp/repo' }) };
+                return { success: true, exists: true, kind: 'file', sizeBytes: content.length };
+            },
+            request: createSessionReadBatchFetchBoundary(async url => {
+                const pathname = new URL(String(url)).pathname;
+                if (!byId) return null;
+                if (pathname === `/v2/sessions/${sessionId}`) {
+                    readStarted();
+                    await releaseRead.promise;
+                    return Response.json(byId);
+                }
+                if (pathname === `/v1/sessions/${sessionId}/turns`) {
+                    return Response.json({ v: 1, sessionId, updatedAt: byId.session.updatedAt, turns: [] });
+                }
+                if (pathname.endsWith('/messages')) return Response.json({ messages: [], hasMore: false });
+                return null;
+            }),
+        });
+        onTestFinished(async () => { releaseRead.resolve(); await standardCleanup(); await fixture.dispose(); resetRouteParams(); });
+        byId = createPlainSessionByIdResponseFixture(fixture.session);
+        fixture.storage.getState().deleteSession(sessionId, fixture.scope.serverId);
+        fixture.storage.setState({ isDataReady: true });
+
+        const stack = entry.startsWith('stack-');
+        const tabId = `device-${sessionId}`;
+        const scopeId = createSessionPaneScopeId(sessionId, fixture.scope.serverId, stack ? null : tabId);
+        const tab = createSessionPaneDetailsTab({ kind: 'file', path, view: 'view' }, { serverId: fixture.scope.serverId, sessionId });
+        if (!tab) throw new Error('Expected the addressed file to build a pane tab');
+        const savedTab = stack ? createSessionPaneDetailsTab({ kind: 'file', path: 'before.txt' })! : tab;
+        let saved = appPaneReduce(createAppPaneState({ maxScopesInMemory: 12 }), {
+            type: 'openDetailsTab', scopeId, tab: savedTab, openAs: 'pinned',
+        });
+        if (!stack) {
+            saved = appPaneReduce(saved, { type: 'splitDetailsGroup', scopeId, axis: 'horizontal' });
+            const emptyGroupId = Object.values(saved.scopes[scopeId].details.groupsById).find(group => group.tabKeys.length === 0)?.id;
+            if (!emptyGroupId) throw new Error('Expected the saved Details split to contain an empty group');
+            saved = appPaneReduce(saved, { type: 'focusDetailsGroup', scopeId, groupId: emptyGroupId });
+            saved = appPaneReduce(saved, { type: 'setMaximizedDetailsGroup', scopeId, groupId: emptyGroupId });
+        }
+        const pathname = `/session/${sessionId}/details`;
+        const params = { id: sessionId, ...buildActiveDetailsRouteParams([tab], tab.key), sourceSurface: 'browse' };
+        const target = { kind: 'sessionDetails' as const, params: { ...params, serverId: fixture.home.id } };
+        route.params = entry.endsWith('addressed-home') ? target.params : params;
+        const query = new URLSearchParams(route.params);
+        query.delete('id');
+        route.href = `${pathname}?${query}`;
+        const browser = await installBrowserRuntimeForTests({ url: `https://happier.test${route.href}` });
+        onTestFinished(() => browser.restore());
+        paneUiState.set(scopeId, serializePersistedPaneScope(saved.scopes[scopeId], { preserveDesktopVisibility: false }));
+        const layoutKey = workspaceLayoutScopeKey({ serverId: fixture.scope.serverId, accountId: 'alice', windowId: 'main' });
+        workspaceLayoutsState.set(layoutKey, serializeWorkspaceLayout(createWorkspaceState({ id: tabId, target, pinned: true, preview: false })));
+        onTestFinished(() => { paneUiState.remove(scopeId); workspaceLayoutsState.remove(layoutKey); });
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
+            externalSessions: false, inbox: false, workflows: false, friends: false,
+        } });
+
+        let restored: ReturnType<typeof useAppPaneScope>['scopeState'];
+        function PaneProbe() {
+            restored = useAppPaneScope(scopeId).scopeState;
+            return null;
+        }
+        const { default: SessionDetailsRouteEntry } = await import('@/app/(app)/session/[id]/details');
+        let workspace!: WorkspaceNavigationContextValue;
+        const screen = await fixture.render(
+            <InboxSummaryProvider><MainAppTabStateProvider><SessionCockpitChromeRegistryProvider>
+                <PaneProbe />
+                {stack ? <SessionDetailsRouteEntry /> : <WorkspaceProvider enabled={false} phone catalog={catalog}>{navigation => {
+                    workspace = navigation;
+                    return <><WorkspaceShell catalog={catalog} /><MobileBottomChromeHost /></>;
+                }}</WorkspaceProvider>}
+            </SessionCockpitChromeRegistryProvider></MainAppTabStateProvider></InboxSummaryProvider>,
+        );
+        await act(async () => {
+            for (const host of screen.tree.findAll(node => typeof node.type === 'string' && typeof node.props.onLayout === 'function')) {
+                invokeTestInstanceHandler(host, 'onLayout', { nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 844 } } });
+            }
+        });
+        await vi.waitFor(() => expect(readStarted).toHaveBeenCalled());
+        expect(fixture.storage.getState().sessions[sessionId]).toBeUndefined();
+        expect(screen.findHostByTestId('workspace-destination-body-loading-rows')).not.toBeNull();
+        expect(restored?.details.isOpen).toBe(false);
+        expect(restored?.details.groups.flatMap(group => group.tabs)).toContainEqual(expect.objectContaining({ key: savedTab.key, isPinned: true }));
+        expect(restored?.details).toMatchObject({ focusedGroupId: saved.scopes[scopeId].details.focusedGroupId,
+            maximizedGroupId: saved.scopes[scopeId].details.maximizedGroupId });
+        await act(async () => { releaseRead.resolve(); });
+
+        await vi.waitFor(() => expect(fixture.storage.getState().sessions[sessionId]).toBeDefined());
+        const focusedTab = () => workspace.state.tabs[workspace.state.groups[workspace.state.focusedGroupId].activeTabId];
+        if (!stack) expect(focusedTab()).toMatchObject({ id: tabId, target: { kind: 'sessionDetails' } });
+        await vi.waitFor(() => expect(screen.findHostByTestId('file-details-scroll')).not.toBeNull());
+        const visible = restored?.details;
+        expect(visible?.activeTabKey).toBe(tab.key);
+        expect(visible?.groups.flatMap(group => group.tabs)).toContainEqual(expect.objectContaining({ key: savedTab.key, isPinned: true }));
+        if (!stack) expect(visible?.groups).toHaveLength(2);
+        expect(window.location.pathname).toBe(pathname);
+        expect(new URL(window.location.href).searchParams.get('path')).toBe(path);
+        await vi.waitFor(() => {
+            const paneLayout = JSON.stringify({
+                focused: restored?.details.focusedGroupId,
+                maximized: restored?.details.maximizedGroupId,
+                groups: restored?.details.groups.map(group => [group.id, group.activeTabKey]),
+                filePresented: isPresented(screen.findAllHostsByTestId('file-details-scroll')),
+            });
+            expect(isPresented(screen.findAllHostsByTestId('file-details-scroll')), paneLayout).toBe(true);
+            expect(isPresented(screen.findAllHostsByTestId('pane-details-empty-state')), paneLayout).toBe(false);
+        });
+    },
+);

@@ -634,6 +634,7 @@ it.each((['classic', 'cockpit', 'hosted'] as const).flatMap(experience =>
         expect(screen.findHostByTestId('session-cockpit-scene:chat')).not.toBeNull();
         expect(screen.findHostByTestId('session-cockpit-scene:git')).toBeNull();
         expect(pane.scopeState?.right.isOpen).toBe(false);
+        expect(pane.scopeState?.details.isOpen).toBe(false);
         await act(async () => { expect(workspace.openHref(detailsHref, { tabId: originalInstanceKey! })).toBe(true); });
         await flushHookEffects({ cycles: 20 });
         await measure();
@@ -642,9 +643,8 @@ it.each((['classic', 'cockpit', 'hosted'] as const).flatMap(experience =>
         expect(screen.findHostByTestId('scm-comparison-phone-more')).not.toBeNull();
         expect(screen.findHostByTestId('session-cockpit-scene:tabs')).not.toBeNull();
     }
-    // Hosted Details uses its destination selection; its retained pane remains
-    // available when the workspace switches back to the Session destination.
-    expect(pane.scopeState?.details.isOpen).toBe(false);
+    // Returning closes the retained pane; opening the page again presents it on the phone.
+    expect(pane.scopeState?.details.isOpen).toBe(experience === 'hosted');
     expect(pane.scopeState?.details.tabs[0]?.resource).toMatchObject({ comparison: { kind: 'workingTree' }, view: 'walkthrough' });
     await screen.unmount();
 });
