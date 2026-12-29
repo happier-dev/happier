@@ -63,7 +63,7 @@ it('keeps Session transition implementations cold through the real Action factor
         await runWithServerHttpBaseUrl(origin,async()=>{
           assert.equal((await rpc.invokeLocal(RPC_METHODS.SESSION_CONTINUATION_INSPECT,{v:1,sourceSessionId:'absent-session',selection:{v:1,agentId:'codex'}})).type,'unavailable');
           assert.equal((await rpc.invokeLocal(RPC_METHODS.SESSION_AGENT_TRANSITION_BRIEF_PREVIEW,{v:1,sessionId:'absent-session',sourceCutoffSeqInclusive:0,sourceAgentId:'claude',targetAgentId:'codex'})).type,'unavailable');
-          const inspection=await deps.sessionContinuationInspect({input:{sessionId:'absent-session',selection:{v:1,agentId:'codex'}}});
+          const inspection=await deps.sessionContinuationInspect({input:{sessionId:'absent-session',selection:{v:1,agentId:'codex'}},context:{surface:'cli',authority:'present_user',actionCaller:{kind:'host'}}});
           assert.equal(inspection.status,'answered');assert.equal(inspection.inspection.type,'unavailable');
           const transition=await deps.sessionAgentTransition({request:{v:1,sessionId:'absent-session',expectedCurrentAgentId:'claude',selection:{v:1,agentId:'codex'},input:{text:'continue',localId:'cold-transition',meta:{}}},context:{surface:'cli',authority:'present_user',actionCaller:{kind:'host'}}});
           assert.equal(transition.type,'rejected');assert.equal(transition.sourceEffect,'none');
