@@ -9,6 +9,11 @@ on:
         required: false
         default: ''
         type: string
+      skip_cli:
+        description: "Build only the Docker images, when the CLI programs of this commit need no new proof"
+        required: false
+        default: false
+        type: boolean
 permissions:
   contents: read
 concurrency:
@@ -38,7 +43,7 @@ jobs:
   # Every type or packaging fault of the CLI program shows only in its strict build. `release.yml` runs the
   # same command after its publication gates; here it runs without them and nothing leaves the runner.
   cli:
-    if: ${{ github.repository == 'happier-dev/happier' && (github.event_name == 'schedule' || github.ref == 'refs/heads/v0.3') }}
+    if: ${{ github.repository == 'happier-dev/happier' && (github.event_name == 'schedule' || github.ref == 'refs/heads/v0.3') && inputs.skip_cli != true }}
     name: Build the CLI programs without publishing (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 300
