@@ -1,3 +1,4 @@
+import type { TerminalArrowDirection, TerminalKeyModifiers } from './keys/terminalKeyInput';
 import type { FindController, FindOptions, FindStatus } from '@happier-dev/plugin-ui/presentation';
 
 export type EmbeddedTerminalWriteCompleteEvent = Readonly<{
@@ -42,6 +43,7 @@ export type EmbeddedTerminalRendererHandle = Readonly<{
     clear: () => void;
     focus?: () => void;
     copySelection?: () => void;
+    sendArrow?: (direction: TerminalArrowDirection, modifiers: TerminalKeyModifiers) => void;
     hasSelection?: () => boolean;
     getSelectionText?: () => string;
     captureResource?: () => EmbeddedTerminalRendererResource;

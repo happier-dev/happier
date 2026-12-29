@@ -33,6 +33,23 @@ describe('terminal keys', () => {
         expect(sent.slice(2)).toEqual(['\u001b[1;3D', '\u001b']);
     });
 
+    it('hands pad arrows to the renderer and consumes a latched modifier once', async () => {
+        const sendArrow = vi.fn();
+        const onInput = vi.fn();
+        const terminalRef = { current: { sendArrow, write: () => true, clear: () => {} } };
+        const hook = await renderHook(() => useTerminalKeys({ onInput, focusRenderer: () => undefined, terminalRef }));
+        await act(async () => hook.getCurrent().pressRailKey(key('ctrl')));
+        await act(async () => {
+            hook.getCurrent().pressArrow('left');
+            hook.getCurrent().pressArrow('up');
+        });
+        expect(sendArrow.mock.calls).toEqual([
+            ['left', { ctrl: true, alt: false }],
+            ['up', { ctrl: false, alt: false }],
+        ]);
+        expect(onInput).not.toHaveBeenCalled();
+    });
+
     it('a second press on a latched modifier releases it without sending anything', async () => {
         const sent: string[] = [];
         const hook = await renderHook(() => useTerminalKeys({ onInput: (data) => sent.push(data), focusRenderer: () => undefined }));

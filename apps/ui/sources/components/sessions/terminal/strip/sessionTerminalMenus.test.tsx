@@ -10,6 +10,15 @@ describe('terminal script menu', () => {
         expect(buildSessionTerminalTabMenuItems({ ...input, mounted: { ...mounted, find: false } }, () => null).some((item) => item.id === 'find')).toBe(false);
         expect(buildSessionTerminalTabMenuItems({ ...input, mounted: { ...mounted, find: true } }, () => null).some((item) => item.id === 'find')).toBe(true);
     });
+    it('offers Copy selection only with a mounted renderer that can copy', () => {
+        const tab = { tabId: 'tab', title: 'Shell', mark: { kind: 'shell' as const }, status: null, members: [] };
+        const copies = (copySelection: boolean) => buildSessionTerminalTabMenuItems({
+            tab, terminalId: 'leaf', canSplit: true, canOpenInDetails: false, hasOtherTabs: false,
+            mounted: { copySelection, paste: true, clear: true, restart: true },
+        }, () => null).filter(item => item.id === 'copySelection');
+        expect(copies(false)).toEqual([]);
+        expect(copies(true)).toHaveLength(1);
+    });
     it('offers the full script inventory after the runnable scripts', () => {
         const items = buildSessionTerminalNewMenuItems({
             folder: 'happier', machineName: 'MacBook Pro', agent: null, running: [], machines: [], hasScriptsPage: true,

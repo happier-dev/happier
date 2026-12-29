@@ -65,6 +65,7 @@ export const EmbeddedTerminalPane = React.memo(function EmbeddedTerminalPaneWeb(
         return range ? { startLine: range.startRow, endLine: range.endRow, text, rect: range.rect } : null;
     }, [xtermRef]);
     const keys = useTerminalKeys({
+        terminalRef: props.terminalRef,
         onInput: props.controller.onInput,
         focusRenderer: React.useCallback(() => xtermRef.current?.focus?.(), [xtermRef]),
     });
@@ -95,6 +96,7 @@ export const EmbeddedTerminalPane = React.memo(function EmbeddedTerminalPaneWeb(
                             testID: props.testIdPrefix ? `${props.testIdPrefix}-xterm` : undefined,
                             ref: xtermRef,
                             onFindEngine: find.onFindEngine,
+                            autoFocus: find.eligible,
                             fontSize: fontMetrics.fontSize,
                             readOnly: !terminalAcceptsKeys(props.controller),
                             lineHeight: fontMetrics.lineHeight / fontMetrics.fontSize,

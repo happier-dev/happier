@@ -836,6 +836,30 @@ describe('XtermTerminalView.web', () => {
         }
     });
 
+    it('keeps focus on the selected split while an inactive renderer mounts and reattaches', async () => {
+        const { XtermTerminalView } = await import('./XtermTerminalView.web');
+        const selected = document.createElement('input');
+        document.body.append(selected);
+        selected.focus();
+        focusSpy.mockImplementation(() => terminalInstances.at(-1)?.textarea?.focus());
+        const ref = React.createRef<XtermTerminalHandle>();
+        const props = { fontSize: 14, onInput: vi.fn(), onResize: vi.fn(), onReady: vi.fn(), autoFocus: false };
+        const focusAfterMounts: Array<Element | null> = [];
+        try {
+            await act(async () => root.render(<XtermTerminalView ref={ref} {...props} />));
+            focusAfterMounts.push(document.activeElement);
+            const retainedResource = requireTerminalHandle(ref).captureResource?.();
+            await act(async () => root.render(null));
+            selected.focus();
+            await act(async () => root.render(<XtermTerminalView ref={ref} {...props} retainedResource={retainedResource} />));
+            focusAfterMounts.push(document.activeElement);
+            expect(focusAfterMounts).toEqual([selected, selected]);
+            retainedResource?.dispose();
+        } finally {
+            selected.remove();
+        }
+    });
+
     it('reattaches the retained renderer before activation reports ready, preserving textarea focus', async () => {
         const { XtermTerminalView } = await import('./XtermTerminalView.web');
         const ref = React.createRef<XtermTerminalHandle>();

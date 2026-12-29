@@ -303,6 +303,23 @@ describe('EmbeddedTerminalPane native renderer selection', () => {
         }).onPaste).toBe(controller.onPaste);
     });
 
+    it('replaces a lost ready WebView and reopens its terminal', async () => {
+        platformState.os = 'android';
+        resetSurfaceState();
+        const controller = makeController();
+        const screen = await renderScreen(<EmbeddedTerminalPane
+            title="Terminal" controller={controller} terminalRef={{ current: null }} testIdPrefix="shell"
+        />);
+        const failed = surfaceState.xtermProps as {
+            onRendererFailure: (failure: import('../xterm/webview/XtermWebViewSurface.native').XtermWebViewRendererFailure) => void;
+        };
+        await act(async () => failed.onRendererFailure({ type: 'ready-page-lost', code: 'terminal_webview_process_gone', rejectedWrites: [] }));
+        expect(controller.retryConnect).toHaveBeenCalledTimes(1);
+        expect(controller.requestRestart).not.toHaveBeenCalled();
+        expect(surfaceState.xtermMountCount).toBe(2);
+        expect(screen.findByTestId('shell-retry')).toBeNull();
+    });
+
     it.each(['ios', 'android'])('offers an explicit retry after xterm exhausts boot recovery on %s', async (os) => {
         platformState.os = os;
         resetSurfaceState();

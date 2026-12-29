@@ -18,7 +18,7 @@ import { useScreenReaderEnabled } from '@/hooks/ui/useScreenReaderEnabled';
 import { useLocalSetting } from '@/sync/domains/state/storage';
 import { useTerminalNativeRendererQuarantine, writeTerminalNativeRendererQuarantine } from '@/sync/domains/state/terminalRendererUiState';
 import { t } from '@/text';
-import { getClipboardStringTrimmedSafe } from '@/utils/ui/clipboard';
+import { getClipboardStringSafe } from '@/utils/ui/clipboard';
 import {
     XtermWebViewSurface,
     type XtermWebViewRendererFailure,
@@ -144,14 +144,18 @@ export const EmbeddedTerminalPane = React.memo(function EmbeddedTerminalPaneNati
             expiresAtMs: Date.now() + 24 * 60 * 60 * 1000,
         });
     }, [selectedRenderer]);
-    const onWebViewRendererFailure = React.useCallback((failure: XtermWebViewRendererFailure) => {
-        setWebViewFailureCode(failure.code);
-    }, []);
     const retryWebView = React.useCallback(() => {
         setWebViewFailureCode(null);
         requestWebViewRecovery();
         props.controller.retryConnect();
     }, [props.controller.retryConnect]);
+    const onWebViewRendererFailure = React.useCallback((failure: XtermWebViewRendererFailure) => {
+        if (failure.type === 'ready-page-lost') {
+            retryWebView();
+            return;
+        }
+        setWebViewFailureCode(failure.code);
+    }, [retryWebView]);
     const nativeAccessibilityAccepted = nativeAccessibilityAcceptedByPolicy
         || hasAcceptedNativeAccessibility(resolvedNativeRendererOptions);
     const nativeSurfaceKey = props.nativeSurfaceKey?.trim() || props.testIdPrefix || 'embedded-terminal';
@@ -188,7 +192,7 @@ export const EmbeddedTerminalPane = React.memo(function EmbeddedTerminalPaneNati
     }, [activeNativeSurfaceId, qaCrashInjectionAvailable]);
 
     const onPaste = React.useCallback(async () => {
-        const text = await getClipboardStringTrimmedSafe();
+        const text = await getClipboardStringSafe();
         if (!text) return;
         void props.controller.onPaste(text);
     }, [props.controller]);
@@ -205,6 +209,7 @@ export const EmbeddedTerminalPane = React.memo(function EmbeddedTerminalPaneNati
     const find = useTerminalFind(props, showKeys);
     const keysOffered = showKeys && terminalAcceptsKeys(props.controller);
     const keys = useTerminalKeys({
+        terminalRef: props.terminalRef,
         onInput: props.controller.onInput,
         focusRenderer: React.useCallback(() => props.terminalRef.current?.focus?.(), [props.terminalRef]),
     });

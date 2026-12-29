@@ -140,9 +140,9 @@ export function buildSessionTerminalTabMenuItems(input: SessionTerminalTabMenuIn
     if (input.canOpenInDetails) {
         items.push({ id: 'openInDetails', testID: 'terminal-tab-menu-details', title: t('terminalWorkspace.tabMenu.openInDetails'), subtitle: t('terminalWorkspace.tabMenu.openInDetailsHint'), icon: glyph('sidebar-right-open') });
     }
-    items.push(
-        { id: 'copySelection', testID: 'terminal-tab-menu-copy', title: t('terminalWorkspace.tabMenu.copySelection'), icon: glyph('copy'), disabled: !input.mounted.copySelection },
-    );
+    if (input.mounted.copySelection) {
+        items.push({ id: 'copySelection', testID: 'terminal-tab-menu-copy', title: t('terminalWorkspace.tabMenu.copySelection'), icon: glyph('copy') });
+    }
     if (!borrowed) {
         items.push(
             { id: 'paste', testID: 'terminal-tab-menu-paste', title: t('terminalWorkspace.tabMenu.paste'), icon: glyph('clipboard'), disabled: !input.mounted.paste },

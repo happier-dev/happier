@@ -246,7 +246,7 @@ describe('useMachineTerminalSession', () => {
             featureToggles: { 'terminal.embeddedPty': true },
             actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: {
                 'machines.terminal.open': ['ui'], 'machines.terminal.restart': ['ui'],
-                'action.operations.cancel': ['ui'],
+                'action.operations.cancel': ['ui'], 'clipboard.write': ['ui'],
             } },
         };
         const homeSpecs = [
@@ -1711,6 +1711,27 @@ describe('useMachineTerminalSession', () => {
         expect(clipboardState.setClipboardStringSafe).toHaveBeenCalledWith('selected terminal output');
         expect(clipboardState.setClipboardStringSafe).not.toHaveBeenCalledWith('remote clipboard payload');
 
+        await hook.unmount();
+    });
+
+    it('copies a native renderer selection through its user-selection event once', async () => {
+        const { Platform } = await import('react-native');
+        const previousPlatform = Platform.OS;
+        Platform.OS = 'ios';
+        onTestFinished(() => { Platform.OS = previousPlatform; });
+        const { useMachineTerminalSession } = await import('./useMachineTerminalSession');
+        const terminalRef: { current: EmbeddedTerminalRendererHandle | null } = { current: null };
+        const hook = await renderHook(() => useMachineTerminalSession({
+            machineId: 'machine', cwd: '/repo', terminalKey: 'native-copy', terminalRef,
+            workspace: { serverId: homeIds.primary, machineId: 'machine', workspaceId: 'repo', rootPath: '/repo' },
+        }));
+        terminalRef.current = {
+            write: vi.fn(), clear: vi.fn(),
+            copySelection: () => hook.getCurrent().copySelection({ source: 'user-selection', text: '  selected  ' }),
+        };
+        await flushHookEffects();
+        await act(async () => { hook.getCurrent().copySelection(); });
+        await vi.waitFor(() => expect(clipboardState.setClipboardStringSafe.mock.calls).toEqual([['  selected  ']]));
         await hook.unmount();
     });
 

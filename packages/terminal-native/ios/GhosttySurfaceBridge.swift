@@ -310,6 +310,23 @@ final class GhosttySurfaceBridge {
 #endif
   }
 
+  func sendArrow(_ direction: String, ctrl: Bool, alt: Bool) -> Bool {
+#if HAPPIER_TERMINAL_NATIVE_HAS_GHOSTTY
+    guard !isDisposed, let surface,
+          var key = makeGhosttyArrowInput(direction: direction, ctrl: ctrl, alt: alt) else { return false }
+    let handled = ghostty_surface_key(surface, key)
+    key.action = GHOSTTY_ACTION_RELEASE
+    _ = ghostty_surface_key(surface, key)
+    if handled {
+      drawIfVisible(surface)
+      refreshAccessibilitySummary()
+    }
+    return handled
+#else
+    return false
+#endif
+  }
+
 #if HAPPIER_TERMINAL_NATIVE_HAS_GHOSTTY
   func handlePress(
     _ press: UIPress,

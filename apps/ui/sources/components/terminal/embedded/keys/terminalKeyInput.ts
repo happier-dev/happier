@@ -30,9 +30,9 @@ export function applyTerminalKeyModifiers(data: string, modifiers: TerminalKeyMo
 }
 
 /** Cursor keys; a latched modifier uses xterm's `CSI 1;<mod>` form (⌥ = 3, Ctrl = 5, both = 7). */
-export function terminalArrowSequence(direction: TerminalArrowDirection, modifiers: TerminalKeyModifiers): string {
+export function terminalArrowSequence(direction: TerminalArrowDirection, modifiers: TerminalKeyModifiers, applicationCursorMode = false): string {
     const parameter = 1 + (modifiers.alt ? 2 : 0) + (modifiers.ctrl ? 4 : 0);
-    return parameter === 1 ? `\u001b[${ARROW_FINAL[direction]}` : `\u001b[1;${parameter}${ARROW_FINAL[direction]}`;
+    return parameter === 1 ? `\u001b${applicationCursorMode ? 'O' : '['}${ARROW_FINAL[direction]}` : `\u001b[1;${parameter}${ARROW_FINAL[direction]}`;
 }
 
 export type TerminalRailKey =

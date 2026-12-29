@@ -287,6 +287,25 @@ describe('buildXtermWebViewHtml', () => {
         }
     });
 
+    it('sends pad arrows using the current terminal cursor mode', async () => {
+        const guest = await bootXtermWebViewGuest();
+        try {
+            const arrow = { normal: '\u001b[A', application: '\u001bOA' };
+            guest.send('write', { data: '\u001b[?1h' });
+            await guest.flushParser();
+            guest.send('arrow', arrow);
+            guest.send('write', { data: '\u001b[?1l' });
+            await guest.flushParser();
+            guest.send('arrow', arrow);
+            expect(guest.ofType('input')).toEqual([
+                { v: 1, type: 'input', payload: { data: arrow.application } },
+                { v: 1, type: 'input', payload: { data: arrow.normal } },
+            ]);
+        } finally {
+            guest.terminal.dispose();
+        }
+    });
+
     it('embeds the Xterm bundle when available and avoids CDN imports', () => {
         assets.bundle = '/* bundled-xterm */ globalThis.__XTERM__ = 1;';
         assets.css = '/* xterm-css */';

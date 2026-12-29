@@ -573,6 +573,12 @@ export function buildXtermWebViewHtml(params: Readonly<{
           clearTerminal();
           return;
         }
+        if (message.type === 'arrow') {
+          if (!term || readOnly) return;
+          const data = term.modes.applicationCursorKeysMode ? payload.application : payload.normal;
+          if (typeof data === 'string') term.input(data, true);
+          return;
+        }
         if (message.type === 'focus') {
           focusTerminal();
           return;

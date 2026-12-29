@@ -7,7 +7,7 @@ type GuestMessage = { type: string; payload: { data?: string; text?: string; url
 type HostWindow = Window & { ReactNativeWebView: { postMessage: (value: string) => void }; guestMessages: GuestMessage[] };
 
 let browser: Browser;
-beforeAll(async () => { browser = await chromium.launch({ executablePath: resolveChromiumExecutable() }); });
+beforeAll(async () => { browser = await chromium.launch({ executablePath: resolveChromiumExecutable(), chromiumSandbox: true }); });
 afterAll(async () => { await browser?.close(); });
 
 async function withGuest(output: string, run: (page: Page) => Promise<void>) {
@@ -109,5 +109,26 @@ it('still selects when the resting finger trembles', async () => {
         }, { x, y });
         await devtools.send('Input.synthesizeTapGesture', { x, y, duration: 800, gestureSourceType: 'touch' });
         await expect.poll(() => messages(page, 'selection')).toContainEqual({ text: 'terminal' });
+    });
+});
+
+it('sends pad arrows like hardware arrows in normal and application cursor mode', async () => {
+    await withGuest('terminal', async page => {
+        await page.locator('.xterm-helper-textarea').focus();
+        for (const [mode, arrow, seq] of [['h', '\x1bOA', 2], ['l', '\x1b[A', 3]] as const) {
+            await page.evaluate(({ mode, seq }) => window.postMessage(JSON.stringify({
+                v: 1, type: 'writeBytes', payload: {
+                    dataBase64: btoa(`\x1b[?1${mode}`), terminalId: 'fixture', seq,
+                    byteOffset: 8 + (seq - 2) * 5, byteLength: 5, writeGeneration: 1,
+                },
+            }), '*'), { mode, seq });
+            await expect.poll(() => messages(page, 'writeComplete')).toHaveLength(seq);
+            await page.keyboard.press('ArrowUp');
+            await page.evaluate(() => window.postMessage(JSON.stringify({
+                v: 1, type: 'arrow', payload: { normal: '\x1b[A', application: '\x1bOA' },
+            }), '*'));
+            await expect.poll(async () => (await messages(page, 'input')).slice(-2).map(payload => payload.data))
+                .toEqual([arrow, arrow]);
+        }
     });
 });

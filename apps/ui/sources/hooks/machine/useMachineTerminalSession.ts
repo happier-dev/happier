@@ -497,8 +497,13 @@ export function useMachineTerminalSession(params: Readonly<{
         text: string;
     }>) => {
         if (request?.source === 'remote-osc52') return;
-        const text = request?.text ?? (params.terminalRef.current?.hasSelection?.()
-            ? params.terminalRef.current.getSelectionText?.() ?? ''
+        const renderer = params.terminalRef.current;
+        if (!request && renderer?.copySelection) {
+            renderer.copySelection();
+            return;
+        }
+        const text = request?.text ?? (renderer?.hasSelection?.()
+            ? renderer.getSelectionText?.() ?? ''
             : '');
         if (text) void writeClipboard(text);
     }, [params.terminalRef, writeClipboard]);

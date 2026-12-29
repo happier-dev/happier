@@ -1,3 +1,4 @@
+import { terminalArrowSequence } from '../embedded/keys/terminalKeyInput';
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 
@@ -41,7 +42,8 @@ import {
 } from './writeQueue';
 
 export type XtermTerminalHandle = Pick<EmbeddedTerminalRendererHandle,
-    'captureResource' | 'restoreResource' | 'hasRetainedOutput'> & Readonly<{
+    'captureResource' | 'restoreResource' | 'hasRetainedOutput'>
+    & Required<Pick<EmbeddedTerminalRendererHandle, 'sendArrow'>> & Readonly<{
     find?: FindEngine;
     write: (data: string, options?: EmbeddedTerminalWriteOptions) => boolean;
     writeBytes: (input: XtermWriteBytesInput) => boolean | Readonly<{ status: 'queued' }>;
@@ -77,6 +79,7 @@ export type XtermTerminalViewProps = Readonly<{
     onContentHeightChange?: (height: number) => void;
     maxPendingWriteBytes?: number;
     fontSize: number;
+    autoFocus?: boolean;
     readOnly?: boolean;
     lineHeight?: number;
     testID?: string;
@@ -171,6 +174,8 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
     const didReportReadyRef = React.useRef(false);
     const lastReportedSizeRef = React.useRef<{ cols: number; rows: number } | null>(null);
 
+    const autoFocusRef = React.useRef(props.autoFocus !== false);
+    autoFocusRef.current = props.autoFocus !== false;
     const onInputRef = React.useRef(props.onInput);
     const onPasteRef = React.useRef(props.onPaste);
     const onCopySelectionRef = React.useRef(props.onCopySelection);
@@ -498,6 +503,10 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
             term.write('\x1b[2J\x1b[H');
         },
         focus: () => terminalRef.current?.focus(),
+        sendArrow: (direction, modifiers) => {
+            const term = terminalRef.current;
+            if (term && !readOnlyRef.current) term.input(terminalArrowSequence(direction, modifiers, term.modes.applicationCursorKeysMode), true);
+        },
         get find() { return findRef.current ?? undefined; },
         hasSelection: () => terminalRef.current?.hasSelection() ?? false,
         getSelectionText: () => terminalRef.current?.getSelection() ?? '',
@@ -531,6 +540,7 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
         writeBytes: (...args) => (resourceRef.current?.runtime.handle ?? localHandle).writeBytes(...args),
         clear: () => (resourceRef.current?.runtime.handle ?? localHandle).clear(),
         focus: () => (resourceRef.current?.runtime.handle ?? localHandle).focus(),
+        sendArrow: (...args) => (resourceRef.current?.runtime.handle ?? localHandle).sendArrow(...args),
         hasSelection: () => (resourceRef.current?.runtime.handle ?? localHandle).hasSelection(),
         getSelectionText: () => (resourceRef.current?.runtime.handle ?? localHandle).getSelectionText(),
         getSelectionRange: () => (resourceRef.current?.runtime.handle ?? localHandle).getSelectionRange?.() ?? null,
@@ -808,7 +818,7 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
         };
 
         if (!fitTerminal('ready')) scheduleReadyFitRetry();
-        term.focus();
+        if (autoFocusRef.current) term.focus();
         scheduleFlushWrites();
 
         const resizeObserver = typeof ResizeObserver !== 'undefined'
@@ -898,6 +908,7 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
                     : new Promise<void>((resolve) => settledWaitersRef.current.push(resolve));
             },
             bind: (next) => {
+                autoFocusRef.current = next.autoFocus !== false;
                 onInputRef.current = next.onInput;
                 onPasteRef.current = next.onPaste;
                 onCopySelectionRef.current = next.onCopySelection;
@@ -930,7 +941,7 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
                     webglAttachment = tryLoadXtermWebglAddon(term);
                 }
                 onFindEngineRef.current?.(find);
-                term.focus();
+                if (autoFocusRef.current) term.focus();
                 fitTerminal('ready');
                 reportContentHeight();
                 reportCursorRow();

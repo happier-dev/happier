@@ -133,6 +133,12 @@ public final class HappierTerminalNativeModule: Module {
       }
     }
 
+    AsyncFunction("sendArrow") { (surfaceId: String, direction: String, ctrl: Bool, alt: Bool) async -> Bool in
+      await MainActor.run {
+        GhosttySurfaceRegistry.shared.surface(id: surfaceId)?.sendArrow(direction, ctrl: ctrl, alt: alt) ?? false
+      }
+    }
+
     AsyncFunction("copySelection") { (surfaceId: String) async -> [String: Any] in
       await MainActor.run {
         GhosttySurfaceRegistry.shared.surface(id: surfaceId)?.copySelection() ?? [

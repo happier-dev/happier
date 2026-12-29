@@ -10,7 +10,7 @@ let lastXtermProps: Readonly<{
 }> | null = null;
 const sessionEmbeddedTerminalPtySpy = vi.hoisted(() => vi.fn());
 const nativeSurfaceUnmountSpy = vi.hoisted(() => vi.fn());
-const getClipboardStringTrimmedSafeMock = vi.hoisted(() => vi.fn());
+const getStringAsyncMock = vi.hoisted(() => vi.fn());
 
 installSessionEmbeddedTerminalCommonModuleMocks({
     reactNative: async () => {
@@ -65,8 +65,8 @@ const onInputSpy = vi.fn();
 const onPasteSpy = vi.fn();
 const onWriteCompleteSpy = vi.fn();
 
-vi.mock('@/utils/ui/clipboard', () => ({
-    getClipboardStringTrimmedSafe: getClipboardStringTrimmedSafeMock,
+vi.mock('expo-clipboard', () => ({
+    getStringAsync: getStringAsyncMock,
 }));
 
 vi.mock('./useSessionEmbeddedTerminalPty', () => ({
@@ -126,7 +126,7 @@ describe('SessionEmbeddedTerminalPane (native)', () => {
         onInputSpy.mockClear();
         onPasteSpy.mockClear();
         onWriteCompleteSpy.mockClear();
-        getClipboardStringTrimmedSafeMock.mockReset();
+        getStringAsyncMock.mockReset();
         sessionEmbeddedTerminalPtySpy.mockClear();
 
         const { SessionEmbeddedTerminalPane } = await import('./SessionEmbeddedTerminalPane.native');
@@ -161,7 +161,7 @@ describe('SessionEmbeddedTerminalPane (native)', () => {
     it('routes toolbar paste through the terminal paste policy callback', async () => {
         lastXtermProps = null;
         onPasteSpy.mockClear();
-        getClipboardStringTrimmedSafeMock.mockResolvedValueOnce('pasted text');
+        getStringAsyncMock.mockResolvedValueOnce('  pasted text\n').mockResolvedValueOnce('   ').mockResolvedValueOnce('');
 
         const { SessionEmbeddedTerminalPane } = await import('./SessionEmbeddedTerminalPane.native');
         const { renderScreen } = await import('@/dev/testkit');
@@ -175,12 +175,12 @@ describe('SessionEmbeddedTerminalPane (native)', () => {
         );
 
         const paste = screen.findByTestId('t-paste');
-        await act(async () => {
-            await paste?.props.onPress();
-        });
+        for (let press = 0; press < 3; press++) {
+            await act(async () => { await paste?.props.onPress(); });
+        }
 
-        expect(onPasteSpy).toHaveBeenCalledWith('pasted text');
-        expect(onInputSpy).not.toHaveBeenCalledWith('pasted text');
+        expect(onPasteSpy.mock.calls).toEqual([['  pasted text\n'], ['   ']]);
+        expect(onInputSpy).not.toHaveBeenCalledWith('  pasted text\n');
     });
 
     it('uses an instance-aware terminalKey when a terminal tab instance is provided', async () => {
@@ -188,7 +188,7 @@ describe('SessionEmbeddedTerminalPane (native)', () => {
         onInputSpy.mockClear();
         onPasteSpy.mockClear();
         onWriteCompleteSpy.mockClear();
-        getClipboardStringTrimmedSafeMock.mockReset();
+        getStringAsyncMock.mockReset();
         sessionEmbeddedTerminalPtySpy.mockClear();
 
         const { SessionEmbeddedTerminalPane } = await import('./SessionEmbeddedTerminalPane.native');

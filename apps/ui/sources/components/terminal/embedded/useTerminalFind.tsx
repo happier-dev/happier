@@ -76,7 +76,7 @@ export function useTerminalFind(props: Readonly<{ title: string; focused?: boole
     const bar = presence.present && engine && controller ? <TerminalFindBar engine={engine} controller={controller}
         title={props.title} seatedInFlow={seatedInFlow} inputRef={inputRef} visible={open}
         onInputFocus={() => setInputFocused(true)} onInputBlur={() => setInputFocused(false)} /> : null;
-    return { open, bar, rootRef, onFindEngine };
+    return { open, bar, rootRef, onFindEngine, eligible };
 }
 
 function TerminalFindBar(props: Readonly<{ engine: FindEngine; controller: FindController; title: string; seatedInFlow: boolean; visible: boolean;
