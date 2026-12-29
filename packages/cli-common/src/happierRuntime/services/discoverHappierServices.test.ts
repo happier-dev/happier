@@ -45,7 +45,8 @@ describe('discoverHappierServices', () => {
                 windowsLauncher: { sourcePath: paths.launcherPath, version: 'fixture' },
                 commands: { run: ({ cmd, args }) => {
                     if (cmd === 'powershell.exe') return args.some((arg) => arg.includes('.GetFolder('))
-                        ? JSON.stringify([`Happier\\${label}`]) : '{"exists":true,"active":true,"enabled":true}';
+                        ? JSON.stringify([`Happier\\${label}`])
+                        : JSON.stringify([{ taskName: label, status: { exists: true, active: true, enabled: true } }]);
                     if (args.includes('/XML')) return `<Task><Actions><Exec><Command>${action.executable}</Command><Arguments>${action.arguments.replaceAll('"', '&quot;')}</Arguments></Exec>${extraAction}</Actions></Task>`;
                     return '';
                 } },
@@ -249,7 +250,7 @@ describe('discoverHappierServices', () => {
                     run: ({ cmd, args }) => {
                         if (cmd === 'powershell.exe') {
                             if (args.some((arg) => arg.includes('.GetFolder('))) return '[]';
-                            return reply && JSON.stringify(reply);
+                            return reply && JSON.stringify([{ taskName: 'happier-daemon.dev.cloud', status: reply }]);
                         }
                         return 'Aufgabenname: \\Happier\\happier-daemon.dev.cloud\r\nStatus: Wird ausgeführt\r\n';
                     },
@@ -647,7 +648,9 @@ describe('discoverHappierServices', () => {
                 commands: {
                     run: ({ cmd, args }) => cmd !== 'powershell.exe' ? null
                         : args.some((arg) => arg.includes('.GetFolder(')) ? '[]'
-                            : JSON.stringify({ exists: true, enabled: !args.some((arg) => arg.includes('happier-daemon.off')), stateValue: 3 }),
+                            : JSON.stringify(['on', 'off'].map((id) => ({
+                                taskName: `happier-daemon.${id}`, status: { exists: true, enabled: id === 'on', stateValue: 3 },
+                            }))),
                 },
             });
             expect(win32.services.map((service) => [service.label, service.enabled])).toEqual([

@@ -1,6 +1,12 @@
 import type { SpawnSyncReturns } from 'node:child_process';
 
 import { spawnBackgroundSync } from '../process/index.js';
+import {
+  buildReadWindowsScheduledTaskStatusPowerShellCommand,
+  parseWindowsScheduledTaskStatusesPowerShellJson,
+  splitQualifiedWindowsScheduledTaskName,
+  type WindowsScheduledTaskStatusResult,
+} from './windows.js';
 
 /** Queries honor explicit operator limits and the containing operation's deadline. */
 export function runWindowsScheduledTaskQuery(
@@ -24,4 +30,45 @@ export function runWindowsScheduledTaskQuery(
     stdio: ['ignore', 'pipe', 'pipe'],
     timeout,
   });
+}
+
+function runStatusCommand(args: readonly string[], deadlineMs?: number): string | null {
+  const result = runWindowsScheduledTaskQuery('powershell.exe', args, deadlineMs);
+  return result.status === 0 && !result.error ? result.stdout : null;
+}
+
+export function readWindowsScheduledTaskStatuses(
+  qualifiedTaskNames: readonly string[],
+  options: Readonly<{
+    deadlineMs?: number;
+    run?: (args: readonly string[]) => string | null;
+  }> = {},
+): ReadonlyMap<string, WindowsScheduledTaskStatusResult> {
+  const folders = new Map<string, Map<string, string>>();
+  for (const qualifiedName of qualifiedTaskNames) {
+    const { taskPath, taskName } = splitQualifiedWindowsScheduledTaskName(qualifiedName);
+    const names = folders.get(taskPath) ?? new Map<string, string>();
+    names.set(qualifiedName, taskName);
+    folders.set(taskPath, names);
+  }
+
+  const results = new Map<string, WindowsScheduledTaskStatusResult>();
+  const run = options.run ?? ((args) => runStatusCommand(args, options.deadlineMs));
+  for (const [taskPath, names] of folders) {
+    try {
+      const output = run([
+        '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command',
+        buildReadWindowsScheduledTaskStatusPowerShellCommand({ taskPath, taskNames: [...new Set(names.values())] }),
+      ]);
+      if (output === null) continue;
+      const batch = parseWindowsScheduledTaskStatusesPowerShellJson(output);
+      for (const [qualifiedName, taskName] of names) {
+        const result = batch.get(taskName);
+        if (result) results.set(qualifiedName, result);
+      }
+    } catch {
+      // A scheduler process failure leaves this folder unobserved, never confirmed absent.
+    }
+  }
+  return results;
 }

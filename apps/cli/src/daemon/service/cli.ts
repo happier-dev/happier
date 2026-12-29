@@ -24,6 +24,7 @@ import {
   buildServiceCommandEnv,
   isWindowsScheduledTaskLauncherActionExpected,
   parseWindowsScheduledTaskStatusPowerShellJson,
+  readWindowsScheduledTaskStatuses,
   splitQualifiedWindowsScheduledTaskName,
   runWindowsScheduledTaskQuery,
   validateWindowsServiceLauncherPe,
@@ -1344,6 +1345,17 @@ function mapDaemonServiceListEntriesToInventory(
     return resolveDaemonServiceOwnerLabels(entry).includes(activeServiceLabel);
   };
 
+  const windowsTaskNames = new Map<DaemonServiceListEntry, string>();
+  for (const entry of entries) {
+    if (entry.platform !== 'win32' || !entry.installed || isEntryCurrentActiveOwner(entry)) continue;
+    windowsTaskNames.set(entry, resolveWindowsDaemonTaskName({
+      instanceId: entry.serverId,
+      channel: entry.releaseChannel,
+      targetMode: entry.targetMode,
+    }));
+  }
+  const windowsTaskStatuses = readWindowsScheduledTaskStatuses([...windowsTaskNames.values()], { deadlineMs: options.deadlineMs });
+
   const resolveConfiguredCliVersionForEntry = (entry: DaemonServiceListEntry): string | null => {
     const installedPath = String(entry.path ?? '').trim();
     const derivedHappierHomeDir = (() => {
@@ -1409,6 +1421,12 @@ function mapDaemonServiceListEntriesToInventory(
     if (!entry.installed) {
       return false;
     }
+    if (entry.platform === 'win32') {
+      const taskName = windowsTaskNames.get(entry);
+      const result = taskName === undefined ? undefined : windowsTaskStatuses.get(taskName);
+      return result !== undefined && 'status' in result && result.status.active;
+    }
+
     const timeout = options.deadlineMs === undefined ? runningStateTimeoutMs : Math.min(runningStateTimeoutMs, options.deadlineMs - Date.now());
     if (timeout <= 0) return false;
 
@@ -1467,15 +1485,6 @@ function mapDaemonServiceListEntriesToInventory(
       } catch {
         return false;
       }
-    }
-
-    if (entry.platform === 'win32') {
-      const taskName = resolveWindowsDaemonTaskName({
-        instanceId: entry.serverId,
-        channel: entry.releaseChannel,
-        targetMode: entry.targetMode,
-      });
-      return readWindowsScheduledTaskStatus(taskName, options.deadlineMs)?.active === true;
     }
 
     return false;

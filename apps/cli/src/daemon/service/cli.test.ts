@@ -1,7 +1,7 @@
 import { resolveDaemonServiceSystemdUnitName } from './plan';
 import { existsSync, statSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
-import { delimiter, dirname, join } from 'node:path';
+import { delimiter, dirname, join, win32 } from 'node:path';
 import { once } from 'node:events';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 
@@ -51,19 +51,20 @@ function isWindowsScheduledTaskStatusRead(command: string, args: readonly string
 }
 
 type WindowsNativeTaskPaths = Readonly<{
+  taskName: string;
   installedPath: string;
   launcherPath: string;
   launcherDiagnosticLogPath: string;
 }>;
 
 /** What the ScheduledTasks status read reports for a task registered with the native launcher action. */
-function windowsNativeLauncherTaskStatusStdout(paths: WindowsNativeTaskPaths): Buffer {
+function windowsNativeLauncherTaskStatusStdout(paths: WindowsNativeTaskPaths, args: readonly string[]): string {
   const action = buildWindowsScheduledTaskLauncherAction({
     launcherPath: paths.launcherPath,
     definitionPath: paths.installedPath,
     diagnosticLogPath: paths.launcherDiagnosticLogPath,
   });
-  return Buffer.from(JSON.stringify({
+  const status = {
     exists: true,
     enabled: true,
     active: true,
@@ -72,7 +73,11 @@ function windowsNativeLauncherTaskStatusStdout(paths: WindowsNativeTaskPaths): B
     lastRunTime: '',
     lastTaskResult: 0,
     taskToRun: `${action.executable} ${action.arguments}`,
-  }));
+  };
+  const script = args.at(-1) ?? '';
+  if (!script.includes('$taskNames = @("')) return JSON.stringify(status);
+  const taskName = win32.basename(paths.taskName);
+  return JSON.stringify(script.includes(JSON.stringify(taskName)) ? [{ taskName, status }] : []);
 }
 const SCOPED_ENV_KEYS = [
   'HAPPIER_DAEMON_SERVICE_PLATFORM',
@@ -1922,7 +1927,7 @@ describe('runDaemonServiceCliCommand', () => {
                 if (queryTimesOut && options?.timeout) {
                   return { status: null, error: Object.assign(new Error('query timed out'), { code: 'ETIMEDOUT' }), stdout: encode(''), stderr: encode('') };
                 }
-                return { status: 0, stdout: encode(windowsNativeLauncherTaskStatusStdout(paths).toString('utf8')), stderr: encode('') };
+                return { status: 0, stdout: encode(windowsNativeLauncherTaskStatusStdout(paths, args)), stderr: encode('') };
               }
               if (command !== 'schtasks') {
                 return { status: 0, stdout: encode(''), stderr: encode('') };
@@ -2314,7 +2319,7 @@ describe('runDaemonServiceCliCommand', () => {
               if (isHappierTaskFolderListing(command, args)) {
                 stdout = JSON.stringify([`\\${taskName}`]);
               } else if (isWindowsScheduledTaskStatusRead(command, args) && nativePaths) {
-                stdout = windowsNativeLauncherTaskStatusStdout(nativePaths).toString('utf8');
+                stdout = windowsNativeLauncherTaskStatusStdout(nativePaths, args);
               } else if (command === 'schtasks' && args.includes('/XML')) {
                 stdout = `<Task><Actions><Exec><Command>powershell.exe</Command><Arguments>-File &quot;${installedPath}&quot;</Arguments></Exec></Actions></Task>`;
               } else if (command === 'schtasks' && args[0]?.toLowerCase() === '/query') {
