@@ -302,6 +302,7 @@ function deferred<T>() {
 
 function createHarness(params?: Readonly<{
   publishIntent?: Parameters<typeof createSessionModelTransitionCoordinator>[0]['publishIntent'];
+  requestProviderRefresh?: Parameters<typeof createSessionModelTransitionCoordinator>[0]['requestProviderRefresh'];
   ownerScope?: typeof modelMutationScope;
   authorize?: Parameters<typeof createSessionModelTransitionCoordinator>[0]['authorize'];
   initial?: ProviderBoundModelRef;
@@ -372,6 +373,7 @@ function createHarness(params?: Readonly<{
     checkCurrentPublisherAuthority:
       params?.checkCurrentPublisherAuthority ?? (async () => true),
     authorize,
+    requestProviderRefresh: params?.requestProviderRefresh,
     publishIntent,
     applyRuntime,
     publishActive,
@@ -3088,6 +3090,51 @@ describe('createSessionModelTransitionCoordinator', () => {
     expect(harness.unfence).not.toHaveBeenCalled();
     expect(harness.transferPromptAdmission).not.toHaveBeenCalled();
     expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it('keeps the newest person choice while a planned runner refresh is preparing', async () => {
+    const preparing = deferred<void>();
+    const finishPreparation = deferred<void>();
+    const signaled: string[] = [];
+    const harness = createHarness({
+      initial: native('old'),
+      requestProviderRefresh: async ({ selection }, signal) => {
+        if (selection.modelId === 'first') {
+          preparing.resolve();
+          await finishPreparation.promise;
+        }
+        signal?.throwIfAborted();
+        signaled.push(selection.modelId);
+        return 'accepted';
+      },
+    });
+
+    try {
+      const first = harness.coordinator.submit(provider('pc_gateway', 'first'), { source: 'command' });
+      await preparing.promise;
+      const latest = harness.coordinator.submit(provider('pc_gateway', 'latest'), { source: 'command' });
+      finishPreparation.resolve();
+      const results = await Promise.all([first, latest]);
+      expect(results).toMatchObject([{ ok: false, status: 'superseded' }, { ok: true, status: 'armed' }]);
+      expect(signaled).toEqual(['latest']);
+    } finally {
+      finishPreparation.resolve();
+      await harness.coordinator.dispose();
+    }
+  });
+
+  it('applies a model on the opened external connection without cold-start admission', async () => {
+    const harness = createHarness({
+      requestProviderRefresh: async () => { throw new Error('The cold-start prerequisite is unavailable'); },
+    });
+    try {
+      const next = provider('pc_work', 'next');
+      await expect(harness.coordinator.submit(next, { source: 'command' }))
+        .resolves.toMatchObject({ ok: true, status: 'applied', activeSelection: next });
+      expect(harness.readCurrent()).toEqual(next);
+    } finally {
+      await harness.coordinator.dispose();
+    }
   });
 
   it('does not start a runtime effect when superseded before the immediate effect check', async () => {

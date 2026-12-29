@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 
 import { ConnectedServiceSwitchDeferralConflictError, isSameConnectedServiceSwitchTarget } from '../connectedServices/sessionAuthSwitch/connectedServiceSwitchDeferralQueue';
 import { isPidSafeHappySessionProcess } from '../pidSafety';
@@ -25,6 +26,13 @@ type RestartCompletionWaiter = Readonly<{
   retire?: () => void;
 }>;
 
+// The cancelled choice still owns the reservation until it releases the receiving
+// admission and clears the restart handoff.
+const preSignalReservations = new WeakMap<TrackedSession, Readonly<{
+  signal: AbortSignal;
+  released: Promise<void>;
+}>>();
+
 export type RequestPlannedRunnerRestartParams = Readonly<{
   sessionId: string;
   tracked: TrackedSession;
@@ -33,6 +41,8 @@ export type RequestPlannedRunnerRestartParams = Readonly<{
     join: () => Promise<RestartSessionRunnerCompletion> | null;
     create: () => RestartCompletionWaiter;
   }>;
+  onSignaled?: () => void;
+  beforeSignal?: AbortSignal;
   observeRunnerRetirement?: (tracked: TrackedSession, sessionId: string) => void | boolean | Promise<void | boolean>;
   captureRunnerRemainder?: (tracked: TrackedSession, sessionId: string) => Promise<OwnerRemainderCapture | undefined>;
   deferral: PlannedRunnerRestartDeferral;
@@ -117,6 +127,7 @@ export async function requestPlannedRunnerRestart(
     promise?: Promise<RestartSessionRunnerCompletion>;
   } = {};
   let ownsReservation = false;
+  let finishPreSignalReservation: (() => void) | undefined;
   const plannedReason = params.deferral.kind === 'connected_service_switch'
     ? { kind: params.deferral.kind, reason: params.reason }
     : params.reason;
@@ -140,6 +151,18 @@ export async function requestPlannedRunnerRestart(
     acknowledgeBoundary?: () => void,
   ): Promise<PlannedRunnerRestartExecution> => {
     if (!ownsProviderInputAtBoundary) acknowledgeBoundary?.();
+    const preSignal = params.beforeSignal ?? deferralSignal;
+    if (params.beforeSignal && preSignal) {
+      let preceding = preSignalReservations.get(params.tracked);
+      while (!preSignal.aborted && preceding?.signal.aborted) {
+        await raceWithAbort(preceding.released, preSignal).catch(() => undefined);
+        preceding = preSignalReservations.get(params.tracked);
+      }
+      if (preSignal.aborted) {
+        notSignaledReason = 'superseded';
+        return captureExecution();
+      }
+    }
     const joined = params.completion?.join();
     if (joined) {
       signaled = true;
@@ -152,6 +175,15 @@ export async function requestPlannedRunnerRestart(
     }
     params.restartRequestedSessions.add(trackingKey);
     ownsReservation = true;
+    if (params.beforeSignal && preSignal) {
+      const release = Promise.withResolvers<void>();
+      const reservation = { signal: preSignal, released: release.promise };
+      preSignalReservations.set(params.tracked, reservation);
+      finishPreSignalReservation = () => {
+        if (preSignalReservations.get(params.tracked) === reservation) preSignalReservations.delete(params.tracked);
+        release.resolve();
+      };
+    }
     completionState.waiter = params.completion?.create();
     completionState.promise = completionState.waiter?.promise;
     // Reserve completion before waiting so equivalent callers join the same attempt.
@@ -159,9 +191,9 @@ export async function requestPlannedRunnerRestart(
     // remain cancellable by their containing daemon/deferral lifetime.
     const lifetime = new AbortController();
     void completionState.promise?.then(() => lifetime.abort());
-    const cancelBeforeSignal = () => lifetime.abort(deferralSignal?.reason);
-    deferralSignal?.addEventListener('abort', cancelBeforeSignal, { once: true });
-    if (deferralSignal?.aborted) cancelBeforeSignal();
+    const cancelBeforeSignal = () => lifetime.abort(preSignal?.reason);
+    preSignal?.addEventListener('abort', cancelBeforeSignal, { once: true });
+    if (preSignal?.aborted) cancelBeforeSignal();
     const signal = lifetime.signal;
     let ownerStillCurrent = true;
     let missingProcessObserved = false;
@@ -328,7 +360,7 @@ export async function requestPlannedRunnerRestart(
       } finally {
         // The deferral queue retires its callback signal after applying a switch.
         // Once signalled, receiver retirement/completion owns the hold instead.
-        deferralSignal?.removeEventListener('abort', cancelBeforeSignal);
+        preSignal?.removeEventListener('abort', cancelBeforeSignal);
         // A signalled receiver retains the in-flight hold through physical exit.
         // Its transport retirement (or completion) cancels that same request.
         if (signalResult.status === 'skipped_stale_owner') lifetime.abort();
@@ -356,6 +388,13 @@ export async function requestPlannedRunnerRestart(
 
     signaled = true;
     completionState.waiter?.start();
+    if (signalResult.status === 'requested') {
+      try {
+        params.onSignaled?.();
+      } catch {
+        // The observer cannot undo a sent signal or interrupt completion.
+      }
+    }
     try {
       const observation = params.observeRunnerRetirement?.(params.tracked, params.sessionId);
       void Promise.resolve(observation).then(retired => {
@@ -398,6 +437,8 @@ export async function requestPlannedRunnerRestart(
       return { signaled: false, notSignaledReason: 'superseded' };
     }
     throw error;
+  } finally {
+    finishPreSignalReservation?.();
   }
 
   if (!(selectedExecution instanceof PlannedRunnerRestartExecution)) {

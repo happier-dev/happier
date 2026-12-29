@@ -29,6 +29,7 @@ import { SessionPendingExecutionRunEnqueueByMachineRequestV2Schema, type Session
 import { ProviderBrokerRuntimeConsumerV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { ProviderRuntimeBindingBasisV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { QualifiedConnectedAccountPurposeV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeIdentity';
+import { PersonalSessionModelRefSchema } from '@happier-dev/protocol/providers/selection/v2';
 import { QualifiedConnectedAccountPurposeBindingV1Schema, QualifiedConnectedAccountPurposeBindingTargetV1Schema } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ActionExecuteResultSchema as CanonicalActionExecuteResultSchema, ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -418,6 +419,12 @@ const ModelTransitionAuthorizeOperationSchema = z.strictObject({
     AgentRuntimeDaemonProviderConnectionModelRefV1Schema,
 });
 
+const ModelTransitionRefreshOperationSchema = z.strictObject({
+  kind: z.literal('model_transition.refresh'),
+  selection: asHostProtocolZod(PersonalSessionModelRefSchema),
+  connectedAccountBinding: z.optional(asHostProtocolZod(QualifiedConnectedAccountPurposeBindingV1Schema)),
+});
+
 type SessionTurnOperationSchemas = readonly [
   typeof ActionExecuteOperationSchema,
   typeof SessionOpenAttestOperationSchema,
@@ -425,6 +432,7 @@ type SessionTurnOperationSchemas = readonly [
   typeof TurnContributionsResolveOperationSchema,
   typeof SessionInputAdmitOperationSchema,
   typeof ModelTransitionAuthorizeOperationSchema,
+  typeof ModelTransitionRefreshOperationSchema,
 ];
 
 const SESSION_TURN_OPERATIONS: SessionTurnOperationSchemas = [
@@ -434,6 +442,7 @@ const SESSION_TURN_OPERATIONS: SessionTurnOperationSchemas = [
   TurnContributionsResolveOperationSchema,
   SessionInputAdmitOperationSchema,
   ModelTransitionAuthorizeOperationSchema,
+  ModelTransitionRefreshOperationSchema,
 ];
 
 const PROVIDER_BINDING_OPERATIONS = [
@@ -672,6 +681,10 @@ function createSessionTurnResultSchemas() {
       status: z.literal('authorized'),
       authorization:
         AgentRuntimeDaemonModelTransitionAuthorizationResultV1Schema,
+    }),
+    z.strictObject({
+      kind: z.literal('model_transition.refresh'),
+      status: z.enum(['accepted', 'unchanged']),
     }),
   ] as const;
 }

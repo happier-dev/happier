@@ -141,7 +141,7 @@ import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/libra
 import { prepareDaemonProviderLaunch } from '../spawn/prepareDaemonProviderLaunch';
 import type { PreparedConnectedAccountModelRestart } from '../plannedRunnerRestart/versionRuntimeRefreshAttemptHandoff';
 import {
-    admitBirthConnectedServices,
+    admitDaemonConnectedServices,
     prepareDaemonConnectedServices,
     type MissingConnectedServiceMaterializationIdentityRepair,
 } from '../spawn/prepareDaemonConnectedServices';
@@ -1103,15 +1103,15 @@ export async function executeSpawnSessionRequest(
             const preparedProviderRestart = params.preparedProviderRestart;
             if (preparedProviderRestart) {
                 modelSelection = preparedProviderRestart.modelSelection;
-                const { connectedServicesUpdatedAt } = preparedProviderRestart.purpose;
-                if (connectedServicesUpdatedAt !== undefined) options = { ...options, connectedServicesUpdatedAt };
+                const connectedServicesUpdatedAt = preparedProviderRestart.purpose?.connectedServicesUpdatedAt;
+                options = { ...options, modelSelection, ...(connectedServicesUpdatedAt !== undefined ? { connectedServicesUpdatedAt } : {}) };
                 launchResourceScope.register(preparedProviderRestart.retain());
             }
             // Only the pool's owner decides which of its accounts pays. A start that names another person as
             // its requester runs on what the owner's last start recorded and reads nothing of the pool. A
             // guest's message that wakes the owner's closed Session names nobody: it counts as the owner's start.
             const requesterOwnsPool = requesterAccountId === credentialAccountId;
-            const accountAdmission = transitionLaunch?.accountAdmission ?? options.multiProviderPoolLaunchAdmission?.account;
+            const accountAdmission = preparedProviderRestart?.accountAdmission ?? transitionLaunch?.accountAdmission ?? options.multiProviderPoolLaunchAdmission?.account;
             // Native group admission already selected the owned account that will be materialized below.
             const hasNativeGroupAdmission = nativePoolTarget?.kind === 'group'
                 && accountAdmission?.auth.groupSelections.get(buildQualifiedPluginContributionKey(nativePoolTarget.service))?.groupId
@@ -1293,6 +1293,7 @@ export async function executeSpawnSessionRequest(
             const daemonProviderLaunch = await prepareDaemonProviderLaunch({
                 ...(preparedProviderRestart ? {
                     preparedManagedPurpose: preparedProviderRestart.purpose,
+                    preparedProvider: preparedProviderRestart.provider,
                     preparedRestartReasoningEffort: preparedProviderRestart.reasoningEffort,
                 } : {}),
                 admittedAgentCliLaunch: cloudAgentCliAdmission,
@@ -1621,7 +1622,7 @@ export async function executeSpawnSessionRequest(
                 }
                 if (requesterRuntime && !requesterRuntime.bootstrap.allowNativeAccountCredentials
                     && !transitionLaunch?.accountAdmission && !launchOptions.multiProviderPoolLaunchAdmission?.account) {
-                    const admitted = await admitBirthConnectedServices({
+                    const admitted = await admitDaemonConnectedServices({
                         options: launchOptions,
                         managedPurpose: daemonProviderLaunch.managedPurpose ?? (poolTeamLaunch ?? undefined),
                         catalogAgentId, credentials: params.credentials, ownMachine: requesterRuntime.bootstrap.allowNativeAccountCredentials,
@@ -1863,7 +1864,7 @@ export async function executeSpawnSessionRequest(
                 allowNativeAccountCredentials,
                 options: launchOptions,
                 onCredentialPreflightRefused: transitionLaunch?.credentialRefused,
-                transitionAccountAdmission: transitionLaunch?.accountAdmission,
+                transitionAccountAdmission: preparedProviderRestart?.accountAdmission ?? transitionLaunch?.accountAdmission,
                 birthAccountAdmission,
                 managedPurpose: daemonProviderLaunch.managedPurpose ?? (poolTeamLaunch ?? undefined),
                 normalizedExistingSessionId: launchExistingSessionId,

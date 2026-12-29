@@ -352,6 +352,56 @@ describe('requestPlannedRunnerRestart', () => {
     } finally { kill.mockRestore(); await queue.cancelAll('daemon_shutdown'); }
   });
 
+  it('runs the newer choice once a cancelled choice gives back the restart reservation', async () => {
+    const tracked = makeTracked();
+    const sessionId = 'sess-1';
+    const restartRequestedSessions = new Set<SessionTrackingKey>();
+    const trackedSessionsByKey = new Map([[tracked.trackingKey, tracked]]);
+    const cancelled = { ok: false, status: 'partial_failure' } as const;
+    const handoff = createVersionRuntimeRefreshAttemptHandoff<RestartSessionRunnerCompletion, string>({
+      timeoutMs: null, timeoutCompletion: cancelled, supersededCompletion: cancelled, cancelledCompletion: cancelled,
+    });
+    const target = { sessionId, previousPid: tracked.pid, tracked };
+    const successor = { ok: true, next: { pid: 4343 } } as const;
+    const captureStarted = Promise.withResolvers<void>();
+    const finishCapture = Promise.withResolvers<void>();
+    const firstChoice = new AbortController();
+    const nextChoice = new AbortController();
+    const signaled: string[] = [];
+    const choose = (name: string, beforeSignal: AbortSignal) => requestPlannedRunnerRestart({
+      sessionId, tracked, trackedSessionsByKey, restartRequestedSessions, beforeSignal, deferral: { kind: 'none' },
+      completion: {
+        hasPending: () => handoff.has(sessionId, tracked.pid),
+        join: () => handoff.join({ ...target, preparedProviderRestart: name }),
+        create: () => handoff.create({ ...target, preparedProviderRestart: name }),
+      },
+      isProcessSafeToSignal: async () => true,
+      captureRunnerRemainder: async () => {
+        if (name === 'first') {
+          captureStarted.resolve();
+          await finishCapture.promise;
+        }
+        return { scope: 'subtree', roots: [], ownership: [] };
+      },
+      requestSignal: async request => {
+        if (!await request.shouldSignal()) return { status: 'skipped_stale_owner' };
+        signaled.push(name);
+        return { status: 'requested' };
+      },
+      onSignaled: () => handoff.settle(sessionId, tracked.pid, successor),
+    });
+
+    const first = choose('first', firstChoice.signal);
+    await captureStarted.promise;
+    firstChoice.abort();
+    const latest = choose('latest', nextChoice.signal);
+    finishCapture.resolve();
+
+    await expect(first).resolves.toEqual({ signaled: false, notSignaledReason: 'activity_in_progress' });
+    await expect(latest).resolves.toEqual({ signaled: true, completion: successor });
+    expect(signaled).toEqual(['latest']);
+  });
+
   it('reserves the tracked pid before signaling and leaves respawn reservation for requested signal', async () => {
     const tracked = makeTracked();
     const restartRequestedSessions = new Set<SessionTrackingKey>();

@@ -180,6 +180,30 @@ type PrepareDaemonConnectedServicesInput = Readonly<{
     }>) => Promise<MissingConnectedServiceMaterializationIdentityRepair | null>;
 }>;
 
+async function resolveLaunchMaterializationIdentity(
+    input: Pick<PrepareDaemonConnectedServicesInput, 'options' | 'catalogAgentId' | 'repairMissingMaterializationIdentity'>,
+    existingSessionId: string | undefined,
+    connectedServices: ConnectedServiceBindingsV2 | null,
+    shouldResolveAuth: boolean,
+    preparedRepair?: MissingConnectedServiceMaterializationIdentityRepair,
+): Promise<Readonly<{
+    identity: ConnectedServiceMaterializationIdentityV1 | null;
+    missingIdentityRepair?: MissingConnectedServiceMaterializationIdentityRepair;
+}>> {
+    const identity = readConnectedServiceMaterializationIdentityFromSpawnOptions(input.options)
+        ?? readConnectedServiceMaterializationIdentityFromEnvironment(input.options.environmentVariables);
+    if (!shouldResolveAuth || identity) return { identity };
+    if (!existingSessionId) return { identity: resolveConnectedServiceMaterializationIdentityForSpawn({ options: input.options }) };
+    const missingIdentityRepair = preparedRepair ?? (
+        input.catalogAgentId && connectedServiceBindingsRequireMaterializationIdentity(connectedServices)
+            ? await input.repairMissingMaterializationIdentity?.({
+                sessionId: existingSessionId, agentId: input.catalogAgentId, connectedServices,
+            })
+            : null
+    );
+    return missingIdentityRepair ? { identity: missingIdentityRepair.identity, missingIdentityRepair } : { identity: null };
+}
+
 type LaunchCatalogEntry = Awaited<ReturnType<NonNullable<ResolvedExecutablePluginRuntimeRegistry['acquireAgentCatalogEntry']>>>;
 type BirthAccountAdmission = Readonly<{ auth: ConnectedServiceSpawnAdmission; catalogEntry: LaunchCatalogEntry | undefined }>;
 
@@ -228,12 +252,20 @@ function projectCredentialAdmissionError(
     return result;
 }
 
-/** Admit the requester's personal selection before creating the Session it will serve. */
-export async function admitBirthConnectedServices(input: Pick<PrepareDaemonConnectedServicesInput,
+/** Admit native accounts before the Session birth or the planned restart takes effect. */
+export async function admitDaemonConnectedServices(input: Pick<PrepareDaemonConnectedServicesInput,
     'options' | 'managedPurpose' | 'catalogAgentId' | 'credentials' | 'ownMachine' | 'api' | 'qualifiedConnectedAccountApi'
     | 'providerAccountUsageStore' | 'connectedServiceRefreshCoordinator' | 'predictiveSwitchGuard'
-    | 'createConnectedServiceLaunchAuthGroupCoordinator' | 'pluginRuntimeRegistry' | 'signal'
->): Promise<Readonly<{ ok: true; options: SpawnSessionOptions; admission?: BirthAccountAdmission }>
+    | 'createConnectedServiceLaunchAuthGroupCoordinator' | 'pluginRuntimeRegistry' | 'signal' | 'repairMissingMaterializationIdentity'
+> & Readonly<{
+    existingSessionId?: string;
+    authGroupSwitchCoordinator?: Parameters<typeof admitConnectedServiceAuthForSpawn>[0]['authGroupSwitchCoordinator'];
+}>): Promise<Readonly<{
+    ok: true;
+    options: SpawnSessionOptions;
+    admission?: BirthAccountAdmission;
+    restartAdmission?: TransitionConnectedServiceAdmission;
+}>
     | Readonly<{ ok: false; result: Extract<SpawnSessionResult, { type: 'error' }> }>> {
     const bindings = readLaunchBindings(input);
     if (!bindings.success) return { ok: false, result: projectSpawnValidationFailure('connected_service_bindings_invalid') };
@@ -241,22 +273,32 @@ export async function admitBirthConnectedServices(input: Pick<PrepareDaemonConne
     if (!agentId || !bindings.data || !Object.values(bindings.data.bindingsByServiceId).some(binding => binding.source === 'connected')) {
         return { ok: true, options: input.options };
     }
-    const identity = resolveConnectedServiceMaterializationIdentityForSpawn({ options: input.options });
+    const existing = input.existingSessionId;
+    const { identity, missingIdentityRepair } = await resolveLaunchMaterializationIdentity(input, existing, bindings.data, true);
+    if (!identity) return { ok: false, result: buildMaterializationIdentityMissingSpawnErrorResult({
+        agentId, reason: 'missing_identity_and_resume_state',
+    }) };
     const options = { ...input.options, connectedServiceMaterializationIdentityV1: identity };
     const catalogEntry = await input.pluginRuntimeRegistry.acquireAgentCatalogEntry?.(agentId);
     try {
         const auth = await admitConnectedServiceAuthForSpawn({
-            agentId, ownMachine: input.ownMachine, modelId: options.modelSelection?.ref.modelId, signal: input.signal,
+            agentId, sessionId: existing, ownMachine: input.ownMachine, modelId: options.modelSelection?.ref.modelId, signal: input.signal,
             connectedServicesBindingsRaw: bindings.data, materializationKey: identity.id,
             credentials: input.credentials, api: input.api, qualifiedConnectedAccountApi: input.qualifiedConnectedAccountApi,
             allowQuotaExhaustedPoolLaunch: !input.managedPurpose,
             accountUsageStore: input.providerAccountUsageStore, predictiveSwitchGuard: input.predictiveSwitchGuard,
             credentialRefreshService: input.connectedServiceRefreshCoordinator,
-            authGroupSwitchCoordinator: createConnectedServiceLaunchAuthGroupSwitch(
+            authGroupSwitchCoordinator: input.authGroupSwitchCoordinator ?? createConnectedServiceLaunchAuthGroupSwitch(
                 input.createConnectedServiceLaunchAuthGroupCoordinator ?? (async () => null), input.signal),
             resolveQualifiedPurposeBindingSnapshot: createLaunchPurposeSnapshotResolver(input, options, agentId, catalogEntry),
         });
-        return { ok: true, options, ...(auth ? { admission: { auth, catalogEntry } } : {}) };
+        if (!auth) return { ok: true, options };
+        return existing
+            ? { ok: true, options, restartAdmission: {
+                agentId, bindings: bindings.data, materializationId: identity.id, retainAdmittedAccount: true, auth,
+                ...(missingIdentityRepair ? { missingIdentityRepair } : {}),
+            } }
+            : { ok: true, options, admission: { auth, catalogEntry } };
     } catch (error) {
         const result = projectCredentialAdmissionError(agentId, error);
         if (!result) throw error;
@@ -287,40 +329,16 @@ export async function prepareDaemonConnectedServices(input: PrepareDaemonConnect
             isCurrent: input.isAccountRuntimeCurrent, signal: input.signal })
         : undefined;
     const shouldResolveAuth = shouldResolveConnectedServiceAuthForSpawn(admittedOptions);
-    let materializationIdentity =
-        readConnectedServiceMaterializationIdentityFromSpawnOptions(input.options)
-        ?? readConnectedServiceMaterializationIdentityFromEnvironment(input.options.environmentVariables);
-    let missingIdentityRepair: MissingConnectedServiceMaterializationIdentityRepair | null = null;
-    if (shouldResolveAuth && !materializationIdentity) {
-        if (input.normalizedExistingSessionId) {
-            const connectedServices = admittedBindings.data ?? null;
-            if (
-                input.catalogAgentId
-                && connectedServiceBindingsRequireMaterializationIdentity(connectedServices)
-                && input.repairMissingMaterializationIdentity
-            ) {
-                missingIdentityRepair = await input.repairMissingMaterializationIdentity({
-                    sessionId: input.normalizedExistingSessionId,
-                    agentId: input.catalogAgentId,
-                    connectedServices,
-                });
-                materializationIdentity = missingIdentityRepair?.identity ?? null;
-            }
-            if (!materializationIdentity) {
-                return {
-                    ok: false,
-                    result: buildMaterializationIdentityMissingSpawnErrorResult({
-                        agentId: input.catalogAgentId,
-                        reason: 'missing_identity_and_resume_state',
-                    }),
-                };
-            }
-        } else {
-            materializationIdentity = resolveConnectedServiceMaterializationIdentityForSpawn({
-                options: input.options,
-            });
-        }
-    }
+    const { identity: materializationIdentity, missingIdentityRepair } = await resolveLaunchMaterializationIdentity(
+        input, input.normalizedExistingSessionId, admittedBindings.data ?? null, shouldResolveAuth,
+        input.transitionAccountAdmission?.missingIdentityRepair,
+    );
+    if (shouldResolveAuth && !materializationIdentity) return {
+        ok: false,
+        result: buildMaterializationIdentityMissingSpawnErrorResult({
+            agentId: input.catalogAgentId, reason: 'missing_identity_and_resume_state',
+        }),
+    };
 
     const options: SpawnSessionOptions = materializationIdentity
         ? { ...admittedOptions, connectedServiceMaterializationIdentityV1: materializationIdentity }

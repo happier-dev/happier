@@ -167,6 +167,7 @@ type Proposal = {
   applyTiming?: 'immediate' | 'next_prompt';
   runWithActiveSelection: RunPromptWithActiveModelSelection | null;
   effectStarted: boolean;
+  refreshPreparation?: AbortController;
   superseded: boolean;
   resolve: (result: HostedSessionModelTransitionResult) => void;
   reject: (error: unknown) => void;
@@ -405,6 +406,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   getRuntimeLifetimeSignal?: () => AbortSignal | null | undefined;
   isCurrentRun: () => boolean;
   checkCurrentPublisherAuthority: () => Promise<boolean>;
+  requestProviderRefresh?: import('./authorizeSessionModelTransitionTarget').SessionModelTransitionProviderTargetAuthorizer['refresh'];
   authorize: (
     selection: ProviderBoundModelRef,
     callerInputConstraints?: CallerInputConstraintsV1,
@@ -1377,6 +1379,41 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       const { status, reason, failureCause } = AGENT_CONVERSATION_STAYS_WITH_PROVIDER_REFUSAL;
       await settleBeforeRuntimeEffect(proposal, failure(status, activeTarget.selection, proposal.selection, reason, failureCause));
       return;
+    }
+    const staysOnOpenedExternalConnection = activeTarget.runtimeBindingBasis?.deployment.kind === 'external'
+      && activeTarget.selection.providerConnectionId === proposal.selection.providerConnectionId;
+    if (proposal.source === 'command' && params.requestProviderRefresh && !staysOnOpenedExternalConnection
+      && !proposal.expected && !proposal.captureBefore
+      && !proposal.callerInputConstraints && activeTeam == null
+      && (!('source' in proposal.modelRef) || proposal.modelRef.source !== 'team_resource')
+      && (!sameSelection(activeTarget.selection, proposal.selection) || connectedAccountBinding !== undefined)
+      && (proposal.selection.providerConnectionId !== null || activeTarget.runtimeBindingBasis?.deployment.kind === 'managedLocal')) {
+      if (!await params.checkCurrentPublisherAuthority() || await settleIfInterruptedBeforeRuntimeEffect(proposal)) {
+        proposal.resolve(failure('owner_unavailable', activeTarget.selection, proposal.selection));
+        return;
+      }
+      const preparation = new AbortController();
+      proposal.refreshPreparation = preparation;
+      if (proposal.superseded) preparation.abort();
+      try {
+        const status = await params.requestProviderRefresh({
+          selection: proposal.modelRef,
+          ...(connectedAccountBinding ? { connectedAccountBinding } : {}),
+        }, preparation.signal);
+        if (status === 'accepted') {
+          proposal.effectStarted = true;
+          proposal.resolve({ ok: true, status: 'armed', activeSelection: activeTarget.selection, requestedSelection: proposal.selection });
+          return;
+        }
+        if (await settleIfInterruptedBeforeRuntimeEffect(proposal)) return;
+      } catch (error) {
+        if (await settleIfInterruptedBeforeRuntimeEffect(proposal)) return;
+        const { reason, failureCause } = projectSessionModelTransitionException(error, 'model_transition_authorization_failed');
+        await settleBeforeRuntimeEffect(proposal, failure('unsupported', activeTarget.selection, proposal.selection, reason, failureCause));
+        return;
+      } finally {
+        proposal.refreshPreparation = undefined;
+      }
     }
     const canReopenOnOwnSignIn = params.startedInTerminal === true
       && activeTarget.connectedAccountSelection !== undefined && sharedGatewayId === null;
@@ -2578,6 +2615,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     }
     if (current && !current.effectStarted && !conditionalOrCapture) {
       current.superseded = true;
+      current.refreshPreparation?.abort();
     }
 
     let resolve!: (result: HostedSessionModelTransitionResult) => void;
@@ -2622,6 +2660,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   const dispose = (): Promise<void> => {
     if (disposalPromise) return disposalPromise;
     accepting = false;
+    current?.refreshPreparation?.abort();
     notifyStateChange();
     unsubscribeRuntimeModelChanges?.();
     unsubscribeRuntimeModelChanges = null;

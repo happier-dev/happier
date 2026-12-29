@@ -1,12 +1,12 @@
 import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdir, readFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFailed, onTestFinished } from 'vitest';
 import {
   EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, EXECUTION_RUN_STOP_ACTION_ID_V1,
-  SESSION_MESSAGE_SEND_ACTION_ID_V1,
+  SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_PENDING_SEND_NOW_ACTION_ID_V1,
   SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1,
 } from '@happier-dev/protocol/actions/actionIds';
 import { readSessionUsageLimitWaitFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
@@ -15,9 +15,14 @@ import {
   ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema,
 } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { DaemonExecutionRunListResponseSchema } from '@happier-dev/protocol/daemon/executionRuns';
-import { SessionStoredMessageContentSchema, V2SessionRecordSchema } from '@happier-dev/protocol';
+import {
+  encodeQualifiedConnectedAccountV4StructuredQueryValue,
+  QualifiedConnectedAccountCredentialMutationSuccessV4Schema, QualifiedConnectedAccountRefSchema,
+  SessionStoredMessageContentSchema, V2SessionRecordSchema,
+} from '@happier-dev/protocol';
 import { SessionConnectedServiceAuthSwitchReceiptSchema, SessionConnectedServiceAuthSwitchRpcParamsSchema } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
+import type { SessionModelSelection } from '@happier-dev/protocol/providers';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
 import { admitConnectedAccountContentSeal } from '../../../../apps/cli/src/daemon/connectedServices/accountScopedCryptoMaterial';
@@ -28,6 +33,7 @@ import {
   createQualifiedConnectedAccountGroup, fetchQualifiedConnectedAccountGroup, resolveQualifiedConnectedAccountServiceForLegacyServiceId,
 } from '../../src/testkit/connectedServicesRecovery';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
+import { readDaemonDiagnostics } from '../../src/testkit/daemon/daemon';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { fetchJson } from '../../src/testkit/http';
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
@@ -83,6 +89,7 @@ async function openNativePoolFixture(
     const first = `${name}-first`;
     const second = `${name}-second`;
     const third = `${name}-third`;
+    const credentialRevisions = new Map<string, string>();
     for (const accountId of extraProfile ? [first, second, third] : [first, second]) {
       const token = `sk-${backend === 'claude' ? 'ant-' : ''}fixture-${accountId}`;
       const oauth = fakePoolOAuthValues(backend, accountId);
@@ -100,23 +107,35 @@ async function openNativePoolFixture(
         }),
       });
       expect(saved.status, JSON.stringify(saved.data)).toBe(200);
+      credentialRevisions.set(accountId, QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse(saved.data).credentialRevision);
     }
     await createQualifiedConnectedAccountGroup({
       ...group, activeConnectedAccountId: first, memberConnectedAccountIds: [first, second], preTurnProbeMode: 'never',
     });
     const serviceId = buildQualifiedPluginContributionKey(service);
-    const spawn = (binding: 'pool' | 'profile' = 'pool') => spawnSession(backend, {
+    const spawn = (binding: 'pool' | 'profile' = 'pool', selection?: SessionModelSelection) => spawnSession(backend, {
       [serviceId]: {
         source: 'connected',
         ...(binding === 'pool' ? { selection: 'group', groupId: group.groupId } : { selection: 'profile', profileId: first }),
       },
-    }, apiKey);
-    return { first, second, third, serviceId, group, spawn };
+    }, apiKey, selection);
+    async function disconnect(accountId: string) {
+      const expectedCredentialRevision = credentialRevisions.get(accountId);
+      if (!expectedCredentialRevision) throw new Error('Missing fixture credential revision');
+      const ref = encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountRefSchema, { service, accountId });
+      const query = new URLSearchParams({ ref, expectedCredentialRevision, cleanupGroupReferences: 'true' });
+      const result = await fetchJson(`${baseUrl}/v4/connect/qualified/credential?${query}`, {
+        method: 'DELETE', headers: { authorization: `Bearer ${owner.auth.token}` },
+      });
+      expect(result.status, JSON.stringify(result.data)).toBe(200);
+    }
+    return { first, second, third, serviceId, group, spawn, disconnect };
   }
 
   async function spawnSession(backend: 'claude' | 'codex' | 'opencode', bindingsByServiceId: Record<string, {
     source: 'connected';
-  } & ({ selection: 'group'; groupId: string } | { selection: 'profile'; profileId: string })> = {}, apiKey = false) {
+  } & ({ selection: 'group'; groupId: string } | { selection: 'profile'; profileId: string })> = {},
+    apiKey = false, selection?: SessionModelSelection) {
     const identity = BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[backend];
     const result = await joinSessionStart({ executeAsPerson: owner.execute }, machine.target.serverId,
       await owner.execute(SESSION_SPAWN_NEW_ACTION_ID_V1, {
@@ -126,7 +145,7 @@ async function openNativePoolFixture(
         permissionMode: backend === 'opencode' ? 'default' : 'yolo',
         approvalProfileId: null,
         connectedServices: { v: 2, bindingsByServiceId },
-        ...(backend === 'codex' ? { modelSelection: { v: 1, updatedAt: Date.now(), ref: {
+        ...(selection ? { modelSelection: selection } : backend === 'codex' ? { modelSelection: { v: 1, updatedAt: Date.now(), ref: {
           agentTargetKey: `agent:${buildQualifiedPluginContributionKey(identity)}`, providerConnectionId: null, modelId: apiKey ? 'gpt-5.4' : 'gpt-6.2-sol',
         } } } : {}),
       }));
@@ -207,7 +226,7 @@ async function openNativePoolFixture(
   }
 
   return {
-    vendor, machine, owner, setupPool, spawnSession, send, answer, expectSessionReply, getSession, sawTurn,
+    vendor, machine, owner, server: fixture.server, baseUrl, sealCredential, setupPool, spawnSession, send, answer, expectSessionReply, getSession, sawTurn,
     readPending, readTranscript, readUserMessages, openCodeBin,
   };
 }
@@ -258,6 +277,200 @@ describe.skipIf(process.platform !== 'linux' || !tlsDir)('boxed native account p
     await answer(second, 'Answer the other Claude request.', claude.second);
     expect(vendor.turns).toContainEqual(expect.objectContaining({ account: claude.first, status: 429 }));
     expect((await fetchQualifiedConnectedAccountGroup(claude.group)).activeConnectedAccountId).toBe(claude.second);
+  });
+
+  it.for([
+    { backend: 'claude', scenario: 'recovers from a refused gateway' },
+    { backend: 'codex', scenario: 'recovers from a refused gateway' },
+    { backend: 'claude', scenario: 'refuses a disconnected OAuth account before retirement' },
+  ] as const)('$backend $scenario when switching its personal OAuth account and an owned managed gateway', {
+    timeout: 480_000,
+  }, async ({ backend, scenario }, { onTestFinished }) => {
+    const { owner, machine, server, baseUrl, sealCredential, vendor, setupPool, answer, send, getSession, readPending, readTranscript, readUserMessages, sawTurn } = box;
+    const nativeModel = backend === 'claude' ? 'claude-opus-5-5' : 'gpt-6.2-sol';
+    const modelId = 'openai/gpt-5.4';
+    const disconnectsOAuth = scenario === 'refuses a disconnected OAuth account before retirement';
+    const fixtureKey = disconnectsOAuth ? `${backend}-disconnected` : backend;
+    const connectionId = `pc_native_switch_${fixtureKey}`;
+    const agentTargetKey = `agent:${buildQualifiedPluginContributionKey(BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[backend])}`;
+    const service = { pluginId: 'happier.provider.openrouter', localId: 'openrouter-api-key' };
+    const accountId = `gateway-${fixtureKey}`;
+    const token = `sk-or-v1-fixture-${accountId}`;
+    vendor.addAccount(accountId, token);
+    const saved = await fetchJson(`${baseUrl}/v4/connect/qualified/credential`, {
+      method: 'POST', headers: { authorization: `Bearer ${owner.auth.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        ref: { service, accountId }, authenticationModeId: 'token', expectedCredentialRevision: null,
+        metadata: {}, content: sealCredential({ v: 1, values: { token } }),
+      }),
+    });
+    expect(saved.status, JSON.stringify(saved.data)).toBe(200);
+    async function configure(
+      actionId: 'providers.connections.create_contribution' | 'providers.connections.enabled.set' | 'providers.models.refresh',
+      input: object,
+    ) {
+      const result = await owner.executeReviewed(actionId, { machineId: machine.target.machineId, connectionId, ...input },
+        { presentUserConfirmation: { actionId } });
+      if (!result.ok) {
+        const [diagnostics, ...serverLogs] = await Promise.all([
+          readDaemonDiagnostics(machine.daemon),
+          ...[server.proc.stdoutPath, server.proc.stderrPath].map(path => readFile(path, 'utf8')
+            .then(log => log.slice(-6_000), () => '')),
+        ]);
+        throw new Error([`${actionId}: ${JSON.stringify(result)}`, diagnostics.stderr, diagnostics.internal, ...serverLogs].join('\n'));
+      }
+      expect(result).toMatchObject({ ok: true, result: { status: 'success' } });
+    }
+    await configure('providers.connections.create_contribution', {
+      action: 'createContribution', contributionKey: 'happier.provider.cliproxyapi/cliproxyapi',
+      displayName: 'Managed gateway fixture', enable: false, savedSecretId: null,
+      deployment: { kind: 'managedLocal', purposeBindingDefaults: { 'openrouter-upstream': { kind: 'account', account: { service, accountId } } } },
+    });
+    await configure('providers.connections.enabled.set', { action: 'setEnabled', scope: 'machine', enabled: true });
+    await configure('providers.models.refresh', { forceRefresh: true });
+    const native = await setupPool(backend, `managed-switch-${fixtureKey}`);
+    const gateway: SessionModelSelection = {
+      v: 1, updatedAt: Date.now(), ref: { agentTargetKey, providerConnectionId: connectionId, modelId },
+    };
+    async function choose(sessionId: string, targetConnectionId: string | null, model: string) {
+      return await owner.execute(SESSION_MODEL_SET_ACTION_ID_V1, {
+        sessionId, providerConnectionId: targetConnectionId, modelId: model, applyTiming: 'next_prompt',
+      });
+    }
+    async function chooseAndAnswer(sessionId: string, targetConnectionId: string | null, model: string, message: string, account: string) {
+      const choice = await choose(sessionId, targetConnectionId, model);
+      expect(choice, JSON.stringify(choice)).toMatchObject({ ok: true, result: { ok: true } });
+      await answer(sessionId, message, account);
+    }
+    async function runnerPid(sessionId: string) {
+      const { controlToken, httpPort } = machine.daemon.state;
+      const listed = await daemonControlPostJson<{ children: { happySessionId: string; pid: number }[] }>({
+        port: httpPort, path: '/list', controlToken,
+      });
+      expect(listed.status).toBe(200);
+      return listed.data.children.find(row => row.happySessionId === sessionId)?.pid;
+    }
+
+    async function spawnSwitchSession(selection?: SessionModelSelection) {
+      const sessionId = await native.spawn('profile', selection);
+      onTestFinished(async () => { await owner.execute(SESSION_STOP_ACTION_ID_V1, { sessionId }); });
+      return sessionId;
+    }
+
+    if (disconnectsOAuth) {
+      const sessionId = await spawnSwitchSession(gateway);
+      await answer(sessionId, 'Begin with my managed gateway.', accountId);
+      const originalPid = await runnerPid(sessionId);
+      expect(originalPid).toBeGreaterThan(0);
+      await native.disconnect(native.first);
+      const declined = await choose(sessionId, null, nativeModel);
+      expect(declined, JSON.stringify(declined)).toMatchObject({ ok: false, details: { reason: 'connected_service_profile_missing' } });
+      await answer(sessionId, 'Continue on the same gateway after the refusal.', accountId);
+      expect(await runnerPid(sessionId)).toBe(originalPid);
+      return;
+    }
+
+    const recoverySession = await spawnSwitchSession();
+    await answer(recoverySession, 'Begin on my OAuth account.', native.first);
+    const originalPid = await runnerPid(recoverySession);
+    expect(originalPid).toBeGreaterThan(0);
+    const refused = await choose(recoverySession, 'pc_unknown_gateway', modelId);
+    expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false, details: { reason: 'provider_connection_not_found' } });
+    await answer(recoverySession, 'Continue on OAuth after the refused choice.', native.first);
+    expect(await runnerPid(recoverySession)).toBe(originalPid);
+
+    const refuseGateway = '/fixture/logs/refuse-managed-gateway';
+    const gatewayRefused = '/fixture/logs/refused-managed-gateway';
+    await rm(gatewayRefused, { force: true });
+    await writeFile(refuseGateway, '');
+    const retainedMessage = 'Keep this message when a gateway cannot start.';
+    let retainedLocalId: string;
+    try {
+      const choice = await choose(recoverySession, connectionId, modelId);
+      expect(choice, JSON.stringify(choice)).toMatchObject({ ok: true, result: { ok: true } });
+      retainedLocalId = await send(recoverySession, retainedMessage);
+      await waitFor(async () => await stat(gatewayRefused).then(() => true, () => false), {
+        timeoutMs: 90_000, context: 'the replacement attempted to launch the gateway',
+      });
+      await waitForApi(async () => {
+        const { active, lastRuntimeIssue } = await getSession(recoverySession);
+        const pending = (await readPending(recoverySession)).find(row => row.localId === retainedLocalId);
+        return !active && lastRuntimeIssue?.failureCause?.code === 'managed_provider_start_failed'
+          && lastRuntimeIssue.failureCause.providerErrorCode === 'plugin_managed_service_unavailable'
+          && pending?.deliveryStatus.status === 'blocked';
+      }, { timeoutMs: 90_000, context: 'gateway startup reason with the original message pending' }).catch(async error => {
+        const session = await getSession(recoverySession);
+        const pending = await readPending(recoverySession);
+        throw new Error(`${error.message}; ${JSON.stringify({ active: session.active, issue: session.lastRuntimeIssue, pending })}`, { cause: error });
+      });
+      await waitFor(async () => await runnerPid(recoverySession) !== originalPid, {
+        timeoutMs: 90_000, context: 'the old runner is no longer tracked after the refused replacement',
+      });
+    } finally {
+      await rm(refuseGateway, { force: true });
+    }
+    const beforeRecovery = await getSession(recoverySession);
+    const recoveryMessage = 'Recover on my OAuth account after gateway startup failed.';
+    const submission = await owner.withPersonActionClient(async (execute, compose, openSession) => {
+      const conversation = await openSession(recoverySession);
+      try {
+        const fallback = await execute(SESSION_MODEL_SET_ACTION_ID_V1, {
+          sessionId: recoverySession, providerConnectionId: null, modelId: nativeModel, applyTiming: 'immediate',
+        });
+        expect(fallback, JSON.stringify(fallback)).toMatchObject({ ok: true, result: { status: 'intent_updated' } });
+        const sent = await compose(recoverySession, recoveryMessage);
+        expect(sent, JSON.stringify(sent)).toMatchObject({ type: 'success', persistence: 'pending' });
+        const rows = await readPending(recoverySession);
+        expect(rows[0]).toMatchObject({
+          localId: retainedLocalId,
+          deliveryStatus: { status: 'blocked', reason: 'provider_unavailable_before_acceptance' },
+        });
+        expect(rows[1]).toMatchObject({ localId: sent.localId, deliveryStatus: { status: 'queued' } });
+        const delivered = await execute(SESSION_PENDING_SEND_NOW_ACTION_ID_V1, {
+          sessionId: recoverySession, localId: retainedLocalId, deliveryIntent: 'interrupt_and_send',
+        });
+        expect(delivered, JSON.stringify(delivered)).toMatchObject({ ok: true });
+        return { sent, delivered };
+      } finally {
+        conversation.close();
+      }
+    }, { confirmation: 'direct' });
+    await waitForApi(async () => sawTurn(native.first, retainedMessage, 200)
+      && sawTurn(native.first, recoveryMessage, 200)
+      && (await getSession(recoverySession)).latestTurnStatus === 'completed'
+      && (await readPending(recoverySession)).length === 0, {
+      timeoutMs: 120_000, context: 'Send now delivers the original and releases the next send on OAuth',
+    }).catch(async error => {
+      const [session, pending, runner, diagnostics] = await Promise.all([
+        getSession(recoverySession), readPending(recoverySession), runnerPid(recoverySession), readDaemonDiagnostics(machine.daemon),
+      ]);
+      const facts = {
+        submission, runner, pending, active: session.active, issue: session.lastRuntimeIssue, turn: session.latestTurnStatus,
+        modelOverride: JSON.parse(session.metadata).modelOverrideV1,
+      };
+      throw new Error([error.message, JSON.stringify(facts), diagnostics.internal.slice(-9_000)].join('\n'), { cause: error });
+    });
+    const recoveredReplies = (await readTranscript(recoverySession, beforeRecovery.seq))
+      .filter(content => JSON.stringify(content).includes(`Answer from ${native.first}.`));
+    expect(recoveredReplies).toHaveLength(2);
+    const recoveredInputs = await readUserMessages(recoverySession);
+    expect(recoveredInputs.filter(row => JSON.stringify(row.content).includes(retainedMessage))).toHaveLength(1);
+    expect(recoveredInputs.filter(row => JSON.stringify(row.content).includes(recoveryMessage))).toHaveLength(1);
+
+    const oauthStarted = await spawnSwitchSession();
+    await answer(oauthStarted, 'Begin my round trip on OAuth.', native.first);
+    await chooseAndAnswer(oauthStarted, connectionId, modelId, 'Use my gateway from OAuth.', accountId);
+    await chooseAndAnswer(oauthStarted, null, nativeModel, 'Back on my OAuth account.', native.first);
+    await chooseAndAnswer(oauthStarted, connectionId, modelId, 'Return to my gateway.', accountId);
+    await owner.execute(SESSION_STOP_ACTION_ID_V1, { sessionId: oauthStarted });
+    await answer(oauthStarted, 'Keep the last choice after reopen.', accountId);
+
+    const gatewayStarted = await spawnSwitchSession(gateway);
+    await answer(gatewayStarted, 'Begin on my managed gateway.', accountId);
+    await chooseAndAnswer(gatewayStarted, null, nativeModel, 'Switch from my gateway to my OAuth account.', native.first);
+    await chooseAndAnswer(gatewayStarted, connectionId, modelId, 'Switch back to my managed gateway.', accountId);
+    await owner.execute(SESSION_STOP_ACTION_ID_V1, { sessionId: gatewayStarted });
+    await answer(gatewayStarted, 'Keep the gateway-started Session after reopen.', accountId);
   });
 
   const queueCases = [

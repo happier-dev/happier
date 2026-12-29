@@ -6,8 +6,10 @@ import type { PreparedManagedPurposeLaunch } from '@/providers/lifecycle/managed
 import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 
 export type PreparedConnectedAccountModelRestart = Readonly<{
-  purpose: PreparedManagedPurposeLaunch;
+  purpose?: PreparedManagedPurposeLaunch;
+  provider?: import('@/providers/lifecycle/prepareLaunch').PreparedProviderLaunch;
   modelSelection: SessionModelSelection;
+  accountAdmission?: import('@/session/agentTransition/failedFirstLaunch').TransitionConnectedServiceAdmission;
   reasoningEffort?: string;
   retain(): () => Promise<void>;
 }>;

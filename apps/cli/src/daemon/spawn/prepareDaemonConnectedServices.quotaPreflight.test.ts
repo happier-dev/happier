@@ -28,7 +28,7 @@ import { ConnectedServiceQuotasCoordinator } from '../connectedServices/quotas/C
 import { createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator } from '../connectedServices/runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator';
 import { resolveConnectedServiceAuthForLaunch, type ConnectedServiceLaunchAuthGroupCoordinatorFactory } from '../connectedServices/resolveConnectedServiceAuthForLaunch';
 import { resolveQualifiedPurposeBindingSnapshotForAgentSpawn } from '../connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
-import { admitBirthConnectedServices, prepareDaemonConnectedServices } from './prepareDaemonConnectedServices';
+import { admitDaemonConnectedServices, prepareDaemonConnectedServices } from './prepareDaemonConnectedServices';
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { projectCurrentAgentSessionView } from '@happier-dev/agents';
 import { attemptNativeForkOpen } from '@/session/actions/lifecycle/fork/attemptNativeForkOpen';
@@ -347,7 +347,7 @@ describe('connected-service quota spawn preflight', () => {
             } else {
                 const materializationIdentity = { v: 1 as const, id: 'pool-session-material', createdAt: now };
                 const launch = async (options: SpawnSessionOptions) => {
-                    const admission = start === 'guest birth' ? await admitBirthConnectedServices({
+                    const admission = start === 'guest birth' ? await admitDaemonConnectedServices({
                         options, ownMachine: false, catalogAgentId: 'codex', credentials, api, connectedServiceRefreshCoordinator: null,
                         pluginRuntimeRegistry: fixture.runtime.registry, qualifiedConnectedAccountApi: qualifiedApi,
                         providerAccountUsageStore: store, createConnectedServiceLaunchAuthGroupCoordinator: createCoordinator,

@@ -42,7 +42,7 @@ work=$(mktemp -d)
 trap 'chmod -R u+rwX -- "$work"; rm -rf -- "$work"' EXIT
 mkdir "$work"/{etc,upper,overlay}
 hosts=(api.anthropic.com console.anthropic.com platform.claude.com claude.ai mcp-proxy.anthropic.com
-       statsig.anthropic.com api.openai.com chatgpt.com auth.openai.com ab.chatgpt.com)
+       statsig.anthropic.com api.openai.com chatgpt.com auth.openai.com ab.chatgpt.com openrouter.ai)
 printf '127.0.0.1 localhost\n160.79.104.10 %s\n' "${hosts[*]}" > "$work/etc/hosts"
 printf 'hosts: files\n' > "$work/etc/nsswitch.conf"
 printf 'box:x:1001:1001::/home/box:/bin/bash\n' > "$work/etc/passwd"
@@ -81,6 +81,21 @@ for companion in codex-code-mode-host codex-exec-server; do
     programs+=(--ro-bind "${codex%/*}/$companion" "/fixture/bin/$companion")
   fi
 done
+# Allow a scenario to refuse a cold gateway start inside the isolated box.
+managed_gateway=apps/cli/tools/unpacked/happier-cliproxyapi-managed
+if [[ -x $assets/$managed_gateway ]]; then
+  cat > "$work/gateway-launch" <<'GATEWAY'
+#!/bin/bash
+if [[ -f /fixture/logs/refuse-managed-gateway ]]; then
+  touch /fixture/logs/refused-managed-gateway
+  exit 2
+fi
+exec /fixture/bin/happier-cliproxyapi-managed "$@"
+GATEWAY
+  chmod +x "$work/gateway-launch"
+  programs+=(--ro-bind "$assets/$managed_gateway" /fixture/bin/happier-cliproxyapi-managed
+             --ro-bind "$work/gateway-launch" "$root/$managed_gateway")
+fi
 # Keep the fixture's isolated source overlay separate from installed binaries and dependencies.
 mask=()
 [[ ! -d $root/.project ]] || mask+=(--tmpfs "$root/.project")

@@ -61,6 +61,7 @@ import {
     admitCurrentRunnerSessionInput,
     attestCurrentRunnerAgentSessionOpen,
     authorizeCurrentAgentRuntimeDaemonModelTransition,
+    requestCurrentAgentRuntimeDaemonModelRefresh,
     closeCurrentRunnerTeamCredentialProviderBinding,
     createCurrentRunnerManagedProviderRunServices,
     dispatchCurrentAgentRuntimeDaemonServiceRequest,
@@ -414,7 +415,7 @@ export async function createRunnerAgentSessionRuntimeBootstrap(input: Readonly<{
         });
     const daemonModelTransitionAuthorizer:
         SessionModelTransitionProviderTargetAuthorizer =
-            async (params, signal) => {
+            Object.assign(async (params: Parameters<SessionModelTransitionProviderTargetAuthorizer>[0], signal?: AbortSignal) => {
                 const authorizer =
                     requireClaimed().daemonModelTransitionAuthorizer;
                 if (!authorizer) {
@@ -423,7 +424,13 @@ export async function createRunnerAgentSessionRuntimeBootstrap(input: Readonly<{
                     );
                 }
                 return await authorizer(params, signal);
-            };
+            }, {
+                async refresh(params: Parameters<NonNullable<SessionModelTransitionProviderTargetAuthorizer['refresh']>>[0], signal?: AbortSignal) {
+                    const refresh = requireClaimed().daemonModelTransitionAuthorizer?.refresh;
+                    if (!refresh) throw createRunnerSourceUnavailableError('Runner Agent model-transition authority is unavailable');
+                    return await refresh(params, signal);
+                },
+            });
     const externalSessionHostOperations:
         ExternalSessionHostOperationPortFactory =
             Object.freeze({
@@ -1575,13 +1582,21 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
             });
     const daemonModelTransitionAuthorizer:
         SessionModelTransitionProviderTargetAuthorizer =
-            async (params, signal) =>
+            Object.assign(async (params: Parameters<SessionModelTransitionProviderTargetAuthorizer>[0], signal?: AbortSignal) =>
                 await authorizeCurrentAgentRuntimeDaemonModelTransition({
                     signal,
                     authority: expectedAuthority,
                     requestId: randomUUID(),
                     selection: params.selection,
-                });
+                }), {
+                async refresh(params: Parameters<NonNullable<SessionModelTransitionProviderTargetAuthorizer['refresh']>>[0], signal?: AbortSignal) {
+                    return await requestCurrentAgentRuntimeDaemonModelRefresh({
+                        authority: expectedAuthority,
+                        operation: { kind: 'model_transition.refresh', ...params },
+                        signal,
+                    });
+                },
+            });
     let runtimePromise: Promise<AgentRuntime> | null = null;
     let preparedManagedProviderBindingPromise:
         ReturnType<

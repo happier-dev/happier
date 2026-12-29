@@ -190,6 +190,30 @@ export async function startConnectedServicesPoolVendor(tls: { key: Buffer; cert:
       return streamReply(response, typeof body.model === 'string' ? body.model : 'fixture-model',
         `Answer from ${account}.`, claude, body.stream === true);
     }
+    if (request.headers.host === 'openrouter.ai') {
+      if (request.method === 'GET' && path === '/api/v1/key') {
+        return json(response, 200, { data: { usage: 0, limit: 100 } });
+      }
+      if (request.method === 'GET' && (path === '/api/v1/models' || path === '/api/v1/models/user')) {
+        return json(response, 200, { data: [{ id: 'openai/gpt-5.4', name: 'Gateway fixture', context_length: 128000 }] });
+      }
+      if (request.method === 'POST' && path === '/api/v1/chat/completions') {
+        const body = await readBody(request);
+        const messages = Array.isArray(body.messages) ? body.messages.map(record) : [];
+        const input = JSON.stringify(messages.filter(message => message.role === 'user').map(message => message.content));
+        turns.push({ account, input, status: 200 });
+        response.writeHead(200, { 'content-type': 'text/event-stream' });
+        const id = randomUUID();
+        for (const [delta, finish] of [[{ role: 'assistant', content: `Answer from ${account}.` }, null], [{}, 'stop']]) {
+          response.write('data: ' + JSON.stringify({
+            id, created: now, model: body.model, object: 'chat.completion.chunk',
+            choices: [{ index: 0, delta, finish_reason: finish }],
+          }) + '\n\n');
+        }
+        response.end('data: [DONE]\n\n');
+        return;
+      }
+    }
     if (path.endsWith('/wham/usage')) return json(response, 200, {
       user_id: `user-${account}`, account_id: identity.accountId, email: identity.email, plan_type: 'plus',
       rate_limit: {

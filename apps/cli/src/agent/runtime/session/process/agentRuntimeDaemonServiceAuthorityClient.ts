@@ -706,6 +706,31 @@ export async function authorizeCurrentAgentRuntimeDaemonModelTransition(
 }
 
 
+export async function requestCurrentAgentRuntimeDaemonModelRefresh(input: Readonly<{
+  authority: AgentRuntimeDaemonServiceAuthorityExpectedInput;
+  operation: Extract<AgentRuntimeDaemonServiceOperationV1, { kind: 'model_transition.refresh' }>;
+  signal?: AbortSignal;
+}>): Promise<'accepted' | 'unchanged'> {
+  const response = await dispatchCurrentAgentRuntimeDaemonServiceRequest({
+    authority: input.authority,
+    signal: input.signal,
+    createRequest: token => ({
+      v: 1,
+      context: { token, sessionId: input.authority.sessionId },
+      operation: input.operation,
+    }),
+  });
+  if (response.ok && response.result.kind === 'model_transition.refresh') return response.result.status;
+  if (!response.ok) {
+    const code = ProviderErrorCodeV1Schema.safeParse(response.error.code);
+    if (code.success) throw createProviderErrorV1(code.data, {
+      failureCause: readDaemonServiceRefusalActionCause(response.error),
+    });
+    throw Object.assign(new Error(response.error.code), response.error);
+  }
+  throw createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect');
+}
+
 export async function attestCurrentRunnerAgentSessionOpen(
   input: Readonly<{
     authority: AgentRuntimeDaemonServiceAuthorityExpectedInput;

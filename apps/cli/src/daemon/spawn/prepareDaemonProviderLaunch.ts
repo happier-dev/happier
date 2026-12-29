@@ -21,7 +21,7 @@ import { configuration } from '@/configuration';
 import { readLeasedAgentProviderRequirements } from '@/plugins/runtime/providerBindings/adapter';
 import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
 import type { ProviderRuntimeModelProjectionReader } from '@/providers/spawn/runtimeCatalog';
-import { prepareProviderLaunch } from '@/providers/lifecycle/prepareLaunch';
+import { prepareProviderLaunch, type PreparedProviderLaunch } from '@/providers/lifecycle/prepareLaunch';
 import type { ManagedPurposeLaunchContext, PreparedManagedPurposeLaunch } from '@/providers/lifecycle/managedPurposeLaunch';
 import { readProviderConnectedAccountSessionBindings } from '@/providers/modelManagement/connectedAccountCatalog';
 import type { ProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
@@ -52,6 +52,7 @@ type PreparedDaemonProviderLaunch = Readonly<{
     options: SpawnSessionOptions;
     attempt: ProviderSpawnAuthorizationAttempt | null;
     managedPurpose?: PreparedManagedPurposeLaunch;
+    preparedProvider?: PreparedProviderLaunch;
     /** The Session's accounts with those the Provider replaces, which `options` leaves out of this start only. */
     retainedConnectedServices?: ConnectedServiceBindingsV2;
     agentTargetKey: string | null;
@@ -75,6 +76,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
     modelSelection?: SessionModelSelection;
     /** Exact requester-owned Provider launch retained by the planned restart owner. */
     preparedManagedPurpose?: PreparedManagedPurposeLaunch;
+    preparedProvider?: PreparedProviderLaunch;
     preparedRestartReasoningEffort?: string;
     /** Exact offered source row resolved by Session launch composition. Not authentication authority. */
     teamModelRow?: TeamCredentialProviderModelCatalogEntryV1;
@@ -183,7 +185,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
     let admittedAgentCliLaunch: AdmittedSpawnAgentCliLaunch | undefined;
     let providerToolPrerequisitesAdmitted: AdmittedProviderToolPrerequisites | undefined;
     const connectedServices = ConnectedServiceBindingsV2IngressSchema.safeParse(input.options.connectedServices).data ?? null;
-    const prepared = input.preparedManagedPurpose ?? await prepareProviderLaunch<DaemonProviderLaunchRefusal>({
+    const prepared = input.preparedManagedPurpose ?? input.preparedProvider ?? await prepareProviderLaunch<DaemonProviderLaunchRefusal>({
         ...(input.options.callerInputConstraints ? { callerInputConstraints: input.options.callerInputConstraints } : {}),
         permissionMode: input.options.permissionMode ?? 'default',
         ...(input.modelSelection ? { selection: input.modelSelection } : {}),
@@ -360,6 +362,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
         options: optionsWithProviderIsolation,
         ...(connectedServices && prepared.suppressedConnectedServiceIds.length > 0 ? { retainedConnectedServices: connectedServices } : {}),
         attempt: prepared.attempt,
+        preparedProvider: prepared,
         agentTargetKey: prepared.agentTargetKey,
         providerSessionId,
         admittedAgentCliLaunch,

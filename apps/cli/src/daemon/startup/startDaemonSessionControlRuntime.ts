@@ -383,7 +383,7 @@ import {
   AgentRuntimeDaemonTurnContributionsResultV1Schema,
   COMPOSER_STAGED_MEDIA_ADMISSION_SETTLEMENT_FIELD,
 } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
-import { AgentRuntimeDaemonServiceResponseV1Schema, EXECUTION_RUN_REQUESTER_REFUSED_CODE, REQUESTER_ADMITTED_FACTS_UNAVAILABLE, TURN_ADMISSION_CONNECTED_SERVICE_POOL_PENDING } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
+import { AgentRuntimeDaemonServiceResponseV1Schema, type AgentRuntimeDaemonServiceOperationV1, EXECUTION_RUN_REQUESTER_REFUSED_CODE, REQUESTER_ADMITTED_FACTS_UNAVAILABLE, TURN_ADMISSION_CONNECTED_SERVICE_POOL_PENDING } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { isRunnerExecutionRunSnapshotOperationKind } from '@/agent/runtime/session/process/executionRunSnapshotProtocol';
 import { createRunnerExecutionRunSnapshots } from '../agentRuntime/runnerExecutionRunSnapshots';
 import { RunnerDaemonPluginServiceOperationV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
@@ -656,6 +656,9 @@ import { allowsNativeAccountCredentials, isScopedSessionLaunch, readScopedSessio
 import { keepScopedSessionRole } from '../sessions/scopedSessionRole';
 import { resolveOrdinaryNativeHome } from '@/agent/runtime/resolveAgentNativeHomeLaunchEnvironment';
 import { prepareRunnerProviderTransition } from '../spawn/prepareRunnerProviderTransition';
+import { admitDaemonConnectedServices } from '../spawn/prepareDaemonConnectedServices';
+import { prepareDaemonProviderLaunch } from '../spawn/prepareDaemonProviderLaunch';
+import { readSessionModelSelectionProviderConnectionId, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { normalizeDaemonBackendTargetV2Input } from '../backendTargetRouting';
 import { createSpawnConcurrencyGate } from '../spawn/createSpawnConcurrencyGate';
 import { createForegroundAgentRuntimeAdmissionOwner } from '../agentRuntime/foregroundAdmission';
@@ -6655,6 +6658,8 @@ export async function startDaemonSessionControlRuntime(
       reason: 'version_runtime_refresh';
       requesterReason?: Parameters<typeof restartSessionRunnerOnCurrentRuntime>[0]['request']['reason'] | 'request_auth_source_cutover';
       preparedProviderRestart?: PreparedConnectedAccountModelRestart;
+      onSignaled?: () => void;
+      beforeSignal?: AbortSignal;
       completionTimeoutMs?: number | null;
       canSignal?: () =>
         | PlannedRunnerRestartSignalGateResult
@@ -6688,6 +6693,8 @@ export async function startDaemonSessionControlRuntime(
     };
     return await requestPlannedRunnerRestart({
       reason: input.requesterReason ?? input.reason,
+      onSignaled: input.onSignaled,
+      beforeSignal: input.beforeSignal,
       ...(input.requesterReason === 'request_auth_source_cutover' ? {} : {
         prepareSignal: (signal: AbortSignal) => prepareSessionRunnerSignal(input.sessionId, input.tracked.sessionRunnerPid ?? input.tracked.pid,
           AbortSignal.any([signal, shutdownCancellationDomains.daemonWorkSignal])),
@@ -8253,6 +8260,110 @@ export async function startDaemonSessionControlRuntime(
       ),
     });
   };
+  const withProviderTransitionLaunch = async <T>(
+    { selection, requester, tracked, lease, agentId, launchResourceScope, sessionId, signal }:
+      Omit<Parameters<Parameters<typeof createDaemonRunnerInvocationServices>[0]['prepareProviderTransition']>[0], 'selection'>
+      & { selection: SessionModelSelection },
+    prepare: (input: Parameters<typeof prepareRunnerProviderTransition>[0]) => Promise<T>,
+    refresh = false,
+  ): Promise<T> =>
+      await withSessionAccountHome(requester, async () => {
+        const options = tracked.spawnOptions;
+        const effectiveBackendTarget = normalizeDaemonBackendTargetV2Input(options?.backendTarget);
+        if (!options || !effectiveBackendTarget) throw createForegroundProviderError('provider_switch_unsupported');
+        const credentials = requester?.bootstrap.credentials ?? params.credentials;
+        const settingsScopeKey = resolveForegroundAccountSettingsScopeKey(credentials);
+        const settingsLifetime = getActiveAccountSettingsSnapshotLifetimeToken();
+        const savedSecretOperationContext = requester ? withLentProvider(requester.bootstrap.savedSecretOperationContext, tracked) : undefined;
+        const selectionConnectionId = readSessionModelSelectionProviderConnectionId(selection);
+        if (selectionConnectionId !== null) {
+          if (savedSecretOperationContext) {
+            assertLentProviderKey(savedSecretOperationContext, tracked, selectionConnectionId);
+          }
+          if (!savedSecretOperationContext?.settingsWithheld) {
+            // A replacement admits a fresh binding. Ordinary prompts keep the binding they already opened.
+            const catalog = await refreshProviderConnectionsCatalogForCli({
+              expectedScopeKey: settingsScopeKey, credentials, operationContext: savedSecretOperationContext, signal,
+            });
+            if (catalog.status !== 'ready') {
+              throw createProviderCatalogAdmissionError(catalog, {
+                connectionId: selectionConnectionId, machineId: params.machineId,
+              });
+            }
+          }
+        }
+        const readAccountSettingsSnapshot = () => {
+          if (savedSecretOperationContext) return savedSecretOperationContext.readSnapshot();
+          const snapshot = getActiveAccountSettingsSnapshot();
+          return snapshot?.scopeKey === settingsScopeKey && settingsLifetime === getActiveAccountSettingsSnapshotLifetimeToken()
+            ? snapshot : null;
+        };
+        const serverUrl = requester?.bootstrap.serverHttpBaseUrl ?? params.serverBaseUrl;
+        const projectProviderModels = params.projectProviderModels;
+        const agentCliLaunch = tracked.runnerAgentInvocationContext?.agentCliLaunch;
+        const catalogEntry = await lease.registry.acquireAgentCatalogEntry?.(agentId);
+        const registry = requester?.connectedServiceRuntimeRegistry ?? connectedServiceRuntimeRegistry;
+        const target = registry.getSessionTarget(tracked.pid, sessionId, tracked.trackingKey);
+        const memberLaunch = (target?.agentLaunchTarget?.memberIdentity ?? target?.agentLaunchMaterials?.memberIdentity) !== undefined;
+        const materializedRoot = target?.connectedServiceSelectionsEnv[HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT_ENV_KEY];
+        const isolatedNativeHomeSourceRoot = requester && !requester.bootstrap.allowNativeAccountCredentials
+          ? materializedRoot ?? null : undefined;
+        const processEnv = params.processEnv ?? process.env;
+        const ordinaryNativeHome = (requester?.bootstrap.allowNativeAccountCredentials ?? allowsNativeAccountCredentials(options))
+          && !materializedRoot && !target?.agentLaunchTarget && !target?.agentLaunchMaterials
+          ? resolveOrdinaryNativeHome((await catalogEntry?.getConnectedServiceStateSharingDescriptor?.())?.nativeHome, processEnv)
+          : undefined;
+        const activatePurposeBindings = requester ? requester.activatePurposeBindings : params.activatePurposeBindings;
+        return await prepare({
+          admittedAgentCliLaunch: { ok: true, ...(agentCliLaunch ? { launchSpec: agentCliLaunch.spec } : {}) },
+          options: { ...options, machineId: params.machineId,
+            ...(refresh ? { connectedServices: ConnectedServiceBindingsV2IngressSchema.safeParse(resolveTrackedConnectedServiceBindingsRaw(tracked)).data ?? undefined } : {}) },
+          agentIsolation: params.agentIsolation,
+          effectiveBackendTarget, catalogAgentId: agentId,
+          modelSelection: selection,
+          ...(refresh || (selection.v === 2 && selection.ref.source === 'connected_account') ? {
+            ...(refresh ? { resolveManagedPurposeBindingIntent: requester
+              ? requester.resolveManagedPurposeBindingIntent : params.resolveManagedPurposeBindingIntent } : {}),
+            resolveManagedPurposeBindingIntentSelection: requester
+              ? requester.resolveManagedPurposeBindingIntentSelection : params.resolveManagedPurposeBindingIntentSelection,
+            managedProviderAccountAuthority: managedProviderAccountAuthorityFor(requester),
+            purposeBindings: activatePurposeBindings ? { activatePurposeBindings } : undefined,
+            connectedAccountRequestAuth: connectedAccountRequestAuthService,
+            observeConnectedAccountSourceModels: requester ? undefined : params.observeConnectedAccountSourceModels,
+          } : {}),
+          profileEnvironmentVariables: options.environmentVariables ?? {},
+          daemonSpawnHooks: await catalogEntry?.getDaemonSpawnHooks?.() ?? null,
+          persistedProviderBinding: refresh ? null : options.providerBindingMetadataV1 ?? null,
+          normalizedExistingSessionId: sessionId,
+          pluginRuntimeLease: {
+            currentRegistry: lease.registry,
+            projectRefusals: undefined,
+            acquire: async () => lease,
+            async release() {},
+          },
+          launchResourceScope, signal, memberLaunch, isolatedNativeHomeSourceRoot, ordinaryNativeHome,
+          allowNativeAccountCredentials: requester?.bootstrap.allowNativeAccountCredentials,
+          processEnv,
+          readAccountSettingsSnapshot,
+          ...(requester ? { providerRuntimeHomeDir: requester.activeServerDir, savedSecretOperationContext } : {}),
+          resolveProvidersFeatureEnabled: () => resolveDaemonProvidersFeatureEnabled({
+            api: requester?.api ?? params.api,
+            env: params.processEnv,
+            resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot,
+          }),
+          readModelProjection: requester ? createRequesterLaunchModelProjectionReader(requester, undefined, savedSecretOperationContext)
+            : createAccountScopedProviderModelProjectionReader({
+              serverUrl,
+              readCredentials: async () => readAccountSettingsSnapshot() ? credentials : null,
+              readAccountSettingsSnapshot: async () => readAccountSettingsSnapshot(),
+              isCurrent: async () => Boolean(readAccountSettingsSnapshot()),
+              ...(projectProviderModels ? { localAdmittedProjection: {
+                machineId: params.machineId,
+                read: (projection, projectionSignal) => projectProviderModels(projection, projectionSignal),
+              } } : {}),
+            }),
+        });
+      });
   const runnerDaemonPluginServicesHost = createDaemonRunnerInvocationServices({
     async readConnectedAccountProviderPorts({ requester, tracked, lease, admission, sessionId, signal }) {
       let lent = tracked.lentConnectedAccountsOwner;
@@ -8303,104 +8414,14 @@ export async function startDaemonSessionControlRuntime(
       };
     },
     readLentRunAccounts: input => executionRunConnectedServicesBridge.readLentRunAccounts(input),
-    prepareProviderTransition: async ({ selection, requester, tracked, lease, agentId, launchResourceScope, sessionId, signal }) =>
-      await withSessionAccountHome(requester, async () => {
-        const options = tracked.spawnOptions;
-        const effectiveBackendTarget = normalizeDaemonBackendTargetV2Input(options?.backendTarget);
-        if (!options || !effectiveBackendTarget) throw createForegroundProviderError('provider_switch_unsupported');
-        const credentials = requester?.bootstrap.credentials ?? params.credentials;
-        const settingsScopeKey = resolveForegroundAccountSettingsScopeKey(credentials);
-        const settingsLifetime = getActiveAccountSettingsSnapshotLifetimeToken();
-        const savedSecretOperationContext = requester ? withLentProvider(requester.bootstrap.savedSecretOperationContext, tracked) : undefined;
-        const connectedAccountTransition = 'connectedAccountSelection' in selection ? selection : null;
-        if ('providerConnectionId' in selection) {
-          if (savedSecretOperationContext) {
-            assertLentProviderKey(savedSecretOperationContext, tracked, selection.providerConnectionId);
-          }
-          if (selection.providerConnectionId !== null && !savedSecretOperationContext?.settingsWithheld) {
-            // A replacement admits a fresh binding. Ordinary prompts keep the binding they already opened.
-            const catalog = await refreshProviderConnectionsCatalogForCli({
-              expectedScopeKey: settingsScopeKey, credentials, operationContext: savedSecretOperationContext, signal,
-            });
-            if (catalog.status !== 'ready') {
-              throw createProviderCatalogAdmissionError(catalog, {
-                connectionId: selection.providerConnectionId, machineId: params.machineId,
-              });
-            }
-          }
-        }
-        const readAccountSettingsSnapshot = () => {
-          if (savedSecretOperationContext) return savedSecretOperationContext.readSnapshot();
-          const snapshot = getActiveAccountSettingsSnapshot();
-          return snapshot?.scopeKey === settingsScopeKey && settingsLifetime === getActiveAccountSettingsSnapshotLifetimeToken()
-            ? snapshot : null;
-        };
-        const serverUrl = requester?.bootstrap.serverHttpBaseUrl ?? params.serverBaseUrl;
-        const projectProviderModels = params.projectProviderModels;
-        const agentCliLaunch = tracked.runnerAgentInvocationContext?.agentCliLaunch;
-        const catalogEntry = await lease.registry.acquireAgentCatalogEntry?.(agentId);
-        const registry = requester?.connectedServiceRuntimeRegistry ?? connectedServiceRuntimeRegistry;
-        const target = registry.getSessionTarget(tracked.pid, sessionId, tracked.trackingKey);
-        const memberLaunch = (target?.agentLaunchTarget?.memberIdentity ?? target?.agentLaunchMaterials?.memberIdentity) !== undefined;
-        const materializedRoot = target?.connectedServiceSelectionsEnv[HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT_ENV_KEY];
-        const isolatedNativeHomeSourceRoot = requester && !requester.bootstrap.allowNativeAccountCredentials
-          ? materializedRoot ?? null : undefined;
-        const processEnv = params.processEnv ?? process.env;
-        const ordinaryNativeHome = (requester?.bootstrap.allowNativeAccountCredentials ?? allowsNativeAccountCredentials(options))
-          && !materializedRoot && !target?.agentLaunchTarget && !target?.agentLaunchMaterials
-          ? resolveOrdinaryNativeHome((await catalogEntry?.getConnectedServiceStateSharingDescriptor?.())?.nativeHome, processEnv)
-          : undefined;
-        const activatePurposeBindings = requester ? requester.activatePurposeBindings : params.activatePurposeBindings;
-        return await prepareRunnerProviderTransition({
-          admittedAgentCliLaunch: { ok: true, ...(agentCliLaunch ? { launchSpec: agentCliLaunch.spec } : {}) },
-          options: { ...options, machineId: params.machineId },
-          agentIsolation: params.agentIsolation,
-          effectiveBackendTarget, catalogAgentId: agentId,
-          modelSelection: 'connectedAccountSelection' in selection
-            ? { v: 2, updatedAt: Date.now(), ref: selection.connectedAccountSelection }
-            : { v: 1, updatedAt: Date.now(), ref: selection },
-          ...(connectedAccountTransition ? {
-            connectedAccountBinding: connectedAccountTransition.connectedAccountBinding,
-            resolveManagedPurposeBindingIntentSelection: requester
-              ? requester.resolveManagedPurposeBindingIntentSelection : params.resolveManagedPurposeBindingIntentSelection,
-            managedProviderAccountAuthority: managedProviderAccountAuthorityFor(requester),
-            purposeBindings: activatePurposeBindings ? { activatePurposeBindings } : undefined,
-            connectedAccountRequestAuth: connectedAccountRequestAuthService,
-            observeConnectedAccountSourceModels: requester ? undefined : params.observeConnectedAccountSourceModels,
-          } : {}),
-          profileEnvironmentVariables: options.environmentVariables ?? {},
-          daemonSpawnHooks: await catalogEntry?.getDaemonSpawnHooks?.() ?? null,
-          persistedProviderBinding: options.providerBindingMetadataV1 ?? null,
-          normalizedExistingSessionId: sessionId,
-          pluginRuntimeLease: {
-            currentRegistry: lease.registry,
-            projectRefusals: undefined,
-            acquire: async () => lease,
-            async release() {},
-          },
-          launchResourceScope, signal, memberLaunch, isolatedNativeHomeSourceRoot, ordinaryNativeHome,
-          allowNativeAccountCredentials: requester?.bootstrap.allowNativeAccountCredentials,
-          processEnv,
-          readAccountSettingsSnapshot,
-          ...(requester ? { providerRuntimeHomeDir: requester.activeServerDir, savedSecretOperationContext } : {}),
-          resolveProvidersFeatureEnabled: () => resolveDaemonProvidersFeatureEnabled({
-            api: requester?.api ?? params.api,
-            env: params.processEnv,
-            resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot,
-          }),
-          readModelProjection: requester ? createRequesterLaunchModelProjectionReader(requester, undefined, savedSecretOperationContext)
-            : createAccountScopedProviderModelProjectionReader({
-              serverUrl,
-              readCredentials: async () => readAccountSettingsSnapshot() ? credentials : null,
-              readAccountSettingsSnapshot: async () => readAccountSettingsSnapshot(),
-              isCurrent: async () => Boolean(readAccountSettingsSnapshot()),
-              ...(projectProviderModels ? { localAdmittedProjection: {
-                machineId: params.machineId,
-                read: (projection, projectionSignal) => projectProviderModels(projection, projectionSignal),
-              } } : {}),
-            }),
-        });
-      }),
+    prepareProviderTransition: async ({ selection, ...input }) => {
+      const connected = 'connectedAccountSelection' in selection ? selection : null;
+      const modelSelection = 'connectedAccountSelection' in selection
+        ? { v: 2 as const, updatedAt: Date.now(), ref: selection.connectedAccountSelection }
+        : { v: 1 as const, updatedAt: Date.now(), ref: selection };
+      return await withProviderTransitionLaunch({ ...input, selection: modelSelection },
+        prepared => prepareRunnerProviderTransition({ ...prepared, connectedAccountBinding: connected?.connectedAccountBinding }));
+    },
     managedProviderAccountAuthorityFor,
     createRequesterLaunchModelProjectionReader,
     readSessionMetadata: readPersistedConnectedServiceSwitchSessionMetadata,
@@ -13480,6 +13501,121 @@ export async function startDaemonSessionControlRuntime(
       return providerRefusal ?? result;
     } finally { await release(); }
   };
+  const refreshManagedProviderModel = (
+    sessionId: string,
+    tracked: TrackedSession,
+    operation: Extract<AgentRuntimeDaemonServiceOperationV1, { kind: 'model_transition.refresh' }>,
+    signal?: AbortSignal,
+  ): Promise<AgentRuntimeDaemonServiceResponseV1> => {
+    const reply = Promise.withResolvers<AgentRuntimeDaemonServiceResponseV1>();
+    const refused = (code: string, failureCause?: Extract<AgentRuntimeDaemonServiceResponseV1, { ok: false }>['error']['failureCause']) =>
+      ({ ok: false as const, error: { code, message: code, ...(failureCause ? { failureCause } : {}) } });
+    const spawnRefusal = (result: Extract<SpawnSessionResult, { type: 'error' }>) => {
+      const detail = result.errorDetail;
+      if (detail?.kind === 'provider_error') return refused(detail.providerError.code, detail.providerError.failureCause);
+      if (detail?.kind === 'launch_error') return refused(detail.code, detail.failureCause?.actionCause);
+      if (detail?.kind === 'connected_service_ux_diagnostic') return refused(detail.uxDiagnostic.code);
+      return refused(result.errorCode);
+    };
+    const answer = (status: 'accepted' | 'unchanged') =>
+      reply.resolve({ ok: true, result: { kind: 'model_transition.refresh', status } });
+    const run = async () => {
+      const agentId = resolveTrackedSessionCatalogAgentId(tracked);
+      if (!agentId) {
+        reply.resolve(refused('provider_authorization_changed'));
+        return;
+      }
+      const resources = createProviderLaunchResourceScope();
+      let references = 1;
+      const release = async () => {
+        if (--references === 0) await resources.release().catch(() => undefined);
+      };
+      const retain = () => {
+        references++;
+        return release;
+      };
+      try {
+        await withSessionAccountContext(sessionId, async requester => {
+          const lease = await acquireDaemonPluginRuntimeRegistryLease();
+          resources.register(lease.release);
+          if (requester) resources.register(retainRequesterSessionRuntimeContext(requester));
+          const selection = 'source' in operation.selection
+            ? { v: 2 as const, updatedAt: Date.now(), ref: operation.selection }
+            : { v: 1 as const, updatedAt: Date.now(), ref: operation.selection };
+          const prepared = await withProviderTransitionLaunch({
+            sessionId, tracked, requester, agentId, lease, selection, launchResourceScope: resources,
+            signal: shutdownCancellationDomains.daemonWorkSignal,
+          }, async launch => {
+            const fromManaged = tracked.spawnOptions?.providerBindingMetadataV1?.runtimeBindingBasis?.deployment.kind === 'managedLocal';
+            const connectionId = readSessionModelSelectionProviderConnectionId(selection);
+            const catalog = connectionId ? launch.readAccountSettingsSnapshot?.()?.providerConnectionsCatalog : undefined;
+            const target = catalog?.status === 'ready' ? catalog.catalog.connections.find(row => row.id === connectionId) : undefined;
+            const toConnectedAccount = selection.v === 2 && selection.ref.source === 'connected_account';
+            // The existing warm path owns admission for an in-process change.
+            if (!fromManaged && !toConnectedAccount && (!connectionId || target?.deployment.kind === 'external')) return null;
+            // A signed start whose Account stays closed needs its person's next start.
+            if (keepsAccountContentClosed(tracked, params.externalActionAccountId) || (tracked.scopedSessionRequester && !requester)) {
+              throw createForegroundProviderError('provider_authorization_changed');
+            }
+            signal?.throwIfAborted();
+            return await prepareDaemonProviderLaunch(launch);
+          }, true);
+          if (!prepared) return answer('unchanged');
+          if (!prepared.ok) return reply.resolve(spawnRefusal(prepared.result));
+          if (operation.connectedAccountBinding
+            && !sameStrictJsonValue(operation.connectedAccountBinding, prepared.managedPurpose?.connectedAccountBinding)) {
+            return reply.resolve(refused('provider_binding_changed'));
+          }
+          signal?.throwIfAborted();
+          let accountAdmission: PreparedConnectedAccountModelRestart['accountAdmission'];
+          if (!prepared.attempt && !prepared.managedPurpose) {
+            const credentials = requester?.bootstrap.credentials ?? params.credentials;
+            const port = await resolveConnectedServiceAdmission(credentials, requester, { sessionId, signal });
+            if (!port) return reply.resolve(refused('provider_authorization_changed'));
+            const admitted = await withSessionAccountHome(requester, () => admitDaemonConnectedServices({
+              existingSessionId: sessionId,
+              options: { ...prepared.options, modelSelection: selection },
+              catalogAgentId: agentId, credentials, ownMachine: port.ownMachine,
+              api: port.api, qualifiedConnectedAccountApi: port.qualifiedConnectedAccountApi,
+              providerAccountUsageStore: port.accountUsageStore, predictiveSwitchGuard: port.predictiveSwitchGuard,
+              connectedServiceRefreshCoordinator: port.credentialRefreshService,
+              authGroupSwitchCoordinator: port.authGroupSwitchCoordinator,
+              pluginRuntimeRegistry: lease.registry, signal,
+              repairMissingMaterializationIdentity: repair =>
+                repairMissingConnectedServiceMaterializationIdentityForSpawn({ token: credentials.token, credentials, ...repair }),
+            }));
+            if (!admitted.ok) return reply.resolve(spawnRefusal(admitted.result));
+            accountAdmission = admitted.restartAdmission;
+          }
+          signal?.throwIfAborted();
+          const status = await resolveSessionRunnerStatusV2({ sessionId });
+          const state = readSessionRunnerRuntimeStateForRestartV1(status.state, { sessionId, machineId: params.machineId });
+          if ('ok' in state) return reply.resolve(refused(state.reasonCode ?? state.status));
+          const request = buildSessionRunnerProviderBindingRestartRequestV2({ runtimeState: state, runnerProcessIdentity: status.runnerProcessIdentity });
+          if ('ok' in request) return reply.resolve(refused(request.reasonCode ?? request.status));
+          const result = await handleSessionRunnerRestart(request, undefined, planned => requestSessionRunnerVersionRuntimeRefresh({
+            ...planned,
+            preparedProviderRestart: { purpose: prepared.managedPurpose, provider: prepared.preparedProvider, modelSelection: selection, accountAdmission, retain },
+            beforeSignal: signal,
+            canSignal: () => planned.tracked === tracked && (planned.canSignal?.() ?? true),
+            onSignaled: () => answer('accepted'),
+          }));
+          // Only the signal can acknowledge the choice. This settles a refusal if
+          // the refresh finished without sending one.
+          reply.resolve(refused(result.ok ? 'runner_identity_changed' : result.reasonCode ?? result.status));
+        }, tracked.requesterWorkAttributionV1 ?? tracked.spawnOptions?.requesterWorkAttributionV1, signal);
+      } finally {
+        await release();
+      }
+    };
+    void run().catch(error => {
+      const provider = ProviderErrorV1Schema.safeParse(error);
+      if (provider.success) reply.resolve(refused(provider.data.code, provider.data.failureCause));
+      else reply.reject(error);
+    });
+    return reply.promise;
+  };
+
   const onSessionStartupFailure = createOnDaemonSessionStartupFailure({
     trackedSessionsByKey: params.trackedSessionsByKey,
     spawnAwaiterByKey: params.spawnAwaiterByKey,
@@ -16651,6 +16787,7 @@ export async function startDaemonSessionControlRuntime(
           if (
             request.operation.kind === 'turn_contributions.resolve' ||
             request.operation.kind === 'model_transition.authorize' ||
+            request.operation.kind === 'model_transition.refresh' ||
             request.operation.kind === 'session.input.admit'
           ) {
             // Run contributions use the exact admission already held by the snapshot.
@@ -16693,6 +16830,12 @@ export async function startDaemonSessionControlRuntime(
                   admission,
                 },
               };
+            }
+            if (request.operation.kind === 'model_transition.refresh') {
+              if (!trackedSession || runSnapshot) {
+                return { ok: false as const, error: { code: 'provider_authorization_changed', message: 'provider_authorization_changed' } };
+              }
+              return await refreshManagedProviderModel(sessionId, trackedSession, request.operation, context.signal);
             }
             let releaseLease: (() => Promise<void>) | undefined;
             try {

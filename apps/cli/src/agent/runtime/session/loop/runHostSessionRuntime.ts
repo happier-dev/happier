@@ -4124,6 +4124,7 @@ async function runHostedSessionRuntime(
     get ownerScope() { return modelMutationScope; },
     initialActiveTarget,
     initialActiveTargetConfirmed: false,
+    requestProviderRefresh: daemonModelTransitionAuthorizer?.refresh,
     conversation: { agentId: policyAgentId, hasMessages: sessionIsNew === false
       && (currentLifecycleSession.getLastObservedMessageSeq?.() ?? 0) > 0 },
     readAcceptedTeamModelSelection: () => {
