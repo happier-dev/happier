@@ -5,6 +5,7 @@ import { resolveSqliteDatabaseFilePath } from '../sources/flavors/light/sqliteMi
 import { runCommand } from './runCommand';
 import { resolveServerWorkspaceRoot } from './prismaCli';
 import { runPrismaMigrateCli } from './prismaMigrateCli';
+import { pathToFileURL } from 'node:url';
 
 async function findBaselineMigrationDir(): Promise<string> {
     const entries = await readdir('prisma/sqlite/migrations', { withFileTypes: true });
@@ -44,7 +45,9 @@ async function main() {
     });
 }
 
-main().catch((err) => {
-    console.error(err);
-    process.exit(1);
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+    main().catch((err) => {
+        console.error(err);
+        process.exit(1);
+    });
+}

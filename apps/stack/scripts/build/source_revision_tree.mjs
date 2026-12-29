@@ -1056,12 +1056,12 @@ export async function prepareSourceTreeRuntimeComponents({ repoDir, stackBaseDir
       const provider = dbProvider ?? (serverComponent === 'happier-server-light' ? 'sqlite' : 'postgres');
       const migrate = join(serverDir, 'scripts/migrate.mjs');
       const deployScript = script => pathToFileURL(join(serverDir, `scripts/migrate.${script}.deploy.ts`)).href;
-      // The PostgreSQL and MySQL deploy scripts run only as the process entry
+      // The PostgreSQL, MySQL and PGlite deploy scripts run only as the process entry
       // (a bundle rewrites their import.meta.url); a launcher calls their export.
       await writeOwnFile(migrate, sourceLauncher(t, {
         postgres: `await (await import(${JSON.stringify(deployScript('full'))})).runPostgresMigrationDeploy();`,
         mysql: `await (await import(${JSON.stringify(deployScript('mysql'))})).runMysqlMigrationDeployMain();`,
-        pglite: `await import(${JSON.stringify(deployScript('light'))});`,
+        pglite: `await (await import(${JSON.stringify(deployScript('light'))})).runPgliteMigrationDeploy();`,
       }[provider] ?? `const { runSqliteMigrationDeploy } = await import(${JSON.stringify(deployScript('sqlite'))});
 await runSqliteMigrationDeploy({ serverRoot: ${JSON.stringify(serverDir)}, runSchemaSync: async () => {} });`));
       record = { identity, entrypoint, runtimeCommand: entrypoint, args: [], runtimeDir: serverDir, serverDir, serverComponent, dbProvider: provider,

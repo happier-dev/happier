@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { resolveMigrationDeployScript } from './migrate.deploy';
 import { execFile, spawnSync } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -9,24 +9,60 @@ import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
 const MODULE_IMPORT_TIMEOUT_MS = 60_000;
 
-describe('SQLite migration module initialization', () => {
-    it(
-        'loads the migration entry in a fresh process',
-        async () => {
-            // Import only: exercise the real migration graph without opening a database.
-            // Vitest's warmed module graph otherwise hides initialization-order failures.
-            const { stdout } = await execFileAsync(process.execPath, [
+describe('scripts that change a database or start a server', () => {
+    it.each([
+        'dev.full',
+        'dev.light',
+        'migrate.deploy',
+        'migrate.full.deploy',
+        'migrate.light.deploy',
+        'migrate.light.new',
+        'migrate.light.resolveBaseline',
+        'migrate.mysql.deploy',
+        'migrate.sqlite.deploy',
+        'pluginCollectionUsageBackfill',
+        'pluginDeclarationBackfill',
+        'sessionMessageAuthorProjectionBackfill',
+        'sessionSystemRecordBackfill',
+        'sessionSystemRecordProviderUpgradeFixture',
+        'voiceProviderConversationIdentityMysqlUpgradeContract',
+        'voiceProviderIdentityBackfill',
+    ])('importing %s in a fresh process does nothing', async (script) => {
+        // Vitest's warmed module graph would hide initialization-order failures.
+        const root = await mkdtemp(join(tmpdir(), 'happier-script-import-'));
+        const home = join(root, 'home');
+        try {
+            await mkdir(home);
+            // A script that starts anyway reaches this process boundary instead of the real package manager.
+            const pnpmBoundary = join(root, 'pnpm.cjs');
+            await writeFile(pnpmBoundary, `require('node:fs').writeFileSync(${JSON.stringify(join(home, 'started'))}, '');`);
+            const { stdout, stderr } = await execFileAsync(process.execPath, [
                 '--conditions=happier-source', '--import', 'tsx', '--input-type=module', '--eval',
-                'await import("./scripts/migrate.sqlite.deploy.ts"); console.log("MIGRATION_ENTRY_IMPORT_READY");',
+                `await import("./scripts/${script}.ts"); console.log("SCRIPT_IMPORT_READY");`,
             ], {
                 cwd: resolve(__dirname, '..'),
                 encoding: 'utf8',
                 timeout: MODULE_IMPORT_TIMEOUT_MS,
+                env: {
+                    ...process.env,
+                    HOME: home,
+                    USERPROFILE: home,
+                    HAPPIER_SERVER_LIGHT_DATA_DIR: join(home, 'server-light'),
+                    HAPPY_SERVER_LIGHT_DATA_DIR: join(home, 'server-light'),
+                    HAPPIER_SERVER_LIGHT_DB_DIR: join(home, 'server-light', 'pglite'),
+                    HAPPY_SERVER_LIGHT_DB_DIR: join(home, 'server-light', 'pglite'),
+                    HAPPIER_DB_PROVIDER: 'sqlite',
+                    DATABASE_URL: `file:${join(home, 'home.sqlite')}`,
+                    npm_execpath: pnpmBoundary,
+                },
             });
-            expect(stdout.trim()).toBe('MIGRATION_ENTRY_IMPORT_READY');
-        },
-        MODULE_IMPORT_TIMEOUT_MS + 5_000,
-    );
+            expect(stdout.trim()).toBe('SCRIPT_IMPORT_READY');
+            expect(stderr).toBe('');
+            expect(await readdir(home)).toEqual([]);
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    }, MODULE_IMPORT_TIMEOUT_MS + 5_000);
 });
 
 describe('resolveMigrationDeployScript', () => {

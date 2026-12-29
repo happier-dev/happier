@@ -9,8 +9,9 @@ import { acquirePgliteDirLock } from '../sources/storage/locks/pgliteLock';
 import { applyPostgresMigrations } from './prismaMigrations';
 import { resolveServerWorkspaceRoot } from './prismaCli';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
-async function main() {
+export async function runPgliteMigrationDeploy(): Promise<void> {
     const env: NodeJS.ProcessEnv = { ...process.env };
     const serverRoot = resolveServerWorkspaceRoot(import.meta.url);
     applyLightDefaultEnv(env);
@@ -57,7 +58,9 @@ async function main() {
     }
 }
 
-main().catch((err) => {
-    console.error(err);
-    process.exit(1);
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+    runPgliteMigrationDeploy().catch((err) => {
+        console.error(err);
+        process.exit(1);
+    });
+}

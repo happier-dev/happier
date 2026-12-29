@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 
 const { spawnMock, fileSyncMock } = vi.hoisted(() => ({
@@ -40,7 +40,7 @@ describe('migrate.light.new.ts', () => {
             name: join(tmpDir, 'happy server light.sqlite'),
         });
         originalArgv = process.argv.slice();
-        process.argv = [...originalArgv, '--name', 'add_test', '--force'];
+        process.argv = [process.execPath, resolve(__dirname, 'migrate.light.new.ts'), '--name', 'add_test', '--force'];
     });
 
     afterEach(async () => {

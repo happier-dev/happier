@@ -14,6 +14,7 @@ import {
 } from "../sources/storage/db";
 import { resolveLightSqliteDatabaseUrl } from "../sources/flavors/light/env";
 import { expandHomeDirPath } from "@happier-dev/cli-common/path";
+import { pathToFileURL } from "node:url";
 
 async function initializeDatabase(provider: DbProvider): Promise<void> {
     if (provider === "postgres") {
@@ -83,25 +84,27 @@ async function main(signal: AbortSignal): Promise<number> {
     }
 }
 
-const controller = new AbortController();
-const abort = () => controller.abort();
-process.once("SIGINT", abort);
-process.once("SIGTERM", abort);
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    process.once("SIGINT", abort);
+    process.once("SIGTERM", abort);
 
-void main(controller.signal).then(
-    (exitCode) => {
-        process.exitCode = exitCode;
-    },
-    () => {
-        process.stderr.write(`${JSON.stringify({
-            exitCode: 1,
-            outcome: "failed",
-            reason: "operator_setup_failed",
-            operatorAction: "Check the command arguments and database provider/connection configuration; keep Phase B blocked.",
-        })}\n`);
-        process.exitCode = 1;
-    },
-).finally(() => {
-    process.removeListener("SIGINT", abort);
-    process.removeListener("SIGTERM", abort);
-});
+    void main(controller.signal).then(
+        (exitCode) => {
+            process.exitCode = exitCode;
+        },
+        () => {
+            process.stderr.write(`${JSON.stringify({
+                exitCode: 1,
+                outcome: "failed",
+                reason: "operator_setup_failed",
+                operatorAction: "Check the command arguments and database provider/connection configuration; keep Phase B blocked.",
+            })}\n`);
+            process.exitCode = 1;
+        },
+    ).finally(() => {
+        process.removeListener("SIGINT", abort);
+        process.removeListener("SIGTERM", abort);
+    });
+}
