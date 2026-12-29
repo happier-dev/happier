@@ -92,9 +92,22 @@ const SCENES = [
   ...(ALPHA_MODE ? [] : [{ name: 'start', id: 'get-started', html: start }]),
 ];
 
+/** A scene's larger drawings come with its module when it is near (mount.js): the page keeps each one's place, all words and every
+ *  button, and a phone doesn't load forty drawings before the first screen. */
+export function light(html) {
+  let out = '', from = 0, depth = 0, open; // `open`: the outermost <svg> we are in
+  for (const tag of html.matchAll(/<svg\b[^>]*>|<\/svg>/g)) {
+    if (tag[0] !== '</svg>') { if (!depth++) open = tag; continue; }
+    const start = open.index + open[0].length;
+    if (--depth || !open[0].includes('aria-hidden="true"') || tag.index - start < 300) continue;
+    out += html.slice(from, start); from = tag.index;
+  }
+  return out + html.slice(from);
+}
+
 const anchors = (ids = []) => ids.map((id) => `<span class="sc__at" id="${id}"></span>`).join('');
 const sectionHTML = ({ name, id, was, html, more }) => (name === 'map'
   ? `<section class="map" id="${id}" aria-labelledby="${id}-h">${anchors(was)}<div class="page">${homeTreeHTML()}<p class="sc__more map__more">${link('/features', 'Browse all features')} ${link('/use-cases', 'See what people do with it')}</p></div></section>`
-  : `<section class="sc sc--${name}" id="${id}" data-scene="${name}" aria-labelledby="${id}-h">${anchors(was)}${html({ id, more })}</section>`);
+  : `<section class="sc sc--${name}" id="${id}" data-scene="${name}" aria-labelledby="${id}-h">${anchors(was)}${light(html({ id, more }))}</section>`);
 
 export const scenesHTML = () => `<div class="scenes">${SCENES.map(sectionHTML).join('\n')}\n${faqHTML()}</div>`;

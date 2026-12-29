@@ -4,6 +4,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { HTML } from '../pages/html/home';
+import { draw } from './mount.js';
 import { FEATURE_GROUPS } from '../navigation';
 
 const page = new DOMParser().parseFromString(HTML, 'text/html');
@@ -29,6 +30,17 @@ describe('Home', () => {
     it('offers no install while nobody can install 0.3', () => {
         expect(page.body.textContent).not.toMatch(/happier\.dev\/install|install \| bash/);
         expect(page.getElementById('dusk')?.textContent).toContain('Join 0.3 Alpha');
+    });
+
+    it('gets every drawing it left out back when a scene comes near', async () => {
+        const whole = (svg: Element) => svg.innerHTML.length;
+        for (const section of scenes.filter((s): s is HTMLElement => s instanceof HTMLElement && s.dataset.scene !== undefined)) {
+            const { html } = await (import(`./scenes/${section.dataset.scene}.js`) as Promise<unknown> as Promise<{ html: (words: { id: string; more: string }) => string }>);
+            const near = section.cloneNode(true) as HTMLElement, full = document.createElement('div');
+            full.innerHTML = html({ id: section.id, more: '' });
+            draw(near, html);
+            expect([...near.querySelectorAll('svg')].map(whole), section.id).toEqual([...full.querySelectorAll('svg')].map(whole));
+        }
     });
 
     it('starts each scene from a module of its own', () => {
