@@ -6,7 +6,7 @@ import type { RightSidebarPluginTabRuntimeAdmission } from '@/components/appShel
 import type { ResolveRightSidebarTabsInput } from '@/components/appShell/rightSidebar/rightSidebarTabRegistry';
 import type { PluginUiSurfacePlacementProjection } from '@/sync/domains/plugins/ui/projection';
 import { type NavigationPlacement, type NavigationPlacementPreferences } from '@/sync/domains/settings/navigationPlacement';
-import { resolveDetailPhoneBarFit, resolveDetailPhonePlacement } from '@/components/navigation/mobile/chrome/bars/detailPhoneNavigationProjection';
+import { resolveDetailPhoneBarFit, resolveDetailPhonePlacement, type PhoneBarNames } from '@/components/navigation/mobile/chrome/bars/detailPhoneNavigationProjection';
 
 export { SESSION_COCKPIT_DEFAULT_BAR_SURFACE_IDS } from '@/sync/domains/settings/navigationPlacement';
 
@@ -142,6 +142,8 @@ export function resolveSessionCockpitMobileTabVisibility(input: Readonly<{
     preferences: NavigationPlacementPreferences | null | undefined;
     /** How many 1-slot tabs the floating bar holds at this width (`resolveFloatingTabBarSlotCount`). */
     slotCount: number;
+    /** The bar's measured names, when it shows them. */
+    names?: PhoneBarNames | null;
     /** "Always swipe between sessions" is on (and the sideways swipe with it). */
     alwaysSwipe: boolean;
     pageTabs?: 'bottom' | 'top';
@@ -158,6 +160,6 @@ export function resolveSessionCockpitMobileTabVisibility(input: Readonly<{
     overflow: readonly SessionCockpitMobileCatalogEntry[];
 }> {
     const placement = resolveDetailPhonePlacement(resolveSessionCockpitPhoneItems(input.catalog), input.preferences ?? undefined, input.pageTabs ?? 'bottom');
-    const fit = resolveDetailPhoneBarFit(placement, input.slotCount, input.alwaysSwipe ? 'more' : 'scroll', { activeId: input.activeSurface });
+    const fit = resolveDetailPhoneBarFit(placement, input.slotCount, input.alwaysSwipe ? 'more' : 'scroll', { activeId: input.activeSurface, names: input.names });
     return { mode: fit.mode, top: placement.topPages, visible: fit.shown, held: fit.held, overflow: placement.placements.overflow };
 }

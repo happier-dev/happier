@@ -83,10 +83,9 @@ export const MainAppTabBar = React.memo((props: MainAppTabBarProps) => {
     const slots = definitions.length + destinations.length + (visitor ? 1 : 0) + (hasMore ? 1 : 0);
     // The "+" keeps its square and only its centring mirror gives way, so the items have the rest. Icons squeeze to
     // the touch target before the bar scrolls: six icons at 390 pt get 49 of their 50 pt rather than a track that
-    // clips one (DESIGN-ACCEPT-OWNED-1202 D2). Labelled tabs keep their width.
-    const fitWidth = baseMetrics.showLabels ? baseMetrics.tabMinWidth
-        : Math.min(baseMetrics.tabMinWidth, resolveHappierMinimumInteractiveTargetSize(Platform.OS));
-    const scrolls = slots > resolveFloatingTabBarSlotCount({
+    // clips one (DESIGN-ACCEPT-OWNED-1202 D2). With names on, the bar measures the names instead (`useNamedTabFit`).
+    const fitWidth = Math.min(baseMetrics.tabMinWidth, resolveHappierMinimumInteractiveTargetSize(Platform.OS));
+    const scrolls = !baseMetrics.showLabels && slots > resolveFloatingTabBarSlotCount({
         windowWidth, maxWidth: layout.maxWidth, tabMinWidth: fitWidth, accessorySize,
     });
     // Fitting icons share what the "+" and its mirror leave; scrolling tabs keep their own width.

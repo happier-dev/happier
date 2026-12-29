@@ -73,6 +73,7 @@ function SessionCockpitTabBarPreview(props: Readonly<{
     preferences: NavigationPlacementPreferences;
     activeSurface: SessionMobileSurface;
     slotCount: number;
+    names: DetailPhonePreviewMetrics['names'];
     alwaysSwipe: boolean;
     metrics: TabBarMetrics;
 }>) {
@@ -233,7 +234,7 @@ export function useSessionCockpitBarPresentation(props: SessionCockpitTabBarProp
         };
     }), [catalog, collaborationTarget, tabForEntry]);
     const placement = useDetailPhonePlacement(phoneItems, 'sessionTabBar', 'session');
-    const customize = ({ metrics, slotCount }: DetailPhonePreviewMetrics) => {
+    const customize = ({ metrics, slotCount, names }: DetailPhonePreviewMetrics) => {
         const previewTabs = catalog.map(tabForEntry).map(tab => tab.id === 'chat'
             ? { ...tab, icon: { render: ({ size, tintColor }: Readonly<{ size: number; tintColor: string }>) =>
                 <AgentIcon agentId={hasBundledAgent ? agentId : null} size={size} color={tintColor} /> } }
@@ -246,7 +247,7 @@ export function useSessionCockpitBarPresentation(props: SessionCockpitTabBarProp
             phoneCatalog: catalog,
             phonePageTabs: true,
             renderPhonePreview: (next: NavigationPlacementPreferences) => <SessionCockpitTabBarPreview
-                catalog={catalog} tabs={previewTabs} preferences={next} metrics={metrics}
+                catalog={catalog} tabs={previewTabs} preferences={next} metrics={metrics} names={names}
                 activeSurface={props.activeSurface} slotCount={slotCount ?? Number.POSITIVE_INFINITY} alwaysSwipe={alwaysSwipe} />,
         } as const;
         if (props.onCustomize) props.onCustomize(resolveSessionNavigationCustomizerProps(customization));
@@ -263,7 +264,7 @@ export function useSessionCockpitBarPresentation(props: SessionCockpitTabBarProp
     const tabs = React.useMemo(() => presentation.shown.map(tabForEntry), [presentation.shown, tabForEntry]);
     return { catalog, tabForEntry, visibility, tabs, menu: presentation.menu,
         pageTabs: placement.pageTabs, barScrolls, pendingNavigationAddress, openMore: presentation.openMore,
-        onTabLongPress: presentation.onTabLongPress };
+        onNamesMeasure: presentation.onNamesMeasure, onTabLongPress: presentation.onTabLongPress };
 }
 
 /**
@@ -289,7 +290,7 @@ function SessionPhoneTopPageStrip(props: React.ComponentProps<typeof SessionPhon
 export const SessionCockpitTabBar = React.memo((props: SessionCockpitTabBarProps) => {
     // The waiting pill is narrower than one tab: while it shows, the tabs have one slot less.
     const [waitingPillShown, setWaitingPillShown] = React.useState(false);
-    const { tabs, menu, barScrolls, pendingNavigationAddress, onTabLongPress } = useSessionCockpitBarPresentation(props, false, waitingPillShown ? 1 : 0);
+    const { tabs, menu, barScrolls, pendingNavigationAddress, onNamesMeasure, onTabLongPress } = useSessionCockpitBarPresentation(props, false, waitingPillShown ? 1 : 0);
     // The band's actions are built HERE because a tab is the only element in the band a screen
     // reader can focus, and an action only reaches the rotor through the element that owns it.
     // They are the switcher's non-gesture path: step either way, or open it for tapping.
@@ -318,6 +319,7 @@ export const SessionCockpitTabBar = React.memo((props: SessionCockpitTabBarProps
             tabs={tabs}
             tabTestIdPrefix="session-cockpit-tab-"
             layout={barScrolls ? 'scroll' : 'fit'}
+            onNamesMeasure={onNamesMeasure}
             onSurfacePress={props.onSurfacePress}
             onTabLongPress={holdOwnedBySwitcher ? undefined : onTabLongPress}
             bandAccessibilityActions={bandAccessibilityActions}

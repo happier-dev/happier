@@ -49,6 +49,7 @@ const surfacePlacementsState: { value: NonNullable<LocalSettings['navigationSurf
 // The bar's width decides what fits; 800 is wide enough for everything, 390 is an iPhone.
 const windowState = vi.hoisted(() => ({ width: 800 }));
 const swipeSettingsState = vi.hoisted(() => ({ always: false, swipe: true }));
+const labelSettingsState = vi.hoisted(() => ({ show: true }));
 const reachableMachineState = vi.hoisted(() => ({
     target: null as { machineId: string; basePath: string } | null,
 }));
@@ -107,7 +108,7 @@ async function seedCockpitState(element: React.ReactNode) {
     const route = readSessionRoute(element);
     storage.setState({ settings: { ...storage.getState().settings,
         tabBarGitBadgeMode: badgeSettingsState.gitBadgeMode, tabBarOpenTabsBadgeEnabled: badgeSettingsState.openTabs,
-        tabBarShowLabels: true, tabBarSize: 'regular',
+        tabBarShowLabels: labelSettingsState.show, tabBarSize: 'regular',
         sessionCockpitSwipeAlwaysSessionsEnabled: swipeSettingsState.always,
         sessionCockpitSwipeNavigationEnabled: swipeSettingsState.swipe,
     }, isDataReady: true });
@@ -220,6 +221,7 @@ describe('cockpit tab bars', () => {
         windowState.width = 800;
         swipeSettingsState.always = false;
         swipeSettingsState.swipe = true;
+        labelSettingsState.show = true;
         reachableMachineState.target = null;
         fixtureSessionServerId = undefined;
         collaborationAdmissionState.state = 'unavailable';
@@ -939,6 +941,8 @@ describe('cockpit tab bars', () => {
     });
 
     it('puts Chat and the default tools on the bar and lists the rest, pinnable, in the shared More', async () => {
+        // Icon bar: with names on, only the measured names say what fits (phoneBarLabels.webLayout.real).
+        labelSettingsState.show = false;
         const { SessionCockpitTabBar } = await import('./SessionCockpitTabBar');
         windowState.width = 390;
 
@@ -992,6 +996,8 @@ describe('cockpit tab bars', () => {
     });
 
     it('scrolls a bar of more tools than fit, and hands the horizontal axis to it', async () => {
+        // Icon bar: with names on, only the measured names say what fits (phoneBarLabels.webLayout.real).
+        labelSettingsState.show = false;
         const { SessionCockpitTabBar } = await import('./SessionCockpitTabBar');
         const { useCockpitBarScrolls } = await import('./cockpitBarScrollState');
         const observed: boolean[] = [];
@@ -1031,6 +1037,8 @@ describe('cockpit tab bars', () => {
 
     // Owner 11-10: More is never replaced; the tool opened from it rides the bar just before More while open.
     it('makes room for the waiting pill: a bar the pill would overfill scrolls while it shows, and rests again after', async () => {
+        // Icon bar: with names on, only the measured names say what fits (phoneBarLabels.webLayout.real).
+        labelSettingsState.show = false;
         windowState.width = 390;
         const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
         // Chat, five tools and More fill a 390 px bar exactly.
@@ -1372,6 +1380,8 @@ it('projects addressed Discussion phone choices without reading shared desktop c
 // One bar rule (owner 11-06): Bar items that do not fit scroll; nothing moves to More on its own, and
 // items placed in More stay there. Every detail bar takes it from the shared presentation.
 it('scrolls a Project bar whose pinned pages do not fit, and keeps More to what was placed there', async () => {
+    // Icon bar: with names on, only the measured names say what fits (phoneBarLabels.webLayout.real).
+    labelSettingsState.show = false;
     const { ProjectCockpitTabBar } = await import('./ProjectCockpitTabBar');
     const { useCockpitBarScrolls } = await import('./cockpitBarScrollState');
     const observed: boolean[] = [];

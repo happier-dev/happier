@@ -12,6 +12,7 @@ import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { installWebLayoutBridge, measureWebLayout, type WebLayoutMeasurement, type WebLayoutRect } from '@/dev/testkit/render/measureWebLayout';
 import { getStorage } from '@/sync/domains/state/storage';
 import { CockpitTabBar, CockpitTabBarActionView, type CockpitTabBarTabDefinition } from './CockpitTabBar';
+import { useDetailPhoneBarPresentation, useDetailPhonePlacement } from './detailPhoneNavigation';
 import { MainAppTabBar } from './MainAppTabBar';
 
 vi.mock('react-native', async () => vi.importActual('react-native-web'));
@@ -28,10 +29,6 @@ const shots = process.env.HAPPIER_WEB_LAYOUT_SHOTS;
 const GERMAN_MAIN = [
     ['sessions', 'Meine Arbeit', 'chats-circle'], ['projects', 'Projekte', 'folder'], ['inbox', 'Posteingang', 'tray'],
     ['workflows', 'Workflows', 'tree-structure'], ['settings', 'Einstellungen', 'gear'],
-] as const;
-const GERMAN_DETAIL = [
-    ['chat', 'Unterhaltung', 'chats-circle'], ['files', 'Dateien', 'folder'], ['git', 'Änderungen', 'tree-structure'],
-    ['terminal', 'Terminal', 'terminal'], ['browser', 'Vorschau', 'globe'],
 ] as const;
 const tabsOf = (names: readonly (readonly [string, string, string])[]) => names.map(([id, label, icon]) =>
     ({ id, label, icon, accessibilityLabel: label })) as unknown as readonly CockpitTabBarTabDefinition<string>[];
@@ -67,7 +64,21 @@ async function measureBar(bar: React.ReactElement, width: number, name: string, 
             <View style={{ width, height: 160, position: 'relative' }}>{bar}</View>
         </InboxSummaryProvider></InjectedAuthProvider>,
     ));
-    return measureWebLayout(host, {
+    return measureHost(width, name, labels);
+}
+
+/** The same bar, still mounted, after the person went somewhere else. */
+async function remeasureBar(bar: React.ReactElement, width: number, name: string, labels: readonly string[]) {
+    await act(async () => root!.render(
+        <InjectedAuthProvider credentials={null}><InboxSummaryProvider>
+            <View style={{ width, height: 160, position: 'relative' }}>{bar}</View>
+        </InboxSummaryProvider></InjectedAuthProvider>,
+    ));
+    return measureHost(width, name, labels);
+}
+
+async function measureHost(width: number, name: string, labels: readonly string[]) {
+    return measureWebLayout(host!, {
         viewport: { width, height: 160 }, texts: labels, settle: (replay) => act(async () => {
             await replay();
             // A browser tells a scroller that it moved; jsdom only stores the offset, and the track's edge fade would stand at its start.
@@ -116,22 +127,6 @@ it.each([430, 390, 360])('keeps every labelled phone tab off More and the "+", e
     expect(lines(layout.textRects('Mehr'))).toBe(1);
 });
 
-it.each([390, 360])("keeps a detail page's labelled tabs off its More, each name on one line (%i)", async (width) => {
-    const labels = [...GERMAN_DETAIL.map(([, label]) => label), 'Mehr'];
-    const layout = await measureBar(
-        <CockpitTabBar activeSurface="chat" barTestId="detail-bar" tabs={tabsOf(GERMAN_DETAIL)} tabTestIdPrefix="detail-tab-" layout="fit"
-            opaqueBand={false} onSurfacePress={() => {}} metrics={resolveTabBarMetrics('regular', true)} trailing={more} />,
-        width, 'detail', labels);
-    const targets = [...GERMAN_DETAIL.map(([id]) => `detail-tab-${id}`), 'more'];
-    const rects = targets.map((id) => layout.rect(id));
-    for (const [index, rect] of rects.entries()) {
-        expect(rect.receivesPointer, targets[index]).toBe(true);
-        expect(rect.right, targets[index]).toBeLessThanOrEqual(width);
-        for (const other of rects.slice(index + 1)) expect(overlap(rect, other), targets[index]).toBe(false);
-    }
-    expectNames(layout, labels);
-});
-
 const ENGLISH_MAIN = [
     ['sessions', 'My work', 'chats-circle'], ['projects', 'Projects', 'folder'], ['inbox', 'Inbox', 'tray'],
     ['workflows', 'Workflows', 'tree-structure'], ['settings', 'Settings', 'gear'],
@@ -153,48 +148,92 @@ function setTextScale(scale: number) {
     document.head.append(sheet);
 }
 
-// Live App, German, 390 px, last tab open: the names' unshortened text measured wider than their tabs (Posteingang by
-// 16 px, Custom ACP Agent by 18 px). What a person reads is the name's own box: it ends in "…" inside its tab.
-it.each([430, 390, 360].flatMap((width) => LANGUAGES.flatMap(([language, main, session, moreName]) =>
-    [1, 1.7].flatMap((text) => (['main', 'fit', 'scroll'] as const).map((bar) => ({ width, language, main, session, moreName, text, bar }))),
-)))('shortens a name inside its own tab ($bar, $language, $width px, text × $text)', async ({ width, language, main, session, moreName, text, bar }) => {
-    const names = bar === 'main' ? main : session;
-    const prefix = bar === 'main' ? 'tabbar-tab-' : 'detail-tab-';
-    const barId = bar === 'main' ? 'main-app-tabbar' : 'detail-bar';
-    const moreTab = <CockpitTabBarActionView testID="more" label={moreName} icon="dots-three" onPress={() => {}} metrics={resolveTabBarMetrics('regular', true)} />;
-    if (text !== 1) setTextScale(text);
-    const active = bar === 'main' ? 'settings' : 'chat';
-    const layout = await measureBar(bar === 'main'
-        ? <MainAppTabBar activeTab="sessions" selectedDestinationId="settings" onTabPress={() => {}} trailingAccessory={plus} more={() => moreTab}
-            destinations={{ tabs: tabsOf(names), mainTabKeys: [], onPress: () => {} }} />
-        : <CockpitTabBar activeSurface={active} barTestId={barId} tabs={tabsOf(names)} tabTestIdPrefix={prefix} layout={bar}
-            opaqueBand={false} onSurfacePress={() => {}} metrics={resolveTabBarMetrics('regular', true)} trailing={moreTab} />,
-    width, `${bar}-${language}-${text}`, [...names.map(([, label]) => label), moreName]);
+/** What a person sees of the bar: the first tab beside the track, the track's own window, and More. */
+function readBar(layout: WebLayoutMeasurement, barId: string, prefix: string, names: TabNames, active: string) {
+    const track = layout.rect(`${barId}:track`);
+    const tabs = names.map(([id, label]) => ({ id, label, rect: layout.rect(`${prefix}${id}`) }));
+    const beside = tabs[0]!.rect.right <= track.left + 0.5;
+    return { track, tabs, beside, slides: layout.rects.has(`${barId}:track-end`), open: tabs.find((tab) => tab.id === active)! };
+}
+
+/** The owner's rule of 12-29: every name whole, the open tab wholly in view, and a cut tab where more follows. */
+function expectWholeNames(layout: WebLayoutMeasurement, barId: string, prefix: string, names: TabNames, active: string, moreName: string, width: number) {
     const more = layout.rect('more');
-    const open = layout.rect(`${prefix}${active}`);
-    // A scrolling bar draws its track only between the first tab and the track's end.
-    const trackEnd = layout.rects.get(`${barId}:track-end`)?.[0]?.left;
-    const trackStart = layout.rect(`${prefix}${names[0]![0]}`).right;
-    let previous: Readonly<{ label: string; right: number }> | null = null;
-    for (const [index, [id, label]] of [...names.map(([id, label]) => [`${prefix}${id}`, label] as const), ['more', moreName] as const].entries()) {
+    for (const { label, rect } of [...names.map(([id, label]) => ({ label, rect: layout.rect(`${prefix}${id}`) })), { label: moreName, rect: more }]) {
         const name = layout.textRects(label)[0]!;
-        const tab = layout.rect(id);
         expect(lines([name]), label).toBe(1);
-        expect(name.left, `${label} starts in its tab`).toBeGreaterThanOrEqual(tab.left);
-        expect(name.right, `${label} ends in its tab`).toBeLessThanOrEqual(tab.right);
-        const element = Array.from(host!.querySelectorAll<HTMLElement>('*')).find((node) => node.childElementCount === 0 && node.textContent === label)!;
-        expect(getComputedStyle(element).textOverflow, label).toBe('ellipsis');
-        const inTrack = trackEnd !== undefined && index > 0 && index < names.length;
-        const left = inTrack ? Math.max(name.left, trackStart) : name.left;
-        const right = inTrack ? Math.min(name.right, trackEnd) : name.right;
-        if (right <= left) continue;
-        if (previous) expect(left, `${previous.label} into ${label}`).toBeGreaterThanOrEqual(previous.right);
-        previous = { label, right };
+        expect(name.scrollWidth!, `${label} is whole`).toBeLessThanOrEqual(name.clientWidth!);
+        expect(name.left, `${label} starts in its tab`).toBeGreaterThanOrEqual(rect.left);
+        expect(name.right, `${label} ends in its tab`).toBeLessThanOrEqual(rect.right + 0.5);
+        expect(rect.width, `${label} takes a finger`).toBeGreaterThanOrEqual(44);
     }
-    // The open tab stands whole on the bar, clear of More, and takes its touch; More stays on the screen.
-    expect(open.receivesPointer).toBe(true);
-    expect(open.left).toBeGreaterThanOrEqual(0);
-    expect(open.right).toBeLessThanOrEqual(more.left);
+    const { track, tabs, beside, slides, open } = readBar(layout, barId, prefix, names, active);
+    // The first tab stands beside the track; what slid under it is not drawn there.
+    const inTrack = tabs.slice(beside ? 1 : 0);
+    for (const [index, tab] of inTrack.slice(1).entries()) expect(overlap(inTrack[index]!.rect, tab.rect), `tab ${index} over ${index + 1}`).toBe(false);
+    expect(open.rect.receivesPointer).toBe(true);
+    if (!(beside && open.id === tabs[0]!.id)) {
+        expect(open.rect.left, `${open.label} is not cut at the start`).toBeGreaterThanOrEqual(track.left - 1);
+        expect(open.rect.right, `${open.label} is not cut at the end`).toBeLessThanOrEqual(track.right + 1);
+    }
+    expect(more.left).toBeGreaterThanOrEqual(track.right - 0.5);
     expect(more.right).toBeLessThanOrEqual(width);
     expect(more.receivesPointer).toBe(true);
+    const seen = (rect: WebLayoutRect) => Math.min(rect.right, track.right) - Math.max(rect.left, track.left);
+    const cut = inTrack.filter(({ rect }) => rect.right > track.right + 4 || rect.left < track.left - 4);
+    expect(slides).toBe(cut.length > 0);
+    // Never a bar that looks finished while more follows: a tab is cut, showing and hiding enough to read as cut.
+    if (slides) expect(cut.some(({ rect }) => seen(rect) >= 16 && rect.width - seen(rect) >= 16), 'a cut tab shows that more follows').toBe(true);
+}
+
+// Owner, 12-29 (proposal 1): names switched on are there to be read, so none ends in "…". What doesn't fit slides.
+it.each([430, 390, 360].flatMap((width) => LANGUAGES.flatMap(([language, main, session, moreName]) =>
+    [1, 1.7].flatMap((text) => ([['main', 'sessions'], ['main', 'inbox'], ['main', 'settings'], ['session', 'chat'], ['session', 'companion'], ['session', 'terminal']] as const)
+        .map(([bar, active]) => ({ width, language, main, session, moreName, text, bar, active }))),
+)))('keeps every name whole and the open tab in view ($bar, $active open, $language, $width px, text × $text)', async ({ width, language, main, session, moreName, text, bar, active }) => {
+    const names = bar === 'main' ? main : session;
+    const prefix = bar === 'main' ? 'tabbar-tab-' : 'detail-tab-';
+    const moreTab = <CockpitTabBarActionView testID="more" label={moreName} icon="dots-three" onPress={() => {}} metrics={resolveTabBarMetrics('regular', true)} />;
+    if (text !== 1) setTextScale(text);
+    const layout = await measureBar(bar === 'main'
+        ? <MainAppTabBar activeTab="sessions" selectedDestinationId={active} onTabPress={() => {}} trailingAccessory={plus} more={() => moreTab}
+            destinations={{ tabs: tabsOf(names), mainTabKeys: [], onPress: () => {} }} />
+        : <CockpitTabBar activeSurface={active} barTestId="detail-bar" tabs={tabsOf(names)} tabTestIdPrefix={prefix}
+            opaqueBand={false} onSurfacePress={() => {}} metrics={resolveTabBarMetrics('regular', true)} trailing={moreTab} />,
+    width, `${bar}-${active}-${language}-${text}`, [...names.map(([, label]) => label), moreName]);
+    expectWholeNames(layout, bar === 'main' ? 'main-app-tabbar' : 'detail-bar', prefix, names, active, moreName, width);
+});
+
+it('brings a tab opened from More, by a link or by Back into view on a bar that already stands', async () => {
+    const session = sessionTabs('Dateien', 'Begleiter');
+    const visitor = [...session, ['browser', 'Vorschau', 'globe']] as const;
+    const bar = (names: TabNames, active: string) => <CockpitTabBar activeSurface={active} barTestId="detail-bar" tabs={tabsOf(names)} tabTestIdPrefix="detail-tab-"
+        opaqueBand={false} onSurfacePress={() => {}} metrics={resolveTabBarMetrics('regular', true)} trailing={more} />;
+    const labels = [...visitor.map(([, label]) => label), 'Mehr'];
+    for (const [names, active] of [[session, 'chat'], [visitor, 'browser'], [session, 'files'], [session, 'terminal'], [session, 'git'], [session, 'chat']] as const) {
+        const layout = host === null
+            ? await measureBar(bar(names, active), 360, `walk-${active}`, labels)
+            : await remeasureBar(bar(names, active), 360, `walk-${active}`, labels);
+        expectWholeNames(layout, 'detail-bar', 'detail-tab-', names, active, 'Mehr', 360);
+    }
+});
+
+// "Always swipe between sessions" keeps the sideways axis for the swipe: there the names that don't fit wait in More.
+it.each([390, 360])('holds in More what the whole names leave no room for, and never slides, when the swipe owns the axis (%i)', async (width) => {
+    const names = sessionTabs('Dateien', 'Begleiter');
+    const items = names.map(([id, title, icon]) => ({ id, title, icon: icon as 'folder', navigation: { kind: 'companion' as const }, phonePlacement: 'bar' as const }));
+    let held: readonly string[] = [];
+    const Bar = ({ active }: Readonly<{ active: string }>) => {
+        const placement = useDetailPhonePlacement(items, 'sessionTabBar', 'session');
+        const bar = useDetailPhoneBarPresentation({ items, placement, address: 'sessionTabBar', pageKind: 'session', activeId: active, select: () => {},
+            overflowBehavior: 'more', native: false, onCustomize: () => {} });
+        held = bar.held.map((item) => item.id);
+        return <CockpitTabBar activeSurface={active} barTestId="detail-bar" tabs={tabsOf(names.filter(([id]) => bar.shown.some((item) => item.id === id)))}
+            tabTestIdPrefix="detail-tab-" layout={bar.layout} onNamesMeasure={bar.onNamesMeasure} opaqueBand={false} onSurfacePress={() => {}} trailing={more} />;
+    };
+    const layout = await measureBar(<Bar active="chat" />, width, 'held', [...names.map(([, label]) => label), 'Mehr']);
+    expect(held.length).toBeGreaterThan(0);
+    const shown = names.filter(([id]) => !held.includes(id));
+    expectWholeNames(layout, 'detail-bar', 'detail-tab-', shown, 'chat', 'Mehr', width);
+    expect(layout.rects.has('detail-bar:track-end')).toBe(false);
 });
