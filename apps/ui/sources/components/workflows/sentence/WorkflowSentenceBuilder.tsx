@@ -4,7 +4,7 @@ import { useRouter } from 'expo-router';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
-import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
+import type { WorkflowBlock, WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useActionFieldOptionsForMachine } from '@/components/sessions/actions/useSessionActionFieldOptions';
 import {
@@ -22,7 +22,7 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { getStorage, useServerScopedMachine } from '@/sync/domains/state/storage';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
-import { readWorkflowApprovalProfileId, readWorkflowBlockShape } from '@/sync/domains/workflows/workflowAuthoring';
+import { firstBlockingWorkflowIssue, readWorkflowApprovalProfileId, readWorkflowBlockShape, toWorkflowRunDefinition } from '@/sync/domains/workflows/workflowAuthoring';
 import { EMPTY_WORKFLOW_EDITOR_VIEW_STATE, selectWorkflowBlock, setWorkflowInspectorGroupExpanded } from '@/sync/domains/workflows/workflowEditorDraft';
 import { isWorkflowTriggerProject, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -40,9 +40,13 @@ import { useWorkflowSessionBinding } from '../editor/useWorkflowSessionBinding';
 import { WorkflowBlockListEditor } from '../editor/WorkflowBlockListEditor';
 import { WorkflowEventValueContext } from '../editor/WorkflowEventValueContext';
 import { WorkflowInspector } from '../editor/WorkflowInspector';
-import { WorkflowStepIoOverlay } from '../editor/stepIo/WorkflowStepIoOverlay';
+import { WorkflowStepIoOverlay, type WorkflowTestStepRequest, type WorkflowTestStepSource } from '../editor/stepIo/WorkflowStepIoOverlay';
 import { workflowStepIoEditorTab } from '../editor/stepIo/WorkflowStepIoBlockTab';
-import { useWorkflowRunInvocationHistory } from '../run/useWorkflowRunInvocationHistory';
+import { draftForWorkflowTestStep } from '../editor/stepIo/workflowStepOccurrence';
+import { formatWorkflowIssueText } from '../editor/workflowIssueText';
+import { useWorkflowEditorRun } from '../editor/useWorkflowEditorRun';
+import { useWorkflowComposerStart } from '../run/useWorkflowComposerStart';
+import { useWorkflowRunComposerModal } from '../run/useWorkflowRunComposerModal';
 import { useWorkflowEditorSelector } from '../editor/workflowEditorDraftStore';
 import { renderWorkflowCardFieldRow } from '../editor/workflowCardFieldRow';
 import { WorkflowDocumentGridContext } from '../editor/workflowEditorStyles';
@@ -150,7 +154,20 @@ function WorkflowSentenceBuilderBody(
     setView(current => selectWorkflowBlock(current, blockId));
     setStepOptions({ blockId, anchorRef });
   }, []);
-  const runHistory = useWorkflowRunInvocationHistory(null, lifetime);
+  const [testRun, setTestRun] = React.useState<Readonly<{
+    runId: string;
+    definition: WorkflowDefinitionV1;
+    source: WorkflowTestStepSource;
+  }> | null>(null);
+  const inspected = useWorkflowEditorRun(stepOptions === null ? null : testRun?.runId ?? null, lifetime);
+  const startTest = useWorkflowComposerStart({
+    project, accountLifetime: lifetime,
+    onStarted: (result, _serverId, definition, source) => {
+      if (source !== undefined) setTestRun({ runId: result.run.id, definition, source });
+    },
+  });
+  useWorkflowRunComposerModal({ open: startTest.composerProps !== null, props: startTest.composerProps,
+    accountLifetime: lifetime, anchorRef: stepOptions?.anchorRef });
   const selectSentenceBlock = React.useCallback((blockId: string | null) => {
     setStepOptions(null);
     setView(current => selectWorkflowBlock(current, blockId));
@@ -231,6 +248,14 @@ function WorkflowSentenceBuilderBody(
     stagedAttachments: composerCustody.readStagedAttachments(),
     authoringFacts: host.authoringFacts,
     triggerEvents: triggers.triggerEvents,
+  });
+  const onTestStep = useEventCallback((request: WorkflowTestStepRequest) => {
+    const draft = draftForWorkflowTestStep(readDraft(), request);
+    const validation = readValidation(draft);
+    const issue = firstBlockingWorkflowIssue(validation);
+    if (issue !== null) announceWorkflowCommandRefused(formatWorkflowIssueText(issue, draft));
+    if (!validation.valid || validation.normalizedDefinition === undefined) return;
+    startTest.startStep({ name: draft.name, description: '', definition: toWorkflowRunDefinition(validation.normalizedDefinition) }, request);
   });
   const validation = readValidation(readDraft());
   const close = props.onRequestClose;
@@ -454,15 +479,19 @@ function WorkflowSentenceBuilderBody(
                 draft={readDraft()}
               />}
               valueContext={eventValueContext}
-              runId={null}
+              runId={testRun?.runId ?? null}
               runChoices={NO_INPUTS}
               onSelectRun={noRunSelection}
-              runDefinition={null}
-              runHistory={runHistory}
+              runDefinition={inspected.detail?.definition ?? testRun?.definition ?? null}
+              runDetail={inspected.detail}
+              runHistory={inspected.history}
               runLifetime={lifetime}
               debugCut={null}
               canSeedRun={false}
-              pinScope={null}
+              pinScope={{ scope: lifetime.scope, workflowId: readDraft().draftId }}
+              {...(project === null ? {} : { onTestStep })}
+              testStepPending={startTest.composerProps !== null}
+              testStepSource={testRun?.source}
               onClose={closeStepOptions}
               testIDPrefix={TEST_ID}
             />

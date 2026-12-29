@@ -61,6 +61,7 @@ export function withWorkflowStartVisibility(
     visibleTeamId: string | undefined,
 ): WorkflowRunStartRequestV1['source'] {
     return source.kind === 'catalog' || source.kind === 'repo' || visibleTeamId === undefined
+        || (source.kind === 'inline' && source.testStep !== undefined)
         ? source : { ...source, visibleTeamId };
 }
 

@@ -569,6 +569,7 @@ export type WorkflowEditorBodyProps = Readonly<{
     /** This workflow's saved reference, which a Run a workflow step cannot call. */
     currentWorkflowRef?: string | null;
     repositoryWorkflowRef?: string;
+    pinWorkflowId?: string;
     testIDPrefix?: string;
 }>;
 
@@ -1640,8 +1641,9 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         definition: runDefinition, editable: documentEditable,
         history: inspectedRun.history, lifetime: inspectedRun.lifetime });
     const documentPresentation = testRunSelected ? testRunPresentation : props.documentPresentation;
-    const stepIoPinScope = React.useMemo(() => props.currentWorkflowRef && navigationScope
-        ? { scope: navigationScope, workflowId: props.currentWorkflowRef } : null, [navigationScope, props.currentWorkflowRef]);
+    const pinWorkflowId = props.pinWorkflowId ?? props.currentWorkflowRef;
+    const stepIoPinScope = React.useMemo(() => pinWorkflowId && navigationScope
+        ? { scope: navigationScope, workflowId: pinWorkflowId } : null, [navigationScope, pinWorkflowId]);
     const stepIoValueContext = React.useMemo(() => props.triggerEvents === undefined ? undefined : { triggerEvents: props.triggerEvents }, [props.triggerEvents]);
     const settingsPopoverNode = settingsPopover === null || !settingsPopoverShown ? null : (<>
         {/* A phone's step is a page of its own: the browser's and the device's Back close it as its Back line does. */}

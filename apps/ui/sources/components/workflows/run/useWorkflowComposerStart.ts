@@ -17,6 +17,8 @@ import { tLoose } from '@/text';
 import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { isWorkflowTriggerProject, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
+import type { WorkflowTestStepRequest, WorkflowTestStepSource } from '../editor/stepIo/WorkflowStepIoOverlay';
+import { projectWorkflowTestStepCut } from '../editor/stepIo/workflowStepOccurrence';
 import { findWorkflowMainInput } from '../presentation/workflowBuiltinInputPresentation';
 import { readWorkflowReviewCompositionInputs } from './WorkflowReviewCompositionControl';
 
@@ -28,6 +30,7 @@ type PendingStart = Readonly<{
     entry: Readonly<{ definition: WorkflowPluginSourceV1['definition']; title: string; description: string; source: WorkflowRunStartRequestV1['source'] }>;
     lifetime: ActiveServerAccountScopeLifetime;
     testRun?: true;
+    testStep?: WorkflowTestStepSource;
     subject?: WorkflowRunNowRequest['subject'];
     taskInputs?: Readonly<Record<string, JsonValue>>;
     reviewedInputs: WorkflowPluginSourceV1['definition']['inputs'];
@@ -62,7 +65,7 @@ export function useWorkflowComposerStart(params: Readonly<{
     intentKey?: string;
     prepareOrigin?: PendingStart['prepareOrigin'];
     testRun?: true;
-    onStarted: (result: WorkflowRunStartResultV1, serverId: string, definition: PendingStart['entry']['definition']) => void;
+    onStarted: (result: WorkflowRunStartResultV1, serverId: string, definition: PendingStart['entry']['definition'], testStep?: WorkflowTestStepSource) => void;
 }>) {
     const [pending, setPending] = React.useState<PendingStart | null>(null);
     const pendingRef = React.useRef(pending);
@@ -119,12 +122,14 @@ export function useWorkflowComposerStart(params: Readonly<{
         if (admitted === null || !isCurrent()) return;
         pendingRunIdRef.current = null;
         setPending(null);
-        onStartedRef.current(admitted, selected.lifetime.scope.serverId, entry.definition);
+        onStartedRef.current(admitted, selected.lifetime.scope.serverId, entry.definition, selected.testStep === undefined ? undefined : {
+            ...selected.testStep, ...(inputs === undefined ? {} : { sourceInputs: { ...inputs } }),
+        });
     }, [mounted, params.intentKey, params.project, runNow]);
 
     const start = React.useCallback((
         workflow: string | WorkflowPluginSourceV1 | WorkflowStartSelection | InlineStartSelection,
-        options?: Readonly<{ retainedDraft?: string; reuseInputs?: boolean; originSession?: PendingStart['originSession']; project?: WorkflowTriggerProjectV1 }>,
+        options?: Readonly<{ retainedDraft?: string; reuseInputs?: boolean; originSession?: PendingStart['originSession']; project?: WorkflowTriggerProjectV1; testStep?: WorkflowTestStepSource }>,
     ) => {
         const existingRunId = params.intentKey === undefined ? pendingRunIdRef.current : runNow.pendingRunId;
         if (pendingRef.current !== null && options?.reuseInputs && existingRunId !== null
@@ -167,6 +172,7 @@ export function useWorkflowComposerStart(params: Readonly<{
         const next = { entry, lifetime, values: retained?.values ?? draft, rawTextValues: retained?.rawTextValues ?? draft,
             roleOverrides: retained?.roleOverrides, visibleTeamId: retained?.visibleTeamId, project: options?.project ?? params.project,
             subject: params.subject, taskInputs, reviewedInputs, origin: { current: params.origin }, testRun: params.testRun,
+            ...(options?.testStep === undefined ? {} : { testStep: options.testStep }),
             originSession: options?.originSession ?? params.originSession, onComplete: params.onComplete,
             retainedDraft: text, mainInputName: main?.name ?? null, prepareOrigin: params.prepareOrigin };
         pendingRef.current = next;
@@ -175,6 +181,10 @@ export function useWorkflowComposerStart(params: Readonly<{
         setPending(next);
         return true;
     }, [clearRefusal, directory, params.accountLifetime, params.intentKey, params.onComplete, params.origin, params.originSession, params.prepareOrigin, params.project, params.subject, params.testRun, runNow]);
+
+    const startStep = React.useCallback((selection: Omit<InlineStartSelection, 'source'>, request: WorkflowTestStepRequest) =>
+        start({ ...selection, source: { kind: 'inline', definition: selection.definition, testStep: projectWorkflowTestStepCut(request) } },
+            { testStep: request }), [start]);
 
     const cancel = React.useCallback(() => {
         pendingRef.current = null;
@@ -233,6 +243,7 @@ export function useWorkflowComposerStart(params: Readonly<{
         onChangeVisibleTeamId: changeVisibleTeamId,
         workflowName: pending.entry.title,
         testRun: pending.testRun,
+        privateTestStep: pending.entry.source.kind === 'inline' && pending.entry.source.testStep !== undefined,
         preview: pending.entry.description,
         machineId: pending.project?.machineId,
         directory: pending.project?.directory,
@@ -262,5 +273,5 @@ export function useWorkflowComposerStart(params: Readonly<{
         startDisabled: params.project === null,
     } satisfies WorkflowRunComposerModalProps, [admit, cancel, changeRawTextValues, changeReviewedPlacement, changeRoleOverrides, changeVisibleTeamId, changeValues, hasUnsettledAdmission, params.project, pending, pendingRunId, retainedRequest, runNow]);
     React.useEffect(() => pending?.lifetime.onRetire(cancel).dispose, [cancel, pending?.lifetime]);
-    return { start, composerProps: modalProps };
+    return { start, startStep, composerProps: modalProps };
 }

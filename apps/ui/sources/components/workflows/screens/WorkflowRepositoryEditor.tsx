@@ -19,7 +19,7 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { getRepositoryWorkflow } from '@/sync/domains/workflows/workflowRepositoryActions';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
-import { buildWorkflowDefinitionCandidate, buildWorkflowEditorDraftFromDefinition, firstBlockingWorkflowIssue, toWorkflowRunDefinition, type WorkflowDraftValidation } from '@/sync/domains/workflows/workflowAuthoring';
+import { buildWorkflowDefinitionCandidate, buildWorkflowEditorDraftFromDefinition, firstBlockingWorkflowIssue, toWorkflowRunDefinition, validateWorkflowEditorDraft, type WorkflowDraftValidation } from '@/sync/domains/workflows/workflowAuthoring';
 import { readRepositoryWorkflowEditorSeed } from '@/sync/domains/workflows/workflowRepositoryEditorSeed';
 import { useWorkflowEditorDraftSeed } from '@/sync/domains/workflows/workflowEditorDraftSeed';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
@@ -41,7 +41,8 @@ import { WorkflowStartDetailsBody } from '../run/WorkflowStartDetails';
 import { useWorkflowComposerStart } from '../run/useWorkflowComposerStart';
 import { useWorkflowRunComposerModal } from '../run/useWorkflowRunComposerModal';
 import { createWorkflowEditorReadable, useWorkflowEditorSelector } from '../editor/workflowEditorDraftStore';
-import { workflowEditorBlockIdForRunOccurrence } from '../editor/stepIo/workflowStepOccurrence';
+import type { WorkflowTestStepRequest, WorkflowTestStepSource } from '../editor/stepIo/WorkflowStepIoOverlay';
+import { draftForWorkflowTestStep, workflowEditorBlockIdForRunOccurrence } from '../editor/stepIo/workflowStepOccurrence';
 import { useWorkflowEditorHistory, workflowEditorSnapshotsEqual } from '../editor/useWorkflowEditorHistory';
 import { readWorkflowDocumentClipboard, reviewImportedWorkflowDocument, useCopyWorkflowDocument, workflowClipboardMenuActions } from '../editor/workflowEditorInterchange';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -506,10 +507,11 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
         ...workflowClipboardMenuActions('workflow-repository-editor', copy, editable ? paste : undefined),
         ...(props.menuActions ?? []),
     ];
-    const readCheckedDefinition = async (revealIssue = false) => {
+    const readCheckedDefinition = async (revealIssue = false, testStep?: WorkflowTestStepRequest) => {
         if (field.current?.() === false) return null;
         if (code.current !== null) await code.current();
-        const validation = readValidation.current?.();
+        const validation = testStep === undefined ? readValidation.current?.()
+            : validateWorkflowEditorDraft(draftForWorkflowTestStep(draftStore.get(), testStep));
         if (validation?.valid) return validation.normalizedDefinition ?? null;
         if (revealIssue && validation && mounted.current && props.lifetime.isCurrent()) {
             const issue = firstBlockingWorkflowIssue(validation);
@@ -531,26 +533,31 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
     const [testRun, setTestRun] = React.useState<Readonly<{
         runId: string;
         definition: Parameters<typeof toWorkflowRunDefinition>[0];
+        stepSource?: WorkflowTestStepSource;
     }> | null>(null);
     const testRunAnchorRef = React.useRef<View>(null);
     const startTest = useWorkflowComposerStart({
         project: props.seed.project,
         accountLifetime: props.lifetime,
         testRun: true,
-        onStarted: (result, _serverId, definition) => setTestRun({ runId: result.run.id, definition }),
+        onStarted: (result, _serverId, definition, stepSource) => setTestRun({ runId: result.run.id, definition,
+            ...(stepSource === undefined ? {} : { stepSource }) }),
     });
     useWorkflowRunComposerModal({ open: startTest.composerProps !== null, props: startTest.composerProps,
-        accountLifetime: props.lifetime, anchorRef: testRunAnchorRef, waitForStart: true });
-    const onTestRun = useEventCallback(async () => {
-        const checked = await readCheckedDefinition(true).catch(error => {
+        accountLifetime: props.lifetime, anchorRef: testRunAnchorRef, waitForStart: !startTest.composerProps?.privateTestStep });
+    const startDraftTest = useEventCallback(async (step?: WorkflowTestStepRequest) => {
+        const checked = await readCheckedDefinition(true, step).catch(error => {
             if (mounted.current) props.onTestPreparationError(error);
             return null;
         });
         if (checked === null || !mounted.current || !props.lifetime.isCurrent()) return;
         const definition = toWorkflowRunDefinition(checked);
-        startTest.start({ name: draftStore.get().name, description: authored.description ?? '', definition,
-            source: { kind: 'inline', definition } });
+        const selection = { name: draftStore.get().name, description: authored.description ?? '', definition };
+        if (step === undefined) startTest.start({ ...selection, source: { kind: 'inline', definition } });
+        else startTest.startStep(selection, step);
     });
+    const pinWorkflowId = JSON.stringify([props.seed.project.machineId,
+        props.seed.project.workspaceRefId ?? props.seed.project.directory, props.seed.workflow]);
     const debugRun = props.seed.debugRun;
     const debugBlockId = debugRun === undefined ? null : workflowEditorBlockIdForRunOccurrence(debugRun.fromOccurrencePath);
     const debugBlockRemoved = useWorkflowEditorSelector(draftStore, draft =>
@@ -559,7 +566,7 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
         commandsRef={commands} documentPresentation={{ editable }}
         description={authored.description}
         onChange={onChange} {...(editable ? { history: history.controls, onCommitChange: history.commit } : {})}
-        machineName={props.machineName} projectTarget={props.seed.project} repositoryWorkflowRef={props.seed.workflow}
+        machineName={props.machineName} projectTarget={props.seed.project} repositoryWorkflowRef={props.seed.workflow} pinWorkflowId={pinWorkflowId}
         showNameField={false} selectedBlockId={selected} onSelectBlock={setSelected} onCustomizeBlock={setSelected}
         view={view} onChangeView={setView} headerMeta={[{ key: 'repository', text: props.location }]}
         triggersSentence={<WorkflowManualStartClause />}
@@ -571,7 +578,9 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
         onSave={props.dirty && editable ? () => { void saveDraft(); } : undefined}
         onRunNow={() => { if (!props.dirty && !props.pending) props.onRun(); }}
         runPending={props.dirty || props.pending || !props.authorized}
-        onTestRun={editable ? onTestRun : undefined} testRunPending={startTest.composerProps !== null}
+        onTestRun={editable ? () => { void startDraftTest(); } : undefined} testRunPending={startTest.composerProps !== null}
+        onTestStep={editable ? request => { void startDraftTest(request); } : undefined}
+        testStepPending={startTest.composerProps?.privateTestStep} testStepSource={testRun?.stepSource}
         testRunAnchorRef={testRunAnchorRef} testRunId={testRun?.runId} testRunDefinition={testRun?.definition}
         saveStatus={props.pending ? { kind: 'saving' } : props.dirty ? { kind: 'unsaved' } : { kind: 'saved', savedAtMs: null }}
         savePending={props.pending} menuActions={menuActions} reviewNotice={debugRun !== undefined && (debugBlockId === null || debugBlockRemoved) ? <>

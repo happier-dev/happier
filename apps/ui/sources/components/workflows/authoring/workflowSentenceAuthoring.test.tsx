@@ -490,6 +490,10 @@ it('opens both conditional Sentence branches in their existing cards and retains
 
 it('edits both a Check first script and another Code step from Quick Sentence', async () => {
     const home = await sourceHome();
+    const { ModalProvider } = await import('@/modal');
+    const { reportPopoverContentLayout } = await import('@/dev/testkit/harness/popoverHarness');
+    const { pinWorkflowOutput, unpinWorkflowOutput } = await import('@/sync/domains/workflows/workflowPinnedOutputs');
+    const pin = { occurrencePath: { blockId: 'later-code', scope: [] }, output: 1 };
     const { WorkflowDefinitionV1Schema } = await import('@happier-dev/protocol/workflows/workflowV1');
     const { WorkflowSentenceBuilder } = await import('../sentence/WorkflowSentenceBuilder');
     const { buildCheckFirstSugar } = await import('../editor/checkFirstSugar');
@@ -509,11 +513,13 @@ it('edits both a Check first script and another Code step from Quick Sentence', 
     const restorePopover = withPopoverWebGlobals();
     try {
         const screen = await renderScreen(<WorkflowSentenceBuilder anchorRef={createRef<View>()}
-            intent={{ name: 'Check work', definition, trigger }} accountLifetime={home.lifetime} onRequestClose={() => {}} />, {
+            intent={{ name: 'Check work', definition, trigger, project: { machineId: 'machine-a', directory: '/repo' } }} accountLifetime={home.lifetime} onRequestClose={() => {}} />, {
+            wrapper: ({ children }) => <ModalProvider>{children}</ModalProvider>,
             createNodeMock: element => element.type === 'View' ? {
                 addEventListener() {}, removeEventListener() {}, measureInWindow: callback => callback(0, 0, 300, 40),
-            } satisfies Pick<View, 'measureInWindow'> & Pick<EventTarget, 'addEventListener' | 'removeEventListener'> : null,
+            } satisfies Pick<View, 'measureInWindow'> & Pick<EventTarget, 'addEventListener' | 'removeEventListener'> : element.type === 'ScrollView' ? { scrollTo() {} } : null,
         });
+        let pinId: string | undefined;
         try {
             const editorId = 'workflow-builder-step-io-code-editor';
             const source = () => screen.findAllByType(CodeEditor).find(node => node.props.testID === editorId);
@@ -545,7 +551,19 @@ it('edits both a Check first script and another Code step from Quick Sentence', 
             expect(findWorkflowBlock(draftStore.get(), check.id)).toMatchObject({ input: [findings] });
             await screen.pressByTestIdAsync(inputId);
             expect(findWorkflowBlock(draftStore.get(), check.id)).toMatchObject({ input: [] });
+            await screen.pressByTestIdAsync('workflow-builder-step-io-close');
+            await openCode('later-code');
+            pinId = draftStore.get().draftId;
+            await act(async () => pinWorkflowOutput(home.lifetime.scope, draftStore.get().draftId, pin));
+            expect(screen.findHostByTestId('workflow-builder-step-io-test-step')).not.toBeNull();
+            expect(screen.findByTestId('workflow-builder-step-io-output-pinned')).not.toBeNull();
+            expect(screen.findHostByTestId('workflow-builder-step-io-output-unpin')).not.toBeNull();
+            await screen.pressByTestIdAsync('workflow-builder-step-io-test-step');
+            await act(async () => { reportPopoverContentLayout(screen, { width: 520, height: 320 }); });
+            await vi.waitFor(() => expect(screen.findHostByTestId('workflow-run-inputs-run')).not.toBeNull());
         } finally {
+            const workflowId = pinId;
+            if (workflowId !== undefined) await act(async () => unpinWorkflowOutput(home.lifetime.scope, workflowId, pin.occurrencePath));
             await screen.unmount();
         }
     } finally {

@@ -178,7 +178,7 @@ import { isSideChatOpenPresented } from '@/components/sessions/sideChat/sideChat
 import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/detailsPaneAvailability';
 import { useWorkflowAgentRevision } from '../authoring/useWorkflowAgentRevision';
 import type { WorkflowTestStepRequest, WorkflowTestStepSource } from '../editor/stepIo/WorkflowStepIoOverlay';
-import { draftForWorkflowTestStep, workflowEditorBlockIdForRunOccurrence } from '../editor/stepIo/workflowStepOccurrence';
+import { draftForWorkflowTestStep, projectWorkflowTestStepCut, workflowEditorBlockIdForRunOccurrence } from '../editor/stepIo/workflowStepOccurrence';
 import { buildWorkflowAgentAuthoringSeed } from '@/sync/domains/workflows/workflowAgentAuthoringSeed';
 import { glassSurfaceBackgroundColor } from '@/components/ui/glass/glassSurfacePaint';
 import { useMachineListForServer } from '@/sync/domains/state/storage';
@@ -1327,9 +1327,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             // Test step uses this device’s mock outputs and runs privately.
             ...(visibleTeamId === undefined || reviewIsTestStep ? {} : { visibleTeamId }),
             definition: toWorkflowRunDefinition(normalizedDefinition),
-            ...(testStep === null ? {} : { testStep: { fromOccurrencePath: testStep.fromOccurrencePath,
-                ...(testStep.seed === undefined ? {} : { seed: testStep.seed }),
-                ...(testStep.mockOutputs.length === 0 ? {} : { mockOutputs: [...testStep.mockOutputs] }) } }),
+            ...(testStep === null ? {} : { testStep: projectWorkflowTestStepCut(testStep) }),
         });
         if (source === null) return;
         const runId = pendingRunId ?? (!testingDraft && planReview && reviewedRunSeed

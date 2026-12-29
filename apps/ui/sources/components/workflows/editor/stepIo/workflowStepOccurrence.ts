@@ -16,6 +16,16 @@ import { walkWorkflowBlocks, type WorkflowBlock, type WorkflowDefinitionV1 } fro
 import { firstBlockingWorkflowIssue, resolveWorkflowIssueBlockId, validateWorkflowEditorDraft } from '@/sync/domains/workflows/workflowAuthoring';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import type { WorkflowPinnedOutput } from '@/sync/domains/workflows/workflowPinnedOutputs';
+import type { WorkflowTestStepRequest } from './WorkflowStepIoOverlay';
+
+/** Only this cut and its inputs cross into a private Test step start. */
+export function projectWorkflowTestStepCut(request: WorkflowTestStepRequest) {
+  return {
+    fromOccurrencePath: request.fromOccurrencePath,
+    ...(request.seed === undefined ? {} : { seed: request.seed }),
+    ...(request.mockOutputs.length === 0 ? {} : { mockOutputs: [...request.mockOutputs] }),
+  };
+}
 
 /** A child Workflow has its own block identities, even when a block ID matches this draft. */
 export function workflowEditorBlockIdForRunOccurrence(path: WorkflowInvocationPathV1): string | null {

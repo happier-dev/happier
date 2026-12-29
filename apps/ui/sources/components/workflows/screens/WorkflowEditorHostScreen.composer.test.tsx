@@ -1114,7 +1114,7 @@ describe('editor workflow composer', () => {
         }
     });
 
-    it.each(['start the unsaved draft', 'report an incomplete draft'] as const)('repository Test run can %s', async scenario => {
+    it.each(['start the unsaved draft', 'report an incomplete draft', 'test only the edited step'] as const)('repository Test run can %s', async scenario => {
         const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { storeRepositoryWorkflowTargetSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
         const { WorkflowRepositoryEditorRoute } = await import('./WorkflowRepositoryEditor');
@@ -1125,9 +1125,16 @@ describe('editor workflow composer', () => {
         const path = '.happier/workflows/test-draft.yaml';
         const workflow = `repo:${path}`;
         const project = { machineId: 'machine-1', directory: '/repo' };
+        const preparation = { kind: 'wait' as const, id: 'prepare', document: { text: 'Prepare', references: [], attachments: [] } };
+        const earlierPin = { occurrencePath: { blockId: 'prepare', scope: [] }, output: 'Prepared' };
+        const selectedPin = { occurrencePath: { blockId: 'review', scope: [] }, output: 'Previous review' };
+        const { pinWorkflowOutput, unpinWorkflowOutput } = await import('@/sync/domains/workflows/workflowPinnedOutputs');
+        const pinId = JSON.stringify([project.machineId, project.directory, workflow]);
         const definition = createWorkflowDefinitionFixture({ blocks: [
+            ...(scenario === 'test only the edited step' ? [preparation] : []),
             { kind: 'wait', id: 'review', document: { text: 'Saved contents', references: [], attachments: [] } },
         ] });
+        const prefix = 'workflow-repository-editor';
         const document = { kind: 'happier.workflow', version: 1, title: 'Repository draft', definition } as const;
         const read = await answerExternalActionAccountForHome(home, appliedHome.serverId, {
             machineId: project.machineId, tokenEpoch: 0, actionId: 'workflow.definition.get',
@@ -1149,7 +1156,7 @@ describe('editor workflow composer', () => {
             await waitForHomeGovernance(() => expect(screen.root.findAllByType(WorkflowEditorBody)).toHaveLength(1));
             const body = () => screen.root.findByType(WorkflowEditorBody);
             const draft = body().props.draftStore.get();
-            const step = draft.blocks[0];
+            const step = draft.blocks.find(block => block.id === 'review');
             if (step?.kind !== 'wait') throw new Error('Expected the repository Wait step');
             if (scenario === 'report an incomplete draft') {
                 const { firstBlockingWorkflowIssue, validateWorkflowEditorDraft } = await import('@/sync/domains/workflows/workflowAuthoring');
@@ -1164,11 +1171,29 @@ describe('editor workflow composer', () => {
                 expect(startRequests()).toHaveLength(0);
                 return;
             }
-            await act(async () => body().props.onChange({ ...draft, blocks: [{ ...step, document: {
+            await act(async () => body().props.onChange({ ...draft, blocks: draft.blocks.map(block => block.id === step.id ? { ...step, document: {
                 text: 'Unsaved changes', references: [], attachments: [],
-            } }] }));
+            } } : block) }));
             expect(screen.findHostByTestId('workflow-repository-editor-run-now')?.props.disabled).toBe(true);
             vi.mocked(router.push).mockClear();
+            if (scenario === 'test only the edited step') {
+                await act(async () => {
+                    pinWorkflowOutput(lifetime.scope, pinId, earlierPin);
+                    pinWorkflowOutput(lifetime.scope, pinId, selectedPin);
+                });
+                await screen.pressByTestIdAsync(`${prefix}-wait-review-summary-prompt`);
+                if (screen.findByTestId(`${prefix}-step-io`) === null) await screen.pressByTestIdAsync(`${prefix}-wait-review-options`);
+                expect(screen.findHostByTestId(`${prefix}-step-io-test-step`)).not.toBeNull();
+                expect(screen.findByTestId(`${prefix}-step-io-output-pinned`)).not.toBeNull();
+                await screen.pressByTestIdAsync(`${prefix}-step-io-test-step`);
+                await waitForHomeGovernance(() => expect(startRequests()).toHaveLength(1));
+                expect(startRequests()[0]).toMatchObject({
+                    source: { kind: 'inline', definition: { blocks: [{ id: 'prepare' }, { id: 'review', document: { text: 'Unsaved changes' } }] },
+                        testStep: { fromOccurrencePath: { blockId: 'review', scope: [] }, mockOutputs: [earlierPin] } },
+                });
+                expect(definitionWrites()).toHaveLength(0);
+                return;
+            }
             await screen.pressByTestIdAsync('workflow-repository-editor-test-run');
             await act(async () => { reportPopoverContentLayout(screen, { width: 520, height: 320 }); });
             const runButton = await vi.waitFor(() => {
@@ -1186,6 +1211,10 @@ describe('editor workflow composer', () => {
             expect(body().props.draftStore.get().blocks[0]).toMatchObject({ document: { text: 'Unsaved changes' } });
             expect(router.push).not.toHaveBeenCalled();
         } finally {
+            if (scenario === 'test only the edited step') {
+                unpinWorkflowOutput(lifetime.scope, pinId, earlierPin.occurrencePath);
+                unpinWorkflowOutput(lifetime.scope, pinId, selectedPin.occurrencePath);
+            }
             await screen.unmount();
         }
     });
