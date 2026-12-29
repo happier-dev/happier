@@ -153,7 +153,7 @@ it('admits an Embed parent, a signed-in person and a signed list Action, and ref
         const limitedGrant = { ...API_TOKEN_FULL_GRANT_V1, actions: {
             families: [], ids: [SESSION_LIST_ACTION_ID_V1, SESSION_TRANSCRIPT_GET_ACTION_ID_V1],
         } };
-        const issue = (options?: Partial<Parameters<typeof auth.createApiToken>[0]>) => auth.createApiToken({
+        const issue = (options?: Partial<Omit<Parameters<typeof auth.createApiToken>[0], 'label' | 'oauthDefaultLabel'>>) => auth.createApiToken({
             accountId: account.id, tokenId: crypto.randomUUID(), label, grant: limitedGrant, ...options,
         });
         const embed = await issue({ embedConfig: { v: 1, ui: { attachments: true }, newChat: { enabled: false },
@@ -169,7 +169,7 @@ it('admits an Embed parent, a signed-in person and a signed list Action, and ref
         const keys = nacl.sign.keyPair();
         const machineId = crypto.randomUUID();
         const installationId = crypto.randomUUID();
-        await db.machine.create({ data: { id: machineId, accountId: account.id, installationId, installationPublicKey: keys.publicKey,
+        await db.machine.create({ data: { id: machineId, accountId: account.id, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
             metadata: encodePlainMachineStoredContent({ host: 'list', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/fixture', happyHomeDir: '/fixture/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
