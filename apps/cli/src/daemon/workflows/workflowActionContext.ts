@@ -1,4 +1,4 @@
-import type { ActionExecutorContext, WorkflowAcceptedAuthorizationV1, WorkflowAcceptedOriginV1, WorkflowAcceptedSnapshotV1, WorkflowActionLeafV1, WorkflowProjectTargetV1 } from '@happier-dev/protocol';
+import type { ActionExecutorContext, ActionExecutorDeps, WorkflowAcceptedAuthorizationV1, WorkflowAcceptedOriginV1, WorkflowAcceptedSnapshotV1, WorkflowActionLeafV1, WorkflowProjectTargetV1 } from '@happier-dev/protocol';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
@@ -13,7 +13,7 @@ import {
   getActiveAccountSettingsSnapshot,
   getActiveAccountSettingsSnapshotLifetimeToken,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { isWorkflowStepOfOwner, type WorkflowActionAdmission } from './workflowActionAdmission';
+import { isWorkflowStepOfOwner, type createWorkflowActionAdmissionReader, type WorkflowActionAdmission } from './workflowActionAdmission';
 import { readAutomaticDeploymentOwnersForWorkflowAction } from './workflowAutomaticDeploymentOwner';
 import type { createWorkflowRunMachineTransport } from './workflowMachineTransport';
 import { readWorkflowRunRequesterStartV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -96,6 +96,8 @@ export function buildWorkflowActionContext(execution: Readonly<{
   const teamOrGroupProfile = origin?.actionPolicy?.approvalProfileTeamOrGroupDerived === true;
   const selectedProfile = execution.approvalProfileId;
   const requester = origin?.actionRequestAttributionV1;
+  const starterIsRequester = starter && requester?.origin === null && requester.requestRef === starter.requestRef
+    && requester.requester?.accountId === starter.requester.accountId && requester.requester.serverId === starter.requester.serverId;
   // A start without a known person keeps the question.
   const requesterAccountId = requester ? requester.requester?.accountId : ownerAccountId;
   const restrictedAccountChoice = accountProfile === null && !teamOrGroupProfile
@@ -148,7 +150,7 @@ export function buildWorkflowActionContext(execution: Readonly<{
       // A person's press or command can start the Run through a plugin's Action; only then does a plugin's start name a starter.
       ...(startApprovedBy || personStarted && starterSurface === 'plugin' ? { startApprovedByOwner: true as const } : {}),
       ...(execution.origin?.invokedByOwner ? { invokedByOwner: true as const } : {}),
-      ...(starter && !execution.origin?.actionRequestAttributionV1 ? {
+      ...(starter && (!requester || starterIsRequester) ? {
         authenticatedStarterV1: starter,
         ...(personStarted && (starterSurface === 'cli' || starterSurface === 'ui')
           ? { authenticatedStarterPolicySurface: starterSurface } : {}),
@@ -413,5 +415,24 @@ export function createWorkflowActionContextResolver(
           ...(execution.role ? { [execution.role.roleId]: execution.role } : {}) },
         callerPermissionCeiling: execution.authorization.admittedPermissionCeiling,
         workDepthLimit: current.workDepthLimit, allowLists: current.allowLists } };
+  };
+}
+
+/** Read the original step's Run-start context for a durable approval replay. */
+export function createWorkflowActionReplayStartContextReader(
+  readAdmission: ReturnType<typeof createWorkflowActionAdmissionReader> | null,
+  resolveContext: ReturnType<typeof createWorkflowActionContextResolver> | null,
+): NonNullable<ActionExecutorDeps['resolveAgentStartContext']> {
+  return async context => {
+    if (!context.approvedActionReplay || context.actionCaller?.kind !== 'workflowRun'
+      || !readAdmission || !resolveContext) return null;
+    const admission = await readAdmission({ runId: context.actionCaller.runId, context, phase: 'approval_replay' });
+    if (!admission) return null;
+    const policy = await readWorkflowActionPolicyContext({ admission, context, phase: 'approval_replay', resolveContext });
+    return policy?.agentStartContext ? { ...policy.agentStartContext, acceptedStep: {
+      ...(policy.actionCaller ? { actionCaller: policy.actionCaller } : {}),
+      ...(policy.approvalProfileTeamOrGroupDerived ? { approvalProfileTeamOrGroupDerived: true } : {}),
+      ...(policy.reviewVerification ? { reviewVerification: policy.reviewVerification } : {}),
+    } } : null;
   };
 }

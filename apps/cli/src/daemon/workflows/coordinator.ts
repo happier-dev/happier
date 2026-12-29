@@ -1338,6 +1338,10 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           seed,
           workDepth, sourceKey: '$root', authorization, originSessionId, heldOrigin, origin, automationCause,
           startReviewedProfiles: readWorkflowStartReviewedProfiles({ source, origin, authoredDefinition, approvedOperation }),
+          reviewStartCostDecision: source?.kind === 'inline' && origin?.actionPolicy?.surface === 'ui'
+            && approvedOperation && approvedOperation.approvedBy.accountId === origin.authenticatedStarterV1?.requester.accountId
+            && approvedOperation.approvedBy.tokenId === undefined
+            ? { parent: approvedOperation.parent, roundReviewInput: inputs.reviewInput } : undefined,
           ...(hasApprovedOperation === undefined ? {} : { hasApprovedOperation }),
           rootOwnerKey: root.conversationOwnerKey,
           deps: { ...deps, store: trackedStore,
@@ -1546,6 +1550,7 @@ type ExecutionContext = Readonly<{
   origin?: WorkflowAcceptedOriginV1;
   automationCause?: AutomationRunCause;
   startReviewedProfiles?: ReadonlyMap<string, WorkflowStartReviewedProfile>;
+  reviewStartCostDecision?: ActionExecutorContext['reviewStartCostDecision'];
   hasApprovedOperation?: boolean;
   signal?: AbortSignal;
   inCancelCleanup?: boolean;
@@ -3908,6 +3913,8 @@ async function executeActionBlock(
         ? { retainBoardDigestSourceUsage: (usage: Promise<WorkflowPaidWorkSourceV1 | undefined>) => { boardSourceReceipts.push(usage); } } : {}),
       ...(reviewVerification ? { reviewVerification } : {}),
       ...automaticDeploymentOwners,
+      ...(actionId === REVIEW_START_ACTION_ID_V1 && context.sourceKey === '$root' && context.reviewStartCostDecision
+        ? { reviewStartCostDecision: context.reviewStartCostDecision } : {}),
       ...(actionId === REVIEW_START_ACTION_ID_V1 && context.reviewEngineAdmissionReads
         ? { reviewEngineAdmissionReads: context.reviewEngineAdmissionReads() } : {}),
       ...(selected.admittedPresetSecretBindingsV1 ? { admittedPresetSecretBindingsV1: selected.admittedPresetSecretBindingsV1 } : {}),

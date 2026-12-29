@@ -61,7 +61,7 @@ import type { createCommittedInputTypeDeps } from '@/plugins/runtime/invocation/
 import { createCredentialedWorkflowMaterializationHostV1, createRestrictedWorkflowMaterializationHostV1, projectWorkflowConversationRoleSelection, projectWorkflowOriginRoleSelection } from './workflowMaterializationHost';
 import type { createWorkflowApprovedOperationReader } from '@/daemon/workflows/workflowApprovedOperation';
 import { createCredentialedWorkflowRunEncryptionResolver, createWorkflowActionAdmissionReader } from '@/daemon/workflows/workflowActionAdmission';
-import { createWorkflowActionContextResolver, readWorkflowActionPolicyContext } from '@/daemon/workflows/workflowActionContext';
+import { createWorkflowActionContextResolver, createWorkflowActionReplayStartContextReader } from '@/daemon/workflows/workflowActionContext';
 import type { createWorkflowInvocationRecoveryObserver, observeWorkflowInvocationRecoveryEvidence, resolveWorkflowSessionConversation } from '@/daemon/workflows/invocationRecoveryObserver';
 import type { createWorkflowInvocationRecoveryFactWriter } from '@/daemon/workflows/recovery';
 import type { createWorkflowRunPushNotificationClient } from '@/daemon/workflows/production';
@@ -514,17 +514,9 @@ export function createCliWorkflowFamily(
   }) : null;
   const resolveWorkflowActionContext = resolveWorkflowMaterializer
     ? createWorkflowActionContextResolver(resolveWorkflowMaterializer) : null;
-  const readWorkflowActionStartContext: CliWorkflowFamily['readWorkflowActionStartContext'] = async context => {
-    if (!context.approvedActionReplay || context.actionCaller?.kind !== 'workflowRun'
-      || !readWorkflowActionAdmission || !resolveWorkflowActionContext) return null;
-    const admission = await readWorkflowActionAdmission({ runId: context.actionCaller.runId, context, phase: 'approval_replay' });
-    if (!admission) return null;
-    const policy = await readWorkflowActionPolicyContext({ admission, context, phase: 'approval_replay',
-      resolveContext: resolveWorkflowActionContext });
-    return policy?.agentStartContext ? { ...policy.agentStartContext, acceptedStep: {
-      ...(policy.approvalProfileTeamOrGroupDerived ? { approvalProfileTeamOrGroupDerived: true } : {}),
-      ...(policy.reviewVerification ? { reviewVerification: policy.reviewVerification } : {}) } } : null;
-  };
+  const readWorkflowActionStartContext = createWorkflowActionReplayStartContextReader(
+    readWorkflowActionAdmission, resolveWorkflowActionContext,
+  );
   const resolveWorkflowRunEncryption = async (
     caller: Readonly<{ actionId: string; context: ActionExecutorContext }>,
     signal?: AbortSignal,

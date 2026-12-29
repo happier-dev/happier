@@ -8,7 +8,14 @@ import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identit
 import { encodeBase64, encryptLegacy, encryptWithDataKey } from '@/api/encryption';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
+import { writeExecutableShim } from '@/testkit/fs/executableShim';
+import { withAdmittedSessionRun } from '@/agent/runtime/bridges/executionRun/testkit/admittedSessionRun.composed';
+import { createExecutionRunRpcActionDeps } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
+import { DEEPSEC_PLUGIN } from '../../../../../packages/plugins/review-deepsec/src/manifest';
+import type { ReviewEngineListItem } from '@happier-dev/protocol/reviews/reviewEngines';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -100,7 +107,8 @@ import { bindAutomationWorkflowInputs, WorkflowInputResolutionError, type Workfl
 import { createWorkflowSessionStepExecutor, createProductionWorkflowConversationOwner } from './sessionStepExecutor';
 import { materializeWorkflowSessionReview } from './reviewSessionStep';
 import { enqueueWorkflowSessionInput } from './stepExecution';
-import { buildWorkflowActionContext } from './workflowActionContext';
+import { buildWorkflowActionContext, createWorkflowActionReplayStartContextReader } from './workflowActionContext';
+import { createWorkflowActionAdmissionReader } from './workflowActionAdmission';
 import { createWorkflowDetachedExecutionRunStepExecutor, createWorkflowStepExecutorDispatcher } from './executionRunStepExecutor';
 import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
 import { createProductionWorkflowSessionContextReader } from './workflowSessionContext';
@@ -153,6 +161,10 @@ const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.age
 const engine = buildBackendTargetKeyV2(agentTarget);
 const otherAgentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
 const otherEngine = buildBackendTargetKeyV2(otherAgentTarget);
+const deepSecPaidEngine: ReviewEngineListItem = { value: 'deepsec',
+  engineId: buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: DEEPSEC_PLUGIN.manifest.id, localId: 'deepsec' } }),
+  label: 'DeepSec', enabled: true, capabilities: { structuredNarration: false }, retentionPolicy: 'ephemeral',
+  costConsent: { optionKey: 'confirmedCostWarning', title: 'Paid model usage' } };
 const defaultWorkspace = { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' };
 const workspace = defaultWorkspace;
 const credentials = { token: 'native-boundary-fixture', encryption: null };
@@ -269,6 +281,7 @@ type Fixtures = {
   approvalsCreate?: ActionExecutorDeps['approvalsCreate'];
   readApprovalProfile?: ActionExecutorDeps['readApprovalProfile'];
   approvalsGet?: ActionExecutorDeps['approvalsGet'];
+  approvalsUpdate?: ActionExecutorDeps['approvalsUpdate'];
   workflowAction?: ActionExecutorDeps['workflowAction'];
   deploymentAction?: ActionExecutorDeps['deploymentAction'];
   internalTaskAction?: ActionExecutorDeps['internalTaskAction'];
@@ -284,9 +297,12 @@ type Fixtures = {
   sessionInputEnqueue?: typeof enqueueWorkflowSessionInput;
   onFreshSessionStart?: (launch: unknown) => void;
   machineAdmission?: ActionExecutorContext['machineAdmission'];
+  accountId?: string;
   nativeDetachedRuns?: Pick<ActionExecutorDeps, 'executionRunStart' | 'executionRunGet'>;
   projectDirectory?: string;
   additionalEngine?: string;
+  paidEngine?: ReviewEngineListItem;
+  savedDefinition?: Parameters<typeof createWorkflowAccountRunActionOwner>[0]['definitions']['get'];
   requesterWorkAttributionV1?: ActionExecutorContext['requesterWorkAttributionV1'];
   observeNativeStart?: (
     ...args: [...Parameters<NonNullable<ActionExecutorDeps['executionRunStart']>>, runId: string]
@@ -297,6 +313,7 @@ type Fixtures = {
  * Admission, role selection, reference binding, both leaf adapters, Action
  * preparation/completion, loop bookkeeping and result decoding remain real. */
 function harness(fixtures: Fixtures = {}) {
+  const accountId = fixtures.accountId ?? 'account';
   const workspace = fixtures.projectDirectory
     ? { ...defaultWorkspace, directory: fixtures.projectDirectory, checkoutRootPath: fixtures.projectDirectory }
     : defaultWorkspace;
@@ -312,32 +329,85 @@ function harness(fixtures: Fixtures = {}) {
   const snapshots = new Map<string, string>();
   const retainSnapshot = (runId: string, snapshot: Awaited<ReturnType<typeof accepted>>) => snapshots.set(runId,
     serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
-      binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account', runId }, acceptedSnapshot: snapshot })));
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: snapshot })));
   const openRetainedSnapshot = (runId: string) => {
     const retained = snapshots.get(runId);
     if (!retained) throw new Error('Missing admitted Workflow');
     const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
-      binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account', runId },
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
       envelope: parseWorkflowStoredContentEnvelopeV1(retained) });
     if (opened.kind !== 'available') throw new Error('Admitted Workflow unavailable');
     return opened.content;
   };
-  const keyCensus = (runId: string) => WorkflowRunRecipientCensusResponseV1Schema.parse({ runId, ownerAccountId: 'account', visibleTeamId: null,
+  const keyCensus = (runId: string) => WorkflowRunRecipientCensusResponseV1Schema.parse({ runId, ownerAccountId: accountId, visibleTeamId: null,
     encryptionMode: 'plain', access: 'owner', ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
     dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [] });
   const terminalWorkflows = new Map<string, Awaited<ReturnType<ReturnType<typeof createWorkflowCoordinator>['run']>>>();
-  const runSummary = (runId: string) => WorkflowRunSummaryV1Schema.parse({ id: runId, sourceArtifactId: null, ownerAccountId: 'account', visibleTeamId: null,
+  const runSummary = (runId: string) => WorkflowRunSummaryV1Schema.parse({ id: runId, sourceArtifactId: null, ownerAccountId: accountId, visibleTeamId: null,
     attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null,
-    origin: { kind: 'direct' }, state: terminalWorkflows.get(runId)?.state ?? 'running', revision: 1, machineId: workspace.machineId,
+    origin: { kind: 'direct' }, state: store.list().some(row => row.runId === runId && row.lifecycle === 'waiting_for_approval')
+      ? 'paused' : terminalWorkflows.get(runId)?.state ?? 'running', revision: 1, machineId: workspace.machineId,
     workflowCustodyState: 'pending', originDeliveryAckRevision: null,
     availability: { pause: true, resumeBoundary: false, restoreWorkspace: false, cancel: true, inspectExecution: false, disabledReasons: [] },
     createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' });
-  const runOwner = createWorkflowAccountRunActionOwner({ resolveAccountId: async () => 'account',
+  const runStorage: Parameters<typeof createWorkflowAccountRunActionOwner>[0]['storage'] = { execute: async operation => {
+      if (operation.operation === 'admit') {
+        snapshots.set(String(operation.runId), String(operation.acceptedEnvelope));
+        return { kind: 'created', run: runSummary(String(operation.runId)) };
+      }
+      if (operation.operation === 'invocations.list') {
+        const rows = await Promise.all(store.list().filter(row => row.runId === operation.runId
+          && (!Array.isArray(operation.lifecycles) || operation.lifecycles.includes(row.lifecycle)))
+          .map(row => store.readInvocationBindingRow(row.recordId)));
+        const root = await store.readInvocationBindingRow(workflowInvocationKey({ runId: operation.runId, blockId: '$root', scope: [], attempt: 0 }));
+        if (root && !rows.some(row => row?.index.id === root.index.id)) rows.unshift(root);
+        const parentRecordIds = Array.isArray(operation.parentRecordIds) ? new Set(operation.parentRecordIds.map(String)) : undefined;
+        // The storage selection contract: one exact record, one parent's members, one member slot or a batch of parents.
+        const selected = rows.flatMap(row => row && (operation.invocationId === undefined || row.index.id === operation.invocationId)
+          && (operation.parentRecordId === undefined || row.index.parentRecordId === operation.parentRecordId)
+          && (operation.memberOrdinal === undefined || row.index.memberOrdinal === operation.memberOrdinal)
+          && (!parentRecordIds || row.index.parentRecordId !== null && parentRecordIds.has(row.index.parentRecordId)) ? [row] : []);
+        return { invocations: selected.map(row => row.index), parentRevision: 1,
+          ...(operation.progressEnvelopes === true ? { keyCensus: keyCensus(operation.runId), progressEnvelopesByInvocationId: Object.fromEntries(selected.map(row => [
+            row.index.id, serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+              binding: { v: 1, purpose: 'invocation_progress', accountId, runId: row.index.runId,
+                recordId: row.index.id, sequence: row.index.sequence, parentRecordId: row.index.parentRecordId,
+                memberOrdinal: row.index.memberOrdinal, attempt: row.index.attempt }, progress: row.progress })),
+          ])) } : {}) };
+      }
+      if (operation.operation === 'invocations.get') {
+        const row = await store.readInvocationBindingRow(String(operation.invocationId));
+        if (!row || row.index.runId !== operation.runId) throw new Error('unexpected_invocation_read');
+        return { invocation: { index: row.index, parentRevision: 1,
+          contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+            binding: { v: 1, purpose: 'invocation_progress', accountId, runId: row.index.runId,
+              recordId: row.index.id, sequence: row.index.sequence, parentRecordId: row.index.parentRecordId,
+              memberOrdinal: row.index.memberOrdinal, attempt: row.index.attempt }, progress: row.progress })) } };
+      }
+      const retained = snapshots.get(String(operation.runId));
+      if (operation.operation === 'get' && !retained && operation.prepareAdmission) {
+        return { run: null, keyCensus: keyCensus(String(operation.runId)) };
+      }
+      if (operation.operation === 'get' && !retained) throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+      if (operation.operation !== 'get' || !retained) throw new Error('unexpected_run_read');
+      const runId = String(operation.runId);
+      return { run: runSummary(runId),
+        acceptedEnvelope: retained,
+        checkpointEnvelope: null, resultEnvelope: null,
+        keyCensus: keyCensus(runId) };
+    } };
+  const readReplayContext = createWorkflowActionReplayStartContextReader(
+    createWorkflowActionAdmissionReader({ nativeAccountId: accountId, storage: runStorage,
+      resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+    }),
+    async execution => context(execution),
+  );
+  const runOwner = createWorkflowAccountRunActionOwner({ resolveAccountId: async () => accountId,
     resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
     normalizeAbsolutePath: path => path.startsWith('/') ? path : null,
     prepareWorkspace: fixtures.prepareWorkspace ?? (async ({ projectTarget }) => ({ ok: true, workspaceTarget: { project: { ...projectTarget, checkoutRootPath: projectTarget.directory } } })),
     randomBytes: () => { throw new Error('plain_account_needs_no_keys'); },
-    definitions: { get: async () => { throw new Error('unexpected_definition_read'); } },
+    definitions: { get: fixtures.savedDefinition ?? (async () => { throw new Error('unexpected_definition_read'); }) },
     resolveRunReportPolicy: async () => ({ preset: 'important' }),
     readPluginWorkflows: fixtures.readPluginWorkflows,
     resolveMaterializationContext: async (_args, target) => ({
@@ -357,51 +427,7 @@ function harness(fixtures: Fixtures = {}) {
         },
       },
     }),
-    storage: { execute: async operation => {
-      if (operation.operation === 'admit') {
-        snapshots.set(String(operation.runId), String(operation.acceptedEnvelope));
-        return { kind: 'created', run: runSummary(String(operation.runId)) };
-      }
-      if (operation.operation === 'invocations.list') {
-        const rows = await Promise.all(store.list().filter(row => row.runId === operation.runId)
-          .map(row => store.readInvocationBindingRow(row.recordId)));
-        const root = await store.readInvocationBindingRow(workflowInvocationKey({ runId: operation.runId, blockId: '$root', scope: [], attempt: 0 }));
-        if (root && !rows.some(row => row?.index.id === root.index.id)) rows.unshift(root);
-        const parentRecordIds = Array.isArray(operation.parentRecordIds) ? new Set(operation.parentRecordIds.map(String)) : undefined;
-        // The storage selection contract: one exact record, one parent's members, one member slot or a batch of parents.
-        const selected = rows.flatMap(row => row && (operation.invocationId === undefined || row.index.id === operation.invocationId)
-          && (operation.parentRecordId === undefined || row.index.parentRecordId === operation.parentRecordId)
-          && (operation.memberOrdinal === undefined || row.index.memberOrdinal === operation.memberOrdinal)
-          && (!parentRecordIds || row.index.parentRecordId !== null && parentRecordIds.has(row.index.parentRecordId)) ? [row] : []);
-        return { invocations: selected.map(row => row.index), parentRevision: 1,
-          ...(operation.progressEnvelopes === true ? { keyCensus: keyCensus(operation.runId), progressEnvelopesByInvocationId: Object.fromEntries(selected.map(row => [
-            row.index.id, serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
-              binding: { v: 1, purpose: 'invocation_progress', accountId: 'account', runId: row.index.runId,
-                recordId: row.index.id, sequence: row.index.sequence, parentRecordId: row.index.parentRecordId,
-                memberOrdinal: row.index.memberOrdinal, attempt: row.index.attempt }, progress: row.progress })),
-          ])) } : {}) };
-      }
-      if (operation.operation === 'invocations.get') {
-        const row = await store.readInvocationBindingRow(String(operation.invocationId));
-        if (!row || row.index.runId !== operation.runId) throw new Error('unexpected_invocation_read');
-        return { invocation: { index: row.index, parentRevision: 1,
-          contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
-            binding: { v: 1, purpose: 'invocation_progress', accountId: 'account', runId: row.index.runId,
-              recordId: row.index.id, sequence: row.index.sequence, parentRecordId: row.index.parentRecordId,
-              memberOrdinal: row.index.memberOrdinal, attempt: row.index.attempt }, progress: row.progress })) } };
-      }
-      const retained = snapshots.get(String(operation.runId));
-      if (operation.operation === 'get' && !retained && operation.prepareAdmission) {
-        return { run: null, keyCensus: keyCensus(String(operation.runId)) };
-      }
-      if (operation.operation === 'get' && !retained) throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
-      if (operation.operation !== 'get' || !retained) throw new Error('unexpected_run_read');
-      const runId = String(operation.runId);
-      return { run: runSummary(runId),
-        acceptedEnvelope: retained,
-        checkpointEnvelope: null, resultEnvelope: null,
-        keyCensus: keyCensus(runId) };
-    } },
+    storage: runStorage,
   });
   const events: string[] = [];
   const nativeRuns = new Map<string, NativeRun>();
@@ -459,6 +485,10 @@ function harness(fixtures: Fixtures = {}) {
   const listContributedActionDefinitions = () => fixtures.contributedActions ?? [];
   const nativeDeps: Partial<ActionExecutorDeps> = {
     reviewRecords: () => reviewRecords,
+    ...(fixtures.paidEngine ? { actionAutomations: {
+      select: async () => ({ status: 'ready' as const, subjects: [], before: [], after: [] }),
+      settle: async () => {},
+    } } : {}),
     ...(fixtures.deploymentAction ? { deploymentAction: fixtures.deploymentAction,
       resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(fixtures.deploymentAction) } : {}),
     internalTaskAction: fixtures.internalTaskAction,
@@ -471,6 +501,8 @@ function harness(fixtures: Fixtures = {}) {
     ...(fixtures.approvalsCreate ? { approvalsCreate: fixtures.approvalsCreate } : {}),
     ...(fixtures.readApprovalProfile ? { readApprovalProfile: fixtures.readApprovalProfile } : {}),
     ...(fixtures.approvalsGet ? { approvalsGet: fixtures.approvalsGet } : {}),
+    ...(fixtures.approvalsUpdate ? { approvalsUpdate: fixtures.approvalsUpdate,
+      isApprovalExecutionOriginCurrent: async () => true, resolveAgentStartContext: readReplayContext } : {}),
     ...(fixtures.reviewCounts ? {
       homeDomainAction: async ({ actionId, input }: Parameters<NonNullable<ActionExecutorDeps['homeDomainAction']>>[0]) => {
         if (actionId !== 'review.get') throw new Error('Unexpected Home aggregate Action');
@@ -482,7 +514,7 @@ function harness(fixtures: Fixtures = {}) {
         return { review: { ...metadata, reviewId, createdAt: 1, updatedAt: 2, counts },
           human: { reviewId, roundOrdinal: metadata.currentRoundOrdinal, requests: fixtures.reviewRequests ?? [], verdicts: fixtures.reviewVerdicts ?? [],
             needsYou: projectReviewNeedsYouV1({ reviewId, roundOrdinal: metadata.currentRoundOrdinal,
-              actorAccountId: 'account', canRead: true, canDecide: true,
+              actorAccountId: accountId, canRead: true, canDecide: true,
               pendingDecisionCount: counts.needsDecision,
               // This transport fixture resolves the Account principal as the human service does.
               requests: (fixtures.reviewRequests ?? []).map(request => ({ roundOrdinal: request.roundOrdinal, required: request.required,
@@ -513,7 +545,9 @@ function harness(fixtures: Fixtures = {}) {
       }
       const runId = `native-${launches.length}`;
       launches.push({ sessionId, request, ...(options ? { options } : {}) });
-      if (sessionId === null && fixtures.nativeDetachedRuns?.executionRunStart) {
+      if (fixtures.nativeDetachedRuns?.executionRunStart && (fixtures.paidEngine
+        ? request.intent === 'review' && buildBackendTargetKeyV2(request.backendTarget) === fixtures.paidEngine.engineId
+        : sessionId === null)) {
         return await fixtures.nativeDetachedRuns.executionRunStart(sessionId, request, options);
       }
       await fixtures.observeNativeStart?.(sessionId, request, options, runId);
@@ -573,11 +607,11 @@ function harness(fixtures: Fixtures = {}) {
         errorCode: 'ACP_CATALOG_UNAVAILABLE', error: 'ACP_CATALOG_UNAVAILABLE',
         failureCause: { phase: 'acp_catalog.snapshot.source_stale', errorClass: 'Error', errorCode: 'ACP_CATALOG_UNAVAILABLE',
           nativeErrorReason: 'source-stale', httpStatus: null } });
-      return { items: [engine, otherEngine].map((value) => ({ value, label: value,
-        ...(fixtures.startWalkthrough || fixtures.sessionTranscriptGet ? { capabilities: {
+      return { items: [...(fixtures.paidEngine ? [fixtures.paidEngine] : []), ...[engine, otherEngine].map((value) => ({
+        value, engineId: value, label: value, enabled: true, capabilities: {
           structuredNarration: fixtures.startWalkthrough !== undefined,
           ...(fixtures.sessionTranscriptGet ? { sessionTranscript: true } : {}),
-        } } : {}) })) };
+        } }))] } satisfies { items: ReviewEngineListItem[] };
     },
     agentsBackendsList: async () => ({ items: [engine, otherEngine].map((targetKey) => ({ targetKey, label: targetKey, enabled: true })) }),
     sessionUserActionAnswer: fixtures.sessionUserActionAnswer,
@@ -689,7 +723,7 @@ function harness(fixtures: Fixtures = {}) {
     ...(fixtures.machineAdmission ? { machineAdmission: fixtures.machineAdmission, verifyMachineAdmissionCurrent: async () => true } : {}),
     surface: 'agent', serverId: fixtures.serverId ?? 'home', authority: 'account_automation', callerPermissionMode: params.authorization.admittedPermissionCeiling,
     ...(fixtures.actionsSettings ? { actionsSettings: fixtures.actionsSettings } : {}),
-    ...(fixtures.readApprovalProfile ? { serverIdentityId: 'home', runtimeAccountId: 'account' } : {}),
+    ...(fixtures.readApprovalProfile || fixtures.paidEngine ? { serverIdentityId: 'home', runtimeAccountId: accountId } : {}),
     defaultSessionId: params.originSessionId ?? null,
     sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
     agentStartContext: { caller: { kind: 'originless', runId: params.runId, runDepth: params.workDepth ?? 0,
@@ -883,6 +917,71 @@ function harness(fixtures: Fixtures = {}) {
 }
 
 type ReviewNativeRunOptions = NonNullable<Parameters<NonNullable<ActionExecutorDeps['executionRunStart']>>[2]>;
+
+async function withDeepSecSpawn(run: (fixture: Readonly<{
+  accountId: string;
+  directory: string;
+  bin: string;
+  native: Pick<ActionExecutorDeps, 'executionRunStart' | 'executionRunGet'>;
+  assertSpawned: (count?: number) => Promise<void>;
+  assertReadOnlyRefusal: () => Promise<void>;
+}>) => Promise<void>): Promise<void> {
+  await withAdmittedSessionRun({ directOwner: true, machineRunOwner: true, machineId: defaultWorkspace.machineId,
+    prepareAccountRoleOverrides: true, runtimePluginIds: [DEEPSEC_PLUGIN.manifest.id, otherAgentTarget.identity.pluginId, 'happier.scm.backend.git'],
+    machineRunAgentIsolation: requester => ({
+      requesterIdentity: { kind: 'isolated', requester, separationRequired: false },
+      read: () => undefined,
+    }),
+    run: async fixture => {
+      await runGit(fixture.directory, ['init']);
+      await writeFile(join(fixture.directory, 'example.ts'), 'export const value = 1;\n');
+      const marker = join(fixture.directory, 'deepsec-spawned');
+      const bin = join(fixture.directory, 'fixture-bin');
+      await writeExecutableShim({ dir: bin, fileName: 'deepsec',
+        contents: `#!/bin/sh\nprintf '%s\\n' "$*" >> "${marker}"\nexit 0\n` });
+      await writeExecutableShim({ dir: bin, fileName: 'claude',
+        contents: '#!/bin/sh\nprintf "2.0.0"\nexit 0\n' });
+      vi.stubEnv('PATH', [bin, process.env.PATH].join(delimiter));
+      const bridge = fixture.bridge!;
+      const native = createExecutionRunRpcActionDeps({ manager: bridge,
+        context: { sessionId: null, cwd: fixture.directory, machineId: defaultWorkspace.machineId,
+          serverId: 'home', serverUrl: fixture.serverHttpBaseUrl, runtimeAccountId: fixture.requesterWorkAttributionV1.accountId,
+          readPromptCredentials: async () => fixture.credentials },
+        isExecutionRunsEnabled: () => true,
+        policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+      });
+      const startNative = vi.fn(native.executionRunStart);
+      const assertSpawned = async (count = 1) => {
+        expect(startNative).toHaveBeenCalledTimes(count);
+        const attempt = startNative.mock.calls[count - 1];
+        expect(attempt?.[2]?.actionCaller).toMatchObject({ kind: 'workflowRun', stepSavedByOwner: true,
+          authenticatedStarterPolicySurface: 'ui' });
+        const started = await startNative.mock.results[count - 1]?.value;
+        expect(started).toMatchObject({ runId: expect.any(String) });
+        const nativeId = started && 'runId' in started ? String(started.runId) : '';
+        await bridge.waitForTerminal(nativeId);
+        const state = bridge.get(nativeId);
+        const commands = await readFile(marker, 'utf8').catch(() => '');
+        expect(commands.split('\n').filter(command => command.startsWith('scan ')),
+          JSON.stringify({ status: state?.status, error: state?.error, commands })).toHaveLength(count);
+      };
+      const assertReadOnlyRefusal = async () => {
+        expect(startNative).toHaveBeenCalledOnce();
+        expect(startNative.mock.calls[0]?.[2]?.actionCaller).toMatchObject({ kind: 'workflowRun' });
+        expect(startNative.mock.calls[0]?.[2]?.actionCaller).not.toHaveProperty('stepSavedByOwner');
+        const started = await startNative.mock.results[0]?.value;
+        const nativeId = started && 'runId' in started ? String(started.runId) : undefined;
+        if (nativeId) await bridge.waitForTerminal(nativeId);
+        expect(nativeId ? bridge.get(nativeId)?.error?.code : started && 'errorCode' in started ? started.errorCode : undefined,
+          JSON.stringify({ started, caller: startNative.mock.calls[0]?.[2]?.actionCaller })).toBe('role_policy_unenforceable');
+        expect(await readFile(marker, 'utf8').catch(() => '')).toBe('');
+      };
+      onTestFinished(() => { vi.unstubAllEnvs(); });
+      await run({ accountId: fixture.requesterWorkAttributionV1.accountId, directory: fixture.directory, bin,
+        native: { ...native, executionRunStart: startNative }, assertSpawned, assertReadOnlyRefusal });
+    },
+  });
+}
 
 async function openNativeReviewTools(params: {
   context: NonNullable<ReviewNativeRunOptions['runtimeAccountContext']>;
@@ -3164,6 +3263,201 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(h.sessionTargets).toEqual(['model-session']);
     expect(h.aggregateReads).toEqual([]);
   });
+  it.each(['own saved Workflow', 'colleague’s saved Workflow', 'trigger set to Ask'] as const)(
+    'asks the requester of a multi-reviewer Review from %s', async (source) => {
+    await withDeepSecSpawn(async ({ accountId, directory, bin, native, assertSpawned, assertReadOnlyRefusal }) => {
+      let approval: Parameters<NonNullable<ActionExecutorDeps['approvalsCreate']>>[0]['request'] | null = null;
+      const approvalsCreate = vi.fn<NonNullable<ActionExecutorDeps['approvalsCreate']>>(async ({ request }) => {
+        approval = structuredClone(request);
+        return { artifactId: 'paid-review-approval' };
+      });
+      const definition = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, inputs: [],
+        blocks: [{ kind: 'action', id: 'review', actionId: 'review.start', input: {
+          target: { kind: 'literal', value: { kind: 'detached' } },
+          scope: { kind: 'literal', value: 'repository' },
+          instructions: { kind: 'literal', value: 'Review the repository.' },
+          reviewers: { kind: 'literal', value: [
+            { kind: 'engine', engineId: deepSecPaidEngine.engineId, connectedServices: null, options: { confirmedCostWarning: true, mode: 'repository_security_audit',
+              preferredExecutablePath: join(bin, 'deepsec') }, runnerAgentTarget: otherAgentTarget },
+            { kind: 'engine', engineId: otherEngine },
+          ] },
+        } }] });
+      const h = harness({ accountId, projectDirectory: directory, nativeDetachedRuns: native, paidEngine: deepSecPaidEngine, approvalsCreate,
+        approvalsGet: async () => approval, approvalsUpdate: async ({ request }) => {
+          approval = structuredClone(request);
+          return { ok: true };
+        }, savedDefinition: async ({ definitionId }) => ({
+        definitionId, revision: { headerVersion: 1, bodyVersion: 1 }, definition, metadata: { title: 'Saved Review' },
+        savedBy: source === 'colleague’s saved Workflow' ? { kind: 'person', accountId: 'colleague' }
+          : { kind: source === 'trigger set to Ask' ? 'person' : 'agent', accountId },
+      }) });
+      const target = { kind: 'machine', machineId: defaultWorkspace.machineId,
+        project: { machineId: defaultWorkspace.machineId, directory } } as const;
+      const startSaved = (runId: string, requestId: string, caller: Pick<ActionExecutorContext,
+        'surface' | 'authority' | 'agentStartContext' | 'sessionAgentSpawnPolicyV1'>) => {
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: requestId,
+          binding: { serverIdentityId: 'home', accountId, custodianAccountId: accountId,
+            authentication: { kind: 'account', tokenEpoch: 0 }, machineId: target.machineId, installationId: 'installation',
+            requestId, requestEnvelopeDigest: 'a'.repeat(43), accountEncryptionMode: 'plain',
+            target, admittedMachineRole: 'manage', actionId: 'workflow.run.start' } });
+        return h.executeAction('workflow.run.start', {
+          runId, source: { kind: 'saved', definitionId: 'saved-review', revision: { headerVersion: 1, bodyVersion: 1 } },
+          executionTarget: { kind: 'detached_run' },
+        }, { ...caller, callerPermissionMode: 'default', actionCaller: { kind: 'host' },
+          runtimeAccountId: accountId, serverId: 'home', serverIdentityId: 'home', actionRequestId: requestId,
+          externalActionTarget: target, externalActionExecutionAuthorization: { ...authorization, requesterAccountProjection: {
+            accountId, serverId: 'home', accountEncryptionMode: 'plain',
+            projectAccountRowCipher: createProjectAccountRowCipherV1({ mode: 'plain', material: null,
+              randomBytes: () => { throw new Error('Plain Account needs no keys'); } }),
+            isCurrent: async () => true, readArtifact: async () => null,
+          } },
+        });
+      };
+      const requestId = 'project-review-start';
+      const started = await startSaved('00000000-0000-4000-8000-000000000a31', requestId,
+        { surface: 'ui', authority: 'present_user' });
+      expect(started, JSON.stringify(started)).toMatchObject({ ok: true, result: { admission: 'created' } });
+      if (!started.ok) throw new Error('Saved Workflow admission failed');
+      const { run } = started.result as { run: { id: string } };
+      const retained = h.openRetainedSnapshot(run.id);
+      expect(retained.origin?.authenticatedStarterV1).toMatchObject({ requestRef: requestId,
+        requester: { accountId, serverId: 'home' } });
+      if (source === 'trigger set to Ask') {
+        // The scheduler hands off this accepted origin for a trigger whose steps must ask.
+        await h.runAccepted({ ...retained, source: { kind: 'automation', automationId: 'ask-trigger',
+          definitionId: 'saved-review', revision: { headerVersion: 1, bodyVersion: 1 }, savedBy: { kind: 'person', accountId } },
+        origin: { ...retained.origin!, triggerAsks: true, actionPolicy: { authority: 'account_automation' } } }, false, run.id);
+      } else {
+        await h.runRetained(run.id);
+      }
+      expect(approvalsCreate, JSON.stringify(h.store.list().map(({ blockId, reason, lifecycle, result }) =>
+        ({ blockId, reason, lifecycle, result })))).toHaveBeenCalledOnce();
+      expect(approvalsCreate).toHaveBeenCalledWith(expect.objectContaining({ request: expect.objectContaining({
+        actionId: 'review.start', executionOriginV1: expect.objectContaining({ accountId, caller: expect.objectContaining({
+          authenticatedStarterV1: { requestRef: requestId, requester: { accountId, serverId: 'home' } },
+        }) }),
+      }) }));
+      expect(h.launches.some(launch => JSON.stringify(launch.request).includes(deepSecPaidEngine.engineId))).toBe(false);
+      const decision = await h.executeAction('approval.request.decide', { artifactId: 'paid-review-approval', decision: 'approve' },
+        { surface: 'ui', authority: 'present_user', serverId: 'home', serverIdentityId: 'home', runtimeAccountId: accountId,
+          runtimeActionMachineId: target.machineId });
+      expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true, result: { status: 'executed' } });
+      if (source !== 'own saved Workflow') {
+        await assertReadOnlyRefusal();
+        expect(approvalsCreate).toHaveBeenCalledOnce();
+        return;
+      }
+      expect(decision).toMatchObject({ result: { execution: { ok: true } } });
+      await assertSpawned();
+      expect(approvalsCreate).toHaveBeenCalledOnce();
+
+      const automaticRunId = '00000000-0000-4000-8000-000000000a32';
+      const automatic = await startSaved(automaticRunId, 'automatic-review-start',
+        { surface: 'agent', authority: 'account_automation', sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+          agentStartContext: { caller: { kind: 'originless', runId: 'automatic-parent', runDepth: 0 },
+            baseline: { machineId: target.machineId, directory }, ledSubtreeSessionIds: [], roles: {},
+            callerPermissionCeiling: 'read-only', workDepthLimit: 4 } });
+      expect(automatic, JSON.stringify(automatic)).toMatchObject({ ok: true, result: { admission: 'created' } });
+      await h.store.commitFrontier({ nextBlockOrdinal: 0 });
+      await h.runRetained(automaticRunId);
+      expect(h.store.list()).toContainEqual(expect.objectContaining({ blockId: 'step-1-reviewer-1',
+        reason: 'approval_requester_unavailable' }));
+      await assertSpawned();
+      expect(approvalsCreate).toHaveBeenCalledOnce();
+    });
+  });
+
+  it('launches DeepSec from a multi-reviewer Review after the App admits the paid start', async () => {
+    await withDeepSecSpawn(async ({ accountId, directory, bin, native, assertSpawned }) => {
+      const paidEngine = deepSecPaidEngine;
+      const approvalsCreate = vi.fn(async () => ({ artifactId: 'unexpected-paid-approval' }));
+      const h = harness({ accountId, projectDirectory: directory, paidEngine,
+        nativeDetachedRuns: native, approvalsCreate,
+        prepareWorkspace: input => prepareWorkflowAcceptedWorkspaceTarget({ ...input,
+          pathIsDirectory: async () => true,
+          inspectLocation: async () => ({ inspection: { rootPath: directory } }),
+        }),
+      });
+      const ui = (actionId: 'review.start' | 'review.new_round', requestId: string): ActionExecutorContext => {
+        const target = actionId === 'review.start' ? { kind: 'session', sessionId: 'origin' } as const
+          : { kind: 'machine', machineId: defaultWorkspace.machineId } as const;
+        const account = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: requestId,
+          binding: { serverIdentityId: 'home', accountId, custodianAccountId: accountId,
+            authentication: { kind: 'account', tokenEpoch: 0 }, machineId: defaultWorkspace.machineId, installationId: 'installation',
+            requestId, requestEnvelopeDigest: 'a'.repeat(43), accountEncryptionMode: 'plain',
+            target, admittedMachineRole: 'manage', actionId } });
+        return { surface: 'ui', serverId: 'home', serverIdentityId: 'home', runtimeAccountId: accountId,
+          authority: 'present_user', callerPermissionMode: 'default', actionRequestId: requestId,
+          actionCaller: { kind: 'host' }, defaultSessionId: 'origin', defaultSessionMachineId: defaultWorkspace.machineId,
+          externalActionTarget: target,
+          actionRequestAttributionV1: { requestRef: requestId, requester: { serverId: 'home', accountId },
+            persona: { serverId: 'home', sessionId: 'origin' }, origin: null },
+          externalActionExecutionAuthorization: { ...account, requesterAccountProjection: {
+            accountId, serverId: 'home', accountEncryptionMode: 'plain',
+            projectAccountRowCipher: createProjectAccountRowCipherV1({ mode: 'plain', material: null,
+              randomBytes: () => { throw new Error('Plain Account needs no keys'); } }),
+            isCurrent: async () => true, readArtifact: async () => null,
+          } },
+        };
+      };
+      const result = await h.executeAction('review.start', {
+        sessionId: 'origin', cwd: directory, scope: 'repository', instructions: 'Review the repository.',
+        sourceSession: { serverId: 'home', sessionId: 'origin' },
+        reviewers: [{ kind: 'engine', engineId: paidEngine.engineId, connectedServices: null, options: { confirmedCostWarning: true,
+          mode: 'repository_security_audit', preferredExecutablePath: join(bin, 'deepsec') },
+          runnerAgentTarget: otherAgentTarget },
+        { kind: 'engine', engineId: otherEngine }],
+      }, ui('review.start', 'app-review-start'));
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { admission: 'created' } });
+      if (!result.ok) throw new Error('Review admission failed');
+      const { run } = result.result as { run: { id: string } };
+      const runRound = async (id: string, paidSlot = 'step-1-reviewer-1') => {
+        await h.store.commitFrontier({ nextBlockOrdinal: 0 });
+        await h.runRetained(id);
+        const reviewer = h.store.list().find(row => row.runId === id && row.blockId === paidSlot);
+        expect(reviewer?.lifecycle, JSON.stringify({ reason: reviewer?.reason, failure: reviewer?.failureCause, output: reviewer?.result })).toBe('completed');
+      };
+      await runRound(run.id);
+      expect(approvalsCreate).not.toHaveBeenCalled();
+      await assertSpawned();
+
+      const next = await h.executeAction('review.new_round', { runId: run.id, costConsent: true },
+        ui('review.new_round', 'app-review-next-round'));
+      expect(next, JSON.stringify(next)).toMatchObject({ ok: true, result: { admission: 'created' } });
+      if (!next.ok) throw new Error('New Review round admission failed');
+      await runRound((next.result as { run: { id: string } }).run.id);
+      expect(approvalsCreate).not.toHaveBeenCalled();
+      await assertSpawned(2);
+
+      const changedReviewers = {
+        'step-1-reviewer-1': { kind: 'engine', engineId: otherEngine },
+        'step-1-reviewer-2': { kind: 'engine', engineId: paidEngine.engineId, connectedServices: null,
+          options: { mode: 'repository_security_audit', preferredExecutablePath: join(bin, 'deepsec') }, runnerAgentTarget: otherAgentTarget },
+      };
+      const { reviewId: continuedReviewId } = ReviewRoundBindingV1Schema.parse(h.openRetainedSnapshot(run.id).inputs.reviewRound);
+      const changed = await h.executeAction('review.new_round', { runId: run.id, continuedReviewId, costConsent: true, reviewers: changedReviewers },
+        ui('review.new_round', 'app-review-changed-round'));
+      expect(changed, JSON.stringify(changed)).toMatchObject({ ok: true, result: { admission: 'created' } });
+      if (!changed.ok) throw new Error('Changed Review round admission failed');
+      const changedRunId = (changed.result as { run: { id: string } }).run.id;
+      await runRound(changedRunId, 'step-1-reviewer-2');
+      expect(approvalsCreate).not.toHaveBeenCalled();
+      await assertSpawned(3);
+
+      const unconfirmed = await h.executeAction('review.new_round', { runId: run.id, continuedReviewId, reviewers: changedReviewers },
+        ui('review.new_round', 'app-review-round-without-consent'));
+      expect(unconfirmed, JSON.stringify(unconfirmed)).toMatchObject({ ok: true, result: { admission: 'created' } });
+      if (!unconfirmed.ok) throw new Error('Unconfirmed Review round admission failed');
+      const unconfirmedRunId = (unconfirmed.result as { run: { id: string } }).run.id;
+      await h.store.commitFrontier({ nextBlockOrdinal: 0 });
+      await h.runRetained(unconfirmedRunId);
+      expect(approvalsCreate).toHaveBeenCalledOnce();
+      expect(h.store.list()).toContainEqual(expect.objectContaining({ runId: unconfirmedRunId,
+        blockId: 'step-1-reviewer-2', lifecycle: 'waiting_for_approval' }));
+      await assertSpawned(3);
+    });
+  });
+
   it('reopens only the Workflow reviewer that used the truncated transcript as partial', async () => {
     const transcript = vi.fn<NonNullable<ActionExecutorDeps['sessionTranscriptGet']>>(async ({ sessionId }) => ({
       ok: true, sessionId, items: [], nextCursor: null, hasMore: false,

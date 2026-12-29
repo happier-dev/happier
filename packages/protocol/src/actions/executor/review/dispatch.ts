@@ -954,8 +954,10 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
             const selectedOptions = selection.options ?? reviewInput.engines[engineId];
             const costOption = selectedItem.costConsent?.optionKey;
             const defaultCostConsent = inv.reviewEngineAdmission?.defaultCostConsent;
-            const reviewer = costOption && defaultCostConsent !== undefined && selectedOptions?.[costOption] === undefined
-              ? { ...selection, options: { ...selectedOptions, [costOption]: defaultCostConsent } } : selection;
+            const costConsent = inv.reviewEngineAdmission?.workflowCostConsent
+              ?? (costOption && selectedOptions?.[costOption] === undefined ? defaultCostConsent : undefined);
+            const reviewer = costOption && costConsent !== undefined
+              ? { ...selection, options: { ...selectedOptions, [costOption]: costConsent } } : selection;
             const intent = engineInput.intent ?? 'review';
             const profile = engineInput.profileId || intent !== 'review' ? engineInput : selectedItem;
             return startExecutionRunWithSelection(

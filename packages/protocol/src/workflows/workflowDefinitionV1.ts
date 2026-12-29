@@ -499,7 +499,8 @@ export function deriveWorkflowAcceptedPermissionCeilingV1(
 export const WorkflowAcceptedInlineSourceV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('inline'),
   sourceArtifactId: zMini.optional(WorkflowDefinitionIdV1Schema),
-  /** Who last saved the Workflow this draft was opened from. The draft itself is its starter's own request. */
+  /** Saver of a source Workflow, or null when source ownership did not qualify at admission.
+   * An inline draft without source provenance is its starter's own request. */
   sourceSavedBy: zMini.optional(zMini.nullable(WorkflowDefinitionSavedByV1Schema)),
 }));
 

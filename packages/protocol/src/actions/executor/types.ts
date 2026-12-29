@@ -711,6 +711,11 @@ export type AdmittedClientActionContext = ActionExecutorContext & Readonly<{
 }>;
 
 export type ActionExecutorContext = Readonly<{
+  /** The existing Run receipt for a person's exact Review start, available to its native reviewer leaves. */
+  reviewStartCostDecision?: Readonly<{
+    parent: WorkflowApprovedOperationV1['parent'];
+    roundReviewInput?: import('../../json/strictJsonValue.js').JsonValue;
+  }>;
   /** Passive Review reads shared by sibling leaves within one live parallel admission. */
   reviewEngineAdmissionReads?: import('./review/engineAdmission.js').ReviewEngineAdmissionReadsV1;
   /** Host-local declaration read for Workflow materialization. Grants no execution authority. */
@@ -2776,7 +2781,7 @@ export type ActionExecutorDeps = Readonly<{
       attachedReviewRoleId?: string;
     }>) => Promise<(AgentStartContextV1 & Readonly<{
       /** Approval replay only: facts of the accepted Workflow step the Ask doesn't record. */
-      acceptedStep?: Pick<ActionExecutorContext, 'approvalProfileTeamOrGroupDerived' | 'reviewVerification'>;
+      acceptedStep?: Pick<ActionExecutorContext, 'actionCaller' | 'approvalProfileTeamOrGroupDerived' | 'reviewVerification'>;
     }>) | AgentStartContextRefusalV1 | null>;
   /**
    * What the reviewed Session runs on now, for a person's or a Workflow's Review start with a reviewer that names no

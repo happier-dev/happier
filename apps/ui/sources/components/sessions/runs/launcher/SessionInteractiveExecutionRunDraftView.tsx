@@ -1353,6 +1353,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                     ...comparisonReview.launchInput,
                     ...(secretOverlayState.overlay ? { secretReferenceOverlay: secretOverlayState.overlay } : {}),
                 }, rememberableReviewOptions)),
+                costConsents: reviewCostConsents,
                 instructions,
                 sourceSession: props.sessionId ? { sessionId: props.sessionId, serverId } : null,
                 name: resolveExecutionRunLaunchTitle({ intent: 'review', instructions }),
@@ -1368,7 +1369,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             return { ok: false, code: 'internal_error' };
         }
     }, [accountLifetime, mountedComposerRef, serverId, launcher.prepareStartInput, comparisonReview.launchInput,
-        secretOverlayState.overlay, rememberableReviewOptions, props.sessionId, whereTarget, router]);
+        secretOverlayState.overlay, rememberableReviewOptions, reviewCostConsents, props.sessionId, whereTarget, router]);
     const reviewDraftCommands = useCurrentUiContextLocalCommands(intent === 'review' && !selectingReviewInput && editable ? [{
         key: 'review.start.save_as_workflow',
         title: t('workflows.run.saveAsWorkflow'),

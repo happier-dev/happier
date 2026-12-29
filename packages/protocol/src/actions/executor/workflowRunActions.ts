@@ -52,7 +52,7 @@ import { workflowStoredContentReadErrorCodeV1, openWorkflowAcceptedSnapshotListi
 import { validateWorkflowDefinition, matchesWorkflowAcceptedDefinitionV1, normalizeWorkflowIngress } from '../../workflows/workflowValidationV1.js';
 import { readNamedSessionIdsV1 } from '../../workflows/workflowRunSourcesV1.js';
 import { ReviewRoundBindingV1Schema } from '../../reviews/reviewRoundBindingV1.js';
-import { ActionIdSchema, REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, type ActionId, type WorkflowActionIdV1 } from '../actionIds.js';
+import { ActionIdSchema, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, type ActionId, type WorkflowActionIdV1 } from '../actionIds.js';
 import { workflowReadsPreviousRoundOutcomes } from './workflowRoundContext.js';
 import { getActionSpec } from '../actionSpecs.js';
 import { isWorkflowExecutionRunStartAndWaitV1 } from '../../workflows/workflowActionOutputRefusalV1.js';
@@ -1628,14 +1628,22 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     return { kind: 'source' as const, definition, definitionValidation, metadata, source };
   };
 
+  type RebuiltReviewRound = Readonly<{
+    reviewedRoot: ReturnType<typeof readHostReviewedChildRootV1>;
+    sourceSavedBy?: null;
+  }>;
   function prepareStart(args: WorkflowActionExecuteArgs<'workflow.run.start'>, ingressContext: WorkflowIngressContextV1 | undefined,
     combined: WorkflowCombinedRunStartV1 | undefined, approvalOnly: true,
-    approvalPresentationDeps: Pick<ActionExecutorDeps, 'homeDomainAction'>): Promise<PreparedStart | CloudApproval>;
+    approvalPresentationDeps: Pick<ActionExecutorDeps, 'homeDomainAction'>,
+    rebuiltRound?: RebuiltReviewRound): Promise<PreparedStart | CloudApproval>;
   function prepareStart(args: WorkflowActionExecuteArgs<'workflow.run.start'>, ingressContext?: WorkflowIngressContextV1,
-    combined?: WorkflowCombinedRunStartV1): Promise<PreparedStart>;
+    combined?: WorkflowCombinedRunStartV1, approvalOnly?: false, approvalPresentationDeps?: undefined,
+    rebuiltRound?: RebuiltReviewRound): Promise<PreparedStart>;
   async function prepareStart(args: WorkflowActionExecuteArgs<'workflow.run.start'>, ingressContext?: WorkflowIngressContextV1,
     combined?: WorkflowCombinedRunStartV1, approvalOnly = false,
-    approvalPresentationDeps?: Pick<ActionExecutorDeps, 'homeDomainAction'>): Promise<PreparedStart | CloudApproval> {
+    approvalPresentationDeps?: Pick<ActionExecutorDeps, 'homeDomainAction'>,
+    rebuiltRound?: RebuiltReviewRound): Promise<PreparedStart | CloudApproval> {
+    const reviewedRoot = rebuiltRound ? rebuiltRound.reviewedRoot : readHostReviewedChildRootV1(args.context, args.actionId, args.input);
     // A new Workflow admits its own leaves; the caller's leaf stamp belongs
     // only to dispatch of the original admitted Action.
     const { agentStartWorkDepth: _parentStartDepth, agentStartWorkspaceWrites: _parentWorkspaceWrites,
@@ -1760,8 +1768,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           ...(accepted.metadata ? { metadata: accepted.metadata } : {}),
           ...(accepted.roleOverrides ? { roleOverrides: accepted.roleOverrides } : {}),
         }) };
-        return await (approvalOnly ? prepareStart(start, ingressContext, combined, true, approvalPresentationDeps!)
-          : prepareStart(start, ingressContext, combined));
+        // The rebuilt program has new slots. Its parent request and prior source provenance were already opened.
+        const round: RebuiltReviewRound = { reviewedRoot,
+          ...(accepted.source.kind === 'inline' && accepted.source.sourceSavedBy === null ? { sourceSavedBy: null } : {}) };
+        return await (approvalOnly ? prepareStart(start, ingressContext, combined, true, approvalPresentationDeps!, round)
+          : prepareStart(start, ingressContext, combined, false, undefined, round));
       }
     }
     const testStepSource = testStep ? seededSource?.accepted : undefined;
@@ -1983,7 +1994,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         if (preparation.success) admissionCensus = preparation.data.keyCensus;
         else return await projectExisting(parseSnapshot(raw));
       } else if (executionAdmission || enc.witness.mode !== 'plain'
-        || readHostReviewedChildRootV1(args.context, args.actionId, input)?.actionId !== REVIEW_START_ACTION_ID_V1) {
+        || reviewedRoot?.actionId !== REVIEW_START_ACTION_ID_V1) {
         try { return await projectExisting(); }
         catch (error) { if (!isNotFound(error)) throw error; }
       }
@@ -2349,15 +2360,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         ? ACTION_INVOKE_ACTION_ID_V1 : 'workflow.run.start';
       // For one Session the receiving host records that same press as the request behind the Run. Any other recorded request is another cause.
       const recordedRequest = args.context.actionRequestAttributionV1;
-      const recordsThisPress = requestedActionId === ACTION_INVOKE_ACTION_ID_V1 && recordedRequest?.origin === null
+      const reviewRoot = reviewedRoot?.actionId === REVIEW_START_ACTION_ID_V1 || reviewedRoot?.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1;
+      const recordsThisPress = (requestedActionId === ACTION_INVOKE_ACTION_ID_V1 || reviewRoot) && recordedRequest?.origin === null
         && requesterAccountId !== null && recordedRequest.requestRef === callerBinding?.requestId
         && recordedRequest.requester?.accountId === requesterAccountId
         && recordedRequest.requester.serverId === callerBinding.serverIdentityId;
       const directPerson = (!recordedRequest || recordsThisPress)
         && (directPersonSurface && args.context.actionCaller?.kind === 'host' || personPluginStart);
       const authenticatedStarter = directPerson
-        ? callerBinding?.actionId === (combined?.parent.actionId
-          ?? readHostReviewedChildRootV1(args.context, args.actionId, input)?.actionId ?? requestedActionId)
+        ? callerBinding?.actionId === (combined?.parent.actionId ?? reviewedRoot?.actionId ?? requestedActionId)
         && 'authentication' in callerBinding
         && requesterAccountId
         && !callerBinding.sessionActionOrigin && !callerBinding.workflowActionOrigin
@@ -2367,6 +2378,17 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           requester: { serverId: callerBinding.serverIdentityId, accountId: requesterAccountId } }
         : !callerAuthorization ? await deps.resolveLocalAuthenticatedStarter?.(args.context) : undefined
         : undefined;
+      const reviewChild = reviewRoot && args.context.actionCaller?.kind === 'workflowRun' ? args.context.actionCaller : undefined;
+      const reviewChildStarter = reviewChild?.authenticatedStarterV1
+        && reviewChild.authenticatedStarterV1.requester.accountId === args.context.runtimeAccountId
+        && reviewChild.authenticatedStarterV1.requester.serverId === (args.context.serverIdentityId ?? args.context.serverId)
+        ? reviewChild : undefined;
+      // The generated inline Review cannot gain the owner's step exceptions by dropping its parent's source.
+      if (source.kind === 'inline' && (reviewChild && !reviewChild.stepSavedByOwner || rebuiltRound?.sourceSavedBy === null)) {
+        source = { ...source, sourceSavedBy: null };
+      }
+      const runStarter = authenticatedStarter ?? reviewChildStarter?.authenticatedStarterV1;
+      const runStarterSurface = reviewChildStarter?.authenticatedStarterPolicySurface ?? args.context.surface;
       let replaySnapshot = replaySource?.accepted;
       const agentEditedSteps = seededSource !== undefined && inputSource.kind === 'inline' && usesAgentApprovalDefault(args.context)
         && !matchesWorkflowAcceptedDefinitionV1(seededSource.accepted.authoredDefinition, normalizedInline);
@@ -2433,8 +2455,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         workspaceTarget: preparedWorkspace.workspaceTarget,
         origin: { kind: 'direct', ...(originSessionId ? { originSessionId } : {}),
           ...(discussionOrigin ? { discussion: discussionOrigin } : {}),
-          ...(authenticatedStarter ? { authenticatedStarterV1: authenticatedStarter } : {}),
-          actionPolicy: { ...(args.context.surface ? { surface: args.context.surface } : {}),
+          ...(runStarter ? { authenticatedStarterV1: runStarter } : {}),
+          actionPolicy: { ...(runStarterSurface ? { surface: runStarterSurface } : {}),
             authority: args.context.authority ?? 'account_automation',
             ...(approvalProfileId === undefined ? {} : { approvalProfileId }),
             ...(approvalProfileId === undefined || approvalProfileSource === undefined ? {} : { approvalProfileSource }),
@@ -2540,7 +2562,16 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       }
       const repositoryDigests = reviewedFiles.length > 0
         ? Object.fromEntries(reviewedFiles.map(file => [file.workflow, file.digest])) : replaySnapshot?.repositoryDigests;
+      // Only a person pressing the Review's own start can cover paid effects for this Run.
+      // Keep that exact parent with no general Action approval for the generated steps.
+      const reviewCostDecision = authenticatedStarter && args.context.surface === 'ui' && source.kind === 'inline'
+        && (reviewedRoot?.actionId === REVIEW_START_ACTION_ID_V1
+          || reviewedRoot?.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 && reviewedRoot.input.costConsent === true)
+        ? { parent: { actionId: reviewedRoot.actionId, input: reviewedRoot.input },
+          approvedBy: { accountId: authenticatedStarter.requester.accountId }, steps: [] }
+        : undefined;
       const snapshot = { ...materialized.snapshot, ...(repositoryDigests ? { repositoryDigests } : {}),
+        ...(reviewCostDecision ? { approvedOperation: reviewCostDecision } : {}),
         ...(executionSeed ? { executionSeed } : {}),
         ...(openedSeed?.triggerEventValues === undefined ? {} : { triggerEventValues: openedSeed.triggerEventValues }) };
       if (!reviewedFiles.some(file => file.consent !== 'trusted')) return { kind: 'prepared' as const, snapshot };

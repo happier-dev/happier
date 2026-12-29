@@ -1,20 +1,22 @@
-import { REVIEW_IMPORT_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, type ActionId } from '../../actionIds.js';
+import { REVIEW_IMPORT_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, type ActionId } from '../../actionIds.js';
 import type { AdmittedActionInputById } from '../../actionSpecs.js';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps, ActionPreparedMachineTargetV1, ExecutionRunProtocolV2ReadEvidence, ExecutionRunProtocolV2Requirement, ReviewEngineInventoryQuery } from '../types.js';
 import { resolveSessionIdFromInput } from '../sessionScope.js';
 import { normalizeExecutionBackendOptionValue } from '../executionRuns.js';
 import { readRecord } from '../../../inputs/inputRecords.js';
 import { readReviewNarratorOptions } from '../../../inputs/inputOptions.js';
-import { requiresReviewWorkflowCompositionV1, reviewReviewerIdForSelectionV1, type ReviewStartInput } from '../../../reviews/reviewStart.js';
+import { readReviewEngineOptionsV1, readReviewReviewerSlotV1, requiresReviewWorkflowCompositionV1, reviewReviewerIdForSelectionV1, ReviewStartInputSchema, type ReviewStartInput } from '../../../reviews/reviewStart.js';
 import { matchReviewEngineInventoryIdV1, resolveReviewCostConsentDefaultV1, reviewScopeForInput, SAVED_REVIEW_DECODER_INVENTORY_OPTIONS, selectReviewEngineProfileRowV1, type ReviewEngineProfileSelection } from '../../../reviews/reviewEngines.js';
 import { readActionFailureEnvelope } from '../actionFailureEnvelope.js';
 import { isActionOutcomeUnknownErrorCodeV1 } from '../../actionExecutionResult.js';
 import { reviewStartExecutionRunCompletion } from '../../specs/executionRunCompletion.js';
+import { computeActionInputApprovalDigestV1 } from '../../decisionAuthority.js';
 
 /** One native launch's selected inventory, retained privately through approval and dispatch. */
 export type ReviewEngineAdmissionV1 = Readonly<{ inventory: unknown; costConsentRequired: boolean;
   importTarget?: ActionPreparedMachineTargetV1;
   defaultCostConsent?: boolean;
+  workflowCostConsent?: boolean;
   selectedItems: ReadonlyMap<string, ReturnType<typeof readReviewNarratorOptions>[number] | undefined> }>;
 
 export type ReviewEngineAdmissionReadsV1 = Readonly<{
@@ -123,6 +125,29 @@ export async function readReviewStartEngineInventoryV1(deps: ActionExecutorDeps,
   }
 }
 
+function readWorkflowReviewCostConsent(review: ReviewStartInput, context: ActionExecutorContext, optionKey: string): boolean {
+  const approval = context.presentUserApproval;
+  if (approval?.decidingAccountId && approval.artifactId === context.approvedActionReplay?.artifactId
+    && approval.actionId === REVIEW_START_ACTION_ID_V1 && approval.requestId === context.actionRequestId
+    && approval.inputDigest === computeActionInputApprovalDigestV1(REVIEW_START_ACTION_ID_V1, review)) return true;
+
+  const decision = context.reviewStartCostDecision;
+  if (!decision || review.reviewRoundSettlement !== 'workflow' || !review.reviewReviewerId) return false;
+  const { parent: start, roundReviewInput } = decision;
+  const newRound = start.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1;
+  if (newRound ? start.input.costConsent !== true : start.actionId !== REVIEW_START_ACTION_ID_V1) return false;
+  const slot = readReviewReviewerSlotV1(review.reviewReviewerId);
+  const parent = ReviewStartInputSchema.safeParse(newRound ? roundReviewInput : start.input);
+  if (!parent.success || !slot) return false;
+  const roster = parent.data.steps ? parent.data.steps[slot.stepIndex]?.reviewers
+    : slot.stepIndex === 0 ? parent.data.reviewers : undefined;
+  const selected = roster?.[slot.reviewerIndex];
+  const reviewer = review.reviewers[0];
+  return selected?.kind === 'engine' && reviewer?.kind === 'engine'
+    && matchReviewEngineInventoryIdV1(reviewer.engineId)({ engineId: selected.engineId })
+    && (newRound || readReviewEngineOptionsV1({ reviewers: [selected], engines: parent.data.engines })?.[optionKey] === true);
+}
+
 export async function prepareReviewEngineAdmissionV1(actionId: ActionId, input: unknown,
   deps: ActionExecutorDeps, context: ActionExecutorContext): Promise<Readonly<{ ok: true; admission: ReviewEngineAdmissionV1 }>
     | Readonly<{ ok: false; result: ActionExecuteResult }> | undefined> {
@@ -172,6 +197,13 @@ export async function prepareReviewEngineAdmissionV1(actionId: ActionId, input: 
   const costConsentRequired = [...selectedItems.values()].some(item => item?.disabled !== true && item?.costConsent !== undefined);
   const defaultCostConsent = costConsentRequired && context.paidAutomaticWorkV1
     ? resolveReviewCostConsentDefaultV1(undefined, context.paidAutomaticWorkV1) : undefined;
-  return { ok: true, admission: { inventory, selectedItems, costConsentRequired,
+  const paidItem = context.actionCaller?.kind === 'workflowRun'
+    ? [...selectedItems.values()].find(item => !item?.disabled && item?.costConsent) : undefined;
+  const workflowCostAdmitted = paidItem?.costConsent
+    ? readWorkflowReviewCostConsent(review, context, paidItem.costConsent.optionKey) : undefined;
+  const workflowCostConsent = workflowCostAdmitted === undefined
+    ? undefined : workflowCostAdmitted || defaultCostConsent === true;
+  return { ok: true, admission: { inventory, selectedItems, costConsentRequired: costConsentRequired && !workflowCostAdmitted,
+    ...(workflowCostConsent === undefined ? {} : { workflowCostConsent }),
     ...(defaultCostConsent === undefined ? {} : { defaultCostConsent }) } };
 }
