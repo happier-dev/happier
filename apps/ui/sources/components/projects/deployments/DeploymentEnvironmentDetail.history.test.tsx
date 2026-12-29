@@ -373,6 +373,25 @@ describe('Environment → History', () => {
     } finally { await screen.unmount(); controller.retire(); }
   });
 
+  it('a failed row says its whole reason; no line limit cuts what to do next', async () => {
+    const environmentId = createDeploymentEnvironmentDetailV1().environment.id;
+    const now = Date.now();
+    const failure = { code: 'deployment_health_check_failed', phase: 'activate' as const };
+    const receipt = { ...createDeploymentReceiptHeaderV1({ id: 'receipt-failed', environmentId, state: 'failed',
+      requestedAtMs: now - 3_000, startedAtMs: now - 2_000, settledAtMs: now - 1_000 }), title: 'fix: menu', failure };
+    const { deploymentHistoryLead } = await import('./deploymentPresentation');
+    const reason = deploymentHistoryLead(receipt, failure)!.text;
+    const { screen, controller, settle } = await renderHistory(() => ({ ok: true, items: [receipt], nextCursor: null }));
+    try {
+      const row = await settle('project-deployments.receipt.row.receipt-failed');
+      const holding = row!.findAll(node => node.children.includes(reason));
+      expect(holding.length).toBeGreaterThan(0);
+      for (let node = holding[0]!.parent; node && node !== row; node = node.parent) {
+        expect(node.props.numberOfLines ?? 0).toBe(0);
+      }
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
   it('unrelated parent renders redraw 0 unchanged receipt rows, and a row still opens its own receipt', async () => {
     const { screen, controller, settle, opened, detail, rerenderParent } =
       await renderHistory(() => ({

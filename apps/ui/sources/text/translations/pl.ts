@@ -22938,7 +22938,7 @@ settingsSession: {
           folderProviderCredentialsExcluded: "Lokalne dane uwierzytelniające dostawcy",
           folderSymlinkExcluded: "Cel dowiązania znajduje się poza folderem lub nie jest obsługiwany",
 
-          folderContents: ({ count, size }: { count: number; size: string }) => `${count} plików · ${size}`,
+          folderContents: ({ count, size }: { count: number; size: string }) => `Pliki: ${count} · ${size}`,
 
           replaces: "Zastępuje",
           replacesNothing: "Nic jeszcze nie działa",

@@ -23119,7 +23119,7 @@ settingsSession: {
           folderProviderCredentialsExcluded: "Credenciales locales del proveedor",
           folderSymlinkExcluded: "El destino del enlace está fuera de la carpeta o no es compatible",
 
-          folderContents: ({ count, size }: { count: number; size: string }) => `${count} archivos · ${size}`,
+          folderContents: ({ count, size }: { count: number; size: string }) => `${count} ${plural({ count, singular: 'archivo', plural: 'archivos' })} · ${size}`,
 
           replaces: "Sustituye",
           replacesNothing: "Todavía no hay nada en servicio",

@@ -21996,7 +21996,7 @@ La meva pregunta: `,
               folderProviderCredentialsExcluded: "Credencial local del proveïdor",
               folderSymlinkExcluded: "La destinació de l’enllaç és fora de la carpeta o no és compatible",
 
-              folderContents: ({ count, size }: { count: number; size: string }) => `${count} fitxers · ${size}`,
+              folderContents: ({ count, size }: { count: number; size: string }) => `${count} ${plural({ count, singular: 'fitxer', plural: 'fitxers' })} · ${size}`,
 
               replaces: "Substitueix",
               replacesNothing: "Encara no hi ha res en servei",

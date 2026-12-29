@@ -2788,7 +2788,7 @@ function ReceiptFactsLine(props: Readonly<{
   sha: string | null;
   facts: readonly string[];
   lead?: Readonly<{ tone: 'danger' | 'warning' | null; text: string }> | null;
-  /** A phone's line also holds how long and when: a failure's reason must not push them off the row. */
+  /** A phone's line also holds how long and when. A failure's reason and what to do about it are never cut. */
   lines: 1 | 2;
 }>) {
   const parts: React.ReactNode[] = [];
@@ -2803,7 +2803,7 @@ function ReceiptFactsLine(props: Readonly<{
   }
   if (props.sha) push(<Text key="sha" style={styles.mono}>{props.sha}</Text>);
   for (const fact of props.facts) push(fact);
-  return <Text variant="body" style={styles.factsLine} numberOfLines={props.lines}>{parts}</Text>;
+  return <Text variant="body" style={styles.factsLine} numberOfLines={props.lead ? undefined : props.lines}>{parts}</Text>;
 }
 
 /** "by you · 2 hours ago · took 49 s": who (the caller's actor label, or nothing when unknown), when, how long. */

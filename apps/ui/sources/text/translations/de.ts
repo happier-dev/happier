@@ -23242,7 +23242,7 @@ settingsSession: {
               folderProviderCredentialsExcluded: "Lokale Zugangsdaten des Anbieters",
               folderSymlinkExcluded: "Das Linkziel liegt außerhalb des Ordners oder wird nicht unterstützt",
 
-              folderContents: ({ count, size }: { count: number; size: string }) => `${count} Dateien · ${size}`,
+              folderContents: ({ count, size }: { count: number; size: string }) => `${count} ${plural({ count, singular: 'Datei', plural: 'Dateien' })} · ${size}`,
 
               replaces: "Ersetzt",
               replacesNothing: "Noch nichts im Betrieb",

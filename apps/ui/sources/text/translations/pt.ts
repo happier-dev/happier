@@ -23219,7 +23219,7 @@ settingsSession: {
           folderProviderCredentialsExcluded: "Credenciais locais do provedor",
           folderSymlinkExcluded: "O destino da ligação está fora da pasta ou não é suportado",
 
-          folderContents: ({ count, size }: { count: number; size: string }) => `${count} arquivos · ${size}`,
+          folderContents: ({ count, size }: { count: number; size: string }) => `${count} ${plural({ count, singular: 'arquivo', plural: 'arquivos' })} · ${size}`,
 
           replaces: "Substitui",
           replacesNothing: "Nada em serviço ainda",

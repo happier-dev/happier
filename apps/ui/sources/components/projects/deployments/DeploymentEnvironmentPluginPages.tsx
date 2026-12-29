@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { View } from 'react-native';
+import { ContentInset } from '@happier-dev/plugin-ui';
 import type { PluginSurfaceTarget } from '@happier-dev/plugin-sdk/ui';
 import { SEO_PLUGIN_ID } from '@happier-dev/plugins-seo/identity';
 import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
@@ -18,7 +20,7 @@ import {
 import { isBundledEnvironmentDatabasePlacement } from '@/components/plugins/surfaces/pluginSurfaceExecutionOrigin';
 import { PluginSurfacePlacementHost } from '@/components/plugins/surfaces';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
-import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -128,7 +130,8 @@ export function DeploymentEnvironmentPluginPages({ target, lifetime, catalog }: 
         {pages.filter(page => !isBundledEnvironmentDatabasePlacement(page.pluginId, page.placement)).map(page => <ItemGroup key={page.id} title={page.label} description={page.description}
             action={<SectionActionButton testID={`environment-plugin-page-expand:${page.id}`}
                 title={t('common.expand')} destination onPress={() => openPage(page)} />}>
-            <SectionContentRow showDivider={false}>
+            {/* The rows' own edge, given once: a page that insets its content for Expand adds nothing here. */}
+            <View style={{ paddingVertical: PAGE_LIST_METRICS.rowPaddingVerticalPx }}><ContentInset>
               <PluginSurfacePlacementHost
                 placement={page.placement}
                 deploymentEnvironment={target}
@@ -138,7 +141,7 @@ export function DeploymentEnvironmentPluginPages({ target, lifetime, catalog }: 
                 isHostCurrent={lifetime.isCurrent}
                 projectionInteractionEnabled={projection.phase === 'current' && projection.interactionEnabled}
               />
-            </SectionContentRow>
+            </ContentInset></View>
         </ItemGroup>)}
     </PluginSurfaceFocusEligibilityProvider>;
 }

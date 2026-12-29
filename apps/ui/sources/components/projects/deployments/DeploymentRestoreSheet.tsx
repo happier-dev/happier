@@ -686,7 +686,8 @@ function DeploymentRestoreSheet(
           diagnosticCode={snapshotOutcome?.success && snapshotOutcome.data.kind !== 'confirmed' ? snapshotOutcome.data.code : refusal?.code} /> : null}
         {stepRows}
         {refusal && !snapshotStopped && refusal.code !== 'restore_upload_unavailable' ? (
-          <SurfaceStateCard
+          // Among the sheet's own rows, like a list that can't be read, so it starts on their edge.
+          <ItemGroup header="none"><SurfaceStateCard
             testID="project-deployments.restore.refused"
             size="line"
             kind="error"
@@ -702,7 +703,7 @@ function DeploymentRestoreSheet(
             diagnosticCode={refusal.code}
             diagnosticDetail={refusal.failure ? refusalPresentation?.technicalDetails
               .map(line => `${line.label}: ${line.value}`).join('\n') : undefined}
-          />
+          /></ItemGroup>
         ) : null}
         {setChrome ? null : footer}
       </View>

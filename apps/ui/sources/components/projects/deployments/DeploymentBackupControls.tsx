@@ -81,7 +81,7 @@ import { useMachineListForServer } from '@/sync/store/hooks';
 import type { StoragePathCapacityV1 } from '@happier-dev/protocol/storage/storageV1';
 import { SessionMachineField } from '@/components/sessions/new/placement/SessionPlacementChips';
 import { MachineSetupRecipeInputs } from '@/components/settings/machines/managed/MachineSetupRecipeInputs';
-import { readMachineSetupRecipeInputState } from '@/components/settings/machines/managed/machineSetupRecipeInputsModel';
+import { readMachineSetupRecipeInputState, seedMachineSetupRecipeInputDefaults } from '@/components/settings/machines/managed/machineSetupRecipeInputsModel';
 import { deploymentActionRefusalRemedy, deploymentBackupCredentialLabel as credentialLabel, formatDeploymentBackupExcludedSchemas, readDeploymentRefusalRecovery } from './deploymentPresentation';
 import { deploymentSheetStyles, showDeploymentSheet } from './deploymentSheet';
 import { deploymentBackupKeepFields as KEEP_FIELDS, deploymentBackupKeepLabels as KEEP_LABEL,
@@ -600,6 +600,8 @@ const BACKUP_DESTINATION_SECTIONS = Object.freeze(['familiesById.backupDestinati
 const BACKUP_RECEIVER_SECTIONS = Object.freeze(['familiesById.machineRecipes']);
 const BACKUP_RECEIVER_SUPPLIED_INPUTS = Object.freeze(['senderPublicKey']);
 const BACKUP_RECEIVER_REQUIRED_INPUTS = Object.freeze(['endpoint']);
+/** What a newly chosen receiver starts from, before its recipe's own defaults: SSH's usual port. */
+const BACKUP_RECEIVER_START: DeploymentBackupAnotherMachineSetupV1['receiverInputs'] = Object.freeze({ endpoint: { port: 22 } });
 const destinationFieldOptions = buildSessionActionFieldOptionsResolver({});
 
 type BackupDestination = NonNullable<NonNullable<ReturnType<typeof usePluginUiProjectionCurrentness>['pluginUiProjection']>['backupDestinationsById']>[string];
@@ -847,9 +849,13 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
   const receiverMachines = React.useMemo(() => (machines ?? []).filter(machine => Boolean(machine.installationId)), [machines]);
   const receiverProjection = usePluginUiProjectionCurrentness({ serverId, machineId: destinationSetup?.machineId,
     enabled: anotherMachine && !!destinationSetup, sections: BACKUP_RECEIVER_SECTIONS });
-  const receiverSetup = React.useMemo(() => MachineSetupV1Schema.parse({ items: [{ kind: 'setupRecipe',
-    selection: { ref: BACKUP_RECEIVER_RECIPE_REF_V1, inputs: destinationSetup?.receiverInputs ?? {} } }] }),
-  [destinationSetup?.receiverInputs]);
+  const receiverSetup = React.useMemo(() => {
+    const setup = MachineSetupV1Schema.parse({ items: [{ kind: 'setupRecipe',
+      selection: { ref: BACKUP_RECEIVER_RECIPE_REF_V1, inputs: destinationSetup?.receiverInputs ?? {} } }] });
+    // The recipe's defaults fill an untouched form only, so a value the person clears stays cleared.
+    return destinationSetup?.receiverInputs === BACKUP_RECEIVER_START
+      ? seedMachineSetupRecipeInputDefaults(setup, receiverProjection.pluginUiProjection) : setup;
+  }, [destinationSetup?.receiverInputs, receiverProjection.pluginUiProjection]);
   const receiverInputState = React.useMemo(() => readMachineSetupRecipeInputState(receiverSetup,
     receiverProjection.pluginUiProjection, { suppliedInputKeys: BACKUP_RECEIVER_SUPPLIED_INPUTS }),
   [receiverSetup, receiverProjection.pluginUiProjection]);
@@ -890,11 +896,14 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
     && !bindings.some(binding => binding.role === role)
     && (intent !== null || !(props.detail.content?.bindings ?? []).some(binding => binding.purpose === 'backupDestination' && binding.role === role)));
   const complete = configuration !== null && missingRole === undefined && (!intent || (prepared?.ok && prepared.bindingState === 'bound'));
+  const receiverMissing = receiverInputState.rows.find(row => !row.valid)?.missing;
   // Why Save waits, in the order the sheet asks: where, what, then the credential.
   const incompleteReason = complete ? null
     : !sources.length && sourceChoices.length ? t('projects.deployments.settingsSections.setupNeedsSource')
     : anotherMachine && destinationSetup && receiverProjection.interactionEnabled && !receiverEndpoint.success
       ? t('projects.deployments.settingsSections.setupNeedsReceiverEndpoint')
+    : anotherMachine && destinationSetup && receiverProjection.interactionEnabled && !receiverInputState.valid
+      ? receiverMissing ? t('session.actionsDraft.validation.requiredField', { field: receiverMissing }) : t('machinePresets.setup.recipeInputsInvalid')
     : configuration === null && !anotherMachine && (!config || (prepared?.ok === false && prepared.code === 'invalid_destination_config')) ? t('projects.deployments.settingsSections.setupNeedsDestination')
     : prepared?.ok === false ? readDeploymentRefusalRecovery(prepared.code)?.remedy
     : missingRole ? t('projects.deployments.settingsSections.setupNeedsCredential', { credential: credentialLabel(missingRole.role) })
@@ -1051,7 +1060,7 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
         machineId={destinationSetup?.machineId ?? null} placeholder={t('projects.deployments.settingsSections.setupReceiverMachine')}
         awayMachinesChoosable disabled={locked} onSelectMachine={selected => {
           if (!selected.installationId) return;
-          setDestinationSetup({ kind: 'anotherMachine', machineId: selected.id, expectedInstallationId: selected.installationId, receiverInputs: {} });
+          setDestinationSetup({ kind: 'anotherMachine', machineId: selected.id, expectedInstallationId: selected.installationId, receiverInputs: BACKUP_RECEIVER_START });
           setResult(null);
         }} />
       {destinationSetup && receiverProjection.interactionEnabled ? <MachineSetupRecipeInputs setup={receiverSetup}

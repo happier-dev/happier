@@ -49,7 +49,7 @@ vi.mock('@/text', async () => {
     : key === 'projects.deployments.review.decisionPromote' ? `Promote ${String(params?.version)} to ${String(params?.environment)}`
     : key === 'projects.deployments.review.railwayVolumeWillKeep' ? `${key} ${params?.count}`
     : key === 'projects.deployments.review.folderContents'
-        ? `${params?.count} files · ${params?.size}`
+        ? review.folderContents({ count: Number(params?.count), size: String(params?.size) })
     : key === 'projects.deployments.review.namedVolumeWillRemove'
       ? review.namedVolumeWillRemove({ name: String(params?.name), provider: String(params?.provider) })
     : key === 'projects.deployments.settingsSections.receivingImageDiskNeeds'
@@ -320,6 +320,16 @@ describe('DeploymentReviewApprovalFacts', () => {
     const upload = readDeploymentReviewApproval({ preview: { hostReviewedContent: { deploymentReview: {
       platformCreate: { platformName: 'Vercel', resourceName: 'upload-app' } } } } });
     expect(describeDeploymentReviewDecision(upload, 'deployments.targets.link', null)?.approve).toBe('projects.deployments.review.approveCreate');
+  });
+
+  it('counts one reviewed file as one file', async () => {
+    const approval = readDeploymentReviewApproval({ preview: { deploymentReview: { ...machineReview, revision: { kind: 'folder',
+      manifestFingerprint: `sha256:${'a'.repeat(64)}`, fileCount: 1, totalBytes: 2_000_000,
+      includedPaths: ['a.html'], excludedPaths: [], exclusionReasons: [] } } } });
+    const screen = await renderScreen(
+      <DeploymentReviewApprovalFacts approval={approval!} serverId={null} testID="one-file-facts" />,
+    );
+    expect(screen.getTextContent()).toContain('1 file · 2\u00A0MB');
   });
 
   it('shows the reviewed folder count, size and excluded paths before confirmation', async () => {

@@ -57,7 +57,7 @@ export function ServiceCopiesSpecimen(props: Readonly<{ view: 'environment' | 's
     <ItemGroup surface="none" header="none">
       <BareSectionContent>
         <View style={{ height: 16 }} />
-        <FactStrip facts={[{ key: 'health', label: 'Health', value: 'Running' }, { key: 'replicas', label: 'Replicas', value: '2 declared' }]} />
+        <FactStrip facts={[{ key: 'health', label: 'Health', value: 'Running' }, { key: 'replicas', label: 'Copies', value: '2 declared' }]} />
       </BareSectionContent>
       <BareSectionContent>
         <DeploymentServiceCopiesScope {...copies}><DeploymentServiceCopies service="web" /></DeploymentServiceCopiesScope>

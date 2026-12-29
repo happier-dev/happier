@@ -23001,7 +23001,7 @@ settingsSession: {
           folderProviderCredentialsExcluded: "Identifiants locaux du fournisseur",
           folderSymlinkExcluded: "La cible du lien se trouve hors du dossier ou n’est pas prise en charge",
 
-          folderContents: ({ count, size }: { count: number; size: string }) => `${count} fichiers · ${size}`,
+          folderContents: ({ count, size }: { count: number; size: string }) => `${count} ${plural({ count, singular: 'fichier', plural: 'fichiers' })} · ${size}`,
 
           replaces: "Remplace",
           replacesNothing: "Rien n’est encore en service",

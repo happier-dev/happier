@@ -25566,7 +25566,7 @@ const enProjects = {
         folderProviderCredentialsExcluded: "Local provider credentials",
         folderSymlinkExcluded: "Link target is outside the folder or unsupported",
 
-        folderContents: ({ count, size }: { count: number; size: string }) => `${count} files · ${size}`,
+        folderContents: ({ count, size }: { count: number; size: string }) => `${count} ${plural({ count, singular: 'file', plural: 'files' })} · ${size}`,
 
         replaces: "Replaces",
         replacesNothing: "Nothing is serving yet",
