@@ -9,8 +9,10 @@ import { resolveServerScopedMachines } from '@/sync/domains/machines/resolveServ
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { getStorage, useActiveMachineFacts, useMachineListForServer } from '@/sync/domains/state/storage';
 import type { WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
-import { tLoose } from '@/text';
+import { tLoose, usePreferredLanguage } from '@/text';
+import type { SupportedLanguage } from '@/text/_all';
 
+import { localizeWorkflowBuiltinStepNames } from '../presentation/workflowBuiltinInputPresentation';
 import { resolveContextualWorkflowProjectTarget } from '../screens/resolveContextualWorkflowTarget';
 import { useWorkflowEditorAccountMemory } from '../screens/useWorkflowEditorAccountMemory';
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
@@ -20,30 +22,34 @@ import { useWorkflowStartReview } from './useWorkflowStartReview';
 export type WorkflowCatalogEntry = WorkflowPluginSourceV1 | BuiltinWorkflowCatalogEntryV1;
 
 /** A built-in and a plugin's Workflow, read as one. */
-export function readWorkflowCatalogEntry(entry: WorkflowCatalogEntry) {
+export function readWorkflowCatalogEntry(entry: WorkflowCatalogEntry, language?: SupportedLanguage) {
     return 'workflow' in entry ? {
         workflow: entry.workflow, version: entry.version, definition: entry.definition,
         title: entry.title, description: entry.description, pluginId: entry.pluginId,
         source: { kind: 'catalog' as const, workflow: entry.workflow, pluginVersion: entry.version },
         builtin: null, testIDPrefix: 'workflow-plugin',
     } : {
-        workflow: entry.id, version: entry.version, definition: entry.definition,
+        workflow: entry.id, version: entry.version, definition: localizeWorkflowBuiltinStepNames(entry.id, entry.definition, language),
         title: tLoose(entry.titleKey), description: tLoose(entry.descriptionKey), pluginId: undefined,
         source: { kind: 'catalog' as const, workflow: entry.id },
         builtin: entry, testIDPrefix: 'workflow-builtin',
     };
 }
 
+export function useWorkflowCatalogEntry(entry: WorkflowCatalogEntry) {
+    const language = usePreferredLanguage('id' in entry);
+    return React.useMemo(() => readWorkflowCatalogEntry(entry, language), [entry, language]);
+}
+
 /** The start of a built-in or a plugin's Workflow, on its own page and from a Start button beside its name. */
 export function useWorkflowCatalogStart(params: Readonly<{
-    entry: WorkflowCatalogEntry;
+    entry: ReturnType<typeof readWorkflowCatalogEntry>;
     serverId: string | null;
     open: boolean;
     onClose: () => void;
     anchorRef?: React.RefObject<View | null>;
 }>) {
-    const { open } = params;
-    const entry = React.useMemo(() => readWorkflowCatalogEntry(params.entry), [params.entry]);
+    const { open, entry } = params;
     const accountLifetime = useWorkflowAccountLifetime();
     // Subscribe to the full fleet only while the Run composer is open.
     const focusedMachines = useActiveMachineFacts(accountLifetime === undefined && open);

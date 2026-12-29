@@ -1,4 +1,5 @@
 import { getTranslationValue } from '@/text';
+import type { SupportedLanguage } from '@/text/_all';
 import type { BuiltinWorkflowIdV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 
 import { supportsWorkflowAnotherRoundV1 } from '@happier-dev/protocol/workflows';
@@ -7,15 +8,18 @@ import {
     type PluginLocalizedStringV2,
 } from '@happier-dev/protocol/plugins/contributions/public-types';
 import {
+    walkWorkflowBlocks,
+    workflowDefinitionInvocationBlocksV1,
     workflowInputTitle,
     type WorkflowBlock,
+    type WorkflowDefinitionV1,
     type WorkflowInputDefinition,
 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { formatWorkflowFieldLabel } from './workflowValuePresentation';
 
-function readWorkflowTranslation(key: string): string | undefined {
-    const translation = getTranslationValue(key);
+function readWorkflowTranslation(key: string, language?: SupportedLanguage): string | undefined {
+    const translation = getTranslationValue(key, language);
     return typeof translation === 'string' ? translation : undefined;
 }
 
@@ -28,8 +32,31 @@ export function resolveWorkflowInputTitle(input: WorkflowInputDefinition): strin
     return workflowInputTitle(input, resolveWorkflowInputCopy);
 }
 
-export function resolveWorkflowBuiltinPreviewStepName(builtinId: BuiltinWorkflowIdV1, block: WorkflowBlock): string | undefined {
-    return readWorkflowTranslation(`workflows.builtins.previewSteps.${builtinId}.${block.id}`);
+export function resolveWorkflowBuiltinPreviewStepName(
+    builtinId: BuiltinWorkflowIdV1,
+    block: Pick<WorkflowBlock, 'id'>,
+    language?: SupportedLanguage,
+): string | undefined {
+    return readWorkflowTranslation(`workflows.builtins.previewSteps.${builtinId}.${block.id}`, language);
+}
+
+/** Apply the label copy used by the picker to the catalog's editor and draft views. */
+export function localizeWorkflowBuiltinStepNames(
+    builtinId: BuiltinWorkflowIdV1,
+    definition: WorkflowDefinitionV1,
+    language?: SupportedLanguage,
+): WorkflowDefinitionV1 {
+    // The catalog definition is already a document of JSON values. Only the presentation copy is edited.
+    const localized = JSON.parse(JSON.stringify(definition)) as WorkflowDefinitionV1;
+    const localizeName = (step: Pick<WorkflowBlock, 'id' | 'name'>) => {
+        const name = resolveWorkflowBuiltinPreviewStepName(builtinId, step, language);
+        if (name !== undefined) Object.assign(step, { name });
+    };
+    for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(localized))) {
+        localizeName(block);
+        if (block.kind === 'parallel') block.branches.forEach(localizeName);
+    }
+    return localized;
 }
 
 export function resolveWorkflowBuiltinPreviewInputTitle(input: WorkflowInputDefinition): string {

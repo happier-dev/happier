@@ -28,7 +28,7 @@ import { AccountTriggersReadContent } from '../triggers/AccountTriggersSection';
 import { WorkflowSentenceWord } from '../sentence/WorkflowSentenceChip';
 import { workflowSentenceStyles } from '../sentence/workflowSentenceStyles';
 import { formatTriggerSetSentence } from '../triggers/formatTriggerSummary';
-import { readWorkflowCatalogEntry, useWorkflowCatalogStart, type WorkflowCatalogEntry } from '../run/useWorkflowCatalogStart';
+import { useWorkflowCatalogEntry, useWorkflowCatalogStart, type WorkflowCatalogEntry } from '../run/useWorkflowCatalogStart';
 import { WorkflowMissingDefinitionState } from './WorkflowMissingDefinitionState';
 import { WorkflowBuiltinSessionButton } from '../library/WorkflowBuiltinsSection';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -71,7 +71,7 @@ export function WorkflowBuiltinEditorHostScreen(props: Readonly<{ workflow: stri
 
 /** Catalog loading and admission only; the canonical editor owns the document. */
 function CatalogDefinition(props: Readonly<{ plugin: WorkflowCatalogEntry; serverId: string | null; intent?: 'run' }>): React.ReactElement {
-    const plugin = React.useMemo(() => readWorkflowCatalogEntry(props.plugin), [props.plugin]);
+    const plugin = useWorkflowCatalogEntry(props.plugin);
     const { builtin, testIDPrefix: prefix } = plugin;
     const sessionBound = builtin?.requiresOriginSession === true;
     const router = useRouter();
@@ -93,7 +93,7 @@ function CatalogDefinition(props: Readonly<{ plugin: WorkflowCatalogEntry; serve
     // Run now anchors its composer under itself, as in the editor (convo-N7).
     const runAnchorRef = React.useRef<View | null>(null);
     const closeStart = React.useCallback(() => setOpen(false), []);
-    const { review, target, machines } = useWorkflowCatalogStart({ entry: props.plugin, serverId: props.serverId,
+    const { review, target, machines } = useWorkflowCatalogStart({ entry: plugin, serverId: props.serverId,
         open, onClose: closeStart, anchorRef: runAnchorRef });
     const machineName = useServerScopedMachine(accountLifetime?.scope.serverId ?? props.serverId, target?.machineId ?? null, selectCatalogMachineName);
     const draft = React.useMemo(() => buildWorkflowEditorDraftFromDefinition({
@@ -123,7 +123,7 @@ function CatalogDefinition(props: Readonly<{ plugin: WorkflowCatalogEntry; serve
         if (!isCurrent()) return;
         try {
             const result = await exportWorkflowDocumentViaAction({
-                definition: plugin.definition, title: plugin.title, description: plugin.description, accountLifetime: lifetime,
+                definition: props.plugin.definition, title: plugin.title, description: plugin.description, accountLifetime: lifetime,
             });
             if (isCurrent()) await confirmWorkflowDocumentExport({ name: plugin.title, json: result.json, isCurrent });
         } catch {

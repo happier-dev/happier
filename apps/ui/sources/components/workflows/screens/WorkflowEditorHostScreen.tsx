@@ -159,6 +159,7 @@ import { useActionFieldOptionsForMachine } from '@/components/sessions/actions/u
 import { describeRegistrySourceFailure } from '@/registries/describeRegistrySourceStatus';
 import { readWorkflowActionFieldRequests } from '@/components/workflows/presentation/workflowActionFieldRequests';
 import { formatWorkflowProblemMessage, resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { localizeWorkflowBuiltinStepNames } from '../presentation/workflowBuiltinInputPresentation';
 import { useWorkflowRunsStartingComputer } from '@/components/workflows/presentation/useWorkflowRunsStartingComputer';
 import { exportWorkflowDocumentViaAction } from '@/sync/domains/workflows/workflowInterchange';
 import {
@@ -543,8 +544,9 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const privateSeeds = [reviewedRunSeedState, definitionDraftSeedState, newSessionSeedState, triggerSeedState];
     const privateDraftSeedUnavailable = privateSeeds.some(({ id, seed }) => id !== null && seed === null);
     const catalogExample = activeSourceOverride === null ? props.starterExample : undefined;
-    const catalogSeed = catalogExample ?? (newSource?.builtinId === undefined ? undefined
-        : getBuiltinWorkflowCatalogV1().find((entry) => entry.id === newSource.builtinId));
+    const builtinSeed = catalogExample !== undefined || newSource?.builtinId === undefined ? undefined
+        : getBuiltinWorkflowCatalogV1().find((entry) => entry.id === newSource.builtinId);
+    const catalogSeed = catalogExample ?? builtinSeed;
 
     // The device snapshot preserves an import's document identity across reopen.
     const recoveredDraftId = deviceDraft.recovered?.snapshot.draft.draftId;
@@ -575,7 +577,12 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 : triggerSeed !== null
                     ? buildWorkflowEditorDraftFromDefinition({ draftId: randomUUID(), name: '', definition: triggerSeed.definition })
                     : catalogSeed !== undefined
-                        ? buildWorkflowEditorDraftFromDefinition({ draftId: randomUUID(), name: tLoose(catalogSeed.titleKey), definition: catalogSeed.definition })
+                        ? buildWorkflowEditorDraftFromDefinition({
+                            draftId: randomUUID(),
+                            name: tLoose(catalogSeed.titleKey),
+                            definition: builtinSeed === undefined ? catalogSeed.definition
+                                : localizeWorkflowBuiltinStepNames(builtinSeed.id, builtinSeed.definition),
+                        })
                         : createWorkflowEditorDraft({ draftId: randomUUID() })
     );
 

@@ -22,7 +22,7 @@ import { useWorkflowEditorAccountMemory } from '../screens/useWorkflowEditorAcco
 import { useWorkflowTriggerSets } from '../triggers/useWorkflowTriggerSets';
 import { useWorkflowAccountLifetime, WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
 import { takeWorkflowReviewDirectory } from './WorkflowReviewCompositionControl';
-import { useWorkflowCatalogStart, type WorkflowCatalogEntry } from './useWorkflowCatalogStart';
+import { useWorkflowCatalogEntry, useWorkflowCatalogStart, type WorkflowCatalogEntry } from './useWorkflowCatalogStart';
 import { useWorkflowStartReview } from './useWorkflowStartReview';
 
 export type WorkflowPressedStartRequest = Readonly<{
@@ -88,7 +88,8 @@ function useReviewOpen() {
 function CatalogStart(props: PressedStartProps & Readonly<{ entry: WorkflowCatalogEntry }>) {
     const { lifetime, open, close } = useReviewOpen();
     React.useEffect(props.onSettled, [props.onSettled]);
-    return useWorkflowCatalogStart({ entry: props.entry, serverId: lifetime?.scope.serverId ?? null, open, onClose: close,
+    const entry = useWorkflowCatalogEntry(props.entry);
+    return useWorkflowCatalogStart({ entry, serverId: lifetime?.scope.serverId ?? null, open, onClose: close,
         anchorRef: props.request.anchorRef }).review;
 }
 
