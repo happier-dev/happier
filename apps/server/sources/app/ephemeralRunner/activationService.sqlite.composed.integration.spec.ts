@@ -2369,7 +2369,7 @@ describe('Runner activation and draft lifecycle', () => {
             const homeOwner = await db.account.create({ data: { publicKey: randomUUID(), homeRole: 'owner' } });
             await expect(setHomeSettings({
                 actorAccountId: homeOwner.id,
-                write: { expectedRevision: 0, values: { HAPPIER_HOME_DISPLAY_NAME: homeName } },
+                write: { expectedRevision: 0, values: { HAPPIER_HOME_DISPLAY_NAME: 'Studio  Home' } },
             })).resolves.toMatchObject({ status: 'applied', projection: { revision: 1 } });
             const teamName = mode === 'plain' ? 'الفريق\u200f Alpha' : '\u200f';
             await db.team.update({ where: { id: readinessResource.team.id }, data: { name: teamName } });

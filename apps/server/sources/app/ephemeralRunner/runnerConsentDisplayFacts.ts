@@ -15,7 +15,8 @@ import type { Tx } from "@/storage/inTx";
 
 /** The signed review takes one line of at most 512 characters. */
 function consentLabel(name: string | null, fallback: string): string {
-    const visible = Array.from((name ?? "").replace(/[\p{Cc}\p{Bidi_Control}]+/gu, " ").trim()).slice(0, 512).join("").trim();
+    const singleLine = (name ?? "").replace(/\p{Bidi_Control}/gu, "").replace(/[\p{Cc}\s]+/gu, " ").trim();
+    const visible = Array.from(singleLine).slice(0, 512).join("").trim();
     return visible || fallback;
 }
 
@@ -66,9 +67,10 @@ export async function readRunnerConsentDisplayFactsInTx(input: Readonly<{
     const profile = projectAccountDisplayProfileV1(account, false);
     const requesterName = consentLabel(resolveAccountDisplayLabelV1(profile), "Happier member");
     const homeEnv = await readHomeConfigEnvInTx(input.tx);
-    const homeName = resolveAuthPolicyFromEnv(homeEnv).accountServicePresentation?.displayName
-        ?? resolveJoinScreenHomeDisplayName(homeEnv)
-        ?? "Happier Home";
+    const homeName = consentLabel(
+        resolveAuthPolicyFromEnv(homeEnv).accountServicePresentation?.displayName ?? resolveJoinScreenHomeDisplayName(homeEnv),
+        "Happier Home",
+    );
 
     const parsed = RunnerConsentDisplayFactsV1Schema.safeParse({
         v: 1,
