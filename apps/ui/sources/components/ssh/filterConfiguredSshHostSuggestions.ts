@@ -46,7 +46,6 @@ function suggestionMatchesRemoteHost(
     }
 
     const savedHostCandidates = [
-        remoteHost.name,
         parsed.host,
         remoteHost.ssh.target,
     ].map(normalizeToken).filter(Boolean);
