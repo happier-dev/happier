@@ -4807,7 +4807,7 @@ async function executeStepBlock(
           });
         }
         if (executionTarget.kind === 'session') releaseAdmission();
-        if (committed.observationDeadline) return Date.parse(committed.observationDeadline.expiresAt);
+        return committed.observationDeadline ? Date.parse(committed.observationDeadline.expiresAt) : undefined;
       },
       onExecutionObservation: async (observation) => {
         const currentExecution = durableExecution;

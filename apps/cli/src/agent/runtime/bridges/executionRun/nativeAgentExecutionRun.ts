@@ -2963,7 +2963,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
             })();
             return await provisionPromise;
         },
-        async deliverInput(runtimeId, input, { voiceTurnImages, ...meta } = {}) {
+        async deliverInput(runtimeId, input, { voiceTurnImages, ...meta }: ExecutionRunNativeInputContext = {}) {
             assertUsable();
             if (!provisionPromise || runtimeId !== runId) {
                 throw new Error(`Native Agent Session interaction '${runId}' is not provisioned for runtime '${runtimeId}'`);

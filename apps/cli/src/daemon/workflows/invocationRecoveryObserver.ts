@@ -1039,7 +1039,7 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
             if (readContinuation && !homeOrigin && isWorkflowSessionInputUsageLimit(result)) {
               return await follow(localId, result, readContinuation, sessionInput);
             }
-            if (carryObservation) return await settleCurrent(localId, result);
+            return carryObservation ? await settleCurrent(localId, result) : undefined;
           },
         };
         if (result.kind === 'pending' && input.run?.state === 'cancelled' && !input.observationOnly) {

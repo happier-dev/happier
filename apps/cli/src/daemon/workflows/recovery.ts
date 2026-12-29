@@ -1243,7 +1243,7 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
             onQuotaWait: async issue => { await recordProgress(() => sessionInput.recordQuotaWait(issue)); },
             onInputMaterialized: async acceptedAtMs => {
               const committed = await recordProgress(() => sessionInput.recordInputAcceptance(acceptedAtMs));
-              if (committed?.observationDeadline) return Date.parse(committed.observationDeadline.expiresAt);
+              return committed?.observationDeadline ? Date.parse(committed.observationDeadline.expiresAt) : undefined;
             },
           });
           // Join any indexed pass already publishing facts, including the pass
