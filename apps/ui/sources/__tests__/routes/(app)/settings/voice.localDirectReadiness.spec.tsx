@@ -4,6 +4,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createMachineFixture, createRootLayoutFeaturesResponse, renderSettingsView, standardCleanup } from '@/dev/testkit';
+import { renderWithBoundAccountSettings } from '@/dev/testkit/harness/renderWithBoundAccountSettings';
 import { createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
@@ -128,11 +129,12 @@ async function configure(voice = createVoice(), options: { capped?: boolean; mac
     account.request.mockClear();
 }
 
-function render(screen: React.ReactElement) {
+function render(screen: React.ReactElement, { writesSetting = false } = {}) {
+    if (writesSetting) return renderWithBoundAccountSettings(renderSettingsView, screen, account);
     return renderSettingsView(<InjectedAuthProvider credentials={account.credentials}>{screen}</InjectedAuthProvider>);
 }
 /** The Dictation page with this speech engine and, for a speech service, a key of the person's own or somebody else's. */
-async function renderDictationWith(speech: string, relationship: 'owner' | 'recipient' | null) {
+async function renderDictationWith(speech: string, relationship: 'owner' | 'recipient' | null, options?: { writesSetting: boolean }) {
     const { createDefaultVoiceProviderRegistry } = await import('@/voice/registry/defaultRegistry');
     const { refreshSavedSecretCatalog } = await import('@/sync/engine/settings/savedSecretCatalogEngine');
     const voice = createVoice('happier.voice.elevenlabs/realtime-elevenlabs');
@@ -149,7 +151,7 @@ async function renderDictationWith(speech: string, relationship: 'owner' | 'reci
         account.resources[0] = { ...resource, entry: { ...resource.entry, relationship } };
         await refreshSavedSecretCatalog(account.scope);
     }
-    return render(<VoiceDictationSettingsScreen />);
+    return render(<VoiceDictationSettingsScreen />, options);
 }
 function catalogRequests() {
     return requests.filter(request => [RPC_METHODS.DAEMON_INFERENCE_MODELS_LIST, RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS]
@@ -270,7 +272,7 @@ describe('VoiceSettingsScreen local_direct daemon readiness', () => {
         });
         await account.replaceConnectedPurposes(selected.connectedPurposes);
         account.replaceSettings(selected.settings);
-        const view = await render(<VoiceConversationsSettingsScreen />);
+        const view = await render(<VoiceConversationsSettingsScreen />, { writesSetting: true });
         // The service's in-place "Runs on" field opens New Session's Machine picker; choosing Primary Mac fixes it.
         const chip = view.findAll(node => node.props?.testID === 'settings.voice.executionMachine.field'
             && typeof node.props?.onSelectMachine === 'function')[0];
@@ -285,7 +287,7 @@ describe('VoiceSettingsScreen local_direct daemon readiness', () => {
         { name: 'a shared key for a compatible service', speech: 'happier.voice.openai-compat/stt', relationship: 'recipient' },
         { name: 'a speech model on a computer', speech: 'local_neural', relationship: null },
     ] as const)('shows and changes the computer that does Dictation for $name', async ({ speech, relationship }) => {
-        const view = await renderDictationWith(speech, relationship);
+        const view = await renderDictationWith(speech, relationship, { writesSetting: true });
         const field = () => view.findAll(node => node.props?.testID === 'settings.voice.executionMachine.field'
             && typeof node.props?.onSelectMachine === 'function');
         await vi.waitFor(() => expect(field()).toHaveLength(1));
