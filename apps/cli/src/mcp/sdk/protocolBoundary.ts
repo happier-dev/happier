@@ -1,4 +1,4 @@
-import { createMcpHandler, InMemoryServerEventBus, SUBSCRIPTION_ID_META_KEY, SERVER_INFO_META_KEY } from '@/mcp/sdk/server';
+import { createMcpHandler, InMemoryServerEventBus, ProtocolError, SUBSCRIPTION_ID_META_KEY, SERVER_INFO_META_KEY } from '@/mcp/sdk/server';
 import type { McpServer, Server, McpServerFactory, McpHttpHandler, CreateMcpHandlerOptions, ServerEvent, Notification, SubscriptionFilter, Transport } from '@/mcp/sdk/server';
 import { SubscriptionsListenRequestSchema } from '@/mcp/sdk/core';
 import { serveStdio, StdioServerTransport } from '@/mcp/sdk/serverStdio';
@@ -95,6 +95,7 @@ export function createMcpHttpHandler(factory: McpServerFactory, options: Pick<Cr
                 const event = changeEvent(sourceNotification(notification));
                 if (event) listener(event);
               });
+              if (!signal.aborted) void handler.close().catch(reportError);
             })().catch(error => {
               if (signal.aborted) return;
               controller.abort(error);
@@ -162,28 +163,32 @@ export function serveMcpStdio(factory: McpServerFactory, options: ServeStdioOpti
       const controller = new AbortController();
       feeds.set(key, controller);
       void (async () => {
+        let refusal: ProtocolError | undefined;
         try {
           await currentSource(filter, controller.signal, notification => target.notification(sourceNotification(notification)));
-          if (feeds.get(key) !== controller) return;
-          feeds.delete(key);
-          for (const [id, subscribed] of filters) {
-            if (!subscribed.has(key)) continue;
-            filters.delete(id);
-            if (id === legacyCatalog) continue;
-            // The SDK exposes per-listen teardown through its inbound cancellation path.
-            transport.onmessage?.({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: id } });
-            void wire.send({ jsonrpc: '2.0', id, result: {
-              resultType: 'complete',
-              _meta: { [SUBSCRIPTION_ID_META_KEY]: id },
-            } }).catch(reportError);
-          }
-          refresh();
         } catch (error) {
-          if (!controller.signal.aborted) {
-            reportError(error);
+          if (controller.signal.aborted) return;
+          reportError(error);
+          if (!(error instanceof ProtocolError) || filters.get(legacyCatalog)?.has(key)) {
             await serving?.close().catch(reportError);
+            return;
           }
+          refusal = error;
         }
+        if (feeds.get(key) !== controller) return;
+        feeds.delete(key);
+        for (const [id, subscribed] of filters) {
+          if (!subscribed.has(key)) continue;
+          filters.delete(id);
+          if (id === legacyCatalog) continue;
+          // The SDK exposes per-listen teardown through its inbound cancellation path.
+          transport.onmessage?.({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: id } });
+          const response = refusal
+            ? { error: { code: refusal.code, message: refusal.message, data: refusal.data } }
+            : { result: { resultType: 'complete', _meta: { [SUBSCRIPTION_ID_META_KEY]: id } } };
+          void wire.send({ jsonrpc: '2.0', id, ...response }).catch(reportError);
+        }
+        refresh();
       })();
     }
   };

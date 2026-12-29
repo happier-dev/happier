@@ -653,9 +653,11 @@ The CLI serves both protocol eras through the public MCP SDK 2 entries behind
 Modern HTTP requests also discover and call tools without an MCP session ID.
 The SDK owns negotiation, subscription acknowledgements, filtering and
 cancellation; both eras use the existing `McpWatchSession` domain observations.
-If a native subscription's domain source fails, the adapter reports its typed
-cause and closes that HTTP stream or stdio connection. Other MCP connections
-remain available; the affected client can reconnect.
+When a resource-only HTTP subscription finishes normally, the request receives
+the completion result and the stream ends. A typed domain refusal on modern
+stdio ends the affected listen requests with the original error while unrelated
+requests stay active. HTTP feed failures end the affected request stream and
+report the cause.
 New serving paths use these adapters rather than rewriting protocol headers or
 SDK instance state. The SDK 1 dependency is retained only for development
 interoperability fixtures.

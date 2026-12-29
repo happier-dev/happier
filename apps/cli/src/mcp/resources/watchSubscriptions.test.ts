@@ -325,17 +325,12 @@ function refusingWatchSource() {
   return { storage, results, createServer, fail: () => storage.failStorage(failure) };
 }
 
-it('closes only the failed stdio connection and reports a post-baseline watch refusal unchanged', async () => {
+it('ends only the failed stdio listen and carries a post-baseline watch refusal unchanged', async () => {
   const source = refusingWatchSource();
   const errors: Error[] = [];
   const [wire, peer] = InMemoryTransport.createLinkedPair();
   const serving = serveMcpStdio(source.createServer, { transport: wire, onerror: error => errors.push(error) });
   const client = new Client({ name: 'failed-watch', version: '1' }, { versionNegotiation: { mode: 'auto' } });
-  let closed = false;
-  client.onclose = () => { closed = true; };
-  const [healthyWire, healthyPeer] = InMemoryTransport.createLinkedPair();
-  const healthyServing = serveMcpStdio(source.createServer, { transport: healthyWire });
-  const healthy = new Client({ name: 'unrelated-watch', version: '1' }, { versionNegotiation: { mode: 'auto' } });
   const uri = 'happier://watch/' + Buffer.from(JSON.stringify(input)).toString('base64url');
   let acknowledged = false;
   client.setNotificationHandler('notifications/subscriptions/acknowledged', {
@@ -343,7 +338,6 @@ it('closes only the failed stdio connection and reports a post-baseline watch re
   }, () => { acknowledged = true; });
   try {
     await client.connect(peer);
-    await healthy.connect(healthyPeer);
     const terminal = client.request({ method: 'subscriptions/listen', params: { notifications: { resourceSubscriptions: [uri] } } }, z.looseObject({}))
       .then(result => ({ result }), (error: unknown) => ({ error }));
     await expect.poll(() => acknowledged).toBe(true);
@@ -354,19 +348,12 @@ it('closes only the failed stdio connection and reports a post-baseline watch re
     expect(refused).toMatchObject({ ok: false, errorCode: 'action_failed', error: 'Session awareness storage read failed' });
     expect(errors[0]).toMatchObject({ code: -32602 });
     expect((errors[0] as ProtocolError).data).toEqual(refused);
-    // Native graceful close settles each listen before closing the connection.
-    expect(await terminal).toMatchObject({ result: { _meta: {
-      [MCP_SUBSCRIPTION_ID_META_KEY]: expect.any(Number),
-      [MCP_SERVER_INFO_META_KEY]: { name: 'refusing-source', version: '1' },
-    } } });
-    await expect.poll(() => closed).toBe(true);
-    expect(await healthy.callTool({ name: 'healthy' })).toMatchObject({ content: [{ type: 'text', text: 'ready' }] });
+    expect(await terminal).toMatchObject({ error: { code: -32602, data: refused } });
+    expect(await client.callTool({ name: 'healthy' })).toMatchObject({ content: [{ type: 'text', text: 'ready' }] });
   } finally {
     source.fail();
     await client.close();
-    await healthy.close();
     await serving.close();
-    await healthyServing.close();
   }
 });
 
