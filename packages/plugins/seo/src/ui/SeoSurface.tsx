@@ -291,6 +291,19 @@ export function SeoSiteSurface(
       matchesSiteTriggerPlacement(site, kind, ref, cloud ? 'cloud' : 'machine')) return ref;
     return undefined;
   };
+  const deployTrigger = site?.environmentId && site.crawlAfterDeploy ? savedTrigger('deploy') : undefined;
+  const [deploySchedule] = useSeoRead(
+    active && deployTrigger ? signal => hostApi.executeAction(
+      'workflow.trigger.list', { automationId: deployTrigger.automationId }, { signal },
+    ) : null,
+    [hostApi, deployTrigger?.automationId, homeRevision],
+    true,
+  );
+  const deploySet = deploySchedule.kind === 'ready' && 'sets' in deploySchedule.value
+    ? deploySchedule.value.sets.find(set => set.automationId === deployTrigger?.automationId)
+    : undefined;
+  const crawlsAfterDeploy = deploySet?.health === 'available' && deploySet.enabled && !deploySet.turnOffPending
+    && deploySet.triggers.some(trigger => trigger.id === deployTrigger?.triggerId && trigger.kind === 'pluginEvent' && trigger.enabled);
   const dailyAutomationId = savedTrigger('daily')?.automationId;
   const [dailySync] = useSeoRead(
     dailyAutomationId ? signal => hostApi.executeAction('workflow.run.summaries', { automationIds: [dailyAutomationId] }, { signal }) : null,
@@ -544,7 +557,7 @@ export function SeoSiteSurface(
         health: audit ? siteHealth(audit, issues) : null,
         ...(auditRead.kind === 'failed' ? { healthRead: { kind: 'failed' as const, failure: auditRead.failure, onRetry: retryAudit } }
           : auditRead.kind === 'loading' ? { healthRead: { kind: 'loading' as const } } : {}),
-        crawlsAfterDeploy: Boolean(site.environmentId && savedTrigger('deploy')),
+        crawlsAfterDeploy,
         ...(offline ? { offlineCrawlMachine: machineName } : {}),
         healthLine: finishedCrawl ? text('plugins.seo.ui.fromTheCrawlOf', 'From the crawl of {time}. {pages}.', {
           time: inSentence(formatMoment(finishedCrawl.startedAt, now, words), words.locale), pages: pagesText(finishedCrawl.pagesTotal, words) })

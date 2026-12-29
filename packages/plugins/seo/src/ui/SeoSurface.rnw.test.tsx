@@ -152,12 +152,29 @@ function changeResearchField(label: string, value: string) {
 }
 
 describe('the site surface', () => {
-  it.each([undefined, 'cloud', 'machine'] as const)('only promises a deploy crawl with a saved schedule on this placement (%s)', async placementKind => {
+  it.each([
+    [undefined, 'missing'],
+    ['cloud', 'active'],
+    ['machine', 'active'],
+    ['machine', 'missing'],
+    ['machine', 'paused'],
+    ['machine', 'unreadable'],
+  ] as const)('only promises a deploy crawl with an active schedule on this placement (%s, %s)', async (placementKind, schedule) => {
     const site = { ...SITES[0]!, crawlAfterDeploy: true, ...(placementKind ? {
       workflowTriggers: { deploy: { automationId: 'deploy-crawl', triggerId: 'deploy', placementKind } },
     } : {}) };
     const boundary = handlers(false, []);
+    let deployScheduleReads = 0;
     mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction: async call => {
+      if (call.action === 'workflow.trigger.list') {
+        deployScheduleReads++;
+        expect(call.input).toEqual({ automationId: 'deploy-crawl' });
+        return json({ sets: schedule === 'missing' ? [] : [{
+          automationId: 'deploy-crawl', revision: 1, enabled: true,
+          health: schedule === 'unreadable' ? 'source_unavailable' : 'available',
+          triggers: [{ id: 'deploy', kind: 'pluginEvent', enabled: schedule !== 'paused' }],
+        }] });
+      }
       const { localId } = call.action as { localId?: string };
       if (localId === SEO_ACTION_IDS.sitesList) return json({ items: [site], nextCursor: null });
       if (localId === SEO_ACTION_IDS.sitePlacement) return json({
@@ -165,8 +182,13 @@ describe('the site surface', () => {
       });
       return boundary.executeAction(call);
     } }, { siteId: site.id });
-    await vi.waitFor(() => expect(mounted!.byTestId('seo-crawls')).not.toBeNull());
-    expect(mounted.byTestId('seo-crawls')?.textContent?.includes('Set to crawl after each deploy.')).toBe(placementKind === 'machine');
+    await vi.waitFor(() => {
+      const crawls = mounted!.byTestId('seo-crawls');
+      expect(crawls).not.toBeNull();
+      expect(crawls?.textContent?.includes('Set to crawl after each deploy.'))
+        .toBe(placementKind === 'machine' && schedule === 'active');
+      expect(deployScheduleReads).toBe(placementKind === 'machine' ? 1 : 0);
+    });
   });
 
   it.each(['cloud', 'machine'] as const)('shows a failed daily Search Console run on the %s beside the last available data, and clears it after recovery', async placementKind => {
