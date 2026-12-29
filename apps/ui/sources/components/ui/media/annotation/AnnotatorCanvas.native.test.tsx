@@ -318,6 +318,13 @@ describe('native annotation paint and work shape', () => {
     ]);
   });
 
+  it('draws the burned blur at the clipped destination when the mark crosses an image edge', async () => {
+    const cropped = { ...blur, rect: { x: -10, y: 80, width: 40, height: 35 } };
+    const screen = await mount(editor([cropped]));
+    const drawn = displayedDraws(screen).find(draw => draw.kind === 'image' && draw.tag === 'burned');
+    expect(drawn?.destination).toEqual({ x: 0, y: 80, width: 30, height: 20 });
+  });
+
   it('keeps every blur below vectors, including the raster while moving a blur', async () => {
     const annotator = editor([arrow, blur]);
     annotator.setTool('select');

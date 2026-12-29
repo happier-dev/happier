@@ -20,6 +20,7 @@ import { AnnotatorMarkMenu } from './AnnotatorMarkMenu';
 import { MarkShape } from './MarkShape.web';
 import { resolveToolCursor } from './annotatorCursors';
 import { rasterizeBlurPreview } from './flattenImage';
+import { clipImageRect } from './imageMarkDisclosure';
 import { constrainPoint, dragHandle, framedSelectionHandles, resizeCropFromHandleTravel, SELECTION_HALO, selectionFrame, translateMark, type MarkHandle } from './markEditing';
 import {
   ANNOTATOR_GEOMETRY,
@@ -1073,10 +1074,12 @@ const BlurPreview = React.memo(function BlurPreview(
       if (url) URL.revokeObjectURL(url);
     };
   }, [mark.rect, mark.size, source]);
-  const { x, y, width, height } = mark.rect;
+  const region = clipImageRect(mark.rect, source);
+  const { x, y, width, height } = region;
+  if (!width || !height) return null;
   return (
     <g data-mark-id={mark.id}>
-      <path d={rectanglePath(mark.rect)} fill={props.wash} fillOpacity={0.35} />
+      <path d={rectanglePath(region)} fill={props.wash} fillOpacity={0.35} />
       {raster ? (
         <image
           href={raster}
@@ -1089,7 +1092,7 @@ const BlurPreview = React.memo(function BlurPreview(
         />
       ) : (
         <path
-          d={rectanglePath(mark.rect)}
+          d={rectanglePath(region)}
           fill="none"
           stroke={props.outline}
           strokeWidth={1.5 * props.scale}
