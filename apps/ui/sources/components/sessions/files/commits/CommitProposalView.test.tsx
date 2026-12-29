@@ -278,6 +278,20 @@ describe('CommitProposalView (lab WT4-C1/C3/C4)', () => {
         expect(screen.findByTestId('commit-proposal-discarded')).toBeTruthy();
     });
 
+    it('closes and reopens the first commit on a phone, where it starts open', async () => {
+        const screen = await renderScreen(
+            <CommitProposalView proposal={buildCommitProposal({ comparison: PENDING, plan: PLAN, application: null })} phase="ready"
+                branch="main" modelLabel={null} layout="phone" actions={{}} />,
+        );
+        const first = () => screen.root.findAll(node => typeof node.props.onToggle === 'function' && typeof node.props.open === 'boolean')[0]!;
+        const toggle = () => act(async () => { first().props.onToggle('one'); });
+        expect(first().props.open).toBe(true);
+        await toggle();
+        expect(first().props.open).toBe(false);
+        await toggle();
+        expect(first().props.open).toBe(true);
+    });
+
     it('shows the notification offer only while the proposal is being written', async () => {
         const offer = <React.Fragment key="offer">notify</React.Fragment>;
         const writing = await renderScreen(

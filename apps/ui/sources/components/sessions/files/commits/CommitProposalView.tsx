@@ -86,7 +86,8 @@ export const CommitProposalView = React.memo(function CommitProposalView(props: 
     const hookActions = React.useMemo(() => ({ ...actions, onIncludeHookChanges: actions.onIncludeHookChanges
         ? () => { if (hookEvidence.state === 'ready') actions.onIncludeHookChanges?.(); } : undefined }), [actions, hookEvidence.state]);
     const [focused, setFocused] = React.useState<string | null>(null);
-    const [openGroups, setOpenGroups] = React.useState<ReadonlySet<string>>(() => new Set());
+    /** The commits the person opened or closed; every other one follows its state. */
+    const [chosenOpen, setChosenOpen] = React.useState<ReadonlyMap<string, boolean>>(() => new Map());
     const scrollRef = React.useRef<ScrollView | null>(null);
     const [groupY] = React.useState(() => ({ current: new Map<string, number>() }));
     /** Group positions are measured inside the groups column; the column's own offset completes them. */
@@ -104,7 +105,7 @@ export const CommitProposalView = React.memo(function CommitProposalView(props: 
     }, []);
     React.useEffect(() => {
         if (!scrollTarget) { scrolledTo.current = null; return; }
-        if (props.focusGroupId) setOpenGroups((current) => (current.has(props.focusGroupId!) ? current : new Set(current).add(props.focusGroupId!)));
+        if (props.focusGroupId) setChosenOpen((current) => (current.get(props.focusGroupId!) ? current : new Map(current).set(props.focusGroupId!, true)));
         if (scrolledTo.current !== scrollTarget) scrollToGroup(scrollTarget);
     }, [props.focusGroupId, scrollTarget, scrollToGroup]);
 
@@ -220,18 +221,19 @@ export const CommitProposalView = React.memo(function CommitProposalView(props: 
     );
 
     const isOpen = (group: CommitProposalGroup, index: number) => {
-        if (openGroups.has(group.id)) return true;
+        const chosen = chosenOpen.get(group.id);
+        if (chosen !== undefined) return chosen;
         if (group.state === 'landed') return false;
         if (group.state === 'paused') return true;
         if (group.state === 'failed') return false;
         if (phone) return index === 0 && !proposal.applying && !hasLanded;
         return group.state !== 'notCreated' || group.editable;
     };
-    const toggle = (groupId: string) => setOpenGroups((current) => {
-        const next = new Set(current);
-        if (next.has(groupId)) next.delete(groupId); else next.add(groupId);
-        return next;
-    });
+    const toggle = (groupId: string) => {
+        const index = proposal.groups.findIndex((group) => group.id === groupId);
+        const group = proposal.groups[index];
+        if (group) setChosenOpen((current) => new Map(current).set(groupId, !isOpen(group, index)));
+    };
 
     const groupCards = proposal.groups.map((group, index) => (
         <CommitGroupCard
