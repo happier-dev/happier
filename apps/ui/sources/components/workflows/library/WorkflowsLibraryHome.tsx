@@ -422,14 +422,14 @@ export function WorkflowsLibraryHome(): React.ReactElement {
             action={library.failure?.repairLabel ? { label: library.failure.repairLabel, onPress: library.retry } : undefined}
             accessibilitySemantics="alert"
         />
-    ) : libraryView.filteredToNoMatches ? (
+    ) : library.status === 'failed' || libraryView.accountWorkflows.status === 'failed' ? null : libraryView.filteredToNoMatches ? (
         <EmptyState
             testID="workflows-home:noMatch"
             layout="inline"
             iconName="magnifying-glass"
             title={t('common.noMatches')}
         />
-    ) : libraryLoading || accountFailed ? null : inHunts ? (
+    ) : libraryLoading ? null : inHunts ? (
         // The Hunts view with no saved Hunt yet: what a Hunt is, and New hunt (lab hunts-empty).
         <EmptyState
             testID="workflows-home:huntsEmpty"

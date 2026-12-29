@@ -2407,7 +2407,7 @@ describe('workflow library page anatomy', () => {
         }
     });
 
-    it('says that the Account Workflows failed to load instead of an empty library', async () => {
+    it.each(['', 'no matching workflow'])('says that the Account Workflows failed to load with query %j', async searchQuery => {
         const { SurfaceFreshnessLine } = await import('@/components/ui/surfaces/SurfaceFreshnessLine');
         execute.mockImplementation(async (actionId: string) => {
             if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [] } };
@@ -2420,10 +2420,21 @@ describe('workflow library page anatomy', () => {
         try {
             const notice = () => screen.findAllByType(SurfaceFreshnessLine).find(node => node.props.testID === 'workflows-home:account-failed');
             await vi.waitFor(() => expect(notice()).toBeDefined());
+            if (searchQuery) {
+                const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+                const action = createDefaultActionExecutor();
+                await act(async () => {
+                    expect(await action.execute('workflow.library.view.set', { searchQuery }, {
+                        surface: 'agent', serverId: storage.getState().profileScope!.serverId,
+                    })).toMatchObject({ ok: true });
+                });
+            }
             expect(screen.findByTestId('workflows-home:empty')).toBeNull();
+            expect(screen.findByTestId('workflows-home:noMatch')).toBeNull();
             failed = false;
             await act(async () => { notice()!.props.action.onPress(); });
             await vi.waitFor(() => expect(notice()).toBeUndefined());
+            if (searchQuery) expect(screen.findByTestId('workflows-home:noMatch')).not.toBeNull();
         } finally { await screen.unmount(); }
     });
 
