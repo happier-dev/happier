@@ -213,8 +213,12 @@ function useSessionListSelectionRowFromStore(
     addRange: () => void;
     setFocused: () => void;
 }> {
+    const subscribeRow = React.useCallback((listener: () => void) => {
+        if (store?.subscribeRow) return store.subscribeRow(key, listener);
+        return (store?.subscribe ?? subscribeInertSelection)(listener);
+    }, [key, store]);
     const rowSnapshot = React.useSyncExternalStore(
-        store?.subscribe ?? subscribeInertSelection,
+        subscribeRow,
         () => store?.getRowSnapshot(key) ?? getInertRowSnapshot(),
         () => store?.getRowSnapshot(key) ?? getInertRowSnapshot(),
     );
