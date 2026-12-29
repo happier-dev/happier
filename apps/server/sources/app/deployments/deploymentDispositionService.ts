@@ -290,14 +290,13 @@ async function admitDispositionInTx(tx: Tx, actorAccountId: string, input: Dispo
 }
 
 async function admitDispositionMachinesInTx(tx: Tx, actorAccountId: string, loaded: AdmittedDeploymentEnvironment,
-    detachKeepRunning: boolean | undefined,
+    associationOnly: boolean | undefined,
     activeLinks: readonly Link[],
 ): Promise<Readonly<{ ok: true; installations: ReadonlyMap<string, string | null> }> | DeploymentFailure> {
     const { row, admission: { owner } } = loaded;
     const machineInstallations = new Map<string, string | null>();
-    if (detachKeepRunning) {
-        // Explicit detach only releases Home's records and executes nothing on
-        // any Machine; manage rights on the Environment are the authority.
+    if (associationOnly) {
+        // Detach and confirmed teardown leave only Home's records to release.
         if (row.buildMachineId) {
             const builder = await tx.machine.findUnique({ where: { id: row.buildMachineId }, select: { installationId: true } });
             if (builder) machineInstallations.set(row.buildMachineId, builder.installationId);
@@ -354,7 +353,15 @@ export async function unlinkDeploymentTargetInTx(tx: Tx, actorAccountId: string,
     const link = activeLinks.find(row => row.id === input.targetLinkId);
     if (!link) return deploymentFailure('deployment_unavailable', { phase: 'deployment.target.unlink.load', causeKind: 'not_found' });
     if (link.revision !== input.expectedTargetLinkRevision) return deploymentFailure('deployment_conflict');
-    const admittedMachines = await admitDispositionMachinesInTx(tx, actorAccountId, loaded, input.detachKeepRunning, activeLinks);
+    const knownLinks = allLinks.map(projectDeploymentTargetHeader);
+    const teardownDeploymentIds = input.teardownDeploymentId ? [input.teardownDeploymentId] : [];
+    const teardown = !input.detachKeepRunning && input.teardownDeploymentId && isOwnServerDeploymentTarget(link)
+        ? await readLatestDeploymentTeardownInTx(tx, link) : undefined;
+    const confirmedRemoval = teardown?.proof && teardown.latest?.id === input.teardownDeploymentId
+        ? await readDeploymentTargetRemovalInTx(tx, link, teardownDeploymentIds, loaded.row.runtimeTargetLinkId, knownLinks, { teardown })
+        : undefined;
+    const admittedMachines = await admitDispositionMachinesInTx(tx, actorAccountId, loaded,
+        input.detachKeepRunning || confirmedRemoval === 'removed', activeLinks);
     if (!admittedMachines.ok) return admittedMachines;
     const dependency = await dispositionDependenciesInTx(tx, input, loaded.row);
     if (dependency) return dependency;
@@ -363,9 +370,8 @@ export async function unlinkDeploymentTargetInTx(tx: Tx, actorAccountId: string,
         const inventory = await readDeploymentDomainInventoryInTx(tx, actorAccountId, input, authentication, loaded);
         if (!inventory.ok) return inventory;
         if (inventory.domains.some(domain => domain.targetLinkId === link.id)) return teardownRequired();
-        const knownLinks = allLinks.map(projectDeploymentTargetHeader);
-        disposition = await readDeploymentTargetRemovalInTx(tx, link, input.teardownDeploymentId ? [input.teardownDeploymentId] : [],
-            loaded.row.runtimeTargetLinkId, knownLinks);
+        disposition = confirmedRemoval !== undefined ? confirmedRemoval
+            : await readDeploymentTargetRemovalInTx(tx, link, teardownDeploymentIds, loaded.row.runtimeTargetLinkId, knownLinks, { teardown });
         if (!disposition) return teardownRequired();
     }
     const closes = grantCloses ? await readDeploymentBrokerGrantClosesInTx(tx, actorAccountId, {

@@ -202,7 +202,7 @@ import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions
 import { PROJECT_DEPLOYMENT_DEFAULTS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
 import { ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1,
-    DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+    DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { DEPLOYMENT_ACTION_SPECS_V1 } from '@happier-dev/protocol/actions/specs/deployments';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
@@ -3263,6 +3263,145 @@ describe('deployment children retain their controller Action authority', () => {
             const unreviewedProvider = await app.inject({ method: 'GET', url: path,
                 headers: headers('GET', path, undefined, 'happier.deploy.vercel/actions/deploy-upload-v1') });
             expect(unreviewedProvider.statusCode, unreviewedProvider.body).toBe(401);
+        }, { authentication: 'real' });
+    });
+
+    it.each(['environment', 'unlink', 'retained'] as const)('admits Stop and remove of %s for the Team Project manager who owns the withdrawn Computers', async mode => {
+        const f = await fixture('team', 'account', { readableEnvironment: true });
+        const member = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.teamMembership.create({ data: { teamId: f.team!.id, accountId: member.id, role: 'member' } });
+        await db.deploymentEnvironment.update({ where: { id: f.environment.id }, data: { deployerMode: 'members' } });
+        await db.deployment.update({ where: { id: f.receipt.id }, data: { state: 'succeeded' } });
+        await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { activeDeploymentId: f.receipt.id } });
+        const actor = f.account;
+        const route = `/v1/deployments/environments/${f.environment.id}`;
+        const token = await auth.createToken(actor.id, undefined, { signIn: { none: 'readiness' }, kind: 'terminal', authority: 'account_automation' });
+        async function mint(actionId: Parameters<typeof auth.mintExternalActionExecutionAuthorization>[0]['actionId'],
+            input: object, machine = f.controller, requester = actor) {
+            const target = { kind: 'machine' as const, machineId: machine.id };
+            const envelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input };
+            const authorization = await auth.mintExternalActionExecutionAuthorization({ serverIdentityId: serverId,
+                accountId: requester.id, authentication: { kind: 'account', tokenEpoch: requester.tokenEpoch },
+                actionId, machineId: machine.id, target, requestId: envelope.requestId, admittedMachineRole: 'use',
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) }, { input });
+            return { authorization, envelope, headers: (path: string, body: unknown) =>
+                createExternalActionAuthorizedRequestHeaders({ authorization, effectActionId: actionId, target,
+                    installationId: machine.installationId, privateKey: machine.keys.secretKey, method: 'POST', path, body }) };
+        }
+        await db.machineGrant.deleteMany({ where: { teamId: f.team!.id } });
+        if (mode === 'environment') {
+            await db.machineGrant.create({ data: { machineId: f.controller.id, principalKind: 'account',
+                accountId: member.id, accessLevel: 'view', createdByAccountId: actor.id } });
+        }
+        if (mode === 'retained') {
+            await db.deploymentEnvironment.update({ where: { id: f.environment.id }, data: { deletedAt: new Date(), runtimeTargetLinkId: null } });
+            await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { deletedAt: new Date() } });
+        }
+        const teardown = { ...f.input, expectedRevision: f.environmentRevision, requestKey: crypto.randomUUID(),
+            reason: 'manual' as const, ...await f.content('deployment-receipt.v1') };
+        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+            if (mode === 'environment') {
+                const deploy = { ...f.input, expectedRevision: f.environmentRevision, requestKey: crypto.randomUUID() };
+                for (const [operation, input] of [['deploy', deploy], ['rollback', { ...deploy, deploymentId: f.receipt.id }]] as const) {
+                    const path = `${route}/${operation}`;
+                    const body = { ...input, actionOperationId: crypto.randomUUID() };
+                    const response = await app.inject({ method: 'POST', url: path, payload: body,
+                        headers: (await mint(`deployments.${operation}`, input)).headers(path, body) });
+                    expect.soft(response.json(), response.body).toMatchObject({ ok: false, error: 'machine_unavailable' });
+                }
+                const definition = await app.inject({ method: 'PATCH', url: route,
+                    headers: { authorization: `Bearer ${token}` },
+                    payload: { serverId, environmentId: f.environment.id, expectedRevision: f.environmentRevision,
+                        ...await f.content('deployment-environment.v1'), patch: { buildMachineId: f.member.id } } });
+                expect.soft(definition.json(), definition.body).toMatchObject({ ok: false, error: 'machine_unavailable' });
+                const path = `${route}/teardown`;
+                const body = { ...teardown, actionOperationId: crypto.randomUUID() };
+                const memberAuth = await mint('deployments.teardown', teardown, f.controller, member);
+                const denied = await app.inject({ method: 'POST', url: path, payload: body, headers: memberAuth.headers(path, body) });
+                expect.soft(denied.json(), denied.body).toMatchObject({ ok: false, error: 'machine_unavailable' });
+                const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+                const recordedMachines = [f.controller.id, f.member.id];
+                await db.machine.updateMany({ where: { id: { in: [...recordedMachines, f.outsider.id] } }, data: { accountId: other.id } });
+                const outsiderAdmission = await mint('deployments.teardown', teardown, f.controller, other)
+                    .then(() => 'admitted', error => error.code);
+                expect.soft(outsiderAdmission, 'owner of both recorded Computers has no Environment access').toBe('credential_scope_denied');
+                await db.machine.updateMany({ where: { id: { in: recordedMachines } }, data: { accountId: actor.id } });
+                await db.deploymentTargetLinkMachine.create({ data: { targetLinkId: f.link.id, machineId: f.outsider.id,
+                    installationId: f.outsider.installationId, position: 1, state: 'active' } });
+                const fullRemoval = { ...teardown, removeEnvironment: true as const };
+                const fullBody = { ...fullRemoval, actionOperationId: crypto.randomUUID() };
+                const partialRefusal = await app.inject({ method: 'POST', url: path, payload: fullBody,
+                    headers: (await mint('deployments.teardown', fullRemoval)).headers(path, fullBody) });
+                expect.soft(partialRefusal.json(), partialRefusal.body)
+                    .toMatchObject({ ok: false, error: 'machine_unavailable', role: 'target', machineIds: [f.outsider.id] });
+                expect.soft(await db.deployment.count({ where: { environmentId: f.environment.id, operation: 'teardown' } })).toBe(0);
+                await db.deploymentTargetLinkMachine.delete({ where: { targetLinkId_machineId: { targetLinkId: f.link.id, machineId: f.outsider.id } } });
+            }
+            const input = { ...teardown, ...(mode === 'environment' ? { removeEnvironment: true as const } : {}) };
+            const signed = await mint('deployments.teardown', input);
+            const prepare = DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'prepare', actionId: 'deployments.teardown',
+                input: { serverId, environmentId: f.environment.id, targetLinkId: f.link.id, reason: 'manual' },
+                machineId: f.member.id, installationId: f.member.installationId, expectedRevision: f.environmentRevision,
+                expectedTargetLinkRevision: f.link.revision });
+            const verify = (job: typeof prepare) => {
+                const method = `${f.member.id}:${RPC_METHODS.DAEMON_DEPLOYMENT_CHILD}`;
+                const requestId = crypto.randomUUID();
+                const deploymentChildRouting = projectDeploymentChildRoutingV1(job);
+                return verifyExternalActionMachineRpcExecution({ v: 1, authorization: signed.authorization, effectActionId: 'deployments.teardown',
+                    target: signed.envelope.target, installationId: f.controller.installationId, deploymentChildRouting,
+                    machineSignature: signExternalActionMachineRpcRequestV1({ authorizationToken: signed.authorization.token,
+                        effectActionId: 'deployments.teardown', target: signed.envelope.target, installationId: f.controller.installationId,
+                        method, requestId, params: job, deploymentChildRouting, privateKey: f.controller.keys.secretKey }),
+                }, { method, requestId, params: job, originalActionEnvelope: signed.envelope });
+            };
+            expect.soft(await verify(prepare), 'remote volume preview').toMatchObject({ deploymentChildAdmission: {
+                routing: projectDeploymentChildRoutingV1(prepare) } });
+            const path = `${route}/teardown`;
+            const body = { ...input, actionOperationId: crypto.randomUUID() };
+            const response = await app.inject({ method: 'POST', url: path, payload: body, headers: signed.headers(path, body) });
+            expect(response.statusCode, response.body).toBe(200);
+            const accepted = DeploymentReceiptResultV1Schema.parse(response.json());
+            if (!accepted.ok || !('deploymentId' in accepted)) throw new Error('Expected a teardown receipt');
+            const job = DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'teardown', actionId: 'deployments.teardown',
+                input, deploymentId: accepted.deploymentId, actionOperationId: body.actionOperationId,
+                machineId: f.member.id, installationId: f.member.installationId, step: 'removeTarget', mode: 'observe' });
+            expect.soft(await verify(job), 'admitted native member').toMatchObject({ deploymentChildAdmission: {
+                routing: projectDeploymentChildRoutingV1(job) } });
+            const transitionPath = `${route}/deployments/${accepted.deploymentId}/transitions`;
+            const transition = (expectedRevision: number, phase: 'stage' | 'settle') => {
+                const unsigned = { serverId, environmentId: f.environment.id, deploymentId: accepted.deploymentId,
+                    actionOperationId: body.actionOperationId, machineId: f.controller.id, installationId: f.controller.installationId,
+                    expectedRevision, ...(phase === 'stage' ? { kind: 'stage' as const, state: 'running' as const }
+                        : { kind: 'settle' as const, state: 'succeeded' as const, teardownProof: { targetLinkRevision: f.link.revision,
+                            machines: [{ machineId: f.member.id, installationId: f.member.installationId }],
+                            workloadAbsent: true as const, retainedProviderResource: false, steps: [...DEPLOYMENT_TEARDOWN_STEPS_V1] } }) };
+                const payload = { ...unsigned, proof: signMachineInstallationProof({ privateKey: f.controller.keys.secretKey,
+                    payload: { version: 1, accountId: actor.id, machineId: f.controller.id, installationId: f.controller.installationId,
+                        deploymentTransition: { serverId, environmentId: f.environment.id, deploymentId: accepted.deploymentId,
+                            actionOperationId: body.actionOperationId, expectedRevision,
+                            requestBodyDigest: computeDeploymentTransitionRequestDigestV1(unsigned) } } }) };
+                return app.inject({ method: 'POST', url: transitionPath, payload, headers: signed.headers(transitionPath, payload) });
+            };
+            const staged = await transition(accepted.deploymentRevision, 'stage');
+            expect(staged.statusCode, staged.body).toBe(200);
+            const running = DeploymentReceiptResultV1Schema.parse(staged.json());
+            if (!running.ok || !('deploymentId' in running)) throw new Error('Expected the running teardown receipt');
+            const settled = await transition(running.deploymentRevision, 'settle');
+            expect(settled.statusCode, settled.body).toBe(200);
+            expect(settled.json()).toMatchObject({ ok: true, state: 'succeeded',
+                ...(mode === 'environment' ? { environmentRemoved: true } : {}) });
+            expect(await verify(job)).toBeNull();
+            if (mode === 'unlink') {
+                const environment = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.environment.id } });
+                const link = await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: f.link.id } });
+                const response = await app.inject({ method: 'POST', url: `${route}/targets/${f.link.id}/unlink`,
+                    headers: { authorization: `Bearer ${token}` }, payload: { serverId,
+                        environmentId: f.environment.id, targetLinkId: f.link.id, requestKey: crypto.randomUUID(),
+                        expectedRevision: environment.revision, expectedTargetLinkRevision: link.revision,
+                        teardownDeploymentId: accepted.deploymentId } });
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toMatchObject({ ok: true, targetLinkId: f.link.id, detached: false });
+            }
         }, { authentication: 'real' });
     });
 

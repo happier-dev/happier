@@ -5220,7 +5220,7 @@ describe('installed deployment storage and target composition', () => {
         expect(result).toMatchObject({ ok: false, errorCode: 'operation_unavailable' });
         expect(acquisitions).toBe(0);
     });
-    it.each(['owned', 'foreign-inventory'] as const)('admits reviewed native teardown after ingress and Domain changes: %s', async shape => {
+    it.each(['owned', 'foreign-inventory', 'retained child'] as const)('opens reviewed native teardown after ingress and Domain changes: %s', async shape => {
         const environment = createDeploymentEnvironmentDetailV1();
         const receipt = createDeploymentReceiptDetailV1();
         const link = environment.targetLinks[0].targetLink;
@@ -5228,7 +5228,14 @@ describe('installed deployment storage and target composition', () => {
         environment.content.ingress = { kind: 'cloudflareTunnel' };
         link.revision = 2;
         link.state = 'deployed';
-        link.activeDeploymentId = 'serving-before-domain-failure';
+        if (shape === 'retained child') {
+            environment.environment.deletedAtMs = 10;
+            delete environment.environment.runtimeTargetLinkId;
+            delete link.activeDeploymentId;
+            link.deletedAtMs = 10;
+        } else {
+            link.activeDeploymentId = 'serving-before-domain-failure';
+        }
         receipt.content = DeploymentOwnServerContentV1Schema.parse({ ...receipt.content, teardown: {
             reason: 'decommission', targetLinkRevision: 2,
             machines: link.members.map(({ machineId, installationId }) => ({ machineId, installationId })),
@@ -5268,6 +5275,16 @@ describe('installed deployment storage and target composition', () => {
             async acquirePluginRuntimeRegistryLease() { throw new Error('Storage refusal precedes native acquisition'); } });
         const deps = createDaemonDeploymentActionDeps({ credentials, serverId: 'home', serverHttpBaseUrl: 'https://home.test',
             machineId: 'machine-a', resolveRequesterIdentity, runtime });
+        if (shape === 'retained child') {
+            vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
+                installationId: 'installation-a', createdAt: 1, publicKey: 'fixture-public', privateKey: 'fixture-private' });
+            const job = DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'prepare', actionId: 'deployments.teardown',
+                machineId: 'machine-a', installationId: 'installation-a', expectedRevision: 5, expectedTargetLinkRevision: 2,
+                input: { serverId: 'home', environmentId: environment.environment.id, targetLinkId: link.id, reason: 'decommission' } });
+            const preview = await deps.deploymentChild(job, {}, job);
+            expect(preview, JSON.stringify(preview)).toMatchObject({ ok: true, kind: 'preview', volumes: [] });
+            return;
+        }
         const result = await deps.deploymentAction('deployments.teardown', { serverId: 'home', environmentId: environment.environment.id,
             expectedRevision: 5, targetLinkId: link.id, expectedTargetLinkRevision: 2, requestKey: 'reviewed-native-teardown',
             reason: 'decommission', contentArtifactId: receipt.deployment.contentArtifactId,

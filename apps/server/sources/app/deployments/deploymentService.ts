@@ -567,8 +567,10 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
             ? [{ machineId: link.machineId, installationId: link.installationId, role: 'target' as const }] : []),
         ...link.machines.filter(machine => operation !== 'teardown' || teardownMachines.includes(machine.machineId))
             .map(machine => ({ machineId: machine.machineId, installationId: machine.installationId, role: 'target' as const })),
-    ], undefined, isAutomatedDeploymentOperation(authentication, executionBinding)
-        ? { enforceMaintenanceWindow: true } : undefined);
+    ], undefined, {
+        enforceMaintenanceWindow: isAutomatedDeploymentOperation(authentication, executionBinding),
+        ...(operation === 'teardown' ? { teardownActorAccountId: actorAccountId } : {}),
+    });
     if (!admittedMachines.ok) return admittedMachines;
     // Batch receipt + pending environment content admissions into one Artifact header read when pendingDeploy is set.
     const contentAdmissions = hostedAdmission || !prepared ? [] : await admitDeploymentStoredContentsInTx(tx, actorAccountId, loaded.admission.owner, [

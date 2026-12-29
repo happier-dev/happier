@@ -6177,6 +6177,10 @@ requires the absence of private receipt and activation image tags belonging to
 that Environment on the admitted runtime Machines. Shared image tags, parent
 images, unselected volumes, backups and history stay. Home admits the existing
 manager permission once and captures that disposition on the admitted receipt.
+For each recorded Computer in the teardown, the Project's Account or Team
+must have Use, or the requester must have Manage. A full Environment removal
+requires admission on every recorded member. When unlinking after teardown,
+Home uses the successful proof for that exact Link.
 After native proof, the signed final transition invokes the canonical Environment
 removal writer in the same transaction and returns `environmentRemoved: true`.
 It never selects detach or starts another delete/unlink Action. Plain teardown

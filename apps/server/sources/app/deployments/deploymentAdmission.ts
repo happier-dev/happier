@@ -10,7 +10,7 @@ import type { ProjectSourceV1, ProjectSourceOwnerV1 } from '@happier-dev/protoco
 import { resolveProjectSourceAccessInTx, type ProjectSourceAccess, type ProjectSourceAccessResult } from '@/app/projects/sources/projectSourceService';
 import { readAccountOwnedProjectSourceIdsInTx } from '@/app/projects/sources/projectSourceQuery';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { resolveMachinePrincipalAccessForMachinesInTx, resolveMachineAdmissionsWithPrincipalAccessInTx } from '@/app/machines/machineAccess';
+import { resolveMachineAdmissionsInTx, resolveMachinePrincipalAccessForMachinesInTx, resolveMachineAdmissionsWithPrincipalAccessInTx } from '@/app/machines/machineAccess';
 import { evaluateStoredMachineMaintenanceWindow } from '../machines/machineMaintenancePolicy';
 import type { MachineAdmission } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { MaintenanceWindowEvaluationV1 } from '@happier-dev/protocol/machines/maintenanceWindowV1';
@@ -357,10 +357,21 @@ export type AdmittedDeploymentMachineRow = Readonly<{
 export async function admitDeploymentMachinesInTx(tx: Tx, owner: ProjectSourceOwnerV1,
     inputs: readonly Readonly<{ machineId: string; role: DeploymentMachineRole; installationId?: string }>[],
     preloadedMachines?: ReadonlyMap<string, AdmittedDeploymentMachineRow>,
-    options?: Readonly<{ enforceMaintenanceWindow?: boolean; atMs?: number }>,
+    options?: Readonly<{ enforceMaintenanceWindow?: boolean; atMs?: number; teardownActorAccountId?: string }>,
 ) {
     const machineIds = [...new Set(inputs.map(input => input.machineId))];
     const access = await resolveMachinePrincipalAccessForMachinesInTx(tx, { principal: owner, machineIds });
+    if (options?.teardownActorAccountId) {
+        const unsharedMachineIds = machineIds.filter(id => !access.get(id));
+        if (unsharedMachineIds.length) {
+            const managed = await resolveMachineAdmissionsInTx(tx, {
+                actorAccountId: options.teardownActorAccountId, machineIds: unsharedMachineIds, requiredRole: 'manage',
+            });
+            for (const [id, admission] of managed) {
+                if (admission.kind === 'admitted') access.set(id, 'manage');
+            }
+        }
+    }
     const machines = new Map<string, AdmittedDeploymentMachineRow>();
     const missingMachineIds: string[] = [];
     for (const id of machineIds) {

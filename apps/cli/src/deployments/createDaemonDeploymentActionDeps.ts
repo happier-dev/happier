@@ -1338,13 +1338,11 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             || found.environmentId !== input.environmentId || found.operation !== 'teardown') return refuse('deployment_conflict');
         return targetHostReaders.readAnyReceipt({ environmentId: input.environmentId, deploymentId: found.id, context });
     };
-    function readTeardownEnvironment(input: Readonly<{ environmentId: string; targetLinkId?: string;
-        volumes?: DeploymentTeardownInputV1['volumes'] }>, context: ActionExecutorContext,
-        metadata?: Awaited<ReturnType<typeof readEnvironmentMetadata>>) {
-        // The retained-volume Action names the exact former link and the selected volumes.
-        // The opened receipts and native proof still decide which volumes can be deleted.
-        const opener = input.targetLinkId && input.volumes?.length
-            ? readRetainedDeploymentEnvironmentForHost : readDeploymentEnvironmentForHost;
+    function readTeardownEnvironment(input: Readonly<{ environmentId: string; targetLinkId?: string }>,
+        context: ActionExecutorContext, metadata?: Awaited<ReturnType<typeof readEnvironmentMetadata>>) {
+        // Exact teardown links can retain resources after Environment removal. Preparation
+        // reads that link before volume selection, and execution still requires the receipt.
+        const opener = input.targetLinkId ? readRetainedDeploymentEnvironmentForHost : readDeploymentEnvironmentForHost;
         return targetHostReaders.readEnvironment({ environmentId: input.environmentId, targetLinkId: input.targetLinkId, context },
             metadata, opener);
     }
