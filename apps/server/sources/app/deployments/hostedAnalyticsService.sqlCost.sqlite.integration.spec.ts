@@ -601,6 +601,83 @@ describe('Hosted analytics SQL transaction and cross-replica lock cost contracts
         }
     });
 
+    it('keeps ClickHouse requests and SQL statements constant for normal batches and duplicates followed by actor erasure', async () => {
+        const measures = [];
+        for (const size of [2, 20]) {
+            const f = await createEnvironmentFixture();
+            const actorId = 'visitor';
+            let stored: { id: string; actor_id: string }[] = [];
+            let requests = 0;
+            let writes = 0;
+            let afterLookup: (() => Promise<void>) | undefined;
+            vi.stubGlobal('fetch', async (input: URL, init: RequestInit) => {
+                requests++;
+                const sql = String(input.searchParams.get('query') ?? init.body).trim();
+                const actor = input.searchParams.get('param_actorId');
+                if (sql.includes('DELETE WHERE')) {
+                    stored = stored.filter(row => row.actor_id !== actor);
+                    return new Response('');
+                }
+                if (/^(CREATE|ALTER) TABLE/u.test(sql)) return new Response('');
+                if (sql.startsWith('INSERT INTO')) {
+                    const incoming = (init.body as FormData).get('incoming') as Blob;
+                    const rows: { id: string; actor_id: string }[] = (await incoming.text()).split('\n').map(line => JSON.parse(line));
+                    stored.push(...rows);
+                    writes++;
+                    return new Response('', { headers: { 'X-ClickHouse-Summary': JSON.stringify({ written_rows: rows.length }) } });
+                }
+                if (sql.includes('SELECT DISTINCT id FROM analytics_events')) {
+                    const ids = input.searchParams.get('param_ids');
+                    const found = stored.filter(row => (actor === null || row.actor_id === actor) && ids?.includes(`'${row.id}'`));
+                    const after = afterLookup;
+                    afterLookup = undefined;
+                    await after?.();
+                    return new Response(found.map(({ id }) => JSON.stringify({ id })).join('\n'));
+                }
+                if (sql.includes('SELECT count() AS deleted')) {
+                    return new Response(JSON.stringify({ deleted: stored.filter(row => row.actor_id === actor).length }));
+                }
+                throw new Error(`Unexpected ClickHouse query: ${sql}`);
+            });
+            const service = meteredIngest(1000);
+            const submit = (prefix: string, actorId: string) => service.ingestHostedAnalyticsEvents({
+                key: f.key, origin, ip: '127.0.0.1', privacyOptOut: false,
+                body: { events: Array.from({ length: size }, (_, i) => ({ id: `${prefix}-${i}`, name: 'pageview', actorId })) },
+            });
+            expect(await ingestEvents(service, f.key, ['warmup'])).toMatchObject({ status: 200, body: { accepted: 1 } });
+
+            requests = 0;
+            const normal = await captureSqlTelemetry(() => submit('normal', 'other'));
+            expect(normal.result).toMatchObject({ status: 200, body: { accepted: size } });
+            const normalRequests = requests;
+
+            requests = 0;
+            afterLookup = async () => {
+                expect(await submit('duplicate', actorId)).toMatchObject({ status: 200, body: { accepted: size } });
+            };
+            const overlap = await captureSqlTelemetry(async () => {
+                expect(await submit('duplicate', actorId)).toMatchObject({ status: 200, body: { accepted: 0 } });
+                return service.queryHostedAnalytics(f.ownerId, { authenticationAuthority: 'present_user' }, 'deleteActor',
+                    { serverId, environmentId: f.environmentId, actorId });
+            });
+            expect(overlap.result).toMatchObject({ status: 200, body: { result: { deleted: size } } });
+            expect(writes).toBe(3);
+            expect(stored.filter(row => row.actor_id === actorId)).toHaveLength(0);
+            expect(await db.hostedUsageBucket.findFirstOrThrow({
+                where: { ownerKind: 'account', ownerId: f.ownerId, metric: 'analytics_events' },
+            })).toMatchObject({ reserved: 0, settled: 1 + 2 * size });
+            expect(normal.summary?.txCount).toBe(2);
+            expect(normal.summary?.sqlCount).toBeGreaterThan(0);
+            expect(overlap.summary?.sqlCount).toBeGreaterThan(0);
+            measures.push({
+                normal: { sql: normal.summary?.sqlCount, requests: normalRequests },
+                overlap: { sql: overlap.summary?.sqlCount, requests },
+            });
+        }
+        expect(measures[0]?.normal.requests).toBe(3);
+        expect(measures[1]).toEqual(measures[0]);
+    });
+
     it('uses the charged owner to recover a different event at the monthly cap', async () => {
         const f = await createEnvironmentFixture();
         const plans = JSON.parse(env.HAPPIER_PLANS__CONFIG);

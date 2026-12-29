@@ -1,5 +1,5 @@
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
-import { hostedAnalyticsInFlightPrefix, hostedAnalyticsPartition } from './hostedAnalyticsPartitionReads';
+import { hostedAnalyticsInFlightPrefix, hostedAnalyticsPartition, hostedAnalyticsQuiescencePrefix } from './hostedAnalyticsPartitionReads';
 import { createHash, randomUUID } from 'node:crypto';
 import { runInNewContext } from 'node:vm';
 import cors from '@fastify/cors';
@@ -33,7 +33,7 @@ import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteH
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
-import { captureSqliteTransactionModes } from '@/testkit/observeSqliteRequests';
+import { captureSqliteTransactionModes, observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { registerHostedAnalyticsRoutes } from '@/app/api/routes/deployments/hostedAnalyticsRoutes';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import { startSocket } from '@/app/api/socket';
@@ -1684,6 +1684,159 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(await usage(f)).toMatchObject({ reserved: 0, settled: expectedIds.length });
     });
 
+    it('stores the distinct event when a duplicate refund fails', async () => {
+        await start();
+        const f = await fixture();
+        const send = (...ids: string[]) => ingest(f, { origin }, ids.map(id => ({ id, name: 'purchase', actorId })));
+        let failRefund = false;
+        const stop = observeSqliteRequests({ before: request => {
+            if (failRefund && request.model === 'SimpleCache' && request.action === 'deleteMany' && request.transactionId) {
+                failRefund = false;
+                throw new Error('refund database write failed');
+            }
+        } });
+        try {
+            onReadExisting = async () => {
+                onReadExisting = undefined;
+                expect((await send('same')).json()).toMatchObject({ accepted: 1 });
+                onReadExisting = async () => {
+                    onReadExisting = undefined;
+                    failRefund = true;
+                };
+            };
+            const response = await send('same', 'unique');
+            expect(failRefund).toBe(false);
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toMatchObject({ accepted: 1 });
+            expect(writes.map(batch => batch.map(row => row.id))).toEqual([['same'], ['unique']]);
+            expect(rows.size).toBe(2);
+        } finally {
+            stop();
+        }
+    });
+
+    it('keeps prepaid replay custody while a different request hits the cap', async () => {
+        await start();
+        const f = await fixture();
+        const send = (...ids: string[]) => ingest(f, { origin }, ids.map(id => ({ id, name: 'purchase', actorId })));
+        expect((await send('seed')).json()).toMatchObject({ accepted: 1 });
+        failInsert = true;
+        expect((await send('prepaid')).statusCode).toBe(503);
+        const previous = lastInsertId;
+        terminalInsertIds.add(previous);
+        failInsert = false;
+        onReadExisting = async () => {
+            onReadExisting = undefined;
+            onReadExisting = async () => {
+                onReadExisting = undefined;
+                const challenger = await send('challenger');
+                expect(challenger.statusCode, challenger.body).toBe(429);
+            };
+        };
+        const replay = await send('prepaid', 'fresh');
+        expect(replay.statusCode, replay.body).toBe(200);
+        expect(replay.json()).toMatchObject({ accepted: 2 });
+        expect(writes.map(batch => batch.map(row => row.id))).toEqual([['seed'], ['prepaid', 'fresh']]);
+        expect(await usage(f)).toMatchObject({ settled: 3, reserved: 0 });
+    });
+
+    it('keeps the duplicate claim when only the other sender has a terminal record', async () => {
+        await start();
+        const f = await fixture();
+        const send = (...ids: string[]) => ingest(f, { origin }, ids.map(id => ({ id, name: 'purchase', actorId })));
+        const partition = hostedAnalyticsPartition(f.sourceId, f.environmentId);
+        const where = { key: { startsWith: hostedAnalyticsInFlightPrefix(partition) } };
+        const beforeDispatch = { OR: [where, { key: { startsWith: hostedAnalyticsQuiescencePrefix(partition) } }] };
+        const readClaims = () => db.simpleCache.findMany({
+            where: beforeDispatch, select: { key: true, value: true, createdAt: true },
+        });
+        expect((await send('seed')).json()).toMatchObject({ accepted: 1 });
+        let interrupted: Awaited<ReturnType<typeof readClaims>> = [];
+        onReadExisting = async () => {
+            onReadExisting = undefined;
+            expect((await send('same')).json()).toMatchObject({ accepted: 1 });
+            terminalInsertIds.add(lastInsertId);
+            onReadExisting = async () => {
+                onReadExisting = undefined;
+                interrupted = await readClaims();
+                expect(await usage(f)).toMatchObject({ settled: 3, reserved: 0 });
+            };
+        };
+        expect((await send('same')).json()).toMatchObject({ accepted: 0 });
+        expect(interrupted.filter(({ key }) => key.startsWith(hostedAnalyticsInFlightPrefix(partition)))).toHaveLength(1);
+        expect(interrupted.some(({ key }) => key.startsWith(hostedAnalyticsQuiescencePrefix(partition)))).toBe(true);
+        const afterRefund = new Set((await readClaims()).map(({ key }) => key));
+        // Restore the exact metering state that survives an exit before the sender could refund.
+        await db.simpleCache.createMany({ data: interrupted.filter(({ key }) => !afterRefund.has(key)) });
+        await db.hostedUsageBucket.updateMany({ where: { ownerId: f.ownerId, metric: 'analytics_events' }, data: { settled: { increment: 1 } } });
+        clickhouseNowSeconds += 61;
+        expect((await send('distinct')).statusCode).toBe(429);
+        expect(writes.map(batch => batch.map(row => row.id))).toEqual([['seed'], ['same']]);
+        expect(await db.simpleCache.count({ where })).toBe(1);
+        expect(await usage(f)).toMatchObject({ settled: 3, reserved: 0 });
+    });
+
+
+    it.each(['duplicate only', 'erasure only', 'erasure after refund'] as const)(
+        'settles each stored event once with %s across a month boundary',
+        async order => {
+            await start();
+            const f = await fixture();
+            const visit = { id: 'shared-visit', name: '$pageview', actorId };
+            const submit = () => ingest(f, { origin }, [visit]);
+            const erase = async () => {
+                const token = await createAccountTokenForTests(f.ownerId, { kind: 'account', authority: 'present_user' });
+                const response = await query({ ...f, token }, f, 'deleteActor');
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toMatchObject({ result: { deleted: 1 } });
+            };
+            vi.useFakeTimers({ toFake: ['Date'] });
+            try {
+                const nextMonth = () => {
+                    vi.setSystemTime(new Date('2026-05-01T00:00:01Z'));
+                    clickhouseNowSeconds = Math.floor(Date.now() / 1000);
+                };
+                if (order === 'erasure only') {
+                    nextMonth();
+                    const writer = await submit();
+                    expect(writer.json()).toMatchObject({ accepted: 1 });
+                    await erase();
+                } else {
+                    vi.setSystemTime(new Date('2026-04-30T23:59:50Z'));
+                    clickhouseNowSeconds = Math.floor(Date.now() / 1000);
+                    onReadExisting = async () => {
+                        onReadExisting = undefined;
+                        nextMonth();
+                        const writer = await submit();
+                        expect(writer.statusCode, writer.body).toBe(200);
+                        expect(writer.json()).toMatchObject({ accepted: 1 });
+                    };
+                    const duplicate = await submit();
+                    expect(duplicate.statusCode, duplicate.body).toBe(200);
+                    expect(duplicate.json()).toMatchObject({ accepted: 0 });
+                    if (order === 'erasure after refund') await erase();
+                }
+
+                expect(rows.size).toBe(order === 'duplicate only' ? 1 : 0);
+                expect(writes).toEqual([[expect.objectContaining({ id: visit.id })]]);
+                const buckets = await db.hostedUsageBucket.findMany({
+                    where: { ownerKind: 'account', ownerId: f.ownerId, metric: 'analytics_events' },
+                    orderBy: { period: 'asc' },
+                });
+                expect(buckets).toMatchObject([
+                    ...(order === 'erasure only' ? [] : [{ period: '2026-04', reserved: 0, settled: 0 }]),
+                    { period: '2026-05', reserved: 0, settled: 1 },
+                ]);
+                const next = await ingest(f, { origin }, ['distinct-one', 'distinct-two'].map(id => ({
+                    id, name: 'purchase', actorId: 'another-visitor',
+                })));
+                expect(next.statusCode, next.body).toBe(200);
+                expect(next.json()).toMatchObject({ accepted: 2 });
+            } finally {
+                vi.useRealTimers();
+            }
+        },
+    );
     it('stores and charges every visit when different batches arrive together', async () => {
         await start();
         const f = await fixture();
