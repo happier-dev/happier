@@ -305,6 +305,7 @@ function createReviewSessionStatusAccountStorage(summary: string | null) {
             async setGrant() { throw new Error('review_session_status_fixture_sharing_not_expected'); },
             async listGrants() { throw new Error('review_session_status_fixture_sharing_not_expected'); },
             async revokeGrant() { throw new Error('review_session_status_fixture_sharing_not_expected'); },
+            async revokeTeamGrants() { throw new Error('review_session_status_fixture_sharing_not_expected'); },
             async sharedWithMe() { throw new Error('review_session_status_fixture_sharing_not_expected'); },
             async get() { throw new Error('review_session_status_fixture_sharing_not_expected'); },
             async put() { throw new Error('review_session_status_fixture_sharing_not_expected'); },

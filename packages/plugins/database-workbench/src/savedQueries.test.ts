@@ -95,7 +95,8 @@ describe('saved database query sharing Action', () => {
         });
         type Grant = Awaited<ReturnType<QueryCollection['sharing']['listGrants']>>['grants'][number];
         const grants = new Map<string, Grant[]>();
-        let fail: 'list' | 'revoke' | undefined;
+        let fail = false;
+        const withdrawnPages: string[][] = [];
         const scope: QueryCollection = {
             ...collection,
             query: (query, options) => collection.query({ ...query, limit: 1 }, options),
@@ -108,15 +109,19 @@ describe('saved database query sharing Action', () => {
                     return { changed: true };
                 },
                 async listGrants(rowId) {
-                    if (fail === 'list' && rowId.endsWith(':2')) throw new PluginError({ code: 'collection_unavailable' });
                     return { ownerAccountId: 'owner', access: 'owner', grants: grants.get(rowId) ?? [] };
                 },
-                async revokeGrant(rowId, { principal }) {
-                    if (fail === 'revoke' && rowId.endsWith(':2')) throw new PluginError({ code: 'collection_unavailable' });
-                    const previous = grants.get(rowId) ?? [];
-                    const kept = previous.filter(grant => JSON.stringify(grant.principal) !== JSON.stringify(principal));
-                    grants.set(rowId, kept);
-                    return { changed: previous.length !== kept.length };
+                async revokeTeamGrants(rowIds: readonly string[]) {
+                    withdrawnPages.push([...rowIds]);
+                    if (fail && rowIds.includes('report:2')) throw new PluginError({ code: 'collection_unavailable' });
+                    let changed = false;
+                    for (const rowId of rowIds) {
+                        const previous = grants.get(rowId) ?? [];
+                        const kept = previous.filter(grant => grant.principal.kind === 'account');
+                        grants.set(rowId, kept);
+                        changed ||= previous.length !== kept.length;
+                    }
+                    return { changed };
                 },
                 async get({ ownerAccountId, rowId }) {
                     const row = ownerAccountId === 'owner' && grants.get(rowId)?.some(({ principal }) => principal.kind !== 'account')
@@ -159,14 +164,13 @@ describe('saved database query sharing Action', () => {
             await expect(unshare(member)).rejects.toMatchObject({ code: 'database_saved_query_revision_unavailable' });
             await expect(listForMember()).resolves.toMatchObject({ queries: [first, second] });
 
-            fail = 'list';
+            fail = true;
             await expect(unshare()).rejects.toMatchObject({ code: 'collection_unavailable' });
-            fail = 'revoke';
-            await expect(unshare()).rejects.toMatchObject({ code: 'collection_unavailable' });
+            expect(withdrawnPages).toEqual([[first.rowId], [second.rowId]]);
+            await expect(read(first, member)).rejects.toMatchObject({ code: 'collection_unavailable' });
             await expect(read(second, member)).resolves.toMatchObject({ access: 'view' });
 
-            fail = undefined;
-            await share(first, team);
+            fail = false;
             await expect(unshare()).resolves.toEqual({ ok: true, changed: true });
             await expect(unshare()).resolves.toEqual({ ok: true, changed: false });
             for (const ref of [first, second]) {

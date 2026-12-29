@@ -522,15 +522,10 @@ export const unshareSavedDatabaseQueryAction = {
         let cursor: string | undefined;
         do {
             const page = await collection.query({ ...queryRevisionRange(queryId), cursor }, { signal });
-            for (const row of page.rows) {
-                if (row.value.body.queryId !== queryId) continue;
-                const { grants } = await collection.sharing.listGrants(row.rowId, { signal });
-                for (const { principal } of grants) {
-                    if (principal.kind !== 'account') {
-                        const revoked = await collection.sharing.revokeGrant(row.rowId, { principal }, { signal });
-                        changed ||= revoked.changed;
-                    }
-                }
+            const rowIds = page.rows.filter(row => row.value.body.queryId === queryId).map(row => row.rowId);
+            if (rowIds.length) {
+                const revoked = await collection.sharing.revokeTeamGrants(rowIds, { signal });
+                changed ||= revoked.changed;
             }
             cursor = page.nextCursor;
         } while (cursor);

@@ -183,7 +183,7 @@ async function daemon(
   );
   // Home owns grants; this records the view grant the owner's Share asked for.
   type SetGrant = Parameters<typeof queryRows.sharing.setGrant>[1];
-  const grants: { rowId: string; grant: SetGrant }[] = [];
+  let grants: { rowId: string; grant: SetGrant }[] = [];
   let refuseGrant = false;
   const queries = {
     ...queryRows,
@@ -197,11 +197,10 @@ async function daemon(
         grants.push({ rowId, grant });
         return { changed: true };
       },
-      async revokeGrant(rowId: string, { principal }: Parameters<typeof queryRows.sharing.revokeGrant>[1]) {
-        const index = grants.findIndex(grant => grant.rowId === rowId && JSON.stringify(grant.grant.principal) === JSON.stringify(principal));
-        if (index < 0) return { changed: false };
-        grants.splice(index, 1);
-        return { changed: true };
+      async revokeTeamGrants(rowIds: readonly string[]) {
+        const before = grants.length;
+        grants = grants.filter(grant => !rowIds.includes(grant.rowId) || grant.grant.principal.kind === 'account');
+        return { changed: grants.length !== before };
       },
       async listGrants(rowId: string) {
         return { ownerAccountId: owner, access: 'owner' as const,

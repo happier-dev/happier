@@ -8336,8 +8336,10 @@ This avoids per-row currentness requests without dropping final write admission.
 
 Collection item sharing is being integrated in 0.3 development source. An Account
 Collection handle exposes `sharing.setGrant`, `listGrants`, `revokeGrant`,
-`sharedWithMe`, `get` and `put`. Shared reads and edits carry the owner's Account
-identity; edits assert the observed row revision. Account, Team and Group grants
+`revokeTeamGrants`, `sharedWithMe`, `get` and `put`. An owner can use
+`revokeTeamGrants(rowIds)` to withdraw Team and group grants from a page of
+their own rows while preserving direct Account grants. Shared reads and edits
+carry the owner's Account identity. Edits assert the observed row revision. Account, Team and Group grants
 reuse the existing resource-grant owner. They do not create a second Collection,
 writer, or content row. The shared edit enters the ordinary Collection mutation
 owner, preserving its projection, index, relation and quota contracts. Revocation

@@ -86,6 +86,47 @@ function shareRecord() {
 }
 
 describe('Collection sharing client through authenticated transport', () => {
+  it('narrows the encrypted owner record once before asking Home to withdraw the page', async () => {
+    const rowIds = ['first', 'second'];
+    const recordId = (rowId: string) => JSON.stringify([contract.pluginId, contract.collectionId, rowId]);
+    let row = { version: 1, value: {
+      v: 1, kind: 'item_shares', itemKind: 'collection',
+      items: [...rowIds, 'outside'].map(id => ({ id: recordId(id),
+        audience: { accountIds: ['direct'], teamIds: ['team'], groupIds: ['group'] } })),
+    } as unknown };
+    const store = createItemShareStoreV1('collection', {
+      read: async () => row,
+      compareAndSet: async (value, version) => {
+        expect(version).toBe(row.version);
+        row = { value, version: version + 1 };
+        return { success: true, version: row.version };
+      },
+    });
+    let requests = 0;
+    const client = createPluginCollectionSharingClientV1<Document>({
+      accountId: 'owner', accountMode: 'e2ee', contract, isValidLogicalValue: valid,
+      parseStoredLogicalValue: value => valid(value) ? value : null, requireCurrent: () => {},
+      openShareRecord: async () => ({ mode: 'e2ee', accountId: 'owner', store }),
+      crypto: { accountMaterial: null, randomBytes, readWritePolicy: async () => historicalWritePolicy,
+        sealOwnDataKey: () => { throw new Error('withdrawal must not seal a key'); }, openKey: async () => null },
+      request: async (path, body) => {
+        requests += 1;
+        expect(path).toBe('/v1/plugins/data/sharing/revoke-team-grants');
+        expect(body).toEqual({ ownerAccountId: 'owner', pluginId: contract.pluginId, collectionId: contract.collectionId, rowIds });
+        expect(row.version).toBe(2);
+        expect((await store.read()).items).toEqual([
+          ...rowIds.map(id => ({ id: recordId(id), audience: { accountIds: ['direct'], teamIds: [], groupIds: [] } })),
+          { id: recordId('outside'), audience: { accountIds: ['direct'], teamIds: ['team'], groupIds: ['group'] } },
+        ]);
+        return { status: 200, body: { changed: requests === 1 } };
+      },
+    });
+    await expect(client.revokeTeamGrants(rowIds)).resolves.toEqual({ changed: true });
+    await expect(client.revokeTeamGrants(rowIds)).resolves.toEqual({ changed: false });
+    expect(requests).toBe(2);
+    expect(row.version).toBe(2);
+  });
+
   it.each(['no current key', 'a key this device does not hold'] as const)('refuses to promote an encrypted Collection row when the Home names %s for the owner', async named => {
     const homeId = 'srv_12345678901234567890123456789012';
     const ownerSecret = randomBytes(32);

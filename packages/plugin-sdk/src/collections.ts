@@ -135,6 +135,7 @@ export type PluginCollectionSharing<
         access: ResourceCallerAccessV1;
         grants: readonly ResourceAccessGrantRowV1[];
     }>>;
+    revokeTeamGrants(rowIds: readonly string[], options?: PluginCancellationOptions): Promise<Readonly<{ changed: boolean }>>;
     revokeGrant(rowId: string, request: Readonly<{ principal: PrincipalRefV1 }>, options?: PluginCancellationOptions): Promise<Readonly<{ changed: boolean }>>;
     sharedWithMe(request?: Readonly<Pick<PluginCollectionSharingListRequestV1, 'cursor' | 'limit' | 'sharedWithTeamId'> & {
         query?: PluginCollectionQuery<TIndexId | typeof PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1>;

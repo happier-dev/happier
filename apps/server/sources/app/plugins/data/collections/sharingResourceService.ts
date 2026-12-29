@@ -44,13 +44,20 @@ export async function resolveCollectionSharingContextInTx(tx: Tx, input: Collect
     const row = await tx.pluginCollectionRow.findFirst({ where: collectionIdentityWhere(input), select: collectionSharingReadSelect(input.actorAccountId) });
     if (!row) throw new CollectionSharingError('collection_unavailable');
     const admission = await admitCollectionRowsInTx(tx, [row], input.actorAccountId, input.authentication);
+    return { row, ...admitLoadedCollectionSharingRow(row, admission) };
+}
+
+export function admitLoadedCollectionSharingRow(
+    row: Parameters<Awaited<ReturnType<typeof admitCollectionRowsInTx>>['accessTo']>[0] & { contentEnvelope: unknown },
+    admission: Awaited<ReturnType<typeof admitCollectionRowsInTx>>,
+) {
     const access = admission.accessTo(row);
     if (!access) throw new CollectionSharingError('collection_unavailable', admission.signInTeamIdFor(row));
     if (!access.encryptionMode) throw new CollectionSharingError('collection_content_mode_mismatch');
     let content: PluginCollectionContentEnvelopeV1;
     try { content = assertPluginCollectionContentEnvelopeForModeV1(row.contentEnvelope, access.encryptionMode); }
     catch { throw new CollectionSharingError('collection_content_mode_mismatch'); }
-    return { row, access, content };
+    return { access, content };
 }
 export type CollectionSharingContext = Awaited<ReturnType<typeof resolveCollectionSharingContextInTx>>;
 

@@ -160,6 +160,8 @@ export function createHostedWebPluginUiDataClient(input: Readonly<{
           [rowId], collectionOptions(options?.signal)),
         revokeGrant: async (rowId, request, options) => await requestData('collection.sharing.revokeGrant',
           [rowId, request], collectionOptions(options?.signal)),
+        revokeTeamGrants: async (rowIds, options) => await requestData('collection.sharing.revokeTeamGrants',
+          [[...rowIds]], collectionOptions(options?.signal)),
         sharedWithMe: async (request = {}, options) => await requestData('collection.sharing.sharedWithMe',
           [request], collectionOptions(options?.signal)),
         get: async (address, options) => await requestData('collection.sharing.get',

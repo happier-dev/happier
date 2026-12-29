@@ -425,6 +425,10 @@ function createPluginUiDataBindings(input: PluginUiDataBindingInput) {
                     const active = await resolve<PluginAccountCollectionValue<TDefinition>>(requested, options?.signal);
                     return await active.client.sharing.revokeGrant(rowId, request, options);
                 },
+                async revokeTeamGrants(rowIds, options) {
+                    const active = await resolve<PluginAccountCollectionValue<TDefinition>>(requested, options?.signal);
+                    return await active.client.sharing.revokeTeamGrants(rowIds, options);
+                },
                 async sharedWithMe(request, options) {
                     const active = await resolve<PluginAccountCollectionValue<TDefinition>>(requested, options?.signal, false);
                     return await active.client.sharing.sharedWithMe(request, options);

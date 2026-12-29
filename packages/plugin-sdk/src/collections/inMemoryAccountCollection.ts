@@ -201,6 +201,7 @@ export function createInMemoryAccountCollection<TDefinition extends PluginAccoun
             setGrant: sharingUnavailable,
             listGrants: sharingUnavailable,
             revokeGrant: sharingUnavailable,
+            revokeTeamGrants: sharingUnavailable,
             sharedWithMe: sharingUnavailable,
             get: sharingUnavailable,
             put: sharingUnavailable,

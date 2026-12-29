@@ -424,7 +424,7 @@ function createUnavailableAccountCollection<
     const unavailable = (): never => { throw refuse(); };
     const unavailableAsync = <T>(): Promise<T> => Promise.reject(refuse());
     return Object.freeze({
-        sharing: Object.freeze({ setGrant: unavailableAsync, listGrants: unavailableAsync, revokeGrant: unavailableAsync,
+        sharing: Object.freeze({ setGrant: unavailableAsync, listGrants: unavailableAsync, revokeGrant: unavailableAsync, revokeTeamGrants: unavailableAsync,
             sharedWithMe: unavailableAsync, get: unavailableAsync, put: unavailableAsync }),
         identityTag: unavailableAsync,
         get: unavailableAsync,
@@ -1653,9 +1653,14 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     diagnosticCollectionId: collection.contract.collectionId,
                     parseError: value => {
                         const collectionError = parseCollectionError(value, options.kind, writerRefusal);
-                        if (collectionError) return collectionError;
                         const parsed = PluginCollectionSharingErrorV1Schema.safeParse(value);
-                        return parsed.success ? dataError(parsed.data.error, 'Collection sharing request was refused') : null;
+                        if (!parsed.success) return collectionError;
+                        if (collectionError) {
+                            return new PluginError({ ...collectionError.data,
+                                details: { ...asJsonObject(collectionError.data.details ?? null), outcome: 'refused' } });
+                        }
+                        return dataError(parsed.data.error, 'Collection sharing request was refused', false,
+                            { ...parsed.data, outcome: 'refused' });
                     },
                     unavailableMessage: 'Collection sharing transport is unavailable',
                 }) }),
@@ -3257,6 +3262,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     async setGrant(rowId, input, options) { return await (await sharingClient(options?.signal, 'mutation')).setGrant(rowId, input); },
                     async listGrants(rowId, options) { return await (await sharingClient(options?.signal)).listGrants(rowId); },
                     async revokeGrant(rowId, input, options) { return await (await sharingClient(options?.signal, 'mutation')).revokeGrant(rowId, input); },
+                    async revokeTeamGrants(rowIds, options) { return await (await sharingClient(options?.signal, 'mutation')).revokeTeamGrants(rowIds); },
                     async sharedWithMe(input, options) { return await (await sharingClient(options?.signal)).sharedWithMe(input); },
                     async get(address, options) { return await (await sharingClient(options?.signal)).get(address); },
                     async put(input, options) { return await (await sharingClient(options?.signal, 'mutation')).put(input); },

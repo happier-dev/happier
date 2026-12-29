@@ -1483,6 +1483,7 @@ export function createActivePluginCollectionClient<
         setGrant: (rowId, request, options) => withSharing(options, client => client.setGrant(rowId, request)),
         listGrants: (rowId, options) => withSharing(options, client => client.listGrants(rowId)),
         revokeGrant: (rowId, request, options) => withSharing(options, client => client.revokeGrant(rowId, request)),
+        revokeTeamGrants: (rowIds, options) => withSharing(options, client => client.revokeTeamGrants(rowIds)),
         sharedWithMe: (request, options) => withSharing(options, client => client.sharedWithMe(request)),
         get: (address, options) => withSharing(options, client => client.get(address)),
         put: (request, options) => withSharing(options, client => client.put(request), 'fresh-authority'),

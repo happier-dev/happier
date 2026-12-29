@@ -1,6 +1,8 @@
-import { PluginCollectionSharingClientErrorV1 } from './collectionSharingClientErrorV1.js';
+import { PluginCollectionSharingClientErrorV1, type PluginCollectionSharingRefusalDetailsV1 } from './collectionSharingClientErrorV1.js';
 export { PluginCollectionSharingClientErrorV1 } from './collectionSharingClientErrorV1.js';
 import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
+import { readHomeDomainConfirmedRollbackV1 } from '../../actions/homeDomainHttpBinding.js';
+import { isPluginError } from '../errorPredicate.js';
 import { createRecoverySelectedResealHistoryReader, type RecoverySelectedResealHistory } from '../../auth/recoveryHistoryV1.js';
 import { CHANNEL_DELIVERIES_COLLECTION_ID, CONVERSATION_CORE_PLUGIN_ID_V1 } from '../../actions/channelManagementActionIdsV1.js';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
@@ -8,8 +10,8 @@ import type { PrincipalRefV1 } from '../../teams/principal.js';
 import { hasResourceAccessLevelV1 } from '../../teams/resourceGrantAccessV1.js';
 import { AccountRecipientKeyUnavailableError, isResourceRecipientEnvelopeOwedV1, refreshOwnResourceKeyCopyV1, requireOwnAccountSealRecipientV1, sealResourceRecipientKeyEnvelopesV1,
   runResourceRecipientKeyPreparationV1 } from '../../teams/resourceRecipientKeyPreparationV1.js';
-import { admitItemRecipientsV1, editItemShareV1, EMPTY_ITEM_SHARE_AUDIENCE_V1, type ItemRecipientAdmissionV1, type ItemSharesV1 } from '../../teams/itemShareRecordV1.js';
-import { pressItemShareV1, shareItemEditV1, unshareItemEditV1, type ItemShareEditV1, type ItemShareRecordHost } from '../../teams/itemSharePressV1.js';
+import { admitItemRecipientsV1, editItemShareV1, EMPTY_ITEM_SHARE_AUDIENCE_V1, removeItemTeamAudiencesV1, type ItemRecipientAdmissionV1, type ItemSharesV1 } from '../../teams/itemShareRecordV1.js';
+import { itemShareRemovalV1, pressItemShareV1, shareItemEditV1, unshareItemEditV1, type ItemShareEditV1, type ItemShareRecordHost } from '../../teams/itemSharePressV1.js';
 import { createPluginCollectionLogicalRowReaderV1, decodePluginCollectionLogicalRowV1, encodePluginCollectionLogicalValueV1,
   type PluginCollectionLogicalValueV1, type PluginCollectionRowKeyV1 } from './collectionLogicalCodecV1.js';
 import { PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from './collectionLimitsV1.js';
@@ -38,7 +40,16 @@ export function admitsPluginCollectionRowResourceKeyV1(
 type ResourceKeyHistory = Pick<ReturnType<typeof createRecoverySelectedResealHistoryReader>, 'read'>;
 type OperationKind = 'read' | 'mutation';
 type OperationOutcome = 'refused' | 'failed' | 'uncertain';
-type OperationRefusal = ReturnType<typeof PluginCollectionSharingErrorV1Schema.parse>;
+
+const isCollectionPressRefusal = (cause: unknown): boolean => {
+  if (cause instanceof PluginCollectionSharingClientErrorV1) return cause.outcome === 'refused';
+  if (!isPluginError(cause) || !('details' in cause.data)) return false;
+  const { details } = cause.data;
+  if (!details || typeof details !== 'object') return false;
+  if ('outcome' in details && details.outcome === 'refused') return true;
+  return 'statusCode' in details && typeof details.statusCode === 'number'
+    && readHomeDomainConfirmedRollbackV1(details.statusCode, details)?.code === cause.code;
+};
 type SharedIndexQuery = NonNullable<PluginCollectionSharingListRequestV1['query']>;
 type ListOptions = Readonly<Pick<PluginCollectionSharingListRequestV1, 'cursor' | 'limit' | 'sharedWithTeamId'> & {
   query?: Readonly<Pick<SharedIndexQuery, 'index' | 'order' | 'cursor' | 'range'> & {
@@ -74,7 +85,7 @@ export type PluginCollectionSharingClientOptionsV1<TValue extends PluginCollecti
   }>;
   /** Whom this Account chose for its own Collection items. Opened for a share, and when somebody is owed a key. */
   openShareRecord: () => Promise<ItemShareRecordHost>;
-  createError?: (code: string, outcome: OperationOutcome, details?: OperationRefusal) => Error;
+  createError?: (code: string, outcome: OperationOutcome, details?: PluginCollectionSharingRefusalDetailsV1) => Error;
   /** A realm error already classified by its canonical transport is not reinterpreted. */
   isTypedError?: (error: unknown) => boolean;
 }>;
@@ -106,7 +117,7 @@ export async function repairOwedPluginCollectionRecipientsV1(options: Readonly<{
 export function createPluginCollectionSharingClientV1<TValue extends PluginCollectionLogicalValueV1>(
   options: PluginCollectionSharingClientOptionsV1<TValue>,
 ) {
-  const error = (code: string, outcome: OperationOutcome = 'refused', details?: OperationRefusal) =>
+  const error = (code: string, outcome: OperationOutcome = 'refused', details?: PluginCollectionSharingRefusalDetailsV1) =>
     options.createError?.(code, outcome, details) ?? new PluginCollectionSharingClientErrorV1(code, outcome, details);
   const contract = options.contract;
   const identity = { pluginId: contract.pluginId, collectionId: contract.collectionId };
@@ -135,6 +146,8 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
     }
     if (kind === 'read') await options.requireCurrent();
     if (response.status < 200 || response.status >= 300) {
+      const rollback = readHomeDomainConfirmedRollbackV1(response.status, response.body);
+      if (rollback) throw error(rollback.code, 'refused', rollback.details);
       const refusal = PluginCollectionSharingErrorV1Schema.safeParse(response.body);
       if (refusal.success) throw error(refusal.data.error, 'refused', refusal.data);
       throw error('collection_unavailable', kind === 'mutation' ? 'uncertain' : 'failed');
@@ -287,10 +300,14 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
   };
   /** The owner's press: the record loses somebody before the Home is asked, and gains somebody once it accepted. */
   const press = async <T extends object>(edit: ItemShareEditV1, callHome: (shares?: ItemSharesV1) => Promise<T>): Promise<T> => {
-    const result = await pressItemShareV1({ itemKind: 'collection', ...edit }, { openRecord: options.openShareRecord, callHome });
+    const result = await pressItemShareV1({ itemKind: 'collection', ...edit }, {
+      openRecord: options.openShareRecord, callHome, isThrownRefusal: isCollectionPressRefusal,
+    });
     if ('errorCode' in result) throw error(result.errorCode);
     return result;
   };
+  const withdraw = (edit: ItemShareEditV1, path: typeof paths.revokeGrant | typeof paths.revokeTeamGrants, body: unknown) =>
+    press(edit, async () => parse(PluginCollectionSharingMutationResponseV1Schema, await request(path, body, 'mutation'), 'mutation'));
   const readResource = async (input: Readonly<{ ownerAccountId: string; rowId: string }>) => {
     const resource = parse(PluginCollectionSharingResourceV1Schema,
       await request(paths.get, { ...address(input.ownerAccountId, input.rowId), readerContext: contractRef }));
@@ -431,8 +448,14 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
       return { ownerAccountId: result.ownerAccountId, access: result.access, grants: result.grants };
     },
     revokeGrant: (rowId: string, input: Readonly<{ principal: PrincipalRefV1 }>) =>
-      press(unshareItemEditV1(recordId(rowId), input.principal), async () => parse(PluginCollectionSharingMutationResponseV1Schema,
-        await request(paths.revokeGrant, { ...address(options.accountId, rowId), principal: input.principal }, 'mutation'), 'mutation')),
+      withdraw(unshareItemEditV1(recordId(rowId), input.principal), paths.revokeGrant,
+        { ...address(options.accountId, rowId), principal: input.principal }),
+    revokeTeamGrants: async (rowIds: readonly string[]) => {
+      if (!rowIds.length) return { changed: false };
+      const ids = new Set(rowIds.map(recordId));
+      return withdraw(itemShareRemovalV1(record => removeItemTeamAudiencesV1(record, ids)), paths.revokeTeamGrants,
+        { ...identity, ownerAccountId: options.accountId, rowIds });
+    },
     setGrant: async (rowId: string, input: Readonly<{ principal: PrincipalRefV1; accessLevel: 'view' | 'edit'; expectedRevision: number }>) => {
       const target = address(options.accountId, rowId);
       const current = await readForWrite(target);
