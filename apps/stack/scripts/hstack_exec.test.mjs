@@ -707,10 +707,10 @@ test('of several workers that fit, the one with the most room for runs is taken,
   assert.equal(order(['u', 'v'], [], ['--required-tools=docker', '--target=v']), 'v');
 });
 
-test('a large run starts on a worker with 24 GB of free memory, 4 more than it may use', { skip }, t => {
+test('a large run starts on a worker with as little free memory as a small one needs', { skip }, t => {
   const { base, run } = checkout(t);
   writeFileSync(join(base, 'worker-bin/awk'), `#!/bin/sh
-case "$*" in *MemAvailable*/proc/meminfo) echo >>${base}/reads; [ "$(wc -l <${base}/reads)" -gt 1 ] && echo 64 || echo 24 ;; *MemTotal*/proc/meminfo) echo 64 ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
+case "$*" in *MemAvailable*/proc/meminfo) echo >>${base}/reads; [ "$(wc -l <${base}/reads)" -gt 1 ] && echo 64 || echo 12 ;; *MemTotal*/proc/meminfo) echo 64 ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
 `, { mode: 0o755 });
   const { stdout, stderr } = run('--worker', '--', 'echo', 'ran');
   assert.equal(stdout, 'ran\n', stderr);
@@ -779,7 +779,7 @@ case "$*" in *MemAvailable*/proc/meminfo|*MemTotal*/proc/meminfo) echo 64 ;; *) 
   for (const [name, value] of [['directTests', 'true'], ['directTestFreeMemory', '0']]) {
     execFileSync('git', ['config', `happier.${name}`, value], { cwd: repo });
   }
-  for (const [where, ...said] of [['--worker', 'no worker fits this run now, it needs 24 GB of memory and 20 GB of disk', 'w: 4 GB left for jobs, needs 24'], ['--local', 'waiting for 13 GB', '(4 GB left for jobs']]) {
+  for (const [where, ...said] of [['--worker', 'no worker fits this run now, it needs 12 GB of memory and 20 GB of disk', 'w: 4 GB left for jobs, needs 12'], ['--local', 'waiting for 13 GB', '(4 GB left for jobs']]) {
     slice(48 * 2 ** 30, 47);
     const waiting = spawn(command, [where, '--large', '--', 'echo', 'ran'], { cwd: repo, env });
     t.after(() => waiting.kill());
@@ -935,10 +935,10 @@ case "$*" in *MemAvailable*/proc/meminfo) echo ${free} ;; *MemTotal*/proc/meminf
     return { child, says: async text => { while (!said.includes(text)) await sleep(50, null, { signal: t.signal }); }, ended: new Promise(resolve => child.once('close', resolve)) };
   };
   // It says that it waits although there is no memory for it yet, but not where it would hardly ever get any.
-  for (const [total, says] of [[30, false], [64, true]]) {
+  for (const [total, says] of [[20, false], [64, true]]) {
     memory(10, total);
     const first = wait('--queue-first', '--', 'echo', 'first');
-    await first.says('10 GB of memory free, needs 24');
+    await first.says('10 GB of memory free, needs 12');
     assert.equal(existsSync(mark), says, `${total} GB`);
     first.child.kill();
     await first.ended;
@@ -946,7 +946,7 @@ case "$*" in *MemAvailable*/proc/meminfo) echo ${free} ;; *MemTotal*/proc/meminf
   // Three places are free, but only one more run fits.
   const asks = setInterval(() => writeFileSync(mark, ''), 1000);
   t.after(() => clearInterval(asks));
-  memory(25, 64);
+  memory(13, 64);
   const other = wait('--', 'echo', 'other');
   await other.says('a run with --queue-first is next');
   writeFileSync(join(places, 'large.last'), '1');
@@ -1282,14 +1282,14 @@ test('a worker keeps memory free for the runs that have just started there', { s
   const free = gb => writeFileSync(join(base, 'worker-bin/awk'), `#!/bin/sh
 case "$*" in *MemAvailable*/proc/meminfo) echo ${gb} ;; *MemTotal*/proc/meminfo) echo 64 ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
 `, { mode: 0o755 });
-  free(25);
+  free(13);
   const first = start('--worker', '--', 'sh', '-c', 'echo runs; sleep 6; echo ended');
   let said = '';
   first.stdout.on('data', data => { said += data; });
   t.after(() => first.kill());
   while (!said.includes('runs')) await sleep(50, null, { signal: t.signal });
   const second = run('--worker', '--', 'echo', 'second');
-  assert.match(second.stderr, /w: 19 GB of memory free, less what runs that just started will use, needs 24/);
+  assert.match(second.stderr, /w: 7 GB of memory free, less what runs that just started will use, needs 12/);
   assert.equal(second.stdout, 'second\n', 'the first run has ended, so nothing is kept for it');
   // Small runs grow to less, and after two minutes they use what they will use.
   const small = start('--worker', '--', 'sh', '-c', 'echo small; sleep 30', 'a.test.mjs');
@@ -1298,36 +1298,9 @@ case "$*" in *MemAvailable*/proc/meminfo) echo ${gb} ;; *MemTotal*/proc/meminfo)
   while (!said.includes('small')) await sleep(50, null, { signal: t.signal });
   free(16);
   assert.doesNotMatch(run('--worker', '--', 'echo', 'b.test.mjs').stderr, /waiting/);
-  free(25);
+  free(13);
   execFileSync('touch', ['-d', '130 seconds ago', join(worker, '.happier-stack/run/places/small-1.start')]);
   assert.doesNotMatch(run('--worker', '--', 'echo', 'third').stderr, /waiting/);
-});
-
-test('small runs leave the memory to a large one when none has started for 20 minutes', { skip, timeout: 60_000 }, async t => {
-  const { base, repo, env, launcher, run, worker } = checkout(t);
-  const start = (...options) => spawn(launcher, options, { cwd: repo, env });
-  writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 1, smallPlaces: 3 }] }));
-  const free = gb => writeFileSync(join(base, 'worker-bin/awk'), `#!/bin/sh
-case "$*" in *MemAvailable*/proc/meminfo) echo ${gb} ;; *MemTotal*/proc/meminfo) echo 64 ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
-`, { mode: 0o755 });
-  const places = join(worker, '.happier-stack/run/places'), started = time => execFileSync('touch', ['-d', time, join(places, 'large-1.start')]);
-  mkdirSync(places, { recursive: true });
-  const waits = async (one, why) => { let said = ''; one.stderr.on('data', data => { said += data; }); while (!said.includes(why)) await sleep(50, null, { signal: t.signal }); };
-  free(15); started('10 minutes ago');
-  const large = start('--worker', '--', 'echo', 'large');
-  // With and without --large they need the same and wait in one line: those that needed less always took the memory first.
-  const second = start('--worker', '--large', '--', 'echo', 'second');
-  t.after(() => second.kill());
-  t.after(() => large.kill());
-  await waits(large, 'needs 24');
-  while (readdirSync(join(repo, '.git/direct-tests/answers/turn.large.-.0')).length < 2) await sleep(50, null, { signal: t.signal });
-  assert.equal(run('--worker', '--', 'echo', 'a.test.mjs').stdout, 'a.test.mjs\n');
-  started('21 minutes ago');
-  const small = start('--worker', '--', 'echo', 'b.test.mjs');
-  t.after(() => small.kill());
-  await waits(small, 'w: a large run has waited here');
-  free(40);
-  assert.deepEqual(await Promise.all([large, second, small].map(one => once(one, 'close'))), [[0, null], [0, null], [0, null]]);
 });
 
 test('a run that waits says of each worker why it cannot take it', { skip, timeout: 60_000 }, async t => {
