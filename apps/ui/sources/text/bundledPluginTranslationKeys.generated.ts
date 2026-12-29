@@ -8997,6 +8997,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.deployDiff'
     | 'plugins.seo.ui.deployImpact'
     | 'plugins.seo.ui.deployImpactLearning'
+    | 'plugins.seo.ui.deployReviewsCouldNotBeRead'
     | 'plugins.seo.ui.deployTakeaways'
     | 'plugins.seo.ui.deployTakeawaysCouldNotBe'
     | 'plugins.seo.ui.deployWithCriticalIssues'
@@ -20988,6 +20989,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.deployDiff",
   "plugins.seo.ui.deployImpact",
   "plugins.seo.ui.deployImpactLearning",
+  "plugins.seo.ui.deployReviewsCouldNotBeRead",
   "plugins.seo.ui.deployTakeaways",
   "plugins.seo.ui.deployTakeawaysCouldNotBe",
   "plugins.seo.ui.deployWithCriticalIssues",

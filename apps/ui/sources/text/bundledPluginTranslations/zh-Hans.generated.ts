@@ -8999,6 +8999,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.deployDiff": "部署差异",
   "plugins.seo.ui.deployImpact": "部署影响",
   "plugins.seo.ui.deployImpactLearning": "从部署影响中学习",
+  "plugins.seo.ui.deployReviewsCouldNotBeRead": "无法读取部署回顾",
   "plugins.seo.ui.deployTakeaways": "部署要点",
   "plugins.seo.ui.deployTakeawaysCouldNotBe": "无法打开部署要点。",
   "plugins.seo.ui.deployWithCriticalIssues": "存在严重问题的部署",
