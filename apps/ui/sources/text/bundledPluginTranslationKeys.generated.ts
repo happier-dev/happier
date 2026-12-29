@@ -2631,6 +2631,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.failure.database_shared_login_password_missing'
     | 'plugins.database.failure.database_statistics_manage_required'
     | 'plugins.database.failure.database_target_unavailable'
+    | 'plugins.database.failure.database_target_unavailable.wrongMachine'
+    | 'plugins.database.failure.database_target_unavailable.wrongMachineNamed'
     | 'plugins.database.failure.database_team_login_not_disabled'
     | 'plugins.database.failure.deployment_target_role_unavailable'
     | 'plugins.database.failure.read_role_invalid'
@@ -14623,6 +14625,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.failure.database_shared_login_password_missing",
   "plugins.database.failure.database_statistics_manage_required",
   "plugins.database.failure.database_target_unavailable",
+  "plugins.database.failure.database_target_unavailable.wrongMachine",
+  "plugins.database.failure.database_target_unavailable.wrongMachineNamed",
   "plugins.database.failure.database_team_login_not_disabled",
   "plugins.database.failure.deployment_target_role_unavailable",
   "plugins.database.failure.read_role_invalid",

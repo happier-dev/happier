@@ -2633,6 +2633,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.failure.database_shared_login_password_missing": "Cette connexion partagée n’a pas de mot de passe. Demande à son propriétaire de partager un identifiant qui en a un.",
   "plugins.database.failure.database_statistics_manage_required": "Seule une personne qui gère cet environnement peut activer les statistiques de la base de données.",
   "plugins.database.failure.database_target_unavailable": "Cette base de données n’est pas disponible. Vérifie sa connexion et sa machine, puis réessaie.",
+  "plugins.database.failure.database_target_unavailable.wrongMachine": "Cette base de données est enregistrée sur un autre ordinateur. La session doit s’y exécuter.",
+  "plugins.database.failure.database_target_unavailable.wrongMachineNamed": "Cette base de données est enregistrée sur {machine}. La session doit s’y exécuter.",
   "plugins.database.failure.database_team_login_not_disabled": "L’identifiant en lecture seule de l’équipe fonctionne toujours dans la base de données. Arrête à nouveau le partage une fois la base de données joignable et ton identifiant autorisé à modifier les rôles.",
   "plugins.database.failure.deployment_target_role_unavailable": "La base de données de ce déploiement n’est pas disponible.",
   "plugins.database.failure.read_role_invalid": "L’identifiant en lecture seule enregistré est inutilisable : vérifiez-le ou choisissez-en un autre.",

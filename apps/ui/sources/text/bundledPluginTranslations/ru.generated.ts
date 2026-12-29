@@ -2633,6 +2633,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.failure.database_shared_login_password_missing": "У этого общего подключения нет пароля. Попросите владельца поделиться учётной записью с паролем.",
   "plugins.database.failure.database_statistics_manage_required": "Включить статистику базы данных может только тот, кто управляет этой средой.",
   "plugins.database.failure.database_target_unavailable": "Эта база данных недоступна. Проверьте её подключение и машину, затем повторите попытку.",
+  "plugins.database.failure.database_target_unavailable.wrongMachine": "Эта база данных сохранена на другом компьютере. Сеанс должен выполняться на этом компьютере.",
+  "plugins.database.failure.database_target_unavailable.wrongMachineNamed": "Эта база данных сохранена на компьютере {machine}. Сеанс должен выполняться на этом компьютере.",
   "plugins.database.failure.database_team_login_not_disabled": "Логин Команды только для чтения всё ещё работает в базе данных. Прекратите доступ снова, когда база станет доступна, а ваш логин сможет изменять роли.",
   "plugins.database.failure.deployment_target_role_unavailable": "База данных этого развёртывания недоступна.",
   "plugins.database.failure.read_role_invalid": "Не удалось использовать сохранённую учётную запись только для чтения, поэтому проверьте её или выберите другую.",

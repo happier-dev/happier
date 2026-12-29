@@ -2633,6 +2633,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.failure.database_shared_login_password_missing": "Questa connessione condivisa non ha una password. Chiedi al proprietario di condividere un accesso che ne abbia una.",
   "plugins.database.failure.database_statistics_manage_required": "Solo chi gestisce questo ambiente può attivare le statistiche del database.",
   "plugins.database.failure.database_target_unavailable": "Questo database non è disponibile. Controlla la connessione e la macchina, poi riprova.",
+  "plugins.database.failure.database_target_unavailable.wrongMachine": "Questo database è salvato su un altro computer. La sessione deve essere eseguita lì.",
+  "plugins.database.failure.database_target_unavailable.wrongMachineNamed": "Questo database è salvato su {machine}. La sessione deve essere eseguita lì.",
   "plugins.database.failure.database_team_login_not_disabled": "L’accesso in sola lettura del team funziona ancora nel database. Interrompi di nuovo la condivisione quando il database sarà raggiungibile e il tuo accesso potrà modificare i ruoli.",
   "plugins.database.failure.deployment_target_role_unavailable": "Il database di questa distribuzione non è disponibile.",
   "plugins.database.failure.read_role_invalid": "Non è stato possibile usare l’accesso di sola lettura salvato, quindi controllalo o scegline un altro.",
