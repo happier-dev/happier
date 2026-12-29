@@ -172,11 +172,16 @@ describe('PAT stdio mcp serve cold-start & SDK reuse contracts (P2b)', () => {
         'approval_request_decide',
         'approval_request_list',
         'change_title',
+        'machines_list',
+        'projects_list',
         'session_activity_get',
         'session_list',
         'session_message_send',
         'session_needs_you_raise',
+        'session_status_get',
         'session_tasks_set',
+        'session_transcript_get',
+        'session_wait_idle',
       ]);
     } finally {
       await client.close();
