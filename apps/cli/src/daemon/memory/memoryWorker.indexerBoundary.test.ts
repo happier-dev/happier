@@ -129,12 +129,14 @@ describe('Memory daemon/indexer boundary', () => {
       type: 'dataKey', machineKey, contentRoot, publicKey: protocolNacl.box.keyPair.fromSecretKey(machineKey).publicKey,
     } };
     const axios = (await import('axios')).default;
-    let ownerMetadata = encrypted.ownerMetadata;
+    if (!('ownerMetadata' in encrypted)) throw new Error('Expected sealed owner metadata');
+    let includeSealedOwner = true;
     vi.mocked(axios.get).mockImplementation(async url => {
       expect(new URL(String(url)).pathname).toBe('/v2/sessions/' + sessionId);
       return { status: 200, data: { session: createSessionRecordFixture({
         id: sessionId, encryptionMode: 'plain', dataEncryptionKey: null,
-        metadataLayoutVersion: 1, metadata: '{}', share: null, ownerMetadata,
+        metadataLayoutVersion: 1, metadata: '{}', share: null,
+        ownerMetadata: includeSealedOwner ? encrypted.ownerMetadata : undefined,
       }) } };
     });
     const write = vi.spyOn(axios, 'put').mockImplementation(async (_url, body) => {
@@ -149,7 +151,7 @@ describe('Memory daemon/indexer boundary', () => {
       synopsisPayload: null };
     await expect(commitHint(request, new AbortController().signal)).rejects.toMatchObject({ code: 'account_mode_downgrade_unverified' });
     expect(write).not.toHaveBeenCalled();
-    ownerMetadata = undefined;
+    includeSealedOwner = false;
     await expect(commitHint(request, new AbortController().signal)).resolves.toBeUndefined();
     expect(write.mock.calls[0]?.[1]).toMatchObject({ content: { t: 'plain' } });
   });

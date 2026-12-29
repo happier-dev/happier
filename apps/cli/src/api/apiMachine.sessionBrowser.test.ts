@@ -2,7 +2,9 @@ import { prepareInstalledRequesterAccountActionContext } from '@/daemon/sessionE
 import { prepareAccountSettingsV2Content } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import type { ExternalActionSignedAuthenticationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { createDaemonExternalActionContributedApprovalReplay } from '@/daemon/externalActions/createDaemonExternalActionContributedInvoker';
 import { createDaemonApprovalExecutionAuthorizationPreparer } from '@/daemon/externalActions/approvalExecutionAuthorization';
 import { createDaemonApprovalExecutionOriginCurrentness } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
@@ -31,12 +33,13 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { SessionMetadataOwnerPatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { deriveBoxPublicKeyFromSeed, sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { configuration } from '@/configuration';
 import { encodeStoredCredentials, type StoredCredentials } from '@/persistence';
 import { createMachineContentCodec } from './machine/machineStoredContent';
-import { encodeBase64, libsodiumEncryptForPublicKey, libsodiumPublicKeyFromSecretKey } from './encryption';
+import { encodeBase64, getRandomBytes } from './encryption';
 import { resolveServerHttpBaseUrl } from './client/serverHttpBaseUrl';
 import { ApiMachineClient } from './apiMachine';
 import type { RpcHandlerManager } from './rpc/RpcHandlerManager';
@@ -67,10 +70,10 @@ it.each(['plain', 'e2ee'] as const)('uses retained guest custody for shared Brow
     const token = (sub: string) => `fixture.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.fixture`;
     boundary.credentials = { token: token('custodian'), encryption: null };
     const seed = new Uint8Array(32).fill(3), sessionKey = new Uint8Array(32).fill(9);
-    const publicKey = libsodiumPublicKeyFromSecretKey(seed);
+    const publicKey = deriveBoxPublicKeyFromSeed(seed);
     const guest: StoredCredentials = { token: token('guest'), encryption: mode === 'plain' ? null
         : { type: 'dataKey', machineKey: seed, publicKey } };
-    const sealedKey = libsodiumEncryptForPublicKey(sessionKey, publicKey);
+    const sealedKey = sealBoxBundle({ plaintext: sessionKey, recipientPublicKey: publicKey, randomBytes: getRandomBytes });
     const bundle = new Uint8Array(sealedKey.length + 1); bundle.set(sealedKey, 1);
     const codec = createMachineContentCodec(mode === 'plain' ? { encryptionMode: 'plain' }
         : { encryptionKey: sessionKey, encryptionVariant: 'dataKey' });
@@ -230,7 +233,7 @@ it.each([
     { name: 'a key named only in a readable owner record', named: 'readable', sealed: 'other', local: 'not_local', answers: 'session_not_running' },
 ] as const)('answers with the key of the Session itself when Home serves $name ($local)', async scenario => {
     const machineKey = new Uint8Array(32).fill(3), sessionKey = new Uint8Array(32).fill(5), otherKey = new Uint8Array(32).fill(7);
-    const publicKey = libsodiumPublicKeyFromSecretKey(machineKey);
+    const publicKey = deriveBoxPublicKeyFromSeed(machineKey);
     const pair = tweetnacl.sign.keyPair();
     boundary.identity = { version: 1, installationId: '11111111-1111-4111-8111-111111111111', createdAt: 1,
         publicKey: Buffer.from(pair.publicKey).toString('base64url'), privateKey: Buffer.from(pair.secretKey).toString('base64url') };
@@ -238,7 +241,7 @@ it.each([
         encryption: { type: 'dataKey', machineKey, publicKey } };
     const sessionId = 'c' + '6'.repeat(24), machineId = 'machine';
     const served = scenario.sealed === 'session' ? sessionKey : otherKey;
-    const envelope = Buffer.concat([Buffer.alloc(1), libsodiumEncryptForPublicKey(served, publicKey)]);
+    const envelope = Buffer.concat([Buffer.alloc(1), sealBoxBundle({ plaintext: served, recipientPublicKey: publicKey, randomBytes: getRandomBytes })]);
     const { sessionId: namedId, ...digest } = nameSessionInOwnerMetadataV1(sessionId, scenario.named === true ? sessionKey : otherKey);
     const named = { v: 1 as const, ...(scenario.named ? digest : {}), ...(scenario.named && scenario.named !== 'without id' ? { sessionId: namedId } : {}) };
     const ownerMetadata = scenario.named === 'readable' ? { t: 'plain' as const, v: named } : sealSessionOwnerMetadataEnvelopeV1({
@@ -378,7 +381,19 @@ it.each([
     expect(stored).toMatchObject({ status: 'rejected', decision: { kind: 'reject', decidingAccountId: 'asker' } });
 });
 
-it.each([
+type SessionAskCase = Readonly<{
+    title: string;
+    proposal: boolean;
+    accountMode: 'plain' | 'e2ee';
+    running: boolean;
+    evidence: 'matching' | 'missing' | 'otherAsk';
+    input?: 'title' | 'defaults' | 'self' | 'altered';
+    unadmitted?: true;
+    readUnavailable?: true;
+    authenticationKind?: 'terminal';
+}>;
+
+it.each<SessionAskCase>([
     { title: 'executes a direct encrypted Session Ask once', proposal: false, accountMode: 'e2ee', running: false, evidence: 'matching' },
     { title: 'executes an encrypted Session proposal once while stopped', proposal: true, accountMode: 'e2ee', running: false, evidence: 'matching' },
     { title: 'executes an encrypted Session proposal once while running', proposal: true, accountMode: 'e2ee', running: true, evidence: 'matching' },
@@ -395,10 +410,9 @@ it.each([
     { title: 'executes a running encrypted Session proposal with terminal sign-in', proposal: true, accountMode: 'e2ee', running: true, evidence: 'matching', authenticationKind: 'terminal' },
     { title: 'refuses an encrypted Session proposal carrying key evidence from another Ask', proposal: true, accountMode: 'e2ee', running: false, evidence: 'otherAsk' },
     { title: 'executes an encrypted Session proposal on a now-plain Account', proposal: true, accountMode: 'plain', running: false, evidence: 'missing' },
-] as const)('$title when a colleague answers', async row => {
-    const { proposal, accountMode, running, evidence } = row;
-    const inputCase = 'input' in row ? row.input : undefined;
-    const authenticationKind = 'authenticationKind' in row ? row.authenticationKind : 'account';
+])('$title when a colleague answers', async row => {
+    const { proposal, accountMode, running, evidence, input: inputCase } = row;
+    const authenticationKind = row.authenticationKind ?? 'account';
     const keys = tweetnacl.sign.keyPair();
     const installationId = '11111111-1111-4111-8111-111111111111';
     boundary.identity = { version: 1, installationId, createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
@@ -482,11 +496,14 @@ it.each([
         persona: { serverId, sessionId }, origin: null };
     const installedEncryption = projectInstalledAccountEncryption(credentials);
     if (!installedEncryption) throw new Error('Expected installed Account encryption material');
-    const authentication = { kind: authenticationKind, tokenEpoch: 1 };
+    const authentication: ExternalActionSignedAuthenticationV1 = authenticationKind === 'terminal'
+        ? { kind: 'terminal', tokenEpoch: 1 }
+        : { kind: 'account', tokenEpoch: 1 };
     const rootActionId = proposal ? 'approval.request.create' : actionId;
     const rootInput = proposal ? { actionId, actionArgs,
         summary: 'Ask preview', createdBy: { surface: 'agent' } } : actionArgs;
-    const originalActionEnvelope = accountMode === 'plain' ? { v: 1 as const, requestId, target, input: rootInput } : sealExternalActionRequestV2({
+    const originalActionEnvelope = accountMode === 'plain'
+        ? { v: 1 as const, requestId, target, input: StrictJsonValueSchema.parse(rootInput) } : sealExternalActionRequestV2({
         writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
         binding: { accountId: 'custodian', serverIdentityId, actionId: rootActionId, requestId, target, authentication },

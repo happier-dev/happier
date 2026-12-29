@@ -44,8 +44,8 @@ it.each(['new', 'retained'] as const)('uses detached Account defaults only for a
   if (mode === 'retained') {
     expect(resolved).toBeNull();
   } else {
-    expect(resolved?.modelSelection).toMatchObject({
-      agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'runner-model',
+    expect(resolved).toMatchObject({
+      modelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'runner-model' },
     });
   }
 });
@@ -366,8 +366,9 @@ it('launches the locked organization model instead of the requester’s exact Te
     }, { machineId: 'fixture-machine', agentSandbox: {
       machineIsolation: null, machineIsolationPolicy: null, nativeSandboxAvailable: false,
     } });
-    expect(defaults?.modelSelection).toEqual({ agentTargetKey, providerConnectionId: null, modelId: 'org-model' });
-    expect(defaults?.teamCredentialModel).toBeUndefined();
+    if (!defaults || !('modelSelection' in defaults)) throw new Error('Expected organization model defaults');
+    expect(defaults.modelSelection).toEqual({ agentTargetKey, providerConnectionId: null, modelId: 'org-model' });
+    expect(defaults.teamCredentialModel).toBeUndefined();
   } finally {
     Object.defineProperty(configuration, 'organizationPolicy', descriptor);
   }
