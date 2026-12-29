@@ -32,7 +32,7 @@ async function open(page: Page, sheet: Sheet) {
     await page.goto(origin);
     await page.addScriptTag({ url: `${origin}/bundle.js` });
     await page.evaluate(sheet => {
-        const { sheetDragHarness } = window as Window & { sheetDragHarness: { mount(sheet: Sheet): void } };
+        const { sheetDragHarness } = window as unknown as { sheetDragHarness: { mount(sheet: Sheet): void } };
         sheetDragHarness.mount(sheet);
     }, sheet);
 }

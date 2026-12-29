@@ -22,7 +22,7 @@ describe('built-in workflow input presentation', () => {
         setPreferredLanguageFromSettings('de');
 
         const builtin = resolveBuiltinWorkflowDefinitionV1('open-a-pull-request')!;
-        const definition = localizeWorkflowBuiltinDefinition(builtin.id, builtin.definition);
+        const definition = localizeWorkflowBuiltinDefinition('builtin:open-a-pull-request', builtin.definition);
         const title = definition.inputs.find(input => input.name === 'title')!;
         expect(resolveWorkflowInputTitle(title)).toBe('Titel des Pull-Requests');
         expect(formatWorkflowValueReference(definition, { kind: 'input', name: title.name }))
@@ -36,7 +36,7 @@ describe('built-in workflow input presentation', () => {
         setPreferredLanguageFromSettings('de');
 
         const builtin = resolveBuiltinWorkflowDefinitionV1('review-and-converge')!;
-        const definition = localizeWorkflowBuiltinDefinition(builtin.id, builtin.definition);
+        const definition = localizeWorkflowBuiltinDefinition('builtin:review-and-converge', builtin.definition);
         const block = definition.blocks[0]!;
         if (block.kind !== 'if' || block.when.kind !== 'exists') throw new Error('Review composition condition required');
 

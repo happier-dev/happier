@@ -468,7 +468,7 @@ describe('app transcript source', () => {
             const items = root.internalProps.items;
             const entry = root.internalProps.transcriptNavigationEntries.at(-1);
             return <>
-                <Text testID="root-order">{items.map(item => item.id).join(',')}</Text>
+                <Text testID="root-order">{items.map((item: { id: string }) => item.id).join(',')}</Text>
                 <MessageLeaf id={streamingId} />
                 {entry ? <TranscriptNavigationRailPreview entry={entry} shown topPx={0} /> : null}
             </>;
