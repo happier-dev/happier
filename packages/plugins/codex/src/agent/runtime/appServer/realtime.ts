@@ -1,3 +1,4 @@
+import { CODEX_REALTIME_SHARED_ACCOUNT_UNAVAILABLE } from '@happier-dev/protocol/voice/realtime/agentSession';
 import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 import {
@@ -6,6 +7,7 @@ import {
   trimUtf8TextHeadToMaxBytes,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
+  AgentSessionOpenRequest,
   AgentSessionRealtimeAvailability,
   AgentSessionRealtimeConversation,
   AgentSessionRealtimeHandle,
@@ -273,6 +275,7 @@ export function createCodexAppServerRealtimeConversation(params: Readonly<{
   getClient(): Promise<DisposableCodexAppServerClient>;
   getThreadId(): string | null;
   onThreadAccepted?(threadId: string): void;
+  providerBindingDeliveryMode?: AgentSessionOpenRequest['providerBindingDeliveryMode'];
   isDisposed(): boolean;
   isRuntimeExited?(): boolean;
   settlementTimeoutMs?: number;
@@ -517,6 +520,15 @@ export function createCodexAppServerRealtimeConversation(params: Readonly<{
         ),
       };
     }
+    if (params.providerBindingDeliveryMode === 'brokered') {
+      return {
+        availability: unavailable(
+          'feature_unavailable',
+          CODEX_REALTIME_SHARED_ACCOUNT_UNAVAILABLE,
+          'Codex Realtime Voice is unavailable with this shared account, and you can still use Codex in chat or choose another Voice service.',
+        ),
+      };
+    }
     let client: DisposableCodexAppServerClient;
     try {
       const clientOutcome = await waitForCodexOperationOrAbort(
@@ -647,10 +659,7 @@ export function createCodexAppServerRealtimeConversation(params: Readonly<{
       const resolved = await resolveAvailability(options);
       if (options?.signal?.aborted) return { status: 'aborted' };
       if (resolved.availability.status === 'unavailable') {
-        return {
-          status: 'unavailable',
-          diagnostic: resolved.availability.diagnostic,
-        };
+        return resolved.availability;
       }
       const threadId = resolved.threadId;
       const client = resolved.client;

@@ -16412,6 +16412,7 @@ settingsSession: {
                 session_unavailable: 'La sessió seleccionada ja no està disponible per a Veu.',
                 unsupported_runtime: 'Instal·la l’entorn de l’agent seleccionat per utilitzar Veu.',
                 update_required: 'Actualitza l’entorn de l’agent seleccionat per utilitzar Veu.',
+                codex_realtime_shared_account_unavailable: "La veu en temps real de Codex no està disponible amb aquest compte compartit, però pots continuar fent servir Codex al xat o triar un altre servei de veu.",
                 feature_unavailable: 'Veu no està disponible per a l’entorn de l’agent seleccionat.',
                 mic_unavailable: 'No s’ha trobat cap micròfon. Connecta’n un i torna-ho a provar.',
                 speech_recognition_unavailable: 'El reconeixement de veu no està disponible aquí. Tria un altre motor de veu.',

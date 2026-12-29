@@ -12,7 +12,7 @@ import type {
   BundledRealtimeProviderRuntimeHost,
   BundledRetiringDirectMediaTranscriptDrain,
 } from './bundledConversationRuntimeContract';
-import { AgentSessionRealtimeInspectResultV1Schema } from '@happier-dev/protocol/voice/realtime/agentSession';
+import { AgentSessionRealtimeInspectResultV1Schema, CODEX_REALTIME_SHARED_ACCOUNT_UNAVAILABLE } from '@happier-dev/protocol/voice/realtime/agentSession';
 import { defaultHappierVoicePersonaId } from '@happier-dev/protocol/voice/hostedVoice';
 import { HAPPIER_HOSTED_VOICE_PROVIDER_ID } from '@happier-dev/protocol/voice/settings/providerSettings';
 import { recordVoiceRuntimeFailure } from '@/voice/runtime/voiceRuntimeFailureCode';
@@ -495,11 +495,10 @@ async function inspectAgentRealtimeSession(input: Readonly<{
     const parsed = AgentSessionRealtimeInspectResultV1Schema.safeParse(raw);
     if (!parsed.success) return Object.freeze({ available: false as const, code: null });
     if (parsed.data.ok) return AGENT_REALTIME_SESSION_AVAILABLE;
-    // The daemon's `reason` is the one typed answer it publishes; its `code` and
-    // `message` are provider-shaped diagnostics and stay out of the projection.
-    // An unclassified refusal has no typed reason to carry, and inventing one
-    // here would be worse than the honest unknown-failure fallback.
-    return Object.freeze({ available: false as const, code: parsed.data.reason ?? null });
+    const { reason, code } = parsed.data;
+    const refusal = reason === 'feature_unavailable' && code === CODEX_REALTIME_SHARED_ACCOUNT_UNAVAILABLE
+      ? code : reason ?? null;
+    return Object.freeze({ available: false as const, code: refusal });
   } catch {
     return Object.freeze({ available: false as const, code: null });
   }

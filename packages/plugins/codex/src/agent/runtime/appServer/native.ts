@@ -1187,6 +1187,7 @@ export async function openCodexNativeAppServerConversation(
     initialModelId: readInitialModelId(request),
     initialProviderModel: request.providerBinding?.model,
     initialProviderConnectionId: request.providerBinding?.connectionId,
+    providerBindingDeliveryMode: session?.request.providerBindingDeliveryMode,
     connectedAccountService: session?.request.connectedAccounts?.find(selection => selection.account.service.pluginId === 'happier.agent.codex'
       && selection.account.service.localId === 'openai-codex')?.account.service,
     initialCollaborationModeId: request.configuration?.mode.value,

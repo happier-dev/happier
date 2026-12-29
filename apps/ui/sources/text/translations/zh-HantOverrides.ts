@@ -14374,6 +14374,7 @@ settingsSession: {
         session_unavailable: "所選工作階段已無法用於語音。",
         unsupported_runtime: "安裝所選代理程式執行階段以使用語音。",
         update_required: "更新所選代理程式執行階段以使用語音。",
+        codex_realtime_shared_account_unavailable: "這個共享帳號無法使用 Codex 即時語音，但你仍可在聊天中使用 Codex，或選擇其他語音服務。",
         feature_unavailable: "所選代理程式執行階段不支援語音。",
         mic_unavailable: '找不到麥克風。請連接麥克風後再試一次。',
         speech_recognition_unavailable: '這裡無法使用語音辨識。請選擇其他語音辨識引擎。',

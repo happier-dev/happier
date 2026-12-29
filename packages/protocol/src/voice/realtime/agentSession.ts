@@ -12,6 +12,7 @@ import {
 } from '../../plugins/actions/protocolComposableSchema.js';
 
 export const AGENT_SESSION_REALTIME_SDP_MAX_BYTES = 64 * 1024;
+export const CODEX_REALTIME_SHARED_ACCOUNT_UNAVAILABLE = 'codex_realtime_shared_account_unavailable';
 
 const boundedUtf8String = (maxBytes: number) => z.string().check(z.refine((value) => new TextEncoder().encode(value).byteLength <= maxBytes, `Value must be at most ${maxBytes} UTF-8 bytes.`));
 

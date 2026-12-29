@@ -38,7 +38,12 @@ export type AgentSessionRealtimeStartResult =
         handle: AgentSessionRealtimeHandle;
     }>
     | Readonly<{ status: 'busy' | 'aborted' }>
-    | Readonly<{ status: 'unavailable' | 'failed'; diagnostic: PluginDiagnosticData }>;
+    | Readonly<{
+        status: 'unavailable';
+        reason?: Extract<AgentSessionRealtimeAvailability, { status: 'unavailable' }>['reason'];
+        diagnostic: PluginDiagnosticData;
+    }>
+    | Readonly<{ status: 'failed'; diagnostic: PluginDiagnosticData }>;
 
 export interface AgentSessionRealtimeConversation {
     inspect(options?: Readonly<{ signal?: AbortSignal }>): Promise<AgentSessionRealtimeAvailability>;

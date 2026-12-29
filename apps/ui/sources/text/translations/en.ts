@@ -19266,6 +19266,7 @@ const enSettingsVoice = {
         'The selected session is no longer available for Voice.',
       unsupported_runtime: 'Install the selected agent runtime to use Voice.',
       update_required: 'Update the selected agent runtime to use Voice.',
+      codex_realtime_shared_account_unavailable: "Codex Realtime Voice is unavailable with this shared account, and you can still use Codex in chat or choose another Voice service.",
       feature_unavailable:
         'Voice is unavailable for the selected agent runtime.',
       mic_unavailable: 'No microphone found. Connect one and try again.',

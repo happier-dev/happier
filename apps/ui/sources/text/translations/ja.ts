@@ -17585,6 +17585,7 @@ settingsSession: {
         session_unavailable: "選択したセッションは音声では利用できなくなりました。",
         unsupported_runtime: "音声を使用するには、選択したエージェントのランタイムをインストールしてください。",
         update_required: "音声を使用するには、選択したエージェントのランタイムを更新してください。",
+        codex_realtime_shared_account_unavailable: "この共有アカウントでは Codex のリアルタイム音声を利用できませんが、チャットで Codex を使い続けるか、別の音声サービスを選べます。",
         feature_unavailable: "選択したエージェントのランタイムでは音声を利用できません。",
         mic_unavailable: 'マイクが見つかりません。接続してからもう一度お試しください。',
         speech_recognition_unavailable: 'ここでは音声認識を利用できません。別の音声認識エンジンを選んでください。',

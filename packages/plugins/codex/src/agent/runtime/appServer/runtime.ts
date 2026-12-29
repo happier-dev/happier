@@ -387,6 +387,7 @@ type CodexAppServerRuntimeParams = CodexAppServerRuntimeTarget & Readonly<{
   initialPermissionMode?: string;
   initialProviderBinding?: CodexProviderBindingEngineConfigV1 | null;
   initialProviderConnectionId?: string | null;
+  providerBindingDeliveryMode?: AgentSessionOpenRequest['providerBindingDeliveryMode'];
   initialProviderModel?: NonNullable<AgentSessionOpenRequest['providerBinding']>['model'];
   connectedAccountService?: Readonly<{ pluginId: string; localId: string }>;
   processEnv?: Readonly<Record<string, string | undefined>>;
@@ -3481,6 +3482,7 @@ export function createCodexAppServerRuntime(
     getClient: ensureClient,
     getThreadId: () => threadId,
     onThreadAccepted: publishThreadIdentity,
+    providerBindingDeliveryMode: params.providerBindingDeliveryMode,
     isDisposed: () => disposed,
     isRuntimeExited: () => unexpectedExitPublished,
     settlementTimeoutMs: readCodexAppServerRealtimeStartTimeoutMs(readRuntimeProcessEnv()),

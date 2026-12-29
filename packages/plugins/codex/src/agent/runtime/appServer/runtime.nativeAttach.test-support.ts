@@ -97,6 +97,8 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   sessionFactory?: Pick<AgentSessionRuntimeFactory, 'open'>;
   skillListFailure?: Readonly<{ code: number; message: string }>;
   nativeVersion?: string;
+  advertisesRealtime?: boolean;
+  providerBindingDeliveryMode?: AgentSessionOpenRequest['providerBindingDeliveryMode'];
   configRequirements?: Readonly<{ allowedApprovalsReviewers: readonly string[] | null }>;
   initializeFailure?: Readonly<{ code: number; message: string }>;
   loginStartFailure?: Readonly<{ code: number; message: string }>;
@@ -479,7 +481,10 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
       return await connectClient(request);
     } },
     run: async (request: { args: readonly string[] }) => ({
-      stdout: new TextEncoder().encode(request.args.includes('--version') ? `codex-cli 0.162.1` : request.args.includes('models') ? JSON.stringify({ models: [{ slug: 'fixture-model', tool_mode: 'code_mode_only' }, { slug: 'direct-model' }] }) : ''),
+      stdout: new TextEncoder().encode(request.args.includes('--version') ? 'codex-cli 0.162.1'
+        : request.args.includes('models') ? JSON.stringify({ models: [{ slug: 'fixture-model', tool_mode: 'code_mode_only' }, { slug: 'direct-model' }] })
+        : options.advertisesRealtime && request.args.includes('features') ? 'realtime_conversation under development true'
+        : ''),
       stderr: new Uint8Array(),
       stdoutTruncated: false, stderrTruncated: false,
       termination: { requestedBy: { kind: 'none' }, observed: { kind: 'exit', exitCode: 0 } },
@@ -557,6 +562,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
       opened.session = await openSession({
         ...(providerSessionId ? { kind: 'resume' as const, providerSessionId } : { kind: 'create' as const }),
         sessionId: 'actual-happier-session', cwd: root,
+        ...(options.providerBindingDeliveryMode ? { providerBindingDeliveryMode: options.providerBindingDeliveryMode } : {}),
         ...(providerSessionId && options.appServerTransport ? { runtimeDescriptorV1: {
           v: 1 as const, agentId: 'codex', agent: { backendMode: 'appServer', providerSessionId,
             appServerTransport: options.appServerTransport },

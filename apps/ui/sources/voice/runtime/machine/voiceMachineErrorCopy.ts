@@ -1,3 +1,4 @@
+import { CODEX_REALTIME_SHARED_ACCOUNT_UNAVAILABLE } from '@happier-dev/protocol/voice/realtime/agentSession';
 import type { VoiceMachineError, VoiceMachineErrorKind } from './voiceConversationRuntimeTypes';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { INPUT_STOPPED_BEFORE_READ } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
@@ -58,6 +59,7 @@ export const VOICE_MACHINE_ERROR_TRANSLATION_KEYS = {
 export const VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS = {
     ...HOSTED_VOICE_START_COPY,
     ...HOSTED_VOICE_STOP_COPY,
+    [CODEX_REALTIME_SHARED_ACCOUNT_UNAVAILABLE]: 'settingsVoice.local.machineErrors.codex_realtime_shared_account_unavailable',
     voice_context_limit: 'settingsVoice.local.machineErrors.conversation_full',
     voice_audio_buffer_limit: 'settingsVoice.local.machineErrors.audio_buffer_limit',
     voice_provider_token_limit: 'session.usageLimitRecovery.banner.title',
@@ -142,6 +144,7 @@ export function resolveVoiceMachineErrorTranslationKey(
     if ((copyReason === 'machine_offline'
         || (kind === 'tts_failed' && copyReason === 'speech_endpoint_unreachable')
         || ((kind === 'provider_error' || kind === 'tts_failed') && copyReason?.startsWith('daemon_'))
+        || (kind === 'feature_unavailable' && copyReason === CODEX_REALTIME_SHARED_ACCOUNT_UNAVAILABLE)
         || kind === 'session_unavailable' || kind === 'execution_machine_unavailable'
         || kind === 'service_temporarily_unavailable' || kind === 'provider_setup_required'
         || (kind === 'transport_disconnect' && copyReason === 'voice_capture_recovered')

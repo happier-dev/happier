@@ -17124,6 +17124,7 @@ settingsSession: {
         session_unavailable: "Wybrana sesja nie jest już dostępna dla funkcji głosowych.",
         unsupported_runtime: "Zainstaluj środowisko wybranego agenta, aby korzystać z funkcji głosowych.",
         update_required: "Uaktualnij środowisko wybranego agenta, aby korzystać z funkcji głosowych.",
+        codex_realtime_shared_account_unavailable: "Tryb głosowy Codex w czasie rzeczywistym jest niedostępny na tym udostępnionym koncie, ale nadal możesz używać Codex w czacie lub wybrać inną usługę głosową.",
         feature_unavailable: "Funkcje głosowe są niedostępne dla środowiska wybranego agenta.",
         mic_unavailable: 'Nie znaleziono mikrofonu. Podłącz go i spróbuj ponownie.',
         speech_recognition_unavailable: 'Rozpoznawanie mowy nie jest tutaj dostępne. Wybierz inny silnik rozpoznawania mowy.',

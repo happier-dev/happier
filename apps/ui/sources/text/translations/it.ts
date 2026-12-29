@@ -17522,6 +17522,7 @@ settingsSession: {
         session_unavailable: "La sessione selezionata non è più disponibile per Voce.",
         unsupported_runtime: "Installa il runtime dell’agente selezionato per usare Voce.",
         update_required: "Aggiorna il runtime dell’agente selezionato per usare Voce.",
+        codex_realtime_shared_account_unavailable: "La voce in tempo reale di Codex non è disponibile con questo account condiviso, ma puoi continuare a usare Codex in chat o scegliere un altro servizio vocale.",
         feature_unavailable: "Voce non è disponibile per il runtime dell’agente selezionato.",
         mic_unavailable: 'Nessun microfono trovato. Collegane uno e riprova.',
         speech_recognition_unavailable: 'Il riconoscimento vocale non è disponibile qui. Scegli un altro motore vocale.',

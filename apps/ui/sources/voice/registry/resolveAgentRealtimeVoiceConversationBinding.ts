@@ -1,3 +1,4 @@
+import type { CODEX_REALTIME_SHARED_ACCOUNT_UNAVAILABLE } from '@happier-dev/protocol/voice/realtime/agentSession';
 import type { VoiceMachineErrorKind } from '@/voice/runtime/machine/voiceConversationRuntimeTypes';
 import type { VoiceAdapterConversationBinding } from '@/voice/session/types';
 import { areSessionAddressesEqual, type SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -7,18 +8,7 @@ export type AgentRealtimeContributionRef = Readonly<{
   localId: string;
 }>;
 
-/**
- * Why an Agent-realtime Voice conversation could not be bound.
- *
- * These are exactly the canonical Voice machine-error kinds, which is also the
- * daemon's own `AgentSessionRealtimeInspectResultV1` `reason` vocabulary. Naming
- * the decline in that vocabulary is what keeps the answer typed end to end: the
- * runtime's failure-code-to-kind conversion maps it losslessly, so each cause
- * keeps its own remediation policy and its own translated copy instead of
- * collapsing into the generic `voice_connection_failed` bucket. Declaring it as
- * a subset of {@link VoiceMachineErrorKind} makes any future protocol reason
- * without a machine kind a compile error rather than a silent generic failure.
- */
+/** Agent Realtime refusal families and specific causes with their own Voice copy. */
 export type AgentRealtimeVoiceBindingDeclineCode = Extract<
   VoiceMachineErrorKind,
   | 'authentication_required'
@@ -26,7 +16,7 @@ export type AgentRealtimeVoiceBindingDeclineCode = Extract<
   | 'unsupported_runtime'
   | 'update_required'
   | 'feature_unavailable'
->;
+> | typeof CODEX_REALTIME_SHARED_ACCOUNT_UNAVAILABLE;
 
 /**
  * Whether an Agent-realtime conversation can be bound to a session, and — when

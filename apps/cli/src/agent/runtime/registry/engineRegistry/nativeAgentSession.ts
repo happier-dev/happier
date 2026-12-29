@@ -3121,7 +3121,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 resourceId: string;
                 teamId?: string;
                 expectedResourceRevision: number;
-                deliveryMode: string;
+                deliveryMode: NonNullable<AgentSessionOpenRequest['providerBindingDeliveryMode']>;
                 agentTargetKey: string;
                 modelId: string;
             }> | null = null;
@@ -3185,10 +3185,13 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             }
             // All binding sources are resolved now, including late Team custody.
             // Runtime model IDs come from the admitted binding; durable intent stays unchanged.
-            // The Machine permission ceiling is an SDK open fact outside the strict open attestation.
+            // These SDK launch facts stay outside the strict open attestation.
             const machineAllowedPermissionIntents = readMachineAllowedPermissionIntents(happierConfiguration.organizationPolicy);
-            const nativeOpenFacts = machineAllowedPermissionIntents
-                ? Object.freeze({ machineAllowedPermissionIntents })
+            const nativeOpenFacts = machineAllowedPermissionIntents || liveTeamCredentialOpen
+                ? Object.freeze({
+                    ...(machineAllowedPermissionIntents ? { machineAllowedPermissionIntents } : {}),
+                    ...(liveTeamCredentialOpen ? { providerBindingDeliveryMode: liveTeamCredentialOpen.deliveryMode } : {}),
+                })
                 : null;
             const openingExistingBinding = replacementReason === 'runtime_recovery'
                 || (!replacementReason && (openIntent.kind === 'resume' || sessionInput.resume.existingSessionId !== undefined));

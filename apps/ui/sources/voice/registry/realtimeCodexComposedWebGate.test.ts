@@ -1,5 +1,8 @@
 import { createDeferred, waitForTestEvent } from '@/dev/testkit';
 import { acceptHostedVoiceProcessing } from '@happier-dev/protocol/voice/settings/providerSelection';
+import { translateVoiceReadiness } from '@/voice/settings/panels/voiceProviderReadinessPresentation';
+import { resolveVoiceMachineErrorKind } from '@/voice/runtime/machine/voiceMachineError';
+import { resolveVoiceMachineErrorTranslationKey } from '@/voice/runtime/machine/voiceMachineErrorCopy';
 import { resolveVoiceSurfaceState } from '@/components/voice/surface/resolveVoiceSurfaceState';
 import { resolveVoiceSurfaceStatusPresentation } from '@/components/voice/surface/resolveVoiceSurfaceStatusPresentation';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
@@ -1002,13 +1005,20 @@ describe('realtime_codex normal web composed gate', () => {
     }
   });
 
-  it('preserves a typed readiness refusal before acquiring the microphone or opening WebRTC', async () => {
+  it.each([
+    { code: 'codex_realtime_feature_disabled', expectedCode: 'feature_unavailable', sentence: null },
+    {
+      code: 'codex_realtime_shared_account_unavailable',
+      expectedCode: 'codex_realtime_shared_account_unavailable',
+      sentence: 'Codex Realtime Voice is unavailable with this shared account, and you can still use Codex in chat or choose another Voice service.',
+    },
+  ])('presents the $code readiness refusal before acquiring the microphone or opening WebRTC', async ({ code, expectedCode, sentence }) => {
     rpcBoundary.sessionRpc.mockResolvedValue({
       ok: false,
       status: 'unavailable',
       reason: 'feature_unavailable',
-      code: 'codex_realtime_feature_disabled',
-      message: 'Realtime is disabled for this thread.',
+      code,
+      message: 'Provider message must stay out of the App.',
     });
     const browser = installVoiceWebRtcBrowserBoundary();
     const hostLease = createBundledConversationRuntimeHostLease();
@@ -1024,12 +1034,16 @@ describe('realtime_codex normal web composed gate', () => {
       await expect(runtime.adapter.start({
         sessionId: 'codex-direct-session',
         requestedTargetSessionAddress: { serverId: activeServerId, sessionId: 'codex-direct-session' },
-      })).rejects.toMatchObject({ code: 'feature_unavailable' });
+      })).rejects.toMatchObject({ code: expectedCode });
 
-      expect(runtime.adapter.getSnapshot()).toMatchObject({
-        status: 'error',
-        errorCode: 'feature_unavailable',
-      });
+      const snapshot = runtime.adapter.getSnapshot();
+      expect(snapshot).toMatchObject({ status: 'error' });
+      if (sentence) {
+        expect(translateVoiceReadiness(resolveVoiceMachineErrorTranslationKey(
+          resolveVoiceMachineErrorKind(snapshot.errorCode ?? ''),
+          snapshot.errorMessage ?? undefined,
+        ))).toBe(sentence);
+      }
       expect(rpcBoundary.sessionRpc.mock.calls.map(([input]) => (input as { method: string }).method))
         .toEqual(['session.agentRealtime.inspect']);
       expect(browser.micSession.ensureActive).not.toHaveBeenCalled();

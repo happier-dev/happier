@@ -7,6 +7,7 @@ import type {
 import type { AgentTerminalLaunchPlan, AgentTerminalLaunchRequest } from './surfaces.js';
 import type { ProviderModelDescriptorV1 } from '@happier-dev/protocol/models/descriptor';
 import type { NativeSubagentControlRequestV1, NativeSubagentControlResultV1 } from '@happier-dev/protocol/sessions/subagents';
+import type { SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams';
 import type { MANAGED_SESSION_HOOKS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { PluginDevLoopActionInputById, PluginDevLoopActionResultById } from '../actions/dtos/pluginDevLoopActionDtos.generated.js';
 import type { AgentSessionCatalogChangedEventV1, AgentSessionIdleCompactionPreferenceV1, AgentUsageObservedPayloadV1, AssistantMessagePhaseV1 } from './sessionProtocolTypes.js';
@@ -795,6 +796,8 @@ export type AgentSessionOpenRequest =
     }>[];
     skills?: AgentSessionSkillDelivery;
     providerBinding?: AgentSessionProviderBinding;
+    /** Admitted delivery for the selected Team binding of this in-process launch. */
+    providerBindingDeliveryMode?: Extract<SessionTeamCredentialBindingIntentV1, { resourceId: string }>['deliveryMode'];
     /**
      * The account's resolved provider state-sharing policy for this Agent, as
      * decided by the canonical settings owner

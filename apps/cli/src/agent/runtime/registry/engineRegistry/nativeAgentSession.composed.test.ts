@@ -9401,6 +9401,7 @@ describe('native Agent session host adapter', () => {
         }));
         const plan = await createNativeAgentRuntimeSessionPlan({
             runtime: { sessions: { open: async request => {
+                expect(request.providerBindingDeliveryMode).toBe(deliveryMode);
                 expect(request.launchEnvironment?.values.TEAM_PROVIDER_CLEARED).toBe('');
                 expect(request.launchEnvironment?.values.TEAM_PROVIDER_TOKEN).toBe('team-provider-fixture-token');
                 // Team credential values the runner materialized stay out of the transcript.

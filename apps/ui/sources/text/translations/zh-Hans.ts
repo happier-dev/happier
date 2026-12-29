@@ -16823,6 +16823,7 @@ settingsSession: {
         session_unavailable: "所选会话已无法用于语音。",
         unsupported_runtime: "安装所选代理运行时以使用语音。",
         update_required: "更新所选代理运行时以使用语音。",
+        codex_realtime_shared_account_unavailable: "此共享账号无法使用 Codex 实时语音，但你仍可在聊天中使用 Codex，或选择其他语音服务。",
         feature_unavailable: "所选代理运行时不支持语音。",
         mic_unavailable: '未找到麦克风。请连接麦克风后重试。',
         speech_recognition_unavailable: '这里无法使用语音识别。请选择其他语音识别引擎。',
