@@ -13746,6 +13746,7 @@ const machineDetailPageTranslations = { ca: translated({
                 row: ({ count }) => count > 0 ? `Documents, Escriptori, Imatges, cada checkout principal i ${count} que has afegit. Mai no se suggereixen ni es treuen pel seu compte.` : 'Documents, Escriptori, Imatges i cada checkout principal. Mai no se suggereixen ni es treuen pel seu compte.',
                 lead: ({ machine }) => `Carpetes que mai no entren soles al munt a ${machine}. Si en treus una a mà, primer se’t diu què es perd.`,
                 builtInTitle: "Es conserven sempre",
+                builtInRemoveRefused: 'Aquesta carpeta es conserva sempre. No se’n pot treure la protecció integrada.',
                 builtInDescription: "Happier mai no les suggereix ni les treu pel seu compte, ho demani qui ho demani.",
                 builtIn: {
                     personal: { title: "Documents, Escriptori, Imatges", subtitle: "Les teves carpetes personals" },

@@ -13754,6 +13754,7 @@ const machineDetailPageTranslations = { it: translated({
                 row: ({ count }) => count > 0 ? `Documenti, Scrivania, Immagini, ogni checkout principale e ${count} che hai aggiunto. Mai suggerite né rimosse da sole.` : 'Documenti, Scrivania, Immagini e ogni checkout principale. Mai suggerite né rimosse da sole.',
                 lead: ({ machine }) => `Cartelle che non finiscono mai da sole nel mucchio su ${machine}. Rimuoverne una a mano dice prima cosa si perde.`,
                 builtInTitle: "Sempre conservate",
+                builtInRemoveRefused: 'Questa cartella viene sempre conservata. La protezione integrata non può essere rimossa.',
                 builtInDescription: "Happier non le suggerisce mai e non le rimuove mai da solo, chiunque lo chieda.",
                 builtIn: {
                     personal: { title: "Documenti, Scrivania, Immagini", subtitle: "Le tue cartelle personali" },

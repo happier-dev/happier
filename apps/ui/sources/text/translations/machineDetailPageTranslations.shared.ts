@@ -1874,6 +1874,7 @@ export const english = {
             row: ({ count }: { count: number }) => count > 0 ? `Documents, Desktop, Pictures, every main checkout and ${count} you added. Never suggested or cleared on their own.` : 'Documents, Desktop, Pictures and every main checkout. Never suggested or cleared on their own.',
             lead: ({ machine }: { machine: string }) => `Folders that never go in the pile on their own on ${machine}. Clearing one by hand first says what is lost.`,
             builtInTitle: 'Always kept',
+            builtInRemoveRefused: 'This folder is always kept. Its built-in protection can’t be removed.',
             builtInDescription: 'Happier never suggests these or clears them on its own, whoever asks.',
             builtIn: {
                 personal: { title: 'Documents, Desktop, Pictures', subtitle: 'Your personal folders' },

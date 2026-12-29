@@ -13662,6 +13662,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                 row: ({ count }) => count > 0 ? `文件、桌面、圖片、每個主要檢出以及你新增的 ${count} 個。永遠不會被自動建議或清理。` : '文件、桌面、圖片以及每個主要檢出。永遠不會被自動建議或清理。',
                 lead: ({ machine }) => `在 ${machine} 上永遠不會自動進入待清理的資料夾。手動清理時會先說明會遺失什麼。`,
                 builtInTitle: "一律保留",
+                builtInRemoveRefused: '此資料夾會一律保留，無法移除其內建保護。',
                 builtInDescription: "無論誰提出要求，Happier 都不會建議或自動清理這些資料夾。",
                 builtIn: {
                     personal: { title: "文件、桌面、圖片", subtitle: "你的個人資料夾" },

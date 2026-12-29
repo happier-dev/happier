@@ -13641,6 +13641,7 @@ const machineDetailPageTranslations = { es: translated({
                 row: ({ count }) => count > 0 ? `Documentos, Escritorio, Imágenes, cada checkout principal y ${count} que añadiste. Nunca se sugieren ni se quitan por su cuenta.` : 'Documentos, Escritorio, Imágenes y cada checkout principal. Nunca se sugieren ni se quitan por su cuenta.',
                 lead: ({ machine }) => `Carpetas que nunca entran solas en el montón en ${machine}. Quitar una a mano te dice antes qué se pierde.`,
                 builtInTitle: "Se conservan siempre",
+                builtInRemoveRefused: 'Esta carpeta se conserva siempre. Su protección integrada no se puede quitar.',
                 builtInDescription: "Happier nunca las sugiere ni las quita por su cuenta, lo pida quien lo pida.",
                 builtIn: {
                     personal: { title: "Documentos, Escritorio, Imágenes", subtitle: "Tus carpetas personales" },

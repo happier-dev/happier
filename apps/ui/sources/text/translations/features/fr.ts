@@ -13779,6 +13779,7 @@ const machineDetailPageTranslations = { fr: translated({
                 row: ({ count }) => count > 0 ? `Documents, Bureau, Images, chaque checkout principal et ${count} que tu as ${count < 2 ? 'ajouté' : 'ajoutés'}. Jamais suggérés ni libérés d’eux-mêmes.` : 'Documents, Bureau, Images et chaque checkout principal. Jamais suggérés ni libérés d’eux-mêmes.',
                 lead: ({ machine }) => `Dossiers qui ne vont jamais d’eux-mêmes dans la pile sur ${machine}. En libérer un à la main indique d’abord ce qui est perdu.`,
                 builtInTitle: "Toujours conservés",
+                builtInRemoveRefused: 'Ce dossier est toujours conservé. Sa protection intégrée ne peut pas être retirée.',
                 builtInDescription: "Happier ne les suggère jamais et ne les libère jamais de lui-même, quel que soit le demandeur.",
                 builtIn: {
                     personal: { title: "Documents, Bureau, Images", subtitle: "Tes dossiers personnels" },

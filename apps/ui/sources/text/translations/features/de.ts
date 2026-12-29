@@ -13755,6 +13755,7 @@ const machineDetailPageTranslations = { de: translated({
                 row: ({ count }) => count > 0 ? `Dokumente, Schreibtisch, Bilder, jeder Haupt-Checkout und ${count}, die du hinzugefügt hast. Werden nie von selbst vorgeschlagen oder aufgeräumt.` : 'Dokumente, Schreibtisch, Bilder und jeder Haupt-Checkout. Werden nie von selbst vorgeschlagen oder aufgeräumt.',
                 lead: ({ machine }) => `Ordner, die auf ${machine} nie von selbst in den Stapel kommen. Wer einen von Hand aufräumt, erfährt vorher, was verloren geht.`,
                 builtInTitle: "Bleibt immer erhalten",
+                builtInRemoveRefused: 'Dieser Ordner bleibt immer geschützt. Sein integrierter Schutz lässt sich nicht aufheben.',
                 builtInDescription: "Happier schlägt diese nie vor und räumt sie nie von selbst auf, egal wer fragt.",
                 builtIn: {
                     personal: { title: "Dokumente, Schreibtisch, Bilder", subtitle: "Deine persönlichen Ordner" },

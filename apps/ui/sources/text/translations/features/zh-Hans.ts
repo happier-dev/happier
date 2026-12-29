@@ -13641,6 +13641,7 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                 row: ({ count }) => count > 0 ? `文稿、桌面、图片、每个主检出以及你添加的 ${count} 个。永远不会被自动建议或清理。` : '文稿、桌面、图片以及每个主检出。永远不会被自动建议或清理。',
                 lead: ({ machine }) => `在 ${machine} 上永远不会自动进入待清理的文件夹。手动清理时会先说明会丢失什么。`,
                 builtInTitle: "始终保留",
+                builtInRemoveRefused: '此文件夹将始终保留，无法移除其内置保护。',
                 builtInDescription: "无论谁提出请求，Happier 都不会建议或自动清理这些文件夹。",
                 builtIn: {
                     personal: { title: "文稿、桌面、图片", subtitle: "你的个人文件夹" },

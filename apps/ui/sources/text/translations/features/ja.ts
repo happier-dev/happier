@@ -13701,6 +13701,7 @@ const machineDetailPageTranslations = { ja: translated({
                 row: ({ count }) => count > 0 ? `書類、デスクトップ、ピクチャ、すべてのメインチェックアウト、あなたが追加した ${count} 個。自動で提案や整理はされません。` : '書類、デスクトップ、ピクチャ、すべてのメインチェックアウト。自動で提案や整理はされません。',
                 lead: ({ machine }) => `${machine} で自動的に削除候補に入ることのないフォルダです。手動で整理する場合は、まず何が失われるかが表示されます。`,
                 builtInTitle: "常に保持",
+                builtInRemoveRefused: 'このフォルダーは常に保持されます。組み込みの保護は解除できません。',
                 builtInDescription: "誰が依頼しても、Happier がこれらを提案したり自動で整理したりすることはありません。",
                 builtIn: {
                     personal: { title: "書類、デスクトップ、ピクチャ", subtitle: "あなたの個人フォルダ" },

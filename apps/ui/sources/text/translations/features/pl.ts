@@ -13781,6 +13781,7 @@ const machineDetailPageTranslations = { pl: translated({
                 row: ({ count }) => count > 0 ? `Dokumenty, Biurko, Obrazki, każdy główny checkout i dodane przez ciebie: ${count}. Nigdy nie są same proponowane ani usuwane.` : 'Dokumenty, Biurko, Obrazki i każdy główny checkout. Nigdy nie są same proponowane ani usuwane.',
                 lead: ({ machine }) => `Foldery, które na ${machine} nigdy same nie trafiają do stosu. Gdy usuwasz któryś ręcznie, najpierw widzisz, co zostanie utracone.`,
                 builtInTitle: "Zawsze zachowywane",
+                builtInRemoveRefused: 'Ten folder jest zawsze zachowywany. Nie można usunąć jego wbudowanej ochrony.',
                 builtInDescription: "Happier nigdy ich nie proponuje ani sam nie usuwa, bez względu na to, kto prosi.",
                 builtIn: {
                     personal: { title: "Dokumenty, Biurko, Obrazki", subtitle: "Twoje foldery osobiste" },

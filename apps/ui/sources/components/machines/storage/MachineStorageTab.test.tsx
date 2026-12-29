@@ -1494,6 +1494,24 @@ describe('MachineStorageTab', () => {
         expect(screen.findByTestId('machine-storage-protected-add')).toBeNull();
     });
 
+    it('keeps the added folder visible and explains a built-in protection refusal', async () => {
+        const path = '/Users/leeroy/Documents';
+        const policy = MachineResourcesPolicyV1Schema.parse({ v: 1, storage: { protectedFolders: [{ path, addedAt: 1 }] } });
+        const removals: unknown[] = [];
+        const { screen } = await mount({ id: 'storage', page: 'protected' }, {
+            metadata: { ...machine().metadata!, resourcesPolicyV1: policy },
+        }, rpc => {
+            if (rpc.method !== RPC_METHODS.DAEMON_STORAGE_PROTECTED_REMOVE) return undefined;
+            removals.push(rpc.payload?.path);
+            return { status: 'unsupported', reason: 'built_in_protection' };
+        });
+        await vi.waitFor(() => expect(screen.findByTestId('machine-storage-protected-0-remove')).not.toBeNull());
+        await screen.pressByTestIdAsync('machine-storage-protected-0-remove');
+        await vi.waitFor(() => expect(removals).toEqual([path]));
+        expect(screen.findByTestId('machine-storage-protected-0')).not.toBeNull();
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain("This folder is always kept. Its built-in protection can’t be removed."));
+    });
+
     it('retains sized content but removes cleanup controls while policy is unavailable', async () => {
         const suggestion = item('pnpm', 'pnpm store', GB, 'safe', 'downloads_again');
         let unavailablePolicy = false;

@@ -13740,6 +13740,7 @@ const machineDetailPageTranslations = { pt: translated({
                 row: ({ count }) => count > 0 ? `Documentos, Secretária, Imagens, cada checkout principal e ${count} que adicionou. Nunca sugeridas nem removidas por si só.` : 'Documentos, Secretária, Imagens e cada checkout principal. Nunca sugeridas nem removidas por si só.',
                 lead: ({ machine }) => `Pastas que nunca entram sozinhas na pilha em ${machine}. Remover uma à mão diz primeiro o que se perde.`,
                 builtInTitle: "Sempre mantidas",
+                builtInRemoveRefused: 'Esta pasta é sempre mantida. A proteção integrada não pode ser removida.',
                 builtInDescription: "O Happier nunca as sugere nem as remove por si só, seja quem for que peça.",
                 builtIn: {
                     personal: { title: "Documentos, Secretária, Imagens", subtitle: "As suas pastas pessoais" },
