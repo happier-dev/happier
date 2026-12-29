@@ -1337,7 +1337,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
       },
       referenceForField: homeAccountApprovalReferenceForField(ACCOUNT_ID_FIELD.path),
     },
-    description: 'Admit an existing Home Account to a Team with an explicit role and history horizon. On a Team that pays per seat, a Team owner sets approveSeat to approve the charge in the same question; without it, or from anyone else, a member or admin waits until an owner approves the seat under Seats in the Team\'s settings, where the price is shown.',
+    description: 'Admit an existing Home Account to a Team with an explicit role and history horizon. On a Team that pays per seat, a Team owner sets approveSeat to approve the charge in the same question; without it, or from anyone else, a member or admin is added once the seat is confirmed. The request is listed under Seats in the Team\'s settings.',
     safety: 'danger',
     sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'members', 'add'],
@@ -1360,7 +1360,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Set Team member role',
     approvalPresentation: { summary: (_input, context) =>
       context?.teamMemberSeat ? `Set Team member role. ${describeTeamMemberSeatApproval(context.teamMemberSeat)}` : null },
-    description: 'Change one member\'s Team role. The Team refuses to strand its final active owner. A role that needs a new paid seat waits until an owner approves it under Seats in the Team\'s settings, where the price is shown.',
+    description: 'Change one member\'s Team role. The Team refuses to strand its final active owner. A role that needs a new paid seat takes effect once that seat is confirmed. The request is listed under Seats in the Team\'s settings.',
     safety: 'danger',
     sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'members', 'role', 'set'],
@@ -1395,7 +1395,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Reactivate Team member',
     approvalPresentation: { summary: (_input, context) =>
       context?.teamMemberSeat ? `Reactivate Team member. ${describeTeamMemberSeatApproval(context.teamMemberSeat)}` : null },
-    description: 'Lift a suspension and restore that membership\'s access. If that needs a new paid seat, it waits until an owner approves it under Seats in the Team\'s settings, where the price is shown.',
+    description: 'Lift a suspension and restore that membership\'s access. If that needs a new paid seat, it takes effect once that seat is confirmed. The request is listed under Seats in the Team\'s settings.',
     safety: 'danger',
     sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'members', 'reactivate'],
