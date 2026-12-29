@@ -618,9 +618,9 @@ export function createSessionMessageDelivery(params: Readonly<{
       const failure = ActionExecuteFailureSchema.safeParse(result);
       if (args.reply === 'wait' && localId && failure.success && failure.data.effectAttempted !== false
         && isActionOutcomeUnknownErrorCodeV1(failure.data.errorCode)) {
-        // A lost Action receipt cannot override an answer committed for this exact input.
+        // The original input can still be settling when the Action receipt is lost.
         const scope = account.accountLifetime.scope;
-        const reply = await readSessionMessageReply({ scope, sessionId, localId, signal });
+        const reply = await readSessionMessageReply({ scope, sessionId, localId, signal, waitForSettlement: true });
         account.assertCurrent();
         throwIfAborted(signal);
         const outcome = reply.status === 'available' && reply.progress.mode === 'wait' ? reply.progress.outcome : undefined;

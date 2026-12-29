@@ -3194,7 +3194,9 @@ describe('realtime_openai source-composed WebRTC gate', () => {
 
   it.each([
     'after readout', 'while waiting', 'beside an independent question', 'after a lost Session receipt',
-    'after a lost Session receipt without a committed reply', 'then a new question',
+    'after a lost Session receipt without a committed reply', 'with a reply during lost receipt recovery',
+    'with a reply after uncertainty was spoken', 'with a Local reply during lost receipt recovery',
+    'while waiting on two Sessions with one uncertain', 'then a new question',
     'with an interruption', 'with spoken Stop', 'with the Stop control', 'when the call ends', 'with Ready first',
   ] as const)('admits Session sends from one request %s', async order => {
     const { openHostedVoiceCall, settleHostedVoiceEvents } = await import('@/voice/visual/hostedVoiceCall.testkit');
@@ -3209,10 +3211,21 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     const { serverId, serverUrl } = getActiveServerSnapshot();
     const heldReply = createDeferred<void>();
     const machineAnswered = createDeferred<void>();
-    const mixed = order !== 'after readout' && order !== 'while waiting';
-    const losesReceipt = order === 'after a lost Session receipt' || order === 'after a lost Session receipt without a committed reply';
+    const local = order === 'with a Local reply during lost receipt recovery';
+    const splitReceipt = order === 'while waiting on two Sessions with one uncertain';
+    const wait = order === 'while waiting' || splitReceipt;
+    const mixed = order !== 'after readout' && !wait;
+    const lateReply = order === 'with a reply during lost receipt recovery' || local;
+    const replyAfterUncertainty = order === 'with a reply after uncertainty was spoken';
+    const losesReceipt = order === 'after a lost Session receipt' || order === 'after a lost Session receipt without a committed reply'
+      || lateReply || replyAfterUncertainty || splitReceipt;
     const hasCommittedReply = order === 'after a lost Session receipt';
-    let committedReply: { sessionId: string; localId: string; messageId: string } | undefined;
+    const settlesWithoutAnswer = order === 'after a lost Session receipt without a committed reply';
+    const releaseReplyRead = createDeferred<void>();
+    const recoveryReads: string[] = [];
+    type ExactReply = { sessionId: string; localId: string; messageId: string };
+    const inputsByReplyPath = new Map<string, ExactReply>();
+    let committedReply: ExactReply | undefined;
     const requests: unknown[] = [];
     const scope = { serverUrl, serverIdentityId: 'srv_realtime_send', accountId: 'openai-composed-account',
       machineId: OPENAI_CREDENTIAL_MACHINE_ID, tokenEpoch: 0 };
@@ -3223,14 +3236,14 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       async execute(input, { requestId }) {
         const message = SessionSendMessageInputSchema.parse(input);
         requests.push(message);
-        const localId = hasCommittedReply ? message.localId ?? deriveActionRequestPendingLocalId(requestId) : requestId;
+        const localId = losesReceipt ? message.localId ?? deriveActionRequestPendingLocalId(requestId) : requestId;
+        const sessionId = message.sessionId;
+        const inputReply = { sessionId, localId, messageId: `${sessionId}-answer` };
+        inputsByReplyPath.set(`/v2/sessions/${sessionId}/messages/by-local-id/${encodeURIComponent(localId)}/reply`, inputReply);
         if (order === 'after readout') return { status: 'accepted', localId };
         await heldReply.promise;
         machineAnswered.resolve();
-        const sessionId = message.sessionId;
-        if (hasCommittedReply) {
-          committedReply = { sessionId, localId, messageId: `${sessionId}-answer` };
-        }
+        if (hasCommittedReply || (splitReceipt && sessionId === 'willow-plan')) committedReply = inputReply;
         return { status: 'replied', localId, outcome: { kind: 'answer',
           text: sessionId === 'willow-plan' ? 'Build passed' : 'Tests passed',
           messageRef: { kind: 'session', session: { serverId, sessionId }, messageId: `${sessionId}-answer` } } };
@@ -3260,16 +3273,26 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       if (path === DELIVERY_MUTE_HTTP_PATHS_V1.account) return Response.json({ scopes: [] });
       if (path === '/v1/machines') return Response.json([machine]);
       if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id => id === machine.id ? machine : null);
+      const inputReply = inputsByReplyPath.get(url.pathname);
+      if (losesReceipt && inputReply) {
+        recoveryReads.push(inputReply.sessionId);
+        const waitsForSettlement = url.searchParams.get('wait') === 'settled';
+        if (waitsForSettlement && (lateReply || settlesWithoutAnswer)) await releaseReplyRead.promise;
+        if (lateReply && waitsForSettlement) committedReply = inputReply;
+        const { sessionId, messageId } = inputReply;
+        const reply = committedReply === inputReply
+          ? { v: 1, status: 'available', progress: { v: 1, mode: 'wait', disposition: 'inline',
+            outcome: { kind: 'answer', result: { sessionId, messageId } } } }
+          : { v: 1, status: 'none' };
+        return Response.json(waitsForSettlement && !hasCommittedReply ? { v: 1, settled: 'reply', reply } : reply);
+      }
       if (committedReply) {
-        const { sessionId, localId, messageId } = committedReply;
-        if (url.pathname === `/v2/sessions/${sessionId}/messages/by-local-id/${encodeURIComponent(localId)}/reply`) {
-          return Response.json({ v: 1, status: 'available', progress: { v: 1, mode: 'wait', disposition: 'inline',
-            outcome: { kind: 'answer', result: { sessionId, messageId } } } });
-        }
+        const { sessionId, messageId } = committedReply;
         if (path === `/v1/sessions/${sessionId}/messages` && url.searchParams.get('messageId') === messageId) {
+          const answer = sessionId === 'willow-plan' ? 'Build passed' : 'Tests passed';
           return Response.json({ hasMore: false, nextBeforeSeq: null, nextAfterSeq: null, messages: [{
             id: messageId, localId: null, seq: 2, createdAt: 2, sidechainId: null, messageRole: 'agent',
-            content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Tests passed' } } },
+            content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: answer } } },
           }] });
         }
       }
@@ -3280,6 +3303,39 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       }
       return sent ?? await describeSend.handle(url, init) ?? undefined;
     });
+    if (local) {
+      const { runVoiceAgentTurnWithTools } = await import('@/voice/local/runVoiceAgentTurnWithTools');
+      const { attachVoiceAgentActionEffectId } = await import('@/voice/agent/types');
+      const sendAction = attachVoiceAgentActionEffectId({ t: 'sendSessionMessage',
+        args: { sessionTitle: 'Cedar Plan', message: 'What is the test status?', reply: 'wait' },
+      }, 'local-lost-receipt-send');
+      const sendTurn = vi.fn()
+        .mockResolvedValueOnce({ assistantText: '', actions: [sendAction] })
+        .mockResolvedValueOnce({ assistantText: 'Cedar Plan says the tests passed.' });
+      let earlyLocalResults: unknown;
+      const turn = runVoiceAgentTurnWithTools({
+        sessionId: 'local-voice-composed',
+        userText: 'Ask Cedar Plan for the test status and tell me what it says.',
+        durableLocalId: 'local-voice-lost-receipt',
+        currentToolSessionAddress: { serverId, sessionId: 'cedar-plan' },
+        voiceAgentSessions: { sendTurn },
+        onToolResults: ({ toolResults }) => { earlyLocalResults = toolResults; },
+      });
+      try {
+        heldReply.resolve();
+        await vi.waitFor(() => expect(recoveryReads, JSON.stringify(earlyLocalResults)).toEqual(['cedar-plan']));
+        releaseReplyRead.resolve();
+        const completed = await turn;
+        expect(completed.toolResultBatches.flat()).toEqual([expect.objectContaining({ result: expect.objectContaining({
+          status: 'replied', outcome: expect.objectContaining({ text: 'Tests passed' }),
+        }) })]);
+        expect(requests).toHaveLength(1);
+      } finally {
+        releaseReplyRead.resolve();
+        await turn;
+      }
+      return;
+    }
     let elapsedMs = 0;
     const readClock = Date.now.bind(Date);
     const clock = order === 'with an interruption'
@@ -3302,7 +3358,6 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       const { settings } = storage.getState();
       storage.setState({ settings: { ...settings, voice: { ...settings.voice,
         spokenReplies: 'always', privacy: { ...settings.voice.privacy, shareSessionSummary: true, shareRecentMessages: true } } } });
-      const wait = order === 'while waiting';
       const replyRequests = call.replyRequests();
       const words = wait
         ? 'Ask Willow Plan for the build status and Cedar Plan for the test status.'
@@ -3342,8 +3397,10 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         heldReply.resolve();
         await vi.waitFor(() => {
           expect(JSON.stringify(result('first'))).toContain('Build passed');
-          expect(JSON.stringify(result('second'))).toContain('Tests passed');
+          if (splitReceipt) expect(result('second')).toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
+          else expect(JSON.stringify(result('second'))).toContain('Tests passed');
         });
+        if (splitReceipt) expect(recoveryReads).toEqual(['willow-plan', 'cedar-plan']);
         return;
       }
       if (mixed) {
@@ -3425,11 +3482,26 @@ describe('realtime_openai source-composed WebRTC gate', () => {
           expect(call.replyRequests()).toBe(beforeSettlement);
           return;
         }
+        if (lateReply || settlesWithoutAnswer) {
+          await vi.waitFor(() => expect(recoveryReads).toEqual(['cedar-plan']));
+          releaseReplyRead.resolve();
+        }
         await vi.waitFor(() => expect(call.replyRequests()).toBe(beforeSettlement + 1));
-        if (losesReceipt && !hasCommittedReply) {
+        if (losesReceipt && !hasCommittedReply && !lateReply) {
           expect(call.spokenTexts().at(-1)).toContain('"errorCode":"outcome_unknown"');
-          expect(call.spokenTexts().filter(text => text.includes('Tests passed'))).toHaveLength(0);
+          if (replyAfterUncertainty) {
+            await spoken('uncertain_delivery', "I couldn't confirm delivery.");
+            committedReply = inputsByReplyPath.values().next().value;
+            await ready();
+            await vi.waitFor(() => expect(call.replyRequests()).toBe(beforeSettlement + 2));
+            expect(call.spokenTexts().filter(text => text.includes('Tests passed'))).toHaveLength(1);
+            await spoken('late_cedar_answer', 'Cedar Plan says the tests passed.');
+          } else {
+            expect(call.spokenTexts().filter(text => text.includes('Tests passed'))).toHaveLength(0);
+          }
+          expect(call.spokenTexts().filter(text => text.includes('"errorCode":"outcome_unknown"'))).toHaveLength(1);
           expect(requests).toHaveLength(1);
+          expect(recoveryReads).toEqual(['cedar-plan']);
           return;
         }
         expect(call.spokenTexts().filter(text => text.includes('Tests passed')), call.spokenTexts().at(-1)).toHaveLength(1);
@@ -3472,6 +3544,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     } finally {
       useVoiceTargetStore.getState().setPrimaryActionSessionAddress(previousTarget);
       heldReply.resolve();
+      releaseReplyRead.resolve();
       clock?.mockRestore();
       await call.close();
     }
