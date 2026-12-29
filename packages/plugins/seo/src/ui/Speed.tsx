@@ -5,6 +5,7 @@
  * `speedModel.ts`.
  */
 import { seoSpeedFixWords } from './checkWords.js';
+import { formatMoment } from './model.js';
 import { SECTION_INSET } from './parts.js';
 import { useSeoWords } from './useSeoWords.js';
 import type { PluginTranslate } from '@happier-dev/plugin-ui';
@@ -363,10 +364,7 @@ function RunRow(props: Readonly<{ run: SeoLabRun; onOpen: () => void }>) {
   const { run } = props;
   const tbt = labFacts(run, words).find((fact) => fact.metric === 'tbt');
   const delta = labDeployDelta(run, words);
-  const when = new Date(run.observedAt)
-    .toISOString()
-    .slice(0, 16)
-    .replace('T', ' ');
+  const when = formatMoment(run.observedAt, Date.now(), words);
   return (
     <Row gap="medium" align="center" style={SECTION_INSET} testID={`seo-lab-row-${run.id}`}>
       <Stack grow gap="none">

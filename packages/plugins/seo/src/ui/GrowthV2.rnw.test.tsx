@@ -164,6 +164,10 @@ describe('Speed tab', () => {
     const row = mounted.byTestId('seo-lab-row-run-143')!.textContent ?? '';
     expect(row).toContain('4f2a91c');
     expect(row).toContain('+180 ms since last deploy');
+    // The person's own clock and words, as in the crawl list.
+    const local = new Date(LAB_RUN.observedAt);
+    expect(row).toContain(local.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }));
+    expect(row).toContain(local.toLocaleDateString('en-US', { month: 'short' }));
     expect(mounted.byTestId('seo-lab-row-run-loose')!.textContent).not.toContain('since last deploy');
     expect(mounted.byTestId('seo-lab-detail')!.textContent).not.toContain('Since the last deploy');
   });
