@@ -229,7 +229,7 @@ export function readOpenedDeploymentHistoryReceiptFactsV1(
 
 /** Current single-machine activation evidence from the already-opened latest attempt. */
 export function readFailedDeploymentActivationV1(link: DeploymentTargetLinkHeaderV1 | null,
-    latest: DeploymentReceiptHistoryV1['items'][number] | null | undefined): Readonly<{ runningDeploymentId: string | null }> | null {
+    latest: DeploymentReceiptHistoryV1['items'][number] | null | undefined): Readonly<{ runningDeploymentId: string | null | undefined }> | null {
     if (!link || link.source.kind !== 'host' || link.members.length !== 1 || latest?.targetLinkId !== link.id
         || latest.environmentId !== link.environmentId || latest.state !== 'failed') return null;
     const receipt = openedHistoryReceipts.get(latest);
@@ -237,7 +237,15 @@ export function readFailedDeploymentActivationV1(link: DeploymentTargetLinkHeade
     const observed = receipt?.content.machineResults.find(result => result.machineId === member.machineId
         && result.installationId === member.installationId);
     if (!observed || observed.restoration !== undefined || observed.health !== 'unhealthy') return null;
-    if (observed.activation === 'failed' && observed.incumbentStopped && !observed.currentDeploymentId) return { runningDeploymentId: null };
+    if (observed.activation === 'failed') {
+        if (observed.incumbentStopped && !observed.currentDeploymentId) return { runningDeploymentId: null };
+        const failure = receipt?.content.failure;
+        if (failure?.phase === 'activate' && failure.failureCause?.errorCode === 'deployment_health_check_failed') {
+            // The member can still carry the previous deployment ID after Compose reached
+            // candidate health. The failed receipt does not establish a serving version.
+            return { runningDeploymentId: undefined };
+        }
+    }
     if (observed.activation !== 'succeeded') return null;
     return { runningDeploymentId: observed.currentDeploymentId === latest.id ? latest.id : null };
 }
