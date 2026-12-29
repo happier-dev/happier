@@ -183,6 +183,10 @@ In **System status**, a checked daemon shows a mismatch when it reports a differ
 
 A machine's page opens on what it is doing — its project work, runs and recent sessions — followed by **This machine**: **Sharing**, **Agents**, **Terminal**, **Connection**, **Tools**, **Doctor** and **Details** each open their own page with a back arrow, in either door. Old `/machine/<id>` links open the same machine through the rail door.
 
+Reopening a machine restores the last tab you visited in this app session. A link to a specific tab opens that tab directly. For example, the Vitals rings open **Overview** even if you last visited **Processes**.
+
+People with **Manage** can rename a machine from its header or **Settings** tab. Both places offer **Replace** when another machine you own is eligible.
+
 In 0.3 development builds, a managed machine's **Resize** control lets someone with **Manage** change its CPU, memory or disk without creating a replacement machine. Review the requested size, any required restart and any price the provisioner supplies before approving. Unsupported dimensions stay disabled with their reason. Lima changes require a restart and its disk can grow but cannot shrink; Docker containers can change CPU and memory live, but cannot resize their disk. Cloud provisioners without resize support explain that limitation. The result reports the size observed by the provisioner; approval alone does not mean the change succeeded.
 
 ### Resources and alerts

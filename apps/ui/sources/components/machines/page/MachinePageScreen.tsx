@@ -26,6 +26,7 @@ import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { runRefreshDiagnosticAction } from '@/utils/system/userInteractionDiagnostics';
 import { useDeviceType } from '@/utils/platform/responsive';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 import { MachineWorkingCountsProvider } from '../work/machineWorkingCounts';
 import { MachineArrivalHardening } from '../add/MachineArrivalHardening';
@@ -169,13 +170,14 @@ function MachinePageContent({ target }: Readonly<{ target: MachinePageTarget }>)
         ];
     }, [pluginPages]);
     // An explicit tab in the link wins; otherwise the tab last open on this machine this session.
-    const remembered = machineId ? readRememberedMachinePageTab({ serverId, machineId }) : null;
-    const tab = resolveMachinePageTab(routeParams.tab ? routeParams : remembered ? machinePageTabQuery(remembered) : {}, tabs);
+    const remembered = !routeParams.tab && machineId ? readRememberedMachinePageTab({ serverId, machineId }) : null;
+    const tab = React.useMemo(() => resolveMachinePageTab(
+        routeParams.tab ? routeParams : remembered ? machinePageTabQuery(remembered) : {}, tabs,
+    ), [remembered, routeParams, tabs]);
     const setTabParams = React.useCallback((next: MachinePageTabParams) => {
-        if (machineId) rememberMachinePageTab({ serverId, machineId }, next);
         // A tab is view state of this page: switching it replaces the query, not the history.
         router.setParams(machinePageTabRouteParams(next));
-    }, [machineId, router, serverId]);
+    }, [router]);
     const selectTab = React.useCallback((key: string) => {
         const entry = tabs.find(candidate => machinePageTabEntryKey(candidate) === key);
         if (entry) setTabParams(entry.parseParams({ tab: entry.id }));
@@ -236,6 +238,12 @@ function MachinePageContent({ target }: Readonly<{ target: MachinePageTarget }>)
     // its way back, name and facts own the top, with no Machine header or tabs above them.
     const pushedOnPhone = phone && isMachinePageTabPushed(tab.params);
     const machineReady = Boolean(machine) && !target.namePending && !(managedEnrolled.machine && !enrolledDetailId);
+    const pagePresented = useLayoutPresentationActive();
+    React.useEffect(() => {
+        if (pagePresented && machineReady && machineId && routeParams.tab === tab.params.id) {
+            rememberMachinePageTab({ serverId, machineId }, tab.params);
+        }
+    }, [machineId, machineReady, pagePresented, routeParams.tab, serverId, tab.params]);
     const chrome = React.useMemo(() => {
         if (!machineReady) return null;
         return pushedOnPhone ? <>{rename.editor}</> : (

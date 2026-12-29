@@ -392,3 +392,19 @@ it.each(['processes', 'services'] as const)('opens one Ask composer only on dema
     await act(async () => { line!.props.onPress(); });
     expect(screen.findAllByTestId('machine-resources-ask.composer')).toHaveLength(1);
 });
+
+it('restores a Setup visit from the header when reopening a bare Machine route', async () => {
+    onTestFinished(() => { router.setParams({ tab: 'overview' }); });
+    const { screen } = await mountMachinePage();
+    const menu = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'machine-detail-menu')!;
+    await act(async () => menu.props.onSelect('environment-apply'));
+    expect(screen.findByTestId('machine-setup')).not.toBeNull();
+    await expectQuietUnmount(screen);
+    const { screen: reopened } = await mountMachinePage(undefined, async () => {
+        router.setParams({ tab: undefined });
+    });
+    expect(reopened.findByTestId('machine-setup')).not.toBeNull();
+    await act(async () => { router.setParams({ tab: 'overview' }); });
+    expect(reopened.findByTestId('machine-page-tab-body.overview')).not.toBeNull();
+    await expectQuietUnmount(reopened);
+});
