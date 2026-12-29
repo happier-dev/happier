@@ -180,10 +180,11 @@ function pluginError(code: string, message: string): PluginError {
   return new PluginError({ code, message });
 }
 
-async function callInventoryBoundary<T>(operation: () => Promise<T>): Promise<T> {
+async function callInventoryBoundary<T>(operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
   try {
     return await operation();
   } catch (error) {
+    assertNotAborted(signal);
     if (isPluginError(error)) throw error;
     if (readAuthenticationStatus(error) !== null) {
       throw pluginError('plugin_sessions_not_authenticated', 'Session inventory authentication failed');
@@ -296,10 +297,7 @@ async function withInventoryReadHistory<T>(
   use: (history: ResourceDataKeyHistory) => Promise<T>,
 ): Promise<T> {
   return await withCliReadRecoveryHistory(params, async history => await use({
-    read: () => callInventoryBoundary(history.read).catch(error => {
-      assertNotAborted(params.signal);
-      throw error;
-    }),
+    read: () => callInventoryBoundary(history.read, params.signal),
   }));
 }
 
@@ -495,8 +493,9 @@ export function createPluginSessionsInventory(
       callInventoryBoundary(async () => await fetchById({
         token: credentials.token,
         sessionId,
+        ...(signal ? { signal } : {}),
         ...(serverFeaturesSnapshot ? { serverFeaturesSnapshot } : {}),
-      })),
+      }), signal),
       callInventoryBoundary(readStoragePolicy),
       callInventoryBoundary(async () => await readAccountEncryptionCurrentness(credentials)),
     ]);

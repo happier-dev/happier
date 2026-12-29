@@ -857,6 +857,34 @@ describe('plugin sessions inventory public service boundary', () => {
     expect(await session?.summary()).toMatchObject({ hasAttestedContext: true });
   });
 
+  it('cancels the SDK Session detail request with a typed abort', async () => {
+    const request = Promise.withResolvers<never>();
+    const started = Promise.withResolvers<void>();
+    const controller = new AbortController();
+    const inventory = createTestPluginSessionsInventory({
+      credentials, isCurrent: () => true, currentSessionId: null,
+      readStoragePolicy: async () => 'optional',
+      fetchById: async ({ signal }) => {
+        signal?.addEventListener('abort', () => request.reject(new axios.CanceledError()), { once: true });
+        started.resolve();
+        return await request.promise;
+      },
+    });
+    let outcome: unknown;
+    const read = inventory.get('session-bound', { signal: controller.signal }).then(
+      result => { outcome = result; },
+      error => { outcome = error; },
+    );
+    try {
+      await started.promise;
+      controller.abort();
+      await expect.poll(() => outcome).toMatchObject({ code: 'plugin_operation_aborted' });
+    } finally {
+      request.reject(new Error('Test request released'));
+      await read;
+    }
+  });
+
   it('represents an invocation without a bound Session as current null', () => {
     const inventory = createTestPluginSessionsInventory({
       credentials,
