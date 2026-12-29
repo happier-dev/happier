@@ -3,9 +3,34 @@ import type { HomeComputeSizeV1 } from '@happier-dev/protocol/machines/managed/h
 import { cloudComputerFromTeamProvider, cloudComputerHoursUsedUp, cloudComputerPaidByTeamProviderOnly, describeCloudComputerSizeRefusal, formatCloudComputerHours, formatCloudComputerHoursReset, type CloudComputerFunding, type CloudComputerSource, type RunningCloudComputer } from '@/components/settings/machines/managed/cloudComputerPresentation';
 import type { CloudComputerOffer } from '@/sync/api/machines/cloudComputerOfferApi';
 import { isOpenedManagedMachinePresetV1, type ManagedMachinePresetListEntryV1, type OpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
+import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
+import { isUserFacingSession } from '@/sync/domains/session/listing/isUserFacingSession';
+import { readSessionListRenderableOwnerMetadataView } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
+import { readSessionListRowsForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { storage } from '@/sync/domains/state/storageStore';
+import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { t } from '@/text';
 
 import { managedMachineSelectionOptionId, type ManagedMachineSelectionOffer } from './managedMachineSelection';
+
+function readStopRunningComputers(homeId: string, computers: readonly RunningCloudComputer[]) {
+    const rows = readSessionListRowsForServerId(storage.getState().sessionListRowsByServerId, homeId);
+    const sessionIdsByMachine = new Map<string, string[]>();
+    if (rows) {
+        for (const { enrolledMachineId } of computers) {
+            if (enrolledMachineId) sessionIdsByMachine.set(enrolledMachineId, []);
+        }
+        // The latest first: a list that names only a few names those.
+        for (const row of Object.values(rows).sort((a, b) => b.updatedAt - a.updatedAt)) {
+            if (!row.active || row.archivedAt != null || !isSessionAccessOwner(row.access, row.accessLevel) || !isUserFacingSession(row)) continue;
+            const machineId = resolveSessionMachineId(readSessionListRenderableOwnerMetadataView(row));
+            if (machineId) sessionIdsByMachine.get(machineId)?.push(row.id);
+        }
+    }
+    return computers.map(({ managedId, enrolledMachineId }) => ({
+        managedId, sessionIds: enrolledMachineId ? sessionIdsByMachine.get(enrolledMachineId) ?? null : null,
+    }));
+}
 
 /** The name of a source's computer, and of the preset made for it. The person's own needs no owner beside it. */
 export function cloudComputerName(source: Pick<CloudComputerSource, 'team'>): string {
@@ -44,7 +69,9 @@ export function buildCloudComputerOffers(params: Readonly<{
     poolPresetId?: string;
     /** The person's computers that run now: each has set hours of its source aside until it stops. */
     running?: readonly RunningCloudComputer[];
-    onStopRunning?: (managedIds: readonly string[]) => void;
+    /** Their names by enrolled Machine; a computer without one is called like its source. */
+    runningNames?: Readonly<Record<string, string>>;
+    onOpenRunning?: (managedId: string) => void;
     nowMs: number;
     partsFor?: (size: HomeComputeSizeV1) => Pick<ManagedMachineSelectionOffer, 'mark' | 'columns'>;
     onChoose: (funding: CloudComputerFunding, preset: OpenedManagedMachinePresetV1 | null, poolId?: string) => void;
@@ -91,9 +118,15 @@ export function buildCloudComputerOffers(params: Readonly<{
         const id = `managed-machine:${homeId}:cloud:${source.team?.id ?? 'own'}`;
         const hoursUnavailable = () => t('cloudComputers.noneUntil', { date: formatCloudComputerHoursReset(params.nowMs) });
         const stop = (): readonly ManagedMachineSelectionOffer[] => {
-            const stoppable = runningOn(source).map(computer => computer.managedId);
+            const stoppable = runningOn(source);
             return stoppable.length > 0 ? [{ ...base, id: `${id}:stop`, title: t('cloudComputers.stopRunning'),
-                subtitle: t('cloudComputers.stopRunningHint'), onSelect: () => params.onStopRunning?.(stoppable) }] : [];
+                subtitle: t('cloudComputers.stopRunningHint'),
+                stopRunning: {
+                    computers: stoppable.map(({ managedId, enrolledMachineId }) => ({ managedId,
+                        name: (enrolledMachineId && params.runningNames?.[enrolledMachineId]) || cloudComputerName(source) })),
+                    readComputers: () => readStopRunningComputers(homeId, stoppable),
+                    onOpen: managedId => params.onOpenRunning?.(managedId),
+                } }] : [];
         };
         if (!size) return [{ ...base, id, title, sectionNote: note, disabled: true, unavailableText: hoursUnavailable() }, ...stop()];
         const funding: CloudComputerFunding = { kind: 'home', size, ...(source.team ? { teamId: source.team.id } : {}) };

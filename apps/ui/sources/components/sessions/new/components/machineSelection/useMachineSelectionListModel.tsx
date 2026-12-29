@@ -97,6 +97,7 @@ import {
     type ManagedMachineSelectionDraft,
     type ManagedMachineSelectionOffer,
 } from './managedMachineSelection';
+import { buildStopRunningComputersStep } from './stopRunningComputersStep';
 import { compileEntityListFilterV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
 import {
     machinePickerKindAdapter,
@@ -955,7 +956,10 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
         const keepPools = keepKinds(['pool']);
         const temporaryComputers = purpose === 'session' ? params.temporaryComputers ?? [] : [];
         const managedMachines = supportsManagedMachineSelection(purpose) ? params.managedMachines ?? [] : [];
-        for (const offer of managedMachines) presentationOptionIds.add(offer.id);
+        for (const offer of managedMachines) {
+            presentationOptionIds.add(offer.id);
+            for (const { managedId } of offer.stopRunning?.computers ?? []) presentationOptionIds.add(`${offer.id}:${managedId}`);
+        }
         const managedPlacementPreset = params.managedPlacementPreset;
         const managedOptionId = supportsManagedMachineSelection(purpose) && params.selectedManagedMachine
             ? managedMachineSelectionOptionId(params.selectedManagedMachine.selection)
@@ -1034,6 +1038,10 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
             ...(cloudNote === undefined ? {} : { resultHint: cloudNote, whileSearching: 'matches' as const }),
             options: cloudOffers.map(offer => offer.read === 'failed'
                 ? buildReadFailureOption(offer.id, offer.title, () => selectManagedMachine(offer.id))
+                : offer.stopRunning ? { ...buildManagedOfferOption(offer), disabled: false, onSelect: undefined, openStep: buildStopRunningComputersStep(
+                    { ...offer, stopRunning: offer.stopRunning }, { testIdPrefix: params.testIdPrefix, inputPlaceholder,
+                        icon: <Icon name="cloud" size={24} color={theme.colors.text.secondary} />,
+                        rightAccessory: <Icon name="caret-right" size={16} color={theme.colors.text.tertiary} /> }) }
                 : { ...buildManagedOfferOption(offer),
                     // A Team's name is what tells two entries apart: it wraps instead of being cut.
                     ...(offer.read === 'pending' ? { labelContent: MACHINE_NAME_PENDING_TITLE, subtitleContent: CLOUD_COMPUTER_PENDING_LINE }

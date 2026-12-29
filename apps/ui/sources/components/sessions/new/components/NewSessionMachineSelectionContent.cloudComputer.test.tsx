@@ -10,7 +10,9 @@ vi.mock('@legendapp/list/react-native', async () => {
     const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
     return createLegendListModuleMock({ renderItems: true, memoizeItems: true });
 });
-installApprovalCommonModuleMocks({ text: async () => vi.importActual<typeof import('@/text')>('@/text'),
+const routerPush = vi.hoisted(() => vi.fn());
+installApprovalCommonModuleMocks({ router: async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: routerPush } }).module,
+    text: async () => vi.importActual<typeof import('@/text')>('@/text'),
     modal: async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true }).module });
 // The testkit loads the App's texts, so it comes after the choice above.
 const { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
@@ -21,7 +23,7 @@ installHomeGovernanceBoundaries(harness);
 const { resetScopedHomeActionExecutorsForTests } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
 await import('./machineSelection/ManagedMachineSelectionOffers');
 const { NewSessionMachineSelectionContent } = await import('./NewSessionMachineSelectionContent');
-beforeEach(async () => { await harness.reset(); resetScopedHomeActionExecutorsForTests(); });
+beforeEach(async () => { routerPush.mockClear(); await harness.reset(); resetScopedHomeActionExecutorsForTests(); });
 afterEach(async () => { standardCleanup(); await harness.reset(); });
 
 it('shows the Project’s payer first, lets the user choose another, and reuses the exact payer’s preset', async () => {
@@ -135,21 +137,47 @@ it('holds the place of the first read, offers Retry when it fails, and shows the
     await again.unmount();
 });
 
-it('leads from no hours to the computer that holds them', async () => {
+it('shows which Sessions run on each computer before one is stopped, and opens the chosen one', async () => {
     const serverId = await harness.addHome({ name: 'Works', serverUrl: 'https://works.example', serverIdentityId: 'srv_works', accountId: 'maker', currentAccount: true });
     const { answerHomeProvidedComputer } = await import('@/dev/testkit/fixtures/homeProvidedComputerFixture');
+    const { createMachineFixture, createMachineMetadataFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+    const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+    const computer = (id: string, enrolledMachineId?: string) => answerHomeProvidedComputer({ id, homeId: 'srv_works', custodianAccountId: 'maker', enrollmentAccountId: 'maker', enrolledMachineId });
     harness.answer(serverId, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [] } });
     harness.answer(serverId, `GET ${CLOUD_COMPUTER_OFFER_PATH_V1}`, { body: { sizes: ['small'], sources: [{ includedMillicredits: 5_000, availableMillicredits: 0 }] } });
-    harness.answer(serverId, 'POST /v1/machines/managed/actions/list', { body: { machines: [answerHomeProvidedComputer({ id: 'on', homeId: 'srv_works', custodianAccountId: 'maker', enrollmentAccountId: 'maker' })] } });
+    harness.answer(serverId, 'POST /v1/machines/managed/actions/list', { body: { machines: [computer('busy', 'guest-busy'), computer('idle', 'guest-idle'), computer('joining')] } });
     const { storage } = await import('@/sync/domains/state/storage');
-    storage.getState().applyMachines([], true, { sourceServerId: serverId, sourceAccountId: 'maker' });
+    storage.getState().applyMachines([['guest-busy', 'billing-api'], ['guest-idle', 'docs-site']].map(([id, name]) => createMachineFixture({ id,
+        metadata: createMachineMetadataFixture({ host: id, displayName: name }) })), true, { sourceServerId: serverId });
     storage.getState().markMachineListSettled(serverId);
+    storage.getState().applyServerScopedSessionListRows(serverId, ['Invoice export', 'Refund webhook', 'Tax rates', 'Dunning emails', 'Ledger cleanup'].map((name, index) =>
+        buildSessionListRenderableFromSession(createSessionFixture({ id: `session-${name}`, serverId, active: true, updatedAt: 100 - index,
+            metadata: { ...createSessionFixture().metadata!, machineId: 'guest-busy', name, summary: { text: name, updatedAt: 1 } } }))), { source: 'ordinary', mode: 'append' });
     const { ModalProvider } = await import('@/modal');
     const { t } = await import('@/text');
     const screen = await renderScreen(<ModalProvider><NewSessionMachineSelectionContent groups={[]} selectedMachine={null}
         selectedServerId={serverId} recentMachines={[]} favoriteMachines={[]} onSelectMachine={vi.fn()}
         onSelectScopedMachine={vi.fn()} onSelectManagedMachine={vi.fn()} testIdPrefix="pick" showSearch={false} /></ModalProvider>);
-    await waitForHomeGovernance(() => expect(screen.findByTestId('pick-managed-machine:srv_works:cloud:own:stop')).not.toBeNull());
+    const stop = 'pick-managed-machine:srv_works:cloud:own:stop';
+    await waitForHomeGovernance(() => expect(screen.findByTestId(stop)).not.toBeNull());
     expect(screen.getTextContent()).toContain(t('cloudComputers.stopRunning'));
+    await act(async () => screen.pressByTestId(stop));
+    await waitForHomeGovernance(() => expect(screen.findByTestId(`${stop}:busy`)).not.toBeNull());
+    const row = (id: string) => screen.findByTestId(`${stop}:${id}`)!;
+
+    const busy = screen.getTextContent(row('busy'));
+    for (const text of ['billing-api', 'Invoice export', 'Refund webhook', 'Tax rates', t('tools.common.more', { count: 2 })]) expect(busy).toContain(text);
+    expect(busy).not.toContain('Dunning emails');
+    // A screen reader hears the same before it chooses.
+    expect(row('busy').props.accessibilityLabel).toContain('billing-api');
+    expect(row('busy').props.accessibilityLabel).toContain('Refund webhook');
+    expect(screen.getTextContent(row('idle'))).toContain('docs-site');
+    expect(screen.getTextContent(row('idle'))).toContain(t('cloudComputers.noRunningSessions'));
+    expect(screen.getTextContent(row('joining'))).toContain(t('cloudComputers.runningSessionsUnknown'));
+    expect(row('joining').props.accessibilityLabel).toContain(t('cloudComputers.runningSessionsUnknown'));
+
+    await act(async () => screen.pressByTestId(`${stop}:busy`));
+    expect(routerPush).toHaveBeenCalledExactlyOnceWith(`/settings/machines/managed/busy?serverId=${encodeURIComponent(serverId)}`);
     await screen.unmount();
 });

@@ -14,7 +14,7 @@ export type CloudComputerSource = CloudComputerOfferV1['sources'][number];
 export type CloudComputerFunding = Extract<NonNullable<ManagedMachinePresetContentV1['funding']>, { kind: 'home' }>;
 
 /** A cloud computer that runs, and the Team whose hours it holds; without one, the person's own. */
-export type RunningCloudComputer = Readonly<{ managedId: string; teamId?: string }>;
+export type RunningCloudComputer = Readonly<{ managedId: string; enrolledMachineId?: string; teamId?: string }>;
 
 /** Hours as the plan counts them. Rounded down, so nobody is told of an hour they don't have. */
 export function formatCloudComputerHours(millicredits: number): string {
