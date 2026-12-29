@@ -1,4 +1,4 @@
-import type { ActionExecutionOptions, ActionsService, PluginAccountActionContext, PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
+import type { ActionApprovalRequestCreatedResult, ActionExecutionOptions, ActionsService, PluginAccountActionContext, PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { isPluginActionApprovalRequestCreated, SOCIAL_SCHEDULED_POST_ACTION_V1 } from '@happier-dev/plugin-sdk/actions';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -59,7 +59,11 @@ export function postStore(context: ScheduleAccountContext, value: SavedPostValue
     };
 }
 
-export function oneShotSchedule(set: PluginActionResultById['workflow.trigger.list']['sets'][number] | undefined) {
+// Named, so that the declarations refer to these results instead of writing them out.
+export type Schedule = PluginActionResultById['workflow.trigger.list']['sets'][number];
+export type ScheduleTrigger = Extract<Schedule['triggers'][number], { kind: 'schedule' }>;
+
+export function oneShotSchedule(set: Schedule | undefined): ScheduleTrigger | undefined {
     return set?.triggers.filter(trigger => trigger.kind === 'schedule').find(trigger => trigger.schedule.kind === 'once');
 }
 
@@ -69,7 +73,7 @@ export function activeScheduledPost(value: SavedPostValue, triggerRevision: numb
     return draft ? { ...withScheduledDraft(value, draft), outcome: selectedScheduledOutcome(value, triggerRevision) } : value;
 }
 
-export async function readSchedule(automationId: string, context: ScheduleAccountContext) {
+export async function readSchedule(automationId: string, context: ScheduleAccountContext): Promise<Schedule | ActionApprovalRequestCreatedResult | undefined> {
     const result = await context.services.actions.execute('workflow.trigger.list', { automationId }, { signal: context.signal });
     if (isPluginActionApprovalRequestCreated(result)) return result;
     return result.sets.find(set => set.automationId === automationId);
@@ -94,7 +98,7 @@ export function isQueuedScheduleTarget({ value }: SavedPost) {
     return value.outcome === null;
 }
 
-export async function disableSchedule(automationId: string, revision: number, context: ScheduleAccountContext) {
+export async function disableSchedule(automationId: string, revision: number, context: ScheduleAccountContext): Promise<ActionApprovalRequestCreatedResult | undefined> {
     const updated = await context.services.actions.execute('workflow.trigger.update', {
         automationId, expectedRevision: revision, patch: { enabled: false },
     }, { signal: context.signal });
