@@ -354,9 +354,11 @@ export async function types({ entry, sha, tell, large }) {
 }
 
 const BUILD = 'build ';
+const READERS = 12; // Two build at a time, each for about two minutes, after eight for the packages that all of them use.
 /** Builds the packages a change reaches with GitHub's own command, in one run beside the readings of the types: some errors
  *  only show in the declarations a build writes. The command goes on past a package that fails and says of each how it ended.
- *  Nothing is said of a package that needs one that failed. */
+ *  Nothing is said of a package that needs one that failed. Packages with a change of their own come first; of those that only
+ *  use a changed one, some in each round: on 29 December 2026 all 148 at once were not through after 39 minutes. */
 export async function builds({ entry, sha, tell }) {
   const { packages, files, text, since } = revisionOf(sha);
   const folders = new Map(packages.filter(({ folder, builds }) => builds && folder.startsWith('packages/')).map(({ folder, name }) => [name, folder]));
@@ -370,15 +372,19 @@ export async function builds({ entry, sha, tell }) {
     return one.sha !== sha && one.tried !== sha;
   });
   if (!due.length) return;
-  const run = await launch(sha, '.', `node scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs --skip-plugin-publication ${due.map(([name]) => name).join(' ')}`,
-    { minutes: LONGEST, options: '--env=CI=true --env=HAPPIER_WORKSPACE_BUILD_MODE=source-dev' });
+  const last = ([, folder]) => entry.builds[folder].sha ?? entry.builds[folder].tried;
+  const { own = [], readers = [] } = Object.groupBy(due, one => last(one) && since(last(one)).own.has(one[1]) ? 'own' : 'readers');
+  readers.sort(([, a], [, b]) => (entry.builds[a].at ?? 0) - (entry.builds[b].at ?? 0));
+  const now = [...own, ...readers.slice(0, READERS)];
+  const run = await launch(sha, '.', `node scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs --skip-plugin-publication ${now.map(([name]) => name).join(' ')}`,
+    { minutes: LONGEST, options: '--large --env=CI=true --env=HAPPIER_WORKSPACE_BUILD_MODE=source-dev' });
   const said = run.output.split('\n');
   const ends = said.flatMap((line, at) => {
     const [, name, how] = /^\[workspace-build\] (\S+): (\S+);/u.exec(line) ?? [];
     return folders.has(name) ? [{ at, folder: folders.get(name), failed: how === 'failed' }] : [];
   });
   // What was killed says nothing about the code.
-  const killed = [75, 124, 137].includes(run.code) || /sig=SIG|ENOSPC|out of memory/iu.test(run.output);
+  const killed = [75, 124, 137].includes(run.code) || /sig(?:nal)?[= ]SIG|ENOSPC|out of memory/iu.test(run.output);
   const [failures, ended] = [new Map(), new Set(ends.filter(({ failed }) => !failed).map(({ folder }) => folder))];
   const from = folder => entry.builds[folder].sha ?? null;
   for (const [at, line] of said.entries()) {
@@ -398,10 +404,14 @@ export async function builds({ entry, sha, tell }) {
     ended.add(folder);
   }
   const events = compare(entry, { failures, keep: (failure, key) => !ended.has(of(key)) }, sha, 'types', text);
-  for (const [, folder] of due) entry.builds[folder].tried = sha;
+  for (const [, folder] of now) Object.assign(entry.builds[folder], { tried: sha, at: Date.now() });
   for (const folder of ended) entry.builds[folder].sha = sha;
-  const missing = due.filter(([, folder]) => !ended.has(folder)).map(([, folder]) => folder);
-  entry.unbuilt = missing.length ? `the build of ${missing.length} packages, ${ended.size ? 'they need one that failed' : run.reason}: ${missing.slice(0, 5).join(', ')}${missing.length > 5 ? ', ...' : ''}` : undefined;
+  const missing = now.filter(([, folder]) => !ended.has(folder)).map(([, folder]) => folder);
+  const later = due.length - now.length;
+  entry.unbuilt = [
+    missing.length && `the build of ${missing.length} packages, ${ended.size && !killed ? 'they need one that failed' : run.reason}: ${missing.slice(0, 5).join(', ')}${missing.length > 5 ? ', ...' : ''}`,
+    later && `the build of ${later} more packages that use a changed one: they come in the next rounds`,
+  ].filter(Boolean).join('; ') || undefined;
   tellLanes([...failures.keys()].map(key => entry.failures[key]).filter(failure => failure.since === sha && failure.known));
   tell({ events });
 }

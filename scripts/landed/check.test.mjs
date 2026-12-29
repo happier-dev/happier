@@ -195,12 +195,32 @@ if (failed.length) { console.error('WorkspacePackageBuildError: pnpm failed (cod
   const launcher = readFileSync(join(repo, 'apps/stack/bin/hstack-exec'), 'utf8');
   writeFileSync(join(repo, 'apps/stack/bin/hstack-exec'), `${launcher}exit 137\n`);
   assert.deepEqual([await builds(), entry.unbuilt.includes('packages/other')], [[], true], 'what was killed is no result');
+  assert.doesNotMatch(entry.unbuilt, /need one that failed/u);
   writeFileSync(join(repo, 'apps/stack/bin/hstack-exec'), launcher);
 
   for (const name of ['a', 'b', 'other']) write(`packages/${name}/build.sh`, 'echo made\n');
   commit('fix: build all of them', 'TWO');
   assert.deepEqual((await builds()).map(event => event.slice(0, 27)), ['GONE types packages/a/src/a', 'GONE types packages/b/: it ']);
   assert.deepEqual([entry.failures, entry.unbuilt], [{}, undefined]);
+
+  // Many use b. Its own build comes at once, theirs in turns, those that waited longest first.
+  asked();
+  for (let i = 10; i < 25; i += 1) {
+    write(`packages/r${i}/package.json`, JSON.stringify({ name: `r${i}`, dependencies: { b: 'workspace:*' }, scripts: { build: 'sh build.sh' } }));
+    write(`packages/r${i}/build.sh`, 'echo made\n');
+  }
+  commit('feat: use b in many places', 'TWO');
+  await builds();
+  assert.match(entry.unbuilt, /^the build of 3 more packages that use a changed one: they come in the next rounds$/u);
+  await builds();
+  assert.equal(entry.unbuilt, undefined);
+  assert.equal(new Set(asked().join(' ').split(' ')).size, 15);
+  write('packages/b/src/b.ts', 'export const value = 3;\n');
+  commit('feat: change b', 'TWO');
+  await builds();
+  const [first] = asked();
+  assert.match(first, /^b /u);
+  assert.equal(first.split(' ').length, 13);
 });
 
 test('an interrupted reading leaves the one before as it was, and says so until the next complete one', async t => {
