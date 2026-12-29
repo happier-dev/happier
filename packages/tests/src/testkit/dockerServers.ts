@@ -33,6 +33,7 @@ export async function startDockerServers(scratch: string, token: string) {
   const relaySockets = new Set<Socket>();
   let homeRelay: ReturnType<typeof createTcpServer> | undefined;
   let homePort: string;
+  let homeHostname: string;
   async function startHomeRelay(id: number) {
     await docker('exec', '-d', container(id), 'node', '/opt/journey/forward-home.cjs', homePort);
     const rule = ['OUTPUT', '-d', `${subnet}.1`, '-p', 'tcp', '--dport', homePort, '-j', 'REDIRECT', '--to-ports', homePort];
@@ -62,6 +63,9 @@ printf '%s' '${keys.ed25519_private}' > /etc/ssh/ssh_host_ed25519_key
 printf '%s\\n' '${keys.ed25519_public}' > /etc/ssh/ssh_host_ed25519_key.pub
 systemctl restart ssh || true
 `);
+      if (homeHostname !== `${subnet}.1`) {
+        await docker('exec', container(id), 'sh', '-c', 'printf "%s\n" "$1" >> /etc/hosts', 'sh', `${subnet}.1 ${homeHostname}`);
+      }
       await startHomeRelay(id);
     },
     async onPower({ id, power }) {
@@ -108,6 +112,7 @@ systemctl restart ssh || true
     async env(caCertificatePath: string, guestHomeUrl: string) {
       const home = new URL(guestHomeUrl);
       homePort = home.port;
+      homeHostname = home.hostname;
       await writeFile(join(files, 'forward-home.cjs'), `
 const { connect, createServer } = require('node:net');
 createServer(client => {
@@ -118,7 +123,7 @@ createServer(client => {
 }).listen(Number(process.argv[2]), '127.0.0.1');
 `);
       homeRelay = createTcpServer(client => {
-        const upstream = connect({ host: home.hostname, port: Number(homePort) });
+        const upstream = connect({ host: `${subnet}.1`, port: Number(homePort) });
         for (const socket of [client, upstream]) {
           relaySockets.add(socket);
           socket.once('close', () => relaySockets.delete(socket));

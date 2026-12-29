@@ -12,10 +12,11 @@ import tweetnacl from 'tweetnacl';
 import { Agent, getGlobalDispatcher, setGlobalDispatcher } from 'undici/index.js';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { describe, expect, it, vi } from 'vitest';
+import { MACHINE_REPAIR_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/repairActionIdsV1';
 import { deriveBrokerScheduledJobOperationIdV1 } from '@happier-dev/protocol/broker/brokerScheduledJobOperationIdV1';
-import { BrokerRentalStartV1Schema, deriveHomeBrokerRentalManagedIdV1 } from '@happier-dev/protocol/broker/brokerRentalStartV1';
+import { BrokerRentalStartV1Schema, deriveHomeBrokerRentalManagedIdV1, digestBrokerRentalPresetLaunchV1 } from '@happier-dev/protocol/broker/brokerRentalStartV1';
 import {
-    BROKER_ENTRIES_PATH_V1, BROKER_JOBS_PATH_V1, BrokerEntrySuccessV1Schema, computeBrokerSealedSecretDigestV1,
+    BROKER_ENTRIES_PATH_V1, BROKER_JOBS_PATH_V1, HOME_BROKER_JOBS_PATH_V1, BrokerEntrySuccessV1Schema, computeBrokerSealedSecretDigestV1,
     createBrokerEntrySealContextV1, createBrokerEntrySigningInputV1, type BrokerEntryHeaderV1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { BROKER_OAUTH_CALLBACK_PATH_V1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
@@ -81,7 +82,12 @@ import { computeProviderSettings } from '@/app/deployments/privateBroker/private
 import { createPrivateDeploymentBroker } from '@/app/deployments/privateBroker/privateDeploymentBroker';
 import { sealBrokerEntrySecret } from '@/app/deployments/privateBroker/privateBrokerEntrySecret';
 import { createBoatWeb } from '@/app/workers/hostedBoatWeb.testkit';
+import { registerKeyChallengeAuthRoute } from '@/app/api/routes/auth/registerKeyChallengeAuthRoute';
 import { homeGuestCliEnv } from '@/app/workers/hostedE2bWeb.testkit';
+import { hostedServerProviders } from '@/app/workers/hostedServerProviderWeb.testkit';
+import { startDockerServers } from '../../../../../../packages/tests/src/testkit/dockerServers';
+import { createTempDirHandle } from '../../../../../../packages/tests/src/testkit/fs/tempDir';
+import { startHttpRequestRecordingProxy } from '../../../../../../packages/tests/src/testkit/httpRequestRecordingProxy';
 import { createHostedPlainGuest } from '@/app/workers/hostedPlainGuest.testkit';
 import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
 import { areHostedSandboxHoursUsedUpInTx, recordSandboxCreditEntryInTx } from '@/app/sandboxes/sandboxLedger';
@@ -176,11 +182,11 @@ describe('a Broker-made computer\'s first start', () => {
         contentRoot: Uint8Array;
         /** The daemon takes its Run. Reaching the coordinator is the first step starting. */
         run(): Promise<Readonly<{ directory?: unknown; result: unknown; accounts?: unknown }>>;
-    }>) => Promise<void>, stepAccounts: readonly QualifiedConnectedAccountRef[] = [], mode: 'legacy' | 'schedule' | 'schedule-delete' | 'manual' | 'manual-renew' | 'manual-chosen-stop' | 'manual-idle-stop' | 'manual-delete' | 'manual-long' | 'manual-early' | 'manual-lost' | 'manual-refused' | 'manual-ordinary' | 'manual-terms' = 'legacy') {
+    }>) => Promise<void>, stepAccounts: readonly QualifiedConnectedAccountRef[] = [], mode: 'legacy' | 'schedule' | 'schedule-delete' | 'manual' | 'manual-renew' | 'manual-chosen-stop' | 'manual-idle-stop' | 'manual-delete' | 'manual-long' | 'manual-early' | 'manual-lost' | 'manual-refused' | 'manual-ordinary' | 'manual-terms' | 'manual-ssh-restart' = 'legacy') {
         await withConfiguredDaemonTestHome({ prefix: 'happier-broker-creation-setup-guest-' }, async () => {
             const homeId = `srv_${'r'.repeat(32)}`;
             const harness = await createLightSqliteHarness({ tempDirPrefix: 'broker-creation-setup-', initAuth: true, initEncrypt: true,
-                env: { ...(mode === 'manual-terms' ? {} : computeProviderSettings(['first'], 'e2b')), HAPPIER_SERVER_IDENTITY_ID: homeId } });
+                env: { ...(mode === 'manual-terms' || mode === 'manual-ssh-restart' ? {} : computeProviderSettings(['first'], 'e2b')), HAPPIER_SERVER_IDENTITY_ID: homeId } });
             const recoverySecret = new Uint8Array(32).fill(93);
             const signingSeed = deriveAccountSigningSeedV2(recoverySecret);
             const delegateSigningSeed = randomBytes(32);
@@ -192,6 +198,7 @@ describe('a Broker-made computer\'s first start', () => {
             let completionRefusal: string | undefined;
             const scheduled = mode === 'schedule' || mode === 'schedule-delete';
             const manual = mode.startsWith('manual');
+            const realSsh = mode === 'manual-ssh-restart';
             let droppedAnswer = false;
             const rejectedRentalStatuses: number[] = [];
             let restoreFirstClock = () => {};
@@ -216,7 +223,8 @@ describe('a Broker-made computer\'s first start', () => {
                 const funding = { kind: 'home', size: 'small' } as const;
                 const recipe = { v: 2 as const, templateVersion: 1, workflow: { t: 'encrypted' as const, c: 'sealed-definition' },
                     presetTarget: { homeId, presetId }, triggerEvidence: null };
-                const content = { v: 1 as const, name: 'Funded sandbox', funding };
+                const launch = { schemaVersion: 1, ...hostedServerProviders.hetzner };
+                const content = { v: 1 as const, name: 'Funded sandbox', funding, ...(realSsh ? { launch: { name: 'Funded SSH server', ...launch } } : {}) };
                 const census = await inTx(tx => readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, {
                     ownerAccountId: accountId, accountIds: [], teamIds: [], groupIds: [], envelopes: [] }));
                 const sealed = await sealManagedMachinePresetContentV1({ homeId, presetId, mode: 'e2ee', content, recipientCensus: census.recipients,
@@ -266,6 +274,7 @@ describe('a Broker-made computer\'s first start', () => {
                 registerExternalActionRoutes(app);
                 registerHomeBrokerRoutes(app);
                 if (mode === 'manual-terms') registerHomeComputeRoutes(app);
+                if (realSsh) registerKeyChallengeAuthRoute(app);
                 const continuityStore = createSimpleCacheHomeConnectionDescriptorContinuityStore();
                 machinesRoutes(app, { resolveHomeConnectionDescriptor: async () => await readHomeConnectionDescriptor({
                     env: await readHomeConfigEnv(), continuityStore, visibility: 'authenticated',
@@ -284,8 +293,16 @@ describe('a Broker-made computer\'s first start', () => {
                 };
                 let scheduledRegistration: Extract<NonNullable<Awaited<ReturnType<typeof enrollHostedPresetSandboxInTx>>['nativeRegistration']>,
                     { kind: 'hosted' }> | undefined;
+                const nativeToken = randomUUID();
+                const docker = realSsh ? await (async () => {
+                    const scratch = await createTempDirHandle({ prefix: 'broker-ssh-restart-' });
+                    closeBroker.push(() => scratch.cleanup());
+                    const servers = await startDockerServers(scratch.path, nativeToken);
+                    closeBroker.push(() => servers.dispose());
+                    return servers;
+                })() : undefined;
                 const provider = { id: mode === 'manual-terms' ? randomUUID() : 'first',
-                    state: 'active' as const, provider: { pluginId: 'happier.machine.boat', localId: 'boat' } };
+                    state: 'active' as const, provider: realSsh ? launch.provider : { pluginId: 'happier.machine.boat', localId: 'boat' } };
                 const fallbackProvider = { ...provider, id: mode === 'manual-terms' ? randomUUID() : 'second' };
                 const attemptedProviders: string[] = [];
                 let readProviderCreations: (() => number) | undefined;
@@ -392,6 +409,10 @@ describe('a Broker-made computer\'s first start', () => {
                         databaseUrl: store.url, brokerId, key, proofLifetimeMs: 55_000,
                         submissionTokens: [{ homeId, token: submitToken }], rentalOperatorSigningPublicKey: operatorSigningPublicKey, rentalReceiptSeed,
                         fetchProvider: (url, init) => {
+                            if (docker) {
+                                return new URL(String(url)).hostname === 'api.hetzner.cloud'
+                                    ? docker.web.fetch(url, init) : fetch(url, init);
+                            }
                             if (init?.method === 'POST' && new URL(String(url)).pathname === '/api/v1/sandboxes') {
                                 const token = new Headers(init.headers).get('authorization');
                                 if (token === `Bearer key-of-${provider.id}`) {
@@ -411,7 +432,7 @@ describe('a Broker-made computer\'s first start', () => {
                         droppedAnswer = true;
                         return true;
                     });
-                    for (const [name, value] of Object.entries(homeGuestCliEnv())) vi.stubEnv(name, value);
+                    if (!docker) for (const [name, value] of Object.entries(homeGuestCliEnv())) vi.stubEnv(name, value);
                     vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', origin);
                     vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', submitToken);
                     const sendBroker = (url: string, payload: object) => broker.app.inject({
@@ -490,13 +511,14 @@ describe('a Broker-made computer\'s first start', () => {
                                 },
                             };
                         };
-                    } else for (const offered of [provider, fallbackProvider]) {
+                    } else for (const offered of realSsh ? [provider] : [provider, fallbackProvider]) {
                         const header = { v: 1, brokerId, homeId, accountId: operator.id, entryId: randomUUID(), entryVersion: 1,
-                            ref: { service: { pluginId: offered.provider.pluginId, localId: 'boat-account' }, accountId: offered.id },
+                            ref: { service: { pluginId: offered.provider.pluginId, localId: realSsh ? 'hetzner-account' : 'boat-account' }, accountId: offered.id },
                             authenticationModeId: 'token', destination: null, ownerSigningPublicKey: operatorSigningPublicKey,
-                            settings: { rental: { authority: mode === 'manual-refused' ? 'team' : 'operator', provider: offered, maxRunMs: maxLeaseSeconds * 1_000, maxStorageMs: maxLeaseSeconds * 1_000 } } } satisfies BrokerEntryHeaderV1;
+                            settings: { rental: { authority: mode === 'manual-refused' ? 'team' : 'operator', provider: offered, maxRunMs: maxLeaseSeconds * 1_000, maxStorageMs: maxLeaseSeconds * 1_000,
+                                ...(realSsh ? { presetLaunches: [{ size: 'small', digest: digestBrokerRentalPresetLaunchV1(launch) }] } : {}) } } } satisfies BrokerEntryHeaderV1;
                         const sealedSecret = await sealBrokerEntrySecret(key, createBrokerEntrySealContextV1(header, key.keyId),
-                            { credentialValues: { token: `key-of-${offered.id}` }, configurationValues: {} });
+                            { credentialValues: { token: realSsh ? nativeToken : `key-of-${offered.id}` }, configurationValues: {} });
                         const entry = { ...header, sealedSecretDigest: computeBrokerSealedSecretDigestV1(sealedSecret) };
                         const signature = base64(await signAccountMlDsa65(createBrokerEntrySigningInputV1(entry), operatorSeed, randomBytes));
                         const saved = await sendBroker(BROKER_ENTRIES_PATH_V1, { entry, signature, sealedSecret });
@@ -529,18 +551,35 @@ describe('a Broker-made computer\'s first start', () => {
                 async function proveManualAppStart() {
                     const { key, origin, receiptPublicKey, enrolledEntries, store, providerResourceIds, editTerms } = await prepareBrokerProviders();
                     const homeHost = 'home.example.test';
-                    const homeOrigin = await startHttpsTestTransport(app, closeBroker, homeHost);
-                    // Resolve the test Home to its loopback listener without changing the signed or TLS origin.
+                    const homeOrigin = docker ? await (async () => {
+                        const tls = await createEphemeralTlsServerFixture({ additionalDnsNames: [homeHost] });
+                        closeBroker.push(() => tls.cleanup());
+                        const [key, cert, ca] = await Promise.all([
+                            readFile(tls.privateKeyPath), readFile(tls.leafCertificatePath), readFile(tls.caCertificatePath, 'utf8'),
+                        ]);
+                        const previousCas = getCACertificates('default');
+                        setDefaultCACertificates([...previousCas, ca]);
+                        closeBroker.push(() => setDefaultCACertificates(previousCas));
+                        const ingress = await startHttpRequestRecordingProxy({
+                            targetBaseUrl: serverHttpBaseUrl, listenHost: docker.homeHost, tls: { key, cert },
+                        });
+                        closeBroker.push(() => ingress.stop());
+                        const origin = new URL(ingress.baseUrl);
+                        origin.hostname = homeHost;
+                        for (const [name, value] of Object.entries(await docker.env(tls.caCertificatePath, origin.origin))) vi.stubEnv(name, value);
+                        return origin.origin;
+                    })() : await startHttpsTestTransport(app, closeBroker, homeHost);
+                    // Map the fixture hostname to the listener at the transport boundary, preserving the signed TLS origin.
                     const previousDispatcher = getGlobalDispatcher();
                     const resolveFixtureAddress: LookupFunction = (hostname, options, callback) =>
-                        lookup(hostname === homeHost ? '127.0.0.1' : hostname, options, callback);
+                        lookup(hostname === homeHost ? docker?.homeHost ?? '127.0.0.1' : hostname, options, callback);
                     const transport = new Agent({ connect: { ca: getCACertificates('default'), lookup: resolveFixtureAddress } });
                     const { httpsAgent } = getDirectHttpAgents();
                     const connect = httpsAgent.createConnection.bind(httpsAgent);
                     const nativeDns = vi.spyOn(httpsAgent, 'createConnection').mockImplementation((options, callback) =>
                         connect({ ...options, lookup: resolveFixtureAddress }, callback));
-                    vi.stubEnv('NO_PROXY', 'home.example.test,127.0.0.1');
-                    vi.stubEnv('no_proxy', 'home.example.test,127.0.0.1');
+                    vi.stubEnv('NO_PROXY', `${homeHost},127.0.0.1`);
+                    vi.stubEnv('no_proxy', `${homeHost},127.0.0.1`);
                     setGlobalDispatcher(transport);
                     closeBroker.push(async () => {
                         setGlobalDispatcher(previousDispatcher);
@@ -663,7 +702,14 @@ describe('a Broker-made computer\'s first start', () => {
                         const { rows: proof } = await store.database.query(
                             'SELECT account_id, installation, press_operation_id FROM broker_rental WHERE managed_id = $1', [pressedManagedId],
                         );
-                        expect(proof).toEqual([{ account_id: accountId, installation, press_operation_id: requestId }]);
+                        if (docker) {
+                            expect(proof).toEqual([{ account_id: accountId, installation: expect.objectContaining({
+                                installationId: expect.any(String),
+                            }), press_operation_id: requestId }]);
+                            installation = proof[0]!.installation as typeof installation;
+                        } else {
+                            expect(proof).toEqual([{ account_id: accountId, installation, press_operation_id: requestId }]);
+                        }
                         const enrolled = await settleUiBrokerRentalEnrollment({ account: secondAccount, managedId: pressedManagedId })
                             .catch((error: unknown) => {
                                 throw new Error(`App completion failed at ${guestStage} after ${guestPublicKeyReads} public key reads (${completionRefusal ?? 'no HTTP refusal'}; ${guestEnrollmentFailure ?? 'no enrollment error'})`,
@@ -672,6 +718,51 @@ describe('a Broker-made computer\'s first start', () => {
                         const wantedMachineId = deriveManagedRestrictedMachineIdV1({ homeId, accountId,
                             managedId: pressedManagedId, installationId: installation.installationId });
                         expect(enrolled).toEqual({ kind: 'ready', machineId: wantedMachineId });
+                        if (docker) {
+                            const [native] = [...docker.web.servers.values()];
+                            expect(native).toMatchObject({ managedId: pressedManagedId, userData: expect.stringMatching(/^#cloud-config/) });
+                            const { signInstalledBrokerPress } = await import('../../../../../ui/sources/sync/ops/actions/actionAccountAutomationArming');
+                            const { broker: { entryDigest } } = enrolledEntries[0]!;
+                            const restart = async () => {
+                                const issuedAt = Date.now();
+                                const job = await signInstalledBrokerPress(signingSeed, { v: 1, brokerId, homeId,
+                                    requester: { accountId, sessionId: null }, operationId: randomUUID(), issuedAt,
+                                    expiresAt: issuedAt + 55_000, actionId: MACHINE_REPAIR_ACTION_IDS_V1.restart },
+                                { kind: 'rental-control', command: 'repair', managedIds: [pressedManagedId] }, [entryDigest]);
+                                const response = await secondAccount.request(HOME_BROKER_JOBS_PATH_V1, { method: 'POST',
+                                    headers: { 'content-type': 'application/json' }, body: JSON.stringify(job) });
+                                return await response.json();
+                            };
+                            const userSystemctl = 'runuser -u happier -- env XDG_RUNTIME_DIR=/run/user/$(id -u happier) systemctl --user';
+                            const daemon = await docker.inside(`${userSystemctl} list-units --plain --no-legend --type=service 'happier-daemon*.service' | awk '{ print $1 }'`);
+                            expect(daemon).toMatch(/^happier-daemon[^\s]*\.service$/);
+                            const state = () => docker.inside(`${userSystemctl} is-active ${daemon} || true`);
+                            const observeConnectedAfter = async (after: number) => expect.poll(async () => {
+                                const guest = await db.machine.findUniqueOrThrow({ where: { id: wantedMachineId } });
+                                return guest.active && guest.lastActiveAt.getTime() > after;
+                            }, { timeout: 60_000, interval: 500 }).toBe(true);
+                            await observeConnectedAfter(0);
+                            for (const cut of [false, true]) {
+                                await docker.inside(`${userSystemctl} stop ${daemon}`);
+                                expect(await state()).toBe('inactive');
+                                const stoppedAt = Date.now();
+                                if (cut) {
+                                    await docker.inside('iptables -I INPUT -p tcp --dport 22 -j REJECT --reject-with tcp-reset');
+                                    try {
+                                        expect(await restart()).toMatchObject({ ok: false, errorCode: 'native_ssh_host_key_unavailable' });
+                                        expect(await state()).toBe('inactive');
+                                    } finally {
+                                        await docker.inside('iptables -D INPUT -p tcp --dport 22 -j REJECT --reject-with tcp-reset');
+                                    }
+                                }
+                                expect(await restart()).toMatchObject({ ok: true, result: {
+                                    rentals: [{ managedId: pressedManagedId, outcome: 'service_active' }],
+                                } });
+                                await observeConnectedAfter(stoppedAt);
+                            }
+                            expect(docker.web.creates()).toBe(1);
+                            return;
+                        }
                         expect(guestMachineRegistrations).toEqual([wantedMachineId]);
                         expect(attemptedProviders).toEqual([provider.id, fallbackProvider.id]);
                         expect(readProviderCreations?.()).toBe(1);
@@ -1272,6 +1363,10 @@ describe('a Broker-made computer\'s first start', () => {
     it('lets a second App finish the first App’s paid Start with the real guest reader', async () => {
         await onBrokerGuest(async () => {}, [], 'manual');
     }, 120_000);
+
+    it.skipIf(process.env.HAPPIER_TEST_BROKER_SSH !== '1')('restarts its rented daemon through signed Home-to-Broker SSH, including after a cut', async () => {
+        await onBrokerGuest(async () => {}, [], 'manual-ssh-restart');
+    }, 420_000);
 
     it('renews a manual rental Run up to its own signed cutoff and deletes the computer there', async () => {
         await onBrokerGuest(async () => {}, [], 'manual-long');
