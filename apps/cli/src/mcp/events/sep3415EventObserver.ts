@@ -246,7 +246,7 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
   }
 
   /** Current peers announce changes on a listen stream. Existing demand reopens a settled watch. */
-  function watchEventList(refreshOnAcknowledgement = false): void {
+  function watchEventList(): void {
     if (catalogWatch || listChangedListeners.size === 0) return;
     const events = client.getServerCapabilities()?.extensions?.[MCP_EVENTS_EXTENSION_ID] as { listChanged?: unknown } | undefined;
     if (!listen || events?.listChanged !== true) return;
@@ -257,8 +257,8 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
       async onNotification(notification) {
         if (controller.signal.aborted) return;
         if (notification.method === McpSubscriptionAcknowledgedNotificationSchema.shape.method.value) {
-          // A reopened watch can have missed changes while it was disconnected.
-          if (refreshOnAcknowledgement) notifyListChanged();
+          // The peer's catalog can have changed before this watch started.
+          notifyListChanged();
         } else if (McpEventsListChangedNotificationSchema.safeParse(notification).success) {
           notifyListChanged();
         }
@@ -308,14 +308,14 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
       const { correlated, stream } = findCorrelatedStream(params);
       if (correlated) {
         if (stream) {
-          watchEventList(true);
+          watchEventList();
           await stream.onEvent(event);
         }
         return;
       }
       const listeners = eventListenersByName.get(event.name);
       if (!listeners || listeners.size === 0) return;
-      watchEventList(true);
+      watchEventList();
       const candidates = [...listeners];
       const sourceIdentity = candidates[0]?.sourceIdentity;
       if (candidates.some(listener => listener.sourceIdentity !== sourceIdentity)) {
@@ -343,7 +343,7 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
     client.setNotificationHandler(McpEventsHeartbeatNotificationSchema.shape.method.value, { params: McpEventsHeartbeatNotificationSchema.shape.params }, async (params) => {
       const { stream } = findCorrelatedStream(params);
       if (stream) {
-        watchEventList(true);
+        watchEventList();
         await stream.onHeartbeat?.({ cursor: projectCursor(params?.cursor) });
       }
     });
@@ -386,7 +386,7 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
     listEvents,
 
     async pollEvents(params, signal) {
-      if (!signal?.aborted) watchEventList(true);
+      if (!signal?.aborted) watchEventList();
       await prepareArgumentHeaders(params.arguments, signal);
       const raw = await observeHeaderRefusal(client.request(
         {
@@ -406,7 +406,7 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
     },
 
     async openEventStream(params, handlers, signal) {
-      if (!signal.aborted) watchEventList(true);
+      if (!signal.aborted) watchEventList();
       await prepareArgumentHeaders(params.arguments, signal);
       const { ProtocolError } = await import('@/mcp/sdk/client');
       ensureNotificationHandlers();

@@ -557,6 +557,67 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     }
   });
 
+  it('refreshes changed event definitions on the first acknowledged watch after an observer restart', async () => {
+    const original: McpEventDefinitionV1 = { name: 'task.updated', delivery: ['push'] };
+    const added: McpEventDefinitionV1 = { name: 'task.created', delivery: ['push'] };
+    const advertisedEvents = [original];
+    const catalogId = (name: string) => buildMcpEventContributionLocalId('tasks', name);
+    const catalogNames: string[][] = [];
+    const checkpointStore = createInMemoryCheckpointStore();
+    const demand = [{ serverId: 'tasks', subscriptionId: 'task-trigger', eventName: original.name, mode: 'stream' }] as const;
+    const restartObserver = async () => {
+      const firstListen = Promise.withResolvers<Parameters<OutboundMcpListen>[1]>();
+      const pair = await createStubSep3415McpPair({
+        listEvents: () => advertisedEvents,
+        listen: async (_params, options) => {
+          firstListen.resolve(options);
+          await new Promise<void>(resolve => options.signal.addEventListener('abort', () => resolve(), { once: true }));
+          return {};
+        },
+      });
+      const transport = createMcpClientSep3415Transport(pair.client);
+      const observer = createSep3415EventObserverManager({
+        resolveTransport: () => transport,
+        checkpointStore,
+        admitOccurrence: async () => {},
+        onCatalogRefreshed: (_serverId, catalog) => {
+          catalogNames.push(catalog.map(entry => entry.event.identity.localId));
+        },
+      });
+      return {
+        async acknowledge() {
+          await observer.reconcileSubscriptions(demand);
+          await (await firstListen.promise).onNotification({
+            method: 'notifications/subscriptions/acknowledged', params: { notifications: { eventsListChanged: true } },
+          });
+        },
+        announceChange: pair.emitListChangedNotification,
+        async close() {
+          await observer.dispose();
+          await pair.close();
+        },
+      };
+    };
+
+    const before = await restartObserver();
+    try {
+      await before.acknowledge();
+      await before.announceChange();
+      await vi.waitFor(() => expect(catalogNames.at(-1)).toEqual([catalogId(original.name)]));
+    } finally {
+      await before.close();
+    }
+
+    advertisedEvents.push(added);
+    const after = await restartObserver();
+    try {
+      await after.acknowledge();
+      await vi.waitFor(() => expect(catalogNames.at(-1)).toEqual(expect.arrayContaining([catalogId(original.name), catalogId(added.name)])));
+    } finally {
+      await after.close();
+    }
+  });
+
   it.each(['ends', 'fails'] as const)('catches up and listens for catalog changes while the event stream continues when listen %s', async (outcome) => {
     const attempts: Array<Parameters<OutboundMcpListen>[1]> = [];
     const firstListen = Promise.withResolvers<Record<string, never>>();

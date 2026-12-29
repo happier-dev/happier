@@ -255,13 +255,18 @@ describe('outbound MCP wire era negotiation', () => {
       const first = { ...spec, subscriptionId: 'release-trigger-a' };
       const second = { ...spec, subscriptionId: 'release-trigger-b', input: { channel: 'beta' } };
       try {
-        expect((await transport.listEvents()).events).toMatchObject([{ description: 'Original description' }]);
         await manager.reconcileSubscriptions([first, second]);
         await expect.poll(() => wire.filter(method => method === 'events/poll')).toHaveLength(2);
         await expect.poll(() => peer.listenerCount('catalog-changed')).toBe(1);
+        const initialCatalog = { serverId: 'releases', descriptions: ['Original description'] };
+        await expect.poll(() => observedCatalogs).toEqual([initialCatalog]);
+        const listRequestsBeforeChange = wire.filter(method => method === 'events/list').length;
         peer.emit('set-catalog-description', 'Updated description');
-        await expect.poll(() => observedCatalogs).toEqual([{ serverId: 'releases', descriptions: ['Updated description'] }]);
-        expect(wire.filter(method => method === 'events/list')).toHaveLength(2);
+        await expect.poll(() => observedCatalogs).toEqual([
+          initialCatalog,
+          { serverId: 'releases', descriptions: ['Updated description'] },
+        ]);
+        expect(wire.filter(method => method === 'events/list')).toHaveLength(listRequestsBeforeChange + 1);
 
         await manager.reconcileSubscriptions([second]);
         expect(peer.listenerCount('catalog-changed')).toBe(1);
