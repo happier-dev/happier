@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { flushHookEffects, renderSettingsView as renderBaseSettingsView, standardCleanup } from '@/dev/testkit';
+import { renderSettingsView as renderBaseSettingsView, standardCleanup } from '@/dev/testkit';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -33,8 +33,30 @@ async function renderSettingsView(element: React.ReactElement) {
     account = await createSecretSettingsTestHarness({
         settings: settingsParse(sessionSettingsEntryState.settingsState), features, sharedEnabled: false,
     });
-    const screen = await renderBaseSettingsView(element);
-    await flushHookEffects();
+    const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+    const { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeBinding } =
+        await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+    const { useSettingActionWriter } = await import('@/components/settings/catalog/useSettingActionWriter');
+    const { credentials, scope: { serverId } } = account;
+    let isCurrent: (() => boolean) | undefined;
+
+    function Ready() {
+        isCurrent = useSettingActionWriter().isCurrent;
+        return null;
+    }
+
+    function AccountSettingsBoundary({ children }: React.PropsWithChildren) {
+        const state = useServerCredentialAccountScopeBinding(serverId);
+        return <InjectedAuthProvider credentials={credentials}>
+            <ServerCredentialAccountScopeBindingProvider serverId={serverId} state={state}>
+                <Ready />
+                {children}
+            </ServerCredentialAccountScopeBindingProvider>
+        </InjectedAuthProvider>;
+    }
+
+    const screen = await renderBaseSettingsView(element, { wrapper: AccountSettingsBoundary });
+    await vi.waitFor(() => expect(isCurrent?.()).toBe(true));
     return screen;
 }
 
