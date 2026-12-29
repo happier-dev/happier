@@ -278,8 +278,9 @@ describe('BoardsColumn collection search', () => {
             return CurrentUiContextSnapshotV1Schema.parse(read.result).commands;
         };
         const inventory = await commands();
-        const retainedTitles = ['Alpha release', 'Beta work', `${t('widgetDefinition.aboutTitle')}: ${definition.name}`,
-            `${t('widgetFrame.groupAddTo')}: ${definition.name}`, `${t('common.rename')}: ${definition.name}`];
+        const retainedTitles = ['Alpha release', 'Beta work', t('boards.digest.menu'),
+            `${t('widgetDefinition.aboutTitle')}: ${definition.name}`, `${t('widgetFrame.groupAddTo')}: ${definition.name}`,
+            `${t('common.rename')}: ${definition.name}`];
         expect(inventory.map(command => command.title).sort()).toEqual([...retainedTitles, t('boards.widgets.dismiss')].sort());
         const dismiss = inventory.find(command => command.title === t('boards.widgets.dismiss'))!;
         await act(async () => { expect(await executor.execute('ui.current_context.command.invoke',

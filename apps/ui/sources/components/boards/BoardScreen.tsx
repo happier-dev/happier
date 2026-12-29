@@ -426,9 +426,20 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
     }, [board.id, board.name, boardArtifact?.bodyVersion, boardArtifact?.headerVersion, captureSlots, saveReportPdf, widgetDescriptors, widgets]);
     const arrivals = useBoardWidgetArrivals(board.id, ownAdds.current, dispatchIntent);
     const hasArrivals = arrivals.pending.length > 0;
-    useCurrentUiContextLocalCommands(hasArrivals ? [{
-        key: 'board.arrivals.dismiss', title: t('boards.widgets.dismiss'), invoke: arrivals.dismiss,
-    }] : [], { contextKey: board.id });
+    const askAgentControl = sideChat && boardContext ? askAgent : undefined;
+    const showSettings = canEdit || settingsOpen;
+    const scheduleDigestControl = showSettings && boardContext ? sendDigest : undefined;
+    useCurrentUiContextLocalCommands([
+        ...(hasArrivals ? [{
+            key: 'board.arrivals.dismiss', title: t('boards.widgets.dismiss'), invoke: arrivals.dismiss,
+        }] : []),
+        ...(askAgentControl ? [{
+            key: 'board.askAgent', title: t('sideChat.new'), invoke: askAgentControl,
+        }] : []),
+        ...(scheduleDigestControl ? [{
+            key: 'board.scheduleDigest', title: t('boards.digest.menu'), invoke: scheduleDigestControl,
+        }] : []),
+    ], { contextKey: board.id });
     const renderWidget = React.useCallback<BoardCanvasWidgetRender>((widget, state) => (
         <BoardWidgetCard
             boardId={board.id}
@@ -514,11 +525,11 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
                             open={addOpen}
                             onOpenChange={setAddOpen}
                         /> : null}
-                        {sideChat && boardContext ? (
+                        {askAgentControl ? (
                             <RoundButton testID="board-header.ask-agent" title={t('sideChat.new')}
-                                display="secondary" onPress={askAgent} />
+                                display="secondary" onPress={askAgentControl} />
                         ) : null}
-                        {canEdit || settingsOpen ? <BoardSettingsButton
+                        {showSettings ? <BoardSettingsButton
                             board={board}
                             readOnly={!canEdit}
                             homes={homes}
@@ -529,7 +540,7 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
                             open={settingsOpen}
                             onOpenChange={setSettingsOpen}
                             onAddByHand={() => setAddOpen(true)}
-                            onScheduleDigest={boardContext ? sendDigest : undefined}
+                            onScheduleDigest={scheduleDigestControl}
                             onDownloadPdf={widgets.length > 0 ? downloadPdf : undefined}
                             pdfNote={pdfNote}
                             pdfWaitingFor={pdfWaitingFor}

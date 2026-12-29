@@ -29,6 +29,9 @@ import { disconnectActiveServerConnection, restoreConnectionToActiveServer } fro
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { t } from '@/text';
+import { CurrentUiContextCommandsProvider, useCurrentUiContextCommandInventory } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { SideChatContext } from '@/components/sessions/sideChat/SideChatProvider';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { useDispatchWorkBoardIntent, useWorkBoardSaveState } from './model/useWorkBoards';
 import { projectBoardMembership } from './model/boardMembership';
@@ -64,7 +67,8 @@ afterEach(async () => {
 
 async function mountBoard(source?: WorkBoardV1['source'], prepare?: (serverId: string) => void,
     handleRequest?: (path: string, init?: RequestInit) => Promise<Response | null>, desktop = false, sharedWidget?: WidgetDefinitionV1,
-    sharedAccess: 'view' | 'edit' = 'edit', arrange: (board: WorkBoardV1) => WorkBoardV1 = board => board, observer?: React.ReactNode, alongsideFiltered: boolean | ((serverId: string) => SessionListFilterV1) = false) {
+    sharedAccess: 'view' | 'edit' = 'edit', arrange: (board: WorkBoardV1) => WorkBoardV1 = board => board, observer?: React.ReactNode, alongsideFiltered: boolean | ((serverId: string) => SessionListFilterV1) = false,
+    commandContext?: Readonly<{ sideChat: React.ContextType<typeof SideChatContext> }>) {
     if (desktop) { viewport.width = 1440; viewport.height = 900; }
     // This fixture admits an Account directly instead of starting unrelated cold Sync
     // acquisitions. All Board reads, codecs, navigation and overlay owners remain real.
@@ -109,8 +113,9 @@ async function mountBoard(source?: WorkBoardV1['source'], prepare?: (serverId: s
     const filter = typeof alongsideFiltered === 'function'
         ? alongsideFiltered(home.home.id)
         : normalizeSessionListFilterV1({ show: ['sessions'], scope: 'all_accessible', includeInactive: false, homeServerIds: [home.home.id] });
+    const authority = commandContext && captureActiveServerAccountScopeLifetime();
     const setFocus = (target: 'saved' | 'filtered') => act(async () => {
-        root.render(<InjectedAuthProvider credentials={credentials}>
+        const boardPanes = (
             <AppPaneProvider>
                 <DestinationInstanceHost tabId="board" ref={{ kind: 'boards', params: { id: board.id } }}
                     pathname={`/boards/${board.id}`} focused={target === 'saved'} visible phone={!desktop}
@@ -123,6 +128,11 @@ async function mountBoard(source?: WorkBoardV1['source'], prepare?: (serverId: s
                     <FilteredBoardScreen filter={filter} />
                 </DestinationInstanceHost> : null}
             </AppPaneProvider>
+        );
+        root.render(<InjectedAuthProvider credentials={credentials}>
+            {commandContext ? <CurrentUiContextCommandsProvider authority={authority ?? null}>
+                <SideChatContext.Provider value={commandContext.sideChat}>{boardPanes}</SideChatContext.Provider>
+            </CurrentUiContextCommandsProvider> : boardPanes}
         </InjectedAuthProvider>);
     });
     await setFocus('saved');
@@ -319,6 +329,43 @@ describe('What a person may do on a Board somebody shared with them', () => {
             await waitForHomeGovernance(() => { expect(document.body.textContent).toContain(t('entityDragDrop.composer.mentionInComposer')); });
             expect(document.body.textContent).not.toContain(t('boards.widgets.remove'));
             expect(document.body.textContent).not.toContain(t('common.rename'));
+        } finally { await screen.dispose(); }
+    });
+
+    it('publishes the commands for the available Board controls and withdraws them when those controls go away', async () => {
+        let inventory: ReturnType<typeof useCurrentUiContextCommandInventory> | undefined;
+        function ObserveCommands() {
+            inventory = useCurrentUiContextCommandInventory();
+            return null;
+        }
+        const sideChat = { openDraft: vi.fn() } as unknown as NonNullable<React.ContextType<typeof SideChatContext>>;
+        const screen = await mountBoard(undefined, undefined, undefined, true, sharedTextWidget(), 'view',
+            board => board, <ObserveCommands />, false, { sideChat });
+        const commandKeys = () => inventory?.read().map(command => command.key) ?? [];
+        try {
+            await screen.expectReady('board-header.view-only');
+            await screen.expectReady('board-header.ask-agent');
+            expect(screen.find('board-header.settings')).toBeNull();
+            expect(commandKeys()).not.toContain('board.scheduleDigest');
+
+            home!.boundary.seedAccountGrant('qa43-board', 'viewer', 'edit');
+            const account = await captureLazyActionAccountContext(screen.serverId);
+            try {
+                await act(async () => { await account.workflowArtifacts.read('qa43-board', { fresh: true }); });
+            } finally { account.dispose(); }
+            await screen.expectReady('board-header.settings');
+            await screen.press('board-header.settings');
+            await screen.expectReady('board-settings.schedule-digest');
+            expect(inventory?.read()).toEqual(expect.arrayContaining([
+                expect.objectContaining({ key: 'board.askAgent', title: t('sideChat.new') }),
+                expect.objectContaining({ key: 'board.scheduleDigest', title: t('boards.digest.menu') }),
+            ]));
+
+            await screen.setFocus('filtered');
+            await screen.expectReady('board-header.ask-agent', false);
+            await screen.expectReady('board-settings.schedule-digest', false);
+            expect(commandKeys()).not.toContain('board.askAgent');
+            expect(commandKeys()).not.toContain('board.scheduleDigest');
         } finally { await screen.dispose(); }
     });
 
