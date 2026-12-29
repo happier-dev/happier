@@ -810,6 +810,286 @@ describe("external Action execution authorization", () => {
             }
         });
 
+    it('replays encrypted API-token Triage Prepare and starts review from the approved pin', async () => {
+        const { createEnrolledE2eeFixtureAccount, sealResourceRecipientEnvelopeFixture } = await import('@/testkit/accountEncryption');
+        const { prepareCurrentE2eeAccountApiTokenLabel } = await import('@/testkit/privateLabelFixture');
+        const { readCurrentAccountResourceRecipientsInTx } = await import('@/app/encryption/accountContentKeyAdmission');
+        const { registerPrivateLabelRecipientCensusRoute } = await import('../account/registerPrivateLabelRecipientCensusRoute');
+        const { formatAccountApiTokenCredentialV1, sealSessionDataKeyBundleV0 } = await import('@happier-dev/protocol');
+        const { formatQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
+        const { wrapApiTokenEncryptionAccessV2 } = await import('@happier-dev/protocol/crypto/apiTokenEncryptionAccess');
+        const { ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, AccountApiTokensListActionOutputV1Schema } =
+            await import('@happier-dev/protocol/auth/accountApiTokens');
+        const { ReviewStartInputSchema, reviewReviewerIdsForStartV1 } = await import('@happier-dev/protocol/reviews/reviewStart');
+        const { createSignedRootActionApprovalAcknowledgement } = await importTestModule<
+            typeof import('../../../../../../cli/src/daemon/externalActions/signedRootActionApproval')
+        >('../../../../../../cli/src/daemon/externalActions/signedRootActionApproval');
+        const { projectInstalledAccountEncryption } = await importTestModule<
+            typeof import('../../../../../../cli/src/daemon/externalActions/installedAccountEncryption')
+        >('../../../../../../cli/src/daemon/externalActions/installedAccountEncryption');
+        const { readAccountSettingsV2Raw, updateAccountSettingsV2WithRetry } = await importTestModule<
+            typeof import('../../../../../../cli/src/settings/accountSettings/updateAccountSettingsV2WithRetry')
+        >('../../../../../../cli/src/settings/accountSettings/updateAccountSettingsV2WithRetry');
+        const { createDaemonExternalActionContributedInvoker, createDaemonExternalActionContributedApprovalReplay } = await importTestModule<
+            typeof import('../../../../../../cli/src/daemon/externalActions/createDaemonExternalActionContributedInvoker')
+        >('../../../../../../cli/src/daemon/externalActions/createDaemonExternalActionContributedInvoker');
+        const { listRuntimeContributedActionDefinitions } = await importTestModule<
+            typeof import('../../../../../../cli/src/plugins/runtime/invocation/actions/createCommittedContributedActionDeps')
+        >('../../../../../../cli/src/plugins/runtime/invocation/actions/createCommittedContributedActionDeps');
+        const { createAuthoredAdmittedPluginRuntimeFixture } = await importTestModule<
+            typeof import('../../../../../../cli/src/plugins/testkit/admittedRuntime')
+        >('../../../../../../cli/src/plugins/testkit/admittedRuntime');
+        const { loadInstalledPlugins } = await importTestModule<typeof import('../../../../../../cli/src/plugins/discovery/load/installed')>(
+            '../../../../../../cli/src/plugins/discovery/load/installed');
+        const { projectLoadedPluginContributes } = await importTestModule<
+            typeof import('../../../../../../cli/src/plugins/projection/registry/fullProjection')
+        >('../../../../../../cli/src/plugins/projection/registry/fullProjection');
+        const { createResolvedContributionRegistry } = await importTestModule<
+            typeof import('../../../../../../cli/src/plugins/projection/registry/createResolvedContributionRegistry')
+        >('../../../../../../cli/src/plugins/projection/registry/createResolvedContributionRegistry');
+        const { PLUGIN_MANIFEST } = await importTestModule<typeof import('../../../../../../../packages/plugins/triage/src/manifest')>(
+            '../../../../../../../packages/plugins/triage/src/manifest');
+        const { TRIAGE_PREPARE_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1: prepareAction,
+            TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1: startAction, TriagePreparePullRequestReviewResultV1Schema,
+            TriageStartPullRequestReviewResultV1Schema } = await importTestModule<
+            typeof import('../../../../../../../packages/plugins/triage/src/actions/entrySessionProtocol')
+        >('../../../../../../../packages/plugins/triage/src/actions/entrySessionProtocol');
+        const { createTriagePullRequestReviewActionTestkit, TESTKIT_SELECTED_WORKSPACE } = await importTestModule<
+            typeof import('../../../../../../../packages/plugins/triage/src/sessions/testkit/entrySessionTestkit.test-support')
+        >('../../../../../../../packages/plugins/triage/src/sessions/testkit/entrySessionTestkit.test-support');
+        const { connect } = await importTestModule<typeof import('../../../../../../../packages/sdk/src/connect')>(
+            '../../../../../../../packages/sdk/src/connect');
+
+        const { createCliApprovalsArtifactStore } = await importTestModule<
+            typeof import('../../../../../../cli/src/session/actions/approvals/artifactStore')
+        >('../../../../../../cli/src/session/actions/approvals/artifactStore');
+        const { reloadConfiguration } = await importTestModule<typeof import('../../../../../../cli/src/configuration')>(
+            '../../../../../../cli/src/configuration.ts');
+        const fixture = await createFixture({ qualifiedPat: false });
+        const account = await createEnrolledE2eeFixtureAccount();
+        const { homeId, content, cliEncryption } = account;
+        const serverId = homeId;
+        const key = tweetnacl.sign.keyPair();
+        const installationId = crypto.randomUUID();
+        const machineKey = await sealResourceRecipientEnvelopeFixture(account.id, 'machine', randomBytes(32));
+        const machine = await db.machine.create({ data: {
+            id: crypto.randomUUID(), accountId: account.id, metadata: 'encrypted-machine-metadata',
+            dataEncryptionKey: decodeBase64(machineKey.encryptedDataKey, 'base64'), installationId,
+            installationPublicKey: key.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(key.publicKey),
+            active: true, ...machineOperationSupportForTest(),
+        } });
+        const sessionKey = randomBytes(32);
+        const sessionEnvelope = await sealResourceRecipientEnvelopeFixture(account.id, 'session', sessionKey);
+        const session = await db.session.create({ data: { accountId: account.id, tag: crypto.randomUUID(),
+            encryptionMode: 'e2ee', dataKeyEnvelopes: { create: { recipientAccountId: account.id,
+                encryptedDataKey: decodeBase64(sessionEnvelope.encryptedDataKey, 'base64'),
+            } },
+            metadata: encodeBase64(await sealSessionDataKeyBundleV0({ machineId: machine.id, path: TESTKIT_SELECTED_WORKSPACE.rootPath }, sessionKey)),
+        } });
+        const tokenId = crypto.randomUUID();
+        const recipient = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [account.id]))).get(account.id)?.recipient;
+        if (!recipient) throw new Error('Missing enrolled Account recipient');
+        const accountXWingPublicKey = encodeProtocolBase64(recipient.publicKey, 'base64url');
+        const contentPublicKey = encodeProtocolBase64(content.publicKey, 'base64');
+        const wrappingSecret = randomBytes(32);
+        const full = await auth.createApiToken({ accountId: account.id, tokenId, grant: API_TOKEN_FULL_GRANT_V1,
+            label: await prepareCurrentE2eeAccountApiTokenLabel(account.id, tokenId, 'Review selected pull request'),
+            encryption: { access: await wrapApiTokenEncryptionAccessV2({
+                context: { serverIdentityId: homeId, accountId: account.id, tokenId, accountXWingPublicKey, contentPublicKey },
+                wrappingSecret, contentPrivateKey: content.secretKey, contentRoot: cliEncryption.contentRoot, randomBytes,
+            }) } });
+        const work = new AbortController();
+        const acknowledgement = createSignedRootActionApprovalAcknowledgement();
+        let receive: (request: ExternalActionDaemonDispatchRequest,
+            machineAdmission: Parameters<typeof executeExternalAction>[0]['machineAdmission']) => ReturnType<typeof executeExternalAction>;
+        const dispatcher = createExternalActionDaemonDispatcher({ io: createSocketRoomDiscoveryHarness(async () => []),
+            forwardRpc: async ({ callParams, machineAdmission }) => {
+                const result = await receive(callParams as ExternalActionDaemonDispatchRequest, machineAdmission);
+                return { ok: true, result: result.kind === 'response' ? createExternalActionDaemonDispatchResponse(result.prepared) : result };
+            } });
+        const signedSessionReads: number[] = [];
+        const { app } = await createApp(fixture.team.id, false, undefined, dispatcher, false, routes => {
+            artifactsRoutes(routes);
+            registerAccountApiTokenManagementRoutes(routes);
+            registerPrivateLabelRecipientCensusRoute(routes);
+            registerAutomationActionIndexRoutes(routes);
+            routes.addHook('onResponse', async (request, reply) => {
+                if (request.method === 'GET' && request.url.split('?')[0] === `/v2/sessions/${session.id}`
+                    && request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]) signedSessionReads.push(reply.statusCode);
+            });
+        }, true);
+        let restoreHttp: (() => void) | undefined;
+        let runtime: Awaited<ReturnType<typeof createAuthoredAdmittedPluginRuntimeFixture>> | undefined;
+        let client: ReturnType<typeof connect> | undefined;
+        const environment = snapshotEnv();
+        const daemonHome = await mkdtemp(join(tmpdir(), 'happier-encrypted-triage-'));
+        try {
+            const address = await app.listen({ host: '127.0.0.1', port: 0 });
+            applyEnvValues({ HAPPIER_HOME_DIR: daemonHome, HAPPIER_ACTIVE_SERVER_ID: serverId, HAPPIER_SERVER_URL: address });
+            reloadConfiguration();
+            restoreHttp = installAxiosFastifyAdapter({ app, origin: address });
+            const own = <T>(run: () => T) => runWithServerHttpBaseUrl(address, run);
+            const person = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+            const installed = { token: person, encryption: cliEncryption, credentialProvenance: 'stored_session' as const };
+            const identity = { version: 1 as const, installationId, createdAt: 1,
+                publicKey: encodeProtocolBase64(key.publicKey, 'base64url'), privateKey: encodeProtocolBase64(key.secretKey, 'base64url') };
+            vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(identity);
+            const target = { kind: 'machine' as const, machineId: machine.id };
+            const features = FeaturesResponseSchema.parse({ features: { artifacts: { queryHints: { enabled: true } } },
+                capabilities: { serverIdentity: { serverIdentityId: homeId } } });
+            const resolveServerFeaturesSnapshot = () => ({ status: 'ready' as const, provenance: 'authenticated' as const, features });
+            const resolveEncryption = async () => {
+                const ownEncryption = projectInstalledAccountEncryption(installed);
+                return ownEncryption && { ...ownEncryption, serverIdentityId: homeId, resolveAuthenticatedOwnAccountId: async () => account.id };
+            };
+            const resolveCurrentMachineExecutionOriginContext = async () => ({ machineId: machine.id, serverIdentityId: homeId });
+            const verifyRoot = (args: Pick<Parameters<typeof verifyExternalActionExecutionAuthorizationCurrent>[0],
+                'authorization' | 'effectActionId' | 'target' | 'signal'>) => verifyExternalActionExecutionAuthorizationCurrent({
+                ...args, privateKey: key.secretKey, installationId, serverHttpBaseUrl: address });
+            const isApprovalExecutionOriginCurrent = createDaemonApprovalExecutionOriginCurrentness({ accountId: account.id,
+                machineId: machine.id, serverId, resolveCurrentMachineExecutionOriginContext,
+                resolveTarget: createDaemonExternalActionTargetResolver({ credentials: installed, serverApiUrl: address, resolveServerFeaturesSnapshot }),
+                isAccountCurrent: async () => (await fetchAccountProfile({ token: person })).id === account.id,
+                listAccountApiTokens: async () => AccountApiTokensListActionOutputV1Schema.parse((await app.inject({ method: 'POST',
+                    url: ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, headers: { authorization: `Bearer ${person}` }, payload: {} })).json()),
+                externalActionMachinePublicKey: key.publicKey, verifyExternalExecutionAuthorization: verifyRoot });
+            const action = (localId: string) => ({ pluginId: PLUGIN_MANIFEST.id, localId });
+            const ask = ActionsSettingsV1Schema.parse({ v: 1, actions: {
+                [formatQualifiedPluginActionId(action(prepareAction))]: { approvalRequiredSurfaces: ['api'] },
+                [formatQualifiedPluginActionId(action(startAction))]: { approvalRequiredSurfaces: ['api'] },
+            } });
+            const saved = await own(() => updateAccountSettingsV2WithRetry({ credentials: installed,
+                mutation: { operations: [{ key: 'actionsSettingsV1', op: 'set', value: ask }] } }));
+            expect(saved.status).toBe('applied');
+            const { raw } = await own(() => readAccountSettingsV2Raw({ credentials: installed }));
+            const settings = ActionsSettingsV1Schema.parse(raw.actionsSettingsV1);
+            const actionsSettingsProvider = { getActionsSettings: () => settings, getAccountSettings: () => null };
+            const reviewStarts: ReturnType<typeof ReviewStartInputSchema.parse>[] = [];
+            const triage = await createTriagePullRequestReviewActionTestkit({ manualCheckout: { repository: 'example/repository' },
+                executeReview: async input => {
+                    const review = ReviewStartInputSchema.parse(input);
+                    reviewStarts.push(review);
+                    return { intent: 'review', sessionId: session.id, results: reviewReviewerIdsForStartV1(review).map(key => ({
+                        key, ok: true, result: { runId: `run-${key}` },
+                    })) };
+                },
+            });
+            const actionIds: ReadonlySet<string> = new Set([prepareAction, startAction]);
+            const { schemaVersion, id, version, displayName, hostAccess } = PLUGIN_MANIFEST;
+            const manifest = { schemaVersion, id, version, displayName, hostAccess, entrypoints: { daemon: './daemon.mjs' },
+                contributes: { actions: PLUGIN_MANIFEST.contributes.actions.filter(definition => actionIds.has(definition.id)) } };
+            const admitted = await own(() => createAuthoredAdmittedPluginRuntimeFixture({
+                plugins: [{ manifest, files: { 'daemon.mjs': 'export function activate() {}' },
+                    instantiateCommittedModule: () => ({ activate: (api: import('@happier-dev/plugin-sdk').PluginApi) => {
+                        for (const id of actionIds) {
+                            api.actions.register(id, async (input, context) =>
+                                await triage.invoke(id, input, { ...context,
+                                    // Triage's existing testkit supplies forge, SCM, persistence and reviewer boundaries.
+                                    services: { ...triage.context.services, sessions: context.services.sessions },
+                                }));
+                        }
+                    } }),
+                }],
+                async resolveContributes(happyHomeDir) {
+                    return createResolvedContributionRegistry(projectLoadedPluginContributes({
+                        loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'external',
+                    }));
+                },
+                runtimeOptions: { resolveCurrentMachineId: () => machine.id, resolveCurrentMachineExecutionOriginContext,
+                    scopedActionRuntime: { credentials: installed, actionsSettingsProvider },
+                    resolveServerFeaturesSnapshot },
+            }));
+            runtime = admitted;
+            const acquireRuntimeRegistryLease = async () => {
+                const lease = admitted.controller.tryAcquireRuntimeRegistry();
+                if (!lease) throw new Error('Triage runtime retired');
+                return lease;
+            };
+            const receivingCustody = { ...testAccountActionCustody, readInstalledAccountKeys: async () => installed };
+            const prepareApprovalExecutionAuthorization = createDaemonApprovalExecutionAuthorizationPreparer({ receivingCustody,
+                machineId: machine.id, serverId, serverBaseUrl: address, daemonWorkSignal: work.signal, resolveEncryption,
+                installedAccountId: account.id, resolveCurrentMachineExecutionOriginContext });
+            const invoke = createDaemonExternalActionContributedInvoker({ acquireRuntimeRegistryLease });
+            const createExecutor = (credentials: typeof installed) => createCliActionExecutorFromCredentials({
+                credentials, readCredentials: async () => credentials,
+                serverId, serverIdentityId: homeId, serverApiUrl: address, machineId: machine.id, resolveServerFeaturesSnapshot,
+                externalActionMachineRequestPrivateKey: key.secretKey, externalActionMachineInstallationId: installationId,
+                pluginActionExecutionOwner: 'current_process', isApprovalExecutionOriginCurrent, actionsSettingsProvider,
+                prepareApprovalExecutionAuthorization,
+                listContributedActionDefinitions: selection => listRuntimeContributedActionDefinitions(admitted.registry, selection),
+                invokeContributedAction: request => invoke(request, installed),
+                targetActionApprovalReplay: createDaemonExternalActionContributedApprovalReplay({ credentials,
+                    acquireRuntimeRegistryLease, prepareApprovalExecutionAuthorization, isApprovalExecutionOriginCurrent,
+                    targetActionApprovals: createCliApprovalsArtifactStore({ credentials, serverId, serverIdentityId: homeId,
+                        serverHttpBaseUrl: address, resolveServerFeaturesSnapshot, retainTargetDecisionBasis: true }),
+                }),
+            });
+            const executor = createExecutor(installed);
+            const reviewer = createExecutor({ ...installed,
+                token: await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' }),
+            });
+            receive = (request, machineAdmission) => own(() => executeExternalAction({ receivingCustody, ...request, machineAdmission,
+                approvalAcknowledgement: acknowledgement, currentMachineId: machine.id, currentAccountId: account.id,
+                currentInstallationId: installationId, currentServerId: serverId, currentServerHttpBaseUrl: address,
+                externalActionMachineRequestPrivateKey: key.secretKey, isInstallationCurrent: () => true,
+                resolveEncryption, verifyExecutionAuthorization: verifyRoot,
+                resolveTarget: async args => args.target?.kind === 'machine' && args.target.machineId === machine.id ? target : null,
+                executor }));
+            const sdk = connect({ endpoint: address, token: formatAccountApiTokenCredentialV1({ bearer: full.token,
+                wrappingSecret: encodeProtocolBase64(wrappingSecret, 'base64url'), accountId: account.id, serverIdentityId: homeId,
+                contentPublicKey, accountXWingPublicKey }) });
+            client = sdk;
+            const hold = async (localId: string, input: Parameters<typeof sdk.actions.invoke>[1]) => {
+                const result = await sdk.actions.invoke(action(localId), input, { target }).then(value => value, (error: unknown) => {
+                    if (error && typeof error === 'object' && 'code' in error && error.code === 'approval_required' && 'details' in error) return error.details;
+                    throw error;
+                });
+                return z.object({ artifactId: z.string() }).parse(result).artifactId;
+            };
+            const approve = async (artifactId: string) => {
+                const decision = await own(() => reviewer.execute('approval.request.decide', { artifactId, decision: 'approve' }, {
+                    surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                    serverId, serverIdentityId: homeId, runtimeAccountId: account.id,
+                }));
+                if (!decision.ok) throw new Error(JSON.stringify(decision));
+                expect(decision.result).toMatchObject({ status: 'executed', execution: { ok: true } });
+                return z.object({ result: z.object({ execution: z.object({ result: z.unknown() }) }) }).parse(decision).result.execution.result;
+            };
+
+            const input = { ...await triage.resolveManualInput('https://github.com/example/repository/pull/17'), sessionId: session.id };
+            const prepareApproval = await hold(prepareAction, input);
+            expect(triage.prepareInputs).toEqual([]);
+            signedSessionReads.length = 0;
+            const prepared = TriagePreparePullRequestReviewResultV1Schema.parse(await approve(prepareApproval));
+            expect(prepared).toMatchObject({ status: 'prepared', comparisonSource: input.comparisonSource });
+            if (prepared.status !== 'prepared') throw new Error('Expected the approved pinned comparison');
+            expect(signedSessionReads).toContain(200);
+            const startApproval = await hold(startAction, {
+                v: 1, sessionId: session.id, review: prepared.review,
+                comparisonId: prepared.comparisonId, comparisonSource: prepared.comparisonSource,
+                reviewInput: { reviewers: [{ kind: 'engine', engineId: 'engine-a', modelId: 'model-one' }],
+                    instructions: 'Review the pinned pull request', outputs: ['walkthrough'] },
+            });
+            expect(reviewStarts).toEqual([]);
+            const started = TriageStartPullRequestReviewResultV1Schema.parse(await approve(startApproval));
+            expect(started, started.status === 'refused' ? started.reason : undefined).toMatchObject({ status: 'accepted', reviewResult: { sessionId: session.id, results: [{ ok: true }] } });
+            expect(reviewStarts).toEqual([expect.objectContaining({ sessionId: session.id, comparisonId: prepared.comparisonId,
+                source: prepared.comparisonSource })]);
+        } finally {
+            work.abort();
+            await client?.close();
+            await runtime?.dispose();
+            restoreHttp?.();
+            await auth.revokeApiToken({ accountId: account.id, tokenId: full.tokenId });
+            try { await app.close(); }
+            finally {
+                restoreEnv(environment);
+                reloadConfiguration();
+                await rm(daemonHome, { recursive: true, force: true });
+            }
+        }
+    });
+
     it('lets an API-token Run root read its own Run and invocations for a step, and no other Run effect', async () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const { WorkflowRunStartRequestV1Schema } = await import('@happier-dev/protocol/workflows/actionsV1');
