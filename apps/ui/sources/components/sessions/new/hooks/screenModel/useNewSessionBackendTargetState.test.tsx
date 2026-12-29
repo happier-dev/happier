@@ -58,8 +58,9 @@ afterAll(() => network.dispose());
 function resolvedEntryFixture(
     entry: Omit<ResolvedBackendCatalogEntry, 'agentCatalogEntry' | 'cliAuthBackgroundCheckSafe'>
         & Partial<Pick<ResolvedBackendCatalogEntry, 'agentCatalogEntry'>>,
-): ResolvedBackendCatalogEntry {
+): ResolvedBackendCatalogEntry & { enabled: boolean } {
     return {
+        enabled: true,
         agentCatalogEntry: createResolvedAgentCatalogEntryFixture({ agentId: entry.agentId }),
         cliAuthBackgroundCheckSafe: false,
         ...entry,
@@ -81,7 +82,7 @@ const entries: ReadonlyArray<ResolvedBackendCatalogEntry> = [
     }),
 ];
 
-const configuredPreferredEntries: ReadonlyArray<ResolvedBackendCatalogEntry> = [
+const configuredPreferredEntries = [
     resolvedEntryFixture({
         backendTarget: { kind: 'backend', backendId: 'codex' },
         backendTargetKey: 'agent:happier.agent.codex/codex',

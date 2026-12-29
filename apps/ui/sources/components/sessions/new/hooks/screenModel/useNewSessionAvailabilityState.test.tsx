@@ -194,7 +194,7 @@ describe('machine launch readiness', () => {
             machineProbesEnabled: false, externalSessionsFeatureEnabled: false, settings: settingsDefaults,
             resumeSessionId: null, backendNewSessionOptionStateByTargetKey: {}, resolvedBackendEntries: entries,
             selectedBackendEntry: null, setBackendTarget: vi.fn(), machines: [selectedMachine], allProfiles: [],
-            offersCloudPlacement: (entry: typeof entries[number]) => entry.agentCatalogEntry.cloudSession === true,
+            offersCloudPlacement: (entry) => entry.agentCatalogEntry.cloudSession === true,
         }));
         const selectable = () => entries.filter(hook.getCurrent().isBackendEntrySelectable).map(entry => entry.agentId);
         try {
@@ -234,8 +234,8 @@ describe('machine launch readiness', () => {
             machineProbesEnabled: false, externalSessionsFeatureEnabled: false, settings: settingsDefaults,
             resumeSessionId: null, backendNewSessionOptionStateByTargetKey: {}, resolvedBackendEntries: entries,
             selectedBackendEntry: null, setBackendTarget: vi.fn(), machines: [machine], allProfiles: [],
-            offersCloudPlacement: (entry: typeof entries[number]) => entry.agentCatalogEntry.cloudSession === true,
-        };
+            offersCloudPlacement: (entry) => entry.agentCatalogEntry.cloudSession === true,
+        } satisfies Omit<Parameters<typeof useNewSessionAvailabilityState>[0], 'machineAgents' | 'startsOnNewComputer'>;
         const hook = await renderHook(({ startsOnNewComputer }: { startsOnNewComputer: boolean }) => useNewSessionAvailabilityState({
             ...options, startsOnNewComputer, machineAgents: { ...machineAgents, refresh: async () => {} },
         }), { initialProps: { startsOnNewComputer: false } });
