@@ -14,6 +14,22 @@ import { buildPiRuntimeModelsSnapshot } from './models/catalog.js';
 import { buildPiRpcArgs } from './runtime/rpc/args.js';
 import { normalizePiThinkingLevel } from '../protocol/thinking.js';
 
+// Load the native test dependencies once during file collection so the first
+// parameterized case measures a Session and its request, with the modules ready.
+const [
+  { ModelRuntime },
+  { createAgentSession },
+  { SessionManager },
+  { SettingsManager },
+  { getSupportedThinkingLevels },
+] = await Promise.all([
+  import(/* @vite-ignore */ new URL('../../../../../node_modules/pi-coding-agent-180/dist/core/model-runtime.js', import.meta.url).href),
+  import(/* @vite-ignore */ new URL('../../../../../node_modules/pi-coding-agent-180/dist/core/sdk.js', import.meta.url).href) as Promise<Pick<typeof import('pi-coding-agent-180'), 'createAgentSession'>>,
+  import(/* @vite-ignore */ new URL('../../../../../node_modules/pi-coding-agent-180/dist/core/session-manager.js', import.meta.url).href) as Promise<Pick<typeof import('pi-coding-agent-180'), 'SessionManager'>>,
+  import(/* @vite-ignore */ new URL('../../../../../node_modules/pi-coding-agent-180/dist/core/settings-manager.js', import.meta.url).href) as Promise<Pick<typeof import('pi-coding-agent-180'), 'SettingsManager'>>,
+  import(/* @vite-ignore */ new URL('../../../../../node_modules/pi-ai-180/dist/models.js', import.meta.url).href) as Promise<Pick<typeof import('pi-ai-180'), 'getSupportedThinkingLevels'>>,
+]);
+
 // The models.json file is the native configuration boundary. Registration and
 // materialization use the real admitted plugin contribution.
 describe('Pi selected Provider binding', () => {
@@ -64,15 +80,6 @@ describe('Pi selected Provider binding', () => {
     const { relativePath, utf8 } = materialized.files[0]!;
     const modelsPath = join(dir, relativePath);
     await writeFile(modelsPath, utf8);
-    const { ModelRuntime } = await import(/* @vite-ignore */ new URL('../../../../../node_modules/pi-coding-agent-180/dist/core/model-runtime.js', import.meta.url).href);
-    const { createAgentSession }: Pick<typeof import('pi-coding-agent-180'), 'createAgentSession'> =
-      await import(/* @vite-ignore */ new URL('../../../../../node_modules/pi-coding-agent-180/dist/core/sdk.js', import.meta.url).href);
-    const { SessionManager }: Pick<typeof import('pi-coding-agent-180'), 'SessionManager'> =
-      await import(/* @vite-ignore */ new URL('../../../../../node_modules/pi-coding-agent-180/dist/core/session-manager.js', import.meta.url).href);
-    const { SettingsManager }: Pick<typeof import('pi-coding-agent-180'), 'SettingsManager'> =
-      await import(/* @vite-ignore */ new URL('../../../../../node_modules/pi-coding-agent-180/dist/core/settings-manager.js', import.meta.url).href);
-    const { getSupportedThinkingLevels }: typeof import('pi-ai-180') =
-      await import(/* @vite-ignore */ new URL('../../../../../node_modules/pi-ai-180/dist/models.js', import.meta.url).href);
     const runtime = await ModelRuntime.create({ modelsPath, authPath: join(dir, 'auth.json'), modelsStorePath: join(dir, 'models-cache.json'), refreshOnCreate: false });
     const nativeModel: Model<Api> | undefined = runtime.getModel('happier-provider', model.id);
     if (!nativeModel) throw new Error(runtime.getError() ?? 'Missing model in the native registry');
