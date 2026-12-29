@@ -86,6 +86,7 @@ export function createHomeClientCertificateSelection(input: Readonly<{
         const result = await read.catch(() => ({ status: 'failed' as const, ...unavailable }));
         if (read !== reading) return;
         const policyLocked = input.isLocked?.(origin) === true;
+        if (policyLocked) discard();
         if (result?.status === 'failed') {
             bindingReadFailure = update({
                 ...('binding' in result || snapshot.binding?.managed || policyLocked ? { binding: null } : {}),
@@ -130,6 +131,11 @@ export function createHomeClientCertificateSelection(input: Readonly<{
         trial.finish(result);
         cancelNativeTrial(trial.id, keepCandidate && previousId ? undefined : settled);
         if (!keepCandidate && previousId) cancelNativeTrial(previousId);
+    }
+
+    function discard(): void {
+        if (activeTrial) end(activeTrial, 'cancelled');
+        clearCandidate();
     }
 
     async function consumeChoice(trial: Trial, choice: NativeCertificateChoice, fromPassword: boolean): Promise<void> {
@@ -208,6 +214,7 @@ export function createHomeClientCertificateSelection(input: Readonly<{
                     const policyLocked = input.isLocked?.(origin) === true;
                     const binding = snapshot.binding;
                     const hidden = binding?.managed ? referenceChanged : policyLocked;
+                    if (policyLocked) discard();
                     update({ policyLocked, binding: hidden ? null : binding });
                     void refresh();
                 });
@@ -236,10 +243,7 @@ export function createHomeClientCertificateSelection(input: Readonly<{
             if (activeTrial) end(activeTrial, 'cancelled');
             else clearCandidate();
         },
-        discard() {
-            if (activeTrial) end(activeTrial, 'cancelled');
-            clearCandidate();
-        },
+        discard,
         async remove(removeSaved = input.removeSaved) {
             if (input.mode !== 'saved' || input.isLocked?.(origin) || snapshot.binding?.managed || snapshot.binding?.locked || snapshot.phase !== 'idle') return;
             if (!removeSaved) {

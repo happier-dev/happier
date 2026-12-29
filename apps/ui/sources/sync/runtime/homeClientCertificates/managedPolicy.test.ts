@@ -4,6 +4,8 @@ import type { HomeClientCertificateNative } from './types';
 
 const boundary = vi.hoisted(() => ({
     readManagedOrganizationPolicy: vi.fn(),
+    choose: vi.fn<HomeClientCertificateNative['choose']>(),
+    cancel: vi.fn<HomeClientCertificateNative['cancel']>(async () => {}),
     readBinding: vi.fn<HomeClientCertificateNative['readBinding']>(async () => null),
     removeBinding: vi.fn<HomeClientCertificateNative['removeBinding']>(),
     readManagedBinding: vi.fn(),
@@ -111,6 +113,77 @@ describe('managed phone Home certificate admission', () => {
             }
         },
     );
+
+    it.each(['staged', 'password', 'picker'] as const)('discards the %s trial when the Home certificate locks', async step => {
+        const { initializeMobileOrganizationPolicy, subscribeToHomeCertificatePolicy } = await import('@/sync/domains/organizationPolicy/organizationPolicy');
+        const { createHomeClientCertificateSelection } = await import('./selection');
+        const runtime = await import('./runtime');
+        const origin = new URL(home).origin;
+        const personal = { status: 'available', label: 'Personal', issuer: null, expiresAt: null, managed: false, locked: false } as const;
+        const unlocked = JSON.stringify({
+            ...JSON.parse(raw),
+            home: { url: home, locked: true, clientCertificate: { reference: 'home-grant', locked: false } },
+        });
+        boundary.readManagedOrganizationPolicy.mockResolvedValue(unlocked);
+        await initializeMobileOrganizationPolicy();
+        const policyChanged = boundary.addListener.mock.calls.find(([event]) => event === 'managedOrganizationPolicyChanged')?.[1];
+        const native = runtime.resolveHomeClientCertificateControlNative();
+        if (!policyChanged || !native) throw new Error('Expected native Home certificate controls and policy events');
+        async function publishPolicy(value: string) {
+            boundary.readManagedOrganizationPolicy.mockResolvedValue(value);
+            policyChanged!();
+            await initializeMobileOrganizationPolicy();
+        }
+
+        let attempts = 0;
+        const selection = createHomeClientCertificateSelection({
+            origin, native, mode: 'connect', nextAttemptId: () => String(++attempts),
+            isLocked: runtime.isManagedHomeClientCertificateLocked, observePolicy: subscribeToHomeCertificatePolicy,
+            readBinding: runtime.readHomeClientCertificateBinding,
+        });
+        const stop = selection.observe();
+        const chosen = { status: 'selected', binding: personal } as const;
+        let finishPicker: (() => void) | undefined;
+        boundary.choose.mockResolvedValue(chosen);
+        try {
+            await expect(selection.choose()).resolves.toBe('selected');
+            expect(selection.getSnapshot().candidate).toEqual(personal);
+
+            let pending: ReturnType<typeof selection.choose> | undefined;
+            if (step === 'password') {
+                boundary.choose.mockResolvedValueOnce({ status: 'password_required' });
+                pending = selection.choose();
+                await vi.waitFor(() => expect(selection.getSnapshot().phase).toBe('password_required'));
+            } else if (step === 'picker') {
+                boundary.choose.mockImplementationOnce(() => new Promise(resolve => { finishPicker = () => resolve(chosen); }));
+                pending = selection.choose();
+                expect(selection.getSnapshot().phase).toBe('choosing');
+            }
+
+            await publishPolicy(raw);
+            expect(selection.getSnapshot()).toMatchObject({
+                policyLocked: true, phase: 'idle', candidate: null, certificateAttempt: null,
+            });
+            expect(selection.takeCertificateAttempt()).toBeNull();
+            expect(boundary.cancel).toHaveBeenCalledWith(origin, '1');
+            if (pending) {
+                expect(boundary.cancel).toHaveBeenCalledWith(origin, '2');
+                await expect(pending).resolves.toBe('cancelled');
+            }
+            await expect(selection.choose()).resolves.toBe('failed');
+
+            await publishPolicy(unlocked);
+            finishPicker?.();
+            await Promise.resolve();
+            expect(selection.getSnapshot()).toMatchObject({ policyLocked: false, phase: 'idle', candidate: null });
+            await expect(selection.choose()).resolves.toBe('selected');
+            expect(selection.takeCertificateAttempt()).not.toBeNull();
+        } finally {
+            selection.discard();
+            stop();
+            boundary.choose.mockReset();
+        }
+    });
 
     it('updates the visible certificate lock on the native policy event before a grant is returned', async () => {
         const { act } = await import('react-test-renderer');
