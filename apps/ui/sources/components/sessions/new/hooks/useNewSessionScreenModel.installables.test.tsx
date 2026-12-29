@@ -520,7 +520,6 @@ vi.mock('@/sync/domains/profiles/profileCompatibility', async (importOriginal) =
     const actual = await importOriginal<any>();
     return {
         ...actual,
-        getProfileEnvironmentVariables: () => [],
         isProfileCompatibleWithAgent: (profile: any, agentId: string) =>
             profileCompatibilityState.isProfileCompatibleWithAgent(profile, agentId),
         isProfileCompatibleWithBackendTarget: (profile: any, target: any) =>
@@ -1032,7 +1031,14 @@ describe('useNewSessionScreenModel (installables)', () => {
         expect(model?.simpleProps?.agentType).toBe('opencode');
     });
 
-    it.each([null, 'opencode-preset'])('renders backend picker preflight models with Preset %s', async (profileId) => {
+    it.each([
+        { profileId: null, ordinaryOpenCodeInstalled: true },
+        { profileId: 'opencode-preset', ordinaryOpenCodeInstalled: true },
+        { profileId: 'opencode-preset', ordinaryOpenCodeInstalled: false },
+    ])('renders backend picker preflight models with Preset $profileId and ordinary install $ordinaryOpenCodeInstalled', async ({
+        profileId,
+        ordinaryOpenCodeInstalled,
+    }) => {
         if (profileId) {
             persistedDraft.selectedProfileId = profileId;
             settingsState.profiles = [{
@@ -1050,12 +1056,13 @@ describe('useNewSessionScreenModel (installables)', () => {
         }
         expect(homeState.targetServerId).not.toBe(homeState.activeServerId);
         settingsState.codexBackendMode = 'mcp';
-        settingsState.lastUsedAgent = 'claude';
-        persistedDraft.agentType = 'claude';
+        const agentType = ordinaryOpenCodeInstalled ? 'claude' : 'opencode';
+        settingsState.lastUsedAgent = agentType;
+        persistedDraft.agentType = agentType;
         enabledAgentIdsState.value = ['claude', 'opencode'];
         cliAvailabilityState.value = {
             timestamp: 1,
-            available: { claude: true, codex: false, opencode: true },
+            available: { claude: true, codex: false, opencode: ordinaryOpenCodeInstalled },
         };
         preflightModelOptionsByTargetKeyState.value = {
             [buildBuiltInBackendTargetKey('claude')]: [
@@ -1103,6 +1110,15 @@ describe('useNewSessionScreenModel (installables)', () => {
             .map((node) => node.props.children);
         expect(previewTexts).toContain('OpenCode Fast');
         expect(previewTexts).toContain('Lower latency coding model.');
+
+        if (!ordinaryOpenCodeInstalled) {
+            model = hook.getCurrent();
+            expect(model?.simpleProps?.selectedProfileId).toBe(profileId);
+            expect(model?.simpleProps?.agentType).toBe('opencode');
+            expect(model?.simpleProps?.canCreate).toBe(true);
+            expect(opencodeOption?.section?.id).toBeUndefined();
+            expect(opencodeOption?.statusAction).toBeUndefined();
+        }
     });
 
     it('threads ACP session mode options into the session-mode control when the backend exposes them', async () => {

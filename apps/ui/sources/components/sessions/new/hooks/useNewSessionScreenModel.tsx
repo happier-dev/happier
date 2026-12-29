@@ -1649,6 +1649,16 @@ export function useNewSessionScreenModel(input?: Readonly<{
     }, [acpCatalogReady, authoredProfileId, initialProfileAuthoringIntent.profileId, profileEnabledById,
         profileCatalogCurrent, profileMap, projectionCurrent, resolvedBackendEntries, selectedCrewId, selectedRoleId]);
     const selectedProfileId = authoredSelectedProfileId ?? projectPresetId;
+    const selectedProfile = React.useMemo(() => {
+        if (!selectedProfileId) {
+            return null;
+        }
+        if (profileMap.has(selectedProfileId)) {
+            const profile = profileMap.get(selectedProfileId)!;
+            return isProfileEnabled(profile, profileEnabledById) ? profile : null;
+        }
+        return null;
+    }, [profileEnabledById, selectedProfileId, profileMap]);
     const preset = React.useMemo(() => {
         if (!selectedProfileId) return undefined;
         const profile = readBuiltInSessionPreset(selectedProfileId) ?? launchProfiles.find(row => row.id === selectedProfileId);
@@ -2470,6 +2480,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         setBackendTarget,
         machines,
         allProfiles,
+        selectedProfile,
     });
     const refreshCliAvailabilityRef = useLatestRef(cliAvailability.refresh);
     const refreshCliAvailability = React.useCallback(() => {
@@ -3220,16 +3231,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const compatibleProfiles = React.useMemo(() => {
         return selectableProfiles.filter((profile) => isProfileCompatibleWithBackendTarget(profile, backendTarget));
     }, [selectableProfiles, backendTarget]);
-    const selectedProfile = React.useMemo(() => {
-        if (!selectedProfileId) {
-            return null;
-        }
-        if (profileMap.has(selectedProfileId)) {
-            const profile = profileMap.get(selectedProfileId)!;
-            return isProfileEnabled(profile, profileEnabledById) ? profile : null;
-        }
-        return null;
-    }, [profileEnabledById, selectedProfileId, profileMap]);
 
     const { chip: capabilitiesChip, skillSource: newSessionSkillSource } = useNewSessionCapabilitiesChip({
         draft: {
@@ -5341,7 +5342,13 @@ export function useNewSessionScreenModel(input?: Readonly<{
     // canonical state. Picker eligibility deliberately permits signed-out executables.
     const requiresLocalAgent = !cloudSelected || cloudUi?.readiness.kind === 'native';
     const composerMachineName = selectedMachineSentenceName ?? getMachineSentenceName(selectedMachine);
-    const startInstallsAgent = useStartInstallsAgent({ agent: requiresLocalAgent ? selectedCredentialMachineAgent ?? null : null,
+    const startsPresetProgram = selectedBackendEntry
+        ? getBackendEntryPlacementAvailability(selectedBackendEntry).hasPresetProgram === true : false;
+    // A connected account's refusal is independent of the program that will use that credential.
+    const selectedAccountRefused = selectedCredentialMachineAgent?.state === 'needsSignIn'
+        && selectedCredentialMachineAgent.signIn.connectedAccountFailure !== undefined;
+    const startMachineAgent = startsPresetProgram && !selectedAccountRefused ? null : selectedCredentialMachineAgent ?? null;
+    const startInstallsAgent = useStartInstallsAgent({ agent: requiresLocalAgent && !startsPresetProgram ? startMachineAgent : null,
         machine: selectedMachine ?? null, serverId: targetServerId, accountId: temporaryComputerTargetScope?.accountId ?? null });
     const requestComposerPicker = React.useCallback((kind: 'model' | 'folder') => {
         setComposerPickerRequest({ kind, key: randomUUID() });
@@ -5352,19 +5359,19 @@ export function useNewSessionScreenModel(input?: Readonly<{
             name => readySavedSecretEnvironmentNames.includes(name),
         ) === true;
     const agentStartBlock = React.useMemo(() => requiresLocalAgent && selectedMachineId ? resolveAgentSessionStartBlockLine({
-        agent: selectedCredentialMachineAgent ?? null, startInstallsAgent, hasPresetCredential,
+        agent: startMachineAgent, startInstallsAgent, hasPresetCredential,
         machineName: composerMachineName,
         onSetUp: targetServerId === null ? undefined : (agent) => showAgentSetupSheet({
             agent, serverId: targetServerId, machineId: selectedMachineId, machineName: composerMachineName, sessionCredential,
         }),
         connectedServicesRecoveryAction,
         placeRefusal: agentPlaceRefusal ? { text: agentPlaceRefusal, onChooseAgent: () => requestComposerPicker('model') } : null,
-    }) : null, [requiresLocalAgent, selectedMachineId, selectedCredentialMachineAgent, startInstallsAgent, hasPresetCredential,
+    }) : null, [requiresLocalAgent, selectedMachineId, startMachineAgent, startInstallsAgent, hasPresetCredential,
         composerMachineName, targetServerId, sessionCredential, connectedServicesRecoveryAction,
         agentPlaceRefusal, requestComposerPicker]);
     const agentLaunchBlockedReason = resolveAgentLaunchBlockedReasonForNewSession({
         backendTarget, selectedBackendEntry, projectionPhase: daemonMergedProjection.phase,
-        acpCatalog: acpCatalog?.catalog ?? null, agentLabel, selectedCredentialMachineAgent,
+        acpCatalog: acpCatalog?.catalog ?? null, agentLabel, selectedCredentialMachineAgent: startMachineAgent,
         machineAgentsStatus: machineAgents.status, machineAgentsFailure: machineAgents.failure,
         agentStartBlock: selectedMachineId ? agentStartBlock : undefined, startInstallsAgent,
         requiresLocalAgent,

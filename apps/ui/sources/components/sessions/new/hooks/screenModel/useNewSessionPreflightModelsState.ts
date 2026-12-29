@@ -395,10 +395,12 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
         preflightModelsKey ? findRetainedDynamicModelName(preflightModelsKey, modelId) : null
     ), [preflightModelsKey]);
 
+    const probeUsesPreset = Boolean(probeContextCapabilityParams?.profileId);
     const probe = React.useMemo(() => {
-        const availability = hasCurrentIdentity
-            ? readSessionAgentAvailabilityFailure(failure.errorCode ?? failure.failureCause?.code)
-            : null;
+        const failureCode = hasCurrentIdentity ? failure.errorCode ?? failure.failureCause?.code : undefined;
+        const availability = readSessionAgentAvailabilityFailure(failureCode);
+        // A Preset-scoped probe reports on the program it tried, independently of the ordinary installation.
+        const ordinaryProgramMissing = availability === 'notInstalled' && !probeUsesPreset;
         // With a picked account another computer than the chosen one may have answered.
         const listed = hasCurrentIdentity && connectedAccountSelected && params.selectedMachineId && (failure.errorCode || availability)
             ? resolvePickedAccountModelsMachineId(params.capabilityServerId, params.selectedMachineId) : params.selectedMachineId;
@@ -406,12 +408,14 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
         const startupReason = hasCurrentIdentity && failure.failureCause
             ? presentSessionStartupFailureCause(failure.failureCause.code, undefined, failure.failureCause)
             : null;
-        const refreshErrorMessage = availability === 'notInstalled' && listedOn && listed !== params.selectedMachineId
+        const refreshErrorMessage = ordinaryProgramMissing && listedOn && listed !== params.selectedMachineId
             ? t('settingsAgents.detailPage.notInstalledOnMachine', { machine: getMachineDisplayName(listedOn) ?? listedOn.id })
             : connectedAccountSelected && listedOn?.isShared && hasCurrentIdentity && failure.errorCode
             ? t('settingsProviders.errors.ownComputerNeededDescription')
-            : availability === 'notInstalled' && agentType
+            : ordinaryProgramMissing && agentType
             ? t('settingsAgents.detailPage.installTitle', { agent: resolveAgentCatalogTitle(agentType) })
+            : probeUsesPreset && availability === 'notInstalled' && failureCode
+            ? presentCapabilityInvokeFailure({ errorCode: failureCode, retryable: failure.retryable })
             : hasCurrentIdentity && failure.failureCause?.actionCause?.errorCode === 'plugin_managed_server_process_exited' && agentType
             ? startupReason ?? t('localServices.actions.failure.namedStartFailed', { service: resolveAgentCatalogTitle(agentType) })
             : startupReason ?? (hasCurrentIdentity && failure.errorCode
@@ -428,7 +432,7 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
             ...(refreshErrorMessage === undefined ? {} : { refreshErrorMessage }),
             ...(dynamicProbeEnabled && preflightModelsKey && enabled && !hostedCatalogUnlisted && canRefresh ? { onRefresh } : {}),
         };
-    }, [agentType, canRefresh, namesPending, retainedModelName, hasCurrentIdentity, probePhase, modelDiscoveryFailed, refreshedAt, spawnFailure, failure, dynamicProbeEnabled, preflightModelsKey, enabled, hostedCatalogUnlisted, onRefresh, teamCatalogSelected, connectedAccountSelected, params.capabilityServerId, params.selectedMachineId]);
+    }, [agentType, canRefresh, namesPending, retainedModelName, hasCurrentIdentity, probePhase, modelDiscoveryFailed, refreshedAt, spawnFailure, failure, dynamicProbeEnabled, preflightModelsKey, enabled, hostedCatalogUnlisted, onRefresh, probeUsesPreset, teamCatalogSelected, connectedAccountSelected, params.capabilityServerId, params.selectedMachineId]);
     const unavailableConfiguredDefaultModel = params.includeConfiguredDefaultModel && !modelDiscoveryFailed
         && configuredModel?.key === preflightModelsKey && configuredModel.observedAt === refreshedAt ? configuredModel.model : null;
     return { usesNativeCatalog: !teamCatalogSelected && !usesHostedCatalog, connectedAccountSelected, preflightModels: currentModels,

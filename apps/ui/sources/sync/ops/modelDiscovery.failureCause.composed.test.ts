@@ -73,7 +73,7 @@ describe('New Session inventory failure diagnostics', () => {
         } finally { await mounted.unmount(); }
     });
 
-    it('presents the missing native CLI guidance and reason from a model observation', async () => {
+    it.each([null, 'work-program'])('presents the missing native CLI reason with Preset %s', async (profileId) => {
         const missingCli = SessionRuntimeFailureCauseV1Schema.parse({
             phase: 'client_start', failureReason: 'unknown', code: SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING,
         });
@@ -83,13 +83,19 @@ describe('New Session inventory failure diagnostics', () => {
         const mounted = await renderHook(() => useNewSessionPreflightModelsState({
             backendTarget: { kind: 'backend', backendId: 'codex' }, selectedMachineId: 'machine-1',
             capabilityServerId: preflight.serverId, cwd: '/repo',
+            probeContext: profileId ? { capabilityParams: { profileId } } : null,
         }));
         try {
             await waitForHomeGovernance(async () => {
                 await flushHookEffects();
                 expect(mounted.getCurrent().probe).toMatchObject({ failed: true, failureCause: missingCli });
             });
-            expect(mounted.getCurrent().probe.refreshErrorMessage).toBe(t('settingsAgents.detailPage.installTitle', { agent: 'Codex' }));
+            const message = mounted.getCurrent().probe.refreshErrorMessage;
+            if (profileId) {
+                expect(message).toContain(SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING);
+            } else {
+                expect(message).toBe(t('settingsAgents.detailPage.installTitle', { agent: 'Codex' }));
+            }
         } finally { await mounted.unmount(); }
     });
 

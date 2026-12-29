@@ -6268,6 +6268,9 @@ describe('multi-Home Session creation composition', () => {
     });
 
     it('shows the missing program from your Preset at the failed Send and opens that Preset', async () => {
+        const { machineAgentInventoryStore } = await import('@/agents/machineAgents/machineAgentInventoryStore');
+        const { serverAccountScopedResourceKey } = await import('@/sync/domains/scope/serverAccountScope');
+        socketBoundary.uninstalledAgentId = 'codex';
         const { AgentInput } = await import('@/components/sessions/agentInput');
         const { NewSessionScreen } = await import('../NewSessionScreen');
         const { writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
@@ -6311,9 +6314,16 @@ describe('multi-Home Session creation composition', () => {
         </InjectedAuthProvider>);
         try {
             const send = 'new-session-composer-send';
-            await vi.waitFor(() => expect(screen.findHostByTestId(send)?.props.accessibilityState?.disabled).toBe(false));
+            await screen.pressByTestIdAsync('agent-input-agent-chip');
+            const inventoryKey = serverAccountScopedResourceKey(scope, 'machine-agents', 'machine-b');
+            await vi.waitFor(() => {
+                const codex = machineAgentInventoryStore.read(inventoryKey).agents.find(agent => agent.agentId === 'codex');
+                expect(codex).toMatchObject({ installed: false });
+                expect(screen.findHostByTestId(send)?.props.accessibilityState?.disabled).toBe(false);
+            });
             await screen.pressByTestIdAsync(send);
             await vi.waitFor(() => expect(sessionSpawnCalls()).toHaveLength(1));
+            expect(sessionSpawnCalls()[0]?.input).toMatchObject({ profileId: preset.id });
             const statusText = () => {
                 const status = screen.findHostByTestId('agent-input-connection-status-text');
                 return status ? screen.getTextContent(status) : '';

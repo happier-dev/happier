@@ -21,6 +21,8 @@ type BaseSelectionParams = Readonly<{
     machineAgentsStatus?: MachineAgentsSnapshot['status'];
     /** The chosen computer sleeps and wakes for this start: what it last reported counts, as it can't be asked now. */
     machineStartsOnSend?: boolean;
+    /** A Preset's program is chosen at launch. Ordinary installation cannot satisfy that choice. */
+    usesPresetProgram?: boolean;
 }>;
 
 /** Launch admission is separate from picker eligibility and retains unresolved draft intent. */
@@ -85,11 +87,11 @@ function resolveAgentUnavailabilityReasonForNewSession(
 ): Exclude<NewSessionProfileAvailabilityReason, 'no-supported-cli' | 'cli-not-detected:any' | 'agent-not-ready:any' | 'logged-out:any'> | null {
     const agent = params.machineAgentsById[params.agentId];
     if (params.machineAgentsStatus === 'offline') {
-        if (params.machineStartsOnSend && agent?.installed) return null;
+        if (params.machineStartsOnSend && (params.usesPresetProgram || agent?.installed)) return null;
         return params.machineStartsOnSend && agent?.state === 'notInstalled'
             ? `cli-not-detected:${params.agentId}` : `agent-not-ready:${params.agentId}`;
     }
-    if (isAgentExecutableSelectable(agent)) return null;
+    if (params.usesPresetProgram || isAgentExecutableSelectable(agent)) return null;
     if (!agent || agent.stale) return `agent-not-ready:${params.agentId}`;
     if (agent.state === 'needsSignIn') return `logged-out:${params.agentId}`;
     return agent.state === 'notInstalled' && !agent.installed
@@ -137,12 +139,17 @@ export function getSelectableBackendEntriesForNewSession(
 }
 
 export function resolveProfileAvailabilityForNewSession(
-    params: BaseSelectionParams & Readonly<{ candidateBackendEntries: ReadonlyArray<NewSessionSelectableBackendEntry> }>,
+    params: BaseSelectionParams & Readonly<{
+        candidateBackendEntries: ReadonlyArray<NewSessionSelectableBackendEntry>;
+        usesPresetProgramForEntry?: (entry: NewSessionSelectableBackendEntry) => boolean;
+    }>,
 ): { available: boolean; reason?: NewSessionProfileAvailabilityReason } {
     if (params.candidateBackendEntries.length === 0) return { available: false, reason: 'no-supported-cli' };
 
     const unavailabilityReasons = params.candidateBackendEntries.map((entry) =>
-        resolveBackendEntryUnavailabilityReasonForNewSession({ ...params, entry }),
+        resolveBackendEntryUnavailabilityReasonForNewSession({
+            ...params, entry, usesPresetProgram: params.usesPresetProgramForEntry?.(entry),
+        }),
     );
     if (unavailabilityReasons.some((reason) => reason === null)) return { available: true };
     if (unavailabilityReasons.length === 1) {

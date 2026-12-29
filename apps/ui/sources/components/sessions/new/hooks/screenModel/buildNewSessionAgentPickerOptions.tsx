@@ -234,7 +234,7 @@ export function buildNewSessionAgentPickerOptions(
             resolvePresentation: (entry) => {
                 const placement = params.getBackendEntryPlacementAvailability?.(entry);
                 const agent = params.getBackendEntryMachineAgent?.(entry) ?? null;
-                const group = params.getBackendEntryMachineAgent ? resolveMachineAgentRailGroup({
+                const group = params.getBackendEntryMachineAgent && !placement?.hasPresetProgram ? resolveMachineAgentRailGroup({
                     agent,
                     inventoryStatus: params.machineAgentsStatus,
                     selected: entry.backendTargetKey === params.selectedBackendTargetKey,
@@ -350,9 +350,11 @@ export function buildNewSessionAgentPickerOptions(
 }
 
 function resolveMachineAgentSetupOption(
-    params: Pick<BuildNewSessionAgentPickerOptionsParams, 'getBackendEntryMachineAgent' | 'getBackendEntryPlaceRefusal' | 'renderMachineAgentSetup' | 'isBackendEntrySelectable'>,
+    params: Pick<BuildNewSessionAgentPickerOptionsParams, 'getBackendEntryMachineAgent' | 'getBackendEntryPlaceRefusal' | 'getBackendEntryPlacementAvailability'
+        | 'renderMachineAgentSetup' | 'isBackendEntrySelectable'>,
     entry: ResolvedBackendCatalogEntry,
 ): MachineAgentSetupRow | null {
-    if (!params.renderMachineAgentSetup || params.isBackendEntrySelectable(entry) || params.getBackendEntryPlaceRefusal?.(entry)) return null;
+    if (!params.renderMachineAgentSetup || params.isBackendEntrySelectable(entry) || params.getBackendEntryPlaceRefusal?.(entry)
+        || params.getBackendEntryPlacementAvailability?.(entry).hasPresetProgram) return null;
     return resolveMachineAgentSetupRow(params.getBackendEntryMachineAgent?.(entry));
 }
