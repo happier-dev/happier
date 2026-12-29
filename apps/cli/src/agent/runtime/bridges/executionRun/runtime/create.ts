@@ -188,6 +188,8 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
     presetId?: string;
     presetInherited?: boolean;
     broughtPreset?: RestrictedStartLaunchProfileV1;
+    runtimeAccountId?: string;
+    actionRequestAttributionV1?: CreateCliExecutionRunBackendParams['actionRequestAttributionV1'];
     causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
     reviewVerification?: CreateCliExecutionRunBackendParams['reviewVerification'];
     permissionMode: string;
@@ -763,6 +765,8 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 scope: opts.scope,
                 nativeProcessOwner: opts.nativeProcessOwner,
                 readOwnTurnWorkAuthority: opts.readOwnTurnWorkAuthority,
+                runtimeAccountId: opts.runtimeAccountId,
+                ...(opts.actionRequestAttributionV1 ? { actionRequestAttributionV1: opts.actionRequestAttributionV1 } : {}),
                 ...(opts.machineId ? { machineId: opts.machineId } : {}),
                 runId: opts.runId,
                 ...(opts.controllerOccurrenceId ? { controllerOccurrenceId: opts.controllerOccurrenceId } : {}),
@@ -979,6 +983,8 @@ export function createExecutionRunRuntime(opts: Readonly<{
     presetId?: string;
     presetInherited?: boolean;
     broughtPreset?: RestrictedStartLaunchProfileV1;
+    runtimeAccountId?: string;
+    actionRequestAttributionV1?: CreateCliExecutionRunBackendParams['actionRequestAttributionV1'];
     causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
     reviewVerification?: CreateCliExecutionRunBackendParams['reviewVerification'];
     permissionMode: string;
@@ -1041,6 +1047,8 @@ export function createExecutionRunRuntime(opts: Readonly<{
             nativeSandbox: opts.nativeSandbox,
             nativeProcessOwner: opts.nativeProcessOwner,
             readOwnTurnWorkAuthority: opts.readOwnTurnWorkAuthority,
+            runtimeAccountId: opts.runtimeAccountId,
+            ...(opts.actionRequestAttributionV1 ? { actionRequestAttributionV1: opts.actionRequestAttributionV1 } : {}),
             ...(opts.functionTools ? { functionTools: opts.functionTools } : {}),
                 ...(opts.onToolNormalizationSource ? { onToolNormalizationSource: opts.onToolNormalizationSource } : {}),
             ...(opts.workflowActionContext ? { workflowActionContext: opts.workflowActionContext } : {}),

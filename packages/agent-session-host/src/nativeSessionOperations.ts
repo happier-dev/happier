@@ -532,6 +532,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             ...(source.discussionAddressing ? { discussionAddressing: source.discussionAddressing } : {}),
             ...(source.actionRequestAttributionV1 ? { actionRequestAttributionV1: source.actionRequestAttributionV1 } : {}),
             ...(source.causalPermissionAuthority ? { causalPermissionAuthority: source.causalPermissionAuthority } : {}),
+            ...(source.callerPermissionMode !== undefined ? { callerPermissionMode: source.callerPermissionMode } : {}),
         });
     };
     bindActiveTurnReaders?.(readActiveTurnAdmissionWitness, () => invariant.read().activeTurnId);
@@ -1043,9 +1044,14 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 }), ...(continuation ? { admittedAuthorityInputId: continuation.authorityInputId } : {}) };
                 admitLater(continuationTurnAuthority?.admitted);
             } else if (turnWithoutCause && isUnclaimedTurn(event.turnId)) {
-                void turnWithoutCause(event.turnId).then(own => {
-                    if (own && isUnclaimedTurn(event.turnId)) claimOwnTurn(event.turnId, own);
-                });
+                const own = turnWithoutCause(event.turnId, event);
+                if (own instanceof Promise) {
+                    void own.then(resolved => {
+                        if (resolved && isUnclaimedTurn(event.turnId)) claimOwnTurn(event.turnId, resolved);
+                    });
+                } else if (own) {
+                    claimOwnTurn(event.turnId, own);
+                }
             }
         }
         if (event.kind === 'turn-progress' && event.typedInTerminal && typedInTerminal && isUnclaimedTurn(event.turnId)) {

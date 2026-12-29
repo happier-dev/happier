@@ -7,13 +7,13 @@ import type { AgentSessionModelsSource, AgentSessionModesSource, AgentSessionRea
 import type {
     HostProviderInputOutcomeEvidence,
 } from './providerInputOutcome.js';
-import type { AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentSessionRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { SessionRollbackRpcParams, SessionRollbackRpcResult } from '@happier-dev/protocol';
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionSchemaV1';
 import type { ManagedSessionHookRequestV1, ManagedSessionHookResultV1 } from '@happier-dev/protocol/sessions/external/hookManagementV1';
 import type { SessionCloudTranscriptObservationResultV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import type { SessionUsageLimitRecoveryResumePromptModeV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
-import type { NativeRealtimeInputAdmissionV1 } from './runtimeTurnAdmissionWitness.js';
+import type { NativeRealtimeInputAdmissionV1, RuntimeTurnAdmissionInput } from './runtimeTurnAdmissionWitness.js';
 
 export type PluginRuntimePromptAcceptedHandler = (info: Readonly<{
     localIds?: readonly string[];
@@ -53,13 +53,14 @@ export type SelfStartedTurnLimit = (startedBy: ActionRequestAttributionV1 | unde
 /** Whose a turn is that no message started, and what it may start. Without a `person` it is the Session's own Account. */
 type TurnWithoutMessage = Readonly<{
     person?: ActionRequestAttributionV1;
-    agentStartCaller?: import('@happier-dev/protocol').AgentStartSessionCallerV1;
-    causalPermissionAuthority?: import('@happier-dev/protocol').SessionInputCausalPermissionAuthorityV1;
-}>;
+}> & Pick<RuntimeTurnAdmissionInput, 'agentStartCaller' | 'causalPermissionAuthority' | 'callerPermissionMode'>;
 /** Somebody typed it in the Agent's own terminal. */
 export type TurnTypedInTerminal = (turnId: string) => TurnWithoutMessage;
 /** The Agent began it without a cause the host knows. `null` can't be told, and such a turn gets nobody's rights. */
-export type TurnWithoutCause = (turnId: string) => Promise<TurnWithoutMessage | null>;
+export type TurnWithoutCause = (
+    turnId: string,
+    event: Extract<AgentSessionRuntimeEvent, { kind: 'turn-start' }>,
+) => TurnWithoutMessage | null | Promise<TurnWithoutMessage | null>;
 
 export type NativeSessionGoalOptions = Readonly<{
     status?: string;

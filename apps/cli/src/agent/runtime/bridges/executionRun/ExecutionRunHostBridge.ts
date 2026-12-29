@@ -327,6 +327,7 @@ type ExecutionRunRuntimeCreateOptions = Readonly<{
   /** First launch only: materialized before Run creation and retained only in this runtime closure. */
   secretReferenceEnvironment?: Readonly<Record<string, string>>;
   broughtPreset?: RunStartEnvironmentV1['launchProfile'];
+  actionRequestAttributionV1?: ExecutionRunManagerStartParams['actionRequestAttributionV1'];
   causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
   accountSettings?: Readonly<Record<string, unknown>> | null;
   connectedServices?: ConnectedServiceBindingsV2 | null;
@@ -2534,6 +2535,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       nativeProcessOwner,
       runId: opts.runId,
       readOwnTurnWorkAuthority,
+      runtimeAccountId: this.runtimeAccountId,
+      ...(opts.actionRequestAttributionV1 ? { actionRequestAttributionV1: opts.actionRequestAttributionV1 } : {}),
       ...(opts.runId ? { readApprovalProfileSelection: () => {
         const run = this.runs.get(opts.runId!);
         return { approvalProfileId: run?.approvalProfileId ?? null,

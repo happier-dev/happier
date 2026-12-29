@@ -119,6 +119,7 @@ export type RuntimeTurnPromptMeta = Readonly<{
   userMessageSeqs?: readonly number[];
   /** Exact immutable authority captured at terminal user-input admission. */
   causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
+  callerPermissionMode?: AgentInvocationTurnAdmissionWitness['callerPermissionMode'];
   /** Host-private admission facts, never projected into the Agent's send request. */
   agentStartCaller?: import('@happier-dev/protocol').AgentStartSessionCallerV1;
   /** The prompt host retains the input on this pre-effect refusal. */

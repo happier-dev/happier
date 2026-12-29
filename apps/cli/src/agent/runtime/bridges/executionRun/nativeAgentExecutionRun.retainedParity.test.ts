@@ -329,15 +329,32 @@ describe('native Session Run parity', () => {
             await host.waitForTurnCompletion?.();
         } finally { await host.dispose(); }
     });
-    it('retains each admitted requester privately through the resumed retained Run owner', async () => {
+    it('retains each admitted input requester and uses the Run starter when the Agent wakes itself', async () => {
         const boundary = createNativeSessionBoundary();
+        const starter = materializeActionRequestAttributionV1({ requestRef: 'starter-request',
+            requester: { serverId: 'home', accountId: 'guest-starter' }, persona: { serverId: 'home', sessionId: 'session-parent' }, origin: null });
+        const ceiling = { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' } as const;
+        type WakeEvent = Extract<AgentSessionRuntimeEvent, { kind: 'turn-start' | 'turn-complete' }>;
+        let publishWake: ((event: Omit<Extract<WakeEvent, { kind: 'turn-start' }>, 'sessionId' | 'sequence' | 'emittedAtMs'>
+            | Pick<Extract<WakeEvent, { kind: 'turn-complete' }>, 'kind' | 'turnId'>) => void) | undefined;
         let readWitness: (() => AgentInvocationTurnAdmissionWitness | null) | undefined;
-        const runtime: AgentRuntime = { sessions: { open: boundary.open } };
+        const runtime: AgentRuntime = { sessions: { async open(request) {
+            const agent = await boundary.open(request);
+            return { ...agent, watch(listener) {
+                let sequence = 0;
+                publishWake = event => listener({ ...event, sessionId: request.sessionId, sequence: ++sequence, emittedAtMs: Date.now() });
+                return agent.watch(event => {
+                    sequence = event.sequence;
+                    listener(event);
+                });
+            } };
+        } } };
         const host = createNativeAgentSessionInteractionHostRuntime({ runtime,
             lease: { pluginId: 'acme.cause', pluginVersion: '1.0.0', agentId: 'acme.cause/default',
                 localAgentId: 'default', occurrenceId: 'cause-fixture', isCurrent: () => true },
             options: { cwd: '/repo', runId: 'run-cause', scope: 'session_owned', backendId: 'acme.cause/default',
-                permissionMode: 'read_only', start: { intent: 'delegate', runClass: 'bounded', retentionPolicy: 'resumable' } },
+                permissionMode: 'yolo', actionRequestAttributionV1: starter, causalPermissionAuthority: ceiling,
+                start: { intent: 'delegate', runClass: 'bounded', retentionPolicy: 'resumable' } },
             sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false },
             createSessionContext: ({ services, signal, readActiveTurnAdmissionWitness }) => {
                 readWitness = readActiveTurnAdmissionWitness;
@@ -372,8 +389,74 @@ describe('native Session Run parity', () => {
             expect(readWitness?.()?.actionRequestAttributionV1).toEqual(autonomous);
             boundary.complete();
             await host.waitForTurnCompletion?.();
+
+            if (!publishWake) throw new Error('Agent event stream did not open');
+            publishWake({ kind: 'turn-start', startedBy: 'provider', turnId: 'background-task' });
+            expect(readWitness?.()).toMatchObject({
+                turnId: 'background-task', sourceInputId: null,
+                actionRequestAttributionV1: starter, causalPermissionAuthority: ceiling, callerPermissionMode: 'read-only',
+            });
+            publishWake({ kind: 'turn-complete', turnId: 'background-task' });
+            publishWake({ kind: 'turn-start', startedBy: 'provider', turnId: 'unverified-continuation',
+                causedByTurnId: 'background-task', continuationId: 'unknown-continuation' });
+            expect(readWitness?.()).toBeNull();
         } finally { delivery.dispose(); await host.dispose(); }
     });
+    it.each([
+        { start: 'unnamed', input: 'owner', allowed: true },
+        { start: 'owner', input: 'unnamed', allowed: true },
+        { start: 'unnamed', input: 'unknown', allowed: false },
+        { start: 'owner', input: 'visitor', allowed: false },
+    ] as const)('limits a continuation from $input on a Run started by $start', async ({ start, input, allowed }) => {
+        const boundary = createNativeSessionBoundary();
+        const owner = materializeActionRequestAttributionV1({ requestRef: 'owner-request',
+            requester: { serverId: 'home', accountId: 'owner' }, persona: { serverId: 'home', sessionId: 'session-parent' }, origin: null });
+        let publish: ((event: Pick<Extract<AgentSessionRuntimeEvent, { kind: 'turn-start' }>,
+            'kind' | 'startedBy' | 'turnId' | 'causedByTurnId' | 'continuationId'>
+            | Pick<Extract<AgentSessionRuntimeEvent, { kind: 'provider-continuation-registered' }>,
+                'kind' | 'continuationId' | 'parentTurnId' | 'parentToolCallId'>) => void) | undefined;
+        const runtime: AgentRuntime = { sessions: { async open(request) {
+            const agent = await boundary.open(request);
+            return { ...agent, runtimeCapabilities: { providerContinuations: { supported: true } }, watch(listener) {
+                let sequence = 0;
+                publish = event => listener({ ...event, sessionId: request.sessionId, sequence: ++sequence, emittedAtMs: Date.now() });
+                return agent.watch(event => listener({ ...event, sequence: ++sequence }));
+            } };
+        } } };
+        const source = input === 'owner' ? owner : input === 'unnamed' ? undefined
+            : materializeActionRequestAttributionV1({ ...owner, requester: null,
+                ...(input === 'visitor' ? { fromAnotherPerson: true } : {}) });
+        const options = { cwd: '/repo', runId: 'run-owner', scope: 'session_owned' as const, backendId: 'acme.cause/default',
+            permissionMode: 'read_only', runtimeAccountId: 'owner',
+            ...(start === 'owner' ? { actionRequestAttributionV1: owner } : {}),
+            start: { intent: 'delegate' as const, runClass: 'bounded' as const, retentionPolicy: 'resumable' as const } };
+        const host = createNativeAgentSessionInteractionHostRuntime({ runtime, options,
+            lease: { pluginId: 'acme.cause', pluginVersion: '1.0.0', agentId: 'acme.cause/default',
+                localAgentId: 'default', occurrenceId: 'owner-fixture', isCurrent: () => true },
+            sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false },
+            createSessionContext: ({ services, signal }) => createVoiceSessionContextLease({ services, signal, async dispose() {} }),
+        });
+        try {
+            await host.provisionRuntime({ resumeRuntimeId: 'registry-native-session' });
+            await host.deliverInput('run-owner', { text: 'Start a background task' },
+                { localId: 'owner-input', ...(source ? { actionRequestAttributionV1: source } : {}) });
+            const parentTurnId = boundary.inputs[0].delivery.turnId;
+            boundary.emit({ kind: 'tool-call', path: '/repo/file', toolCallId: 'task' });
+            if (!publish) throw new Error('Agent event stream did not open');
+            publish({ kind: 'provider-continuation-registered', continuationId: 'task', parentTurnId, parentToolCallId: 'task' });
+            boundary.complete();
+            await host.waitForTurnCompletion?.();
+            publish({ kind: 'turn-start', turnId: 'continuation', startedBy: 'provider', continuationId: 'task', causedByTurnId: parentTurnId });
+            const witness = host.readActiveTurnAdmissionWitness?.();
+            if (allowed) {
+                expect(witness).toMatchObject({ turnId: 'continuation', sourceInputId: null });
+                expect(witness?.actionRequestAttributionV1).toEqual(source);
+            } else {
+                expect(witness).toBeNull();
+            }
+        } finally { await host.dispose(); }
+    });
+
     it.each(['send', 'steer'] as const)('projects an attributed retained input only once through native %s', async action => {
         const boundary = createNativeSessionBoundary();
         const host = createVoiceSessionRuntimeThroughNativeFactory({ runtime: { sessions: { open: boundary.open } },

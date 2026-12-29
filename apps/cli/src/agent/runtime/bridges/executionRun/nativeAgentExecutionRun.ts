@@ -39,7 +39,7 @@ import {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createAcpToolIdentity } from '@happier-dev/agent-session-host/acpToolIdentity';
 import { projectBoundProviderKeyRefusal } from '@happier-dev/agent-session-host/nativeRuntimeDiagnostic';
-import { createNativeAgentRunConversation } from './nativeAgentRunConversation';
+import { bindNativeRunSelfStartedTurns, createNativeAgentRunConversation } from './nativeAgentRunConversation';
 import type { WorkStateService } from '@happier-dev/plugin-sdk/sessions/work-state';
 import { randomUUID } from 'node:crypto';
 import { callSessionMcpTool } from '@/cli/commands/toolsSessionMcp';
@@ -1467,7 +1467,8 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     function readActiveTurnAdmissionWitness(): AgentInvocationTurnAdmissionWitness | null {
         if (terminal || disposed) return null;
         const conversation = nativeRuntime?.kind === 'conversation' ? nativeRuntime.conversation : undefined;
-        const activeInputTurn = conversation ? conversation.readActiveTurnAdmissionWitness?.() : turnInteraction.read();
+        if (conversation) return conversation.readActiveTurnAdmissionWitness();
+        const activeInputTurn = turnInteraction.read();
         if (!activeInputTurn) return null;
         return {
             ...activeInputTurn,
@@ -1883,6 +1884,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             ...(steer ?? (admittedInputMeta?.actionRequestAttributionV1
                 ? { actionRequestAttributionV1: admittedInputMeta.actionRequestAttributionV1 } : {})),
             causalPermissionAuthority: authority.causalPermissionAuthority,
+            callerPermissionMode: normalizeExecutionRunPermissionMode(authority.effectiveCallerPermissionMode),
         }, { ...providerOptions, causalPermissionAuthority: authority.causalPermissionAuthority,
             permissionIntent: normalizeExecutionRunPermissionMode(authority.effectiveCallerPermissionMode) },
         steer ? 'steer' : 'newTurn');
@@ -2099,6 +2101,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                     });
                 } else {
                     opened.conversation = createNativeAgentRunConversation({
+                        authorityOptions: params.options,
                         runId, runtime: opened.runtime, signal, supportsSteer, providerBinding: request.providerBinding,
                         keepPartialTurnResult: () => keepsPartialExecutionRunResult(params.options),
                         ...(request.kind === 'resume' ? { providerConversationId: request.checkpointId } : {}),
@@ -2732,6 +2735,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                         ? { initialConfiguration: request.configuration }
                         : {}),
                 });
+                bindNativeRunSelfStartedTurns(operations, params.options);
                 // A successful native resume admitted this existing vendor id.
                 // Fresh sessions remain unknown until validated provider evidence.
                 resumedProviderSessionId = resumeSessionId ?? null;

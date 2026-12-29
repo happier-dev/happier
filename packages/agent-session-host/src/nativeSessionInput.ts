@@ -21,6 +21,7 @@ export type NativeInputCorrelation = Readonly<{
     userMessageSeq: number | null;
     userMessageSeqs?: readonly number[];
     causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
+    callerPermissionMode?: AgentInvocationTurnAdmissionWitness['callerPermissionMode'];
     authorityInputId?: string;
     admissionAbortController?: AbortController;
     agentStartCaller?: AgentStartSessionCallerV1;
@@ -125,6 +126,7 @@ export function createNativeAgentTurnAdmissionWitness(
         ...(causalPermissionAuthority
             ? { causalPermissionAuthority }
             : {}),
+        ...(correlation.callerPermissionMode !== undefined ? { callerPermissionMode: correlation.callerPermissionMode } : {}),
         ...(correlation.agentStartCaller ? {
             agentStartCaller: Object.freeze({ ...correlation.agentStartCaller }),
         } : {}),
@@ -174,6 +176,7 @@ export function resolveNativeInputCorrelation(
         ...(causalPermissionAuthority
             ? { causalPermissionAuthority }
             : {}),
+        ...(meta?.callerPermissionMode !== undefined ? { callerPermissionMode: meta.callerPermissionMode } : {}),
         ...(agentStartCaller ? { agentStartCaller: Object.freeze(agentStartCaller) } : {}),
     });
 }

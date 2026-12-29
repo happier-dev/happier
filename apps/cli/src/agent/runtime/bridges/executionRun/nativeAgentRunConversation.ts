@@ -10,10 +10,46 @@ import type {
     AgentSessionRuntime,
     AgentSessionSendResult,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import type { NativeSessionOperations } from '@happier-dev/agent-session-host/nativeSessionOperationTypes';
+import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 
+import { resolveExecutionRunInputAuthority } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
+import type { CreateCliExecutionRunBackendParams } from '@/agent/runtime/registry/engineRegistryTypes';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { logger } from '@/ui/logger';
+
+type RunAuthorityOptions = Pick<CreateCliExecutionRunBackendParams,
+    'actionRequestAttributionV1' | 'runtimeAccountId' | 'causalPermissionAuthority' | 'permissionMode' | 'start'>;
+
+export function bindNativeRunSelfStartedTurns(
+    operations: Pick<NativeSessionOperations, 'setSelfStartedTurnLimit'>,
+    options: RunAuthorityOptions,
+): void {
+    if (options.start?.intent === 'voice_agent') return;
+    const starter = options.actionRequestAttributionV1;
+    const authority = starter?.requester ? resolveExecutionRunInputAuthority({
+        permissionMode: options.permissionMode,
+        ...(options.causalPermissionAuthority ? { causalPermissionAuthority: options.causalPermissionAuthority } : {}),
+    }) : null;
+    const starterTurn = authority?.ok ? {
+        person: starter,
+        causalPermissionAuthority: authority.causalPermissionAuthority,
+        callerPermissionMode: executionRunPermissionIntentV1(authority.effectiveCallerPermissionMode),
+    } : null;
+    operations.setSelfStartedTurnLimit?.(startedBy => {
+        if (starter && (!starter.requester || starter.fromAnotherPerson)) return null;
+        if (startedBy && (!startedBy.requester || startedBy.fromAnotherPerson)) return null;
+        const requester = startedBy?.requester;
+        const owner = starter?.requester;
+        const named = starter ?? startedBy;
+        const sameRequester = requester && owner
+            ? requester.serverId === owner.serverId && requester.accountId === owner.accountId
+            : !named || (named.requester?.accountId === options.runtimeAccountId
+                && named.requester?.serverId === named.persona.serverId);
+        return sameRequester ? { person: startedBy } : null;
+    }, undefined, (_turnId, event) =>
+        event.startedBy === 'provider' && event.continuationId === undefined ? starterTurn : null);
+}
 
 export function createNativeAgentRunConversation(params: Readonly<{
     runId: string;
@@ -22,6 +58,7 @@ export function createNativeAgentRunConversation(params: Readonly<{
     signal: AbortSignal;
     runtime: AgentExecutionRunConversationRuntimeV1;
     supportsSteer?: boolean;
+    authorityOptions: RunAuthorityOptions;
     keepPartialTurnResult: () => boolean;
     publish(event: AgentExecutionRunConversationEventV1, runtimeEndedDuringTurn?: boolean): void;
 }>) {
@@ -95,6 +132,7 @@ export function createNativeAgentRunConversation(params: Readonly<{
             },
         },
     });
+    bindNativeRunSelfStartedTurns(operations, params.authorityOptions);
     operations.subscribeRuntimeEvents(event => {
         if (event.kind === 'turn-complete' || event.kind === 'turn-failed' || event.kind === 'turn-cancelled') return;
         const { sessionId: _sessionId, sequence: _sequence, ...evidence } = event;
@@ -104,12 +142,6 @@ export function createNativeAgentRunConversation(params: Readonly<{
             ? { ...evidence, diagnostic: refused.diagnostic } : evidence,
         evidence.kind === 'runtime-ended' && runtimeEndedDuringTurn);
     });
-    /** Null for another person without an Account. */
-    const senderOf = (from: ActionRequestAttributionV1 | undefined) => from?.fromAnotherPerson ? null : from?.requester?.accountId;
-    let lastSender: string | null | undefined;
-    // A Run works for one person. Input of anybody else leaves its self-started turns without anybody's rights.
-    operations.setSelfStartedTurnLimit?.(startedBy =>
-        senderOf(startedBy) === lastSender ? { person: startedBy } : null);
     operations.setOnPromptDeliveryOutcome(evidence => {
         if (!dispatch) return;
         const outcome = normalizeHostProviderInputOutcome(evidence);
@@ -129,7 +161,6 @@ export function createNativeAgentRunConversation(params: Readonly<{
             };
             const attempt: InputDispatch = { options: meta.localId ? { ...options, localInputId: meta.localId } : options };
             dispatch = attempt;
-            lastSender = senderOf(meta.actionRequestAttributionV1);
             try {
                 const promptMeta = {
                     ...meta,
