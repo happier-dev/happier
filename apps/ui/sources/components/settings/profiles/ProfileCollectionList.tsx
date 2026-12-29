@@ -116,9 +116,8 @@ export const ProfileCollectionRail = React.memo(function ProfileCollectionRail()
     React.useEffect(() => {
         selectionStore.updateScope({ scopeKey: selectionStore.getSnapshot().scopeKey,
             visibleOrderedKeys: visibleProfiles.map(profile => profile.id),
-            eligibleKeys: [...model.groups.favoriteProfiles, ...model.groups.customProfiles, ...model.groups.sharedProfiles]
-                .filter(profile => !profile.isBuiltIn).map(profile => profile.id) });
-    }, [model.groups, selectionStore, visibleProfiles]);
+            eligibleKeys: collection.deleteEligibleProfileIds });
+    }, [collection.deleteEligibleProfileIds, selectionStore, visibleProfiles]);
 
     return (
         <CollectionRowSelectionScope store={selectionStore}>
@@ -207,7 +206,7 @@ export const ProfileCollectionRail = React.memo(function ProfileCollectionRail()
                         const context = profileRailContext(model.describeProfile(profile), model.strings.anyAgentLabel);
                         return (
                             <ProfileRailRow
-                                store={selectionStore}
+                                store={collection.deleteEligibleProfileIds.has(profile.id) ? selectionStore : undefined}
                                 profile={profile}
                                 onCopy={copy}
                                 rowRole="catalogRow"
@@ -244,11 +243,11 @@ export const ProfileCollectionRail = React.memo(function ProfileCollectionRail()
 });
 
 function ProfileRailRow({ store, profile, onCopy, ...props }: React.ComponentProps<typeof Item> & Readonly<{
-    store: ListMultiSelectionStore;
+    store?: ListMultiSelectionStore;
     profile: AIBackendProfile;
     onCopy?: (anchor: PopoverAnchor | undefined, onRefusal: (refusal: LaunchProfileSaveRefusal) => void) => void;
 }>) {
-    const selection = useCollectionRowSelection(profile.isBuiltIn ? undefined : store, profile.id);
+    const selection = useCollectionRowSelection(store, profile.id);
     const [refusal, setRefusal] = React.useState<LaunchProfileSaveRefusal>();
     const copy = selection.isSelectionMode ? undefined : onCopy;
     return <><Item {...props}
@@ -265,7 +264,7 @@ function ProfileRailRow({ store, profile, onCopy, ...props }: React.ComponentPro
         selected={selection.isSelectionMode ? selection.isSelected : props.selected}
         {...(selection.isSelectionMode ? { leftElement: <ListSelectionMark selected={selection.isSelected} /> } : {})}
         onPress={event => { if (!selection.selectOnPress(event)) props.onPress?.(event); }}
-        {...(!profile.isBuiltIn ? { onLongPress: selection.onLongPress, pressableRef: selection.pressableRef,
+        {...(store ? { onLongPress: selection.onLongPress, pressableRef: selection.pressableRef,
             onFocus: selection.onFocus, onKeyDown: selection.onKeyDown,
             accessibilityRole: selection.isSelectionMode ? 'checkbox' as const : 'button' as const,
             accessibilityChecked: selection.isSelectionMode ? selection.isSelected : undefined } : {})} />

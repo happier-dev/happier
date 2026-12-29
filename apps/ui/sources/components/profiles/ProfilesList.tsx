@@ -52,7 +52,7 @@ export interface ProfilesListProps {
     footer?: React.ReactNode;
     groupByOwner?: boolean;
     /** Settings administration binds its rows to the shared selection owner; pickers remain single-choice. */
-    selection?: Readonly<{ multiple: Readonly<{ store: ListMultiSelectionStore }> }>;
+    selection?: Readonly<{ multiple: Readonly<{ store: ListMultiSelectionStore; eligibleKeys: ReadonlySet<string> }> }>;
 
     includeDefaultEnvironmentRow?: boolean;
     includeAddProfileRow?: boolean;
@@ -152,7 +152,7 @@ function ProfileRowGlyph(props: Readonly<{ name: React.ComponentProps<typeof Ico
 
 const ProfileRow = React.memo(function ProfileRow(props: ProfileRowProps) {
     const theme = useUnistyles().theme;
-    const selection = useCollectionRowSelection(props.profile.isBuiltIn ? undefined : props.selectionStore, props.profile.id);
+    const selection = useCollectionRowSelection(props.selectionStore, props.profile.id);
 
     const subtitle = React.useMemo(() => {
         if (!props.showMobileBadge) return props.subtitleText;
@@ -209,7 +209,7 @@ const ProfileRow = React.memo(function ProfileRow(props: ProfileRowProps) {
             selected={selection.isSelectionMode ? selection.isSelected : props.isSelected}
             disabled={props.isDisabled}
             onPress={onPress}
-            {...(props.selectionStore && !props.profile.isBuiltIn ? { onLongPress: selection.onLongPress, pressableRef: selection.pressableRef,
+            {...(props.selectionStore ? { onLongPress: selection.onLongPress, pressableRef: selection.pressableRef,
                 onFocus: selection.onFocus, onKeyDown: selection.onKeyDown,
                 accessibilityRole: selection.isSelectionMode ? 'checkbox' as const : 'button' as const,
                 accessibilityChecked: selection.isSelectionMode ? selection.isSelected : undefined } : {})}
@@ -245,18 +245,17 @@ export function ProfilesList(props: ProfilesListProps) {
     const ignoreRowPressRef = React.useRef(false);
     const selectedIndicatorColor = rt.themeName === 'dark' ? theme.colors.text.primary : theme.colors.button.primary.background;
     const isMobile = !useWindowWidthAtLeast(580);
-    const selectionStore = props.selection?.multiple.store;
+    const { store: selectionStore, eligibleKeys } = props.selection?.multiple ?? {};
     const owner = usePresetOwnerGroups(groups, props.groupByOwner === true);
     React.useEffect(() => {
-        if (!selectionStore) return;
-        const rows = [...groups.favoriteProfiles, ...groups.customProfiles, ...groups.sharedProfiles, ...groups.builtInProfiles];
+        if (!selectionStore || !eligibleKeys) return;
         const saved = props.groupByOwner ? owner.visibleGroups.flatMap(group => group.items) : [...groups.customProfiles, ...groups.sharedProfiles];
         // A range follows this order, so it is the one the rows are drawn in.
         const shown = owner.owner ? saved : [...groups.favoriteProfiles, ...saved, ...groups.builtInProfiles];
         selectionStore.updateScope({ scopeKey: selectionStore.getSnapshot().scopeKey,
             visibleOrderedKeys: shown.map(profile => profile.id),
-            eligibleKeys: rows.filter(profile => !profile.isBuiltIn).map(profile => profile.id) });
-    }, [selectionStore, groups, owner.owner, owner.visibleGroups, props.groupByOwner]);
+            eligibleKeys });
+    }, [selectionStore, eligibleKeys, groups, owner.owner, owner.visibleGroups, props.groupByOwner]);
 
     const isDefaultEnvironmentFavorite = groups.favoriteIds.has('');
     // A picker selects one choice; a page lists them, so it draws no selection.
@@ -425,7 +424,7 @@ export function ProfilesList(props: ProfilesListProps) {
         return (
             <ProfileRow
                 key={profile.id}
-                selectionStore={selectionStore}
+                selectionStore={eligibleKeys?.has(profile.id) ? selectionStore : undefined}
                 testID={`profiles-list-row:${profile.id}`}
                 profile={profile}
                 backendEntries={resolvedBackendEntries}
@@ -497,7 +496,7 @@ export function ProfilesList(props: ProfilesListProps) {
                         return (
                             <ProfileRow
                                 key={profile.id}
-                                selectionStore={selectionStore}
+                                selectionStore={eligibleKeys?.has(profile.id) ? selectionStore : undefined}
                                 testID={`profiles-list-row:${profile.id}`}
                                 profile={profile}
                                 backendEntries={resolvedBackendEntries}
@@ -596,7 +595,7 @@ export function ProfilesList(props: ProfilesListProps) {
                     return (
                         <ProfileRow
                             key={profile.id}
-                            selectionStore={selectionStore}
+                            selectionStore={eligibleKeys?.has(profile.id) ? selectionStore : undefined}
                             testID={`profiles-list-row:${profile.id}`}
                             profile={profile}
                             backendEntries={resolvedBackendEntries}

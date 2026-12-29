@@ -296,7 +296,7 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
     const storedArtifact = useProfileCatalogSelection(profile.artifactId ? accountScope : null,
         snapshot => profile.artifactId ? snapshot?.artifactsById.get(profile.artifactId) : undefined);
     const storedOwner = storedArtifact?.owner;
-    const { canEdit, canManage, canShare } = readArtifactAccessCapabilities(storedArtifact);
+    const { canEdit, canShare } = readArtifactAccessCapabilities(storedArtifact);
     const viewOnly = !isDraft && !removed && !canEdit;
     const offline = useSavedPresetOffline(isDraft ? null : accountScope);
     // The authoring owner opens the ordinary New Session draft with this Preset chosen, docked or full page, and shows any refusal.
@@ -587,7 +587,7 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
                 testID: 'settings.profiles.detail.share',
                 onSelect: share,
             }] : []),
-            ...(!builtIn && canManage ? [{
+            ...(collection.deleteEligibleProfileIds.has(profile.id) ? [{
                 id: 'delete',
                 title: t('profiles.actions.deleteProfile'),
                 testID: 'settings.profiles.detail.delete',
@@ -596,7 +596,7 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
                 },
             }] : []),
         ];
-    }, [accountScope, builtIn, canManage, canShare, collection, discardEditorDraft, isDraft, leaveTo, legacy, migrationStatus, profile, router, share, storedArtifact, viewOnly]);
+    }, [accountScope, builtIn, canShare, collection, discardEditorDraft, isDraft, leaveTo, legacy, migrationStatus, profile, router, share, storedArtifact, viewOnly]);
 
     if (migrationView && legacy) {
         const conflict = migrationView === 'conflict'

@@ -97,7 +97,7 @@ const ProfileCollectionPage = React.memo(function ProfileCollectionPage(props: R
         <CollectionRowSelectionScope store={selectionStore}>
         <View style={{ flex: 1, minHeight: 0 }}>
         <ProfilesList
-            selection={{ multiple: { store: selectionStore } }}
+            selection={{ multiple: { store: selectionStore, eligibleKeys: collection.deleteEligibleProfileIds } }}
             footer={selection.count > 0 ? <View style={{ height: SELECTION_ACTION_BAR_RESERVE_PX }} /> : null}
             presentation="page"
             groupByOwner

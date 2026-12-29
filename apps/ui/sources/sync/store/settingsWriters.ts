@@ -18,6 +18,7 @@ import { captureConversationLanguagePreferenceOwner } from '@/voice/settings/lan
 import { isLaunchProfileV2, type AiLaunchProfile, type AiLaunchProfileSourceV1 } from '@happier-dev/protocol/profiles/read';
 import { getProfileCatalogSnapshot } from './settings/profileCatalogSnapshot';
 import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import type { ArtifactSharingResourceV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import type { ProfileLegacyCloneSourceV1, ProfileRecordV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
@@ -274,6 +275,17 @@ export function useProfileFavoriteIdsMutable(): [Settings['favoriteProfiles'],
 
 type ReviewedProfileDeletion = number | Pick<AiLaunchProfileSourceV1, 'profileRecordRevision' | 'artifactId' | 'revision'>;
 
+/** Team Presets are deleted at the Artifact. Personal Presets remove this Account's reviewed row. */
+export function readReviewedProfileRemovalInput(profileId: string, reviewed: ReviewedProfileDeletion | undefined,
+    artifact: Pick<ArtifactSharingResourceV1, 'artifactId' | 'owner'> | undefined) {
+  const source = typeof reviewed === 'object' ? reviewed : undefined;
+  if (artifact?.owner?.kind === 'team') {
+    return source?.revision && { id: profileId, artifactId: artifact.artifactId, expectedArtifactRevision: source.revision };
+  }
+  const expectedRevision = typeof reviewed === 'number' ? reviewed : source?.profileRecordRevision;
+  return expectedRevision === undefined ? undefined : { id: profileId, expectedRevision };
+}
+
 export function useDeleteAiLaunchProfile(options?: ProfileActionExecutionOptions): (profileId: string, reviewed?: ReviewedProfileDeletion,
   operation?: Pick<UiActionOperation, 'confirmed'>) => Promise<ProfileRemovalResult> {
   const focusedScope = useAccountSettingsScope();
@@ -282,10 +294,7 @@ export function useDeleteAiLaunchProfile(options?: ProfileActionExecutionOptions
   return React.useCallback(async (profileId: string, reviewed?: ReviewedProfileDeletion, operation?: Pick<UiActionOperation, 'confirmed'>) => {
     const source = typeof reviewed === 'object' ? reviewed : undefined;
     const artifact = source?.artifactId ? getProfileCatalogSnapshot(scope)?.artifactsById.get(source.artifactId) : undefined;
-    const expectedRevision = typeof reviewed === 'number' ? reviewed : source?.profileRecordRevision;
-    const input = artifact?.owner?.kind === 'team'
-      ? source?.revision && { id: profileId, artifactId: artifact.artifactId, expectedArtifactRevision: source.revision }
-      : expectedRevision === undefined ? undefined : { id: profileId, expectedRevision };
+    const input = readReviewedProfileRemovalInput(profileId, reviewed, artifact);
     if (!input) throw new Error('profile_review_unavailable');
     const result = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.delete'].parse(
       await execute({ actionId: 'launch_profiles.delete', input }, operation));
