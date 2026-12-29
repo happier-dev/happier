@@ -1,4 +1,4 @@
-import type { SessionBackgroundProgramV1 } from '@happier-dev/protocol/local/services/inventory/v1';
+import type { SessionBackgroundProgramPortV1, SessionBackgroundProgramV1 } from '@happier-dev/protocol/local/services/inventory/v1';
 
 import type { LocalServiceBackgroundProgram } from '@/sync/domains/local/services/inventory/store';
 import { inventoryIdFromTarget, type ServiceRow } from '@/sync/domains/local/services/serviceRow';
@@ -6,17 +6,21 @@ import { inventoryIdFromTarget, type ServiceRow } from '@/sync/domains/local/ser
 import { isLocalServiceSupervisorControlled } from './localServiceEntryActions';
 import type { SessionRunningProgramItem, SessionRunningProgramPreview } from './SessionRunningProgramsPill';
 
-export function readBackgroundProgramRestartTarget(program: SessionBackgroundProgramV1) {
+type PresentedBackgroundProgram = Pick<LocalServiceBackgroundProgram, 'id' | 'sessionId' | 'status' | 'label'>
+    & Partial<Pick<LocalServiceBackgroundProgram, 'command' | 'pid' | 'uptimeMs' | 'uptimeStartedAt' | 'terminalId' | 'restartTerminalKey'>>
+    & { ports: readonly Pick<SessionBackgroundProgramPortV1, 'inventoryId' | 'port'>[] };
+
+export function readBackgroundProgramRestartTarget(program: Pick<SessionBackgroundProgramV1, 'sessionId' | 'terminalId' | 'restartTerminalKey'>) {
     const { sessionId, terminalId, restartTerminalKey } = program;
     if (!terminalId || !restartTerminalKey) return undefined;
     return { sessionId, terminalId, terminalKey: restartTerminalKey };
 }
 
-export function backgroundProgramStopTarget(program: SessionBackgroundProgramV1) {
+export function backgroundProgramStopTarget(program: Pick<SessionBackgroundProgramV1, 'id' | 'sessionId'>) {
     return { kind: 'background_program' as const, id: program.id, sessionId: program.sessionId };
 }
 
-export function toBackgroundProgramItem(program: LocalServiceBackgroundProgram): SessionRunningProgramItem {
+export function toBackgroundProgramItem(program: PresentedBackgroundProgram): SessionRunningProgramItem {
     return {
         id: program.id,
         name: program.label,
@@ -36,25 +40,25 @@ export function readProgramPreview(row: ServiceRow): SessionRunningProgramPrevie
 }
 
 /** `rows` folds each program into one. Every matched row shares its program's previews and lifecycle lead. */
-export function projectBackgroundProgramOccurrences(
-    programs: readonly LocalServiceBackgroundProgram[],
+export function projectBackgroundProgramOccurrences<Program extends PresentedBackgroundProgram>(
+    programs: readonly Program[],
     rows: readonly ServiceRow[],
 ) {
     const byRowId = new Map<string, {
-        program: LocalServiceBackgroundProgram;
+        program: Program;
         supervised: boolean;
         lead: boolean;
         previews: readonly SessionRunningProgramPreview[];
     }>();
     if (programs.length === 0) return { rows, byRowId, unmatched: programs };
-    const byInventoryId = new Map<string, LocalServiceBackgroundProgram>();
+    const byInventoryId = new Map<string, Program>();
     for (const program of programs) {
         for (const binding of program.ports) {
             if (binding.inventoryId) byInventoryId.set(binding.inventoryId, program);
         }
     }
 
-    const programsByRowId = new Map<string, LocalServiceBackgroundProgram>();
+    const programsByRowId = new Map<string, Program>();
     const representatives = new Map<string, { row: ServiceRow; supervised: boolean; previews: SessionRunningProgramPreview[] }>();
     for (const row of rows) {
         if (row.internal) continue;

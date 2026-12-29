@@ -105,12 +105,13 @@ there leaves it running. In the tab that started it, **Close** and **Restart** s
 first. When the computer has restarted, that tab offers **Open** instead of starting the script
 again by itself.
 
-In 0.3 development builds with Local services enabled, the computer's owner can open the
-running-programs pill in the Session header to see programs from that Session's terminals,
+In 0.3 development builds with Local services enabled, the computer's owner and guests
+running their own Session on a shared computer can open the running-programs pill in the
+Session header to see programs from that Session's terminals,
 including workers without a listening port. **Stop** acts on one program and **Stop all**
 tries each running program. The panel shows which program needs attention if a stop fails.
-Guests in the shared Session can choose **Open preview** for supported HTTP services and see a
-notice when other programs are running.
+Guests viewing someone else's shared Session can choose **Open preview** for supported HTTP
+services and see a notice when other programs are running.
 
 In 0.3 development builds, **Machine > Local Services** shows the Session name for a
 program when that Session is visible to you on the same Home. The name stays on the
@@ -118,7 +119,8 @@ service row and its detail when the program starts listening. **Restart** is ava
 for a worker the computer's owner started from a recorded launch.
 
 If the terminal's own process is listening on a port, stopping it can close
-the terminal. **Stop all** shows the affected terminals in one confirmation.
+the terminal. The computer's owner sees the affected terminals in one confirmation when
+using **Stop all**.
 
 **Restart** is available when the terminal has a recorded launch command. It runs that command
 again in the same session terminal with the original working directory and environment. To restart

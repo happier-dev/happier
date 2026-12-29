@@ -167,6 +167,7 @@ import { ActionOperationCancelV1ResponseSchema, ActionOperationSnapshotV1Schema 
 import { ActionOperationAddressV1Schema } from '@happier-dev/protocol/actions/specs/actionOperations';
 import { createProjectServiceRelocationRoute } from '@/daemon/local/services/actions/projectServiceRelocationRoute';
 import { createLocalServicesDaemonRuntimeActionExecutor } from '@/daemon/local/services/actions/runtimeActionExecutor';
+import type { LocalServiceInventoryRegistry } from '@/daemon/local/services/inventory/registry';
 import { createLocalServicesDaemonFeatureGate } from '@/daemon/local/services/featureGate';
 import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
@@ -209,6 +210,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
   cliPolicy?: Readonly<{ authentication: 'account' | 'terminal'; askWithUiWaiver?: boolean; hostOnlyAsk?: 'waived' | 'unavailable';
     requireMoveChild?: true; approvalDecisionActorAccountId?: string; machineCustodianAccountId?: string; machineRole?: 'manage' | 'use';
     machineUnshared?: true;
+    captureLocalServiceInventory?: (inventory: LocalServiceInventoryRegistry) => void;
     deploymentRuntimeMachine?: true; waiveDeploymentChild?: true; additionalActionIds?: readonly ActionId[];
     acceptedProjectSetup?: true;
     /** The guest's Account is encrypted: this computer has their sign-in without their key, and their App sends what the request needs. */
@@ -570,7 +572,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       : workflowAction || cliPolicy?.stopPolicy === 'before' ? { workflows: { enabled: true }, automations: { enabled: true } }
       : deploymentAction ? { deployments: { enabled: true } }
       : serviceAction ? { localServices: { enabled: true,
-      inventory: { enabled: true }, launcher: { enabled: true }, actions: { enabled: true }, managed: { enabled: true }, preview: { enabled: true } },
+      inventory: { enabled: true }, launcher: { enabled: true }, actions: { enabled: true, terminate: { enabled: true } }, managed: { enabled: true }, preview: { enabled: true } },
       browser: { enabled: true, viewTargets: { enabled: true } } } : {},
       capabilities: { serverIdentity: { serverIdentityId: homeId } } });
   });
@@ -1519,6 +1521,10 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     api, connectedServicesMaterializationBaseDir: join(directory, 'connected-services'),
     ...(connectedAccountPurposeBindingRuntime ? { sessionConnectedAccountProcessRuntime: connectedAccountPurposeBindingRuntime } : {}),
     ...(serviceAction ? { runtimeActionExecute } : {}),
+    ...(cliPolicy?.captureLocalServiceInventory ? { onLocalServicesSummaryReady: (source: object) => {
+      if (!('inventoryRegistry' in source)) throw new Error('Local Service inventory is unavailable');
+      cliPolicy.captureLocalServiceInventory?.(source.inventoryRegistry as LocalServiceInventoryRegistry);
+    } } : {}),
     ...(serviceAction || runLookup ? { resolveServerFeaturesSnapshot: () => features } : {}),
     ...(actionId === 'projects.service.relocate' || returnFixture ? { resolveWorkspaceSyncHandoffAdapter: () => workerWorkspaceSync?.handoffAdapter ?? null } : {}),
     daemonSessionMutationCustody: { stageTranscriptEvent: async () => { throw new Error('Unexpected Session event'); },

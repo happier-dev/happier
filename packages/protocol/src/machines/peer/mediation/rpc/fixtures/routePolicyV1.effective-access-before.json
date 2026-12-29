@@ -277,7 +277,7 @@
   ["daemon.localServices.actions.forget","use"],
   ["daemon.localServices.actions.stopManaged","use"],
   ["daemon.localServices.actions.restartManaged","use"],
-  ["daemon.localServices.actions.terminateDetected","manage"],
+  ["daemon.localServices.actions.terminateDetected","use"],
   ["daemon.workspaceSync.materializeForOpen","custodian_only"],
   ["daemon.machineAccessLoss","custodian_only"],
   ["daemon.localServices.preview.admission","use"],

@@ -1065,7 +1065,6 @@ describe('MachineRpcRoutePolicyV1', () => {
   it('requires Manage for Machine execution and control without upgrading Project execution or private Account access', async () => {
     const { resolveMachineRpcRoutePolicy } = await import('./routePolicyV1');
     for (const method of [RPC_METHODS.BASH, 'machines.command.run', RPC_METHODS.MACHINES_SERVICE_EXEC, RPC_METHODS.MACHINES_SERVICE_CONTROL,
-      RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_TERMINATE_DETECTED,
       RPC_METHODS.MACHINES_REBOOT, RPC_METHODS.MACHINE_ADMIN_ACCESS_SET, RPC_METHODS.MACHINES_REACHABILITY_CONFIGURE,
       RPC_METHODS.MACHINES_GUARD_ACTIVITY_UNDO, RPC_METHODS.MACHINES_GUARD_SESSION_CEILING_SET,
       RPC_METHODS.MACHINES_RESOURCES_POLICY_SET, 'machines.setup.plan', 'machines.setup.apply', 'machines.setup.remove',
@@ -1075,7 +1074,7 @@ describe('MachineRpcRoutePolicyV1', () => {
     for (const method of [RPC_METHODS.DAEMON_PROJECTS_SCRIPT_RUN, RPC_METHODS.DAEMON_PROJECTS_COMPUTE_EXEC,
       RPC_METHODS.DAEMON_TERMINAL_ENSURE,
       RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_OPEN_PREVIEW, RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_FORGET,
-      RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_COPY_URL]) {
+      RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_COPY_URL, RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_TERMINATE_DETECTED]) {
       expect(resolveMachineRpcRoutePolicy(method), method).toMatchObject({ sharedMachineAccess: 'use' });
     }
     for (const method of [RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE]) {

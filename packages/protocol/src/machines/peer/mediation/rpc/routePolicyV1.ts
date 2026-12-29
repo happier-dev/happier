@@ -725,7 +725,7 @@ export const MACHINE_RPC_ROUTE_POLICIES = Object.freeze([
   actionSpecServerRequired(LOCAL_SERVICE_CONTROL_ACTION_RPC_METHODS["localServices.actions.restartManaged"], 'auth',
     'Local service control requires its admitted Action and exact Machine authority before the daemon-local service owner accepts the effect.', "localServices.actions.restartManaged", 'use', undefined, true),
   actionSpecServerRequired(LOCAL_SERVICE_CONTROL_ACTION_RPC_METHODS["localServices.actions.terminateDetected"], 'auth',
-    'Local service control requires its admitted Action and exact Machine authority before the daemon-local service owner accepts the effect.', "localServices.actions.terminateDetected", 'manage')
+    'Local service control requires its admitted Action and exact Machine authority before the daemon-local service owner accepts the effect.', "localServices.actions.terminateDetected", 'use')
 ],
   actionSpecServerRequired(RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN, 'auth', 'Source-host materialization is the same admitted Project Open effect under the incumbent Sync controller custody; target acceptance remains at Open.', 'projects.open', 'custodian_only', undefined, true) satisfies MachineRpcRoutePolicyV1,
   serverRequired(RPC_METHODS.DAEMON_MACHINE_ACCESS_LOSS, 'auth', 'Machine access-loss cleanup is a server-origin notification to the current custodian installation; the body subject is never caller authority and this method has no direct or peer route.', 'custodian_only'),

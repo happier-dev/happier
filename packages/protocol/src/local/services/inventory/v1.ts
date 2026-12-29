@@ -310,6 +310,12 @@ export const LocalServiceSessionProgramSummaryV1Schema = lazyZodSchema(() => z.s
   /** Recorded failures in this Session; absent when none remain. */
   exitedCount: z.optional(z.number().check(z.int(), z.nonnegative())),
   ports: z.array(SessionBackgroundProgramPortV1Schema.shape.port),
+  /** Open guest panel rows, with only the facts needed for presentation and exact Stop. */
+  programs: z.optional(z.array(z.strictObject({
+    id: SessionBackgroundProgramV1Schema.shape.id,
+    label: SessionBackgroundProgramV1Schema.shape.label,
+    ports: z.array(z.pick(SessionBackgroundProgramPortV1Schema, { inventoryId: true, port: true })),
+  }))),
 }));
 export type LocalServiceSessionProgramSummaryV1 = z.infer<typeof LocalServiceSessionProgramSummaryV1Schema>;
 
@@ -326,6 +332,7 @@ export const DaemonLocalServiceInventoryWatchRequestV1Schema = lazyZodSchema(() 
   /** Passive summary only: wait on publication without acquiring native inventory demand. */
   sessionProgramSummary: z.optional(z.strictObject({
     sessionId: SessionBackgroundProgramV1Schema.shape.sessionId,
+    includePrograms: z.optional(z.literal(true)),
     held: z.optional(LocalServiceSessionProgramSummaryV1Schema),
   })),
   /** Current Workspace launchers sharing this observation; cancellation releases their demand. */

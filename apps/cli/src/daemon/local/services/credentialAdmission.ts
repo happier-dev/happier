@@ -4,6 +4,7 @@ import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import type { StoredCredentials } from '@/persistence';
 import type { RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readRequesterSessionPlacement } from '@/daemon/sessionRegistry';
 import type { MachineAccessRefusalCodeV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 
 /** This daemon reads and writes Services with its owner's Account; a guest's raw call is the owner's alone. */
@@ -30,6 +31,24 @@ export async function resolveLocalServiceActionCredentials(input: Readonly<{
     const credentials = await input.readCredentials().catch(() => null);
     return credentials && credentials.token === input.credentials.token
         && readAccountIdFromToken(credentials.token) === input.actorAccountId ? { ok: true, credentials } : unavailable;
+}
+
+function readLocalServiceSessionBootstrap(context: RpcHandlerContext) {
+    const bootstrap = context.requesterSessionBootstrap;
+    return bootstrap && bootstrap.attribution.accountId === context.machineAdmission?.actorAccountId ? bootstrap : undefined;
+}
+
+/** The Services ingress has already bound this Session to the Machine admission's actor. */
+export function readAdmittedLocalServiceSessionId(context: RpcHandlerContext | undefined): string | undefined {
+    return context && (context.ownSessionReadId ?? readLocalServiceSessionBootstrap(context)?.getBoundSessionId() ?? undefined);
+}
+
+/** The daemon's Session record supplies attribution when there is no held Session sign-in. */
+export async function hasOwnLocalServiceSessionPlacement(context: RpcHandlerContext, sessionId: string): Promise<boolean> {
+    const actor = context.machineAdmission?.actorAccountId;
+    if (!actor) return false;
+    const placement = await readRequesterSessionPlacement(sessionId, actor);
+    return !!placement && !placement.requiresManagedTarget;
 }
 
 type LocalServiceCredentialScope = Readonly<{
@@ -59,13 +78,12 @@ export async function assertLocalServiceReadCustody(
     const privateMove = requester?.authorization.binding.accountId === admission?.actorAccountId && await requester?.isCurrent();
     // The Services ingress lent an admitted guest their own Session's custody: it lets them act, and
     // they read only as that requester (the reader pins it to that Session), never the Machine view.
-    const ownSession = !!admission && context.requesterSessionBootstrap?.attribution.accountId === admission.actorAccountId;
+    const ownSession = readLocalServiceSessionBootstrap(context) !== undefined;
     const guest = !!admission && admission.actorAccountId !== input.accountId && !privateMove;
     const summarySessionId = typeof readScope === 'object' ? readScope.sessionProgramSummaryId : undefined;
     const requesterOnly = guest && (summarySessionId === undefined
         ? readScope === 'requester_managed_services' || ownSession && readScope !== 'machine_inventory'
-        : context.ownSessionReadId === summarySessionId
-            || ownSession && context.requesterSessionBootstrap?.getBoundSessionId() === summarySessionId);
+        : readAdmittedLocalServiceSessionId(context) === summarySessionId);
     if (!input.accountId || !admission || admission.machineId !== input.machineId || context.signal.aborted
         || !context.verifyMachineAdmissionCurrent) {
         throw new Error('requester_credentials_unavailable');

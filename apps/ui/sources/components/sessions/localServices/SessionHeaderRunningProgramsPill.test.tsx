@@ -10,7 +10,7 @@ import { applyLocalServiceInventorySnapshot, createLocalServiceInventoryState, t
 import { storage } from '@/sync/domains/state/storageStore';
 import { t } from '@/text';
 
-const sessionSummaryMock = vi.fn<(input: { enabled: boolean }) => LocalServiceSessionProgramSummaryV1 | null>();
+const sessionSummaryMock = vi.fn<(input: { enabled: boolean; includePrograms?: boolean }) => LocalServiceSessionProgramSummaryV1 | null>();
 let backgroundPrograms: NonNullable<LocalServiceInventoryState['backgroundPrograms']> = [];
 let recordedProgramFailures: LocalServiceInventorySnapshotV1['recordedProgramFailures'];
 let inventoryGeneration: number | null;
@@ -248,6 +248,26 @@ describe('SessionHeaderRunningProgramsPill', () => {
         sessionSummaryMock.mockReturnValue({ runningCount: 1, ports: [ports[0]] });
         await screen.update(panel(false));
         expect(screen.getTextContent()).toBe('1 preview');
+    });
+
+    it('shows the guest’s portless occurrence and stops it by its exact Session target', async () => {
+        inventoryGeneration = null;
+        inventoryRefreshState = 'unavailable';
+        sessionSummaryMock.mockImplementation(({ enabled, includePrograms }) => enabled ? {
+            runningCount: 1, ports: [],
+            ...(includePrograms ? { programs: [{ id: 'guest-worker', label: 'Worker', ports: [] }] } : {}),
+        } : null);
+        const screen = await renderScreen(
+            <ProgramsHeader sessionId="sess-1" paneScopeId="session:sess-1" serverId="server-1" machineId="machine-1" />,
+        );
+        await screen.pressByTestIdAsync('session-running-programs-pill');
+        expect(screen.findByTestId('session-program-row-guest-worker')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('Worker');
+        expect(screen.findByTestId('session-running-programs-unlisted')).toBeNull();
+        await screen.pressByTestIdAsync('session-program-stop-guest-worker');
+        expect(onTerminateDetectedServiceMock).toHaveBeenCalledExactlyOnceWith({
+            kind: 'background_program', id: 'guest-worker', sessionId: 'sess-1',
+        });
     });
 
     it('labels a preview on a shared computer in compact chrome before requesting inventory', async () => {

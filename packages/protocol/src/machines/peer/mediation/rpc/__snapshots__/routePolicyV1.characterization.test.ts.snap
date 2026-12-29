@@ -4252,7 +4252,7 @@ exports[`preserves every declared method and complete effective policy through d
       "serverRequired": true,
     },
     "serverRequiredReason": "auth",
-    "sharedMachineAccess": "manage",
+    "sharedMachineAccess": "use",
   },
   {
     "actionSpecId": "projects.open",

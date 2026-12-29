@@ -14,6 +14,11 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '..
 import { loadSyncSingletonForTests } from '../../../../ui/sources/dev/testkit/harness/syncSingletonLoader';
 import { createHarness, resetFilesystemApprovalSocketBoundary } from './executeExternalAction.filesystemApprovals.testkit';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
+import type { LocalServiceInventoryRegistry } from '@/daemon/local/services/inventory/registry';
+import { removeSessionMarker, writeSessionMarker } from '@/daemon/sessionRegistry';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { readProcessCensus } from '@/processes/census/processCensus';
+import { isPidAlive, spawnInlineNodeTestProcess, waitForProcessExit } from '@/testkit/process/spawn';
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 
 const machineTransport = vi.hoisted(() => vi.fn());
@@ -169,3 +174,78 @@ it.each(['localServices.actions.stopManaged', 'machines.services.control', 'loca
     await h.close();
   }
 });
+
+
+it.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')(
+  'sends a guest’s own Session Stop through the signed App Action and refuses the host’s program', async () => {
+    const actionId = 'localServices.actions.terminateDetected';
+    let inventory: LocalServiceInventoryRegistry | undefined;
+    const h = await createHarness(actionId, 'default', false, 'srv_n2', undefined, false, false, {
+      authentication: 'account', machineCustodianAccountId: 'host', machineRole: 'use',
+      captureLocalServiceInventory: registry => { inventory = registry; },
+    });
+    const programs = ['account', 'host'].map(accountId => ({ accountId,
+      process: spawnInlineNodeTestProcess('setInterval(() => {}, 1_000)'),
+      sessionId: `stop-test-${accountId}`, id: `worker-${accountId}`,
+    }));
+    const [guest, host] = programs;
+    try {
+      const pids = programs.map(program => program.process.pid!);
+      const census = await readProcessCensus({ freshness: 'fresh', pids });
+      if (census.status !== 'ok' || !inventory) throw new Error('The local inventory fixture is unavailable');
+      const backgroundPrograms = await Promise.all(programs.map(async ({ accountId, process, sessionId, id }) => {
+        const pid = process.pid!;
+        const startedAt = census.rows.find(row => row.pid === pid)?.start?.startTimeMs;
+        if (startedAt === undefined) throw new Error('The test worker has no observed start time');
+        await writeSessionMarker({ trackingKey: legacyPidSessionTrackingKey(pid), pid, happySessionId: sessionId,
+          requesterWorkAttributionV1: { accountId, serverId: 'srv_n2', machineId: 'machine', installationId: h.installation.installationId },
+          respawn: { version: 1, directory: h.rootPath },
+        });
+        return { id, pid, startedAt, sessionId, workspacePath: h.rootPath, label: 'Worker', status: 'running' as const, ports: [] };
+      }));
+      const serverId = await homes.addHome({ name: 'Service Home', serverUrl: 'https://home.example.test',
+        serverIdentityId: 'srv_n2', accountId: 'account', credentials: { token: h.humanToken }, currentAccount: true });
+      const features = FeaturesResponseSchema.parse(await (await fetch('https://home.example.test/v1/features')).json());
+      for (const path of ['/v1/features', '/v1/features/authenticated']) homes.answer(serverId, path, { body: features });
+      primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+      for (const path of ['/v1/machines/machine', '/v1/machines']) {
+        homes.answer(serverId, path, { select: async () => ({ body: (await axios.get('https://home.example.test' + path,
+          { headers: { Authorization: 'Bearer ' + h.humanToken } })).data }) });
+      }
+      for (const path of [`/v1/actions/${actionId}/execution-authorization`, `/v1/actions/${actionId}`]) {
+        homes.answer(serverId, path, { select: async input => {
+          if (path === `/v1/actions/${actionId}`) {
+            const signed = ExternalActionExecutionAuthorizationRequestV1Schema.parse(input);
+            expect(signed.executionAuthorization?.binding).toMatchObject({ accountId: 'account',
+              custodianAccountId: 'host', admittedMachineRole: 'use', actionId });
+          }
+          const result = await axios.post('https://home.example.test' + path, input,
+            { headers: { Authorization: 'Bearer ' + h.humanToken } });
+          return { status: result.status, body: result.data };
+        } });
+      }
+      const executor = createDefaultActionExecutor();
+      const stop = async ({ id, sessionId }: typeof guest) => {
+        inventory!.replaceSnapshot({ v: 1, machineId: 'machine', generatedAt: Date.now(), refreshState: 'idle',
+          entries: [], diagnostics: [], backgroundPrograms });
+        const request = { requestId: `app-stop-${id}`, action: 'terminate_detected' as const, force: false,
+          target: { kind: 'inventory_entry' as const, machineId: 'machine', inventoryEntryId: id, sessionId } };
+        return await executor.execute(actionId, { ...request, confirmationNonce: createLocalServiceActionConfirmationNonceV1(request) },
+          { surface: 'ui', authority: 'present_user', serverId, defaultSessionId: guest.sessionId, presentUserConfirmation: { actionId } });
+      };
+      const foreign = await stop(host);
+      expect(foreign, JSON.stringify(foreign)).toMatchObject({ ok: true, result: { status: 'denied', reasonCode: 'unknown_inventory_entry' } });
+      const own = await stop(guest);
+      expect(own, JSON.stringify(own)).toMatchObject({ ok: true, result: { status: 'succeeded' } });
+      expect(await waitForProcessExit(guest.process.pid!)).toBe(true);
+      expect(isPidAlive(host.process.pid!)).toBe(true);
+      expect(machineTransport).not.toHaveBeenCalled();
+    } finally {
+      for (const { process } of programs) {
+        process.kill('SIGKILL');
+        if (process.pid) await removeSessionMarker(legacyPidSessionTrackingKey(process.pid));
+      }
+      await h.close();
+    }
+  },
+);

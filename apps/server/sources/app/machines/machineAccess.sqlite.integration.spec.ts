@@ -1850,7 +1850,6 @@ describe('Machine current access (real SQLite)', () => {
         const requester = await account();
         const actor = { actorAccountId: requester.id, machineId: f.machine.id };
         const machineMethods = [RPC_METHODS.BASH, RPC_METHODS.MACHINES_SERVICE_EXEC, RPC_METHODS.MACHINES_SERVICE_CONTROL,
-            RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_TERMINATE_DETECTED,
             RPC_METHODS.MACHINES_REBOOT, RPC_METHODS.MACHINE_ADMIN_ACCESS_SET, RPC_METHODS.MACHINES_REACHABILITY_CONFIGURE,
             RPC_METHODS.MACHINES_GUARD_ACTIVITY_UNDO, RPC_METHODS.MACHINES_GUARD_SESSION_CEILING_SET,
             RPC_METHODS.MACHINES_RESOURCES_POLICY_SET, 'machines.setup.plan', 'machines.setup.apply', 'machines.setup.remove'];
@@ -1859,7 +1858,10 @@ describe('Machine current access (real SQLite)', () => {
             expect(await access.resolveMachineAdmission({ ...actor, rpcMethod }), rpcMethod)
                 .toEqual({ kind: 'denied', code: 'access_denied', requiredRole: 'manage' });
         }
-        for (const actionId of ['projects.script.run', 'projects.compute.exec', 'session.spawn_new', 'session.open']) {
+        expect(await access.resolveMachineAdmission({ ...actor, rpcMethod: RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_TERMINATE_DETECTED }))
+            .toMatchObject({ kind: 'admitted', actorAccountId: requester.id, custodianAccountId: f.owner.id, role: 'use' });
+        for (const actionId of ['projects.script.run', 'projects.compute.exec', 'session.spawn_new', 'session.open',
+            'localServices.actions.terminateDetected']) {
             expect(await access.resolveMachineAdmission({ ...actor, actionId }), actionId).toMatchObject({
                 kind: 'admitted', actorAccountId: requester.id, custodianAccountId: f.owner.id, role: 'use',
             });

@@ -663,7 +663,7 @@ export function SessionRunningProgramsPill(
         [props.programs],
     );
 
-    const runningCount = props.summary?.runningCount ?? runningPrograms.length;
+    const runningCount = props.summary?.programs?.length ?? props.summary?.runningCount ?? runningPrograms.length;
     const exitedCount = props.summary ? (props.summary.exitedCount ?? 0) : errorPrograms.length;
     const reportedCount = props.summary ? runningCount + exitedCount : props.programs.length;
     const hasVisibleItems = runningCount > 0
@@ -675,9 +675,9 @@ export function SessionRunningProgramsPill(
     }
 
     let guestRunningLabel: string | null = null;
-    if (props.guest && props.summary && runningCount > 0) {
+    if (props.guest && props.summary && !props.summary.programs && runningCount > 0) {
         const previewCount = new Set(props.summary.ports).size;
-        // A guest knows ports, not which program they belong to. The opened list mentions work without a port.
+        // The compact guest summary reports ports and an indication of other work.
         guestRunningLabel = previewCount > 0
             ? t('localServices.runningPrograms.guestPreviewCount', { count: previewCount })
             : t('localServices.runningPrograms.guestSomethingRunning');

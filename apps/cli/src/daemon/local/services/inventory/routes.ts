@@ -46,6 +46,7 @@ export type LocalServiceInventoryRoutes = Readonly<{
     watchSessionProgramSummary(input: Readonly<{
         sessionId: string;
         guest?: boolean;
+        includePrograms?: true;
         held?: LocalServiceSessionProgramSummaryV1;
         signal?: AbortSignal;
     }>): Promise<ParkWatchResult<LocalServiceSessionProgramSummaryV1>>;
@@ -190,12 +191,17 @@ export function createLocalServiceInventoryRoutes(input: Readonly<{
                     let exitedCount = 0;
                     let hasUnlistedProgram = false;
                     const ports = new Set<number>();
+                    const projectedPrograms: LocalServiceSessionProgramSummaryV1['programs'] =
+                        request.guest && request.includePrograms ? [] : undefined;
                     for (const program of programs ?? []) {
                         if (program.sessionId !== request.sessionId) continue;
                         runningCount += 1;
                         const programPorts = listedIds ? program.ports.filter(port => listedIds.has(port.inventoryId)) : program.ports;
                         hasUnlistedProgram ||= programPorts.length === 0;
                         for (const port of programPorts) ports.add(port.port);
+                        projectedPrograms?.push({ id: program.id, label: program.label,
+                            ports: programPorts.map(({ inventoryId, port }) => ({ inventoryId, port })),
+                        });
                     }
                     for (const failure of failures ?? []) {
                         if (failure.sessionId === request.sessionId) exitedCount += 1;
@@ -205,6 +211,7 @@ export function createLocalServiceInventoryRoutes(input: Readonly<{
                         runningCount: request.guest ? ports.size + Number(hasUnlistedProgram) : runningCount,
                         ...(exitedCount > 0 ? { exitedCount } : {}),
                         ports: [...ports].sort((a, b) => a - b),
+                        ...(projectedPrograms ? { programs: projectedPrograms.sort((a, b) => a.id.localeCompare(b.id)) } : {}),
                     };
                 }
                 return !sameStrictJsonValue(summary, request.held);

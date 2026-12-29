@@ -105,6 +105,7 @@ export const SessionHeaderRunningProgramsPill = React.memo(function SessionHeade
         serverId,
         machineId,
         enabled: available && reachable,
+        includePrograms: open,
     });
     if (!available || !serverId || !machineId || (!open && !summary?.runningCount && !summary?.exitedCount)) return null;
 
@@ -148,6 +149,7 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
     });
     // The launcher can supply Session previews even when the Machine inventory is unavailable.
     const { refreshState, generatedAt } = feeds.inventoryState;
+    const guestPrograms = props.summary?.programs;
     const inventoryRefused = refreshState === 'unavailable' && generatedAt === null;
     const machineTarget = React.useMemo(() => [{ serverId, machineId }], [serverId, machineId]);
     const sharedMachine = useServerScopedMachineRecordSelection(machineTarget, state => {
@@ -157,7 +159,7 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
     // Sharing is already known while the detailed feeds are asleep.
     const guest = sharedMachine ?? inventoryRefused;
     // A guest can't read the inventory; their Session summary answers instead.
-    const inventoryStatus = inventoryRefused && props.summary ? 'ready' : refreshState === 'error' || refreshState === 'unavailable'
+    const inventoryStatus = (inventoryRefused && props.summary) || guestPrograms ? 'ready' : refreshState === 'error' || refreshState === 'unavailable'
         ? 'error' : generatedAt === null ? 'loading' : 'ready';
     const refreshRequested = React.useRef(false);
     const refresh = feeds.refresh;
@@ -179,21 +181,22 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
             sessionId,
             scope: 'workspace',
         }).filter((row) => !row.internal && row.scope === 'thisSession'
-            && (!inventoryRefused || row.primaryAction?.kind === 'open' && row.status !== 'failed'));
-    }, [feeds.inventoryState, feeds.launcherState, inventoryRefused, open, sessionId]);
+            && (!(inventoryRefused || guestPrograms) || row.primaryAction?.kind === 'open' && row.status !== 'failed'));
+    }, [feeds.inventoryState, feeds.launcherState, guestPrograms, inventoryRefused, open, sessionId]);
 
     const rowsById = React.useMemo(() => new Map(rows.map((row) => [row.id, row])), [rows]);
     const effectiveBackgroundPrograms = React.useMemo(() => open
-        ? (feeds.inventoryState.backgroundPrograms ?? []).filter((program) => program.sessionId === sessionId)
-        : [], [feeds.inventoryState.backgroundPrograms, open, sessionId]);
+        ? guestPrograms?.map(program => ({ ...program, sessionId, status: 'running' as const }))
+            ?? (feeds.inventoryState.backgroundPrograms ?? []).filter((program) => program.sessionId === sessionId)
+        : [], [feeds.inventoryState.backgroundPrograms, guestPrograms, open, sessionId]);
     const backgroundProgramsById = React.useMemo(
         () => new Map(effectiveBackgroundPrograms.map((program) => [program.id, program])),
         [effectiveBackgroundPrograms],
     );
-    const recordedFailuresById = React.useMemo(() => new Map<SessionRunningProgramItem['id'], DaemonTerminalListEntryV1>(open
+    const recordedFailuresById = React.useMemo(() => new Map<SessionRunningProgramItem['id'], DaemonTerminalListEntryV1>(open && !guestPrograms
         ? (feeds.inventoryState.recordedProgramFailures ?? []).filter(failure => failure.sessionId === sessionId)
             .map(failure => [`terminal:${failure.terminalId}`, failure] as const)
-        : []), [feeds.inventoryState.recordedProgramFailures, open, sessionId]);
+        : []), [feeds.inventoryState.recordedProgramFailures, guestPrograms, open, sessionId]);
     const { programs: visiblePrograms, backgroundProgramsByRowId } = React.useMemo(() => {
         const occurrences = projectBackgroundProgramOccurrences(effectiveBackgroundPrograms, rows.filter(row => mapRowStatus(row.status)));
         const programs: SessionRunningProgramItem[] = [];
@@ -201,9 +204,13 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
             const occurrence = occurrences.byRowId.get(row.id);
             const item = toProgramItem(row, occurrence?.previews);
             if (!item) continue;
-            programs.push(occurrence
-                ? { ...item, ...toBackgroundProgramItem(occurrence.program), id: item.id, name: item.name, status: item.status }
-                : item);
+            if (occurrence && guestPrograms) {
+                programs.push({ ...toBackgroundProgramItem(occurrence.program), previews: item.previews });
+            } else {
+                programs.push(occurrence
+                    ? { ...item, ...toBackgroundProgramItem(occurrence.program), id: item.id, name: item.name, status: item.status }
+                    : item);
+            }
         }
         for (const background of occurrences.unmatched) programs.push(toBackgroundProgramItem(background));
         for (const [id, failure] of recordedFailuresById) {
@@ -214,7 +221,7 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
             });
         }
         return { programs, backgroundProgramsByRowId: occurrences.byRowId };
-    }, [effectiveBackgroundPrograms, machineId, recordedFailuresById, rows, sessionId]);
+    }, [effectiveBackgroundPrograms, guestPrograms, machineId, recordedFailuresById, rows, sessionId]);
 
     const openServiceInBrowser = useServicesOpenInBrowser({
         scopeId: props.paneScopeId,
@@ -242,12 +249,20 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
     const { programs, stopActions } = React.useMemo(() => {
         const { onStopManagedService, onTerminateDetectedService } = entryActions.handlers;
         const stopActions = new Map<string, (alreadyWarned: boolean) => void | Promise<unknown>>();
-        if (inventoryRefused) return { programs: visiblePrograms, stopActions };
+        if (inventoryRefused && !guestPrograms) return { programs: visiblePrograms, stopActions };
         const programs = visiblePrograms.map((program) => {
+            const matched = backgroundProgramsByRowId.get(program.id);
+            const background = matched?.program ?? backgroundProgramsById.get(program.id);
+            if (guestPrograms) {
+                if (background && onTerminateDetectedService) {
+                    const target = backgroundProgramStopTarget(background);
+                    stopActions.set(program.id, () => onTerminateDetectedService(target));
+                }
+                return { ...program, canStop: stopActions.has(program.id) };
+            }
             const row = rowsById.get(program.id);
             const offered = row ? resolveLocalServiceEntryActions(row, entryActions.handlers) : null;
             let closingTerminal: SessionRunningProgramItem['closingTerminal'];
-            const matched = backgroundProgramsByRowId.get(program.id);
             if (row && (matched?.supervised ?? isLocalServiceSupervisorControlled(row.target))) {
                 const target = row.target;
                 if (offered?.stopManaged && onStopManagedService) {
@@ -255,7 +270,6 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
                 }
                 return { ...program, canRestart: program.canRestart && offered?.restartManaged, canStop: stopActions.has(program.id) };
             } else {
-                const background = matched?.program ?? backgroundProgramsById.get(program.id);
                 const inventoryId = background?.id ?? (row && offered?.terminateDetected
                     ? inventoryIdFromTarget(row.target) : null);
                 if (inventoryId && onTerminateDetectedService) {
@@ -275,7 +289,7 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
             return { ...program, canStop: stopActions.has(program.id), ...(closingTerminal ? { closingTerminal } : {}) };
         });
         return { programs, stopActions };
-    }, [backgroundProgramsById, backgroundProgramsByRowId, entryActions.handlers, feeds.inventoryState.rowsById, inventoryRefused, rowsById, sessionId, visiblePrograms]);
+    }, [backgroundProgramsById, backgroundProgramsByRowId, entryActions.handlers, feeds.inventoryState.rowsById, guestPrograms, inventoryRefused, rowsById, sessionId, visiblePrograms]);
 
     const handleStop = React.useCallback((program: SessionRunningProgramItem, alreadyWarned = false) =>
         stopActions.get(program.id)?.(alreadyWarned), [stopActions]);
@@ -302,7 +316,7 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
         if (program.outputTerminal) return entryActions.handlers.onShowServiceTerminal?.({ terminalView: program.outputTerminal });
     }, [entryActions.handlers]);
     let hasUnlistedPrograms = false;
-    if (open && inventoryRefused && props.summary) {
+    if (open && inventoryRefused && props.summary && !guestPrograms) {
         const visiblePorts = new Set(programs
             .filter(program => program.status === 'running' || program.status === 'stopping')
             .flatMap(program => program.ports ?? []));
@@ -327,9 +341,9 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
                 connectionState={machine.reachability === 'unreachable' ? 'disconnected' : 'connected'}
                 lastSeenAt={machine.lastSeenAt}
                 onOpenPreview={handleOpenPreview}
-                onStop={inventoryRefused ? undefined : handleStop}
-                onRestart={inventoryRefused ? undefined : handleRestart}
-                onShowOutput={inventoryRefused ? undefined : handleShowOutput}
+                onStop={inventoryRefused && !guestPrograms ? undefined : handleStop}
+                onRestart={inventoryRefused || guestPrograms ? undefined : handleRestart}
+                onShowOutput={inventoryRefused || guestPrograms ? undefined : handleShowOutput}
             />
             {entryActions.review}
         </>
