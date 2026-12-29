@@ -1,12 +1,14 @@
 import { VOICE_END_ACTION_ID_V1, VOICE_WATCH_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
-import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isBrowserVoiceActionIdV1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { decodeVoiceToolInput, resolveVoiceExecutionSpec, VOICE_ACTION_EXECUTE_TOOL_NAME } from '@/voice/tools/voiceActionExecution';
 import { isVoiceSendRecipientQuestion, readActionReadoutDisposition, readSpokenActionOutcomeOwner } from '@/voice/context/spokenActionOutcome';
 import { resolveVoiceToolResultHumanSummary } from '@/voice/context/resolveVoiceToolResultHumanSummary';
 import type { VoiceHostTextPlayback } from '@happier-dev/plugin-sdk/voice/client';
 import type { SpokenActionTurnOrigin } from '@/voice/tools/executeSpokenAction';
-import { isVoiceActionApprovalPending, readLocalVoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
+import { isVoiceActionApprovalPending, isVoiceShareUseApprovalId, readLocalVoiceSpokenDecisionLedger, resolveVoiceSpokenDecisionRequestKey } from '@/sync/ops/actions/voiceActionApprovalAuthority';
+import { resolveSpokenPermissionDecision } from '@/sync/domains/permissions/resolveSpokenPermissionDecision';
+import { t } from '@/text';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import {
   createVoiceToolHandlers,
@@ -16,8 +18,9 @@ import {
 import { admitVoiceVisualTurn, finishVoiceVisualTurn } from '@/voice/visual/voiceVisualTurn';
 import { resolveToolSessionAddress, resolveToolSessionId } from '@/voice/tools/resolveToolSessionId';
 import { resolveVoiceBindingBySessionId } from '@/voice/binding/resolveVoiceBindingBySessionId';
-import { readAdmittedVoiceSessionExecutionTarget } from '@/voice/session/voiceSessionStore';
+import { getRegisteredVoiceVisualFeature, readAdmittedVoiceSessionExecutionTarget } from '@/voice/session/voiceSessionStore';
 import {
+  attachVoiceAgentActionEffectId,
   readVoiceAgentActionEffectId,
   type VoiceAgentAcceptedOutputV1,
   type VoiceAgentSendTurnOptions,
@@ -342,13 +345,32 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
   let ownerPresentsOutcome = false;
 
   try {
+    let spokenUseAnswer: ReturnType<typeof attachVoiceAgentActionEffectId> | undefined;
+    if (effectiveTurnOrigin === 'person' && params.speechTurnSeq !== undefined && params.speechTurnSeq === personTurnSeq) {
+      const answer = resolveSpokenPermissionDecision(params.userText, { yes: t('common.yes'), no: t('common.no') });
+      if (answer === 'approved' || answer === 'denied') {
+        const requests = (await getRegisteredVoiceVisualFeature())?.waitingRequests.read();
+        const request = requests?.length === 1 ? requests[0] : undefined;
+        if (request?.guidance === 'spoken_decision' && !request.sending && isVoiceShareUseApprovalId(request.artifactId)) {
+          const input = { artifactId: request.artifactId, decision: answer === 'approved' ? 'approve' : 'reject' };
+          const actionId = APPROVAL_REQUEST_DECIDE_ACTION_ID_V1;
+          const key = resolveVoiceSpokenDecisionRequestKey(actionId, input);
+          if (key && decisionLedger.canAnswerOnlyQuestionJustHeard(key, params.speechTurnSeq)) {
+            // Route the clear answer before the model. The same Action still consumes the spoken turn and settles the share.
+            spokenUseAnswer = attachVoiceAgentActionEffectId({ t: VOICE_ACTION_EXECUTE_TOOL_NAME, args: { actionId, input } },
+              `spoken-use:${params.durableLocalId}`);
+          }
+        }
+      }
+    }
     for (let turnIndex = 0; ; turnIndex += 1) {
       throwIfAborted(params.signal);
 
       // If the App has to ask for a recipient, it also reads the earlier sends in this provider turn.
       const nativeSendResults: LocalVoiceAgentToolResultEntry[] = [];
       let nativeSendAskedRecipient = false;
-      const response = await params.voiceAgentSessions.sendTurn(
+      if (turnIndex === 0 && spokenUseAnswer) await noteUserTranscriptAccepted();
+      const response = turnIndex === 0 && spokenUseAnswer ? { assistantText: '', actions: [spokenUseAnswer] } : await params.voiceAgentSessions.sendTurn(
         params.sessionId,
         nextPrompt,
         {
