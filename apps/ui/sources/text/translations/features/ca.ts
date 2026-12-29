@@ -26845,6 +26845,9 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         workDepthExceeded: 'Això superaria el teu límit de delegació. Fes-ho en aquesta sessió o augmenta el límit a Configuració › Agents secundaris › Profunditat de treball.',
         definitionExceedsAuthority: 'Un agent no pot desar ni iniciar un flux de treball que pugui fer més que el mateix agent. Desa’l o inicia’l tu, o dona a l’agent un mode de permisos més ampli.',
         sourceUnavailable: 'Aquest flux de treball no està disponible, de manera que els seus activadors no es poden executar.',
+        calledWorkflowUnreadable: ({ step }: { step: string | null }) => step === null
+            ? 'Aquest flux de treball en crida un altre que no es pot llegir. Potser s’ha suprimit.'
+            : `«${step}» crida un flux de treball que no es pot llegir. Potser s’ha suprimit.`,
         projectFilesCloneSourceUnavailable: 'Aquesta carpeta no té cap repositori que Happier pugui clonar. Tria una altra carpeta o una altra manera de portar els fitxers del projecte.',
         placementCannotReadPrivateSessionPreset: 'Tria una màquina que pugui obrir el preajust privat de sessió que fa servir aquest flux de treball.',
         placementCannotCreateDeploymentEnvironment: 'Només pots configurar una aplicació nova al teu ordinador. Aquí pots desplegar-ne una d’existent.',

@@ -26725,6 +26725,9 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         workDepthExceeded: '這會超過你的委派深度上限。請在此工作階段中完成，或前往設定 › 子代理 › 工作深度提高上限。',
         definitionExceedsAuthority: '代理無法儲存或啟動權限超出其自身的工作流程。請自行儲存或啟動，或為該代理設定更寬的權限模式。',
         sourceUnavailable: '此工作流程無法使用，因此其觸發器無法執行。',
+        calledWorkflowUnreadable: ({ step }: { step: string | null }) => step === null
+            ? '此工作流程呼叫的另一個工作流程無法讀取，可能已被刪除。'
+            : `「${step}」呼叫的工作流程無法讀取，可能已被刪除。`,
         projectFilesCloneSourceUnavailable: '這個資料夾沒有 Happier 可以複製的儲存庫。請選擇其他資料夾，或用其他方式匯入專案檔案。',
         placementCannotReadPrivateSessionPreset: '請選擇能開啟此工作流程所用私人工作階段預設的機器。',
         placementCannotCreateDeploymentEnvironment: '只能在自己的電腦上設定新應用程式。你可以在這裡部署現有的應用程式。',

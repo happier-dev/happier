@@ -1346,6 +1346,9 @@ export const en = {
         workDepthExceeded: 'This would go deeper than your delegation limit. Do it in this session, or raise the limit in Settings › Subagents › Work depth.',
         definitionExceedsAuthority: 'An agent can’t save or start a workflow that may do more than the agent itself. Save or start it yourself, or give the agent a wider permission mode.',
         sourceUnavailable: 'This workflow is unavailable, so its triggers cannot run.',
+        calledWorkflowUnreadable: ({ step }: { step: string | null }) => step === null
+            ? 'This workflow calls another one that can’t be read. It may have been deleted.'
+            : `“${step}” calls a workflow that can’t be read. It may have been deleted.`,
         projectFilesCloneSourceUnavailable,
         placementCannotReadPrivateSessionPreset: 'Choose a Machine that can open the private Session preset used in this Workflow.',
         placementCannotCreateDeploymentEnvironment: 'A new app can only be set up on your own computer. Deploying an existing one works here.',

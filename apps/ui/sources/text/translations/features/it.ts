@@ -26828,6 +26828,9 @@ const it = translated(workflowValueReferenceTranslations.it, {
         workDepthExceeded: 'Questo supererebbe il tuo limite di delega. Fallo in questa sessione oppure aumenta il limite in Impostazioni › Subagenti › Profondità del lavoro.',
         definitionExceedsAuthority: 'Un agente non può salvare né avviare un flusso di lavoro che può fare più dell’agente stesso. Salvalo o avvialo tu, oppure dai all’agente una modalità di autorizzazione più ampia.',
         sourceUnavailable: 'Questo flusso di lavoro non è disponibile, quindi i suoi trigger non possono essere eseguiti.',
+        calledWorkflowUnreadable: ({ step }: { step: string | null }) => step === null
+            ? 'Questo flusso di lavoro ne chiama un altro che non può essere letto. Forse è stato eliminato.'
+            : `“${step}” chiama un flusso di lavoro che non può essere letto. Forse è stato eliminato.`,
         projectFilesCloneSourceUnavailable: 'Questa cartella non contiene un repository che Happier possa clonare. Scegli un’altra cartella o un altro modo per importare i file del progetto.',
         placementCannotReadPrivateSessionPreset: 'Scegli una macchina che possa aprire il preset di sessione privato usato da questo flusso di lavoro.',
         placementCannotCreateDeploymentEnvironment: 'Puoi configurare una nuova app solo sul tuo computer. Qui puoi distribuire un’app esistente.',

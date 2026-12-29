@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { t } from '@/text';
 import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { workflowDefinitionInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
@@ -7,7 +8,7 @@ import { resolveWorkflowProblemPresentation, type WorkflowProblemPresentation } 
 import { getWorkflowDefinition, listWorkflowDefinitions } from '@/sync/domains/workflows/workflowDefinitionActions';
 import { serverAccountScopeKeySuffix, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
-import { readWorkflowFlowChildren } from './readWorkflowFlowChildren';
+import { readWorkflowFlowChildren, WorkflowFlowChildUnreadableError } from './readWorkflowFlowChildren';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
@@ -36,7 +37,7 @@ export function useWorkflowFlowChildren(
     const [retryVersion, wakeRead] = React.useReducer((value: number) => value + 1, 0);
     const [read, setRead] = React.useState<Readonly<{
         referenceKey: string; scopeKey: string | null; children: Readonly<Record<string, WorkflowDefinitionV1>>;
-        problem: WorkflowProblemPresentation | null; isCurrent: () => boolean;
+        problem: WorkflowProblemPresentation | null; unreadable?: WorkflowFlowChildUnreadableError; isCurrent: () => boolean;
     }> | null>(null);
     const readRef = React.useRef(read);
     readRef.current = read;
@@ -106,12 +107,18 @@ export function useWorkflowFlowChildren(
             }
         }, (error: unknown) => {
             if (isCurrent()) setRead({ referenceKey, scopeKey, children: previousChildren ?? EMPTY_CHILDREN,
-                problem: resolveWorkflowProblemPresentation(error), isCurrent: isScopeCurrent });
+                problem: resolveWorkflowProblemPresentation(error),
+                ...(error instanceof WorkflowFlowChildUnreadableError ? { unreadable: error } : {}), isCurrent: isScopeCurrent });
         });
         return () => { controller.abort(); retirement?.dispose(); };
     }, [accountLifetime, enabled, hasReferences, lifetime, referenceDefinition, referenceKey, retryVersion, scopeKey]);
     const visible = enabled && read?.referenceKey === referenceKey && read.scopeKey === scopeKey && read.isCurrent() ? read : null;
+    const unreadable = visible?.unreadable;
+    const readUnreadableStepName = () => (definition === null ? undefined : walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))
+        .find(block => block.kind === 'workflow' && block.workflowRef === unreadable?.workflowRef)?.name) || unreadable?.stepName || null;
     return { children: visible?.children ?? EMPTY_CHILDREN,
-        problem: visible?.problem ?? null,
+        problem: visible?.problem && unreadable
+            ? { ...visible.problem, message: t('workflows.problem.calledWorkflowUnreadable', { step: readUnreadableStepName() }) }
+            : visible?.problem ?? null,
         loading: enabled && hasReferences && visible === null, retry: retryRead };
 }

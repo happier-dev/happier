@@ -153,7 +153,7 @@ export function ScheduledQueryEstimateRows(props: Readonly<{
                 name={row.name} accountLifetime={accountLifetime} estimate={row.estimate} />)}
             {problem === null ? null : <Item
                 testID={`${props.testIDPrefix}-trigger-query-estimate-child-error`} mode="info"
-                title={problem.message} accessibilityRole="alert" webRole="alert"
+                title={problem.message} titleLines={0} accessibilityRole="alert" webRole="alert"
                 rightElement={<RoundButton size="small" onPress={retry} title={t('common.retry')}
                     testID={`${props.testIDPrefix}-trigger-query-estimate-child-retry`} />} />}
         </ItemGroup>

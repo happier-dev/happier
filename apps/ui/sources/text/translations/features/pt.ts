@@ -26813,6 +26813,9 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         workDepthExceeded: 'Isto ultrapassaria o teu limite de delegação. Faz o trabalho nesta sessão ou aumenta o limite em Definições › Subagentes › Profundidade de trabalho.',
         definitionExceedsAuthority: 'Um agente não pode guardar nem iniciar um fluxo de trabalho que possa fazer mais do que ele próprio. Guarde-o ou inicie-o você mesmo, ou dê ao agente um modo de permissões mais amplo.',
         sourceUnavailable: 'Este fluxo de trabalho está indisponível, pelo que os seus acionadores não podem ser executados.',
+        calledWorkflowUnreadable: ({ step }: { step: string | null }) => step === null
+            ? 'Este fluxo de trabalho chama outro que não pode ser lido. Pode ter sido eliminado.'
+            : `“${step}” chama um fluxo de trabalho que não pode ser lido. Pode ter sido eliminado.`,
         projectFilesCloneSourceUnavailable: 'Esta pasta não tem nenhum repositório que o Happier possa clonar. Escolha outra pasta ou outra forma de trazer os arquivos do projeto.',
         placementCannotReadPrivateSessionPreset: 'Escolhe uma máquina que possa abrir a predefinição privada de sessão usada neste fluxo de trabalho.',
         placementCannotCreateDeploymentEnvironment: 'Só podes configurar uma aplicação nova no teu próprio computador. Aqui podes implementar uma aplicação existente.',

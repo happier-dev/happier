@@ -26764,6 +26764,9 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         workDepthExceeded: '委任の上限を超えます。このセッションで行うか、設定 › サブエージェント › 作業の深さで上限を引き上げてください。',
         definitionExceedsAuthority: 'エージェントは、自身より多くのことができるワークフローを保存または開始できません。自分で保存または開始するか、エージェントの権限モードを広げてください。',
         sourceUnavailable: 'このワークフローは利用できないため、トリガーを実行できません。',
+        calledWorkflowUnreadable: ({ step }: { step: string | null }) => step === null
+            ? 'このワークフローが呼び出す別のワークフローを読み取れません。削除された可能性があります。'
+            : `「${step}」が呼び出すワークフローを読み取れません。削除された可能性があります。`,
         projectFilesCloneSourceUnavailable: 'このフォルダには Happier がクローンできるリポジトリがありません。別のフォルダを選ぶか、別の方法でプロジェクトファイルを取り込んでください。',
         placementCannotReadPrivateSessionPreset: 'このワークフローで使う非公開のセッションプリセットを開けるマシンを選んでください。',
         placementCannotCreateDeploymentEnvironment: '新しいアプリをセットアップできるのは自分のコンピューターだけです。既存のアプリはここでもデプロイできます。',

@@ -26338,6 +26338,9 @@ const de = translated(workflowValueReferenceTranslations.de, {
         workDepthExceeded: 'Das würde dein Delegationslimit überschreiten. Erledige es in dieser Session oder erhöhe das Limit unter Einstellungen › Subagents › Arbeitstiefe.',
         definitionExceedsAuthority: 'Ein Agent kann keinen Workflow speichern oder starten, der mehr darf als er selbst. Speichere oder starte ihn selbst, oder gib dem Agenten einen weiter gefassten Berechtigungsmodus.',
         sourceUnavailable: 'Dieser Workflow ist nicht verfügbar, deshalb können seine Trigger nicht ausgeführt werden.',
+        calledWorkflowUnreadable: ({ step }: { step: string | null }) => step === null
+            ? 'Dieser Workflow ruft einen anderen auf, der nicht gelesen werden kann. Vielleicht wurde er gelöscht.'
+            : `„${step}“ ruft einen Workflow auf, der nicht gelesen werden kann. Vielleicht wurde er gelöscht.`,
         projectFilesCloneSourceUnavailable: 'In diesem Ordner gibt es kein Repository, das Happier klonen kann. Wähle einen anderen Ordner oder eine andere Methode, um die Projektdateien zu übernehmen.',
         placementCannotReadPrivateSessionPreset: 'Wähle einen Rechner, der die private Session-Vorlage dieses Workflows öffnen kann.',
         placementCannotCreateDeploymentEnvironment: 'Du kannst eine neue App nur auf deinem eigenen Rechner einrichten. Eine vorhandene App kannst du hier bereitstellen.',

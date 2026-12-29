@@ -26856,6 +26856,9 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         workDepthExceeded: 'To przekroczyłoby Twój limit delegowania. Zrób to w tej sesji lub zwiększ limit w Ustawienia › Subagenci › Głębokość pracy.',
         definitionExceedsAuthority: 'Agent nie może zapisać ani uruchomić przepływu pracy, który może więcej niż on sam. Zapisz go lub uruchom samodzielnie albo nadaj agentowi szerszy tryb uprawnień.',
         sourceUnavailable: 'Ten przepływ pracy jest niedostępny, więc jego wyzwalacze nie mogą się uruchomić.',
+        calledWorkflowUnreadable: ({ step }: { step: string | null }) => step === null
+            ? 'Ten przepływ pracy wywołuje inny, którego nie można odczytać. Mógł zostać usunięty.'
+            : `„${step}” wywołuje przepływ pracy, którego nie można odczytać. Mógł zostać usunięty.`,
         projectFilesCloneSourceUnavailable: 'W tym folderze nie ma repozytorium, które Happier może sklonować. Wybierz inny folder lub inny sposób przeniesienia plików projektu.',
         placementCannotReadPrivateSessionPreset: 'Wybierz maszynę, która może otworzyć prywatne ustawienie sesji używane w tym przepływie pracy.',
         placementCannotCreateDeploymentEnvironment: 'Nową aplikację możesz skonfigurować tylko na swoim komputerze. Tutaj możesz wdrożyć istniejącą aplikację.',

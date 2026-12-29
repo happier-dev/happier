@@ -26704,6 +26704,9 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         workDepthExceeded: '这会超过你的委派深度上限。请在此会话中完成，或前往设置 › 子代理 › 工作深度提高上限。',
         definitionExceedsAuthority: '代理无法保存或启动权限超出其自身的工作流。请自行保存或启动，或为该代理设置更宽的权限模式。',
         sourceUnavailable: '此工作流不可用，因此其触发器无法运行。',
+        calledWorkflowUnreadable: ({ step }: { step: string | null }) => step === null
+            ? '此工作流调用的另一个工作流无法读取，可能已被删除。'
+            : `“${step}”调用的工作流无法读取，可能已被删除。`,
         projectFilesCloneSourceUnavailable: '此文件夹中没有 Happier 可以克隆的仓库。请选择其他文件夹，或换一种方式导入项目文件。',
         placementCannotReadPrivateSessionPreset: '请选择能够打开此工作流所用私有会话预设的机器。',
         placementCannotCreateDeploymentEnvironment: '只能在自己的电脑上设置新应用。你可以在这里部署已有应用。',

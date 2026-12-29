@@ -5,6 +5,13 @@ import { workflowDefinitionInvocationBlocksV1 } from '@happier-dev/protocol/work
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import type { WorkflowPluginSourceV1 } from '@happier-dev/protocol/workflows/workflowPluginSourceContractV1';
 
+/** A called Workflow that is missing, private or broken. A failed connection isn't one: it keeps its own error. */
+export class WorkflowFlowChildUnreadableError extends WorkflowActionError {
+    constructor(readonly workflowRef: string, readonly stepName: string | null) {
+        super({ message: 'Workflow source unavailable', rawCode: 'source_unavailable' });
+    }
+}
+
 /** Read-only editor previews use current references; Run maps receive accepted frozen children instead. */
 export async function readWorkflowFlowChildren(
     definition: WorkflowDefinitionV1,
@@ -33,7 +40,7 @@ export async function readWorkflowFlowChildren(
                     const resolved = await resolveWorkflowDefinitionRefV1(workflowRef, { ...options,
                         readPluginWorkflows: () => options.readPluginWorkflows?.(workflowRef) ?? Promise.resolve([]),
                     });
-                    if (resolved === null) throw new WorkflowActionError({ message: 'Workflow source unavailable', rawCode: 'source_unavailable' });
+                    if (resolved === null) throw new WorkflowFlowChildUnreadableError(workflowRef, block.name ?? null);
                     child = resolved.definition;
                 }
                 children[workflowRef] = child;
