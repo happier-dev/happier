@@ -103,6 +103,7 @@ import {
 } from './pluginSurfaceDestinations';
 import { usePluginUiTheme } from './pluginUiThemeProjection';
 import { getPreferredLanguage, t } from '@/text';
+import { presentPluginSettingSaveFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import {
@@ -1405,6 +1406,9 @@ export function DeclarativePluginSurface(props: Readonly<{
         const canDelete = isAccountSecret
             && settingsState.secretStates[fieldId] === 'configured'
             && !disabled;
+        const fieldSaveError = fieldModel?.error === 'outcomeUnknown'
+            ? t('settingsProviders.errors.mutationOutcomeUnknownDescription')
+            : fieldModel?.error === 'failed' ? presentPluginSettingSaveFailure(fieldModel.errorCode) : null;
         const committedValue = control.kind === 'number'
             ? numberValue
             : binding?.secret === true
@@ -1431,6 +1435,14 @@ export function DeclarativePluginSurface(props: Readonly<{
                         }
                     }}
                 />
+                {fieldSaveError ? (
+                    <HappierValidationMessage
+                        testID={`${fieldTestID}:error`}
+                        message={fieldSaveError}
+                        accessibilityLiveRegion="polite"
+                        theme={presentationTheme}
+                    />
+                ) : null}
                 <HappierFormActions testID={`${fieldTestID}:actions`}>
                     {canDelete ? (
                         <HappierPressable
