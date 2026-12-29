@@ -7,6 +7,7 @@ import {
 
 import { createTargetComposerAttachmentRegistry } from '@/plugins/runtime/lifecycle/contributions/targetComposerAttachments';
 import { admitPluginSessionInputAttachmentsV1 } from './admitPluginSessionInputAttachmentsV1';
+import { prepareComposerAttachmentDraftsForSendV1 } from './prepareComposerAttachmentDraftsForSendV1';
 import { readSessionInputForgeEvidenceV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { ComposerAttachmentInputV1Schema, MAX_COMPOSER_ATTACHMENT_RECORD_JSON_BYTES_V1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { admitSessionStructuredInputV1 } from '@/session/services/admitSessionStructuredInputV1';
@@ -81,7 +82,9 @@ const DECLARED = [{
   runtime: { prepareForSend: true },
 }] satisfies NonNullable<Parameters<typeof createTargetComposerAttachmentRegistry>[0]['declaredAttachments']>;
 
-function registry(overrides: Partial<ComposerAttachmentRuntime> = {}) {
+const UPLOAD = { ...ATTACHMENT, localId: 'upload' } as const;
+
+function registry(overrides: Partial<ComposerAttachmentRuntime> = {}, upload?: ComposerAttachmentRuntime) {
   const runtime: ComposerAttachmentRuntime = {
     // The real qualification step: the source turns the authored value into the
     // one it is prepared to stand behind, and the host carries THAT forward.
@@ -96,7 +99,19 @@ function registry(overrides: Partial<ComposerAttachmentRuntime> = {}) {
   };
   return createTargetComposerAttachmentRegistry({
     activateAttachmentOnDemand: async () => {},
-    declaredAttachments: DECLARED,
+    declaredAttachments: upload ? [{
+      attachment: ATTACHMENT,
+      title: { key: 'triage.attachment.entry.title', fallback: 'Triage entry' },
+      cardinality: 'many',
+      valueSchema: { type: 'string' },
+      runtime: { prepareForSend: true },
+    }, {
+      attachment: UPLOAD,
+      title: { key: 'triage.attachment.upload.title', fallback: 'Pending upload' },
+      cardinality: 'many',
+      valueSchema: { type: 'string' },
+      runtime: { prepareForSend: true },
+    }] : DECLARED,
     targetRegistrations: [Object.freeze({
       pluginId: ATTACHMENT.pluginId,
       occurrenceId: '1',
@@ -105,7 +120,11 @@ function registry(overrides: Partial<ComposerAttachmentRuntime> = {}) {
         localId: ATTACHMENT.localId,
         value: runtime,
       }),
-    })],
+    }), ...(upload ? [{
+      pluginId: UPLOAD.pluginId,
+      occurrenceId: '1',
+      registration: { family: 'composerAttachments' as const, localId: UPLOAD.localId, value: upload },
+    }] : [])],
     resolveOccurrenceLifecycle: () => ({
       isCurrent: () => true,
       retirementSignal: new AbortController().signal,
@@ -141,6 +160,45 @@ function admit(input: Readonly<{
 }
 
 describe('a direct plugin Session send, from authored draft to persisted envelope', () => {
+  it.each(['upload refusal', 'caller cancellation'] as const)('settles parallel preparation with the initiating %s', async (cause) => {
+    const started = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<never>();
+    const controller = new AbortController();
+    const cancelled = new Error('Send cancelled');
+    const attachments = registry({
+      async prepareForSend(_request, context) {
+        started.resolve();
+        context.signal.addEventListener('abort', () => pending.reject(context.signal.reason), { once: true });
+        return await pending.promise;
+      },
+    }, {
+      async prepareForSend(request, context) {
+        await started.promise;
+        if (cause === 'caller cancellation') {
+          controller.abort(cancelled);
+          context.signal.throwIfAborted();
+        }
+        return { attachments: request.attachments.map(({ instanceId }) => ({
+          instanceId, status: 'unavailable' as const, retryable: true, message: 'Upload is temporarily unavailable',
+        })) };
+      },
+    });
+    const preparing = prepareComposerAttachmentDraftsForSendV1({
+      attachments, sessionId: 'session-a', messageLocalId: 'pending-local-a', signal: controller.signal,
+      drafts: [
+        { v: 1, key: 'entry-42', instanceId: 'entry-instance', attachment: ATTACHMENT, value: 'entry-42',
+          presentation: { label: 'Entry', typeLabel: 'Entry' } },
+        { v: 1, key: 'upload-1', instanceId: 'upload-instance', attachment: UPLOAD, value: 'upload-1',
+          presentation: { label: 'Upload', typeLabel: 'Upload' } },
+      ],
+    });
+    if (cause === 'caller cancellation') {
+      await expect(preparing).rejects.toBe(cancelled);
+    } else {
+      await expect(preparing).rejects.toMatchObject({ code: 'composer_attachment_prepare_unavailable', retryable: true });
+    }
+  });
+
   it('persists validated forge annotations beside the prepared attachment under its existing record budget', async () => {
     const result = await admit({ attachments: registry({ prepareForSend: async request => ({
       attachments: request.attachments.map(attachment => ({ instanceId: attachment.instanceId, status: 'ready' as const,
