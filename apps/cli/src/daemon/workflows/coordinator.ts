@@ -38,7 +38,7 @@ import type { WorkflowAlertConditionStateV1 } from '@happier-dev/protocol/workfl
 import { prepareActionCompletionV1, resumeActionCompletionV1, type ActionCompletionResult, type ActionCompletionWorkflow } from '@happier-dev/protocol/actions/actionCompletion';
 import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure, projectActionFailureCauseV1, type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectTargetActionApprovalInput } from '@happier-dev/protocol/actions/actionApprovalPresentation';
-import { isSessionAttentionResponseActionId, matchesSessionAttentionTriggerTarget } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { answersTriggeringAttentionRequest, isSessionAttentionResponseActionId } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { resolveSessionIdFromInput } from '@happier-dev/protocol/actions/executor/sessionScope';
 import { ActionDefinitionV1Schema, type ActionDefinitionV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { withWorkflowStepAdmissionWitness, type WorkflowStepAdmissionWitness } from './workflowActionAdmission';
@@ -4544,7 +4544,7 @@ async function trySettleStaleSessionAttentionFailure(params: Readonly<{
     || cause.evidence.event !== 'userActionRequired'
     || cause.evidence.requestId === undefined
     || params.row.execution?.kind !== 'action'
-    || !matchesSessionAttentionTriggerTarget(cause.evidence, params.row.execution.input, {})
+    || !answersTriggeringAttentionRequest(cause.evidence, params.row.execution.input, {})
   ) {
     return;
   }

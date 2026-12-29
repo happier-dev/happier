@@ -654,6 +654,36 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         },
     );
 
+    it("starts a next-time Turn starts trigger once, on the next Turn after saving", async () => {
+        const current = await source();
+        const attached = await trigger({ ...current, workflow: true, events: ["parentTurnStarted"],
+            policy: { kind: "firstMatch" } });
+        const observedAt = Date.now();
+        const begin = async (turnId: string, offset: number) => await applySessionTurnMutation({
+            actorUserId: current.accountId,
+            mutation: { v: 1, sessionId: current.sessionId, turnId, action: "begin", initiator: "user", workDepth: 0,
+                mutationId: `begin-${turnId}`, observedAt: observedAt + offset },
+        });
+        const complete = async (turnId: string, offset: number) => await applySessionTurnMutation({
+            actorUserId: current.accountId,
+            mutation: { v: 1, sessionId: current.sessionId, turnId, action: "complete",
+                mutationId: `complete-${turnId}`, observedAt: observedAt + offset },
+        });
+        const runs = () => db.automationRun.findMany({ where: { triggerId: attached.id } });
+        await expect(runs()).resolves.toHaveLength(0);
+        await expect(complete(current.turnId, 0)).resolves.toMatchObject({ ok: true, didApply: true });
+        const nextTurnId = `next-${current.suffix}`;
+        await expect(begin(nextTurnId, 1)).resolves.toMatchObject({ ok: true, didApply: true });
+        await expect(complete(nextTurnId, 2)).resolves.toMatchObject({ ok: true, didApply: true });
+        await expect(begin(`later-${current.suffix}`, 3)).resolves.toMatchObject({ ok: true, didApply: true });
+        const started = await runs();
+        expect(started).toHaveLength(1);
+        expect(decodeAutomationRunCause(started[0]!)).toMatchObject({
+            kind: "trigger", triggerKind: "sessionLifecycle",
+            evidence: { event: "parentTurnStarted", sourceTurnId: nextTurnId },
+        });
+    });
+
     it.each(["user", "agent_session", "host", "workflow"] as const)(
         "admits needs-you for %s turns but reserves turn-end occurrences only for user and agent-session turns",
         async (initiator) => {

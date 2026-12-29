@@ -303,6 +303,7 @@ describe('Run a workflow trigger inputs', () => {
 
     it.each([
         { kind: 'needsYou', detail: 'thisTurn', event: 'userActionRequired', keepsTurn: true },
+        { kind: 'turnStarts', detail: 'nextTime', event: 'parentTurnStarted', keepsTurn: false },
         { kind: 'sessionArchived', detail: 'nextTime', event: 'sessionArchived', keepsTurn: false },
     ] as const)('shows and saves the frequency after changing This turn to $kind', async ({ kind, detail, event, keepsTurn }) => {
         const { readTriggerWhen } = await import('./sessionTriggerForm');
@@ -322,16 +323,22 @@ describe('Run a workflow trigger inputs', () => {
         if (!when) throw new Error('Exact-turn definition did not reopen');
         const submit = vi.fn<ExistingTriggerSubmit>(async () => {});
         const screen = await renderScreen(<TriggerPopover testID="saved-turn" anchorRef={React.createRef()}
-            onRequestClose={vi.fn()} whenKinds={['turnEnds', 'needsYou', 'sessionArchived']} sessionId={subject.sessionId} showThen={false}
+            onRequestClose={vi.fn()} whenKinds={['turnEnds', 'turnStarts', 'needsYou', 'sessionArchived']} sessionId={subject.sessionId} showThen={false}
             initial={{ when, enabled: true, then: { kind: 'runWorkflow', ref: 'workflow-one', inputs: {} } }}
             workflowOptions={[]} onSubmit={submit} />);
         expect(screen.getTextContent()).toContain('workflows.triggers.card.howOftenKind.thisTurn');
         await screen.pressByTestIdAsync(`saved-turn-when:${kind}`);
         expect(screen.getTextContent()).toContain(`workflows.triggers.card.howOftenKind.${detail}`);
         await screen.pressByTestIdAsync('saved-turn-submit');
-        expect(submit.mock.calls[0]?.[1].trigger).toMatchObject({
+        const saved = submit.mock.calls[0]?.[1].trigger;
+        expect(saved).toMatchObject({
             kind: 'sessionLifecycle', subject, events: [event], policy: keepsTurn ? policy : { kind: 'firstMatch' },
         });
+        const updated = WorkflowTriggerSetV1Schema.parse({ ...set, revision: 2,
+            triggers: [{ ...set.triggers[0], ...saved, revision: 2 }] });
+        const reopened = readTriggerWhen(updated.triggers[0]!);
+        expect(reopened).toMatchObject({ kind, subject, ...(keepsTurn ? { sourceTurnId: policy.sourceTurnId } : { nextTimeOnly: true }) });
+        await screen.unmount();
     });
 
     it('saves one local date/time or a relative delay as one absolute occurrence and reopens it unchanged', async () => {

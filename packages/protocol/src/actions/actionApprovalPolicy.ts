@@ -596,7 +596,7 @@ export function matchesSessionAttentionTriggerTarget(
 }
 
 /** An answer to the request that started this Run. Its turn may be left out; a turn that is named must match. */
-function answersTriggeringAttentionRequest(evidence: SessionAttentionTriggerTarget, actionInput: unknown,
+export function answersTriggeringAttentionRequest(evidence: SessionAttentionTriggerTarget, actionInput: unknown,
   context: Pick<ActionExecutorContext, 'defaultSessionId'>): boolean {
   const record = readRecord(actionInput);
   return matchesSessionAttentionTriggerTarget(evidence, { ...record, turnId: record.turnId ?? evidence.sourceTurnId }, context);

@@ -12,6 +12,7 @@ import { resolveSessionIdFromInput, resolveServerIdForSession } from './sessionS
 import { isPresentUserHostInvocation, isSignedSessionSpawnWithoutRequesterTeam, resolveHostStampedAuthority } from '../invocationAuthority.js';
 import { type ApprovalRequestV1 } from '../../approvals/approvalRequestV1.js';
 import { getActionSpec, type ActionSpec } from '../actionSpecs.js';
+import { readTriggeredSessionAttentionCreatedAt } from '../actionApprovalPolicy.js';
 import { PluginSessionHookInstallProposalInputV1Schema, PluginSessionHookStatusResponseV1Schema,
   type PluginSessionHookInstallProposalInputV1 } from '../../sessions/external/hookManagementV1.js';
 import { readRecord } from '../../inputs/inputRecords.js';
@@ -33,7 +34,7 @@ import type { PluginActionContributionV2 } from '../../plugins/actions/v2.js';
 import { isDatabaseActionIdV1 } from '../actionIdsDatabaseV1.js';
 import { databaseActionMetadata } from '../databaseActionMetadata.js';
 import { ComputerSelectedTargetResponseV1Schema, type ComputerApprovalDisplayV1 } from '../../computer/v1.js';
-import { PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '../actionIds.js';
+import { PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '../actionIds.js';
 import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import { DeploymentActionInputSchemasV1, DeploymentDeployInputV1Schema, DeploymentRollbackInputV1Schema, DeploymentEnvironmentCreateInputV1Schema,
   DeploymentEnvironmentCreationReviewV1Schema, DeploymentTeardownPreparedInputV1Schema, DeploymentPromoteInputV1Schema,
@@ -967,6 +968,14 @@ export async function prepareApprovalRequest(params: Readonly<{
       ...setupInput.data, expectedEffectDigest: setupReview.reviewedEffectDigest, consentScope: 'thisTime',
     } satisfies ProjectPrepareInputV1;
     return { actionArgs: confirmedSetupInput, preview, confirmedSetupInput };
+  }
+
+  if (params.actionId === SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 && readRecord(params.input).disposition !== 'pass_up') {
+    // The approval outlives the trigger context. Replay answers the same occurrence.
+    const requestCreatedAt = readTriggeredSessionAttentionCreatedAt(params.input, params.context, 'user_action');
+    if (requestCreatedAt !== undefined) {
+      return { actionArgs: { ...readRecord(params.actionArgs), requestCreatedAt }, preview };
+    }
   }
 
   if (params.actionId !== 'teams.invitations.accept' || !params.deps.homeDomainAction) {

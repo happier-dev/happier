@@ -77,6 +77,14 @@ export const AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1 = {
   planProposed: ['planProposed'],
 } as const satisfies Readonly<Record<string, readonly AutomationSessionLifecycleEvent[]>>;
 
+/** Whether an editor can keep a trigger bound to a turn that is already in progress. */
+export function canRetainCurrentTurnForSessionLifecycleGroupV1(
+  group: keyof typeof AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1,
+): boolean {
+  // A turn's start has already occurred. Session starts and archives belong to the Session itself.
+  return group !== 'turnStarts' && group !== 'sessionStarts' && group !== 'sessionArchived';
+}
+
 export const AutomationSessionLifecycleRequestKindSchema =
   lazyZodSchema(() => SessionUserActionRequiredRequestKindV1Schema);
 export type AutomationSessionLifecycleRequestKind =
