@@ -343,7 +343,7 @@ export type DesignCanvasEditorProps = Readonly<{
     signal: AbortSignal;
     executeAction: DesignAssetImportExecuteAction;
     onOpenPack?: OpenDesignAssetPack;
-    onImport(items: DesignAssetImportSelection['items'], target: DesignLayerInsertTarget): Promise<readonly string[] | undefined>;
+    onImport(items: DesignAssetImportSelection['items'], target: DesignLayerInsertTarget, onPlaced: () => void): Promise<readonly string[] | undefined>;
   }>;
   onImportRepoFolder?: (path: string, svgMode: DesignSvgImportMode) => Promise<boolean>;
   chooseRepoFolderImport?: (signal: AbortSignal) => Promise<((path: string, svgMode: DesignSvgImportMode) => Promise<boolean>) | undefined>;
@@ -1890,8 +1890,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const assetImport = importAssetsOpen && canvasInsert && (props.importAssets || props.onImportRepoFolder)
     ? <DesignSheet label={say('plugins.design.ui.importAssets', 'Import assets')} detent="large" desktopModal={chrome !== 'touch'} onClose={closeAssetImport}>
       {props.importAssets ? <div className="dce-libsave-body">
-        <DesignAssetImportPicker signal={props.importAssets.signal} defaultMode="keep-original" executeAction={props.importAssets.executeAction} onOpenPack={props.importAssets.onOpenPack} onImport={async ({ items }) => {
-          const inserted = await placeMedia(target => props.importAssets!.onImport(items, target), true);
+        <DesignAssetImportPicker signal={props.importAssets.signal} defaultMode="keep-original" executeAction={props.importAssets.executeAction} onOpenPack={props.importAssets.onOpenPack} onImport={async ({ items }, onPlaced) => {
+          const inserted = await placeMedia(target => props.importAssets!.onImport(items, target, onPlaced), true);
           if (inserted) closeAssetImport();
           return inserted;
         }} />

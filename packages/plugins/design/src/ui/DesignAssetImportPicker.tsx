@@ -53,12 +53,13 @@ type Props = Readonly<{
   executeAction: DesignAssetImportExecuteAction;
   presentFailure?: PresentDesignFailure;
   onOpenPack?: OpenDesignAssetPack;
-  onImport(selection: DesignAssetImportSelection): Promise<boolean | void>;
+  onImport(selection: DesignAssetImportSelection, onPlaced: () => void): Promise<boolean | void>;
 }>;
 
 export function DesignAssetImportPicker({ signal, defaultMode, executeAction, presentFailure, onOpenPack, onImport }: Props) {
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
+  const pendingImport = useRef<(() => void) | undefined>(undefined);
   const radioGroup = useId();
   const [picked, setPicked] = useState<Readonly<{
     title: string;
@@ -89,6 +90,7 @@ export function DesignAssetImportPicker({ signal, defaultMode, executeAction, pr
   const hasSvg = picked?.images.some(item => item.mime === 'image/svg+xml') ?? false;
 
   async function read(files: readonly File[], folder: boolean) {
+    pendingImport.current = undefined;
     setBusy(true);
     setPicked(undefined);
     setError(undefined);
@@ -116,12 +118,19 @@ export function DesignAssetImportPicker({ signal, defaultMode, executeAction, pr
     if (!selection.value || busy) return;
     setBusy(true);
     setError(undefined);
+    const placed = () => {
+      if (signal.aborted || pendingImport.current !== placed) return;
+      pendingImport.current = undefined;
+      setPicked(undefined);
+      setError(undefined);
+    };
+    pendingImport.current = placed;
     try {
-      if (await onImport(selection.value) !== false && !signal.aborted) setPicked(undefined);
+      if (await onImport(selection.value, placed) !== false) placed();
     } catch (reason) {
       if (signal.aborted) return;
       const message = await failureText(reason, say('plugins.design.ui.theAssetsCouldNotBeImported', 'The assets could not be imported.'), presentFailure, signal);
-      if (!signal.aborted) setError(message);
+      if (!signal.aborted && pendingImport.current === placed) setError(message);
     } finally {
       if (!signal.aborted) setBusy(false);
     }

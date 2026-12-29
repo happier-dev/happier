@@ -4564,6 +4564,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   async function insertLocalAssets(
     items: readonly Readonly<{ prepared: ReturnType<typeof createDesignMediaLayers>; originalFile?: File }>[],
     target: DesignLayerInsertTarget,
+    onPlaced: () => void,
   ): Promise<readonly string[] | undefined> {
     const inserted: string[] = [];
     const canStageFile = repo && input.hostApi?.version?.().actionFileUploads;
@@ -4581,7 +4582,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const file = canStageFile && prepared.asset
         ? originalFile ?? new File([new Uint8Array(prepared.asset.bytes)], 'imported-image', { type: prepared.asset.mime })
         : undefined;
-      const ids = await insertPreparedMedia(prepared, target, { pickedFile: file, additionalLayers });
+      const ids = await insertPreparedMedia(prepared, target, {
+        pickedFile: file, additionalLayers, ...(offset === items.length ? { onPlaced } : {}),
+      });
       if (!ids?.length) throw new Error(inserted.length
         ? say('plugins.design.ui.layersWereImportedBeforeThe', '{count} layers were imported before the next asset could be placed.', { count: inserted.length })
         : say('plugins.design.ui.theAssetsCouldNotBePlaced', 'The assets could not be placed in this design.'));
@@ -4593,8 +4596,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   async function insertPreparedMedia(
     { asset, layerTree }: ReturnType<typeof createDesignMediaLayers>,
     target?: DesignLayerInsertTarget,
-    { pickedFile, workAssetId, additionalLayers = [] }: {
+    { pickedFile, workAssetId, additionalLayers = [], onPlaced }: {
       pickedFile?: File | undefined; workAssetId?: string | undefined; additionalLayers?: readonly DesignLayerTreeV1[];
+      onPlaced?: () => void;
     } = {},
   ): Promise<readonly string[] | undefined> {
     if (!editable()) return;
@@ -4653,6 +4657,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (saved) {
         advanceWaitingFrame(frameId, frameBasis);
         inserted = replace ? [replace] : layers.flatMap(tree => tree.roots);
+        onPlaced?.();
       }
     });
     return inserted;
