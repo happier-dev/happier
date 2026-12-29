@@ -6,6 +6,7 @@ import { createSessionShareSheetAdapter, isSessionAccessEditable } from './sessi
 import type { SessionAccessEditorProps } from './sessionAccessEditorTypes';
 import { useSessionAccessQueryText } from './sessionAccessQuery';
 import { useOpenBotTemplate } from '@/components/sessions/bots/templates/openBotTemplate';
+import { resolvePublicShareApplicationUrl } from '@/components/sessions/sharing/publicShareApplicationUrl';
 
 /** The session share sheet: the one `ShareSheet` with the session adapter. */
 export function SessionAccessEditor(props: SessionAccessEditorProps): React.ReactElement {
@@ -43,7 +44,9 @@ export function SessionAccessEditor(props: SessionAccessEditorProps): React.Reac
         grants: model.grants,
         directory: { query, sections: model.directory.sections },
     };
-    return <ShareSheet host={SHARE_SHEET_HOST} model={sheetModel} actions={actions} adapter={adapter} presentation={presentation} maxHeight={props.maxHeight}
+    const linkServerId = props.linkServerId;
+    return <ShareSheet host={SHARE_SHEET_HOST}
+        resolveLinkPath={linkServerId ? path => resolvePublicShareApplicationUrl(path, linkServerId) : undefined} model={sheetModel} actions={actions} adapter={adapter} presentation={presentation} maxHeight={props.maxHeight}
         publishHeaderActions={props.publishHeaderActions}
         onRequestClose={onRequestClose} openRowRequest={props.openRowRequest} openDirectoryRequest={props.openDirectoryRequest} testID={testID} />;
 }

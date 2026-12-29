@@ -2,7 +2,10 @@ import { Platform } from 'react-native';
 import { buildPublicShareApplicationUrlV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { resolveBuildDefaultProfile, resolveDefaultWebappUrl } from '@happier-dev/cli-common/happierCloud';
 
-import { sanitizeServerUrlForShareableLink } from '@/sync/domains/server/url/shareableServerUrl';
+import { resolvePreferredShareableServerUrl, resolveValidatedShareableServerUrl, sanitizeServerUrlForShareableLink } from '@/sync/domains/server/url/shareableServerUrl';
+import { getSavedHomeConnectionAddress, getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { buildHomeApplicationUrl } from '@/sync/domains/server/url/resolveWebappUrlFromServerUrl';
+import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { resolveWebDeploymentBaseUrl } from '@/utils/web/resolveWebDeploymentBaseUrl';
 
 export function buildPublicShareApplicationUrl(params: Readonly<{
@@ -22,4 +25,25 @@ export function resolvePublicShareApplicationBaseUrl(): string {
     }
     const configuredWebAppUrl = (process.env.EXPO_PUBLIC_HAPPY_WEBAPP_URL || '').trim();
     return configuredWebAppUrl || resolveDefaultWebappUrl(resolveBuildDefaultProfile().home?.url ?? '');
+}
+
+/** Copy a signed-in route to the item on its own Home from either installed app. */
+export function resolvePublicShareApplicationUrl(routePath: string, serverId: string): string | null {
+    if (Platform.OS === 'web' && !isDesktopHost()) {
+        return `${resolveWebDeploymentBaseUrl()}${routePath}`;
+    }
+    const home = getServerProfileById(serverId);
+    if (!home) return null;
+    const canonicalServerUrl = home.canonicalServerUrl ?? home.serverUrl;
+    const connectionAddress = getSavedHomeConnectionAddress({ canonicalServerUrl, serverIdentityId: home.serverIdentityId });
+    // Other people open this link, so an address they can reach goes before this computer's own one.
+    return buildHomeApplicationUrl(routePath, resolvePreferredShareableServerUrl({
+        preferredShareableServerUrl: resolveValidatedShareableServerUrl({
+            shareableServerUrl: home.shareableServerUrl,
+            validatedAgainstServerUrl: home.shareableServerUrlValidatedAgainstServerUrl,
+            currentServerUrl: home.serverUrl,
+        }),
+        canonicalServerUrl,
+        activeServerUrl: connectionAddress,
+    }) ?? connectionAddress);
 }

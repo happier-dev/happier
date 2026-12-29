@@ -5,6 +5,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
 import { ShareSheet } from '@happier-dev/plugin-ui/components';
 import { t } from '@/text';
+import { Platform } from 'react-native';
+import * as shareLinks from '@/components/sessions/sharing/publicShareApplicationUrl';
+import { seedPersistedHomeProfilesForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
+import { getActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { createDocumentShareAdapter } from './documents/documentShareAdapter';
 import { createTaskShareAdapter } from './tasks/taskShareAdapter';
 import { buildShareSheetSelectionStep } from '@happier-dev/plugin-ui/components';
@@ -900,6 +904,55 @@ describe('ShareSheet full presentation', () => {
             expect(screen.findByTestId('document-share-pane:link')).not.toBeNull();
         });
 
+        it.each([
+            { runtime: 'alpha phone', os: 'ios', origin: undefined, desktop: false, home: 'https://other.example.test',
+                expected: 'https://other.example.test/artifacts/wf-1?server=https%3A%2F%2Fother.example.test' },
+            { runtime: 'packaged desktop (custom scheme)', os: 'web', origin: 'tauri://localhost', desktop: true, home: 'https://other.example.test',
+                expected: 'https://other.example.test/artifacts/wf-1?server=https%3A%2F%2Fother.example.test' },
+            { runtime: 'packaged desktop (HTTP)', os: 'web', origin: 'http://tauri.localhost', desktop: true, home: 'https://other.example.test',
+                expected: 'https://other.example.test/artifacts/wf-1?server=https%3A%2F%2Fother.example.test' },
+            { runtime: 'private Home', os: 'ios', origin: undefined, desktop: false, home: 'http://127.0.0.1:3100',
+                expected: 'http://127.0.0.1:3100/artifacts/wf-1?server=http%3A%2F%2F127.0.0.1%3A3100' },
+            { runtime: 'desktop on the Home\'s own computer', os: 'web', origin: 'tauri://localhost', desktop: true, home: 'http://127.0.0.1:3100', shareable: 'https://home.example.test',
+                expected: 'https://home.example.test/artifacts/wf-1?server=https%3A%2F%2Fhome.example.test' },
+            { runtime: 'ordinary web tab', os: 'web', origin: 'https://web.example.test', desktop: false, home: 'https://other.example.test',
+                expected: 'https://web.example.test/app/artifacts/wf-1' },
+        ] as const)('copies the document address from $runtime with a different Home active', async ({ os, origin, desktop, home, expected, ...item }) => {
+            const originalPlatform = Platform.OS;
+            Platform.OS = os;
+            vi.stubEnv('EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL', 'alpha');
+            vi.stubEnv('EXPO_PUBLIC_HAPPY_WEBAPP_URL', '');
+            vi.stubEnv('EXPO_BASE_URL', '/app/');
+            vi.stubGlobal('location', origin ? { origin } : undefined);
+            vi.stubGlobal('isTauri', desktop);
+            const profiles = [
+                { id: 'active-home', name: 'Active Home', serverUrl: 'https://active.example.test', createdAt: 1, updatedAt: 1, lastUsedAt: 1 },
+                { id: 'document-home', name: 'Document Home', serverUrl: home,
+                    ...('shareable' in item ? { shareableServerUrl: item.shareable, shareableServerUrlValidatedAgainstServerUrl: home } : {}), createdAt: 1, updatedAt: 1, lastUsedAt: 1 },
+            ];
+            try {
+                await seedPersistedHomeProfilesForTests({ profiles, activeServerId: 'active-home' });
+                expect(getActiveServerId()).toBe('active-home');
+                const writeClipboard = vi.fn(async (_value: string) => true);
+                const host = { ...SHARE_SHEET_HOST,
+                    usePresentation() { return { ...SHARE_SHEET_HOST.usePresentation(), phone: false, writeClipboard }; } };
+                const screen = await renderScreen(<ShareSheet host={host} model={peopleModel} actions={actions}
+                    adapter={peopleAdapter} presentation="full" testID="document-share-editor"
+                    resolveLinkPath={path => shareLinks.resolvePublicShareApplicationUrl(path, 'document-home')} />);
+                try {
+                    await screen.pressByTestIdAsync('document-share-copy-link');
+                    expect(writeClipboard).toHaveBeenCalledWith(expected);
+                } finally {
+                    await screen.unmount();
+                }
+            } finally {
+                Platform.OS = originalPlatform;
+                vi.unstubAllEnvs();
+                vi.unstubAllGlobals();
+                await seedPersistedHomeProfilesForTests({ profiles: [], activeServerId: '' });
+            }
+        });
+
         it('copies the live link that lets its reader in, once there is one', async () => {
             let head: React.ReactNode = null;
             const writeClipboard = vi.fn(async (_value: string) => true);
@@ -907,7 +960,8 @@ describe('ShareSheet full presentation', () => {
                 usePresentation() { return { ...SHARE_SHEET_HOST.usePresentation(), phone: false, writeClipboard }; } };
             await renderScreen(<ShareSheet host={host} model={peopleModel} actions={actions}
                 adapter={{ ...peopleAdapter, linkUrl: 'https://app.example/share/artifact/key' }} onRequestClose={noop} presentation="full"
-                testID="document-share-editor" publishHeaderActions={actions => { head = actions; }} />);
+                testID="document-share-editor" publishHeaderActions={actions => { head = actions; }}
+                resolveLinkPath={() => { throw new Error('an issued link does not need a member route'); }} />);
             const headScreen = await renderScreen(<>{head}</>);
             await headScreen.pressByTestIdAsync('document-share-copy-link');
             expect(writeClipboard).toHaveBeenCalledWith('https://app.example/share/artifact/key');

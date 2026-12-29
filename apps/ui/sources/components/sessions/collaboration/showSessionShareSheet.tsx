@@ -161,6 +161,6 @@ function SessionShareAccessContent(props: Readonly<{
         templateSource={snapshot.session ? { session: snapshot.session, serverId: props.scope.serverId } : undefined}
         publicLink={props.publicLink} openRowRequest={props.openRowRequest}
         openDirectoryRequest={props.openDirectoryRequest} onRequestClose={props.onRequestClose}
-        publishHeaderActions={props.publishHeaderActions} linkPath={buildScopedSessionRouteHref({ sessionId: props.sessionId, serverId: props.scope.serverId })}
+        publishHeaderActions={props.publishHeaderActions} linkServerId={props.scope.serverId} linkPath={buildScopedSessionRouteHref({ sessionId: props.sessionId, serverId: props.scope.serverId })}
         testID="session-access-editor:collaboration" /></>;
 }

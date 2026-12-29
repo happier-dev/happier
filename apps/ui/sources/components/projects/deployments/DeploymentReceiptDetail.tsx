@@ -56,7 +56,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { KeyboardStickyFooter } from '@/components/ui/keyboardAvoidance/KeyboardStickyFooter';
 import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
-import { resolvePublicShareApplicationBaseUrl } from '@/components/sessions/sharing/publicShareApplicationUrl';
+import { resolvePublicShareApplicationUrl } from '@/components/sessions/sharing/publicShareApplicationUrl';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -706,6 +706,7 @@ export const DeploymentReceiptDetail = React.memo(
     };
     const withReceiptMenu = (children: (menu: React.ReactElement | undefined) => React.ReactNode) => (
       <ReceiptHeaderMenu
+        serverId={props.serverId}
         clipboardScope={props.lifetime?.scope ?? props.controller?.scope}
         canCancel={canMenuCancel}
         onCancel={pressCancel}
@@ -1148,6 +1149,7 @@ function ReceiptForgeCi({ sha, projectSourceId, sourceRevision, projectSource, c
 function ReceiptHeaderMenu(props: Readonly<{
   children: (menu: React.ReactElement | undefined) => React.ReactNode;
   clipboardScope: ServerAccountScope | undefined;
+  serverId: string;
   canCancel: boolean;
   onCancel: () => void;
   linkPath: string | null;
@@ -1165,8 +1167,8 @@ function ReceiptHeaderMenu(props: Readonly<{
   const onCopyLink = useEventCallback(() => {
     if (!props.linkPath) return;
     void (async (path: string) => {
-      const copied = await writeClipboard(`${resolvePublicShareApplicationBaseUrl()}${path}`);
-      if (!copied) {
+      const url = resolvePublicShareApplicationUrl(path, props.serverId);
+      if (!url || !await writeClipboard(url)) {
         Modal.alert(t('common.error'), t('shareSheet.copyLinkFailed'));
         return;
       }

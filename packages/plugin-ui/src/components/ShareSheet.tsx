@@ -13,6 +13,8 @@ export type ShareSheetProps<TRow extends ShareGrantRowModel> = Readonly<{
     model: ShareSheetModel<TRow>;
     actions: ShareSheetActions<TRow['level']['value']>;
     adapter: ShareSheetAdapter<TRow>;
+    /** Resolve a member route for this host. A null result uses the existing copy-failed feedback. */
+    resolveLinkPath?: (path: string) => string | null;
     presentation: ShareSheetPresentation;
     onRequestClose?: () => void;
     /** Reviewed flows replace Done with their commit action in the one primary slot. */
@@ -129,8 +131,10 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
         copied: copiedPath === copyTarget,
         onCopy: () => {
             void (async () => {
-                const copied = await writeClipboard(linkUrl ?? `${host.applicationBaseUrl()}${copyTarget}`);
-                if (!copied) {
+                const url = linkUrl ?? (props.resolveLinkPath
+                    ? props.resolveLinkPath(copyTarget)
+                    : `${host.applicationBaseUrl()}${copyTarget}`);
+                if (!url || !await writeClipboard(url)) {
                     host.copyLinkFailed();
                     return;
                 }
