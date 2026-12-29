@@ -1,5 +1,6 @@
 import { isManagedProviderResourceObservationAuthoritativeV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import type { Prisma } from '@prisma/client';
+import { reportRefusedComputeSpendingLimit } from '@/app/sandboxes/computeNotices';
 import { runHomeComputeInventoryPass, HOME_COMPUTE_INVENTORY_PERIOD_MS } from '@/app/sandboxes/homeComputeInventory';
 import {
     allocateHostedSandbox, openHostedProvider, openManagedMachineProviderEffectHost, openRetainedHostedNativeGuest,
@@ -533,6 +534,7 @@ async function startFundedHostedMachine(row: Parameters<typeof runHostedLifecycl
         lease = held.status === 'reserved' ? held
             : await inTx(tx => reopenHomeComputerInTx(tx, { accountId: row.custodianAccountId, managedMachineId: row.id, now: input.now() }), sandboxReserveTx);
     } catch (error) {
+        reportRefusedComputeSpendingLimit(row.homeId, error);
         // A refused hold (no credits, lapsed plan) leaves the Machine stopped instead of retrying the Start.
         if (error instanceof SandboxCreditError || error instanceof ManagedMachineError) await withdrawHostedStart(row, error);
         throw error;
@@ -753,7 +755,7 @@ async function renewPrivateAllocation(input: Readonly<{ row: HostedLifecycleRow;
     const { arm, scheduledFor, receipt, renewalRefusal } = readManagedAdmissionState(row.admittedInput).privateProvisionBroker!;
     let heldUntil = input.leaseExpiresAt;
     if (heldUntil - now.getTime() <= PRIVATE_RENEWAL_LEAD_MS) {
-        heldUntil = await inTx(async tx => {
+        const extension = await inTx(async tx => {
             let expiresAt: Date;
             try {
                 ({ expiresAt } = await extendHostedSandboxLeaseInTx(tx, { managedMachineId: row.id, now }));
@@ -763,11 +765,13 @@ async function renewPrivateAllocation(input: Readonly<{ row: HostedLifecycleRow;
                 if (error.code === 'insufficient_credits' || error.code === 'spend_limit_reached') {
                     await recordPrivateProvisionRenewalRefusalInTx(tx, row.id, { code: error.code, heldUntil: input.leaseExpiresAt });
                 }
-                return input.leaseExpiresAt;
+                return error;
             }
             if (renewalRefusal) await recordPrivateProvisionRenewalRefusalInTx(tx, row.id, null);
             return expiresAt.getTime();
         }, sandboxReserveTx);
+        if (extension instanceof SandboxCreditError) reportRefusedComputeSpendingLimit(row.homeId, extension);
+        else heldUntil = extension;
     }
     let endsAt = receipt!.expiresAt;
     const wanted = Math.min(heldUntil, readPrivateProvisionLatestEndV1({ arm, scheduledFor }));
@@ -897,7 +901,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
         type StopDecision = Readonly<{
             kind: 'stop';
             reason?: 'quiet' | 'silent' | 'never_connected' | 'plan_lapsed' | 'lease_expired';
-            renewalRefusal?: SandboxCreditError['code'];
+            renewalRefusal?: SandboxCreditError;
             deleteAt?: number;
             lapsedAt?: number;
         }>;
@@ -1068,7 +1072,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                         } else if (!isHostedSandboxLeaseUsable(lease, leaseNow)) {
                             // Never delete for this: the files stay for the whole time after the stop.
                             decision = { kind: 'stop', reason: 'lease_expired', deleteAt: leaseNow + HOSTED_SANDBOX_DELETE_AFTER_MS,
-                                renewalRefusal: extended instanceof SandboxCreditError ? extended.code : undefined };
+                                renewalRefusal: extended instanceof SandboxCreditError ? extended : undefined };
                         } else {
                             leaseWakeAt = now + (lease.expiresAt.getTime() - leaseNow);
                         }
@@ -1425,11 +1429,13 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     const stopDeleteAt = 'deleteAt' in decision ? decision.deleteAt : undefined;
                     const stopLapsedAt = 'lapsedAt' in decision ? decision.lapsedAt : undefined;
                     const stopReason = 'reason' in decision ? decision.reason : undefined;
+                    const renewalRefusal = 'renewalRefusal' in decision ? decision.renewalRefusal : undefined;
+                    reportRefusedComputeSpendingLimit(row.homeId, renewalRefusal);
                     const stop = () => stopHostedMachineAndCommit(row, {
                         ...('at' in decision ? { suspendDeadline: decision.at } : {}),
                         ...(isFunded ? { buildHostedLifecycle: (endedAt: number) => buildStoppedHostedLifecycle(endedAt, stopDeleteAt, stopLapsedAt) } : {}),
                         // A Run that never reached this computer cannot start on it any more: say so instead of leaving it queued.
-                        ...(stopReason === 'lease_expired' ? { queuedRunErrorCode: ('renewalRefusal' in decision ? decision.renewalRefusal : undefined) ?? 'lease_unavailable' }
+                        ...(stopReason === 'lease_expired' ? { queuedRunErrorCode: renewalRefusal?.code ?? 'lease_unavailable' }
                             // It reported before, and the provider did start it: its Happier is what doesn't answer.
                             : stopReason === 'silent' && !isNeverReportedMachine(row.enrolledMachine!) ? { queuedRunErrorCode: 'daemon_not_running' as const }
                             : stopReason === 'never_connected' || stopReason === 'silent' || stopReason === 'quiet' ? { queuedRunErrorCode: 'provider_unavailable' as const } : {}),
@@ -2330,7 +2336,10 @@ export function startHostedPresetWorker(options: Readonly<{
                             leaseId: held.id, fenceToken: held.fenceToken, endedAt: clockNow(), status: 'failed',
                         });
                         return { lease: held, reused: claim };
-                    }, sandboxReserveTx);
+                    }, sandboxReserveTx).catch((error: unknown) => {
+                        reportRefusedComputeSpendingLimit(homeId, error);
+                        throw error;
+                    });
                     if (!reuse) {
                         if (providerRefusals.has(reusableCandidate.managedId)) throw new ManagedMachineNativeRefusal('provider_unavailable');
                         retryPending = true;
@@ -2438,7 +2447,10 @@ export function startHostedPresetWorker(options: Readonly<{
                             accountId: job.requesterAccountId, size, teamId, maxSeconds, now: clockNow(), mode: 'privateBroker',
                         });
                         return await reserveHomeComputerInTx(tx, managedMachineId, start);
-                    }, sandboxReserveTx);
+                    }, sandboxReserveTx).catch((error: unknown) => {
+                        reportRefusedComputeSpendingLimit(homeId, error);
+                        throw error;
+                    });
                 }
                 // Until creation begins the hold and records the hosted lifecycle, this Run owns its creation, retries and a
                 // replay's wake. Afterwards the funded lifecycle sweep owns Start, Stop and the hold, and the Run only binds.

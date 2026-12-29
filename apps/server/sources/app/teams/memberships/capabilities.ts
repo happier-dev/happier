@@ -1,4 +1,5 @@
 import { AccountStatus, TeamMembershipStatus, TeamRole } from "@/storage/enums.generated";
+import type { Tx } from "@/storage/inTx";
 // Type-only, so this leaf domain rule stays off the protocol package's runtime graph
 // while still being unable to drift from the published projection shape.
 import type {
@@ -22,11 +23,13 @@ type MembershipCapabilityInput = Readonly<{
     teamArchivedAt: Date | null;
 }>;
 
+const TEAM_MANAGER_ROLES: readonly TeamRole[] = [TeamRole.owner, TeamRole.admin];
+
 function resolveMembershipCapabilityBasis(input: MembershipCapabilityInput) {
     const current = input.accountStatus === AccountStatus.active
         && input.membershipStatus === TeamMembershipStatus.active;
     const archived = input.teamArchivedAt !== null;
-    const manages = input.role === TeamRole.owner || input.role === TeamRole.admin;
+    const manages = TEAM_MANAGER_ROLES.includes(input.role);
     return { current, archived, manages, administersTeam: current && manages && !archived };
 }
 
@@ -43,6 +46,17 @@ export function resolveTeamMembershipCredentialCapabilities(input: MembershipCap
             && (basis.manages || input.role === TeamRole.member),
         manageCredentials: basis.administersTeam,
     };
+}
+
+export async function readTeamCredentialManagerIdsInTx(tx: Tx, teamId: string): Promise<string[]> {
+    const memberships = await tx.teamMembership.findMany({
+        where: { teamId, role: { in: [...TEAM_MANAGER_ROLES] } },
+        select: { accountId: true, role: true, status: true,
+            account: { select: { status: true } }, team: { select: { archivedAt: true } } },
+    });
+    return memberships.flatMap(({ accountId, role, status, account, team }) => resolveTeamMembershipCredentialCapabilities({
+        role, membershipStatus: status, accountStatus: account.status, teamArchivedAt: team.archivedAt,
+    }).manageCredentials ? [accountId] : []);
 }
 
 const NONE: TeamMembershipCapabilities = {

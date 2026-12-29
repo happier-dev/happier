@@ -67,9 +67,12 @@ export function sandboxCredentialSource(funding: SandboxFunding | undefined): Sa
     return funding?.kind === 'home' ? 'home_provider' : 'user_saved_secret';
 }
 
+type ComputeSpendingLimitScope = Readonly<{ period: 'day' } | { period: 'month'; providerId: string; teamId?: string }>;
+
 export class SandboxCreditError extends Error {
     constructor(readonly code: 'acquisition_disabled' | 'insufficient_credits' | 'spend_limit_reached'
-        | typeof CONCURRENT_COMPUTER_LIMIT_REACHED | 'lease_unavailable' | 'plan_lapsed') {
+        | typeof CONCURRENT_COMPUTER_LIMIT_REACHED | 'lease_unavailable' | 'plan_lapsed',
+        readonly spendingLimit?: ComputeSpendingLimitScope & Readonly<{ subject: string }>) {
         super(code);
         this.name = 'SandboxCreditError';
     }
@@ -88,6 +91,12 @@ function utcDayStart(date: Date): Date {
     const start = new Date(date);
     start.setUTCHours(0, 0, 0, 0);
     return start;
+}
+
+export function computeSpendingLimitError(now: Date, scope: ComputeSpendingLimitScope): SandboxCreditError {
+    const subject = scope.period === 'day' ? `home-compute-daily:${utcDayStart(now).toISOString()}`
+        : `${scope.providerId}:${utcMonthStart(now).toISOString()}`;
+    return new SandboxCreditError('spend_limit_reached', { ...scope, subject });
 }
 
 function nextUtcDay(date: Date): Date {
@@ -429,8 +438,11 @@ export async function extendHostedSandboxLeaseInTx(tx: Tx, input: Readonly<{ man
     // The computer already has its place. Check the provider's spend before renewing its time.
     if (entry && (entry.monthlySpendUsd !== undefined || dailySpendUsd !== undefined)) {
         const { usage, withinDailySpend } = await readHomeComputeSpendInTx(tx, [entry.id], input.now, { entries: holder.kind === 'home' ? holder.entries : [], dailySpendUsd });
-        if (!withinDailySpend || !withinHomeProviderMonthlySpend(entry, usage.get(entry.id)!.millicredits)) {
-            throw new SandboxCreditError('spend_limit_reached');
+        if (!withinDailySpend) throw computeSpendingLimitError(input.now, { period: 'day' });
+        if (!withinHomeProviderMonthlySpend(entry, usage.get(entry.id)!.millicredits)) {
+            throw computeSpendingLimitError(input.now, {
+                period: 'month', providerId: entry.id, ...(kind === 'team' && lease.teamId ? { teamId: lease.teamId } : {}),
+            });
         }
     }
     const expiresAt = new Date(Math.max(lease.expiresAt.getTime(), input.now.getTime()) + seconds * 1000);

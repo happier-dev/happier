@@ -13,7 +13,7 @@ import { isPaidComputeTeamGuestInTx, readSeatedComputeTeamsInTx } from '@/app/pl
 import { acquireTeamMutationLockInTx } from '@/app/teams/actorContext';
 import { openComputeLeaseKeyInTx, readComputeLeaseEntryInTx, readComputeProviderSlotsInTx, readHomeComputeProviderSlots, teamOwnsStandingComputeProviderInTx } from './homeComputeProviderStorage';
 import { readHomeComputeDailySpendUsd, resolveHomeComputerPlans } from './homeComputeSettings';
-import { createHostedSandboxReservationInTx, hostedComputeSizeForTier, moveHostedSandboxReservationInTx, planHostedSandboxStartInTx, readHomeComputeSpendInTx, requireSeatedTeamComputeMemberInTx, reserveHostedSandboxLeaseInTx, resolveSandboxResourceTier, SandboxCreditError, settleHostedSandboxLeaseInTx,
+import { computeSpendingLimitError, createHostedSandboxReservationInTx, hostedComputeSizeForTier, moveHostedSandboxReservationInTx, planHostedSandboxStartInTx, readHomeComputeSpendInTx, requireSeatedTeamComputeMemberInTx, reserveHostedSandboxLeaseInTx, resolveSandboxResourceTier, SandboxCreditError, settleHostedSandboxLeaseInTx,
     withinHomeProviderMonthlySpend } from './sandboxLedger';
 
 type Launch = NonNullable<ManagedMachinePresetContentV1['launch']>;
@@ -134,11 +134,18 @@ async function selectHomeComputeProviderInTx(tx: Tx, home: HomeCompute, input: R
         includeUnusedHolds: true,
         suppliedByTeam: teamId !== undefined,
     });
-    if (!withinDailySpend) return { kind: 'refused', error: new SandboxCreditError('spend_limit_reached') };
-    const withinSpend = ({ entry }: LoadedProvider) => withinMonthlySpend(entry, usage.get(entry.id)!);
-    const chosen = offers.find(offer => withinComputerCount(offer.entry, usage.get(offer.entry.id)!) && withinSpend(offer));
-    if (chosen) return { kind: 'ready', provider: { id: chosen.entry.id, launch: chosen.launch } };
-    return { kind: offers.some(withinSpend) ? 'count_reached' : 'refused', error: new SandboxCreditError('spend_limit_reached') };
+    if (!withinDailySpend) return { kind: 'refused', error: computeSpendingLimitError(input.now, { period: 'day' }) };
+    let countReached = false;
+    for (const { entry, launch } of offers) {
+        const providerUsage = usage.get(entry.id)!;
+        if (!withinMonthlySpend(entry, providerUsage)) continue;
+        if (withinComputerCount(entry, providerUsage)) return { kind: 'ready', provider: { id: entry.id, launch } };
+        countReached = true;
+    }
+    if (countReached) return { kind: 'count_reached', error: new SandboxCreditError('spend_limit_reached') };
+    return { kind: 'refused', error: computeSpendingLimitError(input.now, {
+        period: 'month', providerId: offers[0]!.entry.id, ...(teamId ? { teamId } : {}),
+    }) };
 }
 
 /**
@@ -250,7 +257,12 @@ export async function reopenHomeComputerInTx(tx: Tx, input: Readonly<{ accountId
         suppliedByTeam,
     });
     const providerUsage = usage.get(entry.id)!;
-    if (!withinDailySpend || !withinMonthlySpend(entry, providerUsage)) throw new SandboxCreditError('spend_limit_reached');
+    if (!withinDailySpend) throw computeSpendingLimitError(input.now, { period: 'day' });
+    if (!withinMonthlySpend(entry, providerUsage)) {
+        throw computeSpendingLimitError(input.now, {
+            period: 'month', providerId: entry.id, ...(suppliedByTeam && lease.teamId ? { teamId: lease.teamId } : {}),
+        });
+    }
     return await reserveHostedSandboxLeaseInTx(tx, { ...input, provider: lease.provider,
         resourceTier: resolveSandboxResourceTier(lease.resourceTier), allowReopenHibernated: true,
         providerCountReached: !withinComputerCount(entry, providerUsage), suppliedByTeam, env });

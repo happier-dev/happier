@@ -11,8 +11,6 @@ import { ManagedRecoveryHintV1Schema } from '@happier-dev/protocol/machines/mana
 import { MachineProvisionerObservationV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorIdV1 } from '@happier-dev/protocol/pagination/keysetCursorV1';
 import { SANDBOX_MILLICREDITS_PER_STANDARD_HOUR } from '@happier-dev/protocol/plans/accountPlanV1';
-import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
-import { readServerConfigRaw } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, projectAccountDisplayProfileV1 } from '@/app/account/profile/accountDisplayProfile';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
@@ -34,15 +32,13 @@ import { afterTx, inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { storageSql } from '@/storage/storageSql';
 
 import { endHomeProviderKeyRefusalInTx, readHomeProviderRefusalInTx } from './homeComputeProviders';
-import { readHomeComputeAccess, readHomeComputeDailySpendUsd, readHomeComputeProviderKeys, resolveHomeComputerPlans } from './homeComputeSettings';
+import { HOME_COMPUTE_SETTINGS, isHomeComputeDeploymentLocked, readHomeComputeAccess, readHomeComputeDailySpendUsd, readHomeComputeProviderKeys, resolveHomeComputerPlans } from './homeComputeSettings';
 import { hostedComputeSizeForTier, readHomeProviderUsageInTx, readTeamProviderMachineUsageInTx, sandboxReserveTx } from './sandboxLedger';
 
 import { readComputeProviderSlotsInTx, sealTeamComputeProviderKey, teamOwnsStandingComputeProviderInTx, teamProviderExistsSql,
     STANDING_COMPUTE_LEASE_STATUSES } from './homeComputeProviderStorage';
 
-const ENTRIES = [SERVER_CONFIG.HAPPIER_COMPUTE_PROVIDERS, SERVER_CONFIG.HAPPIER_COMPUTE_PROVIDER_KEYS, SERVER_CONFIG.HAPPIER_COMPUTE_ACCESS,
-    SERVER_CONFIG.HAPPIER_COMPUTE_DAILY_SPEND_USD] as const;
-const [PROVIDERS, KEYS, ACCESS, DAILY_SPEND] = ENTRIES;
+const [PROVIDERS, KEYS, ACCESS, DAILY_SPEND] = HOME_COMPUTE_SETTINGS;
 const MACHINES_QUERY = 'home-compute-machines:v1';
 
 type Refusal = Extract<HomeGovernanceErrorCodeV1, 'home_governance_forbidden' | 'home_settings_revision_conflict' | 'invalid_home_input'
@@ -144,7 +140,7 @@ export async function readHomeCompute<Scope extends ComputeScope = undefined>(in
         }
         const invalidProviders: NonNullable<TeamComputeReadV1['invalidProviders']> = slots.filter(slot => !slot.entry).map(({ id }) => ({ id, code: INVALID_COMPUTE_PROVIDER_ENTRY }));
         const common = { revision: input.teamId ? readTeamRevision(slots) : input.revision,
-            isDeploymentLocked: !input.teamId && ENTRIES.some(entry => readServerConfigRaw(process.env, entry)),
+            isDeploymentLocked: !input.teamId && isHomeComputeDeploymentLocked(process.env),
             providers, choices };
         const result = input.teamId ? { ...common, ...(invalidProviders.length ? { invalidProviders } : {}),
             memberLimit: readStoredTeamComputeMemberLimit((await tx.team.findUniqueOrThrow({
@@ -224,7 +220,7 @@ async function saveCompute<Scope extends ComputeScope>(input: SaveComputeInput<S
         const saved = await setHomeSettingsInTx<Readonly<{ status: 'preparation_refused'; error: Refusal }>>(tx, {
             actorAccountId: input.actorAccountId, routedKeys: COMPUTE_ROUTED_SETTING_KEYS, basisRevision: input.revision,
             write: () => {
-                if (ENTRIES.some(entry => readServerConfigRaw(process.env, entry))) return { status: 'preparation_refused', error: 'home_compute_deployment_locked' };
+                if (isHomeComputeDeploymentLocked(process.env)) return { status: 'preparation_refused', error: 'home_compute_deployment_locked' };
                 if (typeof prepared === 'string') return { status: 'preparation_refused', error: prepared };
                 change = prepared;
                 if (change.key || change.remove) {

@@ -6,6 +6,7 @@ import * as z from 'zod/mini';
 import type { ManagedInventoryDeleteInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 
+import { reportUnmatchedProviderComputerNotice } from '@/app/activity/managedComputerNoticeEpisodes';
 import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
 import { recordManagedInfrastructureActionInTx } from '@/app/home/audit/homeAdministrationEvents';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -17,6 +18,7 @@ import { acquireGlobalLock, readGlobalLockExpiryMs } from '@/storage/globalLock'
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { warn } from '@/utils/logging/log';
 
+import { readComputeNoticeRecipients } from './computeNotices';
 import { readComputeProviderSlotsInTx, readHomeComputeProviderSlots, readTeamComputeProviderSlotsInTx,
     STANDING_COMPUTE_LEASE_STATUSES } from './homeComputeProviderStorage';
 import { openHomeComputeConnectionKeyInTx } from './homeComputeProviders';
@@ -267,7 +269,7 @@ export async function runHomeComputeInventoryPass(input: Pass): Promise<number> 
             } catch {
                 if (signal.aborted) break;
             }
-            await inTx(async tx => {
+            const phase = await inTx(async tx => {
                 if (signal.aborted || !await claim.isHeldInTx(tx)) return;
                 const current = await readInventory(key, tx);
                 const next = inventory ?? { providerId, status: 'unavailable', lastCheckedAt: current?.lastCheckedAt ?? null, items: current?.items ?? [] };
@@ -288,9 +290,22 @@ export async function runHomeComputeInventoryPass(input: Pass): Promise<number> 
                         items.set(item.nativeId, item);
                     }
                 }
-                const value = JSON.stringify({ ...next, items: [...items.values()] });
+                const savedItems = [...items.values()];
+                const value = JSON.stringify({ ...next, items: savedItems });
                 await tx.simpleCache.upsert({ where: { key }, create: { key, value }, update: { value } });
+                if (!inventory) return;
+                if (savedItems.some(item => item.deletion?.kind !== 'pending')) return 'open' as const;
+                if (!savedItems.length) return 'recovered' as const;
             }, { isolationLevel: 'Serializable' });
+            if (phase) {
+                const teamId = connection.teamId ?? undefined;
+                const failed = () => warn({ module: 'home-compute-inventory' }, 'Could not deliver a provider inventory notice');
+                const recipients = await readComputeNoticeRecipients(teamId).catch(() => { failed(); return []; });
+                for (const recipientAccountId of recipients) {
+                    await reportUnmatchedProviderComputerNotice({ recipientAccountId, connectionId: providerId,
+                        provider: connection.entry.provider, serverId: homeId, ...(teamId ? { teamId } : {}), phase }).catch(failed);
+                }
+            }
         }
     } finally {
         disarm();

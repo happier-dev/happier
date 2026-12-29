@@ -18,6 +18,9 @@ import { createPrivateProvisionBrokerArmSigningInputV1, derivePrivateProvisionBr
 import { registerHomeSettingsRoutes } from '@/app/api/routes/home/homeSettingsRoutes';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { decodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { AccountNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { openArtifactStoredContentBytes } from '@/app/artifacts/artifactStoredContent';
 import { auth } from '@/app/auth/auth';
 import { subscribeHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { admitManagedControl } from '@/app/machines/managed/managedMutations';
@@ -1649,17 +1652,177 @@ it('lets Team admins list, stop and delete a former member’s Team-provider com
     } finally { await worker.stop(); }
 }, 60_000);
 
-it('returns the Team spend limit when there is no Home provider for fallback', async () => {
+async function managedNotices(accountId: string) {
+    const artifacts = await db.artifact.findMany({ where: { accountId } });
+    return artifacts.flatMap(artifact => {
+        const bytes = openArtifactStoredContentBytes({ accountId, artifactId: artifact.id,
+            field: 'header', mode: 'plain', content: artifact.header, dataEncryptionKey: artifact.dataEncryptionKey });
+        const parsed = AccountNoticeArtifactHeaderV1Schema.safeParse(bytes && decodePlainArtifactStoredContent(bytes));
+        const source = parsed.success ? parsed.data.source : undefined;
+        return source?.kind === 'host' && source.topic === 'managed_computer' ? [source] : [];
+    });
+}
+
+async function noticeCounts(...accountIds: string[]) {
+    return await Promise.all(accountIds.map(async id => (await managedNotices(id)).length));
+}
+
+it('opens and recovers leftover notices for current Home and Team managers at a fixed SQL cost', async () => {
+    const home = await openHome();
+    expect((await home.connect()).status).toBe(200);
+    const homeProviderId = (await home.read()).providers[0]!.entry.id;
+    const second = await home.signIn('owner');
+    const teamOwner = await home.signIn('member');
+    const teamAdmin = await home.signIn('member');
+    const member = await home.signIn('member');
+    const inactive = await home.signIn('owner');
+    await db.account.update({ where: { id: inactive.id }, data: { status: 'suspended' } });
+    const { id: teamId } = await db.team.create({ data: { name: 'Team inventory',
+        memberships: { create: [{ accountId: teamOwner.id, role: 'owner' }, { accountId: teamAdmin.id, role: 'admin' },
+            { accountId: member.id, role: 'member' }, { accountId: inactive.id, role: 'admin' }] } } });
+    const { entry } = await connectTeamProvider(teamOwner, teamId);
+    const counts = () => noticeCounts(home.owner.id, second.id, teamOwner.id, teamAdmin.id, member.id, inactive.id);
+    let quantity = 1;
+    let fail = true;
+    let listReads = 0;
+    let generation = 0;
+    let now = Date.now();
+    const pass = () => runHomeComputeInventoryPass({ homeId, now, signal: new AbortController().signal,
+        fetch: async (url, init) => {
+            if (new URL(String(url)).pathname !== '/v2/sandboxes') return home.web.request(url, init);
+            listReads++;
+            if (fail) return new Response(null, { status: 500 });
+            return Response.json([homeProviderId, entry.id].flatMap(connectionId => Array.from({ length: quantity }, (_, index) => ({
+                sandboxID: `leftover-${generation}-${index}`,
+                metadata: { 'happier-home-id': homeId, 'happier-compute-connection-id': connectionId,
+                    'happier-managed-id': `missing-${generation}-${index}` },
+            }))));
+        } }).then(next => { now = next; });
+    await pass();
+    expect(await counts()).toEqual([0, 0, 0, 0, 0, 0]);
+
+    fail = false;
+    await pass();
+    expect.soft(await counts()).toEqual([1, 1, 1, 1, 0, 0]);
+    expect.soft(await managedNotices(home.owner.id)).toMatchObject([{ cause: 'unmatched_provider_resource',
+        target: { kind: 'provider', provider: e2b, serverId: homeId, providerId: homeProviderId } }]);
+    expect.soft(await managedNotices(teamOwner.id)).toMatchObject([{ cause: 'unmatched_provider_resource',
+        target: { kind: 'provider', provider: e2b, serverId: homeId, providerId: entry.id, teamId } }]);
+    quantity = 2;
+    const two = await captureSqlTelemetry(pass);
+    quantity = 20;
+    const twenty = await captureSqlTelemetry(pass);
+    expect(two.summary!.sqlCount).toBeGreaterThan(0);
+    expect(twenty.summary!.sqlCount).toBe(two.summary!.sqlCount);
+    console.info('Leftover inventory SQL statements (2 and 20 per connection)', two.summary!.sqlCount, twenty.summary!.sqlCount);
+    expect.soft(await counts()).toEqual([1, 1, 1, 1, 0, 0]);
+
+    fail = true;
+    await pass();
+    fail = false;
+    await pass();
+    expect.soft(await counts()).toEqual([1, 1, 1, 1, 0, 0]);
+    quantity = 0;
+    await pass();
+    expect.soft(await counts()).toEqual([1, 1, 1, 1, 0, 0]);
+    generation++;
+    quantity = 1;
+    await pass();
+    expect.soft(await counts()).toEqual([2, 2, 2, 2, 0, 0]);
+    expect(listReads).toBe(16);
+
+    quantity = 0;
+    await pass();
+    await db.$executeRawUnsafe(`CREATE TRIGGER fail_one_notice BEFORE INSERT ON SimpleCache
+        WHEN substr(NEW.key, 1, length('managed-computer-notice:${home.owner.id}:')) = 'managed-computer-notice:${home.owner.id}:'
+        BEGIN SELECT RAISE(ABORT, 'notice sink unavailable'); END`);
+    quantity = 1;
+    await pass();
+    expect(listReads).toBe(20);
+    expect(await counts()).toEqual([2, 3, 3, 3, 0, 0]);
+}, 60_000);
+
+it('notifies the Home owners once for a refused start at the daily limit', async () => {
+    const home = await openHome();
+    expect((await home.connect()).status).toBe(200);
+    const second = await home.signIn('owner');
+    const member = await home.signIn('member');
+    const { revision, providers } = await home.read();
+    const updated = await home.owner.post('/v1/home/compute/providers/set', { expectedRevision: revision, dailySpendUsd: 0,
+        providers: providers.map(({ entry }) => ({ ...entry, standardHourUsd: 1 })) });
+    expect(updated.status, updated.text).toBe(200);
+    const refuse = () => pressComputer({ owner: member });
+    expect(await refuse()).toMatchObject({ status: 409, body: { code: 'spend_limit_reached' } });
+    await vi.waitFor(async () => expect(await noticeCounts(home.owner.id, second.id, member.id)).toEqual([1, 1, 0]));
+    expect(await refuse()).toMatchObject({ status: 409, body: { code: 'spend_limit_reached' } });
+    expect(await noticeCounts(home.owner.id, second.id, member.id)).toEqual([1, 1, 0]);
+    expect(await managedNotices(home.owner.id)).toMatchObject([{ cause: 'spending_limit', target: { period: 'day', serverId: homeId } }]);
+}, 60_000);
+
+it.each(['wake', 'renewal'] as const)('reports a Home provider monthly limit on a refused %s', async operation => {
+    const home = await openHome();
+    expect((await home.connect()).status).toBe(200);
+    const member = await home.signIn('member');
+    const { managedId, isAt, worker } = await openComputer({ ...home, owner: member });
+    const control = async (intent: 'start' | 'stop') => member.post('/v1/machines/managed/controller/admit-control', {
+        action: 'machines.managed.power.set', requestId: randomUUID(),
+        input: { homeId, managedId, intent, when: 'now', expectedRevision: (await db.managedMachine.findUniqueOrThrow({ where: { id: managedId } })).intentRevision },
+    });
+    if (operation === 'wake') {
+        expect(await control('stop')).toMatchObject({ status: 200 });
+        await isAt('hibernated');
+    }
+    await worker.stop();
+    const { revision, providers } = await home.read();
+    const { entry } = providers[0]!;
+    expect(await home.owner.post('/v1/home/compute/providers/set', { expectedRevision: revision,
+        providers: [{ ...entry, standardHourUsd: 1, monthlySpendUsd: 0 }] })).toMatchObject({ status: 200 });
+    if (operation === 'renewal') await db.hostedSandboxLease.update({ where: { managedMachineId: managedId }, data: { expiresAt: new Date() } });
+    else expect(await control('start')).toMatchObject({ status: 200 });
+    const current = startHostedPresetWorker({ redisEnabled: false, serverRole: 'all', fetch: home.web.request, onError: vi.fn() });
+    workers.push(current);
+    await current.settled();
+    await isAt('hibernated');
+    await vi.waitFor(async () => expect(await managedNotices(home.owner.id)).toMatchObject([
+        { cause: 'spending_limit', target: { period: 'month', serverId: homeId, providerId: entry.id } },
+    ]));
+    expect(await noticeCounts(member.id)).toEqual([0]);
+}, 60_000);
+
+it('keeps count refusals and accepted provider fallbacks out of the Inbox', async () => {
+    const home = await openHome();
+    expect((await home.connect()).status).toBe(200);
+    const member = await home.signIn('member');
+    expect((await home.connect()).status).toBe(200);
+    const { providers, revision } = await home.read();
+    const [monthlyCap, countCap] = providers.map(({ entry }) => entry);
+    const configured = await home.owner.post('/v1/home/compute/providers/set', { expectedRevision: revision,
+        providers: [{ ...monthlyCap, standardHourUsd: 1, monthlySpendUsd: 0 }, { ...countCap, machinesAtOnce: 1 }] });
+    expect(configured.status, configured.text).toBe(200);
+    const first = await requestComputer({ owner: member });
+    expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: first } })).toMatchObject({ provider: countCap!.id });
+    expect(await pressComputer({ owner: member })).toMatchObject({ status: 409, body: { code: 'spend_limit_reached' } });
+    expect(await noticeCounts(home.owner.id, member.id)).toEqual([0, 0]);
+}, 60_000);
+
+it('notifies the Team provider managers when there is no Home provider for fallback', async () => {
     process.env.HAPPIER_PLANS__CONFIG = 'cloud';
     const home = await openHome();
     const owner = await home.signIn('member');
-    const { id: teamId } = await db.team.create({ data: { name: 'Team at its monthly limit', paidSeats: 1,
-        memberships: { create: { accountId: owner.id, role: 'owner' } } } });
+    const admin = await home.signIn('member');
+    const member = await home.signIn('member');
+    const { id: teamId } = await db.team.create({ data: { name: 'Team at its monthly limit', paidSeats: 3,
+        memberships: { create: [{ accountId: owner.id, role: 'owner' }, { accountId: admin.id, role: 'admin' },
+            { accountId: member.id, role: 'member' }] } } });
     const { entry, revision } = await connectTeamProvider(owner, teamId);
     const saved = await owner.post('/v1/teams/compute/providers/set', { teamId, expectedRevision: revision,
         providers: [{ ...entry, monthlySpendUsd: 0, standardHourUsd: 1 }] });
     expect(saved.status, saved.text).toBe(200);
-    expect(await pressComputer({ owner }, teamId)).toMatchObject({ status: 409, body: { code: 'spend_limit_reached' } });
+    expect(await pressComputer({ owner: member }, teamId)).toMatchObject({ status: 409, body: { code: 'spend_limit_reached' } });
+    await vi.waitFor(async () => expect(await noticeCounts(owner.id, admin.id, member.id, home.owner.id)).toEqual([1, 1, 0, 0]));
+    expect(await managedNotices(owner.id)).toMatchObject([
+        { cause: 'spending_limit', target: { period: 'month', serverId: homeId, providerId: entry.id, teamId } },
+    ]);
 }, 60_000);
 
 it.each(['count', 'monthly spend'] as const)('reports existing Team funding independently of the provider %s limit', async limit => {

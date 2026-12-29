@@ -10,6 +10,7 @@ import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/man
 import { canHomeStartManagedMachine, isManagedMachineObservedAsleep, isStoredOpaquePresetMachine, projectManagedMachineFull, projectManagedMachineOpaque } from './managedMachineProjection';
 import { ManagedAdmissionPresetContentV1Schema, resolveManagedAcquireReviewV1, managedWorkspaceAttachmentIdV1, type ManagedAdmissionInputV1, type ManagedAdmissionOutputV1, type ManagedAdmissionPresetContentV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachinePresetStoredContentV1Schema, resolveManagedMachinePresetAcquireOverrideV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { reportRefusedComputeSpendingLimit } from '@/app/sandboxes/computeNotices';
 import { homeComputerContent, loadHomeCompute, requireHomeComputerStartInTx, reserveHomeComputerInTx } from '@/app/sandboxes/homeComputeProviders';
 import { sandboxReserveTx } from '@/app/sandboxes/sandboxLedger';
 import { ManagedMachineFullV1Schema, type ManagedControllerV1, type ManagedMachineV1, type ValidatedLaunchSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -729,6 +730,7 @@ async function admitManagedAcquireWithScope(params: ManagedAcquireParams & Reado
             return await inTx(execute, reservesHomeCompute ? sandboxReserveTx : { transactionClass: 'managed-machine-acquire' });
         }
         catch (error) {
+            reportRefusedComputeSpendingLimit(review.homeId, error);
             // A concurrent retry may win the database correlation. Readmit the
             // retained canonical input through the same read-only replay owner.
             if (!isPrismaUniqueConstraintError(error)) throw error;

@@ -4,6 +4,13 @@ import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { parseServerConfigRaw, readServerConfig, readServerConfigRaw } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { resolveLimitTable } from '@/app/plans/accountLimits';
 
+export const HOME_COMPUTE_SETTINGS = [SERVER_CONFIG.HAPPIER_COMPUTE_PROVIDERS, SERVER_CONFIG.HAPPIER_COMPUTE_PROVIDER_KEYS,
+    SERVER_CONFIG.HAPPIER_COMPUTE_ACCESS, SERVER_CONFIG.HAPPIER_COMPUTE_DAILY_SPEND_USD] as const;
+
+export function isHomeComputeDeploymentLocked(env: NodeJS.ProcessEnv): boolean {
+    return HOME_COMPUTE_SETTINGS.some(entry => Boolean(readServerConfigRaw(env, entry)));
+}
+
 /** A configured plan catalog owns computer funding. Base account limits alone leave it to the operator. */
 export function resolveHomeComputerPlans(env: NodeJS.ProcessEnv, now: Date) {
     const table = resolveLimitTable(env, now);
