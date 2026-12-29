@@ -40,6 +40,7 @@ function createFakeEditor(initialMarkdown: string) {
         },
         view: {
             dom: {
+                ownerDocument: { addEventListener: vi.fn(), removeEventListener: vi.fn() },
                 parentElement: { scrollTop: 0, scrollLeft: 0 },
                 style: { setProperty: () => undefined },
             },
