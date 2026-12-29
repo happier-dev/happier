@@ -72,8 +72,10 @@ export function useCrewCollection(api: CrewEditorActions, enabled: boolean) {
     return { ...page, refresh, more };
 }
 
+type CrewChangeBinding = Pick<NonNullable<ReturnType<typeof useScopedCrewActions>['binding']>, 'scope' | 'isCurrent'>;
+
 /** Re-reads when a Crew of this Home changed elsewhere: another device, an agent, or Publish on this page. */
-export function useCrewChanges({ binding, ready }: Pick<ReturnType<typeof useScopedCrewActions>, 'binding' | 'ready'>, refresh: () => void, crewId?: string | null) {
+export function useCrewChanges({ binding, ready }: Readonly<{ binding: CrewChangeBinding | null; ready: boolean }>, refresh: () => void, crewId?: string | null) {
     React.useEffect(() => {
         if (!binding || !ready) return;
         return subscribeHomeAccountChange(event => {
@@ -104,13 +106,19 @@ export function useCrewCatalog({ api, ready, binding, execute }: ReturnType<type
 export const CrewCollectionContext = React.createContext<ReturnType<typeof useCrewCatalog> | null>(null);
 export const useCrewSettingsCollection = () => React.useContext(CrewCollectionContext);
 
-export function useCrewDetail(api: Pick<CrewEditorActions, 'get'>, crewId: string | null, enabled: boolean) {
+export function useCrewDetail(
+    api: Pick<CrewEditorActions, 'get'>,
+    crewId: string | null,
+    enabled: boolean,
+    binding: CrewChangeBinding | null = null,
+) {
     type Result = Awaited<ReturnType<CrewEditorActions['get']>>;
     type Readable = Extract<Result, { ok: true }>;
     const [opened, setOpened] = React.useState<{
         api: typeof api; crewId: string; result: Result; lastReadable?: Readable;
     } | null>(null);
     const [readVersion, retry] = React.useReducer(value => value + 1, 0);
+    useCrewChanges({ binding, ready: enabled && crewId !== null }, retry, crewId);
     React.useEffect(() => {
         if (crewId === null || !enabled) return;
         let active = true;

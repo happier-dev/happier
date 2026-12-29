@@ -36,7 +36,7 @@ import type { CrewRowSetupControl } from './CrewRosterRow';
 import { CrewRowSetupField } from './CrewRowSetupField';
 import { CrewUsedBy } from './CrewUsedBy';
 import { useCrewStoreUpdate } from './useCrewBrowse';
-import { useCrewChanges, useCrewDetail, useScopedCrewActions } from './useCrewCollection';
+import { useCrewDetail, useScopedCrewActions } from './useCrewCollection';
 import { useCrewRowEngines } from './useCrewRowEngines';
 import { readCrewDraft, readCrewUpdateSource } from './useOpenCrewDraft';
 import { useStartCrewSession } from './useStartCrewSession';
@@ -67,8 +67,7 @@ function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, c
     const { usesFocusedSettings, settings } = useScopedAccountSettingsValues(scope, ['workDepthLimit'], { requireAccepted: true });
     const depthRead = useScopedAccountSettingObservation(!usesFocusedSettings && settings === null ? binding : null, 'workDepthLimit');
     const depthLimit = settings === null ? depthRead.value : settings.workDepthLimit;
-    const { result: opened, lastReadable, retry } = useCrewDetail(api, crewId, ready);
-    useCrewChanges({ binding, ready: ready && crewId !== null }, retry, crewId);
+    const { result: opened, lastReadable, retry } = useCrewDetail(api, crewId, ready, binding);
     const locked = useLockedReference(scope, opened?.ok === false ? crewId : null);
     const storeUpdate = useCrewStoreUpdate(opened?.ok && readCrewOwnership(opened.value).yours ? opened.value.storeCopy : undefined, scope);
     const [seed] = React.useState(() => crewDraftId && scope ? readCrewDraft(crewDraftId, scope) : null);

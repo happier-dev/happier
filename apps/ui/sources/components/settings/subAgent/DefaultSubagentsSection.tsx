@@ -32,14 +32,15 @@ const setting = SUB_AGENT_SETTINGS.settings.defaultSubagentsCrewId;
 const TEST_ID = 'settings.subAgent.defaults';
 
 export function DefaultSubagentsSection() {
-    const { api, scope, ready } = useScopedCrewActions();
+    const { api, scope, ready, binding } = useScopedCrewActions();
     const active = useLayoutPresentationActive();
     return <ScopedDefaultSubagentsSection key={scope ? serverAccountScopeKeySuffix(scope) : 'unavailable'}
-        api={api} scope={scope} ready={ready && active} />;
+        api={api} scope={scope} binding={binding} ready={ready && active} />;
 }
 
-function ScopedDefaultSubagentsSection({ api, scope, ready }: Readonly<{
+function ScopedDefaultSubagentsSection({ api, scope, binding, ready }: Readonly<{
     api: CrewEditorActions; scope: ServerAccountScope | null; ready: boolean;
+    binding: ReturnType<typeof useScopedCrewActions>['binding'];
 }>) {
     const router = useRouter();
     const crewId = useSetting('defaultSubagentsCrewId');
@@ -47,7 +48,7 @@ function ScopedDefaultSubagentsSection({ api, scope, ready }: Readonly<{
     const canChoose = ready && settingWriter.ready;
     const choose = (next: string) => settingWriter.setSetting(setting, next);
     const [pendingNewCrew, setPendingNewCrew] = React.useState<string | null>(null);
-    const opened = useCrewDetail(api, crewId, ready);
+    const opened = useCrewDetail(api, crewId, ready, binding);
     const result = opened.result;
     const failure = result && !result.ok ? result : null;
     const detail = result?.ok ? result.value : null;

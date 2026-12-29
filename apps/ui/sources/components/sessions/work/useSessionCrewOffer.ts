@@ -7,7 +7,7 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import type { ExistingSessionAuthoringSnapshotSession } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
 import { createCrewEditorActions, isCrewGone } from '@/components/settings/crews/crewEditorActions';
 import { readCrewOwnership } from '@/components/settings/crews/crewOwnerGroups';
-import { useCrewChanges, useCrewDetail } from '@/components/settings/crews/useCrewCollection';
+import { useCrewDetail } from '@/components/settings/crews/useCrewCollection';
 import { useOpenCrewDraft, useOpenUpdatedCrew } from '@/components/settings/crews/useOpenCrewDraft';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useTeamsDirectoryRow } from '@/hooks/teams/useTeamsDirectoryRow';
@@ -67,8 +67,7 @@ export function useSessionCrewOffer(input: Readonly<{
     const { binding, execute, ready } = useMountedActionExecution(scope);
     const api = React.useMemo(() => createCrewEditorActions(execute), [execute]);
     const crewId = changes > 0 ? source?.crewId ?? null : null;
-    const { result, retry } = useCrewDetail(api, crewId, ready && input.presented);
-    useCrewChanges({ binding, ready: ready && input.presented && crewId !== null }, retry, crewId);
+    const { result } = useCrewDetail(api, crewId, ready && input.presented, binding);
     const opened = result?.ok ? result.value : null;
     const team = useTeamsDirectoryRow(scope, opened ? readCrewOwnership(opened).teamId ?? '' : '');
     const openDraft = useOpenCrewDraft();
