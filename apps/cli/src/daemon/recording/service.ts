@@ -225,6 +225,7 @@ export type BrowserRecordingCaptureDiscardInput<R extends RecordingSession = Bro
 
 export type BrowserRecordingRuntimeStopInput = Readonly<{
   recordingId: string;
+  expectedTargetKey?: string;
   stoppedAtMs?: number;
   navigationGenerationEnd?: number;
   expiresAtMs?: number;
@@ -805,7 +806,7 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
 
     async stopRecording(stopInput, context) {
       const recording = readRecording(stopInput.recordingId);
-      if (!recording) {
+      if (!recording || (stopInput.expectedTargetKey !== undefined && input.model.targetKey(recording) !== stopInput.expectedTargetKey)) {
         return {
           status: 'unavailable',
           reason: createUnavailable('browser_recording_missing', 'Browser recording is no longer available.'),

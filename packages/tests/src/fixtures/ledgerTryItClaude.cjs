@@ -13,10 +13,6 @@ async function tryLedger({ prompt, address: { sessionId, serverId, machineId }, 
   const { ACTION_OPERATION_GET_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/operations/actionIdsV1');
   const { readActionOperationTerminalResultV1 } = await import('@happier-dev/protocol/actions/operations/v1');
   const { BROWSER_RECORDING_ACTION_IDS_V1 } = await import('@happier-dev/protocol/actions/recordingActionIds');
-  const { tsImport } = require('tsx/esm/api');
-  const { deriveSessionBrowserProfileId } = await tsImport(path.join(root, 'apps/cli/src/daemon/browser/profiles/store.ts'), {
-    parentURL: pathToFileURL(__filename).href, tsconfig: path.join(root, 'apps/cli/tsconfig.json'),
-  });
   const view = { browserSessionId: sessionId, viewId };
   async function action(actionId, input) {
     const reply = await callSessionMcpTool({ id: randomUUID(), name: 'action_execute', arguments: { actionId, input } });
@@ -39,7 +35,7 @@ async function tryLedger({ prompt, address: { sessionId, serverId, machineId }, 
   if (opened.status !== 'dispatched') throw new Error(`Browser open failed: ${opened.error?.code ?? opened.kind ?? opened.status}`);
   let generation = opened.events.findLast(event => event.kind === 'navigationStateChanged')?.navigationGeneration ?? 0;
   const recording = await action(BROWSER_RECORDING_ACTION_IDS_V1.start, {
-    ...view, profileId: deriveSessionBrowserProfileId(sessionId), targetKind: 'externalUrl', adapterKind: 'chromiumSidecar',
+    ...view, targetKind: 'externalUrl', adapterKind: 'chromiumSidecar',
     renderEngineKind: 'streamedSurface', captureKind: 'cdpScreencast', fidelity: 'cdp', navigationGeneration: generation,
     mimeType: 'video/mp4', retentionClass: 'preSend', mediaTarget: { sessionId, messageLocalId: randomUUID() },
   });
@@ -77,7 +73,7 @@ async function tryLedger({ prompt, address: { sessionId, serverId, machineId }, 
     await automate('check', { locator: '#filter-summary', expect: { kind: 'text', match: 'contains', value: 'Saved filter: open' } }),
   ];
   const second = [
-    await automate('navigate', { url: new URL('?visit=reload', url).href }),
+    await automate('reload', {}),
     await automate('waitFor', { locator: '#filter-summary' }),
     await automate('check', { locator: '#filter-summary', expect: { kind: 'text', match: 'contains', value: 'Saved filter: open' } }),
   ];
@@ -85,7 +81,7 @@ async function tryLedger({ prompt, address: { sessionId, serverId, machineId }, 
     throw new Error('Browser check did not reproduce the Ledger regression');
   }
   const stopped = await action(BROWSER_RECORDING_ACTION_IDS_V1.stop, {
-    recordingId: recording.recording.recordingId, navigationGenerationEnd: generation,
+    recordingId: recording.recording.recordingId, expectedView: view, navigationGenerationEnd: generation,
   });
   if (stopped.status !== 'finalized' || !stopped.recording.mediaRef) throw new Error('Ledger recording did not finalize');
   const scenarioId = 'saved-filters';

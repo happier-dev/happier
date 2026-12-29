@@ -5,7 +5,8 @@ import { isDiscussionInviteActionIdV1 } from '../discussions/actionIds.js';
 import { isSharedRequesterActionV1 } from './actionRequestAttributionV1.js';
 import { isRefusedForAnotherPersonV1 } from './executor/accountChangeRefusal.js';
 import { isOwnWorkflowStartV1, isOwnWorkflowStepV1 } from './invocationAuthority.js';
-import { matchesAdmittedReviewVerificationAction } from '../reviews/reviewRoundBindingV1.js';
+import { matchesAdmittedReviewVerificationAction, matchesAdmittedReviewVerificationSuggestion } from '../reviews/reviewRoundBindingV1.js';
+import { REVIEW_TRY_IT_BROWSER_ACTION_IDS_V1 } from './actionIdsBrowser.js';
 import { publishesReviewDecisionV1 } from '../reviews/comments/v1.js';
 import { SessionInputCausalPermissionAuthorityV1Schema } from '../sessions/messages/sessionInputCausalPermissionAuthorityV1.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
@@ -840,11 +841,18 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
   // The person's exact completed review answers Ask, including a saved preference. Voice's read-back
   // is no review of a saved preference: `askStored` sends that request to the ordinary question.
   // The executor withholds this admission when a new child consequence needs review.
-  const verifierScope = REVIEW_COMMENT_VERIFICATION_ACTION_IDS_V1.has(args.actionId)
-    ? args.context?.reviewVerification
-      ?? SessionInputCausalPermissionAuthorityV1Schema.safeParse(args.context?.causalPermissionAuthority).data?.reviewVerification
+  const checksVerificationSuggestion = REVIEW_COMMENT_VERIFICATION_ACTION_IDS_V1.has(args.actionId);
+  const checksTryItBrowser = REVIEW_TRY_IT_BROWSER_ACTION_IDS_V1.has(args.actionId);
+  const turnVerification = checksVerificationSuggestion || checksTryItBrowser
+    ? SessionInputCausalPermissionAuthorityV1Schema.safeParse(args.context?.causalPermissionAuthority).data?.reviewVerification
     : undefined;
-  const admittedVerificationSuggestion = matchesAdmittedReviewVerificationAction(verifierScope, args.actionId, args.input);
+  const admittedVerificationSuggestion = checksVerificationSuggestion
+    && matchesAdmittedReviewVerificationSuggestion(args.context?.reviewVerification ?? turnVerification, args.actionId, args.input);
+  // Run QA answers the Browser default for the exact turn and attempt. A saved Ask still applies.
+  const admittedTryItBrowser = checksTryItBrowser
+    && matchesAdmittedReviewVerificationAction(turnVerification, args.actionId, args.input)
+    && args.externalRequesterPolicy?.approvalRequired !== true && args.defaultConfirmation !== true
+    && (!settings || readExplicitActionApprovalPreferenceV1(policyActionId, settings, args.context, args.approvalScope) !== true);
   // The requester's own computer read this saved Ask and sealed that no answer is missing, so they gave it already.
   const requesterAnsweredAsk = args.externalRequesterPolicy?.approvalRequired === false
     && settings != null && args.settings === args.externalRequesterPolicy.actionChoices?.settings
@@ -859,7 +867,7 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
     // The owner of the shared computer or database chose this Ask, not the person who made the token.
     ? args.externalRequesterPolicy?.approvalRequired === true || args.targetApproval?.databaseAgentLevel === 'readWriteAsk'
     : unreadableAccountAsk ? true
-    : admittedVerificationSuggestion || requesterAnsweredAsk ? false
+    : admittedVerificationSuggestion || admittedTryItBrowser || requesterAnsweredAsk ? false
     : shareConsent ? !!settings
       && readExplicitActionApprovalPreferenceV1(policyActionId, settings, args.context, args.approvalScope) === true
     : args.defaultConfirmation === true

@@ -212,7 +212,7 @@ export function createBrowserRecordingDaemonRuntime(
       if (result.status !== 'unavailable' && result.status !== 'finalized') {
         commandMediaTargetsByRecordingId?.delete(stopInput.recordingId);
       } else if (
-        result.status === 'unavailable' && result.reason.code === 'browser_recording_missing'
+        stopInput.expectedView === undefined && result.status === 'unavailable' && result.reason.code === 'browser_recording_missing'
       ) {
         commandMediaTargetsByRecordingId?.delete(stopInput.recordingId);
       }

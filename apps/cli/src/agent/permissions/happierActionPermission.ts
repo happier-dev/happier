@@ -1,6 +1,7 @@
 import type { SessionModeKind } from '@happier-dev/agents';
 import { applySessionModePermissionCeiling } from '@happier-dev/agents/sessionModes';
 import type { ActionId, ActionExecutorContext, ActionExecuteResult } from '@happier-dev/protocol';
+import { BROWSER_RECORDING_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/recordingActionIds';
 import { SESSION_WAKE_SCHEDULE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ActionDefinitionV1Schema, type ActionDefinitionV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -76,18 +77,21 @@ export function resolveHappierActionPermission(params: Readonly<{
     && params.spec.id === OWN_SESSION_REPORT_ACTION_ID
     && params.callerSession !== undefined
     && targetsCallerSession(params.input, 'sessionId', params.callerSession, params.defaultSessionId);
-  const admittedVerificationSuggestion = params.permissionMode === 'read-only'
+  const admittedVerificationAction = params.permissionMode === 'read-only'
     && matchesAdmittedReviewVerificationAction(params.reviewVerification, params.spec.id, params.input);
   return hasHappierActionEffectCeiling(params.permissionMode)
     && !planModeSelfControl
     && !reportsInOwnSession
-    && !admittedVerificationSuggestion
+    && !admittedVerificationAction
     && params.spec.sideEffectClass !== 'none'
     && params.spec.sideEffectClass !== 'read'
     ? {
         decision: 'denied',
         reasonCode: 'permission_exceeds_ceiling',
-        rationale: `permission_exceeds_ceiling: This Action is unavailable in ${params.permissionMode} mode.`,
+        rationale: params.reviewVerification?.tryIt && params.spec.id === BROWSER_RECORDING_ACTION_IDS_V1.stop
+          && readRecord(params.input).expectedView === undefined
+          ? 'permission_exceeds_ceiling: Pass expectedView with the recording view’s browserSessionId and viewId.'
+          : `permission_exceeds_ceiling: This Action is unavailable in ${params.permissionMode} mode.`,
       }
     : { decision: 'approved' };
 }

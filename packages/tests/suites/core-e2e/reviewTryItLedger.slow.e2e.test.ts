@@ -3,7 +3,6 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, expect, it, onTestFinished } from 'vitest';
 
 import { readReviewWorkflowStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
-import { BROWSER_RECORDING_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/recordingActionIds';
 import { createReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { ReviewCommentListResponseV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { ReviewGetResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
@@ -61,15 +60,6 @@ it.each(['plain', 'e2ee'] as const)('keeps Ledger checks, recording and finding 
       testDir, directory: ledger.projectDir, daemonState: machine.daemon.state,
       executeAsPerson: execute, ledgerTryIt: machine.target,
     });
-    // The person grants Browser and recording Actions to this tester's Session through the normal owner.
-    for (const actionId of [
-      'browser.view.open', 'browser.automation.navigate', 'browser.automation.type', 'browser.automation.click',
-      BROWSER_RECORDING_ACTION_IDS_V1.start, BROWSER_RECORDING_ACTION_IDS_V1.stop,
-    ]) {
-      expect(await act('actions.policy.set', {
-        actionId, audience: 'agent', session: { sessionId: tester.sessionId }, mode: 'allowed',
-      })).toMatchObject({ mode: 'allowed' });
-    }
     const reviewer = { kind: 'session', session: { serverId: machine.target.serverId, sessionId: tester.sessionId } };
     const started = readReviewWorkflowStartActionResultV1(await act('review.start', {
       target: { kind: 'detached' }, cwd: ledger.projectDir, comparisonId: captured.comparison.id,
@@ -103,7 +93,10 @@ it.each(['plain', 'e2ee'] as const)('keeps Ledger checks, recording and finding 
       steps: [
         { stepId: 'save', verdict: 'passed', actions: expect.arrayContaining([expect.objectContaining({ actionId: 'browser.automation.check' })]) },
         { stepId: 'reload', verdict: 'failed', observed: expect.stringContaining('All invoice statuses'),
-          actions: expect.arrayContaining([expect.objectContaining({ actionId: 'browser.automation.check' })]),
+          actions: expect.arrayContaining([
+            expect.objectContaining({ actionId: 'browser.automation.reload' }),
+            expect.objectContaining({ actionId: 'browser.automation.check' }),
+          ]),
           moments: expect.arrayContaining([expect.objectContaining({ chapterId: expect.any(String) })]) },
       ],
       recordings: [{ sessionId: tester.sessionId, coverage: 'complete', mediaRef: expect.any(Object) }],
@@ -121,7 +114,11 @@ it.each(['plain', 'e2ee'] as const)('keeps Ledger checks, recording and finding 
     expect(drafts).toHaveLength(1);
     const [draft] = drafts;
     expect(draft.definition?.purpose).toBe('test');
-    expect(draft.definition?.blocks.map(block => block.id)).toEqual(['open_app']);
+    expect(draft.definition?.blocks[0]?.id).toBe('open_app');
+    expect(draft.definition?.blocks).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: 'action', actionId: 'browser.automation.check', name: 'Save the Open filter' }),
+      expect.objectContaining({ kind: 'action', actionId: 'browser.automation.check', name: 'Reload Ledger' }),
+    ]));
     expect(draft.definition?.alwaysAtEnd?.[0]).toMatchObject({ actionId: 'browser.view.close' });
     expect([...new Set(draft.unresolved.map(step => step.stepId))]).toEqual(['save', 'reload']);
   });

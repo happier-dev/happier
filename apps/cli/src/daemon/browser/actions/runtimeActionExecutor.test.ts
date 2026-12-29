@@ -1,3 +1,5 @@
+import { createHappierActionIngressExecutor } from '@/agent/permissions/happierActionPermission';
+import { resolveProviderPermissionForHappierAction } from '@/agent/tools/happierTools/resolveHappierActionForMcpToolName';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -302,6 +304,44 @@ async function createRealAutomationPath(name: string, featureGate: BrowserDaemon
 }
 
 describe('daemon browser runtime action executor', () => {
+  it('lets a Try it Run Session use its guest view on the custodian’s Machine', async () => {
+    const path = await createRealAutomationPath('Submit');
+    try {
+      const sessionId = browserAutomationView.browserSessionId;
+      const guest = sessionOf(admittedAs('use').machineAdmission);
+      const reviewVerification = { reviewId: 'review', verify: true as const, tryIt: {
+        browserSessionId: sessionId, viewIds: [browserAutomationView.viewId], origin: 'https://example.test',
+      } };
+      const witness = { causalPermissionAuthority: {
+        kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'read-only' as const, reviewVerification,
+      } };
+      const actionId = 'browser.automation.navigate';
+      const url = 'https://example.test/guest';
+      const owned = { ...automationRequest('navigate', { url }), navigationGeneration: path.navigationGeneration };
+      const foreign = { ...owned, browserSessionId: 'custodian-session' };
+      const offer = (input: unknown) => resolveProviderPermissionForHappierAction({
+        toolName: 'mcp__happier__action_execute', input: { actionId, input }, permissionMode: 'read-only',
+        callerSession: { sessionId, serverId: 'home' }, callerIsSession: false, reviewVerification,
+      });
+      expect(offer(owned)).toMatchObject({ decision: 'approved' });
+      expect(offer(foreign)).toMatchObject({ decision: 'denied', reasonCode: 'permission_exceeds_ceiling' });
+      const ingress = createHappierActionIngressExecutor({
+        callerSession: { sessionId, serverId: 'home' }, callerIsSession: false,
+        readPermission: () => ({ mode: 'read-only', witness }),
+        executor: { execute: async (id, input) => ({
+          ok: true, result: await path.execute(runtimeArgs({ actionId: id, input,
+            context: { ...guest, defaultSessionId: sessionId, authority: 'account_automation' } })),
+        }) },
+      });
+      expect(await ingress.execute(actionId, foreign)).toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+      expect(await ingress.execute(actionId, owned)).toMatchObject({ ok: true, result: { status: 'succeeded' } });
+      expect(path.calls).toContainEqual(expect.objectContaining({ method: 'Page.navigate', params: { url } }));
+    } finally {
+      path.service.dispose();
+      path.control.dispose();
+    }
+  });
+
   it.each(['extracted', 'stopped'] as const)('retires the capture page when its operation is %s', async (outcome) => {
     const nativePages = new Set<string>();
     let nextTarget = 0;

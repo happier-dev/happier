@@ -1,5 +1,6 @@
 import type { BrowserAutomationActionKindV1 } from '../browser/automation/kinds.js';
 import type { RuntimeActionIdV1 } from './actionIds.js';
+import { BROWSER_RECORDING_ACTION_IDS_V1 } from './recordingActionIds.js';
 
 export const BROWSER_REQUEST_RULES_ACTION_IDS_V1 = {
   set: 'browser.requestRules.set',
@@ -119,6 +120,18 @@ const BROWSER_VOICE_ACTION_BINDINGS = {
   access: 'see' | 'use';
 }>>>;
 
+const BROWSER_NON_VOICE_AUTOMATION_STEP_ACTION_IDS = [
+  'browser.automation.reload', 'browser.automation.goBack', 'browser.automation.goForward', 'browser.automation.answerDialog',
+] as const;
+
+/** Page interactions on the exact views assigned by the Review, with managed recording. */
+export const REVIEW_TRY_IT_BROWSER_ACTION_IDS_V1: ReadonlySet<string> = new Set([
+  ...Object.keys(BROWSER_VOICE_ACTION_BINDINGS).filter(id => id !== 'browser.view.list'),
+  ...BROWSER_NON_VOICE_AUTOMATION_STEP_ACTION_IDS,
+  'browser.view.close', 'browser.view.setViewport',
+  BROWSER_RECORDING_ACTION_IDS_V1.start, BROWSER_RECORDING_ACTION_IDS_V1.stop,
+]);
+
 type BrowserVoiceActionIdV1 = keyof typeof BROWSER_VOICE_ACTION_BINDINGS;
 
 export function isBrowserVoiceActionIdV1(actionId: string): actionId is BrowserVoiceActionIdV1 {
@@ -142,10 +155,10 @@ const BROWSER_STEP_ACTION_IDS: ReadonlySet<string> = new Set([
   'browser.context.captureNetworkSummary', 'browser.context.captureConsoleSummary',
   'browser.automation.snapshot', BROWSER_SEMANTIC_SNAPSHOT_ACTION_ID_V1, 'browser.automation.queryElements',
   'browser.automation.waitFor', BROWSER_AUTOMATION_CHECK_ACTION_ID_V1, 'browser.automation.getInteractionState', 'browser.automation.cancelActive',
-  'browser.automation.navigate', 'browser.automation.reload', 'browser.automation.goBack', 'browser.automation.goForward',
+  'browser.automation.navigate', ...BROWSER_NON_VOICE_AUTOMATION_STEP_ACTION_IDS,
   'browser.automation.click', 'browser.automation.tap', 'browser.automation.type', 'browser.automation.press',
   'browser.automation.scroll', 'browser.automation.hover', 'browser.automation.focus', 'browser.automation.select',
-  'browser.automation.setValue', 'browser.automation.drag', 'browser.automation.answerDialog',
+  'browser.automation.setValue', 'browser.automation.drag',
 ]);
 
 export function isBrowserStepActionIdV1(actionId: string): boolean {

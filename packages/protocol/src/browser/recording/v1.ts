@@ -324,7 +324,7 @@ export type DaemonBrowserRecordingUnavailableReasonV1 = z.infer<
 export const DaemonBrowserRecordingStartInputV1Schema = lazyZodSchema(() => z.strictObject({
     browserSessionId: IdSchema,
     viewId: IdSchema,
-    profileId: IdSchema,
+    profileId: z.optional(IdSchema),
     targetKind: BrowserViewTargetKindV1Schema,
     adapterKind: BrowserSemanticAdapterKindV1Schema,
     renderEngineKind: BrowserRenderEngineKindV1Schema,
@@ -353,6 +353,7 @@ export type DaemonBrowserRecordingStartResultV1 = z.infer<
 
 export const DaemonBrowserRecordingStopInputV1Schema = lazyZodSchema(() => z.strictObject({
     recordingId: IdSchema,
+    expectedView: z.optional(z.strictObject({ browserSessionId: IdSchema, viewId: IdSchema })),
     stoppedAtMs: z.optional(NonNegativeIntSchema),
     navigationGenerationEnd: NonNegativeIntSchema,
     expiresAtMs: z.optional(NonNegativeIntSchema),

@@ -1,4 +1,7 @@
 import { EXECUTION_RUN_START_ACTION_ID_V1, isReviewNewRoundRunActionV1, REVIEW_FOLLOW_UP_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_COMMENT_SET_DISPOSITION_ACTION_ID_V1, REVIEW_COMMENT_TRANSITION_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { BROWSER_VIEW_OPEN_ACTION_ID_V1, REVIEW_TRY_IT_BROWSER_ACTION_IDS_V1 } from '../actions/actionIdsBrowser.js';
+import { BROWSER_RECORDING_ACTION_IDS_V1 } from '../actions/recordingActionIds.js';
+import { BrowserHttpOriginV1Schema } from '../browser/url.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { isReviewCommentSuggestionDispositionV1 } from './comments/v1.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -41,10 +44,16 @@ export function takeNamedReviewV1(actionId: string, input: unknown): Readonly<{ 
     ...(typeof continuedReviewId === 'string' && continuedReviewId ? { reviewDiscussionId: continuedReviewId } : {}) };
 }
 
-/** Host-admitted authority for a verification leaf's Review suggestions. */
+/** Host-admitted authority for a verification leaf's Review suggestions or a Try it attempt. */
 export const ReviewVerificationScopeV1Schema = z.strictObject({
   reviewId: ReviewRoundBindingV1Schema.shape.reviewId,
   verify: z.literal(true),
+  tryIt: z.optional(z.strictObject({
+    browserSessionId: z.string().check(z.minLength(1)),
+    viewIds: z.array(z.string().check(z.minLength(1))).check(z.minLength(1)),
+    origin: BrowserHttpOriginV1Schema,
+    profileId: z.optional(z.string().check(z.minLength(1))),
+  })),
   /** Fix checking is limited to the exact durable comments admitted by review.apply. */
   commentIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
 });
@@ -55,7 +64,45 @@ export function matchesAdmittedReviewVerificationAction(
   actionId: string,
   input: unknown,
 ): boolean {
-  if (scope?.verify !== true) return false;
+  if (!scope?.tryIt) return matchesAdmittedReviewVerificationSuggestion(scope, actionId, input);
+  const attempt = scope.tryIt;
+  if (!REVIEW_TRY_IT_BROWSER_ACTION_IDS_V1.has(actionId)) return false;
+  const operand = readRecord(input);
+  const address = actionId === BROWSER_RECORDING_ACTION_IDS_V1.stop ? readRecord(operand.expectedView) : operand;
+  if (address.browserSessionId !== attempt.browserSessionId || typeof address.viewId !== 'string'
+    || !attempt.viewIds.includes(address.viewId) || operand.viewerId !== undefined) return false;
+
+  if (actionId === BROWSER_VIEW_OPEN_ACTION_ID_V1) {
+    const target = readRecord(operand.target);
+    return operand.engineOverride === 'managed' && operand.openerViewId === undefined
+      && operand.profileId === attempt.profileId
+      && target.kind === 'externalUrl' && isAtTryItOrigin(target.url, attempt.origin)
+      && (operand.currentUrl === undefined || isAtTryItOrigin(operand.currentUrl, attempt.origin));
+  }
+  if (actionId === BROWSER_RECORDING_ACTION_IDS_V1.start) {
+    return operand.captureKind === 'cdpScreencast' && operand.captureSource === undefined
+      && operand.recordingId === undefined
+      && (operand.mediaTarget === undefined || readRecord(operand.mediaTarget).sessionId === attempt.browserSessionId);
+  }
+  return true;
+}
+
+function isAtTryItOrigin(value: unknown, origin: string): boolean {
+  if (typeof value !== 'string') return false;
+  try {
+    const url = new URL(value);
+    return (url.protocol === 'http:' || url.protocol === 'https:') && url.origin === origin;
+  } catch {
+    return false;
+  }
+}
+
+export function matchesAdmittedReviewVerificationSuggestion(
+  scope: ReviewVerificationScopeV1 | undefined,
+  actionId: string,
+  input: unknown,
+): boolean {
+  if (scope?.verify !== true || scope.tryIt) return false;
   const operand = readRecord(input);
   if (operand.reviewId !== scope.reviewId || (scope.commentIds !== undefined
     && (typeof operand.commentId !== 'string' || !scope.commentIds.includes(operand.commentId)))) return false;

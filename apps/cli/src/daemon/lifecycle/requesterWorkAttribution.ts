@@ -11,7 +11,7 @@ import { isOriginalExternalActionCustody } from '@happier-dev/protocol/actions/e
 import { deriveAdmittedDetachedReviewIdV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { RequesterWorkAttributionV1Schema, type RequesterWorkAttributionV1 } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
-import { matchesAdmittedReviewVerificationAction } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
+import { matchesAdmittedReviewVerificationSuggestion } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 export { RequesterWorkAttributionV1Schema, RequesterWorkAttributionStoredReadV1Schema,
   type RequesterWorkAttributionV1 } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
 
@@ -210,7 +210,7 @@ export async function canUseLocalRuntimeReviewAccount(
         && context.actionCaller.runId === context.executionRunWorkflowRunId;
       if (bootstrap?.attribution.accountId === localAccountId
         && (claimedWorkflow || bootstrap.allowNativeAccountCredentials || (action
-          && matchesAdmittedReviewVerificationAction(context.reviewVerification, action.id, action.input)
+          && matchesAdmittedReviewVerificationSuggestion(context.reviewVerification, action.id, action.input)
           && readWorkflowReviewVerifierRequester(context)))) {
         // The claimed Workflow carries the receiver's own-Account custody in its
         // bootstrap. Its Machine custodian can be another Account.

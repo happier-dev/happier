@@ -321,6 +321,8 @@ export const WorkflowAcceptedOriginV1Schema = lazyZodSchema(() => z.strictObject
   originSessionId: zMini.optional(preservedBoundedNfcString(191, 'Session ids')),
   discussion: z.optional(WorkflowDiscussionOriginV1Schema),
   actionRequestAttributionV1: z.optional(ActionRequestAttributionV1Schema),
+  /** The Review owner started this round with the accepted Workflow inputs. */
+  reviewRoundAdmitted: z.optional(z.literal(true)),
   /** Authenticated direct starter; a participant supplies its real persona later. */
   authenticatedStarterV1: z.optional(z.strictObject({
     requestRef: ActionRequestAttributionV1Schema.shape.requestRef,

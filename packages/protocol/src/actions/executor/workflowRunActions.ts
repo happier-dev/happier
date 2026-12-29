@@ -68,6 +68,7 @@ import { workflowStoredContentReadErrorCodeV1, openWorkflowAcceptedSnapshotListi
 import { validateWorkflowDefinition, matchesWorkflowAcceptedDefinitionV1, normalizeWorkflowIngress } from '../../workflows/workflowValidationV1.js';
 import { readNamedSessionIdsV1 } from '../../workflows/workflowRunSourcesV1.js';
 import { ReviewRoundBindingV1Schema } from '../../reviews/reviewRoundBindingV1.js';
+import { ReviewStartInputSchema, reviewTryItReviewerIdsForStartV1 } from '../../reviews/reviewStart.js';
 import { ActionIdSchema, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, type ActionId, type WorkflowActionIdV1 } from '../actionIds.js';
 import { workflowReadsPreviousRoundOutcomes } from './workflowRoundContext.js';
 import { getActionSpec } from '../actionSpecs.js';
@@ -1652,6 +1653,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
   };
 
   type RebuiltReviewRound = Readonly<{
+    reviewRoundAdmitted?: true;
     reviewedRoot: ReturnType<typeof readHostReviewedChildRootV1>;
     sourceSavedBy?: null;
   }>;
@@ -1797,6 +1799,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         }) };
         // The rebuilt program has new slots. Its parent request and prior source provenance were already opened.
         const round: RebuiltReviewRound = { reviewedRoot,
+          ...(accepted.origin?.reviewRoundAdmitted ? { reviewRoundAdmitted: true } : {}),
           ...(accepted.source.kind === 'inline' && accepted.source.sourceSavedBy === null ? { sourceSavedBy: null } : {}) };
         return await (approvalOnly ? prepareStart(start, ingressContext, combined, true, approvalPresentationDeps!, round)
           : prepareStart(start, ingressContext, combined, false, undefined, round));
@@ -2500,12 +2503,14 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         // requester. Retain the origin location without editing the prior Run.
         const { actionRequestAttributionV1: _priorCause, authenticatedStarterV1: _priorStarter,
           startApprovedBy: _priorApproval, invokedByOwner: _priorPress, outsideStartSourceKind: _priorOutsideStart, newSessionApprovalProfileId: _priorSessionDefault,
-          ...origin } = replaySnapshot.origin ?? { kind: 'direct' as const };
+          reviewRoundAdmitted, ...origin } = replaySnapshot.origin ?? { kind: 'direct' as const };
         const { approvalProfileId: _priorProfile, approvalProfileSource: _priorProfileSource,
           approvalProfileTeamOrGroupDerived: _priorDerivedProfile, ...actionPolicy } = origin.actionPolicy
           ?? { authority: args.context.authority ?? 'account_automation' as const };
         const { executionSeed: _priorSeed, ...base } = 'executionSeed' in replaySnapshot ? replaySnapshot : { ...replaySnapshot, executionSeed: undefined };
         replaySnapshot = { ...base, origin: { ...origin,
+          ...(reviewRoundAdmitted && startsAnotherRound && (input.inputs === undefined
+            || sameStrictJsonValue(input.inputs, replaySnapshot.inputs)) ? { reviewRoundAdmitted } : {}),
           actionPolicy: { ...actionPolicy,
             // A person who starts it again brings the approvals they chose for where they press.
             ...(authenticatedStarter && args.context.surface ? { surface: args.context.surface } : {}),
@@ -2517,6 +2522,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           ...(args.context.actionRequestAttributionV1 ? { actionRequestAttributionV1: args.context.actionRequestAttributionV1 } : {}) } };
       }
       const originActionsSettings = args.context.actionsSettings ? { ...args.context.actionsSettings } : undefined;
+      const reviewRequest = reviewedRoot?.actionId === REVIEW_START_ACTION_ID_V1
+        ? ReviewStartInputSchema.safeParse(resolvedInputs.reviewInput) : undefined;
+      const admitsTryIt = rebuiltRound?.reviewRoundAdmitted
+        || reviewRequest?.success && reviewTryItReviewerIdsForStartV1(reviewRequest.data).length > 0;
       // Profile bodies remain in the held Artifact catalog, never frozen Run rules.
       const materialized = await measureActionStartPhaseV1(args.context, 'workflow_materialization',
         () => materializeWorkflowAcceptedSnapshotV1({
@@ -2549,6 +2558,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         executionTarget,
         workspaceTarget: preparedWorkspace.workspaceTarget,
         origin: { kind: 'direct', ...(originSessionId ? { originSessionId } : {}),
+          ...(admitsTryIt ? { reviewRoundAdmitted: true as const } : {}),
           ...(discussionOrigin ? { discussion: discussionOrigin } : {}),
           ...(runStarter ? { authenticatedStarterV1: runStarter } : {}),
           actionPolicy: { ...(runStarterSurface ? { surface: runStarterSurface } : {}),

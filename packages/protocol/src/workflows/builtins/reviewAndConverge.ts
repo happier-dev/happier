@@ -162,7 +162,7 @@ Pass checkerShare: ${JSON.stringify(share)} on every reviews.comments.list reque
           ? { ...participant, launch: { ...reviewer.launch, permissionMode: 'read-only' } } : participant);
         declarations.push({ name: participantName, valueType: 'json', required: true, inputType: { hostType: 'agentParticipant' } });
         return [{ id: `branch-${reviewerId}`, blocks: [{ kind: 'step' as const, id: reviewerId, name: nextSessionName(stage), onlyWhen,
-          ...verification,
+          ...(tryIt ? { reviewVerification: round } : verification),
           document: document(instructions), execution: { participant: { kind: 'input' as const, name: participantName }, permissionMode: 'read-only' as const },
           input: [prepared, literal({ kind: 'review_session.v1', reviewerId, ...(tryIt ? { tryIt } : {}) }), ...previous, ...transcript], result: { kind: 'json' as const, schema: reviewTerminalSchema() },
         }] }];

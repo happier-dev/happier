@@ -27,6 +27,14 @@ import { REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1, REVIEW_PUBLICATION_PREVI
 
 export const REVIEW_QA_SLASH_TOKEN_V1 = '/qa';
 
+function reviewStartUsesSavedSignIn(input: unknown): boolean {
+  const steps = readRecord(input).steps;
+  return Array.isArray(steps) && steps.some(value => {
+    const step = readRecord(value);
+    return step.kind === 'try' && typeof readRecord(readRecord(step.tryIt).signIn).profileId === 'string';
+  });
+}
+
 const ReviewImportInputSchema = lazyZodSchema(() => z.strictObject({
   engineId: ReviewEngineIdSchema,
   document: z.string().check(z.minLength(1)),
@@ -216,7 +224,12 @@ function createReviewActionSpecs(): readonly [
     originalExecution: { daemonIngressSurfaces: ['cli', 'ui'], machineAdmission: 'requester_own_work' },
     // Attached Start also persists a Review in the requester's Account.
     requesterAccountContentDemandForInput: input => resolveReviewExecutionPlacementForInput(input) === 'machine' ? true : 'own-account',
-    approvalPresentation: { leadInputPaths: ['instructions'], teamCredentialSources: selectTeamCredentialSourcesForApproval },
+    approvalPolicy: { agentDefaultForInput: reviewStartUsesSavedSignIn },
+    approvalPresentation: {
+      leadInputPaths: ['instructions'],
+      teamCredentialSources: selectTeamCredentialSourcesForApproval,
+      summary: input => reviewStartUsesSavedSignIn(input) ? 'Opening your saved sign-in' : null,
+    },
     machineRuntimeDemandForInput: (input, context) => resolveExecutionRunMachineRuntimeDemand(
       resolveReviewExecutionPlacementForInput(input) === 'machine'
         || context.actionCaller?.kind === 'workflowRun' && readRecord(input).sessionId === undefined

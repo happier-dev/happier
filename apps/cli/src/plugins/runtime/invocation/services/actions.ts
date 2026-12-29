@@ -78,7 +78,7 @@ import type { WorkflowActionApprovalContext } from '@/daemon/workflows/actionApp
 import { ArtifactActionInputSchemasV1, ArtifactGetOutputV1ProtocolSchema, isDesignWorkArtifactUploadV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { observeAccountChangeRows } from '@/api/observeAccountChanges';
 import { resolvePluginObservationAccount, type ReadLocalPluginObservationAccount } from './observationAccount';
-import { matchesAdmittedReviewVerificationAction } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
+import { matchesAdmittedReviewVerificationSuggestion } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 
 export type PluginActionsServiceSeed = Readonly<{
     admittedRequesterAccountId?: PluginInvocationServicesSeed['admittedRequesterAccountId'];
@@ -1017,7 +1017,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
             ...(source?.sessionInputSource ? { sessionInputSource: source.sessionInputSource } : {}),
             ...(executionRunWorkflowRunId ? { executionRunWorkflowRunId } : {}),
             ...(executionRunWorkflowRunId
-                && matchesAdmittedReviewVerificationAction(source?.reviewVerification, actionId, parsedPluginInput.data)
+                && matchesAdmittedReviewVerificationSuggestion(source?.reviewVerification, actionId, parsedPluginInput.data)
                 ? { reviewVerification: source?.reviewVerification } : {}),
             ...(source?.executionRunWorkflowScope ? { executionRunWorkflowScope: source.executionRunWorkflowScope } : {}),
             ...(params.seed.externalActionContext ?? {}),

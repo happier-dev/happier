@@ -102,6 +102,55 @@ describe('confirmation after a person’s own app press', () => {
   });
 });
 
+it('asks an Agent once when Run QA requests a saved sign-in', () => {
+  const actionId = 'review.start';
+  const reviewer = { kind: 'session', session: { sessionId: 'tester', serverId: 'home' } };
+  const tryIt = { app: { url: 'https://ledger.example.test/' }, targets: [{ targetId: 'ledger', kind: 'browser' }] };
+  const input = {
+    sessionId: 'session',
+    steps: [{ kind: 'try', instructions: 'Open Ledger', reviewers: [reviewer], tryIt: { ...tryIt, signIn: { profileId: 'saved' } } }],
+  };
+  const agent = { surface: 'agent', authority: 'account_automation' } as const;
+  const person = { surface: 'ui', authority: 'present_user' } as const;
+  const ownStep = { ...agent, actionCaller: {
+    kind: 'workflowRun', runId: 'run', stepSavedByOwner: true, authenticatedStarterPolicySurface: 'ui',
+    authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+  } } as const;
+  const route = (operand: unknown, context: typeof agent | typeof person | typeof ownStep) =>
+    resolveActionApprovalRouting({ actionId, input: operand, spec: getActionSpec(actionId), settings: EMPTY_SETTINGS, context }).required;
+  expect(route(input, agent)).toBe(true);
+  expect(route({ ...input, steps: [{ ...input.steps[0], tryIt }] }, agent)).toBe(false);
+  expect(route(input, person)).toBe(false);
+  expect(route(input, ownStep)).toBe(false);
+  expect(resolveActionApprovalRouting({
+    actionId, input, spec: getActionSpec(actionId), settings: EMPTY_SETTINGS, context: agent, approvalReplay: true, reviewAdmitted: true,
+  }).required).toBe(false);
+});
+
+it('answers the default Browser Ask only for the admitted Try it view and keeps a saved Ask', () => {
+  const actionId = 'browser.view.open';
+  const address = { browserSessionId: 'tester', viewId: 'attempt' };
+  const input = { ...address, kind: 'openView', commandId: 'open', platform: 'web', engineOverride: 'managed',
+    target: { kind: 'externalUrl', targetId: 'ledger', url: 'https://ledger.example.test/' } };
+  const reviewVerification = {
+    reviewId: 'review', verify: true, tryIt: { browserSessionId: address.browserSessionId, viewIds: [address.viewId],
+      origin: 'https://ledger.example.test' },
+  };
+  const context = { surface: 'agent', authority: 'account_automation' } as const;
+  const route = (operand: unknown, admitted: boolean, settings = EMPTY_SETTINGS) => resolveActionApprovalRouting({
+    actionId, input: operand, spec: getActionSpec(actionId), settings,
+    context: admitted ? { ...context, causalPermissionAuthority: {
+      kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only', reviewVerification,
+    } } : context,
+  }).required;
+  expect(route(input, false)).toBe(true);
+  expect(route(input, true)).toBe(false);
+  expect(route({ ...input, viewId: 'foreign' }, true)).toBe(true);
+  expect(route(input, true, normalizeActionsSettingsV1({ v: 1, actions: {
+    [actionId]: { approvalRequiredSurfaces: ['agent'] },
+  } }))).toBe(true);
+});
+
 it('asks an Agent for a Team access change or an explicit Ask, and allows an ordinary budget update', () => {
   const actionId = TEAM_POLICY_SET_ACTION_ID_V1;
   const budget = { v: 1, teamId: 'team', usageBudgets: [{ subject: { kind: 'team' }, monthlyUsd: 40 }] };

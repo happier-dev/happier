@@ -3190,9 +3190,9 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(h.commentReads).toEqual([{ actionId: 'reviews.comments.list' }]);
     expect(h.events).not.toContain('check');
   });
-  it('settles each Try it tester’s own verdicts and addresses a finding to the failed step', async () => {
+  it.each(['admitted assignment', 'authored Workflow'] as const)('checks a Try it Session against the %s', async (assignment) => {
     const writes: unknown[] = [];
-    const prompts: string[] = [];
+    const inputs: Array<{ sessionId: string; text: string; scope: ReviewVerificationScopeV1 | undefined }> = [];
     let sessionNumber = 0;
     const comment = ReviewCommentV1Schema.parse({ v: 1, id: 'tester-finding', accountId: 'account', reviewId: 'review',
       findingIdentity: 'b'.repeat(64), workspace: { machineId: 'machine', path: '/repo' }, sessionId: 'tester-session',
@@ -3202,8 +3202,8 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     const address = { scenarioId: 'filters', stepId: 'reopen', targetId: 'phone', occurrence: 1, attempt: 1 };
     const h = harness({ freshSessionId: () => `tester-session-${++sessionNumber}`,
       sessionInputEnqueue: async request => {
-        prompts.push(request.text);
-        return { status: 'accepted', localId: `tester-input-${prompts.length}` };
+        inputs.push({ sessionId: request.sessionId, text: request.text, scope: request.reviewVerification });
+        return { status: 'accepted', localId: `tester-input-${inputs.length}` };
       },
       readTryItView: async () => ({ recordings: [], actions: [{
         requestId: 'host-failure', actionId: 'browser.automation.check', status: 'succeeded',
@@ -3248,6 +3248,16 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       defaultSessionId: 'origin', defaultSessionMachineId: workspace.machineId,
       externalActionTarget: { kind: 'session', sessionId: 'origin' },
     } as const;
+    if (assignment === 'authored Workflow') {
+      const binding = await h.admitReview(reviewInput);
+      const built = reviewComposition.buildReviewStepsWorkflowV1(reviewInput, binding);
+      await expect(h.run(built.definition, built.inputs)).rejects.toThrow('"reason":"review_output_unavailable"');
+      expect(inputs).toEqual([]);
+      expect(h.store.list()).toContainEqual(expect.objectContaining({
+        blockId: 'step-1-reviewer-1', lifecycle: 'failed', reason: 'invalid_reference_scope',
+      }));
+      return;
+    }
     const start = await h.executeAction('review.start', reviewInput, ui);
     expect(start, JSON.stringify(start)).toMatchObject({ ok: true, result: { admission: 'created' } });
     if (!start.ok) throw new Error('Try it start declined');
@@ -3263,11 +3273,21 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         steps: [{ verdict: 'passed' }, { stepId: 'reopen', verdict: 'passed' }] } },
     ];
     expect((await h.readReview(binding.reviewId))?.rounds[0]?.reviewerOutcomes).toMatchObject(outcomes);
+    const prompts = inputs.map(input => input.text);
     expect(prompts).toEqual(expect.arrayContaining([
       expect.stringContaining('"targetId":"phone","kind":"browser","viewport":{"width":412,"height":839}'),
       expect.stringContaining('"targetId":"desktop","kind":"browser","viewport":{"width":1920,"height":1080}'),
     ]));
     for (const prompt of prompts) expect(prompt.includes('"targetId":"phone"') && prompt.includes('"targetId":"desktop"')).toBe(false);
+    expect(inputs).toHaveLength(2);
+    for (const { sessionId, text, scope } of inputs) {
+      const match = text.match(/^Try only these targets in this Session's Browser: (.+)[.]$/m);
+      if (!match) throw new Error('Try it prompt did not name the assigned Browser target');
+      const targets: Array<{ viewId: string }> = JSON.parse(match[1]!);
+      expect(scope).toEqual({ reviewId: binding.reviewId, verify: true, tryIt: {
+        browserSessionId: sessionId, origin: 'https://ledger.example.test', viewIds: targets.map(target => target.viewId),
+      } });
+    }
     expect(writes).toEqual([expect.objectContaining({ evidence: expect.arrayContaining([{
       kind: 'tryIt', ...binding, ...address, reviewerId: 'step-1-reviewer-1',
     }]) })]);

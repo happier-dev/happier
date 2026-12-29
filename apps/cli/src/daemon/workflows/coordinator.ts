@@ -15,6 +15,7 @@ import { isAgentStartActionV1, resolveActionAgentStartRequestsV1 } from '@happie
 import { deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { ReviewRoundBindingV1Schema, ReviewVerificationScopeV1Schema, type ReviewVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
+import { readWorkflowSessionReviewStep } from './reviewSessionStep';
 import { resolveWorkflowInvocationStructureV1, resolveWorkflowRetainedConversationAttemptV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { createWorkflowAuthoredOccurrenceLocatorV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { isWorkflowNotSetUpCodeV1, WORKFLOW_NOT_SET_UP, WORKFLOW_TESTS_FAILED } from '@happier-dev/protocol/workflows/workflowOperationErrorCodeV1';
@@ -48,7 +49,7 @@ import { resolveWorkflowCanvasDiscussionCreation } from './workflowCanvasDiscuss
 import type { createActionExecutor, ActionExecuteResult, ActionExecutorContext, ActionPrepareResult, ActionCompletionRun, ActionCompletionOperation, ActionCompletionStateV1, ExecutionRunTerminalObservation } from '@happier-dev/protocol/actions';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createReviewEngineAdmissionReadsV1 } from '@happier-dev/protocol/actions/executor/review/engineAdmission';
-import { ActionIdSchema, isWorkflowReviewSessionScopeAction, REVIEW_START_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, isWorkflowReviewSessionScopeAction, REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { deriveWorkflowSessionInputAskRequestIdV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { workflowActionApprovalIdV1, type WorkflowActionApprovalFactsV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
@@ -710,14 +711,26 @@ export function doesWorkflowImmediateEligibleStepTargetSession(input: Readonly<{
 }
 
 async function resolveWorkflowReviewVerification(
-  leaf: Pick<WorkflowStep | WorkflowActionLeafV1, 'reviewVerification'>,
-  runtime: Parameters<typeof resolveWorkflowValueReference>[1],
+  leaf: Pick<WorkflowStep | WorkflowActionLeafV1, 'id' | 'reviewVerification'>,
+  runtime: ReturnType<typeof createResolutionRuntime>,
+  reviewStep?: ReturnType<typeof readWorkflowSessionReviewStep>,
+  reviewRoundAdmitted?: true,
 ): Promise<ReviewVerificationScopeV1 | undefined> {
   if (!leaf.reviewVerification) return undefined;
+  const { producer, path } = leaf.reviewVerification;
   const binding = await resolveWorkflowValueReference(leaf.reviewVerification, runtime);
+  if (reviewStep?.tryIt) {
+    if (!reviewRoundAdmitted) throw new WorkflowInputResolutionError('invalid_reference_scope');
+    const source = await runtime.resolveResultSource?.(producer, path);
+    if (source?.actionId !== REVIEW_PREPARE_ROUND_ACTION_ID_V1 || !isWorkflowJsonObject(source.source)
+      || source.source.kind === 'test_mock' || !sameStrictJsonValue(path, ['reviewRound'])
+      || !sameStrictJsonValue(binding, reviewStep.prepared.reviewRound) || leaf.id !== reviewStep.reviewerId) {
+      throw new WorkflowInputResolutionError('invalid_reference_scope');
+    }
+    return { reviewId: reviewStep.prepared.reviewRound.reviewId, verify: true };
+  }
   const prepared = ReviewVerificationScopeV1Schema.safeParse(binding);
   if (prepared.success && prepared.data.commentIds !== undefined) {
-    const { producer, path } = leaf.reviewVerification;
     const source = await runtime.resolveResultSource?.(producer, path);
     if (source?.actionId !== 'review.apply' || !isWorkflowJsonObject(source.source)
       || source.source.kind === 'test_mock') throw new WorkflowInputResolutionError('invalid_reference_scope');
@@ -5018,8 +5031,11 @@ async function executeStepBlock(
       assertWorkflowAbortSignal(context);
       await context.deps.waitForNewWorkAdmission?.(context.signal);
     }
+    const review = step.reviewVerification && !admitted.execution && !rejoining
+      ? readWorkflowSessionReviewStep(executionInput) : null;
     const reviewVerification = !admitted.execution && !rejoining
-      ? await resolveWorkflowReviewVerification(step, createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext))
+      ? await resolveWorkflowReviewVerification(step, createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext),
+        review, context.origin?.reviewRoundAdmitted)
       : undefined;
     // A refused, steered or interrupted input can settle without a provable new turn.
     let awaitsTurn = context.turnObservation.fromStart && step.inputMode !== 'none';
