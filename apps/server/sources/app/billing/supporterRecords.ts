@@ -145,8 +145,10 @@ export type SupporterPurchaseFacts = Readonly<{
     revoked: boolean;
     /** A cancellation notice may refer to a purchase whose number has already moved. */
     revokesExistingOnly?: true;
-    /** Every known refund took back a subscription period, listed in refundedPeriodStarts. */
-    revokedByPeriodsOnly?: true;
+    /** A provider reported a refund without an exact earning payment date. */
+    refundWithoutPurchaseDate?: true;
+    /** Exact dates of fully refunded one-time Polar Supporter purchases. */
+    refundedPolarSupporterPurchaseDates?: readonly number[];
     /** Starts of the refunded subscription periods, also while another purchase earns the status. */
     refundedPeriodStarts?: readonly number[];
     recurringActive: boolean;
@@ -190,10 +192,13 @@ export async function applySupporterPurchaseFactsInTx(tx: Tx, params: Readonly<{
     // the refunded periods was paid by a period that still counts; it moves with the record at a transfer.
     const grantPeriodRefunded = existing?.grantedAt != null
         && facts.refundedPeriodStarts?.includes(existing.grantedAt.getTime()) === true;
-    const earnedByOtherPeriod = facts.revokedByPeriodsOnly === true && existing?.revokedAt === null
-        && existing.grantedAt !== null && !grantPeriodRefunded;
+    const grantPolarPurchaseRefunded = existing?.grantedAt != null
+        && facts.refundedPolarSupporterPurchaseDates?.includes(existing.grantedAt.getTime()) === true;
+    const grantRefunded = grantStandaloneRefunded || grantPeriodRefunded || grantPolarPurchaseRefunded;
+    const revoke = !facts.earned && (grantRefunded
+        || (facts.revoked && (existing?.grantedAt == null || facts.refundWithoutPurchaseDate === true)));
     let revokedAt = existing?.revokedAt ?? null;
-    if (((facts.revoked && !earnedByOtherPeriod) || (!facts.earned && grantStandaloneRefunded)) && !independentlyEarned) revokedAt ??= params.now;
+    if (revoke && !independentlyEarned) revokedAt ??= params.now;
     else if (facts.earned) revokedAt = null;
     const grantedAt = facts.firstPurchaseAt ?? params.now;
     const recurringSince = facts.recurringActive ? facts.latestRecurringPurchaseAt ?? null : null;
@@ -224,10 +229,11 @@ export async function applySupporterPurchaseFactsInTx(tx: Tx, params: Readonly<{
         revokedAt?: Date | null;
     } = {};
     if (purchased && existing.number === null) data.number = await allocateSupporterNumberInTx(tx);
-    if (purchased && !independentlyEarned && existing.kind !== facts.kind) data.kind = facts.kind;
+    if ((facts.earned || (revoke && existing.kind === null)) && !independentlyEarned
+        && existing.kind !== facts.kind) data.kind = facts.kind;
     // When the purchase that earned the grant was refunded, the one that earns it now dates it, under the same number.
     if (purchased && (existing.grantedAt === null || (facts.earned && !independentlyEarned
-        && (existing.revokedAt !== null || grantPeriodRefunded || grantStandaloneRefunded) && existing.grantedAt.getTime() !== grantedAt.getTime()))) data.grantedAt = grantedAt;
+        && (existing.revokedAt !== null || grantRefunded) && existing.grantedAt.getTime() !== grantedAt.getTime()))) data.grantedAt = grantedAt;
     if (existing.recurringActive !== facts.recurringActive) {
         data.recurringActive = facts.recurringActive;
         data.recurringSince = recurringSince;

@@ -3257,7 +3257,12 @@ describe("RevenueCat billing on SQLite", () => {
         }
     });
 
-    it.each([false, true])("keeps the Supporter status an earlier paid month earned when a renewal is refunded (restored elsewhere: %s)", async restored => {
+    it.each([
+        { restored: false, oldRefund: false },
+        { restored: true, oldRefund: false },
+        { restored: false, oldRefund: true },
+        { restored: true, oldRefund: true },
+    ])("keeps the Supporter status an earlier paid month earned when a renewal is refunded (restored: $restored, old Polar refund: $oldRefund)", async ({ restored, oldRefund }) => {
         const payer = await db.account.create({ data: { publicKey: randomUUID() } });
         const other = await db.account.create({ data: { publicKey: randomUUID() } });
         const product = "dev.happier.app.plus.monthly";
@@ -3273,8 +3278,10 @@ describe("RevenueCat billing on SQLite", () => {
                 non_subscriptions: {},
             };
         };
-        const state = new Map<string, unknown>([[payer.id, period(0)]]);
+        const state = new Map<string, unknown>();
         const polar = createFakePolar();
+        const oldOrder = order(payer.id, "supporter", "paid");
+        oldOrder.created_at = new Date(start - DAY_MS).toISOString();
         const fetchImpl: typeof fetch = async (input, init) => {
             const url = new URL(String(input));
             if (url.hostname !== "api.revenuecat.com") return polar.fetchImpl(input, init);
@@ -3293,20 +3300,38 @@ describe("RevenueCat billing on SQLite", () => {
                 expect(result.statusCode, result.body).toBe(200);
             };
             const recordOf = (accountId: string) => db.supporterRecord.findUnique({ where: { accountId } });
+            if (oldRefund) {
+                polar.state.orders.push(oldOrder);
+                for (const status of ["paid", "refunded"] as const) {
+                    oldOrder.status = status;
+                    const payload = JSON.stringify({ type: status === "paid" ? "order.paid" : "order.refunded", data: oldOrder });
+                    const response = await app.inject({ method: "POST", url: "/v1/billing/polar",
+                        headers: signedWebhookHeaders(payload), payload });
+                    expect(response.statusCode, response.body).toBe(200);
+                }
+                expect(await recordOf(payer.id)).toMatchObject({ kind: "supporter_once", revokedAt: expect.any(Date) });
+            }
+            state.set(payer.id, period(0));
             await webhook({ type: "INITIAL_PURCHASE", app_user_id: payer.id });
             const first = await recordOf(payer.id);
-            expect(first).toMatchObject({ number: expect.any(Number), revokedAt: null });
+            const earned = { number: expect.any(Number), kind: "plan", grantedAt: new Date(start), revokedAt: null };
+            expect(first).toMatchObject(earned);
             const holder = restored ? other : payer;
             state.set(payer.id, period(1));
             await webhook({ type: "RENEWAL", app_user_id: payer.id });
             if (restored) {
+                if (oldRefund) {
+                    state.set(payer.id, period(1, true));
+                    await webhook({ type: "CANCELLATION", app_user_id: payer.id });
+                    expect(await recordOf(payer.id)).toMatchObject({ ...earned, number: first!.number });
+                }
                 state.delete(payer.id);
-                state.set(other.id, period(1));
+                state.set(other.id, period(1, oldRefund));
                 await webhook({ type: "TRANSFER", transferred_from: [payer.id], transferred_to: [other.id] });
             }
             state.set(holder.id, period(1, true));
             await webhook({ type: "CANCELLATION", app_user_id: holder.id });
-            expect(await recordOf(holder.id)).toMatchObject({ number: first!.number, revokedAt: null, recurringActive: false });
+            expect(await recordOf(holder.id)).toMatchObject({ ...earned, number: first!.number, recurringActive: false });
             await webhook({ type: "CANCELLATION", app_user_id: holder.id });
             expect(await recordOf(holder.id)).toMatchObject({ number: first!.number, revokedAt: null });
 

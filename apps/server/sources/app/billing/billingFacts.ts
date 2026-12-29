@@ -67,13 +67,13 @@ export function combineBillingFacts(facts: readonly DerivedBillingFacts[], planO
             revoked: !earned && revocations.length > 0,
             ...(!earned && revocations.length > 0 && revocations.every((item) => item.revokesExistingOnly)
                 ? { revokesExistingOnly: true as const } : {}),
-            ...(!earned && revocations.length > 0 && revocations.every((item) => item.revokedByPeriodsOnly)
-                ? { revokedByPeriodsOnly: true as const } : {}),
+            ...(support.some((item) => item.refundWithoutPurchaseDate) ? { refundWithoutPurchaseDate: true as const } : {}),
+            refundedPolarSupporterPurchaseDates: support.flatMap((item) => item.refundedPolarSupporterPurchaseDates ?? []),
             refundedPeriodStarts: support.flatMap((item) => item.refundedPeriodStarts ?? []),
             recurringActive: support.some((item) => item.recurringActive),
             kind: support.find((item) => item.earned && item.kind === "supporter_monthly")?.kind
                 ?? support.find((item) => item.earned && item.kind === "supporter_once")?.kind
-                ?? support.find((item) => item.earned || item.revoked)?.kind ?? "plan",
+                ?? support.find((item) => item.earned)?.kind ?? support.find((item) => item.revoked)?.kind ?? "plan",
             firstPurchaseAt: dates.length ? new Date(Math.min(...dates)) : null,
             latestRecurringPurchaseAt: recurringDates.length ? new Date(Math.max(...recurringDates)) : null,
         },
@@ -296,9 +296,10 @@ export function deriveRevenueCatFacts(
                 earned: Boolean(productionSubscription && !productionSubscription.refunded_at) || activePurchases.length > 0,
                 revoked: snapshotRevoked || supporterRefunds.length > 0,
                 ...(supporterRefunds.length > 0 && !snapshotRevoked ? { revokesExistingOnly: true as const } : {}),
+                ...(kind === "supporter" && (snapshotRevoked || supporterRefunds.length > 0)
+                    ? { refundWithoutPurchaseDate: true as const } : {}),
                 ...(productionSubscription?.refunded_at
-                    ? { revokedByPeriodsOnly: true as const,
-                        refundedPeriodStarts: [Date.parse(productionSubscription.purchase_date)] } : {}),
+                    ? { refundedPeriodStarts: [Date.parse(productionSubscription.purchase_date)] } : {}),
                 recurringActive: live && productionSubscription !== null,
                 kind: plan ? "plan" : "supporter_once",
                 firstPurchaseAt: dates.length ? new Date(Math.min(...dates)) : null,
