@@ -90,8 +90,8 @@ export type VoiceControlsActionInputById = {
             kind: 'run';
             runId: string;
             afterCall?: 'finished' | 'needs_you' | undefined;
-            hangUp?: boolean | undefined;
             sessionId?: string | undefined;
+            hangUp?: boolean | undefined;
         } | {
             kind: 'session';
             sessionId: string;
