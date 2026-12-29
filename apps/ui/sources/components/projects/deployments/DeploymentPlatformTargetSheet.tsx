@@ -519,7 +519,7 @@ export function DeploymentPlatformTargetEditor(
   }, [knownResourceNames, repositoryName, resourceNameRule, takesRepositoryBranch]);
   const projectBranch = source?.defaultRef ?? source?.repository?.repository.defaultBranch;
   const checkedBranch = hosted && signedSavedSecrets && brokerTarget
-    ? props.environment.repositoryBranch ?? props.environment.definition?.ref ?? projectBranch ?? newProject?.repository?.repository.defaultBranch
+    ? props.environment.repositoryBranch ?? props.environment.definition?.ref ?? projectBranch ?? newProject?.repository?.repository.defaultBranch ?? undefined
     : undefined;
   const checkBasis = JSON.stringify([props.environment.controllerMachineId, checkedBranch]);
   const previousCheckBasis = React.useRef(checkBasis);
