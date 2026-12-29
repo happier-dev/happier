@@ -24241,6 +24241,8 @@ const ca: WorkflowEditorPageTranslations = {
     sections: {
         observationFingerprint: "Omet si no ha canviat",
         observationFingerprintNote: "Les execucions automàtiques s’ometen quan aquest valor és igual que l’última vegada.",
+        testFiles: 'Fitxers que prova',
+        testFilesNote: 'Un per línia. Quan una suite executa només les proves dels fitxers modificats, aquesta s’executa si n’ha canviat algun. Buit: sempre.',
         whereTitle: 'On s’executa',
         machineAndProject: 'Màquina i projecte',
         eachStepRunsIn: 'Cada pas s’executa en',
@@ -24530,6 +24532,8 @@ const workflowStartTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'ca'|
         tests: {
             title: 'Proves que s’executen', choose: 'Tria proves…', search: 'Cerca proves', failed: 'Només el que va fallar l’última vegada', atLeastOne: 'almenys una prova',
             runFailed: 'Torna a executar les proves fallides',
+            changedFiles: 'Proves dels fitxers modificats', changedFilesNote: 'Un inici sense pull request executa totes les proves.',
+            some: ({ count }) => count === 1 ? '1 prova' : `${count} proves`,
             all: ({ count }) => `Les ${count} proves`, chosen: ({ chosen, total }) => `${chosen} de ${total} proves`,
         },
         addToStart: ({ name }) => `Afegeix ${name} per iniciar`, workflow: 'Flux de treball', inputs: 'Entrades', start: 'Inicia', starting: 'S’està iniciant…', stillStarting: 'Encara s’està iniciant…', retry: { action: 'Torna-ho a provar', start: 'No s’ha pogut confirmar que aquesta execució comencés. Torna-ho a provar reenvia aquesta mateixa sol·licitud; no començarà dues vegades.', runAgain: 'No s’ha pogut confirmar que «Torna-ho a executar» comencés. Torna-ho a provar reenvia aquesta mateixa sol·licitud; no començarà dues vegades.', anotherRound: 'No s’ha pogut confirmar que «Una altra ronda» comencés. Torna-ho a provar reenvia aquesta mateixa sol·licitud; no començarà dues vegades.' }, needed: ({ count }) => `Entrades · en falten ${count}`, required: 'Necessari per iniciar', preview: 'Què farà', unsaved: 'Inclou canvis sense desar', remove: 'Torna a una sessió normal', search: 'Cerca un patró', builtin: 'Integrats', library: 'La teva biblioteca', noInputs: 'No calen entrades', needsSession: 'Necessita una sessió', asksFor: ({ names }) => `Demana ${names}`, optional: 'Opcional — es deixa buit', defaultValue: ({ value }) => `Per defecte: ${value}` } };

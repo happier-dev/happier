@@ -13,7 +13,7 @@ const NO_CALLS: readonly Readonly<{ blockId: string; ref: string }>[] = Object.f
  * "Run a workflow". A Run keeps no title of a called workflow, so this is the name it has now.
  */
 export function useCalledWorkflowNames(
-    definition: WorkflowDefinitionV1 | null,
+    definition: Pick<WorkflowDefinitionV1, 'blocks' | 'onRunFailure' | 'alwaysAtEnd'> | null,
     accountLifetime?: ServerAccountScopeLifetime | null,
 ): Readonly<Record<string, string>> {
     const calls = React.useMemo(() => {

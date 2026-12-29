@@ -24226,6 +24226,8 @@ const it: WorkflowEditorPageTranslations = {
     sections: {
         observationFingerprint: "Salta se invariato",
         observationFingerprintNote: "Le esecuzioni automatiche vengono saltate quando questo valore è uguale a quello precedente.",
+        testFiles: 'File provati',
+        testFilesNote: 'Uno per riga. Quando una suite esegue solo i test dei file modificati, questo viene eseguito se uno di essi è cambiato. Vuoto: sempre.',
         whereTitle: 'Dove viene eseguito',
         machineAndProject: 'Macchina e progetto',
         eachStepRunsIn: 'Ogni passaggio viene eseguito in',
@@ -24515,6 +24517,8 @@ const workflowStartTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'ca'|
         tests: {
             title: 'Test da eseguire', choose: 'Scegli i test…', search: 'Cerca test', failed: 'Solo quelli falliti l’ultima volta', atLeastOne: 'almeno un test',
             runFailed: 'Esegui di nuovo i test falliti',
+            changedFiles: 'Test dei file modificati', changedFilesNote: 'Un avvio senza pull request esegue tutti i test.',
+            some: ({ count }) => count === 1 ? '1 test' : `${count} test`,
             all: ({ count }) => `Tutti i ${count} test`, chosen: ({ chosen, total }) => `${chosen} test su ${total}`,
         },
         addToStart: ({ name }) => `Aggiungi ${name} per avviare`, workflow: "Flusso di lavoro", inputs: 'Input', start: 'Avvia', starting: 'Avvio…', stillStarting: 'Avvio ancora in corso…', retry: { action: 'Riprova', start: 'Impossibile confermare che questa esecuzione sia partita. Riprova reinvia esattamente questa richiesta; non partirà due volte.', runAgain: 'Impossibile confermare che «Esegui di nuovo» sia partito. Riprova reinvia esattamente questa richiesta; non partirà due volte.', anotherRound: 'Impossibile confermare che «Un altro giro» sia partito. Riprova reinvia esattamente questa richiesta; non partirà due volte.' }, needed: ({ count }) => `Input · ne mancano ${count}`, required: 'Necessario per avviare', preview: 'Cosa farà', unsaved: 'Include modifiche non salvate', remove: 'Torna a una sessione normale', search: 'Trova uno schema', builtin: 'Integrati', library: 'La tua libreria', noInputs: 'Nessun input necessario', needsSession: 'Richiede una sessione', asksFor: ({ names }) => `Richiede ${names}`, optional: 'Facoltativo — lasciato vuoto', defaultValue: ({ value }) => `Predefinito: ${value}` } };

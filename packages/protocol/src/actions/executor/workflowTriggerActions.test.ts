@@ -3198,6 +3198,13 @@ describe('person-saved exact-input trigger consent', () => {
     const recipe = row.executionRecipe;
     if (recipe?.v !== 2 || recipe.workflow.t !== 'plain') throw new Error('Expected the plain Trigger');
     expect(readTriggerTargetV1(row, recipe.workflow.v)).toMatchObject({ kind: 'available', target });
+
+    // A second trigger joins the same set by naming the Workflow alone.
+    const joined = await f.actions.add({ workflow, project, trigger: { ...trigger, schedule: { ...trigger.schedule, everyMs: 120_000 } } });
+    expect(joined.set).toMatchObject({ automationId: saved.set.automationId, target });
+    const cleared = await f.actions.update({ automationId: saved.set.automationId, expectedRevision: joined.set.revision,
+      patch: { target: { kind: 'workflow', ref: workflow } } });
+    expect(cleared.set.target).toEqual({ kind: 'workflow', ref: workflow });
   });
 
   it('binds a retained named target on an explicit Trigger save', async () => {

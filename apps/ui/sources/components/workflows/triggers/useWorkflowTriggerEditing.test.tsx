@@ -31,6 +31,8 @@ import { createLockedEncryptedSessionByIdResponseFixture, createPlainSessionById
     createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { WORKFLOW_STARTER_EXAMPLES_V1, materializeWorkflowStarterExample } from '@happier-dev/protocol/workflows/builtins/examples';
 import { WorkflowRunAutomationSummariesResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
+import type { WorkflowTriggerTestSelectionV1 } from '@happier-dev/protocol/workflows/workflowTestSelectionV1';
 import type { TriggerWhenValue } from './sessionTriggerForm';
 
 // Native confirmation is the user-input boundary; these Save/history cases accept it.
@@ -900,6 +902,23 @@ describe('workflow trigger editing lifetime', () => {
             expect(await summaryOf({ kind: 'pluginEvent', value: null })).toBe('workflows.triggers.card.manualSentence');
         } finally { await hook.unmount(); }
     });
+    it('says in the summary which tests of a suite run, only when it is not all of them', async () => {
+        const hook = await renderHook(() => useWorkflowTriggerEditing({ definitionId: null, sourceKey: 'tests-summary', projectTarget }));
+        try {
+            const summaryOf = async (testSelection: WorkflowTriggerTestSelectionV1) => {
+                await act(async () => hook.getCurrent().setDraft({ updates: {}, removes: [], context: { testSelection }, adds: [{ clientId: 'nightly',
+                    trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'cron', scheduleExpr: '0 2 * * *', everyMs: null, timezone: null } } }] }));
+                return hook.getCurrent().summary;
+            };
+            const plain = await summaryOf({ kind: 'all' });
+            expect(plain).not.toContain('workflows.start.tests');
+            expect(await summaryOf({ kind: 'exact', tests: [{ blockId: 'checkout' }] })).toBe(joinHappierFacts(plain, 'workflows.start.tests.some(count=1)'));
+            expect(await summaryOf({ kind: 'changed_files' })).toBe(joinHappierFacts(plain, 'workflows.start.tests.changedFiles'));
+        } finally {
+            await hook.unmount();
+        }
+    });
+
     it('shows a disabled schedule in the summary until its draft is switched back on', async () => {
         const { formatTriggerSetSummary } = await import('./formatTriggerSummary');
         seed(set);

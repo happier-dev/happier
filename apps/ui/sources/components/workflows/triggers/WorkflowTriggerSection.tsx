@@ -66,6 +66,7 @@ import { TriggerSetOffCard } from './TriggerSetOffCard';
 import { TriggerTurnOffPendingCard } from './TriggerTurnOffPendingCard';
 import { TriggerCustodyAction, TriggerCustodyItem, TriggerSavedOlderLine, useTriggerPresetCustody, type TriggerCustody } from './TriggerArmCustodyRow';
 import { TriggerRow } from './TriggerRow';
+import { bringsPullRequestFiles, WorkflowTriggerTestsRow } from './WorkflowTriggerTestsRow';
 import { EnvironmentTriggerController, TriggerRunsOnRow } from './TriggerRunsOnRow';
 import { useWorkflowDefinitionLibrary } from '../library/workflowLibraryReads';
 import { describeWorkflowOperationProblem, formatWorkflowVisibilityTeamFailure } from '../presentation/workflowProblemPresentation';
@@ -428,6 +429,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     const rowWhens = rows.map((row) => edits[row.key] ?? rowWhen(row, props.set, props.draft, scheduleModes[row.key] === true));
     const showsEvent = [...rowWhens, ...pending.map((item) => item.when)].some((when) => when?.kind === 'pluginEvent');
     const bringsSession = rowWhens.every((when) => when !== null && isSessionLifecycleWhen(when));
+    const startWhens = [...rowWhens, ...pending.map((item) => item.when)];
     const runsBeforeActions = rowWhens.some((when) => when?.kind === 'action' && when.phase === 'before');
     // The Home decides at write whether a before-trigger reaches other people's Actions (R22); until it says so
     // (a new trigger, no subject, a subject the author only views) it runs on the author's own Actions.
@@ -708,6 +710,8 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
         )),
         // Around each block: a phone's inspector hosts them outside this tree, where context from above would be lost.
     ].map((block) => <TriggerApprovalHostContext.Provider key={block.key} value={approvalHost}>{block}</TriggerApprovalHostContext.Provider>);
+    const testsRow = <WorkflowTriggerSetTests {...props} pullRequests={startWhens.some(bringsPullRequestFiles)}
+        otherStarts={startWhens.some((when) => !bringsPullRequestFiles(when))} sharedByTriggers={startWhens.length > 1} />;
     const catalogWait = catalog.status === 'ready' ? null : renderCatalogWait(`${props.testIDPrefix}-triggers-add-source`);
     const addFooter = catalogWait !== null ? <View style={styles.menuFootLine}>{catalogWait}</View> : catalogMachineName === null ? undefined : (
         <Text testID={`${props.testIDPrefix}-triggers-add-source`} style={styles.menuFoot}>
@@ -856,6 +860,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                         copyOnceScheduleWarning={hasSchedule}
                         onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} /> : eachRunCost)}
                 {rows.length > 0 ? <WorkflowTriggerSetInputs {...props} machineId={runsOn?.machineId ?? null} bringsSession={bringsSession} /> : null}
+                {rows.length > 0 ? testsRow : null}
                 {sessionRows.length === 0 && sharedRows.length === 0 && sharedReadFailure === null && rows.length === 0 ? null : (
                     <ItemGroup header="none" surface="none">{sessionRows}{sharedRows}{sharedReadFailure}{rows.length === 0 ? null
                         : <WorkflowTriggerAudienceRow {...props} />}</ItemGroup>
@@ -890,6 +895,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             {setStateCard ?? <WorkflowTriggerCustodyField testIDPrefix={props.testIDPrefix} custody={shownCustody} />}
             {scheduleNotice}
             {rows.length > 0 ? <WorkflowTriggerSetInputs {...props} machineId={runsOn?.machineId ?? null} bringsSession={bringsSession} /> : null}
+            {rows.length > 0 ? testsRow : null}
             {after ? (
                 <ItemGroup header="none" surface="none">
                     {sessionRows}
@@ -1037,6 +1043,14 @@ function WorkflowTriggerAudienceRow(props: WorkflowTriggerSectionProps): React.R
                             selectedId={selectedTeamId} onSelect={visibility.onChange} />}
         </>
     );
+}
+
+/** Which of a suite's tests these triggers run; any other Workflow has no such row. */
+function WorkflowTriggerSetTests(props: WorkflowTriggerSectionProps & Pick<React.ComponentProps<typeof WorkflowTriggerTestsRow>, 'pullRequests' | 'otherStarts' | 'sharedByTriggers'>) {
+    const definition = useTriggerSetDefinition(props);
+    return definition?.purpose === 'suite' ? <View style={props.sharedByTriggers ? [styles.rule, styles.runsOn] : undefined}>
+        <WorkflowTriggerTestsRow {...props} definition={definition} />
+    </View> : null;
 }
 
 /** The Workflow as the editor holds it now. */

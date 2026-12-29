@@ -3147,7 +3147,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             : host.effects?.readWorkflowDefinition?.(ref, signal, requireAccountAuthorship) ?? Promise.resolve(null),
         } : host.effects;
         const testSelection = testSelectionRequest ? await resolveWorkflowRunTestSelectionV1({
-          definition, request: testSelectionRequest,
+          definition, request: testSelectionRequest, saved: true,
           readDefinition: ref => effects?.readWorkflowDefinition?.(ref, claim.signal) ?? Promise.resolve(null),
           matchesChangedPaths: matchesWorkflowChangedPaths,
         }) : undefined;

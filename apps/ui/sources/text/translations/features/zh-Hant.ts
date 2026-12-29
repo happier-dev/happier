@@ -24123,6 +24123,8 @@ const zhHant: WorkflowEditorPageTranslations = {
     sections: {
         observationFingerprint: "未變更時略過",
         observationFingerprintNote: "當此值與上次相同時，將略過自動執行。",
+        testFiles: '測試的檔案',
+        testFilesNote: '每行一個。當套件只執行與變更的檔案相關的測試時，其中任何一個有變更就會執行此測試。留空則一律執行。',
         whereTitle: '執行位置',
         machineAndProject: '機器和專案',
         eachStepRunsIn: '每個步驟執行於',
@@ -24412,6 +24414,8 @@ const workflowStartTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'ca'|
         tests: {
             title: '要執行的測試', choose: '選擇測試…', search: '搜尋測試', failed: '僅上次失敗的', atLeastOne: '至少一個測試',
             runFailed: '再次執行失敗的測試',
+            changedFiles: '與變更的檔案相關的測試', changedFilesNote: '不是由拉取請求啟動時，會執行全部測試。',
+            some: ({ count }) => `${count} 個測試`,
             all: ({ count }) => `全部 ${count} 個測試`, chosen: ({ chosen, total }) => `${total} 個測試中的 ${chosen} 個`,
         },
         addToStart: ({ name }) => `新增${name}後即可開始`, workflow: '工作流程', inputs: '輸入', start: '開始', starting: '正在開始…', stillStarting: '仍在開始…', retry: { action: '重試', start: '無法確認這次執行已經開始。重試會重新傳送完全相同的請求，不會開始兩次。', runAgain: '無法確認「再次執行」已經開始。重試會重新傳送完全相同的請求，不會開始兩次。', anotherRound: '無法確認「再來一輪」已經開始。重試會重新傳送完全相同的請求，不會開始兩次。' }, needed: ({ count }) => `輸入 · 還需 ${count} 項`, required: '開始前必填', preview: '將執行的內容', unsaved: '包含未儲存的變更', remove: '返回一般工作階段', search: '尋找模式', builtin: '內建', library: '你的程式庫', noInputs: '無需輸入', needsSession: '需要工作階段', asksFor: ({ names }) => `需要：${names}`, optional: '選填 — 留空', defaultValue: ({ value }) => `預設值：${value}` } };

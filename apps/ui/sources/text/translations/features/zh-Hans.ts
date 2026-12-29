@@ -24102,6 +24102,8 @@ const zhHans: WorkflowEditorPageTranslations = {
     sections: {
         observationFingerprint: "未变化时跳过",
         observationFingerprintNote: "当此值与上次相同时，将跳过自动运行。",
+        testFiles: '测试的文件',
+        testFilesNote: '每行一个。当套件只运行与更改的文件相关的测试时，其中任何一个有更改就会运行此测试。留空则始终运行。',
         whereTitle: '运行位置',
         machineAndProject: '机器和项目',
         eachStepRunsIn: '每个步骤运行于',
@@ -24391,6 +24393,8 @@ const workflowStartTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'ca'|
         tests: {
             title: '要运行的测试', choose: '选择测试…', search: '搜索测试', failed: '仅上次失败的', atLeastOne: '至少一个测试',
             runFailed: '再次运行失败的测试',
+            changedFiles: '与更改的文件相关的测试', changedFilesNote: '不是由拉取请求启动时，会运行全部测试。',
+            some: ({ count }) => `${count} 个测试`,
             all: ({ count }) => `全部 ${count} 个测试`, chosen: ({ chosen, total }) => `${total} 个测试中的 ${chosen} 个`,
         },
         addToStart: ({ name }) => `添加${name}后即可开始`, workflow: '工作流', inputs: '输入', start: '开始', starting: '正在开始…', stillStarting: '仍在开始…', retry: { action: '重试', start: '无法确认这次运行已经开始。重试会重新发送完全相同的请求，不会开始两次。', runAgain: '无法确认“再次运行”已经开始。重试会重新发送完全相同的请求，不会开始两次。', anotherRound: '无法确认“再来一轮”已经开始。重试会重新发送完全相同的请求，不会开始两次。' }, needed: ({ count }) => `输入 · 还需 ${count} 项`, required: '开始前必填', preview: '将执行的内容', unsaved: '包含未保存的更改', remove: '返回普通会话', search: '查找模式', builtin: '内置', library: '你的库', noInputs: '无需输入', needsSession: '需要会话', asksFor: ({ names }) => `需要：${names}`, optional: '可选 — 留空', defaultValue: ({ value }) => `默认值：${value}` } };

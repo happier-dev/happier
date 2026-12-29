@@ -24301,6 +24301,8 @@ const fr: WorkflowEditorPageTranslations = {
     sections: {
         observationFingerprint: "Ignorer si inchangé",
         observationFingerprintNote: "Les exécutions automatiques sont ignorées lorsque cette valeur est identique à la dernière fois.",
+        testFiles: 'Fichiers testés',
+        testFilesNote: 'Un par ligne. Quand une suite ne lance que les tests des fichiers modifiés, celui-ci est lancé si l’un d’eux a changé. Vide : toujours.',
         whereTitle: 'Où il s’exécute',
         machineAndProject: 'Machine et projet',
         eachStepRunsIn: 'Chaque étape s’exécute dans',
@@ -24590,6 +24592,8 @@ const workflowStartTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'ca'|
         tests: {
             title: 'Tests à lancer', choose: 'Choisir des tests…', search: 'Rechercher des tests', failed: 'Seulement ce qui a échoué la dernière fois', atLeastOne: 'au moins un test',
             runFailed: 'Relancer les tests échoués',
+            changedFiles: 'Tests des fichiers modifiés', changedFilesNote: 'Un démarrage sans pull request lance tous les tests.',
+            some: ({ count }) => count === 1 ? '1 test' : `${count} tests`,
             all: ({ count }) => `Les ${count} tests`, chosen: ({ chosen, total }) => `${chosen} tests sur ${total}`,
         },
         addToStart: ({ name }) => `Ajoute ${name} pour démarrer`, workflow: 'Workflow', inputs: 'Entrées', start: 'Démarrer', starting: 'Démarrage…', stillStarting: 'Démarrage toujours en cours…', retry: { action: 'Réessayer', start: 'Impossible de confirmer que cette exécution a démarré. Réessayer renvoie exactement cette demande ; elle ne démarrera pas deux fois.', runAgain: 'Impossible de confirmer que « Relancer » a démarré. Réessayer renvoie exactement cette demande ; elle ne démarrera pas deux fois.', anotherRound: 'Impossible de confirmer que « Nouveau tour » a démarré. Réessayer renvoie exactement cette demande ; elle ne démarrera pas deux fois.' }, needed: ({ count }) => `Entrées · ${count} manquantes`, required: 'Requis pour démarrer', preview: 'Ce qui sera fait', unsaved: 'Inclut les modifications non enregistrées', remove: 'Revenir à une session simple', search: 'Trouver un modèle', builtin: 'Intégrés', library: 'Ta bibliothèque', noInputs: 'Aucune entrée requise', needsSession: 'Nécessite une session', asksFor: ({ names }) => `Demande ${names}`, optional: 'Facultatif — laissé vide', defaultValue: ({ value }) => `Par défaut : ${value}` } };

@@ -861,7 +861,7 @@ describe('scoped workflow claim admission', () => {
     expect(harness.effects).toEqual(['invocations.get', 'invocations.record_admission']);
   });
 
-  it.each(['current', 'advanced', 'merged', 'unmerged', 'unsigned', 'unavailable', 'fork', 'changed suite', 'incomplete suite', 'exact suite', 'all suite'] as const)(
+  it.each(['current', 'advanced', 'merged', 'unmerged', 'unsigned', 'unavailable', 'fork', 'changed suite', 'incomplete suite', 'exact suite', 'shrunk suite', 'all suite'] as const)(
     'uses the %s pull request before admitting the workflow', async state => {
     const capturedPull = capturedRepositoryPullRequestEvent.payload.pull_request;
     const merged = state === 'unmerged' || state === 'merged';
@@ -938,6 +938,7 @@ describe('scoped workflow claim admission', () => {
       await expect(harness.coordinate({ ...pending, definitionEnvelope: JSON.stringify({ t: 'plain', v: {
         inlineDefinition: suiteDefinition, workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
         testSelection: state === 'exact suite' ? { kind: 'exact', tests: [{ blockId: 'check-docs' }] }
+          : state === 'shrunk suite' ? { kind: 'exact', tests: [{ blockId: 'deleted-since' }, { blockId: 'check-docs' }] }
           : state === 'all suite' ? { kind: 'all' } : { kind: 'changed_files' },
       } }) })).rejects.toBe(captured);
       if (state === 'all suite') {
@@ -946,9 +947,10 @@ describe('scoped workflow claim admission', () => {
         return;
       }
       expect(harness.snapshots[0]).toMatchObject({ testSelection: {
-        tests: state === 'exact suite' ? [{ blockId: 'check-docs' }]
+        tests: state === 'exact suite' || state === 'shrunk suite' ? [{ blockId: 'check-docs' }]
           : state === 'incomplete suite' ? [{ blockId: 'check-source' }, { blockId: 'check-docs' }] : [{ blockId: 'check-source' }],
         ...(state === 'incomplete suite' ? { changedFilesIncomplete: true } : {}),
+        ...(state === 'shrunk suite' ? { missingTests: [{ blockId: 'deleted-since' }] } : {}),
       } });
       return;
     }

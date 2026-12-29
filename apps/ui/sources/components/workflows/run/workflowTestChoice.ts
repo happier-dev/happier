@@ -4,6 +4,8 @@ import { listWorkflowSuiteTestsV1 } from '@happier-dev/protocol/workflows/workfl
 import type { WorkflowSelectedTestV1, WorkflowTestSelectionRequestV1 } from '@happier-dev/protocol/workflows/workflowTestSelectionV1';
 import { workflowChildLists, workflowDefinitionInvocationBlocksV1, type WorkflowBlock, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
+import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
+
 /** The suite's previous Run, as the outcome owner tells it. */
 export type WorkflowSuiteLastRun = Readonly<{ runId: string; results: readonly WorkflowSuiteMemberResultV1[] }>;
 
@@ -23,6 +25,17 @@ type Scope = WorkflowInvocationPathV1['scope'];
 export function workflowTestOptionId(test: WorkflowSelectedTestV1): string {
     return JSON.stringify([test.blockId, ...(test.scope ?? []).map(marker => marker.kind === 'iteration' ? [marker.blockId, marker.index]
         : marker.kind === 'branch' ? [marker.blockId, marker.branchId] : [marker.blockId])]);
+}
+
+/** "Checkout", and "Checkout (2)" for the second of two tests with one name; in authored order. */
+export function nameWorkflowTests(definition: Pick<WorkflowDefinitionV1, 'blocks'>, calledNames: Readonly<Record<string, string>>): ReadonlyMap<string, string> {
+    const seen = new Map<string, number>();
+    return new Map(listWorkflowSuiteTestsV1(definition).map((block) => {
+        const name = workflowBlockReferenceLabel(block, calledNames[block.id]);
+        const count = (seen.get(name) ?? 0) + 1;
+        seen.set(name, count);
+        return [block.id, count === 1 ? name : `${name} (${count})`];
+    }));
 }
 
 /** Where the test with this data row stands in the suite: the loops give the row, the parallel steps their branch. */

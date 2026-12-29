@@ -2518,6 +2518,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         const retainedProject = attached ? project(row, current.context) : targetProject;
         if (!attached && !placeIsFree && subjectProject && (row.assignments[0]?.machineId !== subjectProject.machineId
           || !sameStrictJsonValue(current.context.workspace, context.workspace))) refuseInput('workflow_trigger_placement_mismatch');
+        // The set's triggers share one test choice; another trigger joins it unless it brings its own.
+        const joinedTarget: TriggerTargetV1 = target.testSelection === undefined && current.context.testSelection !== undefined
+          ? { ...target, testSelection: current.context.testSelection } : target;
         const { workspace: savedWorkspace, ...placelessContext } = current.context;
         const mergedContext = AutomationStoredWorkflowDefinitionV2Schema.parse({ ...placelessContext,
           ...(!attached && context.workspace ? { workspace: context.workspace } : savedWorkspace && !placeIsFree ? { workspace: savedWorkspace } : {}),
@@ -2534,7 +2537,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           ...(mergedContext.deploymentTriggers ?? []).filter(item => item.triggerId !== triggerId), { triggerId, ...input.deployment },
         ];
         if (scope?.onComplete !== undefined) mergedContext.onComplete = scope.onComplete;
-        const admittedSource = await assertWrite(target, mergedContext, retainedProject, caller, scope?.sessionId, false, false, scope,
+        const admittedSource = await assertWrite(joinedTarget, mergedContext, retainedProject, caller, scope?.sessionId, false, false, scope,
           undefined, [{ triggerId, trigger: input.trigger, authoredFilterPath: '/trigger/filter' }],
           input.armingCustody === 'hosted' ? 'restricted' : input.cloudGrowth ? 'unavailable' : undefined, undefined, current.context.visibleTeamId, true, readRunActionStep);
         await prepareActionConsent({ context: mergedContext, definition: admittedSource.definition, project: retainedProject, target, triggerId,
@@ -2549,14 +2552,14 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           mergedContext.actionApprovals = [...(mergedContext.actionApprovals ?? []), { triggerId, operation: scheduleConsent.operation }];
         }
         if (input.armingCustody !== undefined) mergedContext.display ??= { name: row.name, description: row.description };
-        const prepared = await prepareTriggerProjection({ target, context: mergedContext }, scope?.sessionId, admittedSource, resolveSelectedWorkflow(retainedProject, caller));
+        const prepared = await prepareTriggerProjection({ target: joinedTarget, context: mergedContext }, scope?.sessionId, admittedSource, resolveSelectedWorkflow(retainedProject, caller));
         const arming = await prepareArming(input, { automationId: row.id, templateVersion: row.templateVersion + 1 },
           mergedContext, caller, { triggerId, trigger: input.trigger },
           { target, source: admittedSource, resolveWorkflow: resolveSelectedWorkflow(retainedProject, caller) });
         const { enabled, ...triggerDefinition } = input.trigger;
         const repository = 'managedGithubRepositoryId' in input && input.managedGithubRepositoryId !== undefined
           ? { managedGithubRepositoryId: input.managedGithubRepositoryId } : {};
-        const committed = await reconcile(row, mergedContext, target, retainedProject, {
+        const committed = await reconcile(row, mergedContext, joinedTarget, retainedProject, {
           triggers: row === alreadySaved ? retainedTriggers(row).map(item => item.triggerId === triggerId
             ? { ...item, enabled, trigger: triggerDefinition, ...repository } : item)
             : [...retainedTriggers(row), { kind: 'new', triggerId, trigger: input.trigger, ...repository }], removedTriggers: [],

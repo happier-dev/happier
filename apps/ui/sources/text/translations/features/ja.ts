@@ -24162,6 +24162,8 @@ const ja: WorkflowEditorPageTranslations = {
     sections: {
         observationFingerprint: "変更がない場合はスキップ",
         observationFingerprintNote: "この値が前回と同じ場合、自動実行はスキップされます。",
+        testFiles: 'テスト対象のファイル',
+        testFilesNote: '1行に1つ。スイートが変更されたファイルのテストだけを実行するとき、いずれかが変更されていればこのテストを実行します。空欄なら常に実行します。',
         whereTitle: '実行場所',
         machineAndProject: 'マシンとプロジェクト',
         eachStepRunsIn: '各ステップの実行先',
@@ -24451,6 +24453,8 @@ const workflowStartTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'ca'|
         tests: {
             title: '実行するテスト', choose: 'テストを選択…', search: 'テストを検索', failed: '前回失敗したものだけ', atLeastOne: '少なくとも1つのテスト',
             runFailed: '失敗したテストをもう一度実行',
+            changedFiles: '変更されたファイルのテスト', changedFilesNote: 'プルリクエスト以外から開始すると、すべてのテストを実行します。',
+            some: ({ count }) => `${count}件のテスト`,
             all: ({ count }) => `${count}件のテストすべて`, chosen: ({ chosen, total }) => `${total}件中${chosen}件のテスト`,
         },
         addToStart: ({ name }) => `開始するには${name}を追加してください`, workflow: 'ワークフロー', inputs: '入力', start: '開始', starting: '開始中…', stillStarting: '引き続き開始中…', retry: { action: 'もう一度試す', start: 'この実行が開始されたか確認できませんでした。もう一度試すと同じリクエストを再送します。二重に開始されることはありません。', runAgain: '「もう一度実行」が開始されたか確認できませんでした。もう一度試すと同じリクエストを再送します。二重に開始されることはありません。', anotherRound: '「もう1ラウンド」が開始されたか確認できませんでした。もう一度試すと同じリクエストを再送します。二重に開始されることはありません。' }, needed: ({ count }) => `入力 · あと${count}項目`, required: '開始に必要', preview: '実行する内容', unsaved: '未保存の変更を含む', remove: '通常のセッションに戻る', search: 'パターンを検索', builtin: '組み込み', library: 'あなたのライブラリ', noInputs: '入力は不要', needsSession: 'セッションが必要', asksFor: ({ names }) => `必要な入力：${names}`, optional: '任意 — 空欄', defaultValue: ({ value }) => `既定値：${value}` } };

@@ -4,13 +4,15 @@ import * as React from 'react';
 import { WorkflowRunSpecimen } from '@/components/dev/workflowRun/WorkflowRunSpecimen';
 import { isWorkflowLocatorRepairScene, WorkflowLocatorRepairSpecimen } from '@/components/dev/workflowRun/WorkflowLocatorRepairSpecimen';
 import { isWorkflowTestChoiceScene, WorkflowTestChoiceSpecimen } from '@/components/dev/workflowRun/WorkflowTestChoiceSpecimen';
+import { isWorkflowTriggerTestsScene, WorkflowTriggerTestsSpecimen } from '@/components/dev/workflowRun/WorkflowTriggerTestsSpecimen';
 import { isWorkflowSuiteRunScene, WorkflowSuiteRunSpecimen } from '@/components/dev/workflowRun/WorkflowSuiteRunSpecimen';
 
-/** Dev-only: Run detail specimen (workflows lab run-R1). `?scene=failed|succeeded|offline|asleep|paused`, `?suite=mixed|running|…` for a suite's Run, `?repair=found|running|…` for a stopped step's repair, `?start=ordinary|one|nine|…` for its Run now. */
+/** Dev-only: Run detail specimen (workflows lab run-R1). `?scene=failed|succeeded|offline|asleep|paused`, `?suite=mixed|running|…` for a suite's Run, `?repair=found|running|…` for a stopped step's repair, `?start=ordinary|one|nine|…` for its Run now, `?trigger=nightly|pullRequest|gone|test` for its triggers. */
 export default function WorkflowRunDevScreen() {
-  const params = useLocalSearchParams<{ scene?: string; suite?: string; view?: string; start?: string; repair?: string }>();
+  const params = useLocalSearchParams<{ scene?: string; suite?: string; trigger?: string; view?: string; start?: string; repair?: string }>();
   if (isWorkflowTestChoiceScene(params.start)) return <WorkflowTestChoiceSpecimen scene={params.start} />;
   if (isWorkflowLocatorRepairScene(params.repair)) return <WorkflowLocatorRepairSpecimen scene={params.repair} />;
+  if (isWorkflowTriggerTestsScene(params.trigger)) return <WorkflowTriggerTestsSpecimen scene={params.trigger} />;
   if (isWorkflowSuiteRunScene(params.suite)) return <WorkflowSuiteRunSpecimen scene={params.suite}
     initialView={params.view === 'steps' || params.view === 'activity' ? params.view : 'flow'} />;
   return (

@@ -41,6 +41,7 @@ import {
 import { WorkflowLastRun } from './WorkflowRecentRuns';
 import { WorkflowRolesEditor } from './WorkflowRolesEditor';
 import { WorkflowObservationFingerprintField } from './WorkflowObservationFingerprintField';
+import { WorkflowTestFilesField } from './WorkflowTestFilesField';
 import { useWorkflowSettingsReveal, type WorkflowSettingsReveal } from './workflowSettingsReveal';
 import { WORKFLOW_SESSION_FIELD_IDS_BESIDE_ENGINE } from './WorkflowStepInspector';
 import { renderWorkflowCardFieldRow } from './workflowCardFieldRow';
@@ -266,6 +267,8 @@ export function WorkflowMoreSettings(
               editable={!readOnly} reveal={reveal} testID={`${id}-roles`} />)}
           <WorkflowObservationFingerprintField draftStore={props.draftStore} onChange={onChange}
             editable={!readOnly} testID={`${id}-observation`} />
+          <WorkflowTestFilesField draftStore={props.draftStore} onChange={onChange}
+            editable={!readOnly} testID={`${id}-test-files`} />
           {props.description === undefined && props.onChangeDescription === undefined ? null
             : renderWorkflowCardFieldRow('description', t('workflows.page.descriptionLabel'),
               <FieldTextInput

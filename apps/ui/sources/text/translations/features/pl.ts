@@ -24254,6 +24254,8 @@ const pl: WorkflowEditorPageTranslations = {
     sections: {
         observationFingerprint: "Pomiń, gdy bez zmian",
         observationFingerprintNote: "Automatyczne uruchomienia są pomijane, gdy ta wartość jest taka sama jak ostatnio.",
+        testFiles: 'Testowane pliki',
+        testFilesNote: 'Po jednym w wierszu. Gdy zestaw uruchamia tylko testy zmienionych plików, ten test działa, jeśli zmienił się jeden z nich. Puste: zawsze.',
         whereTitle: 'Gdzie działa',
         machineAndProject: 'Maszyna i projekt',
         eachStepRunsIn: 'Każdy krok działa w',
@@ -24543,6 +24545,8 @@ const workflowStartTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'ca'|
         tests: {
             title: 'Testy do uruchomienia', choose: 'Wybierz testy…', search: 'Szukaj testów', failed: 'Tylko to, co ostatnio się nie powiodło', atLeastOne: 'co najmniej jeden test',
             runFailed: 'Uruchom nieudane testy ponownie',
+            changedFiles: 'Testy zmienionych plików', changedFilesNote: 'Uruchomienie bez pull requestu wykonuje wszystkie testy.',
+            some: ({ count }) => `Testy: ${count}`,
             all: ({ count }) => `Wszystkie testy (${count})`, chosen: ({ chosen, total }) => `Testy: ${chosen} z ${total}`,
         },
         addToStart: ({ name }) => `Dodaj ${name}, aby uruchomić`, workflow: "Przepływ pracy", inputs: 'Dane wejściowe', start: 'Uruchom', starting: 'Uruchamianie…', stillStarting: 'Nadal trwa uruchamianie…', retry: { action: 'Spróbuj ponownie', start: 'Nie udało się potwierdzić, że to uruchomienie wystartowało. Spróbuj ponownie wysyła dokładnie to samo żądanie; nie uruchomi się dwa razy.', runAgain: 'Nie udało się potwierdzić, że „Uruchom ponownie” wystartowało. Spróbuj ponownie wysyła dokładnie to samo żądanie; nie uruchomi się dwa razy.', anotherRound: 'Nie udało się potwierdzić, że „Kolejna runda” wystartowała. Spróbuj ponownie wysyła dokładnie to samo żądanie; nie uruchomi się dwa razy.' }, needed: ({ count }) => `Dane wejściowe · brakuje ${count}`, required: 'Wymagane do uruchomienia', preview: 'Co zrobi', unsaved: 'Zawiera niezapisane zmiany', remove: 'Wróć do zwykłej sesji', search: 'Znajdź wzorzec', builtin: 'Wbudowane', library: 'Twoja biblioteka', noInputs: 'Nie wymaga danych', needsSession: 'Wymaga sesji', asksFor: ({ names }) => `Wymaga: ${names}`, optional: 'Opcjonalne — pozostawione puste', defaultValue: ({ value }) => `Domyślnie: ${value}` } };

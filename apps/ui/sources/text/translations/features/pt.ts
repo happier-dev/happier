@@ -24211,6 +24211,8 @@ const pt: WorkflowEditorPageTranslations = {
     sections: {
         observationFingerprint: "Ignorar se não houver alterações",
         observationFingerprintNote: "As execuções automáticas são ignoradas quando este valor é igual ao da última vez.",
+        testFiles: 'Arquivos testados',
+        testFilesNote: 'Um por linha. Quando uma suíte executa só os testes dos arquivos alterados, este é executado se um deles mudou. Vazio: sempre.',
         whereTitle: 'Onde é executado',
         machineAndProject: 'Máquina e projeto',
         eachStepRunsIn: 'Cada passo é executado em',
@@ -24500,6 +24502,8 @@ const workflowStartTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'ca'|
         tests: {
             title: 'Testes a executar', choose: 'Escolher testes…', search: 'Buscar testes', failed: 'Só o que falhou da última vez', atLeastOne: 'pelo menos um teste',
             runFailed: 'Executar os testes que falharam novamente',
+            changedFiles: 'Testes dos arquivos alterados', changedFilesNote: 'Um início sem pull request executa todos os testes.',
+            some: ({ count }) => count === 1 ? '1 teste' : `${count} testes`,
             all: ({ count }) => `Todos os ${count} testes`, chosen: ({ chosen, total }) => `${chosen} de ${total} testes`,
         },
         addToStart: ({ name }) => `Adicione ${name} para iniciar`, workflow: 'Fluxo de trabalho', inputs: 'Entradas', start: 'Iniciar', starting: 'Iniciando…', stillStarting: 'Ainda iniciando…', retry: { action: 'Tentar novamente', start: 'Não foi possível confirmar que esta execução começou. Tentar novamente reenvia exatamente este pedido; não vai começar duas vezes.', runAgain: 'Não foi possível confirmar que “Executar novamente” começou. Tentar novamente reenvia exatamente este pedido; não vai começar duas vezes.', anotherRound: 'Não foi possível confirmar que “Outra rodada” começou. Tentar novamente reenvia exatamente este pedido; não vai começar duas vezes.' }, needed: ({ count }) => `Entradas · faltam ${count}`, required: 'Necessário para iniciar', preview: 'O que será feito', unsaved: 'Inclui alterações não salvas', remove: 'Voltar a uma sessão normal', search: 'Encontrar um padrão', builtin: 'Integrados', library: 'Sua biblioteca', noInputs: 'Nenhuma entrada necessária', needsSession: 'Precisa de uma sessão', asksFor: ({ names }) => `Solicita ${names}`, optional: 'Opcional — deixado vazio', defaultValue: ({ value }) => `Padrão: ${value}` } };

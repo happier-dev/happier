@@ -62,6 +62,8 @@ export type ValueFieldSelectItem = Readonly<{
     /** Further words the menu's search finds the choice by. */
     searchText?: string;
     disabled?: boolean;
+    /** One of several independent on/off choices: a box that checks, beside `selectedId`'s single choice. */
+    checked?: boolean;
 }>;
 
 /**
@@ -123,7 +125,7 @@ export const ValueFieldSelect = React.memo(function ValueFieldSelect(props: Read
         ...(item.subtitle === undefined ? {} : { subtitle: item.subtitle }),
         ...(item.searchText === undefined ? {} : { searchText: item.searchText }),
         ...(item.disabled ? { disabled: true } : {}),
-        checked: item.id === props.selectedId,
+        ...(item.checked === undefined ? { checked: item.id === props.selectedId } : { checked: item.checked, multiSelect: true }),
         testID: `${props.testID}:${item.id}`,
     })), [props.items, props.selectedId, props.testID]);
     const selected = props.items.find((item) => item.id === props.selectedId)

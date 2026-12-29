@@ -8,6 +8,7 @@ import { WorkflowDefinitionEditOpV1Schema } from '../workflows/workflowDefinitio
 import { WorkflowArtifactRevisionV1Schema, WorkflowRoleOverridesV1Schema } from '../workflows/workflowDefinitionV1.js';
 import { PluginUiOpenAutomationEventRequestV1Schema } from '../plugins/ui/hostApiRequests.js';
 import { WorkflowValidationIssueV1Schema } from '../workflows/workflowV1.js';
+import { WorkflowTriggerTestSelectionV1Schema } from '../workflows/workflowTestSelectionV1.js';
 import { WorkflowRunsOnTargetV1Schema, WorkflowTriggerProjectV1Schema } from '../workflows/workflowWorkspaceV1.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { WorkflowRunIdV1Schema, WorkflowVisibleTeamIdV1Schema } from '../workflows/workflowIdsV1.js';
@@ -47,6 +48,7 @@ export const WorkflowDraftTriggerSnapshotV1Schema: z.ZodMiniObject<{
   inputs: z.ZodMiniRecord<z.ZodMiniString<string>, typeof StrictJsonValueSchema>;
   roleOverrides: z.ZodMiniOptional<typeof WorkflowRoleOverridesV1Schema>;
   visibleTeamId: z.ZodMiniOptional<z.ZodMiniNullable<typeof WorkflowVisibleTeamIdV1Schema>>;
+  testSelection: z.ZodMiniOptional<typeof WorkflowTriggerTestSelectionV1Schema>;
   priority: z.ZodMiniOptional<typeof AutomationV3RulePrioritySchema>;
   maxActiveRuns: z.ZodMiniOptional<z.ZodMiniNullable<typeof AutomationV3RuleMaxConcurrentRunsSchema>>;
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
@@ -64,6 +66,8 @@ export const WorkflowDraftTriggerSnapshotV1Schema: z.ZodMiniObject<{
   project: zMini.nullable(WorkflowRunsOnTargetV1Schema), inputs: z.record(z.string(), StrictJsonValueSchema),
   roleOverrides: z.optional(WorkflowRoleOverridesV1Schema),
   visibleTeamId: z.optional(z.nullable(WorkflowVisibleTeamIdV1Schema)),
+  /** Which tests of a suite these triggers run; absent runs all. */
+  testSelection: z.optional(WorkflowTriggerTestSelectionV1Schema),
   /** How the set's Runs queue for an automation slot; absent reads as Normal and uncapped. */
   priority: z.optional(AutomationV3RulePrioritySchema),
   maxActiveRuns: z.optional(z.nullable(AutomationV3RuleMaxConcurrentRunsSchema)),

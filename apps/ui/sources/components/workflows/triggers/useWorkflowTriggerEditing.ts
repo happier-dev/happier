@@ -4,6 +4,7 @@ import type { WorkflowValueEventDeclaration } from '../presentation/workflowValu
 import { arePluginContributionIdentitiesEqual } from '@/sync/domains/automations/pluginEventAutomationCurrentness';
 import { useWorkflowTriggerEventMachine, useWorkflowTriggerEventOptions } from './useWorkflowTriggerEventOptions';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import type { WorkflowIntendedTriggerV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import * as React from 'react';
 import type { WorkflowInputDefinition } from '@happier-dev/protocol/workflows/workflowV1';
@@ -42,6 +43,7 @@ import {
     projectWorkflowTriggerRows,
     projectWorkflowTriggerEvents,
     readWorkflowTriggerRunsOn,
+    readWorkflowTriggerTestSelection,
     moveWorkflowTriggersWithWhere,
     restoreWorkflowTriggerSnapshot,
     saveWorkflowTriggerDraft,
@@ -503,6 +505,9 @@ export function useWorkflowTriggerEditing(params: Readonly<{
                     const trigger = readUnfinishedTriggerSummary(when);
                     return trigger === null ? [] : [{ ...trigger, enabled }];
                 })];
+            const tests = triggers.length === 0 ? undefined : readWorkflowTriggerTestSelection(set, draft);
+            if (tests !== undefined) return joinHappierFacts(formatTriggerSetSentence(triggers), tests.kind === 'changed_files'
+                ? t('workflows.start.tests.changedFiles') : t('workflows.start.tests.some', { count: new Set(tests.tests.map(test => test.blockId)).size }));
             return triggers.length > 0 || status === 'ready' ? formatTriggerSetSentence(triggers)
                 : status === 'failed' ? t('workflows.triggers.section.loadFailed') : t('common.loading');
         },

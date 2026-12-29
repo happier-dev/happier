@@ -12,6 +12,7 @@ import type { WorkflowTriggerWriteResult } from '@/sync/domains/workflows/workfl
 import { readWorkflowTriggerPostWriteFailure, readWorkflowTriggerWebhookRefusal, WORKFLOW_TRIGGER_PROJECT_REQUIRED, WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import type { WorkflowDraftTriggerSnapshotV1 } from '@happier-dev/protocol/actions/workflowAuthoringAction';
 import type { RoleOverrideV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
+import type { WorkflowTriggerTestSelectionV1 } from '@happier-dev/protocol/workflows/workflowTestSelectionV1';
 import { buildTriggerDefinition, readTriggerWhen } from './sessionTriggerForm';
 
 /**
@@ -25,7 +26,7 @@ export type WorkflowTriggerDraftUpdate = Readonly<{ trigger?: AutomationTriggerD
 
 /**
  * The trigger set's own context, the same for every trigger of this workflow (04 §5.4): its Runs on
- * machine and folder, constant input values, Roles and run visibility, and how its Runs queue for an
+ * machine and folder, constant input values, Roles, run visibility and a suite's tests, and how its Runs queue for an
  * automation slot (Priority; Concurrency limit, where `null` clears the cap).
  */
 export type WorkflowTriggerSetContextDraft = Readonly<{
@@ -33,9 +34,19 @@ export type WorkflowTriggerSetContextDraft = Readonly<{
     inputs?: Readonly<Record<string, JsonValue>>;
     roleOverrides?: readonly RoleOverrideV1[];
     visibleTeamId?: string | null;
+    testSelection?: WorkflowTriggerTestSelectionV1;
     priority?: AutomationV3RulePriority;
     maxActiveRuns?: number | null;
 }>;
+
+const ALL_TESTS: WorkflowTriggerTestSelectionV1 = Object.freeze({ kind: 'all' });
+
+/** Which tests of a suite the set's triggers run, as saved or as edited; `undefined` runs them all. */
+export function readWorkflowTriggerTestSelection(set: WorkflowTriggerSetV1 | null, draft: WorkflowTriggerDraft):
+    Exclude<WorkflowTriggerTestSelectionV1, Readonly<{ kind: 'all' }>> | undefined {
+    const selection = draft.context?.testSelection ?? set?.target?.testSelection;
+    return selection?.kind === 'all' ? undefined : selection;
+}
 
 /** How the set's Runs queue, as saved or as edited: Normal and uncapped when the set never chose. */
 export function readWorkflowTriggerDispatch(set: WorkflowTriggerSetV1 | null, draft: WorkflowTriggerDraft): Readonly<{
@@ -128,11 +139,13 @@ export function captureWorkflowTriggerSnapshot(
     // Before a set exists, Where remains the editor's default; history must not turn it into an override.
     const roleOverrides = draft.context?.roleOverrides ?? set?.context?.roleOverrides;
     const visibleTeamId = draft.context?.visibleTeamId === undefined ? set?.context?.visibleTeamId : draft.context.visibleTeamId;
+    const testSelection = readWorkflowTriggerTestSelection(set, draft);
     const priority = draft.context?.priority ?? set?.priority;
     const maxActiveRuns = draft.context?.maxActiveRuns === undefined ? set?.maxActiveRuns : draft.context.maxActiveRuns;
     return { rows, project: draft.context?.project ?? set?.project ?? null, inputs: draft.context?.inputs ?? set?.context?.inputs ?? {},
         ...(roleOverrides === undefined ? {} : { roleOverrides: [...roleOverrides] }),
         ...(visibleTeamId === undefined ? {} : { visibleTeamId }),
+        ...(testSelection === undefined ? {} : { testSelection }),
         ...(priority === undefined ? {} : { priority }),
         ...(maxActiveRuns === undefined ? {} : { maxActiveRuns }) };
 }
@@ -207,6 +220,8 @@ export function restoreWorkflowTriggerSnapshot(set: WorkflowTriggerSetV1 | null,
     if (!sameStrictJsonValue(snapshot.inputs, set?.context?.inputs ?? {})) context.inputs = snapshot.inputs;
     if (!sameStrictJsonValue(snapshot.roleOverrides ?? [], set?.context?.roleOverrides ?? [])) context.roleOverrides = snapshot.roleOverrides ?? [];
     if ((snapshot.visibleTeamId ?? null) !== (set?.context?.visibleTeamId ?? null)) context.visibleTeamId = snapshot.visibleTeamId ?? null;
+    const testSelection = snapshot.testSelection ?? ALL_TESTS;
+    if (!sameStrictJsonValue(testSelection, set?.target?.testSelection ?? ALL_TESTS)) context.testSelection = testSelection;
     if ((snapshot.priority ?? 'normal') !== (set?.priority ?? 'normal')) context.priority = snapshot.priority ?? 'normal';
     if ((snapshot.maxActiveRuns ?? null) !== (set?.maxActiveRuns ?? null)) context.maxActiveRuns = snapshot.maxActiveRuns ?? null;
     return { adds, updates, removes: (set?.triggers ?? []).filter((saved) => !retained.has(saved.id)).map((saved) => saved.id),
@@ -382,8 +397,14 @@ export type WorkflowTriggerSaveResult =
     | Readonly<{ kind: 'stale'; set: WorkflowTriggerSetV1 | null }>
     | Readonly<{ kind: 'failed'; set: WorkflowTriggerSetV1 | null; remaining: WorkflowTriggerDraft; error: unknown }>;
 
-function triggerSetContextPatch(context: WorkflowTriggerSetContextDraft) {
+/** The suite's tests are part of what the set starts. */
+function triggerSetTarget(workflow: string, testSelection: WorkflowTriggerTestSelectionV1) {
+    return { kind: 'workflow' as const, ref: workflow, ...(testSelection.kind === 'all' ? {} : { testSelection }) };
+}
+
+function triggerSetContextPatch(context: WorkflowTriggerSetContextDraft, workflow: string) {
     return {
+        ...(context.testSelection === undefined ? {} : { target: triggerSetTarget(workflow, context.testSelection) }),
         ...(context.project === undefined ? {} : { project: context.project }),
         ...(context.inputs === undefined ? {} : { inputs: { ...context.inputs } }),
         ...(context.roleOverrides === undefined ? {} : { roleOverrides: [...context.roleOverrides] }),
@@ -448,7 +469,7 @@ export async function saveWorkflowTriggerDraft(params: Readonly<{
                     triggerId: savedTriggerId,
                     expectedRevision: set.revision,
                     patch: {
-                        ...(armingContext === undefined ? {} : triggerSetContextPatch(armingContext)),
+                        ...(armingContext === undefined ? {} : triggerSetContextPatch(armingContext, params.workflow)),
                         ...(update.trigger === undefined ? {} : { trigger: update.trigger }),
                         ...(update.enabled === undefined ? {} : { enabled: update.enabled }),
                     },
@@ -473,7 +494,7 @@ export async function saveWorkflowTriggerDraft(params: Readonly<{
             const receipt = await params.writer.update({
                 automationId: set.automationId,
                 expectedRevision: set.revision,
-                patch: triggerSetContextPatch(context),
+                patch: triggerSetContextPatch(context, params.workflow),
             });
             set = receipt.set;
             const { context: _applied, ...rest } = remaining;
@@ -489,8 +510,9 @@ export async function saveWorkflowTriggerDraft(params: Readonly<{
                 params.lifetimeSession !== undefined);
             const { deploymentEnvironment } = readEnvironmentScheduleAuthoring(params.scheduleEnvironment, sharedKind(add), set,
                 params.draft.adds.some(row => sharedKind(row) !== 'schedule'));
+            const firstTests = set === null ? context?.testSelection : undefined;
             const result = await params.writer.add({
-                workflow: params.workflow,
+                ...(firstTests === undefined ? { workflow: params.workflow } : { target: triggerSetTarget(params.workflow, firstTests) }),
                 ...(deploymentEnvironment === undefined ? {} : { deploymentEnvironment }),
                 ...(project === undefined ? {} : { project }),
                 ...(params.lifetimeSession === undefined ? {} : { lifetimeSession: params.lifetimeSession }),

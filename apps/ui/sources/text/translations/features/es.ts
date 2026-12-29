@@ -24163,6 +24163,8 @@ const es: WorkflowEditorPageTranslations = {
     sections: {
         observationFingerprint: "Omitir si no ha cambiado",
         observationFingerprintNote: "Las ejecuciones automáticas se omiten cuando este valor es el mismo que la última vez.",
+        testFiles: 'Archivos que prueba',
+        testFilesNote: 'Uno por línea. Si una suite ejecuta solo las pruebas de los archivos modificados, esta se ejecuta cuando cambió uno de ellos. Vacío: siempre.',
         whereTitle: 'Dónde se ejecuta',
         machineAndProject: 'Máquina y proyecto',
         eachStepRunsIn: 'Cada paso se ejecuta en',
@@ -24452,6 +24454,8 @@ const workflowStartTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'ca'|
         tests: {
             title: 'Pruebas que se ejecutan', choose: 'Elegir pruebas…', search: 'Buscar pruebas', failed: 'Solo lo que falló la última vez', atLeastOne: 'al menos una prueba',
             runFailed: 'Volver a ejecutar las pruebas fallidas',
+            changedFiles: 'Pruebas de los archivos modificados', changedFilesNote: 'Un inicio sin pull request ejecuta todas las pruebas.',
+            some: ({ count }) => count === 1 ? '1 prueba' : `${count} pruebas`,
             all: ({ count }) => `Las ${count} pruebas`, chosen: ({ chosen, total }) => `${chosen} de ${total} pruebas`,
         },
         addToStart: ({ name }) => `Añade ${name} para iniciar`, workflow: 'Flujo de trabajo', inputs: 'Entradas', start: 'Iniciar', starting: 'Iniciando…', stillStarting: 'Aún iniciando…', retry: { action: 'Reintentar', start: 'No se pudo confirmar que esta ejecución empezara. Reintentar reenvía esta misma solicitud; no empezará dos veces.', runAgain: 'No se pudo confirmar que «Volver a ejecutar» empezara. Reintentar reenvía esta misma solicitud; no empezará dos veces.', anotherRound: 'No se pudo confirmar que «Otra ronda» empezara. Reintentar reenvía esta misma solicitud; no empezará dos veces.' }, needed: ({ count }) => `Entradas · faltan ${count}`, required: 'Necesario para iniciar', preview: 'Qué hará', unsaved: 'Incluye cambios sin guardar', remove: 'Volver a una sesión normal', search: 'Buscar un patrón', builtin: 'Integrados', library: 'Tu biblioteca', noInputs: 'No necesita entradas', needsSession: 'Necesita una sesión', asksFor: ({ names }) => `Solicita ${names}`, optional: 'Opcional — se deja vacío', defaultValue: ({ value }) => `Predeterminado: ${value}` } };

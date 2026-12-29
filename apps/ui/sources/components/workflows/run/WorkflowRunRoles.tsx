@@ -29,7 +29,7 @@ const styles = StyleSheet.create((theme) => ({
     primary: { color: theme.colors.text.primary },
 }));
 
-export type WorkflowRoleDefinition = Pick<WorkflowDefinitionV1, 'blocks' | 'defaults' | 'roles' | 'onRunFailure' | 'alwaysAtEnd'>;
+export type WorkflowRoleDefinition = Pick<WorkflowDefinitionV1, 'purpose' | 'blocks' | 'defaults' | 'roles' | 'onRunFailure' | 'alwaysAtEnd'>;
 
 export function workflowUsedRoleIds(definition: WorkflowRoleDefinition): readonly string[] {
     return [...new Set(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition)).flatMap((block) => {

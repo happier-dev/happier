@@ -22,7 +22,7 @@ export type WorkflowResolvedSessionTargetV1 = Readonly<{ address: ActionSessionA
 export type ResolveWorkflowSessionTargetV1 = (value: JsonValue) => Promise<WorkflowResolvedSessionTargetV1 | null>;
 
 /** A suite's tests in authored order; its setup, cleanup and failure steps are not tests. */
-export function listWorkflowSuiteTestsV1(definition: WorkflowDefinitionV1) {
+export function listWorkflowSuiteTestsV1(definition: Pick<WorkflowDefinitionV1, 'blocks'>) {
   const tests: Extract<WorkflowBlock, { kind: 'workflow' }>[] = [];
   const visit = (blocks: readonly WorkflowBlock[]) => {
     for (const block of blocks) {
@@ -52,6 +52,8 @@ export function createWorkflowSuiteTestLocatorV1(definition: WorkflowDefinitionV
 export async function resolveWorkflowRunTestSelectionV1(params: Readonly<{
   definition: WorkflowDefinitionV1;
   request: WorkflowTestSelectionRequestV1;
+  /** A trigger's saved choice can outlive a test: the others still run, and the Run says how many are gone. */
+  saved?: boolean;
   priorFailures?: readonly Readonly<{ test: WorkflowSelectedTestV1; workflowRef: string }>[];
   ingressContext?: WorkflowIngressContextV1;
   readDefinition: (ref: WorkflowDefinitionRefV1) => Promise<Readonly<{ definition: unknown }> | null>;
@@ -73,7 +75,11 @@ export async function resolveWorkflowRunTestSelectionV1(params: Readonly<{
   }
   if (request.kind === 'exact') {
     const locate = createWorkflowSuiteTestLocatorV1(definition);
-    const missing = request.tests.find(test => !locate(test));
+    const missingTests = request.tests.filter(test => !locate(test));
+    const missing = missingTests[0];
+    if (missing && params.saved && missingTests.length < request.tests.length) {
+      return { request, testBlockIds, tests: request.tests.filter(test => locate(test)), missingTests };
+    }
     if (missing) throw new WorkflowInputErrorV1('testSelection', 'invalid_input', {
       blockId: missing.blockId, message: `The suite has no test at the selected location for "${missing.blockId}".`,
     });

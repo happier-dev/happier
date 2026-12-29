@@ -30,6 +30,8 @@ export const en = {
     tests: {
         title: 'Tests to run', choose: 'Choose tests…', search: 'Search tests', failed: 'Only what failed last time', atLeastOne: 'At least one test',
         runFailed: 'Run failed tests again',
+        changedFiles: 'Tests for the changed files', changedFilesNote: 'A start without a pull request runs all tests.',
+        some: ({ count }: { count: number }) => count === 1 ? '1 test' : `${count} tests`,
         all: ({ count }: { count: number }) => `All ${count} tests`,
         chosen: ({ chosen, total }: { chosen: number; total: number }) => `${chosen} of ${total} tests`,
     },

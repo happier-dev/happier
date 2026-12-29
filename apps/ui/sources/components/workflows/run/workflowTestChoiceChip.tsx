@@ -1,5 +1,4 @@
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
-import { listWorkflowSuiteTestsV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import * as React from 'react';
 import { View } from 'react-native';
 
@@ -10,12 +9,12 @@ import { SEARCHABLE_CANDIDATE_THRESHOLD } from '@/components/ui/forms/dropdown/M
 import { Icon } from '@/components/ui/icons/Icon';
 import type { SelectionListOption, SelectionListStep } from '@/components/ui/selectionList';
 import { Text } from '@/components/ui/text/Text';
-import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { t } from '@/text';
 
 import { getWorkflowStartTestsChipPlacement } from '../workflowComposerControlPlacements';
 import {
     listWorkflowTestOptions,
+    nameWorkflowTests,
     readFailedWorkflowTests,
     toggleWorkflowTest,
     workflowTestOptionId,
@@ -26,17 +25,6 @@ import {
 export const WORKFLOW_START_TESTS_CHIP_KEY = 'workflow-start-tests';
 const ALL = 'all';
 const FAILED = 'failed';
-
-/** "Checkout", and "Checkout (2)" for the second of two tests with one name. */
-function nameTests(definition: WorkflowDefinitionV1, calledNames: Readonly<Record<string, string>>): ReadonlyMap<string, string> {
-    const seen = new Map<string, number>();
-    return new Map(listWorkflowSuiteTestsV1(definition).map((block) => {
-        const name = workflowBlockReferenceLabel(block, calledNames[block.id]);
-        const count = (seen.get(name) ?? 0) + 1;
-        seen.set(name, count);
-        return [block.id, count === 1 ? name : `${name} (${count})`];
-    }));
-}
 
 /**
  * Which of a suite's tests this start runs: every one until the person asks for less. Its chip says how many, its list
@@ -54,7 +42,7 @@ export function createWorkflowTestChoiceChip(params: Readonly<{
     testID: string;
 }>): AgentInputExtraActionChip {
     const { definition, choice, lastRun } = params;
-    const names = nameTests(definition, params.calledNames);
+    const names = nameWorkflowTests(definition, params.calledNames);
     const total = names.size;
     const failed = readFailedWorkflowTests(definition, lastRun);
     const title = t('workflows.start.tests.title');

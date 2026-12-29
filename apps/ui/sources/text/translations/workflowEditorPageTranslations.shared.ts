@@ -145,6 +145,8 @@ export const en = {
     sections: {
         observationFingerprint: "Skip when unchanged",
         observationFingerprintNote: "Automatic runs are skipped when this value is the same as last time.",
+        testFiles: 'Files it tests',
+        testFilesNote: 'One per line. When a suite runs only the tests for the changed files, this test runs if one of them changed. Empty: always.',
         whereTitle: 'Where it runs',
         machineAndProject: 'Machine and project',
         eachStepRunsIn: 'Each step runs in',

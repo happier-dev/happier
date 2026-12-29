@@ -23736,6 +23736,8 @@ const de: WorkflowEditorPageTranslations = {
     sections: {
         observationFingerprint: "Bei unverändertem Wert überspringen",
         observationFingerprintNote: "Automatische Ausführungen werden übersprungen, wenn dieser Wert gleich wie beim letzten Mal ist.",
+        testFiles: 'Getestete Dateien',
+        testFilesNote: 'Eine Angabe pro Zeile. Startet eine Suite nur die Tests zu den geänderten Dateien, läuft dieser Test, wenn eine davon geändert wurde. Leer: immer.',
         whereTitle: 'Wo er läuft',
         machineAndProject: 'Gerät und Projekt',
         eachStepRunsIn: 'Jeder Schritt läuft in',
@@ -24025,6 +24027,8 @@ const workflowStartTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'ca'|
         tests: {
             title: 'Zu startende Tests', choose: 'Tests auswählen …', search: 'Tests suchen', failed: 'Nur was letztes Mal fehlschlug', atLeastOne: 'mindestens einen Test',
             runFailed: 'Fehlgeschlagene Tests erneut ausführen',
+            changedFiles: 'Tests zu den geänderten Dateien', changedFilesNote: 'Ein Start ohne Pull Request führt alle Tests aus.',
+            some: ({ count }) => count === 1 ? '1 Test' : `${count} Tests`,
             all: ({ count }) => `Alle ${count} Tests`, chosen: ({ chosen, total }) => `${chosen} von ${total} Tests`,
         },
         addToStart: ({ name }) => `Gib ${name} an, um zu starten`, workflow: 'Workflow', inputs: 'Eingaben', start: 'Starten', starting: 'Wird gestartet…', stillStarting: 'Start wird noch geprüft…', retry: { action: 'Erneut versuchen', start: 'Der Start dieses Laufs ließ sich nicht bestätigen. Erneut versuchen sendet genau diese Anfrage noch einmal; sie startet nicht doppelt.', runAgain: 'Der Start von „Erneut ausführen“ ließ sich nicht bestätigen. Erneut versuchen sendet genau diese Anfrage noch einmal; sie startet nicht doppelt.', anotherRound: 'Der Start von „Weitere Runde“ ließ sich nicht bestätigen. Erneut versuchen sendet genau diese Anfrage noch einmal; sie startet nicht doppelt.' }, needed: ({ count }) => `Eingaben · ${count} fehlen`, required: 'Zum Starten erforderlich', preview: 'Was passiert', unsaved: 'Enthält ungespeicherte Änderungen', remove: 'Zur einfachen Session zurück', search: 'Muster suchen', builtin: 'Integriert', library: 'Deine Bibliothek', noInputs: 'Keine Eingaben nötig', needsSession: 'Braucht eine Session', asksFor: ({ names }) => `Benötigt ${names}`, optional: 'Optional — bleibt leer', defaultValue: ({ value }) => `Standard: ${value}` } };
