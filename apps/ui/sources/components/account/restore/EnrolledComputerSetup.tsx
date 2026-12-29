@@ -16,8 +16,9 @@ import { parseToken } from '@/utils/auth/parseToken';
 /** The desktop half of Home enrollment. Registration and service lifecycle stay in setup.thisComputer. */
 export function EnrolledComputerSetup(props: Readonly<{
     profileId: string;
-    /** The way on to the Home: after the setup, or without it when it failed (Home's Get set up offers it again). */
     onContinue: () => void;
+    /** Add Home can close the restore route when the person keeps the Home without local setup. */
+    onContinueWithoutSetup?: () => void;
     onBack: () => void;
 }>) {
     const profile = getServerProfileById(props.profileId);
@@ -101,7 +102,7 @@ export function EnrolledComputerSetup(props: Readonly<{
                 <RoundButton testID="enrolled-computer-setup.retry" title={t('common.retry')}
                     size="small" disabled={task.isStarting} action={startSetup} />
                 <RoundButton testID="enrolled-computer-setup.go-home" title={t('terminal.goToHome')}
-                    size="small" display="inverted" disabled={task.isStarting} onPress={props.onContinue} />
+                    size="small" display="inverted" disabled={task.isStarting} onPress={props.onContinueWithoutSetup ?? props.onContinue} />
             </> : (
                 <RoundButton testID="enrolled-computer-setup.back" title={t('common.back')}
                     size="small" display="inverted" onPress={props.onBack} />

@@ -211,6 +211,7 @@ export type RestoreQrViewProps = Readonly<{
     returnTo?: string;
     embedded?: boolean;
     onBack?: () => void;
+    onExit?: () => void;
     onOpenSecretKeyLogin?: () => void;
     onOpenLostAccess?: () => void;
     /** The welcome model's ways for this step, following the controls for the active pairing. */
@@ -442,6 +443,7 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
             <View style={[styles.contentWrapper, embedded ? styles.embeddedContentWrapper : null]}>
                 <EnrolledComputerSetup profileId={pairing.profileId}
                     onContinue={() => setSetupCompletedProfileId(pairing.profileId)}
+                    onContinueWithoutSetup={props.entryIntent === 'add_home' ? props.onExit ?? props.onBack ?? router.back : undefined}
                     onBack={() => { if (props.onBack) props.onBack(); else router.back(); }} />
             </View>
         </View>;

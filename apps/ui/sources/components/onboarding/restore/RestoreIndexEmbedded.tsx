@@ -247,6 +247,7 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
                     returnTo={props.returnTo}
                     embedded
                     onBack={onBack}
+                    onExit={props.onBack}
                     onOpenSecretKeyLogin={props.onOpenSecretKeyLogin}
                     renderAdditionalSignInWays={props.renderAdditionalSignInWays}
                     onOpenScanQr={props.repairAccountId ? undefined : openScanner}
