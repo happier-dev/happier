@@ -24,6 +24,7 @@ import {
 
 import { normalizeNpmPackageName } from '../distribution/npm/normalize';
 import { readBundledDaemonDependenciesFromRoot } from '../distribution/npm/bundledDaemonDependencies';
+import { readDeferredOptionalDependencies } from '../distribution/npm/deferredOptionalDependencies';
 import { readPortableNpmPackageFiles } from '../distribution/npm/packageFiles';
 import {
   createPortablePathRegistry,
@@ -1359,10 +1360,12 @@ export async function packLocalPlugin(params: Readonly<{
         }
         const { bundleInstalledPackageWithRuntimeDependencies } = await import('@happier-dev/cli-common/workspaces');
         const authorRoot = resolvedSource.pluginRootPath;
+        const deferredOptionalDependencies = await readDeferredOptionalDependencies(authorRoot);
+        const omitOptionalDependencies = new Set(Object.values(deferredOptionalDependencies ?? {}).map(({ name }) => name));
         for (const [packageName, declaredSpec] of bundledDaemonDependencies) {
           params.signal?.throwIfAborted();
           bundleInstalledPackageWithRuntimeDependencies({
-            packageName, declaredSpec,
+            packageName, declaredSpec, omitOptionalDependencies,
             resolveFromPackageJsonPath: join(authorRoot, 'package.json'),
             dereferenceRootDir: authorRoot,
             destNodeModulesDir: join(stagedRoot, 'node_modules'),

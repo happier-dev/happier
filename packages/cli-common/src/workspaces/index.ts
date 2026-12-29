@@ -1417,6 +1417,7 @@ export function hasBundledWorkspacePackagesHealthy(params: Readonly<{
 
 function vendorRuntimeDependencyTree(params: Readonly<{
   excludeRootDependencies?: readonly string[];
+  omitOptionalDependencies?: ReadonlySet<string>;
   packageJsonPath: string;
   resolveFromPackageJsonPath?: string;
   destNodeModulesDir: string;
@@ -1482,6 +1483,7 @@ export function vendorBundledPackageRuntimeDependencies(params: Readonly<{
 
 export function bundleInstalledPackageWithRuntimeDependencies(params: Readonly<{
   packageName: string;
+  omitOptionalDependencies?: ReadonlySet<string>;
   declaredSpec?: string;
   resolveFromPackageJsonPath: string;
   destNodeModulesDir: string;
@@ -1532,6 +1534,7 @@ export function bundleInstalledPackageWithRuntimeDependencies(params: Readonly<{
         resolveFromPackageJsonPath: realpathSync(resolved.packageJsonPath),
         destNodeModulesDir: resolve(tempDir, 'node_modules'),
         activeSourcePackageDirs,
+        omitOptionalDependencies: params.omitOptionalDependencies,
         validateResolvedPackage: params.validateResolvedPackage,
         dereferenceRootDir: params.dereferenceRootDir,
       });

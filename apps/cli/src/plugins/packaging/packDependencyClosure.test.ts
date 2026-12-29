@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
@@ -17,6 +17,7 @@ import { createDaemonPluginRegistryRuntimeLifecycle } from '../runtime/reload/re
 import { resolveExecutablePluginRuntimeRegistry } from '../runtime/resolveExecutablePluginRuntimeRegistry';
 import { createPluginRegistryStateStore } from '../store/registry/currentState';
 import { packLocalPlugin } from './pack';
+import { selectDeferredOptionalDependency } from '../distribution/npm/deferredOptionalDependencies';
 
 const execFileAsync = promisify(execFile);
 
@@ -118,7 +119,7 @@ describe('plugin pack dependency closure', () => {
     }
   }, 120_000);
 
-  it('loads DuckDB from an adopted archive after the author source is gone', async () => {
+  it('installs only this Machine’s DuckDB binding and opens the database from the adopted archive', async () => {
     const parent = await mkdtemp(join(tmpdir(), 'happier-native-pack-'));
     const root = join(parent, 'author');
     const happyHomeDir = join(parent, 'home');
@@ -134,10 +135,16 @@ describe('plugin pack dependency closure', () => {
 
     try {
       await mkdir(root);
+      const duckDbPackage = JSON.parse(await readFile(new URL(
+        '../../../../../packages/plugins/database-duckdb/package.json', import.meta.url,
+      ), 'utf8'));
+      const dependencies = duckDbPackage.happier.deferredOptionalDependencies;
       await writeFile(join(root, 'package.json'), JSON.stringify({
         name: 'happier-plugin-pack-native-fixture', version: '1.0.0', type: 'module',
         bundleDependencies: ['@duckdb/node-api'],
-        keywords: ['happier-plugin'], happier: { manifest: '.happier-plugin/plugin.json' },
+        keywords: ['happier-plugin'], happier: {
+          manifest: '.happier-plugin/plugin.json', deferredOptionalDependencies: dependencies,
+        },
         files: ['index.ts'],
         dependencies: { '@happier-dev/plugin-sdk': '0.0.0', '@duckdb/node-api': '2.0.1-r.1' },
       }));
@@ -171,6 +178,9 @@ describe('plugin pack dependency closure', () => {
       const packed = await packLocalPlugin({ locator: root, outPath: archivePath, sdkRegistryOrigin: registry.origin });
       expect(packed, packed.ok ? '' : JSON.stringify(packed.diagnostics)).toMatchObject({ ok: true });
       if (!packed.ok) throw new Error('Expected the native author fixture to pack');
+      const packedFiles: string[] = [];
+      await tar.t({ file: packed.archivePath, onReadEntry: entry => { packedFiles.push(entry.path); } });
+      expect(packedFiles.filter(path => path.endsWith('/duckdb.node'))).toEqual([]);
       await rm(root, { recursive: true, force: true });
       await stateStore.initialize();
       const initial = await reloadController.acquireRuntimeRegistry({
@@ -187,6 +197,10 @@ describe('plugin pack dependency closure', () => {
       })).resolves.toMatchObject({ kind: 'committed', pluginId: 'acme.pack-native' });
       const installedRoot = (await stateStore.read()).plugins['acme.pack-native']?.install.installedPath;
       if (!installedRoot) throw new Error('Expected the adopted plugin generation');
+      const installedBindings = (await readdir(join(installedRoot, 'node_modules', '@duckdb')))
+        .filter(name => name.startsWith('node-bindings-'));
+      expect(installedBindings).toHaveLength(1);
+      expect(installedBindings[0]).toMatch(new RegExp(`^node-bindings-${process.platform}-${process.arch}(?:-musl)?$`));
       const installed = await reloadController.acquireRuntimeRegistry();
       try {
         await expect(installed.registry.targetActionInvocations?.invoke({
@@ -198,10 +212,16 @@ describe('plugin pack dependency closure', () => {
         await installed.release();
       }
 
-      // Exercise the actual binding selector for foreign targets. The child
-      // intercepts dlopen so an executable for another OS is never loaded.
+      // Each foreign system selects its own pinned artifact. The adopted local
+      // generation cannot resolve any of those artifacts.
       const daemonModule = join(installedRoot, 'dist', 'index.js');
-      for (const [platform, arch] of [['darwin', 'arm64'], ['darwin', 'x64'], ['win32', 'arm64'], ['win32', 'x64']]) {
+      for (const [platform, arch, musl] of [
+        ['darwin', 'arm64', false], ['darwin', 'x64', false], ['win32', 'arm64', false], ['win32', 'x64', false],
+        ['linux', 'arm64', false], ['linux', 'arm64', true], ['linux', 'x64', false], ['linux', 'x64', true],
+      ] as const) {
+        const binding = `node-bindings-${platform}-${arch}${musl ? '-musl' : ''}`;
+        expect(selectDeferredOptionalDependency(dependencies, { platform, arch, musl })?.name).toBe(`@duckdb/${binding}`);
+        if (binding === installedBindings[0] || platform === 'linux') continue;
         const { stdout } = await execFileAsync(process.execPath, ['--input-type=module', '-e', `
           import { createRequire } from 'node:module';
           import { relative, sep } from 'node:path';
@@ -211,10 +231,14 @@ describe('plugin pack dependency closure', () => {
           Object.defineProperty(process, 'platform', { value: platform });
           Object.defineProperty(process, 'arch', { value: arch });
           process.dlopen = (_, filename) => console.log(relative(rootPath, filename).split(sep).join('/'));
-          duckdbRequire('@duckdb/node-bindings');
+          try {
+            duckdbRequire('@duckdb/node-bindings');
+          } catch (error) {
+            if (error.code !== 'MODULE_NOT_FOUND') throw error;
+            console.log(error.message.split('\\n')[0]);
+          }
         `, '--', daemonModule, installedRoot, platform, arch], { env: { ...process.env, NODE_OPTIONS: '' } });
-        expect(stdout.trim()).toMatch(/^node_modules\//);
-        expect(stdout.trim()).toContain(`/@duckdb/node-bindings-${platform}-${arch}/duckdb.node`);
+        expect(stdout.trim()).toContain(`Cannot find module '@duckdb/${binding}`);
       }
     } finally {
       await service.shutdown();

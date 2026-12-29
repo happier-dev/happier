@@ -946,6 +946,7 @@ function vendorRuntimeDependencyBranch({
   validateResolvedPackage,
   dereferenceRootDir,
   excludeRootDependencies = [],
+  omitOptionalDependencies,
   inspectOnly = false,
 }, installedPnpmGraphs) {
   const packageJson = readJson(packageJsonPath);
@@ -954,7 +955,8 @@ function vendorRuntimeDependencyBranch({
   for (const { dependency, resolveFromPackageJsonPath: dependencyResolveFrom } of collectRuntimeDependencyEdges({
     packageJson, resolveFromPackageJsonPath, dereferenceRootDir,
   })) {
-    if (excludeRootDependencies.includes(dependency.name)) continue;
+    if (excludeRootDependencies.includes(dependency.name)
+      || (dependency.optional && omitOptionalDependencies?.has(dependency.name))) continue;
     const resolvedPackage = resolveInstalledRuntimeDependency({
       dependency,
       resolveFromPackageJsonPath: dependencyResolveFrom,
@@ -1004,6 +1006,7 @@ function vendorRuntimeDependencyBranch({
       activeSourcePackageDirs: nextActiveSourcePackageDirs,
       validateResolvedPackage,
       dereferenceRootDir,
+      omitOptionalDependencies,
       inspectOnly,
     }, installedPnpmGraphs);
   }

@@ -38,6 +38,14 @@ own location, and the dependency selects the binding for the running Machine.
 Use packages that publish prebuilt bindings for your target Machines. Pack and
 install skip dependency build scripts.
 
+When each binding is published as a separate optional npm package, use
+`happier.deferredOptionalDependencies` to ship just the shared loader in the
+plugin archive. Map each supported `platform-arch` target (add `-musl` for
+musl Linux) to the optional package's `name`, exact `version`, and `sha512-…`
+npm integrity. The installer downloads and verifies only the matching package
+from the public npm registry. This needs a host that supports deferred
+dependencies and an internet connection during installation or update.
+
 The archive output must be outside the plugin package root and must not already
 exist (including its `.sha256` sidecar). When no `--out` is supplied, use the
 archive path printed by `plugins pack`.
