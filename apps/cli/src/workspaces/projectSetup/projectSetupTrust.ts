@@ -21,6 +21,7 @@ import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/meta
 import { isProjectCheckoutRemovalActionIdV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 
 import type { StoredCredentials } from '@/persistence';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -104,6 +105,7 @@ export function createProjectSetupTrustRowCipher(input: Readonly<{
 /** The approving Account is the authenticated transport principal, including on foreign Machines. */
 export type ProjectSetupTrustClientInput = Readonly<{
     credentials?: StoredCredentials;
+    workflowTrustReadCredentials?: StoredCredentials;
     serverHttpBaseUrl: string;
     carriedProject?: import('@/workspaces/projectAccountRows').CarriedProjectAccountRows;
     authorization?: ExternalActionExecutionAuthorizationV1;
@@ -129,22 +131,26 @@ export function createProjectSetupTrustClient(input: ProjectSetupTrustClientInpu
             || account.serverId !== requesterHttp.serverId || !await account.isCurrent() || !await requesterHttp.isCurrent()
             || input.signal?.aborted) return fail('project_trust_storage_unavailable');
     }
-    async function modeContext() {
+    async function modeContext(workflowTrustReadCredentials?: StoredCredentials) {
         await assertCurrent();
         const projection = input.authorization?.requesterAccountProjection;
-        if (projection) {
+        if (projection && workflowTrustReadCredentials && readAccountIdFromToken(workflowTrustReadCredentials.token) !== projection.accountId) {
+            return fail('project_trust_encryption_material_unavailable');
+        }
+        if (projection && !workflowTrustReadCredentials) {
             const mode = projection.accountEncryptionMode;
             const cipher = await projection.resolveProjectTrustRowCipher?.().catch(() => fail('project_trust_encryption_material_unavailable'));
             if (cipher) return { mode, cipher };
             if (mode === 'e2ee') return fail('project_trust_encryption_material_unavailable');
             return { mode, cipher: createProjectSetupTrustRowCipher({ mode, material: null, writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }) }) };
         }
-        const credentials = input.credentials ?? fail('project_trust_encryption_material_unavailable');
+        const credentials = workflowTrustReadCredentials ?? input.credentials ?? fail('project_trust_encryption_material_unavailable');
         const currentness = await fetchAccountEncryptionCurrentness({ token: credentials.token, credentials, serverBaseUrl: baseUrl, signal: input.signal })
             .catch(() => fail('project_trust_storage_unavailable'));
         const admitted = await resolveCliAccountContentStorageForIdentity({ currentness, credentials, signal: input.signal, predecessor: 'read',
             predecessorHistoryHome: { serverBaseUrl: baseUrl } })
             .catch(() => fail('project_trust_encryption_material_unavailable'));
+        if (projection && projection.accountEncryptionMode !== admitted.mode) return fail('project_trust_content_mode_mismatch');
         return { mode: admitted.mode, cipher: createProjectSetupTrustRowCipher({
             mode: admitted.mode, material: admitted.material,
             writePolicy: admitted.admittedWritePolicy, readPredecessorHistory: admitted.readPredecessorHistory,
@@ -290,7 +296,7 @@ export function createProjectSetupTrustClient(input: ProjectSetupTrustClientInpu
             const sent = await readSentSetup(project);
             if (sent) return { project, expectedRevision: 'absent',
                 digestsByPath: sent.trustedWorkflows ?? {} };
-            const { cipher } = await modeContext();
+            const { cipher } = await modeContext(input.workflowTrustReadCredentials);
             const parsed = StoredWorkflowTrustReadResponseSchema.safeParse(await request('read', { project, purpose: PROJECT_WORKFLOW_TRUST_PURPOSE_V1 }));
             if (!parsed.success) return fail('project_trust_storage_unavailable');
             const row = parsed.data;

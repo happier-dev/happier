@@ -693,6 +693,8 @@ export function createCliWorkflowFamily(
         ]);
         const trust = createProjectSetupTrustClient({
           ...(authorization ? { authorization } : { credentials }), serverHttpBaseUrl: workflowRunServerHttpBaseUrl,
+          // A verified, limited Start can read its own saved Workflow's trust through the daemon's custody.
+          ...(authorization && host.sealsWithOwnSignIn && credentials ? { workflowTrustReadCredentials: credentials } : {}),
           effectActionId: args.actionId, signal: caller.signal,
         });
         return createRepositoryWorkflowDefinitions({ context: caller, project: { serverId, projectId: projectKey },
