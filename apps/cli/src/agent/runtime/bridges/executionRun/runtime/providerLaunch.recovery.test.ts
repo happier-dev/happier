@@ -357,6 +357,7 @@ async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
                     readDurableProviderInputAcceptanceV1: async (localId) => accepted.has(localId) ? 'accepted' : 'unknown',
                     readHomeConnection: () => 1,
                     waitForHomeConnection: async () => {},
+                    runPendingInputWithAdmission: async (signal, operation) => signal.aborted ? undefined : await operation(),
                     releaseUndeliveredInput(localId) {
                         const input = claimed.get(localId);
                         if (!input) return;
