@@ -409,7 +409,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                 const typed = !choosesConnection && binding !== undefined && textCapable(row.hint, literalOnly) && binding.kind !== 'list' && binding.kind !== 'object';
                 const takesOneValue = !databaseTarget && row.hint !== null && row.nestedFields === undefined && ONE_VALUE_WIDGETS.has(row.hint.widget);
                 const holdsSeveral = takesOneValue && binding !== undefined && binding.kind !== 'text' && binding.kind !== 'list'
-                    && binding.kind !== 'object' && workflowValueHoldsSeveral(props.draft, binding);
+                    && binding.kind !== 'object' && binding.kind !== 'origin_session_id' && workflowValueHoldsSeveral(props.draft, binding);
                 const unsetLabel = choosesConnection && editable ? t('common.choose') : row.hint?.unsetLabel;
                 // A field with a declared default has nothing to clear to: an emptied choice is the default again.
                 // A switch that can only be on is no longer set once it is off.
