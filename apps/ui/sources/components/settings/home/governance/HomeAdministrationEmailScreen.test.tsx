@@ -273,6 +273,9 @@ describe('HomeAdministrationEmailScreen', () => {
             if (portText !== undefined) screen.changeTextByTestId('home-email-port-input', portText);
             screen.pressByTestId('home-email-security:tls');
         });
+        if (portText === undefined) {
+            expect(screen.findHostByTestId('home-email-port-input')?.props.value).toBe('465');
+        }
         await screen.pressByTestIdAsync('home-email-save');
 
         const expectedValues = savedPort === undefined ? { [secure]: true } : { [port]: savedPort, [secure]: true };
@@ -282,6 +285,30 @@ describe('HomeAdministrationEmailScreen', () => {
             ]);
             expect(screen.findHostByTestId('home-email-port-input')?.props.value).toBe(String(savedPort ?? 465));
         });
+    });
+
+    it('shows a fixed port beside the editable security choice', async () => {
+        const home = await addHome();
+        const port = 'HAPPIER_AUTH_EMAIL_SMTP_PORT';
+        const secure = 'HAPPIER_AUTH_EMAIL_SMTP_SECURE';
+        const projection = (revision: number, tls: boolean) => homeSettingsProjectionFixture({
+            revision,
+            entries: homeEmailSettingEntriesFixture({
+                [port]: { value: 2525, source: 'deployment', fixed: true },
+                [secure]: { value: tls, source: tls ? 'home' : 'default' },
+            }),
+        });
+        harness.answer(home, SETTINGS_GET, { body: projection(3, false) });
+        harness.answer(home, SETTINGS_SET, { body: projection(4, true) });
+        harness.answer(home, MAIL_GET, { body: homeMailDeliveryReadinessFixture() });
+        const screen = await renderEmail(home);
+        expect(textUnder(screen.findByTestId('home-email-port'))).toContain('2525');
+        await screen.pressByTestIdAsync('home-email-security:tls');
+        expect(textUnder(screen.findByTestId('home-email-port'))).toContain('2525');
+        await screen.pressByTestIdAsync('home-email-save');
+        await waitForHomeGovernance(() => expect(harness.requestsFor(SETTINGS_SET).map(({ input }) => input)).toEqual([
+            { expectedRevision: 3, values: { [secure]: true } },
+        ]));
     });
 
     it('refuses a port outside the registry bounds before asking the Home', async () => {

@@ -56,6 +56,13 @@ export function loadMoreHomeAccountRoster(scope: ServerAccountScope): Promise<vo
     return loader.refresh(targetFor(scope));
 }
 
+export function retryHomeAccountRoster(scope: ServerAccountScope): Promise<void> {
+    const snapshot = getHomeAccountRosterSnapshot(scope);
+    return snapshot?.cursor && !snapshot.stale
+        ? loadMoreHomeAccountRoster(scope)
+        : refreshHomeAccountRoster(scope);
+}
+
 export function refreshHomeAccountRoster(scope: ServerAccountScope): Promise<void> {
     const status = getHomeAccountRosterSnapshot(scope)?.status;
     const readInFlight = status === 'loading' || status === 'loading_more';

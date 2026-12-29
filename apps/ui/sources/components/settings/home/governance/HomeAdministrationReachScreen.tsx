@@ -175,15 +175,17 @@ const AddressRow = React.memo(function AddressRow(props: Readonly<{
     const editable = props.canEdit && entry !== undefined && !entry.fixed && entry.editable === 'home';
 
     const currentText = typeof entry?.value === 'string' ? entry.value : '';
+    const changed = text.trim() !== currentText;
+    const canSave = editable && !props.disabled && !saving && changed;
     const discard = React.useCallback(() => setEditing(false), []);
-    useHomeSettingsDraft(editing && entry !== undefined && text.trim() !== currentText, discard);
+    useHomeSettingsDraft(editing && entry !== undefined && changed, discard);
     const open = React.useCallback(() => {
         setText(currentText);
         setError(null);
         setEditing(true);
     }, [currentText]);
     const save = React.useCallback(async () => {
-        if (!entry) return;
+        if (!canSave || !entry) return;
         setSaving(true);
         try {
             const failure = await onSave(entry, text);
@@ -192,7 +194,7 @@ const AddressRow = React.memo(function AddressRow(props: Readonly<{
         } finally {
             setSaving(false);
         }
-    }, [entry, onSave, text]);
+    }, [canSave, entry, onSave, text]);
 
     if (editing && entry) {
         return (
@@ -222,7 +224,7 @@ const AddressRow = React.memo(function AddressRow(props: Readonly<{
                                 style={styles.grow}
                             />
                             <RoundButton testID={`${props.testID}-cancel`} size="small" display="inverted" title={t('common.cancel')} disabled={saving} onPress={discard} />
-                            <RoundButton testID={`${props.testID}-save`} size="small" title={t('common.save')} loading={saving} disabled={props.disabled} onPress={() => { void save(); }} />
+                            <RoundButton testID={`${props.testID}-save`} size="small" title={t('common.save')} loading={saving} disabled={!canSave} onPress={() => { void save(); }} />
                         </View>
                     )}
                 />

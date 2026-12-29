@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import {
     homeGovernanceProjectionFixture,
+    homeReachabilityFixture,
     homeSettingEntryFixture,
     homeSettingsProjectionFixture,
 } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
@@ -93,6 +94,31 @@ afterEach(() => {
 });
 
 describe('Certificate first setup', () => {
+    it.each(['inferred', 'home'] as const)('uses the %s address source when turning direct connections off on Your gateway', async (source) => {
+        const { HomeCertificateSectionScreen } = await import('./HomeCertificateSectionScreen');
+        const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://gateway-iroh.example', accountId: 'owner-1' });
+        if (source === 'home') await harness.setActionPolicy(serverId, 'home.reachability.iroh.set', 'ui', 'allowed');
+        const reach = homeReachabilityFixture({ publicAddress: { url: 'https://gateway-iroh.example', source } });
+        harness.answer(serverId, '/v1/home/governance/get', { body: governanceWithCertificate() });
+        harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture({ entries: notSetUp() }) });
+        harness.answer(serverId, '/v1/home/reachability/get', { body: reach });
+        const screen = await renderScreen(<ModalProvider><HomeCertificateSectionScreen serverId={serverId} section="gateway" /></ModalProvider>);
+        const id = 'home-certificate-page:gateway.body.iroh-switch';
+        await waitForHomeGovernance(() => expect(screen.findByTestId(id)).not.toBeNull());
+        const control = screen.findByTestId(id);
+        expect(control?.props.disabled).toBe(source === 'inferred');
+        const action = '/v1/home/reachability/iroh/set';
+        if (source === 'home') {
+            harness.answer(serverId, action, { body: { ...reach, iroh: { ...reach.iroh, mode: 'disabled', state: 'retired', endpointId: null } } });
+            await act(async () => { await control?.props.onValueChange(false); });
+            await waitForHomeGovernance(() => expect(harness.requestsFor(action).map(({ input }) => input)).toEqual([{ mode: 'disabled' }]));
+            expect(screen.findByTestId(id)?.props.value).toBe(false);
+        } else {
+            expect(screen.getTextContent()).toContain('homeGovernance.reach.irohNeedsAddressHint');
+            expect(harness.requestsFor(action)).toHaveLength(0);
+        }
+    });
+
     it('walks the steps without writing, needs the gateway’s address, and saves once at Save and continue', async () => {
         const { serverId, screen } = await openSetup('https://harbor-certificate-setup.example', 4);
         harness.answer(serverId, '/v1/home/settings/set', {

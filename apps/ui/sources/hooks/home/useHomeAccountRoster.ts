@@ -3,7 +3,7 @@ import type { HomeAccountRowV1 } from '@happier-dev/protocol/home/governance';
 
 import type { HomeActionFailure as HomeDomainFailure } from '@/sync/ops/home/homeActionOutcome';
 import { createServerAccountScope, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { loadMoreHomeAccountRoster, observeHomeAccountRoster, refreshHomeAccountRoster } from '@/sync/engine/home/governance/homeAccountRosterEngine';
+import { loadMoreHomeAccountRoster, observeHomeAccountRoster, refreshHomeAccountRoster, retryHomeAccountRoster } from '@/sync/engine/home/governance/homeAccountRosterEngine';
 import { getHomeAccountRosterSnapshot, subscribeHomeAccountRosterSnapshot, type HomeAccountRosterStatus } from '@/sync/store/home/governance/homeAccountRosterSnapshots';
 
 export type { HomeAccountRosterStatus } from '@/sync/store/home/governance/homeAccountRosterSnapshots';
@@ -17,6 +17,7 @@ export type HomeAccountRoster = Readonly<{
     error: HomeDomainFailure | null;
     hasMore: boolean;
     loadMore: () => void;
+    retry: () => void;
     reload: () => void;
 }>;
 
@@ -39,6 +40,10 @@ export function useHomeAccountRoster(scope: ServerAccountScope | null, enabled: 
         const current = createServerAccountScope(serverId, accountId);
         if (current) void loadMoreHomeAccountRoster(current);
     }, [serverId, accountId]);
+    const retry = React.useCallback(() => {
+        const current = createServerAccountScope(serverId, accountId);
+        if (current) void retryHomeAccountRoster(current);
+    }, [serverId, accountId]);
     const reload = React.useCallback(() => {
         const current = createServerAccountScope(serverId, accountId);
         if (current) void refreshHomeAccountRoster(current);
@@ -52,5 +57,6 @@ export function useHomeAccountRoster(scope: ServerAccountScope | null, enabled: 
         hasMore: snapshot?.hasMore ?? true,
         loadMore,
         reload,
-    }), [snapshot, loadMore, reload]);
+        retry,
+    }), [snapshot, loadMore, reload, retry]);
 }

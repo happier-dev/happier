@@ -176,6 +176,7 @@ export const HomePeopleCollectionRail = React.memo(function HomePeopleCollection
                     failure={rosterFailure}
                     fallback={t('homeGovernance.overviewPage.peopleFailed')}
                     reload={roster.reload}
+                    retry={roster.retry}
                     serverId={props.serverId}
                 />
             ));

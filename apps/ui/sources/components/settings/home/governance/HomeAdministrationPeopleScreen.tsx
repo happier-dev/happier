@@ -431,6 +431,7 @@ const PeopleRoster = React.memo(function PeopleRoster(
                             failure={rosterFailure}
                             fallback={t('homeGovernance.overviewPage.peopleFailed')}
                             reload={roster.reload}
+                            retry={roster.retry}
                             serverId={context.scope.serverId}
                         />
                     </ItemGroup>

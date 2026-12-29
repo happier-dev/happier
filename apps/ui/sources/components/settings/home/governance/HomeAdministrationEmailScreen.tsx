@@ -168,7 +168,8 @@ const EmailPortRow = React.memo(function EmailPortRow(props: Readonly<{
     const handleSecure = React.useCallback((id: 'tls' | 'starttls') => onChangeSecure(id === 'tls'), [onChangeSecure]);
     if (!port) return null;
     const secureValue = props.secureDraft ?? (secure?.value === true);
-    const portValue = homeSettingText(port);
+    const automaticPort = defaultPort(secureValue);
+    const portValue = port.source === 'default' && props.secureDraft !== undefined ? automaticPort : homeSettingText(port);
     const portEditable = !props.readOnly && isHomeSettingWritable(port);
     const secureEditable = !props.readOnly && isHomeSettingWritable(secure);
     const fixedKeys = [port, secure].filter((entry): entry is HomeSettingEntryV1 => entry?.fixed === true).map((entry) => entry.key);
@@ -181,7 +182,7 @@ const EmailPortRow = React.memo(function EmailPortRow(props: Readonly<{
                     testID="home-email-port"
                     title={t('homeGovernance.email.portAndSecurity')}
                     subtitleAccessory={fixedNote}
-                    detail={`${portValue || defaultPort(secureValue)} · ${securityLabel(secureValue)}`}
+                    detail={`${portValue || automaticPort} · ${securityLabel(secureValue)}`}
                     showChevron={false}
                 />
             </SettingAnchor>
@@ -190,7 +191,9 @@ const EmailPortRow = React.memo(function EmailPortRow(props: Readonly<{
     return (
         <SettingAnchor setting={HOME_EMAIL_SETTINGS.settings.port}>
             <Item
+                testID="home-email-port"
                 title={t('homeGovernance.email.port')}
+                detail={portEditable ? undefined : portValue || automaticPort}
                 subtitleAccessory={fixedNote}
                 accessoryLayout="adaptive"
                 showChevron={false}
@@ -202,7 +205,7 @@ const EmailPortRow = React.memo(function EmailPortRow(props: Readonly<{
                                     testID="home-email-port-input"
                                     accessibilityLabel={t('homeGovernance.email.port')}
                                     value={props.portText ?? portValue}
-                                    placeholder={defaultPort(secureValue)}
+                                    placeholder={automaticPort}
                                     editable={!props.disabled}
                                     keyboardType="number-pad"
                                     error={props.error ? t(props.error) : null}

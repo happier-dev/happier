@@ -34,6 +34,7 @@ vi.mock('expo-router/build/react-navigation/native/index', async () => {
 });
 
 const routerPush = vi.hoisted(() => vi.fn());
+const routeParams = vi.hoisted(() => ({ value: {} as Record<string, string> }));
 
 installSettingsViewCommonModuleMocks({
     storage: 'real',
@@ -44,7 +45,7 @@ installSettingsViewCommonModuleMocks({
     router: async () => ({
         useRouter: () => ({ push: routerPush, back: vi.fn(), setParams: vi.fn() }),
         useNavigation: () => ({ setOptions: vi.fn(), addListener: vi.fn(() => () => {}) }),
-        useLocalSearchParams: () => ({}),
+        useLocalSearchParams: () => routeParams.value,
     }),
 });
 
@@ -165,9 +166,38 @@ beforeEach(async () => {
 
 afterEach(() => {
     standardCleanup();
+    routeParams.value = {};
 });
 
 describe('HomeAdministrationServerSettingsScreen', { timeout: 180_000 }, () => {
+    it('mounts the S3 region when reached from the settings search declaration on a local-files Home', async () => {
+        const { HOME_SERVER_SETTINGS } = await import('./homeServerSettings');
+        const { homeAdministrationServerSettingsPath } = await import('./homeAdministrationRoutes');
+        const { buildSettingHref } = await import('@/components/settings/catalog/settingDeclarations');
+        const home = await addHome();
+        const path = homeAdministrationServerSettingsPath(home);
+        const href = buildSettingHref(HOME_SERVER_SETTINGS.subpage!.route,
+            HOME_SERVER_SETTINGS.settings.S3_REGION, { pathname: path, params: { serverId: home } });
+        expect(href?.split('?')[0]).toBe(path);
+        routeParams.value = Object.fromEntries(new URLSearchParams(href?.split('?')[1]));
+        const backend = 'HAPPIER_FILES_BACKEND';
+        harness.answer(home, SETTINGS_GET, {
+            body: serverProjection({ entries: [
+                metricsPort(),
+                homeSettingEntryFixture(backend, {
+                    value: 'local', declaration: { type: 'enum', section: 'server', group: 'storage', bounds: { values: ['local', 's3'] } },
+                }),
+                homeSettingEntryFixture('S3_REGION', {
+                    value: 'us-east-1', apply: 'restart', declaration: {
+                        type: 'string', section: 'server', group: 'storage', appliesWhen: { key: backend, values: ['s3'] },
+                    },
+                }),
+            ] }),
+        });
+        const screen = await renderServerSettings(home);
+        expect(screen.findByTestId('home-server-setting:S3_REGION')).not.toBeNull();
+    });
+
     it('leads a search for a feature\'s limit to Features, where it is set', async () => {
         const home = await addHome();
         const limit = homeSettingEntryFixture('HAPPIER_TEAMS__MAX_MEMBERS', {
@@ -369,6 +399,46 @@ describe('HomeAdministrationServerSettingsScreen', { timeout: 180_000 }, () => {
         });
     });
 
+    it.each(['apply', 'discard'] as const)('shows a staged clear in Changed until %s', async (settlement) => {
+        const home = await addHome();
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const refresh = () => act(async () => publishHomeAccountChange(home, [HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1]));
+        const staged = metricsPort({ applied: { value: 9191, pending: true } });
+        const explicit = metricsPort({ value: 9191, source: 'home', applied: { value: 9191, pending: false } });
+        harness.answer(home, SETTINGS_GET, { body: serverProjection({ entries: [metricsPort()] }) });
+        const screen = await renderServerSettings(home);
+
+        const { SelectionListFilterChip } = await import('@/components/ui/selectionList/SelectionListFilterChips');
+        const filter = () => screen.findByType(SelectionListFilterChip)?.props.filter;
+        await act(async () => { filter()?.onChange?.('changed'); });
+        const chip = () => filter()?.valueLabel;
+        const row = 'home-server-setting:METRICS_PORT';
+        expect(chip()).toContain('homeSettings.page.filterChanged(count=0)');
+        expect(screen.findByTestId(row)).toBeNull();
+
+        harness.answer(home, SETTINGS_GET, { body: serverProjection({ revision: 8, entries: [staged] }) });
+        await refresh();
+        await waitForHomeGovernance(() => expect(screen.findByTestId(row + '.pending')).not.toBeNull());
+        expect(chip()).toContain('homeSettings.page.filterChanged(count=1)');
+
+        const settled = serverProjection({ revision: 9, entries: [settlement === 'apply' ? metricsPort() : explicit] });
+        if (settlement === 'apply') {
+            harness.answer(home, SETTINGS_GET, { body: settled });
+            await refresh();
+        } else {
+            harness.answer(home, SETTINGS_SET, { body: settled });
+            await screen.pressByTestIdAsync('home-runtime-pending-restart.discard');
+            await waitForHomeGovernance(() => {
+                expect(harness.requestsFor(SETTINGS_SET).map(({ input }) => input)).toEqual([
+                    { expectedRevision: 8, values: {}, discardPendingRestart: true },
+                ]);
+            });
+        }
+        await waitForHomeGovernance(() => expect(screen.findByTestId('home-runtime-pending-restart')).toBeNull());
+        expect(chip()).toContain(`homeSettings.page.filterChanged(count=${settlement === 'apply' ? 0 : 1})`);
+        expect(screen.findByTestId(row) !== null).toBe(settlement === 'discard');
+    });
+
     it('saves a restart key when its field is left, and shows it pending after the Home answers', async () => {
         const home = await addHome();
         harness.answer(home, SETTINGS_GET, { body: serverProjection() });
@@ -523,6 +593,22 @@ describe('HomeAdministrationServerSettingsScreen', { timeout: 180_000 }, () => {
         expect(JSON.stringify(screen.tree.toJSON())).not.toContain('redis://cache:6379');
     });
 
+    it.each([true, false])('does not present a redacted pending value as absent from the running Home (saved: %s)', async (saved) => {
+        const home = await addHome();
+        harness.answer(home, SETTINGS_GET, {
+            body: serverProjection({ entries: [
+                metricsPort(),
+                redisUrl({ source: saved ? 'home' : 'default', secretSet: saved, applied: { value: null, pending: true } }),
+            ] }),
+        });
+        const screen = await renderServerSettings(home);
+        await screen.pressByTestIdAsync('home-server-settings-more:realtime.header');
+
+        const row = 'home-server-setting:REDIS_URL';
+        expect(screen.findByTestId(row + '.pending')).not.toBeNull();
+        expect(textUnder(screen.findByTestId(row))).not.toContain('homeSettings.row.runningWithout');
+    });
+
     it('stages Clear for a saved secret until explicit Save and can keep it instead', async () => {
         const home = await addHome();
         harness.answer(home, SETTINGS_GET, { body: serverProjection({ entries: [metricsPort(), redisUrl({ secretSet: true })] }) });
@@ -555,6 +641,39 @@ describe('HomeAdministrationServerSettingsScreen', { timeout: 180_000 }, () => {
         });
     });
 
+    it('keeps Discard unavailable until an immediate settings write settles', async () => {
+        const home = await addHome();
+        const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+        const pending = serverProjection({
+            entries: [metricsPort({ value: 9191, source: 'home', applied: { value: 9090, pending: true } }), authDiagnostics()],
+        });
+        const updated = serverProjection({
+            revision: 8,
+            entries: [pending.entries[0]!, { ...authDiagnostics(), source: 'home', value: true }],
+        });
+        const writing = createDeferred<void>();
+        harness.answer(home, SETTINGS_GET, { body: pending });
+        harness.answer(home, SETTINGS_SET, { body: updated, respondAfter: writing.promise });
+        const screen = await renderServerSettings(home);
+        const discard = 'home-runtime-pending-restart.discard';
+        try {
+            await act(async () => {
+                screen.findByTestId('home-server-setting:HAPPIER_AUTH_DECORATOR_DIAGNOSTIC_LOGS.switch')?.props.onValueChange(true);
+            });
+            await waitForHomeGovernance(() => expect(harness.requestsFor(SETTINGS_SET)).toHaveLength(1));
+            expect(screen.findHostByTestId(discard)?.props.accessibilityState?.disabled).toBe(true);
+        } finally {
+            await act(async () => { writing.resolve(); });
+        }
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId(discard)?.props.accessibilityState?.disabled).toBe(false));
+        harness.answer(home, SETTINGS_SET, { body: serverProjection({ revision: 9 }) });
+        await screen.pressByTestIdAsync(discard);
+        await waitForHomeGovernance(() => expect(harness.requestsFor(SETTINGS_SET).map(({ input }) => input)).toEqual([
+            { expectedRevision: 7, values: { HAPPIER_AUTH_DECORATOR_DIAGNOSTIC_LOGS: true } },
+            { expectedRevision: 8, values: {}, discardPendingRestart: true },
+        ]));
+    });
+
     it('discards pending changes through the Home, and offers no Restart now without an executor', async () => {
         const home = await addHome();
         const pending = serverProjection({
@@ -576,6 +695,24 @@ describe('HomeAdministrationServerSettingsScreen', { timeout: 180_000 }, () => {
             ]);
             expect(screen.findByTestId('home-runtime-pending-restart')).toBeNull();
         });
+    });
+
+    it('shows the ignored setting editor when Fix is pressed with Changed selected', async () => {
+        const home = await addHome();
+        harness.answer(home, SETTINGS_GET, {
+            body: serverProjection({
+                entries: [metricsPort({ applied: { value: 9090, pending: false, ignoredReason: 'out_of_bounds' } })],
+            }),
+        });
+        const screen = await renderServerSettings(home);
+        const { SelectionListFilterChip } = await import('@/components/ui/selectionList/SelectionListFilterChips');
+        await act(async () => {
+            screen.findByType(SelectionListFilterChip)?.props.filter.onChange?.('changed');
+        });
+        expect(screen.findByTestId('home-server-setting:METRICS_PORT')).toBeNull();
+
+        await screen.pressByTestIdAsync('home-server-settings-ignored.action');
+        expect(screen.findByTestId('home-server-setting:METRICS_PORT.input')).not.toBeNull();
     });
 
     it('says which setting the last start ignored, and why', async () => {
