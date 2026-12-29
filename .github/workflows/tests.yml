@@ -2795,6 +2795,10 @@ jobs:
       contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 360
+    env:
+      # Only a bound: bundling the daemon keeps up to 8.4 GB in use, and without a limit
+      # esbuild let its heap grow to 13.5 GB before collecting, more than the runner has left.
+      GOMEMLIMIT: 9GiB
     strategy:
       fail-fast: false
       matrix:
