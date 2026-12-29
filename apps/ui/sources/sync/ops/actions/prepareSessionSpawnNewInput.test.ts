@@ -9,6 +9,7 @@ import { ExternalActionRequesterInvocationV1Schema } from '@happier-dev/protocol
 import { readProjectTitle } from '@/sync/domains/workspaces/projectGroupDisplay';
 import { prepareSessionStartActionInvocationV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { buildCrewArtifactHeaderV1, CrewArtifactV1Schema } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createUiPrepareSessionSpawnNewInput } from './prepareSessionSpawnNewInput';
 
 const projectAgent = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
@@ -140,8 +141,8 @@ describe('UI Session authoring preparation', () => {
     });
 
     it('opens the applicable Project roster once while the independent Agent lookup is pending', async () => {
-        const agentEntered = Promise.withResolvers<void>();
-        const agentResult = Promise.withResolvers<typeof authoredAgent>();
+        const agentEntered = createDeferred<void>();
+        const agentResult = createDeferred<typeof authoredAgent>();
         const reads: string[] = [];
         const crew = CrewArtifactV1Schema.parse({ name: 'Release crew', members: [
             { rowId: 'check', label: 'Checker', as: 'subagent', job: 'Check the release' },

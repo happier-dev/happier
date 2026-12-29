@@ -1211,12 +1211,13 @@ describe('editor workflow composer', () => {
         runBoundaries.set(new URL(appliedHome.serverUrl).origin, read);
         const stored = async (id: string, workspaceRefId: string, runWorkflow: string) => {
             const run = createWorkflowRunSummaryFixture({ id, state: 'succeeded', workflowCustodyState: 'settled' });
-            return await acceptedStorage({ run, definition, checkpoint: null, acceptedContext: {
-                startedBy: 'user', source: { kind: 'repo', workflow: runWorkflow, digest }, inputs: {},
-                machineId: project.machineId, executionTarget: { kind: 'session' }, origin: { kind: 'direct' },
-                materializedLeaves: [], frozenChildren: {}, workspaceTarget: { project: { ...project,
-                    workspaceRefId, checkoutRootPath: project.directory } },
-            } });
+            return await acceptedStorage({ run, definition, authoredDefinition: definition, callerAccess: { canEdit: true },
+                checkpoint: null, acceptedContext: {
+                    startedBy: 'user', source: { kind: 'repo', workflow: runWorkflow, digest }, inputs: {},
+                    machineId: project.machineId, executionTarget: { kind: 'session' }, origin: { kind: 'direct' },
+                    materializedLeaves: [], frozenChildren: {}, workspaceTarget: { project: { ...project,
+                        workspaceRefId, checkoutRootPath: project.directory } },
+                } });
         };
         const matching = await stored('matching-history', project.workspaceRefId, workflow);
         const otherProject = await stored('same-file-other-checkout', 'other-checkout', workflow);
@@ -3525,6 +3526,7 @@ describe('editor workflow composer', () => {
         home.answer(serverId, MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1, { body: { kind: 'resolved', controller, controllerAccess } });
         const install = await answerExternalActionAccountForHome(home, serverId, { ...actor, actionId: 'machines.managed.acquire',
             managedAcquireDelegation: true, execute: (input, call) => acquire(input, call.envelope.requestId) });
+        const { ManagedMachinePresetContentV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetContentV1');
         const lookedUp = vi.fn();
         home.answer(serverId, '/v1/machines/managed/actions/get', { select: value => {
             const query = value as { creationRequestId?: string; managedId?: string };
@@ -3533,8 +3535,9 @@ describe('editor workflow composer', () => {
                 return { status: 404, body: { code: 'managed_not_found' } };
             }
             if (preset.content.t !== 'plain') throw new Error('Expected plain Preset content');
+            const content = ManagedMachinePresetContentV1Schema.parse(preset.content.v);
             return { body: { machine: physicalComputer(), presetContent: {
-                content: { t: 'plain', v: { ...preset.content.v, nativeResult: { kind: 'bound', resource } } }, recipientEnvelope: null,
+                content: { t: 'plain', v: { ...content, nativeResult: { kind: 'bound', resource } } }, recipientEnvelope: null,
             } } };
         } });
         await answerExternalActionAccountForHome(home, serverId, { ...actor, actionId: 'action.operations.get',

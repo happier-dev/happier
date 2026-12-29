@@ -3,6 +3,7 @@ import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, renderScreen } from '@/dev/testkit';
+import type { ArtifactHeader } from '@/sync/domains/artifacts/artifactTypes';
 import { createPlainArtifactHomeFixture, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { projectBotTemplateArtifactHeaderV1, projectBotTemplateReleaseV1, type BotTemplateDraftV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { BotTemplateEditor } from './BotTemplateEditor';
@@ -481,7 +482,7 @@ it.each(['cancel', 'embed', 'portable'] as const)('copies a Bot through its exis
             memoryRules: [{ key: 'house', text: 'Private address', selected: false, personal: true }],
         },
     };
-    const seed = (id: string, header: Record<string, unknown>, body: unknown) =>
+    const seed = (id: string, header: ArtifactHeader, body: unknown) =>
         home!.boundary.replaceStoredRow(createPlainArtifactHttpFixture({ id, title: String(header.title), isDecrypted: true,
             header, body: JSON.stringify(body), access: 'owner', publicAudience: 'none',
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, 'artifact-account'));

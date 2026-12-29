@@ -319,11 +319,11 @@ it('opens Describe and its editable draft in the Home of the Crew collection', a
             { key: 'active', serverUrl: 'https://describe-active.test', serverIdentityId: 'srv_describe_active',
                 accountId: 'active-account', currentAccount: true },
         ],
-        route: async request => {
+        route: request => {
             if (request.path === '/v1/machines') return Response.json([
                 createPlainMachineRowFixture({ id: request.home + '-machine', accountId: request.accountId! }),
             ]);
-            return createEmptyActionAutomationIndexHttpResponse(request.path) ?? store.handle(request.path + request.url.search);
+            return createEmptyActionAutomationIndexHttpResponse(request.path) ?? store.handle(request.path + request.url.search) ?? undefined;
         },
     });
     onTestFinished(served.dispose);
