@@ -513,7 +513,9 @@ function parseStrictApprovalFailure(input: Readonly<{
   }
   if (input.request.actionId === 'discussion.second_opinion.start') {
     const stopped = readSecondOpinionFailure(input.failure.details);
-    return stopped?.errorCode === input.failure.errorCode ? { ...input.failure, details: stopped.details } : null;
+    if (stopped?.errorCode !== input.failure.errorCode) return null;
+    const failureCause = input.failure.failureCause ?? stopped.failureCause;
+    return { ...input.failure, details: stopped.details, ...(failureCause === undefined ? {} : { failureCause }) };
   }
   if (input.request.actionId === 'settings.set') {
     if (input.failure.errorCode !== 'account_settings_invalid') return null;
@@ -784,10 +786,14 @@ function readDomainExecutionFailure(request: Pick<ApprovalRequest, 'actionId' | 
 function readSecondOpinionFailure(value: unknown): ActionExecuteFailure | null {
   const result = createStoredReadSchema(DiscussionSecondOpinionStartResultV1Schema).safeParse(value);
   if (!result.success || result.data.status !== 'preview_changed' && result.data.status !== 'pending') return null;
-  return result.data.status === 'pending'
-    ? { ok: false, errorCode: result.data.errorCode, error: result.data.errorCode, details: result.data }
-    : { ok: false, errorCode: 'preview_changed', details: result.data, effectAttempted: false,
-      error: 'Who can read this, or the reviewer, changed after the preview. Nobody was asked. Preview it again, then ask.' };
+  if (result.data.status === 'pending') {
+    const { errorCode, failure } = result.data;
+    const failureCause = failure?.failureCause;
+    return { ok: false, errorCode, error: errorCode, details: result.data,
+      ...(failureCause === undefined ? {} : { failureCause }) };
+  }
+  return { ok: false, errorCode: 'preview_changed', details: result.data, effectAttempted: false,
+    error: 'Who can read this, or the reviewer, changed after the preview. Nobody was asked. Preview it again, then ask.' };
 }
 
 /** A JSON bag accepting failure-looking fields does not declare failure semantics. */

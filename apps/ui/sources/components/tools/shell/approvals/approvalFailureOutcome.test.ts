@@ -89,6 +89,31 @@ it('says why an approved second opinion asked nobody', () => {
         reason: t('session.collaboration.discussion.secondOpinion.previewChanged'), code: 'preview_changed' });
 });
 
+it('reuses the Session start reason when an approved opinion could not start its reviewer', () => {
+    const errorCode = 'spawn_failed';
+    const failureCause = { phase: 'session.target_preparation', errorClass: 'Error',
+        errorCode: 'machine_target_not_current', httpStatus: null };
+    const request = ApprovalRequestV2Schema.parse({
+        v: 2, status: 'failed', createdAtMs: 1, updatedAtMs: 3, createdBy: { surface: 'agent', sessionId: 'source' },
+        requestedSurface: 'agent', actionId: 'discussion.second_opinion.start', actionArgs: { question: 'What would you change?' },
+        summary: 'Get a second opinion', decision: { kind: 'approve', decidedAtMs: 2 },
+        executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', caller: { kind: 'host' },
+            serverId: 'home', sessionId: 'source', actionId: 'discussion.second_opinion.start', requestId: 'review' },
+        execution: { executedAtMs: 3, ok: false, errorCode, error: errorCode, failureCause,
+            details: { status: 'pending', stage: 'invite', errorCode, grantedAccountIds: [],
+                discussion: { serverId: 'home', discussionId: 'private-discussion' },
+                failure: { ok: false, errorCode, error: errorCode, failureCause,
+                    details: { type: 'error', code: errorCode, retryable: false, launchError: {
+                        kind: 'launch_error', code: failureCause.errorCode, message: 'child_not_derived', policyPath: '/private/repo',
+                    } } } } },
+    });
+    const failure = readApprovalExecutionFailure(request);
+    if (!failure) throw new Error('Missing reviewer invite refusal');
+    const expected = { reason: t('session.startFailure.cause.admission_unavailable'), code: errorCode, message: null };
+    expect.soft(presentActionFailureOutcome(failure, undefined, t('approvals.failureNoReason'))).toMatchObject(expected);
+    expect(presentApprovalFailureOutcome(request, failure)).toMatchObject(expected);
+});
+
 it('says cancelled approved work stopped before it finished, wherever its record is read', () => {
     const failure = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'cancelled', error: 'cancelled' });
     const outcome = presentActionFailureOutcome(failure, undefined, t('approvals.failureNoReason'));

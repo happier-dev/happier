@@ -23,6 +23,7 @@ import { FiniteCommandFailureDetailsV1Schema, MachineSetupFailureDetailsV1Schema
 
 import { OpenProjectRefusalV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { describeMachineSetupStoppedCommand } from '@/components/machines/setup/machineSetupReasonText';
+import { presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { t } from '@/text';
 import { readRejectedInputFields } from '@/utils/errors/actionFailureDetails';
 import { resolveActionTitle } from '@/text/actionTitles';
@@ -331,6 +332,10 @@ export function presentActionFailureOutcome(failure: ApprovalFailureDiagnostics,
             message: failure.error, rawDetails: failure.details })),
         message: null, code: failure.errorCode ?? null, technicalDetails, recoveryAction: null,
     };
+    if (scope === undefined && failure.errorCode === 'spawn_failed' && cause?.phase === 'session.target_preparation') {
+        const reason = presentSessionStartupFailureCause(cause.errorCode);
+        if (reason) return { reason, message: null, code: failure.errorCode, technicalDetails, recoveryAction: null };
+    }
     const presented = presentApprovalFailure(failure, fallbackReason ?? failure.errorCode, '');
     const { finiteCommand, machineSetup } = parsedDetails;
     const retiredDomain = technicalDetails.find(line => line.key === 'failure-domain')?.value;

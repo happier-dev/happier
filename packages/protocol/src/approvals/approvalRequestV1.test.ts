@@ -234,6 +234,58 @@ import { API_TOKEN_FULL_GRANT_V1 } from '../auth/apiTokenGrant.js';
 import { SessionActionRpcOriginV1Schema } from '../rpc/socket.js';
 import { buildApprovalExecutionOriginV1 } from '../actions/actionExecutor.js';
 
+it('preserves the reviewer invite refusal cause when settling and reopening a second opinion', () => {
+  const actionId = 'discussion.second_opinion.start';
+  const spec = getActionSpec(actionId);
+  const source = { kind: 'session', message: { kind: 'session', session: { serverId: 'home', sessionId: 'source' }, messageId: 'answer' } };
+  const reviewer = { participantSlotId: 'slot', selection: { kind: 'model', launch: {
+    executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'path', path: '/repo' },
+    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+    permissionMode: 'read-only',
+  } } };
+  const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'executing', createdAtMs: 1, updatedAtMs: 2,
+    createdBy: { surface: 'agent', sessionId: 'source' }, requestedSurface: 'agent', actionId,
+    actionArgs: spec.inputSchema.parse({
+      intent: 'ask', title: 'Review this answer', question: 'What would you change?',
+      source, reviewers: [reviewer], confirmedPreview: {
+        source, sourceContentReady: true, sourceAudienceAccountIds: ['account'], discussionAudienceAccountIds: ['account'],
+        missingDiscussionSourceAccountIds: [], discussionDisclosure: { ok: true }, canGrantSource: true,
+        reviewers: [{ ...reviewer, sourceAccess: 'read', runtimeAccountId: 'account', audienceAccountIds: ['account'],
+          missingSourceAccountIds: [], canGrantSource: true, disclosure: { ok: true } }],
+      },
+      retry: { creationLocalId: 'create-opinion', quoteLocalId: 'quote-opinion', questionLocalId: 'ask-opinion' },
+    }),
+    summary: 'Get a second opinion', decision: { kind: 'approve', decidedAtMs: 2 },
+    executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', caller: { kind: 'host' },
+      serverId: 'home', sessionId: 'source', actionId, requestId: 'review' } });
+  const failureCause = { phase: 'session.target_preparation', errorClass: 'Error',
+    errorCode: 'machine_target_not_current', httpStatus: null };
+  const errorCode = 'spawn_failed';
+  const pending = { status: 'pending', stage: 'invite', errorCode,
+    failure: { ok: false, errorCode, error: errorCode, failureCause,
+      details: { type: 'error', code: errorCode, retryable: false,
+        launchError: { kind: 'launch_error', code: failureCause.errorCode, message: 'child_not_derived' } } },
+    grantedAccountIds: [], discussion: { serverId: 'home', discussionId: 'opinion' } };
+  const result = spec.outputSchema!.parse(pending);
+  const settled = projectSettledApprovalExecution({ request, actionId, exec: { ok: true, result },
+    dispatchEffectAttempted: true, executedAtMs: 3 });
+  const stored = StoredApprovalRequestSchema.parse(settled.request);
+  expect(stored.status).toBe('failed');
+  const expected = { ok: false, errorCode, error: errorCode, failureCause, details: result };
+  expect.soft(settled.exec).toEqual(expected);
+  expect.soft(stored.execution).toMatchObject({ ok: false, errorCode, failureCause });
+
+  // Older receipts kept the same bound details but omitted the top-level cause.
+  const legacy = StoredApprovalRequestSchema.parse({ ...stored, execution: { ...stored.execution, failureCause: undefined } });
+  expect(legacy.execution?.receiptDetailsDigest).toBeTypeOf('string');
+  const history = ApprovalRequestPublicReadSchema.parse(projectApprovalRequestForPublicRead(legacy));
+  expect.soft(readApprovalExecutionFailure(history)).toEqual(expected);
+
+  const changedResult = { ...pending, failure: { ...pending.failure, failureCause: { ...failureCause, errorCode: 'permission_denied' } } };
+  const mismatched = StoredApprovalRequestSchema.parse({ ...legacy, execution: { ...legacy.execution, details: changedResult } });
+  expect(readApprovalExecutionFailure(mismatched)).toEqual({ ok: false, errorCode, error: errorCode });
+});
+
 it('keeps the Team creation policy explanation through deferred approval history', () => {
   const actionId = 'teams.create';
   const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
