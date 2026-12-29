@@ -54,6 +54,7 @@ export type HomeEnrollmentPresentationModel = Readonly<{
         | 'connect.requesterDeviceWrongHomeBody'
         | 'connect.requesterHomeAddressDiffersBody'
         | 'connect.requesterHomeRequired'
+        | 'connect.requesterPairingRejectedBody'
         | 'connect.restoreWithSecretKeyInstead'
         | 'connect.scanComputerQrInstructions'
         | 'connect.scanComputerQrUnavailableBody'
@@ -453,8 +454,15 @@ export function resolveHomeEnrollmentPresentation(
             };
         }
         if (source.phase === 'update_required') return TERMINAL_SCANNER_PRESENTATIONS.update_required;
-        if (source.phase === 'rejected' || source.phase === 'account_key_kept') {
-            return { ...TERMINAL_SCANNER_PRESENTATIONS[source.phase], recoveryAction: 'create_new_qr' };
+        if (source.phase === 'rejected') {
+            return {
+                ...TERMINAL_SCANNER_PRESENTATIONS.rejected,
+                primaryTranslationKey: 'connect.requesterPairingRejectedBody',
+                recoveryAction: 'create_new_qr',
+            };
+        }
+        if (source.phase === 'account_key_kept') {
+            return { ...TERMINAL_SCANNER_PRESENTATIONS.account_key_kept, recoveryAction: 'create_new_qr' };
         }
         if (source.phase === 'cancelled') {
             return {

@@ -459,7 +459,7 @@ describe('useReversePairingSession', () => {
         const phase = 'rejected';
         await vi.waitFor(() => expect(hook.getCurrent().presentation).toEqual({ phase, descriptor }));
         expect(resolveHomeEnrollmentPresentation({ kind: 'requester_display', phase }))
-            .toMatchObject({ primaryTranslationKey: 'connect.pairingRejectedBody', recoveryAction: 'create_new_qr' });
+            .toMatchObject({ primaryTranslationKey: 'connect.requesterPairingRejectedBody', recoveryAction: 'create_new_qr' });
         await expect(TokenStorage.getCredentialsForServerUrl(descriptor.canonicalServerUrl, { serverId: descriptor.homeServerIdentityId }))
             .resolves.toBeNull();
         await hook.unmount();

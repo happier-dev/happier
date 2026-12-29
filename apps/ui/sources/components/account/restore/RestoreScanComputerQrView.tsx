@@ -68,7 +68,6 @@ import { promptAccountConnectApprovalRequired } from './accountConnectApprovalGu
 import { admitDirectHomeQrV2, PresentUserApprovalRequiredError, resolveDescriptorApplicationOrigin, runDirectHomeQrCompletion } from '@happier-dev/cli-common/homeEnrollment';
 import {
     formatEnrollmentExpiry,
-    formatEnrollmentExpiryTime,
     formatHomeEnrollmentTargetLabel,
     resolveHomeEnrollmentPresentation,
     resolveRequesterApprovalProblem,
@@ -103,7 +102,6 @@ import { openEnrolledHomeOrReturnToShell, type OpenEnrolledHomeResult } from '@/
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { EnrolledComputerSetup } from './EnrolledComputerSetup';
 import { RequesterApprovalQuestion, requesterDeviceNotAddedSentence, type RequesterApprovalStage } from './RequesterApprovalQuestion';
-import { buildHomeQrInviteRestoreRoutePath } from '@/auth/pairing/pairingUrl';
 import { useConnectFamilyGoHome } from '@/components/connectFamily/useConnectFamilyGoHome';
 import { resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
 
@@ -328,8 +326,7 @@ type RequesterApproval = Readonly<{
     invite: Extract<HomeQrInviteV2, { direction: 'requester_displays' }>;
     profile: ServerProfile;
     descriptor: HomeQrInviteV2['home'];
-    /** The code as it arrived, so a person who chose Don't add can open the same question again while it works. */
-    rawLink: string;
+    decline?: true;
 }>;
 
 /** The device the code names (its admitted invite), or none: the question then uses its unnamed words. */
@@ -751,7 +748,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                 }
 
                 if ('profile' in link) {
-                    const runRequesterApproval = async () => {
+                    const runRequesterDecision = async () => {
                         const active = readActiveHomeTransport({
                             serverIdentityId: link.descriptor.homeServerIdentityId,
                             canonicalServerUrl: link.descriptor.canonicalServerUrl,
@@ -808,7 +805,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                         }
 
                         if (!await saveSelectedCertificate(approvalTarget)) return;
-                        if (selected) {
+                        if (selected && !link.decline) {
                             if (Date.now() >= link.invite.expiresAtMs) publishTerminalResult('expired');
                             else setPendingRequesterApproval(link);
                             return;
@@ -853,6 +850,23 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                                 }
                                 return;
                             }
+                        }
+
+                        if (link.decline) {
+                            const decision = await pairingConsume({ pairId: link.invite.pairId, intent: 'reject' }, approvalTarget, { signal });
+                            if (!isCurrentAttempt(attempt.id)) return;
+                            if (!decision.ok) {
+                                publishTerminalResult(decision.reason === 'already_decided' ? 'already_requested'
+                                    : Date.now() >= link.invite.expiresAtMs ? 'expired' : 'retryable_error');
+                                return;
+                            }
+                            setRequesterApproval(null);
+                            const message = requesterDeviceNotAddedSentence(requesterDeviceLabel(link.invite));
+                            publishPresentationNotice({
+                                key: 'requester-device-not-added', severity: 'info', message, emphasis: message,
+                            });
+                            handleBack();
+                            return;
                         }
 
                         // The one approver completion loop (shared with the Home-displayed
@@ -906,8 +920,8 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                     };
                     // This executor owns only this press. Pairing material stays in the
                     // attempt closure, outside the Action input and observations.
-                    if (selected) {
-                        await runRequesterApproval();
+                    if (selected || link.decline) {
+                        await runRequesterDecision();
                         return;
                     }
                     const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
@@ -915,7 +929,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                     const executor = createActionExecutor({
                         accountDevicesApproveAction: async () => {
                             try {
-                                await runRequesterApproval();
+                                await runRequesterDecision();
                             } catch (error) {
                                 const result = error instanceof PresentUserApprovalRequiredError || error instanceof PairingContentRelinkRequiredError
                                     ? error.code
@@ -1303,7 +1317,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                 }
             }
         },
-        [beginEnrollmentAttempt, completeEnrollment, finishEnrolledHome, holdWebArrival,
+        [beginEnrollmentAttempt, completeEnrollment, finishEnrolledHome, handleBack, holdWebArrival,
             isCurrentAttempt, props.expectedHomeServerIdentityId, props.onCredentials],
     );
 
@@ -1367,7 +1381,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                     return;
                 }
                 setEnrollmentResult(null);
-                const approval = { invite, profile, descriptor, rawLink: rawUrl.trim() };
+                const approval = { invite, profile, descriptor };
                 setRequesterApproval(approval);
                 setPendingRequesterApproval(approval);
                 return;
@@ -1384,32 +1398,13 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
         await processHomeQrInvite(pendingRequesterApproval);
     }, [pendingRequesterApproval, processHomeQrInvite]);
 
-    // Don't add closes back to where the person was with one line, and the code can be opened again while it works.
-    const cancelRequesterApproval = React.useCallback(() => {
-        const approval = pendingRequesterApproval;
+    const declineRequester = React.useCallback(async () => {
+        if (!pendingRequesterApproval) return;
+        const decision = { ...pendingRequesterApproval, decline: true } as const;
         setPendingRequesterApproval(null);
-        setRequesterApproval(null);
-        setActiveInvite(null);
-        if (approval) {
-            const notAdded = requesterDeviceNotAddedSentence(requesterDeviceLabel(approval.invite));
-            const worksUntil = t('connect.requesterCodeWorksUntil', { time: formatEnrollmentExpiryTime(approval.invite.expiresAtMs) });
-            const entryIntent = props.entryIntent;
-            publishPresentationNotice({
-                key: 'requester-device-not-added',
-                severity: 'info',
-                message: `${notAdded} ${worksUntil}`,
-                emphasis: notAdded,
-                action: {
-                    label: t('connect.openRequesterAgain'),
-                    run: () => {
-                        const path = buildHomeQrInviteRestoreRoutePath(approval.rawLink, entryIntent);
-                        if (path) router.push(path);
-                    },
-                },
-            });
-        }
-        handleBack();
-    }, [handleBack, pendingRequesterApproval, props.entryIntent, router]);
+        setRequesterApproval(decision);
+        await processHomeQrInvite(decision);
+    }, [pendingRequesterApproval, processHomeQrInvite]);
 
     // Closing the sheet leaves; an approval still waiting on the new device stops with it.
     const closeRequesterApproval = React.useCallback(() => {
@@ -1518,7 +1513,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
     const requesterStage: RequesterApprovalStage | null = requesterInvite || requesterProblem
         ? pendingRequesterApproval ? { kind: 'ready' }
             : requesterProblem ? { kind: 'problem', problem: requesterProblem, reason: statusText, title: certificateProblem?.title }
-                : phase !== 'idle' ? { kind: 'adding' } : null
+                : phase !== 'idle' ? { kind: requesterApproval?.decline ? 'checking' : 'adding' } : null
         : initialRequesterLink && !enrollmentResult && phase === 'idle' && (pairingState === 'enabled' || pairingState === 'unknown')
             ? { kind: 'checking' } : null;
     // A new question replaces the previous device's outcome notice: one message per state.
@@ -1553,7 +1548,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                     : t('common.homeProductName')}
                 expiresAtMs={requesterInvite?.expiresAtMs ?? null}
                 onAdd={approveRequester}
-                onDontAdd={cancelRequesterApproval}
+                onDontAdd={declineRequester}
                 onClose={navigationLocked ? undefined : closeRequesterApproval}
                 onTryAgain={retryRequesterApproval}
                 repairAction={chooseCertificate}

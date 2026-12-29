@@ -388,6 +388,14 @@ describe('RestoreQrView known-target requester QR', () => {
         expect(focusedFeatureReads() - before).toBe(1);
     });
 
+    it('reports the other device’s decision and offers a fresh requester code', async () => {
+        const screen = await mount();
+        await vi.waitFor(() => expect(approvalPollSignal).toBeTruthy());
+        await act(async () => poll.resolve(Response.json({ state: 'rejected' })));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('The other device didn’t add this one. You can try again.'));
+        expect(screen.findHostByTestId('restore-requester-create-new-qr')).toBeTruthy();
+    });
+
     it('registers the embedded requester QR without a focused Home features read', async () => {
         resetServerFeaturesClientForTests();
         const before = focusedFeatureReads();

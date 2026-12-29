@@ -456,12 +456,11 @@ describe('/oauth/[provider] (auth flow)', () => {
         { count: 3, confirmed: false },
         { count: 3, confirmed: true, revisedCount: 5 },
     ])('asks after the provider verifies a reset (items $count, confirm $confirmed, revised $revisedCount)', async ({ count, confirmed, revisedCount }) => {
-        setActiveServerSnapshot({ serverId: 'srv_api', serverUrl: 'https://api.example.test' });
         setPendingExternalAuthState({
+            ...oauthDefaultHome,
             provider: 'github',
             secret: OAUTH_SECRET,
             intent: 'reset',
-            serverUrl: 'https://api.example.test',
         });
         replaceSpy.mockReset();
         modal.alert.mockClear();
@@ -501,17 +500,18 @@ describe('/oauth/[provider] (auth flow)', () => {
         });
 
         await runWithOAuthScreen(async () => {
-            await flushOAuthEffects();
-            expect(confirmations).toEqual(confirmed ? ['preview', count] : ['preview']);
+            await vi.waitFor(() => expect(confirmations).toEqual(confirmed ? ['preview', count] : ['preview']));
             const body = t('connect.lostAccessConfirmBody');
+            expect(modal.confirm.mock.calls[0]?.[1]).toMatch(/including items you shared[\s\S]*their key/i);
             expect(modal.confirm.mock.calls).toEqual((revisedCount === undefined ? [count] : [count, revisedCount]).map(items => [
                 t('connect.lostAccessConfirmTitle'),
                 items > 0 ? [body, t('connect.lostAccessTeamItemsWarning', { count: items })].join('\n\n') : body,
                 expect.objectContaining({ destructive: true }),
             ]));
-            expect(await TokenStorage.getCredentialsForServerUrl('https://api.example.test')).toEqual(confirmed && revisedCount === undefined
-                ? { token: createAccountTokenForTests('tok_1'), secret: OAUTH_SECRET, encryptionOffAtMs: expect.any(Number) }
-                : null);
+            await vi.waitFor(async () => expect(await TokenStorage.getCredentialsForServerUrl(oauthDefaultHome.serverUrl))
+                .toEqual(confirmed && revisedCount === undefined
+                    ? { token: createAccountTokenForTests('tok_1'), secret: OAUTH_SECRET, encryptionOffAtMs: expect.any(Number) }
+                    : null));
         });
     });
 

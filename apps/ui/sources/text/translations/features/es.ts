@@ -4547,10 +4547,10 @@ const artifactsBrowserTranslations = { es: {
         },
         locked: {
             title: 'Esperando acceso',
-            body: 'Esto está cifrado y tu cuenta aún no tiene la clave. La recibirás cuando alguien que gestione este elemento lo abra en Happier.',
-            hint: 'Se desbloqueará cuando alguien que lo gestione abra Happier.',
+            body: "Esto está cifrado y tu cuenta aún no tiene la clave. Solo se puede desbloquear cuando alguien que lo gestiona y aún puede abrirlo usa Happier.",
+            hint: "Solo se puede desbloquear cuando alguien que lo gestiona y aún puede abrirlo usa Happier.",
             plainTitle: 'Tu cuenta no puede abrir esto',
-            plainBody: 'Esto está cifrado y tu cuenta usa almacenamiento gestionado por el Home. Para abrirlo, activa el cifrado de extremo a extremo en Configuración → Cuenta → Inicio de sesión y seguridad. Después recibirás la clave cuando alguien que gestione este elemento lo abra en Happier.',
+            plainBody: "Esto está cifrado y tu cuenta usa almacenamiento gestionado por el Home. Para abrirlo, activa el cifrado de extremo a extremo en Configuración → Cuenta → Inicio de sesión y seguridad. Solo se puede desbloquear cuando alguien que lo gestiona y aún puede abrirlo usa Happier.",
             plainHint: 'Está cifrado y tu cuenta usa almacenamiento gestionado por el Home.',
             deleteTitle: '¿Eliminar este elemento?',
             deleteBody: 'Este elemento no se puede abrir aquí, así que no puedes comprobar qué contiene. Si lo eliminas, desaparece para todos y no se puede deshacer.',

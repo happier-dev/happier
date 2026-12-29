@@ -4687,10 +4687,10 @@ const artifactsBrowserTranslations = { fr: {
         },
         locked: {
             title: 'En attente d’accès',
-            body: 'Cet élément est chiffré et ton compte n’a pas encore sa clé. Tu la recevras quand une personne qui le gère l’ouvrira dans Happier.',
-            hint: 'Il se déverrouillera quand une personne qui le gère ouvrira Happier.',
+            body: "Cet élément est chiffré et ton compte n’a pas encore sa clé. Il ne peut être déverrouillé que lorsqu’une personne qui le gère et peut encore l’ouvrir utilise Happier.",
+            hint: "Il ne peut être déverrouillé que lorsqu’une personne qui le gère et peut encore l’ouvrir utilise Happier.",
             plainTitle: 'Ton compte ne peut pas ouvrir cet élément',
-            plainBody: 'Cet élément est chiffré et ton compte utilise le stockage géré par le Home. Pour l’ouvrir, active le chiffrement de bout en bout dans Réglages → Compte → Connexion et sécurité. Tu recevras ensuite la clé quand une personne qui le gère l’ouvrira dans Happier.',
+            plainBody: "Cet élément est chiffré et ton compte utilise le stockage géré par le Home. Pour l’ouvrir, active le chiffrement de bout en bout dans Réglages → Compte → Connexion et sécurité. Il ne peut être déverrouillé que lorsqu’une personne qui le gère et peut encore l’ouvrir utilise Happier.",
             plainHint: 'Il est chiffré et ton compte utilise le stockage géré par le Home.',
             deleteTitle: 'Supprimer cet élément ?',
             deleteBody: 'Cet élément ne peut pas être ouvert ici, tu ne peux donc pas vérifier son contenu. Le supprimer le retire pour tout le monde, et c’est irréversible.',

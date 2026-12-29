@@ -4652,10 +4652,10 @@ const artifactsBrowserTranslations = { ca: {
         },
         locked: {
             title: 'Esperant l’accés',
-            body: 'Això està xifrat i el teu compte encara no en té la clau. La rebràs quan algú que gestioni aquest element l’obri a Happier.',
-            hint: 'Es desbloquejarà quan algú que el gestioni obri Happier.',
+            body: "Això està xifrat i el teu compte encara no en té la clau. Només es pot desbloquejar quan algú que el gestiona i encara el pot obrir fa servir Happier.",
+            hint: "Només es pot desbloquejar quan algú que el gestiona i encara el pot obrir fa servir Happier.",
             plainTitle: 'El teu compte no pot obrir això',
-            plainBody: 'Això està xifrat i el teu compte fa servir emmagatzematge gestionat pel Home. Per obrir-ho, activa el xifratge d’extrem a extrem a Configuració → Compte → Inici de sessió i seguretat. Després rebràs la clau quan algú que gestioni aquest element l’obri a Happier.',
+            plainBody: "Això està xifrat i el teu compte fa servir emmagatzematge gestionat pel Home. Per obrir-ho, activa el xifratge d’extrem a extrem a Configuració → Compte → Inici de sessió i seguretat. Només es pot desbloquejar quan algú que el gestiona i encara el pot obrir fa servir Happier.",
             plainHint: 'Està xifrat i el teu compte fa servir emmagatzematge gestionat pel Home.',
             deleteTitle: 'Vols eliminar aquest element?',
             deleteBody: 'Aquest element no es pot obrir aquí, així que no pots comprovar què conté. Si l’elimines, desapareix per a tothom i no es pot desfer.',

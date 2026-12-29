@@ -4665,10 +4665,10 @@ const artifactsBrowserTranslations = { pl: {
         },
         locked: {
             title: 'Oczekiwanie na dostęp',
-            body: 'To jest zaszyfrowane, a twoje konto nie ma jeszcze klucza. Otrzymasz go, gdy osoba zarządzająca tym elementem otworzy go w Happier.',
-            hint: 'Odblokuje się, gdy osoba, która tym zarządza, otworzy Happier.',
+            body: "To jest zaszyfrowane, a twoje konto nie ma jeszcze klucza. Ten element można odblokować tylko wtedy, gdy osoba, która nim zarządza i nadal może go otworzyć, użyje Happier.",
+            hint: "Ten element można odblokować tylko wtedy, gdy osoba, która nim zarządza i nadal może go otworzyć, użyje Happier.",
             plainTitle: 'Twoje konto nie może tego otworzyć',
-            plainBody: 'To jest zaszyfrowane, a twoje konto korzysta z pamięci zarządzanej przez Home. Aby to otworzyć, włącz szyfrowanie od końca do końca w Ustawienia → Konto → Logowanie i bezpieczeństwo. Otrzymasz potem klucz, gdy osoba zarządzająca tym elementem otworzy go w Happier.',
+            plainBody: "To jest zaszyfrowane, a twoje konto korzysta z pamięci zarządzanej przez Home. Aby to otworzyć, włącz szyfrowanie od końca do końca w Ustawienia → Konto → Logowanie i bezpieczeństwo. Ten element można odblokować tylko wtedy, gdy osoba, która nim zarządza i nadal może go otworzyć, użyje Happier.",
             plainHint: 'To jest zaszyfrowane, a twoje konto korzysta z pamięci zarządzanej przez Home.',
             deleteTitle: 'Usunąć ten element?',
             deleteBody: 'Tego elementu nie można tu otworzyć, więc nie sprawdzisz, co zawiera. Usunięcie dotyczy wszystkich i nie można go cofnąć.',

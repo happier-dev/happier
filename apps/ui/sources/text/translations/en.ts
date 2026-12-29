@@ -3802,7 +3802,7 @@ const enConnect = {
   requesterDeviceRequestInvalidBody:
     'This request cannot be approved. Ask the new device to start a new request.',
   requestingDeviceLabel: 'New device',
-  addRequesterDeviceTitle: ({ device }: { device: string }) => `Add ${device}?`,
+  addRequesterDeviceTitle: ({ device }: { device: string }) => `Add the device that says it’s ${device}?`,
   addRequesterDeviceUnnamedTitle: "Add the new device?",
   addRequesterDeviceLead: ({ home }: { home: string }) => `It signs in to your Account on ${home}. Then you can follow and answer your Sessions from it.`,
   addRequesterDevice: "Add phone",
@@ -3829,6 +3829,7 @@ const enConnect = {
   thisDevice: 'This device',
   startAgain: 'Start again',
   pairingApproverRelinkRequiredBody: 'The CLI approving this request hasn’t finished the security upgrade. Open the Happier app to complete it, or sign this CLI in with the recovery key.',
+  requesterPairingRejectedBody: "The other device didn’t add this one. You can try again.",
   pairingRejectedBody:
     'A trusted device rejected this request. Start a new request when you are ready.',
   wrongHomeBody:
@@ -3883,7 +3884,7 @@ const enConnect = {
     `Continue with ${provider}`,
   lostAccessConfirmTitle: 'Reset account?',
   lostAccessConfirmBody:
-    'This will create a new account and re-link your provider identity. Your old encrypted history cannot be recovered.',
+    "This creates a new account and links your sign-in provider to it. Your old encrypted items, including items you shared, won’t move to the new account. People who still have access to those items can open them if they have their keys.",
   lostAccessConfirmButton: 'Reset and continue',
   lostAccessTeamItemsWarning: ({ count }: { count: number }) => `Encrypted Team items that will become unreadable: ${count}.`,
   secretKeyPlaceholder: 'XXXXX-XXXXX-XXXXX...',

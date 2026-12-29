@@ -50,7 +50,11 @@ vi.mock('expo-router/build/react-navigation/native/index', async () => ({ ...(aw
 vi.mock('@/text', async () => {
     const { en } = await import('@/text/translations/en');
     return (await import('@/dev/testkit/mocks/text')).createTextModuleMock({
-        translate: key => key === 'connect.browserHomeUnreachable' ? en.connect.browserHomeUnreachable : key,
+        translate: (key, params) => {
+            if (key === 'connect.browserHomeUnreachable') return en.connect.browserHomeUnreachable;
+            if (key === 'connect.addRequesterDeviceTitle') return en.connect.addRequesterDeviceTitle({ device: String(params?.device) });
+            return key;
+        },
     });
 });
 // Native camera SDK only: scanner permission, deduplication and restore routing remain real.
@@ -263,7 +267,7 @@ beforeEach(async () => {
             const credentials = await TokenStorage.getCredentialsForServerUrl(home.canonicalServerUrl, { serverId: targetHomeId });
             if (credentials) return Response.json(createAccountEncryptionCurrentnessFixtureForCredentials(credentials));
         }
-        if (url.pathname === '/v1/auth/pairing/consume') return Response.json({});
+        if (url.pathname === '/v1/auth/pairing/consume') return Response.json({ success: true });
         if (url.origin === privateOrigin && url.pathname === '/health') return Response.json({ status: 'ok' });
         return handler ? await waitForNetworkResponseForTests(Promise.resolve(handler(request)), init?.signal) : homes.request(input, init);
     });
@@ -616,9 +620,9 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         await flushHookEffects();
         expect(observed('/v1/auth/pairing/start')).toHaveLength(0);
         expect(observed('/v1/auth/account/response')).toHaveLength(0);
-        // One family sheet asks: the device by name, its Home, Add phone and Don't add, and no other exit.
+        // The question shows the name reported by the invite and the Home it would join.
         expect(screen.findByTestId('restore-requester-approval-title')).not.toBeNull();
-        expect(screen.getTextContent()).toContain('connect.addRequesterDeviceTitle');
+        expect(screen.getTextContent()).toMatch(/device that says it’s/i);
         expect(screen.getTextContent()).toContain('connect.addRequesterDeviceLead');
         expect(screen.getTextContent()).not.toContain('setupOnboarding.addHomeTitle');
         expect(screen.findByTestId('restore-enrollment-cancel')).not.toBeNull();
@@ -636,16 +640,18 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         expect(profiles.getActiveServerSnapshot().serverId).toBe(focusedHomeId);
     });
     it.each([
-        { name: 'a named phone', label: 'Marta’s phone', approve: 'connect.addRequesterDevice' },
-        { name: 'an unnamed device', label: null, approve: 'connect.addRequesterDeviceUnnamed' },
-    ])('answers the question for $name with a primary that names what it asks about', async ({ label, approve }) => {
+        { name: 'a named device', label: 'Marta’s browser' },
+        { name: 'an unnamed device', label: null },
+    ])('asks about $name with an Add device action', async ({ label }) => {
         await trustTargetHome();
         const screen = await mount();
         await scan(screen, await reverseInvite(label));
         const button = screen.findAllByTestId('restore-enrollment-approve').find(node => typeof node.props.action === 'function');
-        expect(button?.props.title).toBe(approve);
+        expect(button?.props.title).toBe('connect.addRequesterDeviceUnnamed');
+        if (label) expect(screen.getTextContent()).toContain(label);
+        else expect(screen.getTextContent()).toContain('connect.addRequesterDeviceUnnamedTitle');
     });
-    it('declines a requester invite back to where the person was, with one line that can ask again', async () => {
+    it('declines a requester invite on its Home before leaving the question', async () => {
         await trustTargetHome();
         const onBack = vi.fn();
         const screen = await mount({ onBack });
@@ -653,13 +659,14 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         await scan(screen, invite);
         await screen.pressByTestIdAsync('restore-enrollment-cancel');
         expect(onBack).toHaveBeenCalledOnce();
-        expect(requests.filter(request => request.url.pathname.startsWith('/v1/auth/pairing/'))).toEqual([]);
+        expect(observed('/v1/auth/pairing/start').map(request => request.body)).toEqual([
+            expect.objectContaining({ direction: 'requester_displays', pairId: invite.pairId }),
+        ]);
+        expect(observed('/v1/auth/pairing/consume').map(request => request.body)).toEqual([
+            { pairId: invite.pairId, intent: 'reject' },
+        ]);
         expect(observed('/v1/auth/account/response')).toHaveLength(0);
-        const notices = readPresentationNotices();
-        expect(notices).toEqual([expect.objectContaining({ emphasis: 'connect.requesterDeviceNotAddedNamed',
-            message: 'connect.requesterDeviceNotAddedNamed connect.requesterCodeWorksUntil', action: expect.objectContaining({ label: 'connect.openRequesterAgain' }) })]);
-        notices[0]!.action!.run();
-        expect(boundary.push).toHaveBeenCalledWith(expect.stringMatching(/^\/restore\?pairingHandoff=home-qr-/));
+        expect(readPresentationNotices()).toEqual([expect.objectContaining({ message: 'connect.requesterDeviceNotAddedNamed' })]);
     });
     it('asks for a fresh scan when the Home refuses a conflicting requester pair id', async () => {
         await trustTargetHome();

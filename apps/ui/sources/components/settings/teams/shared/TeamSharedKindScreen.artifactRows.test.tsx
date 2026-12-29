@@ -40,6 +40,7 @@ vi.mock('socket.io-client', async (importOriginal) =>
 const push = vi.hoisted(() => vi.fn());
 installSettingsViewCommonModuleMocks({
   storage: 'real',
+  text: () => vi.importActual('@/text'),
   router: async () => ({
     useRouter: () => ({ push, back: vi.fn(), replace: vi.fn() }),
     useNavigation: () => ({ setOptions: vi.fn() }),
@@ -468,6 +469,7 @@ describe('Team shared Artifact rows', () => {
     const screen = await renderScreen(<TeamSharedKindScreen serverId={serverId} teamId="team-1" kind="roles" />);
     await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t(says.title)));
     expect(screen.getTextContent()).toContain(t(says.hint));
+    if (mode === 'e2ee') expect(screen.getTextContent()).toMatch(/can only unlock.*can still open it/i);
     expect(screen.getTextContent()).not.toContain(t('teams.overview.shared.untitled'));
     const files = await renderScreen(<TeamSharedKindScreen serverId={serverId} teamId="team-1" kind="otherArtifacts" />);
     await waitForHomeGovernance(() => expect(files.findHostByTestId('team-shared-kind-empty')).toBeTruthy());
