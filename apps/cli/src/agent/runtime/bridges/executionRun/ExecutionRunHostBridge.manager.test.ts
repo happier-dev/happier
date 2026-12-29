@@ -91,7 +91,11 @@ import { ReviewCommentMutationBatchRequestV1Schema } from '@happier-dev/protocol
 import { createReviewRecordPortV1, type ReviewArtifactTransportV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { createInMemoryReviewRecordPortV1 } from '../../../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
 import { runWithScmAccountScope } from '@/scm/accountScope';
-import { createReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
+import { bindRequesterReviewRunPorts, createReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
+import { requesterActionContext, type RequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
+import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { resolveExecutionRunRoleV1 } from '@/agent/executionRuns/profiles/review/reviewRole';
 import { SessionInputRequestV1Schema, SessionMessageProvenanceV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { renderSessionInputContextBlockV1, renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
@@ -2020,6 +2024,170 @@ describe('ExecutionRunManager (review intent)', () => {
     expect(prompts[1]).toContain('valid JSON');
     expect(prompts[1]).toContain('JSON.parse');
     expect(prompts[1]).toContain('Do not wrap it in markdown code fences');
+  });
+
+  it.each([
+    { mode: 'plain', sessionId: null },
+    { mode: 'plain', sessionId: 'guest-review-session' },
+    { mode: 'e2ee', sessionId: null },
+    { mode: 'e2ee', sessionId: 'guest-review-session' },
+  ] as const)('saves a $mode guest’s follow-up answer when they reopen the finding', async ({ mode, sessionId }) => {
+    const accountId = 'guest-review-account';
+    const serverId = configuration.activeServerId;
+    const serverHttpBaseUrl = configuration.apiServerUrl;
+    const machineId = 'manager-fixture-machine';
+    const installationId = 'manager-fixture-installation';
+    const reviewId = 'guest-review';
+    const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: null };
+    const dataKey = new Uint8Array(32).fill(28);
+    const dataEncryptionKey = mode === 'e2ee' ? 'review-key-wrapped-for-guest' : ARTIFACT_PLAIN_DATA_KEY_MARKER;
+    const reviewRunKey = mode === 'e2ee' ? { discussionId: reviewId, reviewDataKey: encodeBase64(dataKey), dataEncryptionKey } : undefined;
+    const seal = (value: unknown) => mode === 'e2ee' ? encodeBase64(encryptWithDataKey(value, dataKey)) : encodePlainArtifactStoredContent(value);
+    const attribution = { accountId, serverId, machineId, installationId };
+    const reviewRound = { reviewId, roundOrdinal: 1 };
+    const artifact = {
+      id: reviewId, access: 'owner', ownerAccountId: accountId, publicAudience: 'none', encryptionMode: mode,
+      dataEncryptionKey, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+      header: seal({ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId, title: 'Review' }),
+      body: seal({ body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, startedAt: 1, state: 'running', reviewerIds: ['first'], runs: [] }] }) }),
+    };
+    const commentSource = (structural: ReviewCommentPreparedRecordV1['structural'], envelope: unknown) =>
+      ({ structural, source: { v: 1 as const, layout: 'canonical_v1' as const, envelope } });
+    const rows = new Map<string, ReturnType<typeof commentSource>>();
+    const receipts = new Map<string, ReviewCommentPreparedRecordV1['structural']>();
+    let sequence = 0;
+    const { REVIEW_COMMENT_PRINCIPAL_HEADER_V1 } = await import('@happier-dev/protocol/reviews/comments/actions');
+    const guest = (headers: { Authorization?: unknown } | undefined) => headers?.Authorization === `Bearer ${token}`;
+    const parsePrincipal = (value: unknown) =>
+      ReviewCommentPrincipalHeaderV1Schema.parse(JSON.parse(Buffer.from(String(value), 'base64url').toString('utf8')));
+    // Exercise the real transport and content codec against a two-Account Home boundary.
+    const previousGet = vi.mocked(axios.get).getMockImplementation()!;
+    const previousPost = vi.mocked(axios.post).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async (url, opts) => {
+      const path = new URL(url).pathname;
+      if (path === '/v1/reviews/comments') return { status: 200, data: { items: guest(opts?.headers) ? [...rows.values()] : [], cursor: null } };
+      if (!guest(opts?.headers)) return previousGet(url, opts);
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode }) };
+      if (path === `/v1/artifacts/${reviewId}`) return { status: 200, data: artifact };
+      if (path.startsWith('/v1/reviews/comments/')) return { status: 200, data: { comment: rows.get(path.split('/').at(-1)!) } };
+      return previousGet(url, opts);
+    });
+    const prepare = (body: unknown, principal: unknown) => {
+      const request = ReviewCommentPrepareMutationRequestV1Schema.parse(body);
+      const { actor } = parsePrincipal(principal);
+      const derived = deriveReviewCommentStructuralMutationV1({ mutation: request.mutation, accountId, actor,
+        current: Array.from(rows.values(), row => row.structural), runtime: { now: () => 1, createId: prefix => `${prefix}-${++sequence}` } });
+      const receipt = `guest-prepare-${++sequence}`;
+      const records = derived.records.map(record => {
+        receipts.set(receipt, record.structural);
+        const previous = request.mutation.actionId === 'reviews.comments.reply' ? rows.get(request.mutation.input.parentCommentId) : undefined;
+        return { ...record, ...(previous ? { previous } : {}) };
+      });
+      return { v: 1, receipt, request, ...derived, records, replayed: false };
+    };
+    const commit = (body: unknown) => {
+      const request = ReviewCommentCommitMutationRequestV1Schema.parse(body);
+      const structural = receipts.get(request.receipt)!;
+      const [record] = request.records;
+      expect(record?.commentId).toBe(structural.id);
+      receipts.delete(request.receipt);
+      const stored = commentSource(structural, record?.sensitiveEnvelope);
+      rows.set(structural.id, stored);
+      return { v: 1, comments: [stored], replayed: false, failed: [] };
+    };
+    vi.mocked(axios.post).mockImplementation(async (url, body, opts) => {
+      const path = new URL(url).pathname;
+      if (path === '/v1/artifacts/read' && guest(opts?.headers)) return artifactReadResponse(body, id => id === reviewId ? artifact : null);
+      if (!path.startsWith('/v1/reviews/comments/mutations/')) return previousPost(url, body, opts);
+      expect(guest(opts?.headers)).toBe(true);
+      if (path.endsWith('Batch')) {
+        const batch = ReviewCommentMutationBatchRequestV1Schema.parse(body);
+        return { status: 200, data: { items: batch.items.map(item => ({ ok: true, value: path.endsWith('/prepareBatch')
+          ? prepare(item.input, item.principalHeader) : commit(item.input) })) } };
+      }
+      return { status: 200, data: path.endsWith('/prepare') ? prepare(body, opts?.headers?.[REVIEW_COMMENT_PRINCIPAL_HEADER_V1]) : commit(body) };
+    });
+    const snapshot = { ...getActiveAccountSettingsSnapshot()!, scopeKey: resolveAccountSettingsScopeKeyForToken(token) };
+    const role = resolveExecutionRunRoleV1({ roleId: 'reviewer', accountRoleOverrides: { status: 'ready', overrides: {} } })!;
+    const createAuthorization = (bringKey = true) => {
+      const verified = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'verified-follow-up', binding: {
+        accountId, custodianAccountId: managerFixtureAccountId, authentication: { kind: 'account', tokenEpoch: 0 },
+        accountEncryptionMode: mode, machineId, installationId, serverIdentityId: 'srv_manager_fixture', actionId: 'execution.run.action',
+        requestId: 'guest-follow-up', requestEnvelopeDigest: 'A'.repeat(43),
+        target: sessionId ? { kind: 'session', sessionId } : { kind: 'machine', machineId },
+      } });
+      const projection = {};
+      const authorization = { ...verified, requesterAccountProjection: projection };
+      const transport: RequesterAccountActionTransportContext = { authorization, credentials, serverHttpBaseUrl, reviewRunKey: bringKey ? reviewRunKey : undefined,
+        isCurrent: async () => true, resolveEncryption: async () => null };
+      Object.assign(projection, { [requesterActionContext]: {
+        ...transport, retain: () => async () => {}, savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({
+          credentials, snapshot, serverHttpBaseUrl, isCurrent: async () => true,
+        }),
+      } });
+      return authorization;
+    };
+    const ports = () => bindRequesterReviewRunPorts({ authorization: createAuthorization() })!;
+    const authorization = createAuthorization();
+    const accountFixture = createReviewManagerAccountFixture();
+    const manager = createExecutionRunManager({ ...accountFixture,
+      resolveAccountSettingsSnapshot: Object.assign(accountFixture.resolveAccountSettingsSnapshot, {
+        captureForDetachedRun: async () => ({ authorization, read: async () => snapshot, release: async () => {} }),
+      }),
+      parentProvider: TEST_PRIMARY_BACKEND_ID,
+      cwd: defaultExecutionRunManagerTestCwd, createRuntime: createReviewResumeRuntime().createRuntime, sendAcp: async () => {} });
+    try {
+      const { runId } = await manager.start({
+        sessionId, intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
+        instructions: 'Review.', permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'streaming',
+        intentInput: { instructions: 'Review.', scope: 'repository', reviewers: [{ kind: 'engine', engineId: TEST_PRIMARY_BACKEND_ID }],
+          reviewRound, reviewReviewerId: 'first', reviewRoundSettlement: 'workflow' },
+        admittedAccountId: accountId, requesterWorkAttributionV1: attribution, requesterReviewPorts: ports(), installedReviewCustody: 'refused',
+        roleId: 'reviewer', resolvedRole: role,
+      });
+      await manager.waitForTerminal(runId);
+      expect(manager.get(runId)?.status, JSON.stringify(manager.getStructuredMeta(runId))).toBe('succeeded');
+      await vi.waitFor(async () => {
+        const settled = await manager.getForRequest(runId, sessionId, attribution);
+        expect(settled?.status).toBe('succeeded');
+        expect(settled?.requesterReviewPorts).toBeUndefined();
+      });
+      const list = (execute: ReturnType<typeof ports>['execute']) => execute('reviews.comments.list', { reviewId, allPages: true });
+      const first = [...rows.keys()];
+      expect(first).toHaveLength(1);
+      const { executionRunAction } = createExecutionRunRpcActionDeps({
+        manager, context: { sessionId, serverId, machineId, cwd: defaultExecutionRunManagerTestCwd, runtimeAccountId: managerFixtureAccountId,
+          projectLaunchContext: { ...(sessionId === null ? { ingress: { callerInputAuthorization: createAuthorization(false) } } : {}),
+            isCurrent: () => true, resolveRuntime: async () => null },
+          resolveAgentStartContext: async () => ({ initiator: 'user', caller: { kind: 'host' },
+            baseline: { machineId, directory: defaultExecutionRunManagerTestCwd }, roles: { reviewer: role },
+            ledSubtreeSessionIds: [], workDepthLimit: null, callerPermissionCeiling: 'read-only' }),
+        },
+        policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+        isExecutionRunsEnabled: () => true,
+      });
+      const request = { runId, actionId: 'review.follow_up', input: { findingIds: ['f1'], messageMarkdown: 'Why does this matter?' } };
+      const followUp = await executionRunAction!(sessionId, request, {
+        authority: 'present_user', requesterWorkAttributionV1: attribution, externalActionExecutionAuthorization: authorization,
+        runtimeAccountContext: { callerInputAuthorization: authorization },
+      });
+      expect(followUp, JSON.stringify(followUp)).toMatchObject({ ok: true, result: { runId: expect.any(String) } });
+      const replyRunId = (followUp as { result: { runId: string } }).result.runId;
+      await manager.waitForTerminal(replyRunId);
+      expect(manager.get(replyRunId)?.status, JSON.stringify(manager.get(replyRunId)?.error)).toBe('succeeded');
+      expect(await list(ports().execute)).toMatchObject({ items: expect.arrayContaining([
+        expect.objectContaining({ parentCommentId: first[0], body: '> Why does this matter?\n\nClarified answer.' }),
+      ]) });
+      if (sessionId === null) {
+        const unrelated = await executionRunAction(sessionId, request, { authority: 'present_user',
+          requesterWorkAttributionV1: { ...attribution, accountId: managerFixtureAccountId } });
+        expect(unrelated).toMatchObject({ ok: false, errorCode: 'execution_run_not_found' });
+      }
+    } finally {
+      await manager.dispose();
+    }
   });
 
   it.each([{ mode: 'direct output', repair: false }, { mode: 'prompt repair', repair: true }])(

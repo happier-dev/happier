@@ -6,7 +6,7 @@ import { HappierMcpStructuredContentSchema } from '@/mcp/server/toolSchemas';
 import { McpServer, ProtocolError, ProtocolErrorCode } from "@/mcp/sdk/server";
 import type { CallToolResult } from "@/mcp/sdk/server";
 import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { APPROVAL_REQUEST_GET_ACTION_ID_V1, REVIEW_ENGINES_LIST_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_WAKE_SCHEDULE_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { APPROVAL_REQUEST_GET_ACTION_ID_V1, isReviewRunStartActionIdV1, REVIEW_ENGINES_LIST_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_WAKE_SCHEDULE_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readSessionRolesV1, resolveSessionCrewRowStartKindV1, selectSessionCrewRowsV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { createPqAccountForeignMachineFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { isSessionSpawnNewHomeActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -529,9 +529,12 @@ function createHappierMcpToolRuntime(
   };
 
   /** This Session's Run takes its next turn for the person whose work asks for it. */
-  const readRunTurnContext = (actionOptions?: Parameters<NonNullable<ActionExecutorDeps['executionRunAction']>>[2]): RpcLocalActionContext | undefined => {
+  const readRunTurnContext = (
+    actionOptions?: Parameters<NonNullable<ActionExecutorDeps['executionRunAction']>>[2],
+    runtimeRunId?: string,
+  ): RpcLocalActionContext | undefined => {
     const actionRequestAttributionV1 = actionOptions?.runtimeAccountContext?.actionRequestAttributionV1;
-    return actionRequestAttributionV1 ? { actionRequestAttributionV1, authority: 'account_automation',
+    return actionRequestAttributionV1 || runtimeRunId ? { actionRequestAttributionV1, runtimeRunId, authority: 'account_automation',
       // What this turn was admitted for goes along, never what the Run's first turn was.
       ...(actionOptions?.causalPermissionAuthority !== undefined ? { causalPermissionAuthority: actionOptions.causalPermissionAuthority } : {}),
       ...(actionOptions?.effectiveCallerPermissionMode !== undefined ? { callerPermissionMode: actionOptions.effectiveCallerPermissionMode } : {}),
@@ -717,8 +720,12 @@ function createHappierMcpToolRuntime(
         await executionRuns.get(request, readBoundRunOptions(options))),
       executionRunStop: async (sessionId, request, options) => await runForBoundSession(sessionId, async () =>
         await executionRuns.stop(request, readBoundRunOptions(options))),
-      executionRunAction: async (sessionId, request, options) => await runForBoundSession(sessionId, async () =>
-        await executionRuns.action(request, readRunTurnContext(options))),
+      executionRunAction: async (sessionId, request, options) => await runForBoundSession(sessionId, async () => {
+        const callingRun = isReviewRunStartActionIdV1(request.actionId) ? client.getAgentStartRunCaller?.() : null;
+        const runtimeRunId = callingRun && 'hostSessionId' in callingRun && callingRun.hostSessionId === sessionId
+          ? callingRun.callingRunId : undefined;
+        return await executionRuns.action(request, readRunTurnContext(options, runtimeRunId));
+      }),
       detachedExecutionRunSend: async (sessionId, request, options) => await runForBoundSession(sessionId, async () =>
         await executionRuns.send({ ...request, sessionId }, readRunTurnContext(options))),
       executionRunStreamStart: async (sessionId, request, options) => await runForBoundSession(sessionId, async () =>

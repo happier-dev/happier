@@ -17,7 +17,7 @@ import { canUseLocalRuntimeAccount, hasOriginalRuntimeAccountAuthorities } from 
 import { resolveHostRequesterAgentExecutionIdentity, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { resolveTokenStartContext } from '../tokenStartContext';
 import { EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, isCrewRowRunActionV1 } from '@happier-dev/protocol/actions/actionIds';
-import { readReviewRunRequestV1, ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
+import { readReviewRunRequestV1, ReviewRoundBindingV1Schema, takeNamedReviewV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { deriveAdmittedDetachedReviewIdV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, isTypedTerminalCommand } from '@happier-dev/protocol/actions/invocationAuthority';
@@ -399,10 +399,13 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     sessionId: string | null, request: object, opts?: ExecutionRunActionTransportOptions) => {
     // Launch provenance belongs to the receiving computer.
     const { launchOrigin: _launchOrigin, ...input } = { launchOrigin: undefined, ...request, sessionId };
-    if (!opts?.runtimeAccountContext || !machineId || machineId === params.machineActionDirectTargetTransport?.machineId
-      || !readReviewRunRequestV1(actionId, input) && !startsSessionRunOnPersonsAccountV1(actionId, input)) return null;
-    const sent = await host.dispatchOriginalAccountMachineAction({ actionId, machineId, input, context: opts.runtimeAccountContext,
-      foreignTargetOnly: 'run_content', ...(opts.signal ? { signal: opts.signal } : {}) });
+    const context = opts?.runtimeAccountContext;
+    const review = readReviewRunRequestV1(actionId, input);
+    const carriesReview = review?.kind === 'follow_up' ? takeNamedReviewV1(actionId, input).reviewDiscussionId : review;
+    if (!context || !machineId || machineId === params.machineActionDirectTargetTransport?.machineId
+      || !carriesReview && !startsSessionRunOnPersonsAccountV1(actionId, input)) return null;
+    const sent = await host.dispatchOriginalAccountMachineAction({ actionId, machineId, input, context,
+      foreignTargetOnly: 'run_content', ...(opts?.signal ? { signal: opts.signal } : {}) });
     if (!sent) return null;
     if (sent.ok) return { result: sent.result };
     const refusal = projectExecutionRunMachineAdmissionFailure(sent);
@@ -437,11 +440,10 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       connectedServices: accounts };
   };
 
-  /** The Review a new round names helps only this device pick the key; an older computer refuses the unknown field. */
+  /** The named Review helps the sending device choose the key. */
   const withoutNamedReview = <T extends Readonly<{ actionId: string; input?: unknown }>>(request: T): T => {
-    if (request.actionId !== REVIEW_NEW_ROUND_ACTION_ID_V1) return request;
-    const { continuedReviewId: _continuedReviewId, ...input } = readRecord(request.input);
-    return { ...request, input };
+    const { input } = takeNamedReviewV1('execution.run.action', request);
+    return input === request ? request : { ...request, input: readRecord(input).input };
   };
 
   const callDetachedExecutionRunRpc = async (

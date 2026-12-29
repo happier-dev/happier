@@ -157,15 +157,14 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
       ? { kind: 'new_round', fresh: newRound.data.fresh || newRound.data.reviewer !== undefined } : { kind: 'follow_up' });
     if (!continuity.ok) return continuity;
     const continueRetained = continuity.continuity === 'continues' && !continuity.savedWork;
-    const retainedStartContext = {
-      ...(run.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: run.requesterWorkAttributionV1 } : {}),
-      ...(run.admittedAccountId !== undefined ? { admittedAccountId: run.admittedAccountId } : {}),
-      ...(run.admittedWithoutAccount ? { admittedWithoutAccount: run.admittedWithoutAccount } : {}),
-      // Follow-up turns consume the live admission of the Run they continue.
-      ...(run.installedReviewCustody ? { installedReviewCustody: run.installedReviewCustody } : {}),
-      ...(run.requesterReviewPorts ? { requesterReviewPorts: run.requesterReviewPorts } : {}),
-      ...(run.roleId ? { roleId: run.roleId } : {}),
+    const reviewCustody = {
+      requesterWorkAttributionV1: run.requesterWorkAttributionV1,
+      admittedAccountId: run.admittedAccountId,
+      admittedWithoutAccount: run.admittedWithoutAccount,
+      installedReviewCustody: run.installedReviewCustody,
+      ...args.reviewRoundCustody,
     };
+    const retainedStartContext = { ...reviewCustody, ...(run.roleId ? { roleId: run.roleId } : {}) };
 
     if (newRound?.success) {
       const { reviewer } = newRound.data;
@@ -195,7 +194,7 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
       const changedInput = reviewer && { ...changeReviewReviewersV1(ReviewStartInputSchema.parse(run.intentInput),
         { [reviewReviewerIdForSelectionV1(0)]: reviewer }),
         engineId: reviewer.engineId, engines: { [reviewer.engineId]: reviewer.options ?? {} } };
-      const round = { ...run, ...(changedInput ? { intentInput: changedInput } : {}), requesterReviewPorts: undefined, ...args.reviewRoundCustody };
+      const round = { ...run, ...(changedInput ? { intentInput: changedInput } : {}), requesterReviewPorts: undefined, ...reviewCustody };
       let preparedReview: Awaited<ReturnType<ReviewRunCommentService['prepareNewRound']>>;
       try { preparedReview = await args.reviewComments.prepareNewRound(round, args.reviewRoundCapture, newRound.data.scope); }
       catch (error) {
@@ -215,11 +214,6 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
           reviewFindings: newRound.data.fresh ? null : readRetainedReviewFindings(run),
         };
         started = await args.startRun({ ...retainedStart, ...retainedStartContext,
-          requesterWorkAttributionV1: round.requesterWorkAttributionV1,
-          admittedAccountId: round.admittedAccountId,
-          admittedWithoutAccount: round.admittedWithoutAccount,
-          installedReviewCustody: round.installedReviewCustody,
-          requesterReviewPorts: round.requesterReviewPorts,
           sessionId: run.sessionId, intent: 'review', backendTarget: run.backendTarget,
           ...changedSelection,
           ...(reviewer?.profileId ? { profileId: reviewer.profileId, profileSourceCustody: reviewer.profileSourceCustody } : {}),

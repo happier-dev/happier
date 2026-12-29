@@ -6,6 +6,7 @@ import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executo
 import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
 
 import { readReviewRunActionPayload } from '@happier-dev/protocol/actions/executor/executionRuns';
+import { REVIEW_FOLLOW_UP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ReviewFollowUpFailureCodeSchema } from '@happier-dev/protocol/execution/runs/index';
 import { isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { ReviewFindingsV2 } from '@happier-dev/protocol/messages/structured/reviewFindingsV2';
@@ -392,6 +393,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         runId: string;
         findingIds: readonly string[];
         messageMarkdown: string;
+        continuedReviewId?: string;
         threadId?: string;
         replyToQuestionId?: string;
     }>): Promise<Readonly<{ run: AnsweringRun | null }> | null> => {
@@ -401,9 +403,10 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             const result = await followUpExecution.execute('execution.run.action', {
                 sessionId: params.sessionId,
                 runId: params.runId,
-                actionId: 'review.follow_up',
+                actionId: REVIEW_FOLLOW_UP_ACTION_ID_V1,
                 input: {
                     findingIds: [...params.findingIds],
+                    ...(params.continuedReviewId ? { continuedReviewId: params.continuedReviewId } : {}),
                     ...(params.threadId ? { threadId: params.threadId } : {}),
                     ...(params.replyToQuestionId ? { replyToQuestionId: params.replyToQuestionId } : {}),
                     messageMarkdown: params.messageMarkdown,
@@ -453,7 +456,10 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         // One thread per finding and reviewer: a merged row asks each reviewer in its own thread.
         const sent = await sendToEach(sources.map((source) => {
             const threadId = source.member.threadsByFindingId[source.finding.id]?.at(-1)?.threadId;
-            return { sessionId: source.member.sessionId, machineId: source.member.machineId, runId: source.member.runId, findingIds: [source.finding.id], messageMarkdown, ...(threadId ? { threadId } : {}) };
+            const continuedReviewId = rootById.get(rowId)?.reviewId ?? source.finding.comment?.reviewId;
+            return { sessionId: source.member.sessionId, machineId: source.member.machineId, runId: source.member.runId,
+                findingIds: [source.finding.id], messageMarkdown, ...(threadId ? { threadId } : {}),
+                ...(continuedReviewId ? { continuedReviewId } : {}) };
         }));
         if (!sent) return false;
         const root = rootById.get(rowId);

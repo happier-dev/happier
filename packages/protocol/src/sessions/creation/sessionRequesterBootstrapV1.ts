@@ -639,7 +639,10 @@ z.refine(({ authorization: { binding }, workflowReplaySourceKey, workflowRunBirt
 z.refine(({ authorization: { binding }, purpose, runSignIns, reviewRunKey, reviewRoles }) => {
   const selected = runSignIns?.teamConnectedAccount;
   const allowsGuestSignIns = purpose.kind === 'external_action' && startsEncryptedForeignRunV1(binding);
-  if (reviewRunKey && !allowsGuestSignIns) return false;
+  const allowsReviewContinuationKey = purpose.kind === 'external_action' && binding.actionId === 'execution.run.action'
+    && binding.target.kind === 'machine' && binding.accountEncryptionMode === 'e2ee' && binding.accountId !== binding.custodianAccountId
+    && !binding.restrictedTarget;
+  if (reviewRunKey && !allowsGuestSignIns && !allowsReviewContinuationKey) return false;
   if (reviewRoles && (!allowsGuestSignIns || !reviewRunKey || !runSignIns || binding.restrictedTarget
     || binding.actionId !== REVIEW_NEW_ROUND_ACTION_ID_V1 || !admitsScopedReviewRunnerV1(binding, reviewRoles))) return false;
   if (purpose.kind === 'external_action' && binding.requesterRunTeamCredential) {

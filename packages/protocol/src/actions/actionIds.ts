@@ -210,6 +210,7 @@ export function isReviewTriageRunActionV1(actionId: string, runActionId: unknown
   return actionId === 'execution.run.action' && runActionId === 'review.triage';
 }
 export const REVIEW_NEW_ROUND_ACTION_ID_V1 = 'review.new_round' as const;
+export const REVIEW_FOLLOW_UP_ACTION_ID_V1 = 'review.follow_up' as const;
 /** Initial Review roots that start a native Review or decode a saved result. */
 export function isReviewInitialRunActionIdV1(actionId: string): boolean {
   return actionId === REVIEW_START_ACTION_ID_V1 || actionId === REVIEW_IMPORT_ACTION_ID_V1;
@@ -234,7 +235,7 @@ export function isReviewRecordWriteActionIdV1(actionId: string): actionId is typ
 }
 /** Both actions admit a child reviewer Run from a retained occurrence. */
 export function isReviewRunStartActionIdV1(actionId: string): boolean {
-  return actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 || actionId === 'review.follow_up';
+  return actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 || actionId === REVIEW_FOLLOW_UP_ACTION_ID_V1;
 }
 /** Narration of retained Review Runs. Attached targets use the Session's raw Run Action. */
 export function isReviewNarrationActionIdV1(actionId: string): actionId is 'review.walkthrough' | 'review.explain_findings' {

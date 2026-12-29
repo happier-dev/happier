@@ -1,4 +1,4 @@
-import { EXECUTION_RUN_START_ACTION_ID_V1, isReviewNewRoundRunActionV1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_COMMENT_SET_DISPOSITION_ACTION_ID_V1, REVIEW_COMMENT_TRANSITION_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { EXECUTION_RUN_START_ACTION_ID_V1, isReviewNewRoundRunActionV1, REVIEW_FOLLOW_UP_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_COMMENT_SET_DISPOSITION_ACTION_ID_V1, REVIEW_COMMENT_TRANSITION_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { isReviewCommentSuggestionDispositionV1 } from './comments/v1.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -10,27 +10,35 @@ export type ReviewRoundBindingV1 = z.infer<typeof ReviewRoundBindingV1Schema>;
 export const ReviewRoundBindingV1ProtocolSchema = projectZodProtocolSchema(ReviewRoundBindingV1Schema);
 
 /**
- * A Run request that writes to a Discussion: a Review's start names it, a new round names only its Run, whose own
- * record on the computer knows the Discussion. It is signed as `review.new_round` and reaches the Run as a Run action;
- * a new round of a Workflow names neither a Session nor a detached target. Null for every other request.
+ * A Run request that can write to a Discussion. A Review start names the Discussion. A later round or
+ * follow-up names the Run, whose record on the computer identifies the Discussion.
  */
 export function readReviewRunRequestV1(actionId: string, input: unknown): Readonly<
-  { kind: 'start'; discussionId: string | null } | { kind: 'new_round'; runId: string | null }> | null {
+  { kind: 'start'; discussionId: string | null } | { kind: 'new_round' | 'follow_up'; runId: string | null }> | null {
   const request = readRecord(input);
   if (isReviewNewRoundRunActionV1(actionId, request.actionId)
     || actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 && ('sessionId' in request || 'target' in request)) {
     return { kind: 'new_round', runId: typeof request.runId === 'string' ? request.runId : null };
+  }
+  if (actionId === 'execution.run.action' && request.actionId === REVIEW_FOLLOW_UP_ACTION_ID_V1) {
+    return { kind: 'follow_up', runId: typeof request.runId === 'string' ? request.runId : null };
   }
   if (actionId !== EXECUTION_RUN_START_ACTION_ID_V1 || request.intent !== 'review') return null;
   const round = ReviewRoundBindingV1Schema.safeParse(readRecord(request.intentInput).reviewRound);
   return { kind: 'start', discussionId: round.success ? round.data.reviewId : null };
 }
 
-/** The Review a native new round names helps only the sending device pick its key; an older computer refuses the unknown field. */
+/** The Review named by the sender selects its key and is left out of the Run input. */
 export function takeNamedReviewV1(actionId: string, input: unknown): Readonly<{ input: unknown; reviewDiscussionId?: string }> {
-  if (readReviewRunRequestV1(actionId, input)?.kind !== 'new_round' || actionId !== REVIEW_NEW_ROUND_ACTION_ID_V1) return { input };
-  const { continuedReviewId, ...request } = readRecord(input);
-  return { input: request, ...(typeof continuedReviewId === 'string' && continuedReviewId ? { reviewDiscussionId: continuedReviewId } : {}) };
+  const kind = readReviewRunRequestV1(actionId, input)?.kind;
+  if (kind !== 'follow_up' && kind !== 'new_round') return { input };
+  const request = readRecord(input);
+  const nativeRound = actionId === REVIEW_NEW_ROUND_ACTION_ID_V1;
+  const operand = nativeRound ? request : readRecord(request.input);
+  if (!Object.hasOwn(operand, 'continuedReviewId')) return { input };
+  const { continuedReviewId, ...runInput } = operand;
+  return { input: nativeRound ? runInput : { ...request, input: runInput },
+    ...(typeof continuedReviewId === 'string' && continuedReviewId ? { reviewDiscussionId: continuedReviewId } : {}) };
 }
 
 /** Host-admitted authority for a verification leaf's Review suggestions. */

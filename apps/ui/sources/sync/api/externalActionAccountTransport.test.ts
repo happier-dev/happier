@@ -2745,6 +2745,7 @@ describe('captured Account Action response decoding', () => {
         { name: 'a Review start', request: 'start' },
         { name: 'a detached Review with a secret Preset', request: 'detached' },
         { name: 'a new round', request: 'round' },
+        { name: 'a fresh follow-up attached to the guest’s Session', request: 'follow_up' },
         { name: 'a Review start whose key copy was not made for Reviews', request: 'start', keyPurpose: 'artifact', refused: 'review_record_unavailable' },
         { name: 'a Review start the Home signed without an installation', request: 'start', sealed: false, refused: 'admission_unavailable' },
         { name: 'a Review start sealed to another installation', request: 'start', installation: 'another-installation', refused: 'admission_unavailable' },
@@ -2773,7 +2774,8 @@ describe('captured Account Action response decoding', () => {
         const opened = 'discussion' in scenario ? scenario.discussion : { dataKey: discussionKey, dataEncryptionKey,
             artifact: { rawHeader: 'header' in scenario ? scenario.header : { kind: 'review.v1', v: 1, reviewId: discussionId, title: 'Review' } } };
         const openDiscussion = vi.spyOn(captured, 'openArtifactForCarriedAsk').mockResolvedValue(opened as never);
-        const actionId = scenario.request === 'round' ? 'review.new_round' : 'execution.run.start';
+        const followUp = scenario.request === 'follow_up';
+        const actionId = scenario.request === 'round' ? 'review.new_round' : followUp ? 'execution.run.action' : 'execution.run.start';
         const detached = scenario.request === 'detached';
         const detachedProfile = 'detached-preset';
         const detachedValue = 'fixture-detached-token';
@@ -2797,6 +2799,8 @@ describe('captured Account Action response decoding', () => {
             } });
         }
         const input = scenario.request === 'round' ? { sessionId: 'session-1', runId: 'run-1' }
+            : followUp ? { sessionId: 'session-1', runId: 'run-1', actionId: 'review.follow_up',
+                input: { findingIds: ['finding-1'], messageMarkdown: 'How does this fail?' } }
             : { ...(detached ? { launchProfileId: detachedProfile } : { sessionId: 'session-1' }), intent: 'review', instructions: 'Check this',
                 connectedServices: { v: 2, bindingsByServiceId: {} },
                 backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
@@ -2810,7 +2814,7 @@ describe('captured Account Action response decoding', () => {
             const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             return { body: { v: 1, token: 'home-review-proof',
                 installationRecipient: installationRecipientAnswerFixture(installation, installationId), binding: { ...root, machineId, installationId, admittedMachineRole: 'use', accountEncryptionMode: 'e2ee',
-                    custodianAccountId: custodian.accountId, ...(sealed ? { fullRequesterStart: true } : {}),
+                    custodianAccountId: custodian.accountId, ...(sealed && !followUp ? { fullRequesterStart: true } : {}),
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
                     ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}) },
                 ...(sealed ? { installationRecipient: { ...installationRecipientAnswerFixture(installation, installationId), accessClass: 'full',
@@ -2824,7 +2828,7 @@ describe('captured Account Action response decoding', () => {
         } });
 
         const dispatched = await executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee',
-            binding: root, input, authority: 'present_user', ...(scenario.request === 'round' ? { reviewDiscussionId: discussionId } : {}),
+            binding: root, input, authority: 'present_user', ...(scenario.request === 'round' || followUp ? { reviewDiscussionId: discussionId } : {}),
             machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installation.publicKey, custodian },
         });
 
@@ -2839,6 +2843,7 @@ describe('captured Account Action response decoding', () => {
             installationXWing: installationXWingFixture(installation.secretKey), purpose: { kind: 'external_action' as const }, includeInvocation: true as const };
         const box = openExternalActionRequesterAccountContextV1(address);
         expect(box?.reviewRunKey).toEqual({ discussionId, reviewDataKey: encodeBase64(discussionKey), dataEncryptionKey });
+        if (followUp) expect(box?.runSignIns).toBeUndefined();
         if (detached) {
             const environments = box?.runSignIns?.startEnvironments;
             const carriedStart = Array.isArray(environments) ? environments[0] : undefined;

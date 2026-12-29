@@ -1387,7 +1387,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const codecMaterial = prepareManagedControllerCodec
         ? resent?.requestKey ?? { type: 'dataKey' as const, machineKey: getRandomBytes(32) } : undefined;
     // The other computer writes this Review into the person's Discussion, so its key goes along, and no Account key.
-    const reviewRun = foreignGuest && custody.accountMode === 'e2ee' ? readReviewRunRequestV1(binding.actionId, input) : null;
+    const reviewRequest = foreignGuest && custody.accountMode === 'e2ee' ? readReviewRunRequestV1(binding.actionId, input) : null;
+    const reviewRun = reviewRequest?.kind === 'follow_up' && !params.reviewDiscussionId ? null : reviewRequest;
     const reviewDiscussionId = reviewRun?.kind === 'start' ? reviewRun.discussionId : params.reviewDiscussionId;
     if (reviewRun && !reviewDiscussionId) return failure('review_record_unavailable');
     const selection = params.invocation?.selectedActionInput;
@@ -1831,7 +1832,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             || params.movesSession?.handoff && root.sealsRequesterSignIn
             || (plainRecapMove || plainScopedReview) && root.restrictedTarget !== true
             || Boolean(root.restrictedReviewStartCodec) !== encryptedReviewStart
-            || (reviewRun !== null || !scopedDetachedRun && (resumeReceipt
+            || (reviewRun !== null && reviewRun.kind !== 'follow_up' || !scopedDetachedRun && (resumeReceipt
                 || foreignGuest && custody.accountMode === 'e2ee' && startsSessionRunOnPersonsAccountV1(binding.actionId, input)))
                 && !startsEncryptedForeignRunV1(root)
             || encryptedRestrictedSpawn && !sameStrictJsonValue(root.restrictedSpawnBeforeActionSelection, params.restrictedSpawnBeforeActionSelection)) {
@@ -1907,6 +1908,16 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], teamConnectedAccount: { selection: runTeamSelection, payload: opened.payload } };
         }
         let startRecipient: InstallationRecipientV1 | undefined;
+        const openReviewKey = async (id: string) => {
+            const discussion = await account.openArtifactForCarriedAsk(id, params.signal);
+            if (!discussion || !isReviewArtifactHeaderV1(discussion.artifact.rawHeader, id)) return null;
+            const key = ReviewRunKeyV1Schema.safeParse({ discussionId: id, reviewDataKey: encodeBase64(discussion.dataKey),
+                dataEncryptionKey: discussion.dataEncryptionKey });
+            if (!key.success || !await (await account.resolveAccountEncryption(params.signal)).encryption?.decryptEncryptionKey(
+                key.data.dataEncryptionKey, { dataKeyPurpose: 'review', workClass: 'interactive' })) return null;
+            account.assertCurrent();
+            return key.data;
+        };
         // This device read its own Account mode; the signed start was already refused if the Home named another one.
         const encryptedForeignRun = foreignGuest && custody.accountMode === 'e2ee' && startsEncryptedForeignRunV1(root);
         const encryptedForeignWorkflow = foreignGuest && custody.accountMode === 'e2ee' && requiresWorkflowRunBirthV1(root);
@@ -1918,17 +1929,6 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             const verified = await verifyRestrictedSpawnSessionRecipientV1({ binding: root, installation: installationRecipient });
             if (!verified) return failure('admission_unavailable');
             startRecipient = await loadInstallationRecipientV1(verified);
-            const openReviewKey = async (id: string) => {
-                const discussion = await account.openArtifactForCarriedAsk(id, params.signal);
-                // The exact Review's own-purpose key is the only one this start may lend.
-                if (!discussion || !isReviewArtifactHeaderV1(discussion.artifact.rawHeader, id)) return null;
-                const key = ReviewRunKeyV1Schema.safeParse({ discussionId: id, reviewDataKey: encodeBase64(discussion.dataKey),
-                    dataEncryptionKey: discussion.dataEncryptionKey });
-                if (!key.success || !await (await account.resolveAccountEncryption(params.signal)).encryption?.decryptEncryptionKey(
-                    key.data.dataEncryptionKey, { dataKeyPurpose: 'review', workClass: 'interactive' })) return null;
-                account.assertCurrent();
-                return key.data;
-            };
             const scopedRunStart = encryptedScopedRun && binding.actionId === EXECUTION_RUN_START_ACTION_ID_V1;
             if (scopedRunStart) {
                 const settled = await attachRequesterPolicy(true);
@@ -2419,6 +2419,11 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             const recipient = foreignGuest || params.invocation || sharedCopySource ? await readRecipient() : undefined;
             if (recipient === null) return failure('content_unavailable');
             try {
+                if (reviewRun?.kind === 'follow_up' && reviewDiscussionId) {
+                    if (!recipient || root.restrictedTarget || wake) return failure('admission_unavailable');
+                    reviewRunKey = await openReviewKey(reviewDiscussionId) ?? undefined;
+                    if (!reviewRunKey) return failure('review_record_unavailable');
+                }
                 // The installation sealer refuses a Home-delivered key that this Account's opened Machine content does not pin.
                 if (recipient) {
                     if (httpHeaderRevisions) {

@@ -1,6 +1,7 @@
 import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { isExecutionRunDraftLaunchOriginV1 } from '@happier-dev/protocol/execution/runs/startRequest';
-import { isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, SIDE_QUESTION_PROMOTE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { isReviewRunStartActionIdV1, REVIEW_FOLLOW_UP_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, SIDE_QUESTION_PROMOTE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { takeNamedReviewV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { bringsPersonSignInToFullMachineV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { describeExecutionRunTransportNextStep, startsSessionRunOnPersonsAccountV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
@@ -358,13 +359,18 @@ export function createUiExecutionRunActionDeps(
                 serverId: opts?.serverId, ...(scope ? { scope } : {}), ...(opts?.signal ? { signal: opts.signal } : {}) }))),
         executionRunAction: (sessionId, original, options) => withRunRequestSignal(options, async opts => {
             const newRound = original.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1;
+            const named = takeNamedReviewV1('execution.run.action', original);
+            const machineId = sessionId !== null && account && resolveExactExecutionRunMachineId(sessionId, opts);
+            const guestFollowUp = original.actionId === REVIEW_FOLLOW_UP_ACTION_ID_V1 && named.reviewDiscussionId
+                && account && machineId && targetsForeignReviewMachine(account, sessionId, opts)
+                && bringsPersonSignInToFullMachineV1({ actionId: 'execution.run.action', input: { ...original, sessionId },
+                    accessClass: resolveMachineForActiveServerFromState(storage.getState(), machineId, account)?.accessClass,
+                    credential: account.credentialAuthorityKind, authority: opts.authority, caller: opts.actionCaller, surface: opts.surface });
             if (original.actionId === SIDE_QUESTION_PROMOTE_ACTION_ID || (sessionId === null && isReviewRunStartActionIdV1(original.actionId))
-                || (newRound && sessionId !== null && await bringsReviewKey(sessionId, opts))) {
+                || guestFollowUp || (newRound && sessionId !== null && await bringsReviewKey(sessionId, opts))) {
                 return await requesterRunAction('execution.run.action', { ...original, sessionId }, opts);
             }
-            // Only the signed road above reads which Review the person pressed.
-            const { continuedReviewId: _continuedReviewId, ...roundInput } = newRound ? readRecord(original.input) : {};
-            const request = newRound ? { ...original, input: roundInput } : original;
+            const request = named.input === original ? original : { ...original, input: readRecord(named.input).input };
             return sessionId === null
                 ? await callDetachedExecutionRunRpc(SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, request, opts)
                 : await inStartedSession(isReviewRunStartActionIdV1(original.actionId) ? sessionId : null, opts,

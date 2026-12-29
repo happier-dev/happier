@@ -2348,6 +2348,7 @@ export function bringsPersonSignInToFullMachineV1(request: Readonly<{
     && (request.credential === 'account' || request.credential === 'terminal') && request.authority === 'present_user'
     && (!request.caller || request.caller.kind === 'host') && (request.surface === 'ui' || request.surface === 'cli')
     && ((request.actionId === SESSION_DELETE_ACTION_ID_V1 && isActionAboutSessionV1(request))
+      || readReviewRunRequestV1(request.actionId, request.input)?.kind === 'follow_up'
       || (isBackgroundRunRequestV1(request.actionId)
         && (readReviewRunRequestV1(request.actionId, request.input) !== null
           || startsSessionRunOnPersonsAccountV1(request.actionId, request.input)

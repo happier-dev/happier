@@ -2201,7 +2201,9 @@ async function prepareOriginalAccountAction(
   const encryptedScopedRun = scopedDetachedRun && mode.mode === 'e2ee';
   const encryptedReview = (foreign || scopedReview) && mode.mode === 'e2ee' && input.actionId === REVIEW_START_ACTION_ID_V1;
   // The other computer writes this Review into the person's Discussion, so its key goes along, and no Account key.
-  const reviewRun = foreign && !workflow && mode.mode === 'e2ee' ? readReviewRunRequestV1(input.actionId, input.input) : null;
+  const reviewRequest = foreign && !workflow ? readReviewRunRequestV1(input.actionId, input.input) : null;
+  const namedFollowUp = reviewRequest?.kind === 'follow_up' && Boolean(continuedDiscussionId);
+  const reviewRun = mode.mode === 'e2ee' && (reviewRequest?.kind !== 'follow_up' || namedFollowUp) ? reviewRequest : null;
   const reviewDiscussionId = reviewRun?.kind === 'start' ? reviewRun.discussionId : continuedDiscussionId;
   const requestedParent = readRecord(input.input).sessionId;
   const requesterRunTeamCredential = foreign && input.actionId === EXECUTION_RUN_START_ACTION_ID_V1
@@ -2214,7 +2216,7 @@ async function prepareOriginalAccountAction(
     && startsSessionRunOnPersonsAccountV1(input.actionId, input.input);
   const resumesRun = foreign && !workflow && input.foreignTargetOnly === 'run_content'
     && isKeptRunContinuationActionIdV1(input.actionId) && readRecord(input.input).resume === true;
-  if (input.foreignTargetOnly === 'run_content' && !scopedDetachedMachineAction && !reviewRun && !bringsAccount
+  if (input.foreignTargetOnly === 'run_content' && !scopedDetachedMachineAction && !reviewRun && !namedFollowUp && !bringsAccount
     && !resumesRun && !requesterRunTeamCredential) return null;
   // Writing into a Review takes this Account's own key; a paired or limited sign-in doesn't hold it.
   if ((encryptedReview || reviewRun) && !hasResourceContentRoot(input.credentials.encryption)) return ACCOUNT_KEY_NOT_HERE;
@@ -2797,7 +2799,7 @@ async function prepareOriginalAccountAction(
     }
     if (Boolean(root.restrictedSessionSpawnCodec) !== encryptedRestrictedSpawn
       || Boolean(root.restrictedReviewStartCodec) !== encryptedReview
-      || (reviewRun !== null || !scopedDetachedRun && (bringsAccount || resumesRun && mode.mode === 'e2ee'))
+      || (reviewRun !== null && reviewRun.kind !== 'follow_up' || !scopedDetachedRun && (bringsAccount || resumesRun && mode.mode === 'e2ee'))
         && !startsEncryptedForeignRunV1(root)
       || !sameStrictJsonValue(root.restrictedSpawnBeforeActionSelection, restrictedSpawnBeforeActionSelection)
       || restrictedSpawn && (!installationRecipient || installationRecipient.installationId !== root.installationId
@@ -2858,6 +2860,9 @@ async function prepareOriginalAccountAction(
       }
     }
     if (reviewRun && reviewDiscussionId) {
+      if (reviewRun.kind === 'follow_up' && !root.restrictedTarget && !signedAuthorization.managedFiniteWake) {
+        startRecipient = await readAuthorizationRecipientV1(minted.authorization) ?? undefined;
+      }
       if (!startRecipient || signedAuthorization.managedFiniteWake) return fail('admission_unavailable', 'dispatch.review_key_recipient');
       try {
         const discussion = await phase('review_discussion_key', () => runWithServerHttpBaseUrl(homeUrl, () =>

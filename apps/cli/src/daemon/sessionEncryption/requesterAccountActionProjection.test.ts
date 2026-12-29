@@ -1947,7 +1947,15 @@ describe('admitted requester Action projection', () => {
     { name: 'a new round whose record names the guest’s other Discussion', actionId: 'review.new_round', input: { sessionId: 'session', runId: 'run-y' }, refused: 'review_key_mismatch' },
     { name: 'a new round of somebody else’s Run', actionId: 'review.new_round', input: { sessionId: 'session', runId: 'run-other' }, refused: 'review_record_unavailable' },
     { name: 'a new round without a record', actionId: 'review.new_round', input: { sessionId: 'session', runId: 'run-gone' }, refused: 'review_record_unavailable' },
-  ] satisfies { name: string; actionId?: 'review.new_round'; input: unknown; keyless?: boolean; refused: string | null }[])('lets an encrypted guest’s Discussion key serve only the Review it was sent for ($name)', async ({ actionId = 'execution.run.start' as const, input, keyless, refused }) => {
+    { name: 'a follow-up to its own finding', actionId: 'execution.run.action',
+      input: { sessionId: 'session', runId: 'run-x', actionId: 'review.follow_up', input: { findingIds: ['finding'], messageMarkdown: 'Why?' } }, refused: null },
+    { name: 'a follow-up carrying a key for another Discussion', actionId: 'execution.run.action',
+      input: { sessionId: 'session', runId: 'run-y', actionId: 'review.follow_up', input: { findingIds: ['finding'], messageMarkdown: 'Why?' } }, refused: 'review_key_mismatch' },
+    { name: 'a follow-up to somebody else’s finding', actionId: 'execution.run.action',
+      input: { sessionId: 'session', runId: 'run-other', actionId: 'review.follow_up', input: { findingIds: ['finding'], messageMarkdown: 'Why?' } }, refused: 'review_record_unavailable' },
+    { name: 'a general follow-up without a key', actionId: 'execution.run.action',
+      input: { sessionId: 'session', runId: 'run-x', actionId: 'review.follow_up', input: { findingIds: [], messageMarkdown: 'Why?' } }, keyless: true, refused: null },
+  ] satisfies { name: string; actionId?: 'review.new_round' | 'execution.run.action'; input: unknown; keyless?: boolean; refused: string | null }[])('lets an encrypted guest’s Discussion key serve only the Review it was sent for ($name)', async ({ actionId = 'execution.run.start' as const, input, keyless, refused }) => {
     const { createArtifactOwnerRecipientFixture } = await import('@/api/artifacts/accountArtifactStore.testkit');
     const { createXWingDraft11Recipient, loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
     const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
@@ -1977,7 +1985,7 @@ describe('admitted requester Action projection', () => {
       accountId: 'bob', custodianAccountId: 'alice', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee',
       serverIdentityId: homeId, machineId: 'machine', installationId: 'installation', actionId, requestId: 'review',
       target: { kind: 'machine', machineId: 'machine' }, requestEnvelopeDigest: 'a'.repeat(43), admittedMachineRole: 'use',
-      fullRequesterStart: true,
+      ...(actionId !== 'execution.run.action' ? { fullRequesterStart: true } : {}),
     } });
     const reviewDataKey = new Uint8Array(32).fill(46);
     const reviewRunKey = { discussionId: 'discussion-x', reviewDataKey: encodeBase64(reviewDataKey), dataEncryptionKey: encodeBase64(

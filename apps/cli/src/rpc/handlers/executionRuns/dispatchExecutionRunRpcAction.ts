@@ -1546,21 +1546,35 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       if (!childContext.ok) return childContext;
       const readNativeOfferedModel = runState && startsReview && sessionId === null
         ? readDetachedRunRequester(childContext.context.externalActionExecutionAuthorization, projectLaunchContext).readNativeOfferedModel : undefined;
-      const roundContext = parsed.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1
+      const reviewContext = startsReview
         ? opts?.runtimeAccountContext as RpcActionExecutorContext | undefined : undefined;
+      const agentStart = startsReview ? childContext.context.agentStartContext : undefined;
+      const callingRunId = sessionId === null ? undefined : reviewContext?.runtimeRunId
+        ?? (agentStart?.caller.kind === 'session' && agentStart.caller.sessionId === sessionId
+          ? agentStart.attachedCallerRunId : undefined);
+      const callingRunRequester = callingRunId && sessionId !== null
+        ? readCallingRunRequester(await params.manager.getForRequest(callingRunId, sessionId, opts?.requesterWorkAttributionV1),
+          reviewContext, params.context.runtimeAccountId) : undefined;
       let reviewRoundCustody: ExecutionRunReviewRoundCustody | undefined;
       let canUseInstalledAccount = false;
-      if (parsed.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1) {
+      if (callingRunRequester) {
+        reviewRoundCustody = {
+          installedReviewCustody: 'refused',
+          requesterWorkAttributionV1: callingRunRequester.requesterWorkAttributionV1,
+          admittedAccountId: callingRunRequester.admittedAccountId,
+          admittedWithoutAccount: callingRunRequester.admittedWithoutAccount,
+        };
+      } else if (startsReview) {
         const requesterReviewPorts = bindRequesterReviewRunPorts({
           held: readRunInvocation(opts?.runtimeAccountContext)?.heldReviewRunKey,
-          authorization: roundContext?.callerInputAuthorization ?? opts?.externalActionExecutionAuthorization
+          authorization: reviewContext?.callerInputAuthorization ?? opts?.externalActionExecutionAuthorization
             ?? projectLaunchContext?.ingress?.callerInputAuthorization,
-          bootstrap: projectLaunchContext?.requester?.bootstrap ?? roundContext?.requesterSessionBootstrap,
+          bootstrap: projectLaunchContext?.requester?.bootstrap ?? reviewContext?.requesterSessionBootstrap,
         });
         canUseInstalledAccount = await canUseLocalRuntimeReviewAccount(
-          roundContext ?? { ...opts, serverId: opts?.serverId ?? params.context.serverId },
+          reviewContext ?? { ...opts, serverId: opts?.serverId ?? params.context.serverId },
           params.context.runtimeAccountId ?? null, params.context.serverId);
-        const ownerReceipt = roundContext?.rpcSessionAuthorization;
+        const ownerReceipt = reviewContext?.rpcSessionAuthorization;
         const retainedRequester = runState?.requesterWorkAttributionV1;
         // Home admits a direct Session owner without exporting a new Machine stamp.
         // This exact Session can continue its saved requester only for its own Account.
@@ -1571,21 +1585,21 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         reviewRoundCustody = {
           requesterReviewPorts,
           installedReviewCustody: canUseInstalledAccount ? undefined : 'refused',
-          requesterWorkAttributionV1: projectRpcRequesterWorkAttribution(roundContext, params.context.serverId)
+          requesterWorkAttributionV1: projectRpcRequesterWorkAttribution(reviewContext, params.context.serverId)
             ?? opts?.requesterWorkAttributionV1 ?? sessionOwnerRequester,
-          ...readRunAdmission(sessionId, roundContext, opts?.externalActionExecutionAuthorization),
+          ...readRunAdmission(sessionId, reviewContext, opts?.externalActionExecutionAuthorization),
         };
       }
-      const reviewRoundCapture = roundContext ? {
+      const reviewRoundCapture = parsed.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 && reviewContext && !callingRunRequester ? {
         signal: opts?.signal,
         // A signed request reads with its own Account executor. An unsigned one reads with this
         // Session's Account only when the round was admitted to that sign-in above.
         readPullRequestComparisonPage: createPullRequestComparisonPageReader(async (action, input) => {
-          const ownExecutor = canUseInstalledAccount && !roundContext.externalActionExecutionAuthorization
+          const ownExecutor = canUseInstalledAccount && !reviewContext.externalActionExecutionAuthorization
             ? await params.context.resolveOwnAccountActionExecutor?.(opts?.signal) ?? undefined : undefined;
           // The admission above consumed the Session owner's receipt; the read is the Account's own call.
-          const { rpcSessionAuthorization: _ownerReceipt, ...ownContext } = roundContext;
-          const result = await executeScmSourceReadForRequester(ownExecutor, action, input, ownExecutor ? ownContext : roundContext);
+          const { rpcSessionAuthorization: _ownerReceipt, ...ownContext } = reviewContext;
+          const result = await executeScmSourceReadForRequester(ownExecutor, action, input, ownExecutor ? ownContext : reviewContext);
           if (!result.ok) throw createActionExecuteFailureError(result);
           return result.result;
         }),

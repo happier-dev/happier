@@ -35,6 +35,11 @@ import type { ExecutionRunController } from '@/agent/executionRuns/controllers/t
 import { createTestExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/testkit/runtime';
 import { createEmptyActionAutomationPort } from '@/testkit/actionTransportDeps';
 import { ExecutionRunTransportErrorCodeSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { createHappierMcpToolExecutor } from '@/mcp/createHappierMcpServer';
+import type { HappyMcpSessionClient } from '@/mcp/startHappyServer';
+import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import * as daemonAuthority from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
+import { registerExecutionRunActionRpcHandlers } from './actionRpcRegistration';
 
 import {
   createExecutionRunRpcActionDeps,
@@ -974,6 +979,79 @@ describe('createExecutionRunRpcActionExecutor', () => {
     expect(applyAction).not.toHaveBeenCalled();
     // The Run being repeated has no model of its own here: the choice alone decides.
     await expect(start('granted-model')).resolves.toMatchObject({ ok: true });
+  });
+
+  it.each([
+    { actionId: 'review.follow_up', input: { findingIds: ['finding_1'], messageMarkdown: 'Please explain.' } },
+    { actionId: 'review.new_round', input: {} },
+  ])('admits $actionId for the calling Run’s guest or the person who asked', async ({ actionId, input }) => {
+    const guest = { accountId: 'guest', serverId: 'home', machineId: 'machine_1', installationId: 'installation_1' };
+    const target = createExecutionRunBridgeWithRun().get('run_1')!;
+    const applyAction = vi.fn<ExecutionRunHostBridgeContract['applyAction']>(async () => ({
+      ok: true, result: { runId: 'child', callId: 'child-call', sidechainId: 'child-sidechain',
+        ...(actionId === 'review.new_round' ? { reviewRound: { reviewId: 'review_1', roundOrdinal: 2 } } : {}) },
+    }));
+    const executor = createExecutionRunRpcActionExecutor({
+      manager: createExecutionRunBridgeWithRun({ applyAction, get: runId => {
+        if (runId === target.runId) return { ...target, intent: 'review', admittedAccountId: 'owner' };
+        return runId === 'calling-run' ? { ...target, runId, admittedAccountId: guest.accountId,
+          requesterWorkAttributionV1: guest, installedReviewCustody: 'refused' } : null;
+      } }),
+      context: { sessionId: 'sess_1', cwd: '/workspace', serverId: 'home', runtimeAccountId: 'owner' },
+      policy: resolveExecutionRunPolicy(),
+      isExecutionRunsEnabled: () => true,
+    });
+    const sessionId = 'sess_1';
+    const daemonPolicy = vi.spyOn(daemonAuthority, 'readCurrentRunnerAgentStartPolicyV1')
+      .mockResolvedValue(accountSettingsParse({}));
+    onTestFinished(() => daemonPolicy.mockRestore());
+    const sessionClient = createMutableApiSessionClientFixture({
+      sessionId, metadataPermissionMode: 'yolo', serverBinding: { serverId: 'home', serverUrl: 'http://home.example' },
+    });
+    const session: HappyMcpSessionClient = sessionClient;
+    registerExecutionRunActionRpcHandlers(sessionClient.rpcHandlerManager, {
+      executor, defaultSessionId: sessionId, serverId: 'home', runtimeAccountId: 'owner',
+    });
+    session.getAgentStartRunCaller = () => ({ hostSessionId: sessionId, callingRunId: 'calling-run', callingRunDepth: 0 });
+    let requester: { serverId: string; accountId: string } | null = null;
+    session.getActiveTurnAdmissionWitness = () => ({
+      turnId: 'turn-2', inputId: 'input-2', userMessageSeq: 2, userMessageSeqs: [2],
+      callerPermissionMode: 'yolo',
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
+      actionRequestAttributionV1: { requestRef: 'turn-2', requester, persona: { serverId: 'home', sessionId }, origin: null },
+      agentStartCaller: CURRENT_SESSION_AGENT_START_CONTEXT.caller,
+    });
+    const tools = createHappierMcpToolExecutor(session, {
+      authorityScope: 'session', sessionCredentials: { token: 'session-only-fixture', encryption: null },
+      actionsSettingsProvider: createActionSettingsProvider({ allowEnvironmentOverride: false,
+        accountSettings: accountSettingsParse({ actionsSettingsV1: { v: 1, actions: {},
+          approvalWaivedSurfaces: { 'execution.run.action': ['agent'], 'review.new_round': ['agent'] },
+        } }),
+      }),
+    });
+    const request = { sessionId, runId: target.runId, actionId, input };
+    const ask = async () => {
+      if (actionId === 'review.follow_up') {
+        return await tools.executeTool({ toolName: 'action_execute', args: { actionId: 'execution.run.action', input: request } });
+      }
+      // The public nested New round is projected to the semantic Review action.
+      // At Run dispatch, exercise its admitted child using the same private caller context.
+      const { actionRequestAttributionV1, causalPermissionAuthority, callerPermissionMode } = session.getActiveTurnAdmissionWitness!()!;
+      return await executor.execute('execution.run.action', request, {
+        ...APPROVED_INTERNAL_RUNTIME_ACTION_CONTEXT, runtimeAccountId: 'owner', runtimeRunId: 'calling-run',
+        actionCaller: CURRENT_SESSION_AGENT_START_CONTEXT.caller,
+        actionRequestAttributionV1, causalPermissionAuthority, callerPermissionMode,
+      });
+    };
+    const agentResult = await ask();
+    requester = { serverId: 'home', accountId: 'owner' };
+    const ownerResult = await ask();
+    expect(agentResult, JSON.stringify(agentResult)).toMatchObject({ ok: true });
+    expect(ownerResult, JSON.stringify(ownerResult)).toMatchObject({ ok: true });
+    expect(applyAction.mock.calls.map(([, , options]) => options?.reviewRoundCustody)).toEqual([
+      expect.objectContaining({ admittedAccountId: 'guest', requesterWorkAttributionV1: guest, installedReviewCustody: 'refused' }),
+      expect.objectContaining({ admittedAccountId: 'owner', installedReviewCustody: undefined }),
+    ]);
   });
 
   it('keeps Home-qualified Discussion provenance without treating it as Session authority', async () => {
