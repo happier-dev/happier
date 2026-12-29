@@ -404,7 +404,7 @@ export async function handlePluginCommandCliCommand(
       ? {
         ok: false,
         code: attempt.result.errorCode,
-        message: attempt.result.error,
+        message: attempt.result.error ?? attempt.result.errorCode,
         qualifiedCommandId: invocation.qualifiedCommandId,
         qualifiedActionId: invocation.qualifiedActionId,
       }

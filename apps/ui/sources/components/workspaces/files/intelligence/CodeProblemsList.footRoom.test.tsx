@@ -21,7 +21,7 @@ async function bottomRoom(covered: number, state: 'ask' | 'asked' | 'list') {
         progress={null}
         onOpen={() => {}}
         onCheck={() => {}}
-        ask={state === 'list' ? undefined : { label: 'Ask', busy: false, onPress: () => {} }}
+        ask={state === 'list' ? null : { label: 'Ask', busy: false, onPress: () => {} }}
         asked={state === 'asked'}
       />
     </SessionCockpitBottomChromeHeightContext.Provider>,

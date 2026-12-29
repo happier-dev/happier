@@ -1,4 +1,5 @@
 import { act } from 'react-test-renderer';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 
@@ -549,7 +550,7 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
     await waitForHomeGovernance(() => expect(comparisonText()).toContain('Original pricing icon'));
 
     const refreshed = { ...listing, versions: listing.versions.map(version => ({ ...version, changelog: 'Refreshed version note' })) };
-    const response = Promise.withResolvers<void>();
+    const response = createDeferred<void>();
     harness.answer(home, `GET ${REPORT_LISTING_PATH}`, { respondAfter: response.promise, body: { reports: [], listing: refreshed } });
     const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
     const previousReads = harness.requestsFor(REPORT_LISTING_PATH).length;

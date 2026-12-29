@@ -1181,7 +1181,7 @@ describe('editor workflow composer', () => {
                 source: { kind: 'inline', definition: { blocks: [{ id: 'review', document: { text: 'Unsaved changes' } }] } },
             });
             await waitForHomeGovernance(() => expect(body().props.testRunId).toBe(startRequests()[0]?.runId));
-            expect(body().props.draftStore.get().blocks[0].document.text).toBe('Unsaved changes');
+            expect(body().props.draftStore.get().blocks[0]).toMatchObject({ document: { text: 'Unsaved changes' } });
             expect(router.push).not.toHaveBeenCalled();
         } finally {
             await screen.unmount();

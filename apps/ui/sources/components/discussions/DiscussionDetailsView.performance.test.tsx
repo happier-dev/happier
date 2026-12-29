@@ -3152,7 +3152,7 @@ it.each([
     const run = createWorkflowRunSummaryFixture({ id: 'workflow-question', ownerAccountId: 'alice', origin: {
         kind: 'direct', discussion: { discussion, messageId: committed!.id, throughSeq: committed!.seq },
     } });
-    await act(async () => body.onStarted({ admission: 'created', run }, serverId));
+    await act(async () => body.onStarted({ admission: 'created', run }, serverId, createWorkflowDefinitionFixture()));
     expect(paneRef.current!.scopeState?.details.tabs).toEqual([expect.objectContaining({
         resource: { kind: 'workflowRunPeek', serverId, runId: run.id } })]);
     const windowId = workflowRunListWindowStoreKey(discussionWorkflowRunListFilterId(discussion.discussionId), accountLifetime.scope);
