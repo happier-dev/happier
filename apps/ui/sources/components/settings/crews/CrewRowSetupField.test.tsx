@@ -447,6 +447,35 @@ it('offers a crew only where the row can lead it', async () => {
     }
 });
 
+it('chooses a row\u2019s setup in the shared picker: search, a chip for each kind, and Add an agent', async () => {
+    const saved = ['Careful builder', 'Quick fix'].map(name => ProfileRowV1Schema.parse({ id: name, revision: 1, content: { t: 'plain', v: {
+        v: 1, id: name, definition: { kind: 'inline', profile: LaunchProfileV2Schema.parse({ v: 3, id: name, name, createdAt: 0, updatedAt: 0 }) },
+        enabled: true, promptStack: [], skillSeeds: [], secretBindings: {},
+    } } }));
+    const f = await openCrew({ saved });
+    await f.openRow('build');
+    await f.press('crew.row.build.setup.trigger');
+    const preset = (name: string) => `crew.row.build.setup:preset:${name}`;
+    await vi.waitFor(() => expect(f.find(preset('Quick fix'))).toBeTruthy());
+    await vi.waitFor(() => expect(f.find('crew.row.build.setup:crew:website')).toBeTruthy());
+
+    await f.press('contextual-start-who-filter:crew');
+    expect(f.find('crew.row.build.setup:crew:website')).toBeTruthy();
+    expect(f.find(preset('Quick fix'))).toBeFalsy();
+    await f.press('contextual-start-who-filter:all');
+
+    await f.type('contextual-start-who:header:input', 'careful');
+    await vi.waitFor(() => expect(f.find(preset('Quick fix'))).toBeFalsy());
+    await f.press(preset('Careful builder'));
+    await vi.waitFor(() => expect(f.row('build')?.setup).toMatchObject({ kind: 'preset', presetName: 'Careful builder' }));
+    expect(f.find('contextual-start-composer')).toBeFalsy();
+
+    await f.press('crew.row.build.setup.trigger');
+    await f.press('crew.row.build.setup.custom.open');
+    expect(f.find('contextual-start-composer')).toBeFalsy();
+    expect(f.find('crew.row.build.setup.custom')).toBeTruthy();
+});
+
 it('keeps the crew readable, says it is offline, and takes edits again when the Home is back', async () => {
     const f = await openCrew();
     await f.openRow('build');

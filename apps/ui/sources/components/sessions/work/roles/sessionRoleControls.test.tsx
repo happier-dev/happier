@@ -724,9 +724,9 @@ describe('Session Role and notes controls', () => {
         onTestFinished(restore);
         const screen = await renderScreen(<SessionCrewRowSheet hasChildren={hasChildren} sessionId="worker" scope={scope} as="session"
             row={row} usedRoleIds={[]} onClose={() => {}} setChrome={() => {}} />);
-        const getSetup = () => declared(screen, 'crew.row.research.setup', 'items')!;
-        await act(async () => { getSetup().props.onOpenChange(true); });
-        const crewOffered = () => getSetup().props.items.some((item: { title: string }) => item.title === crew.name);
+        await screen.pressByTestIdAsync('crew.row.research.setup.trigger');
+        await vi.waitFor(() => expect(screen.findByTestId('crew.row.research.setup:own')).toBeTruthy());
+        const crewOffered = () => Boolean(screen.findByTestId('crew.row.research.setup:crew:delivery'));
         if (!hasChildren) await vi.waitFor(() => expect(crewOffered()).toBe(true));
         else {
             expect(crewOffered()).toBe(false);

@@ -126,8 +126,11 @@ export function useContextualStartParticipantSourceFromDiscovery(input: Contextu
 }
 
 export type ContextualStartAdmissibleSet = Readonly<{
-    /** `engine`: review engines a Reviews start offers beside agents (Reviews lab start-who). */
-    who: readonly ('role' | 'preset' | 'newAgent' | 'session' | 'bot' | 'person' | 'engine')[];
+    /**
+     * `engine`: review engines a Reviews start offers beside agents (Reviews lab start-who). `own` and `crew`: a Crew
+     * row's own setup and the Crews it can lead; a slot for one agent offers neither.
+     */
+    who: readonly ('own' | 'role' | 'preset' | 'crew' | 'newAgent' | 'session' | 'bot' | 'person' | 'engine')[];
     machine: 'select' | 'fixed';
     folder: 'select' | 'fixed';
 }>;
@@ -139,6 +142,8 @@ export type ContextualStartSource = Readonly<{
     loading?: boolean;
     sections: readonly Readonly<{ category: ContextualStartAdmissibleSet['who'][number]; section: SelectionListSectionDescriptor }>[];
     selectedIds: ReadonlySet<string>;
+    /** Add an agent of a host without participants: it opens the host's own Custom agent editor. */
+    addAgent?: Readonly<{ testID: string; open: () => void }>;
     participants?: Readonly<{ input: ContextualStartComposerInput; who: ReturnType<typeof useExecutableParticipantSections> }>;
     search?: Readonly<{ value: string; onChange: (value: string) => void }>;
     question?: Readonly<{ value: string; onChange: (value: string) => void }>;
@@ -218,7 +223,7 @@ const isReadyPick = (option: SelectionListOption & WhoChoiceFacts) => option.pic
 
 /** One row's kind in words, where the short list mixes kinds without their headings (lab T3-A). */
 const WHO_KIND_LABEL_KEYS = {
-    role: 'artifacts.teamReferences.kinds.role', preset: 'artifacts.teamReferences.kinds.preset',
+    role: 'artifacts.teamReferences.kinds.role', preset: 'artifacts.teamReferences.kinds.preset', crew: 'crews.crew',
     session: 'session.collaboration.discussion.participants.session', bot: 'sessionsList.conditionBot',
 } as const;
 
@@ -245,14 +250,14 @@ export function firstReadyWhoOption(source: Pick<ContextualStartSource, 'section
  * Under All the list is sectioned by kind, each under its owner's heading, in this order and only when it has choices
  * (owner ruling F17 2026-12-20: Roles, Presets, Sessions, Bots, People, Engines). A kind's chip shows it without one.
  */
-const WHO_SECTION_ORDER = ['role', 'preset', 'newAgent', 'session', 'bot', 'person', 'engine'] as const;
+const WHO_SECTION_ORDER = ['own', 'role', 'preset', 'crew', 'newAgent', 'session', 'bot', 'person', 'engine'] as const;
 
 /**
- * The list's own rows: Show all, Add an agent, and a Session list's state line ("Loading sessions…", More). They stay
+ * The list's own rows: Show all, Add an agent, and a Session or Crew list's state line ("Loading sessions…", More). They stay
  * rows under the tiles, in one section of their own; a choice that only opens its fix stays a tile.
  */
 const isWhoCommand = (option: SelectionListOption) => option.id.startsWith('who:');
-const isWhoState = (option: SelectionListOption) => option.id.startsWith('sessions:');
+const isWhoState = (option: SelectionListOption) => option.id.startsWith('sessions:') || option.id.startsWith('crews:');
 const isWhoListRow = (option: SelectionListOption) => isWhoCommand(option) || isWhoState(option);
 
 /** A section's own state rows (More, Loading sessions…) stay right under its tiles; Show all and Add an agent end the list. */
@@ -284,12 +289,13 @@ export function presentWhoSectionsAsTiles(sections: readonly SelectionListSectio
  * The Who list's filter chips (lab presets-crews-final pcWho: All · Roles · Presets · Sessions · Bots · People ·
  * Engines, each only where the host offers it). A one-off agent has no chip: it is made with Add an agent, not found.
  */
-type WhoFilter = 'all' | 'role' | 'preset' | 'session' | 'bot' | 'person' | 'engine';
-const WHO_FILTER_KINDS = ['role', 'preset', 'session', 'bot', 'person', 'engine'] as const;
+type WhoFilter = 'all' | 'role' | 'preset' | 'crew' | 'session' | 'bot' | 'person' | 'engine';
+const WHO_FILTER_KINDS = ['role', 'preset', 'crew', 'session', 'bot', 'person', 'engine'] as const;
 const WHO_FILTER_LABEL_KEYS = {
     all: 'session.collaboration.discussion.controls.whoFilterAll',
     role: 'newSession.startAs.rolesTitle',
     preset: 'newSession.startAs.presetsTitle',
+    crew: 'crews.title',
     session: 'session.collaboration.discussion.controls.whoFilterSessions',
     bot: 'session.collaboration.discussion.controls.whoFilterBots',
     person: 'session.collaboration.discussion.controls.whoFilterPeople',
@@ -380,8 +386,9 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
     const onChoose = participants?.input.onChoose;
     const onReplace = participants?.input.onReplace;
     const editModel = participants?.who.editModel;
-    const addAgent = model.admissible.who.includes('newAgent') ? participants?.who.addAgent ?? null : null;
-    const startAdd = React.useCallback(() => { setRecipe('add'); addAgent?.(); }, [addAgent]);
+    const hostAddAgent = source.addAgent;
+    const addAgent = model.admissible.who.includes('newAgent') ? hostAddAgent?.open ?? participants?.who.addAgent ?? null : null;
+    const startAdd = React.useCallback(() => { if (!hostAddAgent) setRecipe('add'); addAgent?.(); }, [addAgent, hostAddAgent]);
 
     // Agents the person added are rows of the list (lab dpRev `two`): their name and Machine list are read here,
     // once, so the list's own rows can carry them.
@@ -421,7 +428,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
             };
         });
         const addRow: SelectionListOption | null = addAgent ? {
-            id: 'who:add-agent', testID: 'contextual-start-add-agent', command: true,
+            id: 'who:add-agent', testID: hostAddAgent?.testID ?? 'contextual-start-add-agent', command: true,
             icon: <Icon name="plus" size={ICON_SIZE.md} color={theme.colors.text.secondary} />,
             label: t('session.collaboration.discussion.secondOpinion.addAgent'),
             subtitle: short ? undefined : t('session.collaboration.discussion.controls.addAgentLine'),
@@ -461,9 +468,8 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
             addedOptions.length + options.length === 0 ? []
                 : [{ kind: 'static', id: 'who:chosen', options: [...addedOptions, ...options.map(decorate)] }];
         const selectedIds = new Set([...model.selectedIds, ...addedOptions.map(option => option.id)]);
-        const isState = (option: SelectionListOption) => option.id.startsWith('sessions:');
         const candidates = agentSections.flatMap(section => section.kind === 'static'
-            ? section.options.filter(option => !isState(option)).map(option => ({ option, sectionId: section.id,
+            ? section.options.filter(option => !isWhoState(option)).map(option => ({ option, sectionId: section.id,
                 category: categoryOf.get(section.id) ?? 'session' }))
             : []);
         const peopleChosen = (participants?.input.people?.chosen.length ?? 0) > 0;
@@ -515,7 +521,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
             }
         }
         const stateRows = agentSections.flatMap(section => section.kind === 'static'
-            ? section.options.filter(option => isState(option) && option.id !== 'sessions:more') : []);
+            ? section.options.filter(option => isWhoState(option) && !option.id.endsWith(':more')) : []);
         const showAll: SelectionListOption = {
             id: 'who:show-all', testID: 'second-opinion.reviewers-more', command: true,
             icon: <Icon name="caret-down" size={ICON_SIZE.md} color={theme.colors.text.secondary} />,
@@ -552,7 +558,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
             sections: [...chosenFirst(lead),
                 ...byKind([...topSections, ...(peopleChosen ? peopleSections.map(section => decorateSection(section, true)) : [])]),
                 commandSection] }, selectedIds };
-    }, [addAgent, addedLabels, addedMachines, addedSelections, busy, detailIds, editModel, grid, onChoose, onReplace, openOptions, participants?.input.people?.chosen, model.rootStep, model.selectedIds, openRecipe, showingAll, short, keepsPlace, single, source.sections, startAdd, theme.colors.text.secondary, whoFilter, whoQuery]);
+    }, [addAgent, addedLabels, addedMachines, addedSelections, busy, detailIds, editModel, grid, hostAddAgent?.testID, onChoose, onReplace, openOptions, participants?.input.people?.chosen, model.rootStep, model.selectedIds, openRecipe, showingAll, short, keepsPlace, single, source.sections, startAdd, theme.colors.text.secondary, whoFilter, whoQuery]);
     const listSelection = React.useMemo(() => single
         ? { kind: 'single' as const, selectedId: [...display.selectedIds][0] ?? null }
         : { kind: 'multiple' as const, selectedIds: display.selectedIds }, [display.selectedIds, single]);

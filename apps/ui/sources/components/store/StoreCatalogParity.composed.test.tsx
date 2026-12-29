@@ -3325,12 +3325,13 @@ it('browses the Store from the Crews home, opens a listing as a draft and opens 
         .map(node => node.props.title))]).toEqual(['UI builder', presetName]);
     await draft.pressByTestIdAsync('crew.row.row-1');
     const setup = 'crew.row.row-1.setup';
-    const { ValueFieldSelect } = await import('@/components/ui/forms/ValueFieldSelect');
-    const setupField = () => draft.findAllByType(ValueFieldSelect).find(field => field.props.testID === setup)?.props;
-    await waitForHomeGovernance(() => {
-        expect(setupField()).toMatchObject({ invalid: false, selectedLabel: presetName });
-        expect(setupField()?.items.find((option: { id: string }) => option.id === setupField()?.selectedId)).toBeDefined();
-    });
+    await waitForHomeGovernance(() => expect(draft.findByTestId(`${setup}.trigger`)?.props.accessibilityLabel)
+        .toMatch(new RegExp(`^crews.setup: ${presetName}(,|$)`)));
+    expect(draft.findByTestId('crew.row.row-1.setupProblem')).toBeNull();
+    // The copy's own Preset is chosen in the row's picker although the Home doesn't hold it yet.
+    await draft.pressByTestIdAsync(`${setup}.trigger`);
+    await waitForHomeGovernance(() => expect(draft.findAll(node => String(node.props.testID).startsWith(`${setup}:preset:`)).length).toBeGreaterThan(0));
+    await draft.pressByTestIdAsync(`${setup}.trigger`);
     expect([...rows.keys()]).toEqual([presetId]);
     await draft.pressByTestIdAsync('crew.needs.later');
     expect(draft.findByTestId('crew.needs.connectedAccounts.github')).toBeNull();
@@ -3355,9 +3356,10 @@ it('browses the Store from the Crews home, opens a listing as a draft and opens 
     const reopened = await renderScreen(<CrewDetailScreen serverId={scope.serverId} crewId={copy.crewId} />);
     await waitForHomeGovernance(() => expect(reopened.findByTestId('crew.row.row-1')).not.toBeNull());
     await reopened.pressByTestIdAsync('crew.row.row-1');
-    await waitForHomeGovernance(() => expect(reopened.findAllByType(ValueFieldSelect)
-        .find(field => field.props.testID === setup)?.props)
-        .toMatchObject({ invalid: false, selectedId: 'preset:' + copiedSetup.presetId, selectedLabel: presetName + ' (2)' }));
+    await waitForHomeGovernance(() => expect(reopened.findByTestId(`${setup}.trigger`)?.props.accessibilityLabel)
+        .toContain(`crews.setup: ${presetName} (2)`));
+    await reopened.pressByTestIdAsync(`${setup}.trigger`);
+    await waitForHomeGovernance(() => expect(reopened.findByTestId(`${setup}:preset:${copiedSetup.presetId}`)).not.toBeNull());
     await reopened.unmount();
     const second = await browse([published, copy.crewId]);
     await act(async () => { browseRows(second.dialog).actions.open(rowKey(second.dialog)); });
