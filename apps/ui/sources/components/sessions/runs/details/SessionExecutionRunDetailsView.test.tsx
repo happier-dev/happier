@@ -3831,7 +3831,7 @@ describe('Neighboring user Run Stop admission', () => {
                     parentId: null, runId: 'run_1', sidechainId: 'toolu_1', subagentId: 'execution_run:run_1', attentionKinds: [] },
             };
             screen = await renderScreen(<SessionSubagentRow sessionId="s1" serverId={serverId} row={row}
-                onPress={() => {}} onOpenFull={null} onOpenAdvanced={null} />);
+                onPress={() => {}} onOpenFull={null} />);
             return async () => { await act(async () => screen.findByTestId('session-subagent-actions:execution_run:run_1')!.props.onSelect('stop')); };
         }
         const { router } = await import('expo-router');
@@ -4147,9 +4147,9 @@ describe('Teammate command Action admission', () => {
         };
         screen = await renderScreen(surface === 'member'
             ? <SessionSubagentRow sessionId="s1" serverId={serverId} row={row} onPress={() => {}}
-                onOpenFull={null} onOpenAdvanced={null} />
+                onOpenFull={null} />
             : <SessionSubagentGroup sessionId="s1" serverId={serverId} label="qa-team" rows={[row]}
-                activityPreviewById={new Map()} onOpenPreview={() => {}} onOpenFull={() => {}} onOpenAdvanced={() => {}} />);
+                activityPreviewById={new Map()} onOpenPreview={() => {}} readFullPress={() => null} />);
         return async () => { await act(async () => {
             const menu = surface === 'member'
                 ? screen.findByTestId('session-subagent-actions:agent_team_member:qa-team:alpha')!

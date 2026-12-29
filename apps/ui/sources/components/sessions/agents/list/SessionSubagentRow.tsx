@@ -52,7 +52,6 @@ export const SessionSubagentRow = React.memo((props: Readonly<{
     expanded?: boolean;
     selected?: boolean;
     onOpenFull: (() => void) | null;
-    onOpenAdvanced: (() => void) | null;
 }>) => {
     const styles = stylesheet;
     const workTheme = useWorkTheme();
@@ -74,7 +73,6 @@ export const SessionSubagentRow = React.memo((props: Readonly<{
         serverId: props.serverId,
         subagent,
         onOpenFull: unloaded ? onPress ?? null : props.onOpenFull,
-        onOpenAdvanced: props.onOpenAdvanced,
     });
 
     const notice = presentExecutionRunCompletionNotice(subagent.outputLimit);

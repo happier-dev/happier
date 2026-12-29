@@ -15,7 +15,7 @@ import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { t } from '@/text';
 
-type SessionSubagentActionId = 'open-full' | 'advanced' | 'stop' | 'delete';
+type SessionSubagentActionId = 'open-full' | 'stop' | 'delete';
 
 export function alertSessionSubagentCommandFailure(result: ActionExecuteResult): void {
     if (!result.ok) {
@@ -34,7 +34,7 @@ export function alertSessionSubagentCommandFailure(result: ActionExecuteResult):
 /**
  * The operations a roster row offers on one unit of work, as menu items (right-click on web,
  * long-press on touch). The row itself stays a two-line summary (agents lab AG1): the actions a
- * person reaches for — stopping a run, shutting a teammate down, the full or advanced view — live
+ * person reaches for — stopping a run, shutting a teammate down, the full view — live
  * one gesture away rather than as a strip of icon buttons on every row.
  *
  * Each item is offered only when the unit's canonical capabilities allow it; mutations also
@@ -45,7 +45,6 @@ export function useSessionSubagentActions(params: Readonly<{
     serverId?: string | null;
     subagent: SessionSubagent;
     onOpenFull: (() => void) | null;
-    onOpenAdvanced: (() => void) | null;
 }>): Readonly<{
     items: readonly ContextMenuItem[];
     select: (itemId: string) => void;
@@ -66,10 +65,10 @@ export function useSessionSubagentActions(params: Readonly<{
     const items = React.useMemo((): readonly ContextMenuItem[] => {
         const result: ContextMenuItem[] = [];
         if (params.onOpenFull) {
-            result.push({ id: 'open-full', testID: `session-subagent-open-full:${subagent.id}`, title: t('session.subagents.panel.openFull') });
-        }
-        if (params.onOpenAdvanced) {
-            result.push({ id: 'advanced', testID: `session-subagent-open-advanced:${subagent.id}`, title: t('session.subagents.panel.openAdvancedRun') });
+            result.push({
+                id: 'open-full', testID: `session-subagent-open-full:${subagent.id}`,
+                title: t(subagent.kind === 'execution_run' ? 'session.subagents.panel.openAdvancedRun' : 'session.subagents.panel.openFull'),
+            });
         }
         if (canStop) {
             result.push({ id: 'stop', testID: `session-subagent-stop:${subagent.id}`, title: t('runs.stop.stopRunA11y') });
@@ -83,7 +82,7 @@ export function useSessionSubagentActions(params: Readonly<{
             });
         }
         return result;
-    }, [canDelete, canStop, params.onOpenAdvanced, params.onOpenFull, subagent.id]);
+    }, [canDelete, canStop, params.onOpenFull, subagent.id, subagent.kind]);
 
     const stop = React.useCallback(() => {
         if (!canStop || pendingRef.current) return;
@@ -136,14 +135,13 @@ export function useSessionSubagentActions(params: Readonly<{
         })(), { tag: 'useSessionSubagentActions.deleteTeammate' });
     }, [canDelete, exactServerId, sessionId, teammate, actionExecution.execute, actionExecution.isCurrent]);
 
-    const { onOpenFull, onOpenAdvanced } = params;
+    const { onOpenFull } = params;
     const select = React.useCallback((itemId: string) => {
         const id = itemId as SessionSubagentActionId;
         if (id === 'open-full') onOpenFull?.();
-        else if (id === 'advanced') onOpenAdvanced?.();
         else if (id === 'stop') stop();
         else if (id === 'delete') deleteTeammate();
-    }, [deleteTeammate, onOpenAdvanced, onOpenFull, stop]);
+    }, [deleteTeammate, onOpenFull, stop]);
 
     return { items, select, approval: actionExecution.approval };
 }

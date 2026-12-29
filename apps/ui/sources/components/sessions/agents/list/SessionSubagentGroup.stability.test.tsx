@@ -23,7 +23,7 @@ describe('real subagent group stability', () => {
             capabilities: { canOpen: true, canSend: false, canStop: false, canLaunchChild: false, canDelete: false, canOpenAdvancedRun: false } });
         const a = createSessionAgentActivityRowForTest(agent('a'));
         const b = createSessionAgentActivityRowForTest(agent('b'));
-        const actions = { onOpenPreview: vi.fn(), onOpenFull: vi.fn(), onOpenAdvanced: vi.fn() };
+        const actions = { onOpenPreview: vi.fn(), readFullPress: () => null };
         const draw = (rows: readonly typeof a[]) => <SessionSubagentGroup sessionId="session" label={null} rows={rows}
             activityPreviewById={new Map()} {...actions} />;
         const screen = await renderScreen(draw([a, b]));

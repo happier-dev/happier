@@ -49,7 +49,7 @@ describe('SessionSubagentRow', () => {
         const screen = await renderScreen(<SessionSubagentRow sessionId="s1"
             row={createSessionAgentActivityRowForTest(subagent)}
             activityPreview={runClass === 'bounded' ? answer : 'An earlier activity line'}
-            onPress={vi.fn()} onOpenFull={null} onOpenAdvanced={null} />);
+            onPress={vi.fn()} onOpenFull={null} />);
         expect(screen.findByTestId('session-subagent-activity:execution_run:run_limited')?.props.children).toBe(answer);
         expect(screen.findByTestId('session-subagent-notice:execution_run:run_limited')?.props.children)
             .toBe('The agent stopped at its output limit.');
@@ -80,7 +80,7 @@ describe('SessionSubagentRow', () => {
         const open = () => navigate(resolveSessionSubagentFullRoute({ sessionId: 's1', subagent }));
         const screen = await renderScreen(<SessionSubagentRow sessionId="s1"
             row={createSessionAgentActivityRowForTest(subagent)}
-            onPress={open} onOpenFull={open} onOpenAdvanced={null} />);
+            onPress={open} onOpenFull={open} />);
         const menu = screen.findByTestId(`session-subagent-actions:${subagent.id}`);
         expect(menu).toBeTruthy();
         await act(async () => { menu?.props.onSelect('open-full'); });
@@ -93,7 +93,7 @@ describe('SessionSubagentRow', () => {
         const openHelper = vi.fn();
         const row = createUnloadedRunHelperForTest();
         const screen = await renderScreen(<SessionSubagentRow sessionId="s1" row={row}
-            onPress={openHelper} onOpenFull={openHelper} onOpenAdvanced={null}
+            onPress={openHelper} onOpenFull={openHelper}
             readParentRunPress={runId => runId === 'run_parent' ? openRun : undefined} />);
 
         await screen.pressByTestIdAsync('session-subagent-row:subagent:helper');
@@ -108,7 +108,7 @@ describe('SessionSubagentRow', () => {
 
     it('shows an unloaded helper as a summary when the parent Run is gone', async () => {
         const screen = await renderScreen(<SessionSubagentRow sessionId="s1" row={createUnloadedRunHelperForTest()}
-            onPress={vi.fn()} onOpenFull={vi.fn()} onOpenAdvanced={null} />);
+            onPress={vi.fn()} onOpenFull={vi.fn()} />);
         const row = screen.findByTestId('session-subagent-row:subagent:helper');
         expect(row).toBeTruthy();
         expect(row?.props.role).not.toBe('button');
@@ -139,7 +139,6 @@ describe('SessionSubagentRow', () => {
                     onPress={onOpenPreview}
                     expanded
                     onOpenFull={vi.fn()}
-                    onOpenAdvanced={vi.fn()}
                 />);
 
         const row = screen.findHostByTestId('session-subagent-row:execution_run:run_web');
@@ -159,7 +158,6 @@ describe('SessionSubagentRow', () => {
     it('keeps a row to its summary and offers its operations from the row menu (right-click / long-press)', async () => {
         const onOpenPreview = vi.fn();
         const onOpenFull = vi.fn();
-        const onOpenAdvanced = vi.fn();
 
         const subagent: SessionSubagent = {
             id: 'execution_run:run_1',
@@ -179,7 +177,6 @@ describe('SessionSubagentRow', () => {
                     row={createSessionAgentActivityRowForTest(subagent)}
                     onPress={onOpenPreview}
                     onOpenFull={onOpenFull}
-                    onOpenAdvanced={onOpenAdvanced}
                 />);
 
         // No strip of buttons on the row: the summary is the row (agents lab AG1), and its
@@ -187,10 +184,10 @@ describe('SessionSubagentRow', () => {
         expect(screen.findByTestId('session-subagent-stop:execution_run:run_1')).toBeNull();
         const menu = screen.findByTestId('session-subagent-actions:execution_run:run_1');
         expect(menu?.props.open).toBe(false);
-        expect(menu?.props.items.map((item: { id: string }) => item.id)).toEqual(['open-full', 'advanced', 'stop']);
+        expect(menu?.props.items.map((item: { id: string }) => item.id)).toEqual(['open-full', 'stop']);
 
-        await act(async () => { menu?.props.onSelect('advanced'); });
-        expect(onOpenAdvanced).toHaveBeenCalledTimes(1);
+        await act(async () => { menu?.props.onSelect('open-full'); });
+        expect(onOpenFull).toHaveBeenCalledTimes(1);
         expect(onOpenPreview).not.toHaveBeenCalled();
 
     });
@@ -213,7 +210,6 @@ describe('SessionSubagentRow', () => {
             row={createSessionAgentActivityRowForTest(subagent)}
             onPress={vi.fn()}
             onOpenFull={vi.fn()}
-            onOpenAdvanced={vi.fn()}
         />);
 
         const ids = screen.findByTestId('session-subagent-actions:execution_run:unqualified')?.props.items.map((item: { id: string }) => item.id);
@@ -238,7 +234,6 @@ describe('SessionSubagentRow', () => {
                     row={createSessionAgentActivityRowForTest(subagent)}
                     onPress={vi.fn()}
                     onOpenFull={vi.fn()}
-                    onOpenAdvanced={null}
                 />);
 
         const ids = screen.findByTestId('session-subagent-actions:agent_team_member:qa-team:alpha')?.props.items.map((item: { id: string }) => item.id);

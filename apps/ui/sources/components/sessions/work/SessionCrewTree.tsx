@@ -78,8 +78,7 @@ export type CrewTreeRun = Readonly<{
     activityPreview?: string;
     onPress: () => void;
     readParentRunPress?: ReadParentRunPress;
-    onOpenFull: () => void;
-    onOpenAdvanced: (() => void) | null;
+    onOpenFull: (() => void) | null;
 }>;
 
 type CrewTreeControls = Readonly<{
@@ -313,7 +312,7 @@ function CrewStart(props: CrewBranchControls & Readonly<{
                     sessionId={props.sessionId} serverId={props.serverId} sessionAgentId={props.leadAgentId}
                     level={props.place.depth + 1} row={child.row} activityPreview={child.activityPreview}
                     readParentRunPress={child.readParentRunPress}
-                    onPress={child.onPress} onOpenFull={child.onOpenFull} onOpenAdvanced={child.onOpenAdvanced} /> : null;
+                    onPress={child.onPress} onOpenFull={child.onOpenFull} /> : null;
             })}
         </>;
     }
@@ -368,7 +367,7 @@ function CrewStart(props: CrewBranchControls & Readonly<{
 function CrewRunRow({ run, sessionId, serverId, ...header }: Readonly<{ run: CrewTreeRun; sessionId: string; serverId: string }>
     & Pick<ItemProps, 'title' | 'titleStyle' | 'subtitle' | 'density' | 'icon' | 'treeGuide' | 'rightElement'>) {
     const { subagent } = run.row;
-    const { anchorRef, gestures, menu } = useSessionSubagentMenu({ sessionId, serverId, subagent, onOpenFull: run.onOpenFull, onOpenAdvanced: run.onOpenAdvanced });
+    const { anchorRef, gestures, menu } = useSessionSubagentMenu({ sessionId, serverId, subagent, onOpenFull: run.onOpenFull });
     return <>
         <View ref={anchorRef} collapsable={false}>
             <Item {...header} {...gestures} testID={`session-subagent-row:${subagent.id}`} subtitle={run.activityPreview ?? header.subtitle} onPress={run.onPress} />

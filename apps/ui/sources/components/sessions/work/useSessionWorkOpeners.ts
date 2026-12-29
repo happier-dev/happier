@@ -3,7 +3,6 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import { useOptionalDetailsTabOpener } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { createSessionSubagentDetailsTab } from '@/components/sessions/agents/navigation/createSessionSubagentDetailsTab';
-import { resolveSessionSubagentAdvancedRoute } from '@/components/sessions/agents/navigation/resolveSessionSubagentAdvancedRoute';
 import { resolveSessionSubagentFullRoute } from '@/components/sessions/agents/navigation/resolveSessionSubagentFullRoute';
 import type { SessionSubagent } from '@/sync/domains/session/subagents/types';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -37,21 +36,17 @@ export function useSessionWorkOpeners(params: Readonly<{
     const openDetailsTab = useOptionalDetailsTabOpener(params.scopeId);
     const { sessionId, serverId, subagents } = params;
 
-    const openSubagentFull = React.useCallback((subagent: SessionSubagent) => {
+    const readSubagentFullPress = React.useCallback((subagent: SessionSubagent) => {
         const route = resolveSessionSubagentFullRoute({ sessionId, serverId, subagent });
-        if (route) router.push(route as never);
+        return route ? () => router.push(route as never) : null;
     }, [router, serverId, sessionId]);
     const openSubagentPreview = React.useCallback((subagent: SessionSubagent) => {
         if (deviceType === 'phone' || !subagent.capabilities.canOpen) {
-            openSubagentFull(subagent);
+            readSubagentFullPress(subagent)?.();
             return;
         }
         openDetailsTab?.(createSessionSubagentDetailsTab(subagent), { intent: 'preview' });
-    }, [deviceType, openDetailsTab, openSubagentFull]);
-    const openSubagentAdvanced = React.useCallback((subagent: SessionSubagent) => {
-        const route = resolveSessionSubagentAdvancedRoute({ sessionId, serverId, subagent });
-        if (route) router.push(route as never);
-    }, [router, serverId, sessionId]);
+    }, [deviceType, openDetailsTab, readSubagentFullPress]);
 
     const { agentActivity } = params;
     const readParentRun = React.useCallback((runId: string) => {
@@ -114,5 +109,5 @@ export function useSessionWorkOpeners(params: Readonly<{
         const origin = resolveWorkItemContextActions(item).transcript;
         if (origin) router.push(buildScopedSessionRouteHref(origin) as never);
     }, [router]);
-    return { openItem, canOpenItem, readParentRunPress, showItemInTranscript, openSubagentPreview, openSubagentFull, openSubagentAdvanced };
+    return { openItem, canOpenItem, readParentRunPress, showItemInTranscript, openSubagentPreview, readSubagentFullPress };
 }

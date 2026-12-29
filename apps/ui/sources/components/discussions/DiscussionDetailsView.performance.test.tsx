@@ -1250,7 +1250,7 @@ it.each([
     function SessionAgentList() {
         const activity = useSessionAgentActivity({ sessionId, serverId });
         return <>{activity.entries.map(entry => <SessionSubagentRow key={entry.id} sessionId={sessionId} serverId={serverId}
-            row={{ entry, subagent: activity.readSubagentForEntry(entry.id)! }} onPress={() => {}} onOpenFull={null} onOpenAdvanced={null} />)}</>;
+            row={{ entry, subagent: activity.readSubagentForEntry(entry.id)! }} onPress={() => {}} onOpenFull={null} />)}</>;
     }
     const screen = await renderScreen(<AppPaneProvider><DiscussionDetailsView
         target={{ kind: 'discussion', address: { serverId }, discussionId }} active standaloneSurface /><SessionAgentList /></AppPaneProvider>);

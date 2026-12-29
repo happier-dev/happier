@@ -132,7 +132,7 @@ it('opens the Run when a Crew helper has no transcript detail', async () => {
         sessionId="lead" serverId="home" presented reportsRead
         roles={snapshotSessionRolesAtSpawnV1({ roles: {}, crew: { source: { kind: 'account' }, rows } })}
         onOpenItem={openRun} renderArchivedAction={() => null}
-        readRun={item => item === child ? { row: helper, onPress: openHelper, onOpenFull: openHelper, onOpenAdvanced: null,
+        readRun={item => item === child ? { row: helper, onPress: openHelper, onOpenFull: openHelper,
             readParentRunPress: runId => runId === 'run_parent' ? openRun : undefined } : null} />);
 
     await screen.pressByTestIdAsync('session-subagent-row:subagent:helper');

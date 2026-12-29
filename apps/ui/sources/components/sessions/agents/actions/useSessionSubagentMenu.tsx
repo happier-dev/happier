@@ -19,7 +19,6 @@ export function useSessionSubagentMenu(props: Readonly<{
     serverId?: string | null;
     subagent: SessionSubagent;
     onOpenFull: (() => void) | null;
-    onOpenAdvanced: (() => void) | null;
 }>) {
     const { serverId, subagent } = props;
     const router = useRouter();

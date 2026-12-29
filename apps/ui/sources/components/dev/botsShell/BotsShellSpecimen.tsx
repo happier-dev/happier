@@ -490,8 +490,7 @@ function WorkScene(props: Readonly<{ phone: boolean }>) {
     onOpenItem: noop,
     onShowItemInTranscript: noop,
     onOpenPreview: noop,
-    onOpenFull: noop,
-    onOpenAdvanced: noop,
+    readFullPress: () => null,
     onLaunchTeammate: null,
   }), [serverId]);
   if (!seeded) return null;

@@ -380,7 +380,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
     const view = expandedMapTab || nothingYet || (holdWorkingPlace && archivedCount > 0) ? 'list' : preferredView;
     const {
         map: workMap, openItem, canOpenItem, readParentRunPress, showItemInTranscript,
-        openSubagentPreview, openSubagentFull, openSubagentAdvanced,
+        openSubagentPreview, readSubagentFullPress,
     } = useSessionWorkMap({
         sessionId: props.sessionId,
         serverId: sessionServerId,
@@ -665,8 +665,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
         onOpenItem: openItem,
         onShowItemInTranscript: showItemInTranscript,
         onOpenPreview: NOOP_SUBAGENT,
-        onOpenFull: NOOP_SUBAGENT,
-        onOpenAdvanced: NOOP_SUBAGENT,
+        readFullPress: NO_SUBAGENT_FULL_PRESS,
         onLaunchTeammate: null,
     }), [agentRowByEntryId, openItem, props.sessionId, sessionServerId, showItemInTranscript]);
 
@@ -678,11 +677,10 @@ export const SessionWorkView = React.memo((props: Readonly<{
         originLabelById,
         onOpenPreview: openSubagentPreview,
         readParentRunPress,
-        onOpenFull: openSubagentFull,
-        onOpenAdvanced: openSubagentAdvanced,
+        readFullPress: readSubagentFullPress,
         onLaunchTeammate,
     }), [
-        activityPreviewById, onLaunchTeammate, openSubagentAdvanced, openSubagentFull,
+        activityPreviewById, onLaunchTeammate, readSubagentFullPress,
         openSubagentPreview, originLabelById, readParentRunPress, session, sessionAgentId, stableRoster,
     ]);
 
@@ -695,10 +693,9 @@ export const SessionWorkView = React.memo((props: Readonly<{
             activityPreview: item.status.bucket === 'working' ? activityPreviewById.get(subagent.id) : undefined,
             onPress: () => openSubagentPreview(subagent),
             readParentRunPress,
-            onOpenFull: () => openSubagentFull(subagent),
-            onOpenAdvanced: subagent.capabilities.canOpenAdvancedRun ? () => openSubagentAdvanced(subagent) : null,
+            onOpenFull: readSubagentFullPress(subagent),
         };
-    }, [activityPreviewById, agentRowByEntryId, openSubagentAdvanced, openSubagentFull, openSubagentPreview, readParentRunPress]);
+    }, [activityPreviewById, agentRowByEntryId, readSubagentFullPress, openSubagentPreview, readParentRunPress]);
     const renderCrewArchivedAction = React.useCallback((item: WorkItem) => item.open.kind === 'session' ? (
         <WorkRowUnarchive sessionId={item.open.sessionId} serverId={sessionServerId} title={item.title} />
     ) : null, [sessionServerId]);
@@ -990,8 +987,7 @@ export type WorkRoster = Readonly<{
     onShowItemInTranscript: (item: WorkItem) => void;
     onOpenPreview: (subagent: SessionSubagent) => void;
     readParentRunPress?: ReturnType<typeof useSessionWorkMap>['readParentRunPress'];
-    onOpenFull: (subagent: SessionSubagent) => void;
-    onOpenAdvanced: (subagent: SessionSubagent) => void;
+    readFullPress: (subagent: SessionSubagent) => (() => void) | null;
     onLaunchTeammate: ((teamId: string) => void) | null;
 }>;
 
@@ -1110,8 +1106,7 @@ export const WorkStateSection = React.memo(function WorkStateSection(props: Read
                         originLabelById={roster.originLabelById}
                         onOpenPreview={roster.onOpenPreview}
                         readParentRunPress={roster.readParentRunPress}
-                        onOpenFull={roster.onOpenFull}
-                        onOpenAdvanced={roster.onOpenAdvanced}
+                        readFullPress={roster.readFullPress}
                         onLaunchTeammate={roster.onLaunchTeammate}
                     />
                 ))
@@ -1149,6 +1144,7 @@ const EMPTY_LINE: ReturnType<typeof describeWorkPaneLine> = [];
 const EMPTY_ROWS: ReturnType<typeof readSessionAgentActivityRows> = Object.freeze([]);
 const EMPTY_STRING_MAP: ReadonlyMap<string, string> = new Map();
 const NOOP_SUBAGENT = () => {};
+const NO_SUBAGENT_FULL_PRESS = () => null;
 
 function sectionHasRosterSegment(
     items: readonly WorkItem[],
