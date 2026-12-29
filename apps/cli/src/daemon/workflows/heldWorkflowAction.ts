@@ -20,7 +20,7 @@ import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import type { StoredCredentials } from '@/persistence';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 
-import type { WorkflowActionExecutor } from './coordinator';
+import type { WorkflowActionStepReview } from './coordinator';
 import { signAsThisComputer } from './heldWorkflowSessionStart';
 
 const failed = (errorCode: string, failureCause?: ActionExecuteFailure['failureCause']): ActionExecuteFailure => (
@@ -55,14 +55,11 @@ export async function prepareEnrolledRunAction(deps: Readonly<{
   /** Session creation already mints its own child authority for the prepared launch. */
   prepareScopedSessionStart?: (context: ActionExecutorContext) => ActionPrepareResult | null;
 }>, rawActionId: string, input: unknown, context: ActionExecutorContext,
-review?: Parameters<NonNullable<WorkflowActionExecutor['prepareStep']>>[3]): Promise<ActionPrepareResult | null> {
+review?: WorkflowActionStepReview): Promise<ActionPrepareResult | null> {
   const scope = readRestrictedMachineCredentialScope(deps.credentials.token);
   const actionId = ActionIdSchema.safeParse(rawActionId).data;
   const pressed = deps.admission?.pressed;
   if ((!scope && !pressed) || !actionId) return null;
-  // Only the coordinator can supply review for a declared Action step. Its
-  // invocation is recorded when it runs, after preparation and before signing.
-  if (pressed && !review) return { kind: 'settled', result: failed('credential_scope_denied') };
   const { actionKeySeed, actionChoices } = deps.credentials.heldWorkflowRun?.birth.launchFacts ?? {};
   if (pressed && readExternalActionRequesterAccountContentDemandV1({ actionId, input, target: context.externalActionTarget })) {
     return { kind: 'settled', result: failed('requester_account_material_unavailable') };
@@ -82,13 +79,34 @@ review?: Parameters<NonNullable<WorkflowActionExecutor['prepareStep']>>[3]): Pro
     const prepared = await deps.prepare(signed);
     return prepared.kind === 'ready' ? await prepared.invocation.run() : prepared.result;
   };
+  const approval = await prepareWorkflowRunActionApproval({
+    runId: deps.runId, actionId, input, context, review, plain, pin, pressed: Boolean(pressed), prepareAction: deps.prepare,
+  });
+  if (approval.kind === 'settled') return approval;
+  context = approval.context;
+  return { kind: 'ready', invocation: { run: invoke } };
+}
+
+export async function prepareWorkflowRunActionApproval({
+  runId, actionId, input, context, review, plain, pin, pressed, prepareAction,
+}: Readonly<{
+  runId: string;
+  actionId: ActionId;
+  input: unknown;
+  context: ActionExecutorContext;
+  review?: WorkflowActionStepReview;
+  plain: boolean;
+  pin?: string;
+  pressed: boolean;
+  prepareAction: Parameters<typeof prepareEnrolledRunAction>[0]['prepare'];
+}>): Promise<Extract<ActionPrepareResult, { kind: 'settled' }> | { kind: 'ready'; context: ActionExecutorContext }> {
   const approvalFacts = review && (pressed || pin) ? WorkflowActionApprovalFactsV1Schema.safeParse({
     actionId, input, actionRecordId: review.actionRecordId,
   }).data : undefined;
   const question = plain || pin ? approvalFacts : undefined;
   let answer = question && review ? await review.read() : undefined;
   if (!answer) {
-    const prepare = () => deps.prepare(context, approvalFacts ? { resolveWorkflowApproval: true } : undefined);
+    const prepare = () => prepareAction(context, approvalFacts ? { resolveWorkflowApproval: true } : undefined);
     const chosen = review ? await review.trackPreparation(prepare) : await prepare();
     if (chosen.kind === 'settled') {
       const cause = chosen.result.ok ? undefined : chosen.result.failureCause;
@@ -113,7 +131,7 @@ review?: Parameters<NonNullable<WorkflowActionExecutor['prepareStep']>>[3]): Pro
       if (!plain && pin && approved.signature) {
         try {
           valid = await verifyAccountMlDsa65(createWorkflowActionApprovalSigningInputV1({
-            runId: deps.runId, recordId: answer.recordId, actionId, inputDigest,
+            runId, recordId: answer.recordId, actionId, inputDigest,
             revision: approved.revision, decision: approved.decision,
           }), decodeBase64(approved.signature, 'base64url'), decodeBase64(pin, 'base64url'));
         } catch {
@@ -124,7 +142,7 @@ review?: Parameters<NonNullable<WorkflowActionExecutor['prepareStep']>>[3]): Pro
     if (!valid) return { kind: 'settled', result: failed('approval_rejected') };
     context = { ...context, bypassApprovals: true };
   }
-  return { kind: 'ready', invocation: { run: invoke } };
+  return { kind: 'ready', context };
 }
 
 async function signEnrolledRunAction(deps: Parameters<typeof prepareEnrolledRunAction>[0],

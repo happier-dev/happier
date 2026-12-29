@@ -6,6 +6,7 @@ import {
   AutomationRunCauseSchema,
   WorkflowDefinitionV1Schema,
   createActionExecutor,
+  createWorkflowAccountRunActionOwner,
   materializeWorkflowAcceptedSnapshotV1,
   openWorkflowProgressSnapshotV1,
   parseWorkflowStoredContentEnvelopeV1,
@@ -18,6 +19,7 @@ import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { isWorkflowActionApprovalInvocationV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { executeClaimedRun, type ClaimableRunPayload } from '@/daemon/automation/automationRunExecutor';
 import type { WorkflowActionExecutor } from './coordinator';
 import type { EnrolledRunAdmission } from './heldWorkflowAction';
@@ -162,6 +164,51 @@ describe('Workflow code/finish production execution and deterministic executor d
 
     await expect(coordinate({ runId, attempt: 0, expectedRevision: 0, acceptedEnvelope,
       accountCurrentness: encryption.witness })).resolves.toMatchObject({ state: 'succeeded', finalOutput: { value: 1 } });
+  });
+
+  it.each(['allow', 'deny'] as const)('uses the guest Run’s recorded answer (%s) before launching Code', async decision => {
+    const runId = '00000000-0000-4000-8000-00000000f012';
+    const { acceptedEnvelope } = await materializeWorkflow({
+      runId,
+      blocks: [{ kind: 'code', id: 'value', code: 'return { value: 1 };', timeoutMs: 10_000, input: [] }],
+      finalOutput: { kind: 'result', producer: { blockId: 'value', scope: { kind: 'current' } }, path: [] },
+    });
+    const storage = createWorkflowRunStorageTestkit({ accountId, runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+    const coordinate = makeCoordinator({
+      storage, executor: createActionExecutor({}),
+      enrolledRunAdmission: {
+        pressed: { runId, accountCurrentness: encryption.witness },
+        machineAdmission: { actorAccountId: accountId, custodianAccountId: 'computer-owner', machineId,
+          installationId: 'full-installation', role: 'use', encryptionMode: 'plain' },
+        verifyMachineAdmissionCurrent: async () => true,
+      },
+    });
+    const run = () => coordinate({ runId, attempt: 0, expectedRevision: storage.run().revision,
+      acceptedEnvelope, accountCurrentness: encryption.witness });
+
+    await expect(run()).resolves.toMatchObject({ state: 'waiting_for_review' });
+    const hold = storage.rows().find(row => isWorkflowActionApprovalInvocationV1(row.index));
+    expect(hold?.index.lifecycle).toBe('waiting_for_review');
+    if (!hold) throw new Error('Missing Code approval');
+    expect(storage.rowById(hold.index.parentRecordId!)?.index.lifecycle).toBe('pending');
+
+    const owner = createWorkflowAccountRunActionOwner({ resolveAccountId: async () => accountId, storage,
+      definitions: { get: async () => { throw new Error('unexpected definition read'); } },
+      resolveEncryption: async () => ({ kind: 'available', witness: encryption.witness }),
+      normalizeAbsolutePath: path => path,
+      randomBytes: () => { throw new Error('plain account does not need keys'); },
+    });
+    await owner.execute({
+      actionId: 'workflow.run.invocations.complete_review',
+      input: { runId, invocation: { recordId: hold.index.id }, expectedContentRevision: hold.index.contentRevision,
+        mode: 'use_result', value: decision },
+      context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+        runtimeAccountId: accountId, callerPermissionMode: 'yolo' },
+    });
+    await expect(run()).resolves.toMatchObject(decision === 'allow'
+      ? { state: 'succeeded', finalOutput: { value: 1 } }
+      : { state: 'failed', reason: 'approval_rejected' });
+    expect(storage.rows().filter(row => isWorkflowActionApprovalInvocationV1(row.index))).toHaveLength(1);
   });
 
   it('keeps the computer owner’s MCP catalog out of a pressed Code step', async () => {

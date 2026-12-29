@@ -3909,7 +3909,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       const pressed = params.execution.enrolledRunAdmission?.pressed;
       // A pressed Run can prepare its recorded Action, but must never fall back to the computer owner's sign-in.
       return (!pressed && context ? session?.(context) : null)
-          ?? (context && materializedLeaves.some(leaf => leaf.kind === 'action' && leaf.actionId === actionId)
+          ?? (context && (!pressed || review) && materializedLeaves.some(leaf => leaf.kind === 'action' && leaf.actionId === actionId)
             ? await (await import('./heldWorkflowAction')).prepareEnrolledRunAction({
             credentials: params.execution.credentials, runId: claim.runId, serverId: params.execution.serverId,
             serverIdentityId: params.execution.serverIdentityId, serverHttpBaseUrl: resolveServerHttpBaseUrl(), machineId: params.machineId,
@@ -3928,8 +3928,16 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         executor: { ...params.execution.action.executor, prepare: (...args) => prepareHeldAction(args) },
         ...(params.execution.enrolledRunAdmission?.pressed ? {
           openCodeModeMcpBroker: undefined,
-          prepareCodeStep: (input, context) =>
-            params.execution.action!.executor.prepare('machines.command.run', input, context, { resolveWorkflowApproval: true }),
+          prepareCodeStep: async (input, context, review) => {
+            const actionId = 'machines.command.run';
+            const approval = await (await import('./heldWorkflowAction')).prepareWorkflowRunActionApproval({
+              runId: claim.runId, actionId, input, context, review, pressed: true,
+              plain: params.execution.enrolledRunAdmission?.pressed?.accountCurrentness.mode === 'plain',
+              pin: params.execution.credentials.heldWorkflowRun?.stepApprovalAccountMlDsa65Pk,
+              prepareAction: (preparedContext, options) => params.execution.action!.executor.prepare(actionId, input, preparedContext, options),
+            });
+            return approval.kind === 'settled' ? approval : undefined;
+          },
         } : {}),
         ...(params.execution.enrolledRunAdmission?.pressed || params.execution.credentials.heldWorkflowRun?.stepApprovalAccountMlDsa65Pk ? {
           prepareStep: (actionId, input, context, review) => prepareHeldAction([actionId, input, context], review),

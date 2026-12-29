@@ -41,7 +41,7 @@ import { withWorkflowStepAdmissionWitness, type WorkflowStepAdmissionWitness } f
 import { readStepWorkSessionId } from './workflowActionContext';
 import { readAuthoredActionLeaf, readWorkflowStepComputerFact, readWorkflowStepSecretsFact } from './workflowStepSecrets';
 import { resolveWorkflowCanvasDiscussionCreation } from './workflowCanvasDiscussionCreation';
-import type { createActionExecutor, ActionExecuteResult, ActionExecutorContext, ActionCompletionRun, ActionCompletionOperation, ActionCompletionStateV1, ExecutionRunTerminalObservation } from '@happier-dev/protocol/actions';
+import type { createActionExecutor, ActionExecuteResult, ActionExecutorContext, ActionPrepareResult, ActionCompletionRun, ActionCompletionOperation, ActionCompletionStateV1, ExecutionRunTerminalObservation } from '@happier-dev/protocol/actions';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createReviewEngineAdmissionReadsV1 } from '@happier-dev/protocol/actions/executor/review/engineAdmission';
 import { ActionIdSchema, isWorkflowReviewSessionScopeAction, REVIEW_START_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -389,18 +389,21 @@ export type WorkflowWorkspaceResolver = (params: Readonly<{
   ensurePersisted?: () => Promise<WorkflowCoordinatorInvocation>;
 }>) => Promise<WorkflowWorkspaceResolutionV1 & { publishWithAdmission?: true }>;
 
+export type WorkflowActionStepReview = Readonly<{
+  actionRecordId: string;
+  trackPreparation: <T>(prepare: () => Promise<T>) => Promise<T>;
+  read: () => Promise<WorkflowCoordinatorInvocation | undefined>;
+  ask: (question: WorkflowActionApprovalFactsV1) => Promise<WorkflowCoordinatorInvocation>;
+}>;
+
 export type WorkflowActionExecutor = Readonly<{
   executor: Pick<ReturnType<typeof createActionExecutor>, 'prepare'>
     & Partial<Pick<ReturnType<typeof createActionExecutor>, 'requestApprovalForAdmittedInvocation'>>;
-  /** Prepares the local script launch approval, without exposing that preparation to the script. */
-  prepareCodeStep?: (input: WorkflowJsonValue, context: ActionExecutorContext) =>
+  /** Settles a launch refusal or lets the coordinator run the local script. */
+  prepareCodeStep?: (input: WorkflowJsonValue, context: ActionExecutorContext, review: WorkflowActionStepReview) =>
+    Promise<Extract<ActionPrepareResult, { kind: 'settled' }> | undefined>;
+  prepareStep?: (actionId: ActionId, input: WorkflowJsonValue, context: ActionExecutorContext, review: WorkflowActionStepReview) =>
     ReturnType<WorkflowActionExecutor['executor']['prepare']>;
-  prepareStep?: (actionId: ActionId, input: WorkflowJsonValue, context: ActionExecutorContext, review: Readonly<{
-    actionRecordId: string;
-    trackPreparation: <T>(prepare: () => Promise<T>) => Promise<T>;
-    read: () => Promise<WorkflowCoordinatorInvocation | undefined>;
-    ask: (question: WorkflowActionApprovalFactsV1) => Promise<WorkflowCoordinatorInvocation>;
-  }>) => ReturnType<WorkflowActionExecutor['executor']['prepare']>;
   /** Host-owned role projection, snapshotted before effects; never an authored result policy. */
   prepareResultCapture?: (actionId: string) => Promise<((output: WorkflowJsonValue) => WorkflowJsonValue | undefined) | undefined>;
   /** Combined target spec + role-projection lookup for Workflow steps (eliminates action.spec.get round-trip). */
@@ -2796,6 +2799,42 @@ async function enterReview(
   return row;
 }
 
+function createWorkflowActionStepReview({
+  context, scope, actionRecordId, readParent, ensureParent,
+}: Readonly<{
+  context: ExecutionContext;
+  scope: WorkflowInvocationPath['scope'];
+  actionRecordId: string;
+  readParent: () => WorkflowCoordinatorInvocation | undefined;
+  ensureParent: () => Promise<WorkflowCoordinatorInvocation>;
+}>): WorkflowActionStepReview {
+  return {
+    actionRecordId,
+    trackPreparation: prepare => context.holds.track(prepare),
+    read: async () => {
+      const row = readParent();
+      if (!row) return undefined;
+      const id = workflowActionApprovalIdV1(row.recordId);
+      const held = await context.deps.store.readCurrent({ runId: context.runId, blockId: id,
+        scope, parentKey: row.key, memberOrdinal: '0' });
+      if (held?.recordId !== id || held.lifecycle === 'pending') return undefined;
+      return held.lifecycle === 'waiting_for_review' ? await awaitReviewedInvocation(held, context) : held;
+    },
+    ask: async question => {
+      const parent = await ensureParent();
+      const id = workflowActionApprovalIdV1(parent.recordId);
+      const held = await context.deps.store.ensureIntent({
+        key: workflowInvocationKey({ runId: context.runId, blockId: id, scope, attempt: 0 }),
+        recordId: id, runId: context.runId,
+        blockId: id, blockKind: 'wait', path: { blockId: id, scope }, parentKey: parent.key,
+        memberOrdinal: '0', attempt: 0, acceptedAtMs: Date.now(), lifecycle: 'pending' });
+      const waiting = held.lifecycle === 'pending'
+        ? await enterReview({ key: held.key, lifecycle: 'waiting_for_review', result: question }, context) : held;
+      return waiting.lifecycle === 'waiting_for_review' ? await awaitReviewedInvocation(waiting, context) : waiting;
+    },
+  };
+}
+
 async function executeWaitBlock(
   leaf: WorkflowWaitLeafV1, scope: WorkflowInvocationPath['scope'], frame: Frame,
   context: ExecutionContext, parentKey: string | undefined, memberOrdinal: string,
@@ -3109,11 +3148,15 @@ async function executeCodeBlock(
       const codeApprovalInput = createWorkflowCodeStepCommandInputV1({ blockId: block.id, runId: context.runId,
         step: workflowBlockReferenceLabel(block), code: block.code });
       const action = context.deps.action!;
-      const prepared = await context.holds.track(() =>
-        action.prepareCodeStep?.(codeApprovalInput, actionContext!)
-          ?? action.executor.prepare('machines.command.run', codeApprovalInput, actionContext!, { resolveWorkflowApproval: true }),
-      );
-      if (prepared.kind === 'settled') {
+      const codeInvocation = admitted;
+      const prepared = action.prepareCodeStep
+        ? await action.prepareCodeStep(codeApprovalInput, actionContext, createWorkflowActionStepReview({
+          context, scope, actionRecordId: codeInvocation.recordId, readParent: () => codeInvocation,
+          ensureParent: async () => codeInvocation,
+        }))
+        : await context.holds.track(() =>
+          action.executor.prepare('machines.command.run', codeApprovalInput, actionContext!, { resolveWorkflowApproval: true }));
+      if (prepared?.kind === 'settled') {
         if (!prepared.result.ok) {
           await context.deps.store.commitFact({
             key: admitted.key,
@@ -3764,30 +3807,10 @@ async function executeActionBlock(
     // contract as every other contributed Action; workflow custody stays here.
     const action = context.deps.action;
     const prepared = builtinActionId.success && action.prepareStep
-      ? await action.prepareStep(builtinActionId.data, input, actionContext, {
-        actionRecordId: actionIntent.recordId,
-        trackPreparation: prepare => context.holds.track(prepare),
-        read: async () => {
-          if (!persisted || !row) return undefined;
-          const id = workflowActionApprovalIdV1(row.recordId);
-          const held = await context.deps.store.readCurrent({ runId: context.runId, blockId: id,
-            scope, parentKey: row.key, memberOrdinal: '0' });
-          if (held?.recordId !== id || held.lifecycle === 'pending') return undefined;
-          return held.lifecycle === 'waiting_for_review' ? await awaitReviewedInvocation(held, context) : held;
-        },
-        ask: async question => {
-          const parent = await ensurePersisted();
-          const id = workflowActionApprovalIdV1(parent.recordId);
-          const held = await context.deps.store.ensureIntent({
-            key: workflowInvocationKey({ runId: context.runId, blockId: id, scope, attempt: 0 }),
-            recordId: id, runId: context.runId,
-            blockId: id, blockKind: 'wait', path: { blockId: id, scope }, parentKey: parent.key,
-            memberOrdinal: '0', attempt: 0, acceptedAtMs: Date.now(), lifecycle: 'pending' });
-          const waiting = held.lifecycle === 'pending'
-            ? await enterReview({ key: held.key, lifecycle: 'waiting_for_review', result: question }, context) : held;
-          return waiting.lifecycle === 'waiting_for_review' ? await awaitReviewedInvocation(waiting, context) : waiting;
-        },
-      })
+      ? await action.prepareStep(builtinActionId.data, input, actionContext, createWorkflowActionStepReview({
+        context, scope, actionRecordId: actionIntent.recordId, readParent: () => persisted ? row : undefined,
+        ensureParent: ensurePersisted,
+      }))
       : await context.holds.track(() => builtinActionId.success
         ? action.executor.prepare(builtinActionId.data, input, actionContext)
         : action.executor.prepare('action.invoke', { action: contributedAction, input }, actionContext));
