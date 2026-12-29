@@ -64,7 +64,7 @@ export function usePluginPublish(options: Readonly<{ projectRoot: string; initia
     const [pending, setPending] = React.useState<Pending>(null);
     const [error, setError] = React.useState<string | null>(null);
     const active = React.useRef<AbortController | null>(null);
-    const seeded = React.useRef(false);
+    const seed = React.useRef({ fields: draft.getInitialState().fields, applied: false });
     const currentPreparation = useStore(draft, state => preparation !== null && publicationDraftsEqual(state.fields, preparation.fields));
     const canContinueGithub = Boolean(result?.status === 'published' && attempt?.input.github && !attempt.githubOutcomeUnconfirmed && !('github' in result && result.github));
     const alreadyPublished = profile?.origin === (published?.registryOrigin ?? attempt?.profile.origin)
@@ -88,7 +88,7 @@ export function usePluginPublish(options: Readonly<{ projectRoot: string; initia
     };
 
     React.useEffect(() => {
-        seeded.current = false;
+        if (seed.current.applied) seed.current = { fields: draft.getState().fields, applied: false };
         setInspection(null); setProfile(null); setPreparation(null); setResult(null); setPublished(null); setAttempt(null); setPending(null);
         setGithubHistory(null);
         return () => { active.current?.abort(); active.current = null; };
@@ -134,14 +134,14 @@ export function usePluginPublish(options: Readonly<{ projectRoot: string; initia
         setInspection(previous => ({ ...value, ...(!value.github && previous?.github ? { github: previous.github } : {}),
             ...(cursor && previous ? { history: { ...value.history,
                 versions: [...previous.history?.versions ?? [], ...value.history?.versions ?? []] } } : {}) }));
-        if (!seeded.current) {
+        if (!seed.current.applied) {
             const current = draft.getState();
             const defaults = Object.entries(fieldsFromPublication(value.publication)).filter(([key]) => {
                 const field = key as keyof PluginPublishFields;
-                return current.fields[field] === fields[field];
+                return current.fields[field] === seed.current.fields[field];
             });
             current.patch(Object.fromEntries(defaults));
-            seeded.current = true;
+            seed.current.applied = true;
         }
         if (includeGithub && value.github) {
             const current = draft.getState().fields;

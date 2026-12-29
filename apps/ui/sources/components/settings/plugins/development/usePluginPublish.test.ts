@@ -808,17 +808,22 @@ describe('mounted plugin publisher', () => {
         expect(requests).toHaveLength(2);
         expect(ExternalActionRequestEnvelopeV1Schema.parse(requests[1]?.input).input).toMatchObject({ githubOnly: true, expectedArchiveIntegrity: 'sha256-reviewed' });
     });
-    it('keeps edits made during the first inspection and seeds untouched fields', async () => {
+    it.each(['ready', 'failed'] as const)('keeps draft edits until the first successful inspection after an initial %s result', async status => {
         const response = createDeferred<void>();
-        const receipts = answer('plugins.dev.publication.inspect', {
-            status: 'ready', projectRoot: '/project', publication, profiles: [profile],
-        }, response.promise);
+        const ready = { status: 'ready', projectRoot: '/project', publication, profiles: [profile] };
+        const failed = { status: 'failed', diagnostics: [{ code: 'publication_source_missing', message: 'Publication source unavailable' }] };
+        const receipts = answer('plugins.dev.publication.inspect', status === 'ready' ? ready : failed, response.promise);
         const hook = await mount();
         await vi.waitFor(() => expect(receipts).toHaveLength(1));
         await act(async () => {
             hook.getCurrent().draft.getState().patch({ title: 'Edited title', readme: 'Edited README' });
             response.resolve();
         });
+        if (status === 'failed') {
+            await vi.waitFor(() => expect(hook.getCurrent().result).toMatchObject(failed));
+            answer('plugins.dev.publication.inspect', ready);
+            await act(async () => { await hook.getCurrent().inspect(); });
+        }
         await vi.waitFor(() => expect(hook.getCurrent().inspection?.status).toBe('ready'));
         expect(hook.getCurrent().draft.getState().fields).toMatchObject({
             title: 'Edited title', readme: 'Edited README', description: publication.description,
