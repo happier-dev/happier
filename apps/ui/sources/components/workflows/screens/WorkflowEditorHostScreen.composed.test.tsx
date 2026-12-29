@@ -3457,14 +3457,18 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(boundary.updates).toHaveLength(1);
     });
 
-    it.each(['UI', 'CLI'] as const)('Copy resolves the conflict and Test run belongs to the copy (%s)', async surface => {
+    it.each(['UI', 'CLI'] as const)('Copy resolves the conflict, targets Test run, and keeps both recovery drafts separate (%s)', async surface => {
         nativeRouteBoundary.width = 390;
-        const boundary = await serveMountedDraftActionHome();
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+        const boundary = await serveMountedDraftActionHome(undefined, true, undefined, undefined, 'plain',
+            [], [], undefined, undefined, undefined, undefined, artifacts);
+        artifacts.replaceStoredRow(boundary.artifact);
         const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
         const { getWorkflowDefinition, updateWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
         const original = await getWorkflowDefinition({ definitionId: SAVED_TRIGGER_WORKFLOW_ID });
         await updateWorkflowDefinition({ definitionId: original.definitionId, expectedRevision: original.revision,
             definition: original.definition, metadata: { title: 'A changed elsewhere' } });
+        const peerVersion = artifacts.read(original.definitionId);
         await act(async () => { readBodyProps()!.onChange({ ...readBodyProps()!.draftStore.get(), name: 'B local changes' }); });
         await saveDirectlyFromUi();
         expect(readBodyProps()!.saveConflict).toMatchObject({ currentRevision: { headerVersion: 2, bodyVersion: 2 } });
@@ -3493,14 +3497,52 @@ describe('WorkflowEditorHostScreen composition', () => {
             }
         });
         await vi.waitFor(() => expect(readBodyProps()!.savePending).toBe(false));
-        expect(boundary.creates).toHaveLength(1);
-        expect(boundary.updates).toHaveLength(1);
+        expect(artifacts.list()).toHaveLength(2);
+        expect(artifacts.read(original.definitionId)).toEqual(peerVersion);
+        const copyId = artifacts.list().find(row => row.id !== original.definitionId)!.id;
         expect(readBodyProps()!.saveConflict).toBeNull();
         await act(async () => { readBodyProps()!.onTestRun!(); });
         await flushHookEffects();
-        expect(readCustomModal('workflow-run-inputs-modal')?.props?.sourceArtifactId).toBe(boundary.creates[0]!.id);
+        expect(readCustomModal('workflow-run-inputs-modal')?.props?.sourceArtifactId).toBe(copyId);
         expect(readCustomModal('workflow-run-inputs-modal')?.props?.workflowName).toBe('B local changes');
         await act(async () => readCustomModal('workflow-run-inputs-modal')?.onRequestClose?.());
+
+        const open = (definitionId: string) => renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} />);
+        const rename = (name: string) => act(async () => {
+            const editor = readBodyProps()!;
+            editor.onChange({ ...editor.draftStore.get()!, name });
+        });
+        await rename('Unsaved edit on B');
+        await screen.unmount();
+
+        const reopenedCopy = await open(copyId);
+        expect(readBodyProps()!.draftStore.get()!.name).toBe('Unsaved edit on B');
+        expect(readBodyProps()!.saveConflict).toBeNull();
+        await reopenedCopy.unmount();
+
+        const reopenedOriginal = await open(original.definitionId);
+        expect(readBodyProps()!.draftStore.get()!.name).toBe('A changed elsewhere');
+        expect(readBodyProps()!.saveConflict).toBeNull();
+        await rename('Unsaved edit on A');
+        await reopenedOriginal.unmount();
+
+        const copyAgain = await open(copyId);
+        expect(readBodyProps()!.draftStore.get()!.name).toBe('Unsaved edit on B');
+        await saveDirectlyFromUi();
+        expect(readBodyProps()!.saveStatus?.kind).toBe('saved');
+        expect(artifacts.read(original.definitionId)).toEqual(peerVersion);
+        expect(readArtifactMutation(artifacts.read(copyId)).request.metadata.title).toBe('Unsaved edit on B');
+        await copyAgain.unmount();
+
+        const savedCopy = await open(copyId);
+        expect(readBodyProps()!.draftStore.get()!.name).toBe('Unsaved edit on B');
+        expect(readBodyProps()!.mountedDraftActions!.getSnapshot()!.dirty).toBe(false);
+        await savedCopy.unmount();
+
+        const originalAgain = await open(original.definitionId);
+        expect(readBodyProps()!.draftStore.get()!.name).toBe('Unsaved edit on A');
+        expect(readBodyProps()!.saveConflict).toBeNull();
+        await originalAgain.unmount();
     });
     it.each([false, true])('Copy retires the original Agent revision and keeps copy memory retry (memory failure=%s)', async (memoryFailure) => {
         const boundary = await serveMountedDraftActionHome();

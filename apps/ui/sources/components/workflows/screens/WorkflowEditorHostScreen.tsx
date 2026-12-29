@@ -467,27 +467,6 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const source = activeSourceOverride ?? props.source;
     const newSource = source.kind === 'new' ? source : null;
     const authoringRouteKey = workflowEditorSourceKey(source);
-    // A new document that Save created is that saved definition from then on, before any route promotion.
-    const [createdDefinition, setCreatedDefinition] = React.useState<Readonly<{ sourceKey: string; definitionId: string }> | null>(null);
-    const createdDefinitionId = props.source.kind !== 'saved' && createdDefinition?.sourceKey === unsavedSourceKey
-        ? createdDefinition.definitionId : null;
-    const deviceDraft = useWorkflowDeviceDraft(accountLifetime, props.source.kind === 'saved'
-        ? `saved:${props.source.definitionId}`
-        : createdDefinitionId !== null ? `saved:${createdDefinitionId}` : unsavedSourceKey);
-    const deviceDraftBasisRef = React.useRef<Readonly<{ key: string | null; draft: WorkflowDeviceDraft }> | null>(null);
-    const [handledRecoveryKey, setHandledRecoveryKey] = React.useState<string | null>(null);
-    const [warnPrivateRecovery, setWarnPrivateRecovery] = React.useState(false);
-    const [triggerRecoveryIssue, setTriggerRecoveryIssue] = React.useState<'changed' | 'restore_failed' | null>(null);
-    const persistDeviceDraft = deviceDraft.write;
-    const deviceDraftKey = deviceDraft.key;
-    const moveDeviceDraft = deviceDraft.moveTo;
-    // A Save in flight clears the draft under the key its definition has by then (its saved identity after a create).
-    const clearDeviceDraft = useEventCallback(() => {
-        deviceDraftBasisRef.current = null;
-        setWarnPrivateRecovery(false);
-        setTriggerRecoveryIssue(null);
-        return persistDeviceDraft(null);
-    });
     const agentSeedId = props.source.kind === 'saved' ? props.source.agentRevisionSeedId ?? null : null;
     const [agentSeedState, setAgentSeedState] = React.useState(() => ({
         id: agentSeedId, seed: agentSeedId === null ? null : readWorkflowAgentRevision(agentSeedId),
@@ -557,6 +536,31 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const { seed: definitionDraftSeed } = definitionDraftSeedState;
     const onStoreCopySaved = definitionDraftSeed?.onStoreCopySaved;
     const privateSeeds = [reviewedRunSeedState, definitionDraftSeedState, newSessionSeedState, triggerSeedState];
+    const [saved, setSaved] = React.useState<SavedRevision | null>(null);
+    const sourceDefinitionId = props.source.kind === 'saved' ? props.source.definitionId : null;
+    const privateSeedWithdrawn = privateSeeds.some(({ retired }) => retired);
+    const initializationKey = `${authoringRouteKey}\u0000${accountScopeKey ?? ''}\u0000${privateSeedWithdrawn ? 'withdrawn' : ''}`;
+    const [initializedKey, setInitializedKey] = React.useState(initializationKey);
+    // Save and Copy acknowledge the current definition before any route change.
+    const editableDefinitionId = initializedKey === initializationKey
+        ? saved?.definitionId ?? sourceDefinitionId : sourceDefinitionId;
+    const deviceDraft = useWorkflowDeviceDraft(accountLifetime,
+        editableDefinitionId === null ? unsavedSourceKey : `saved:${editableDefinitionId}`);
+    const deviceDraftBasisRef = React.useRef<Readonly<{ key: string | null; draft: WorkflowDeviceDraft }> | null>(null);
+    const [handledRecoveryKey, setHandledRecoveryKey] = React.useState<string | null>(null);
+    const [warnPrivateRecovery, setWarnPrivateRecovery] = React.useState(false);
+    const [triggerRecoveryIssue, setTriggerRecoveryIssue] = React.useState<'changed' | 'restore_failed' | null>(null);
+    const persistDeviceDraft = deviceDraft.write;
+    const deviceDraftKey = deviceDraft.key;
+    const moveDeviceDraft = deviceDraft.moveTo;
+    // A Save in flight clears the draft under the key its definition has by then (its saved identity after a create).
+    const clearDeviceDraft = useEventCallback(() => {
+        deviceDraftBasisRef.current = null;
+        setWarnPrivateRecovery(false);
+        setTriggerRecoveryIssue(null);
+        return persistDeviceDraft(null);
+    });
+
     const privateDraftSeedUnavailable = privateSeeds.some(({ id, seed }) => id !== null && seed === null);
     const catalogExample = activeSourceOverride === null ? props.starterExample : undefined;
     const builtinSeed = catalogExample !== undefined || newSource?.builtinId === undefined ? undefined
@@ -644,7 +648,6 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const teamCreation = newSource?.teamCreation;
     const initialCreateOwner: ArtifactTeamOwner | undefined = teamCreation ? { kind: 'team', teamId: teamCreation.teamId } : undefined;
     const [createOwner, setCreateOwner] = React.useState(initialCreateOwner);
-    const [saved, setSaved] = React.useState<SavedRevision | null>(null);
     const [storeCopyUpdate, setStoreCopyUpdate] = React.useState<StoreCopyUpdateCheckResult | null>(null);
     const [storeCopyUpdatePending, setStoreCopyUpdatePending] = React.useState(false);
     const [storeCopyComparison, setStoreCopyComparison] = React.useState<Parameters<typeof useWorkflowDraftComparison>[0]['comparison']>(null);
@@ -678,18 +681,11 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     // Definition grants do not confer ownership of anyone else's trigger set.
     // Every admitted reader manages only the active Account's personal set.
     const canManagePersonalTriggers = accessResolved;
-    // A successful Copy acknowledges a new current Artifact without replacing
-    // this route's accepted draft or its pending personal-memory Save.
-    const editableDefinitionId = saved?.definitionId ?? (props.source.kind === 'saved' ? props.source.definitionId : null);
     const routeAgentSourceIsCurrent = props.source.kind === 'saved' && props.source.definitionId === editableDefinitionId;
     const sourceKind = source.kind;
     const createOwnerTeamId = createOwner?.teamId;
     const createOwnerOverride = sourceKind === 'new' && saved === null && createOwnerTeamId !== teamCreation?.teamId
         ? createOwnerTeamId ?? null : undefined;
-    const sourceDefinitionId = props.source.kind === 'saved' ? props.source.definitionId : null;
-    const privateSeedWithdrawn = privateSeeds.some(({ retired }) => retired);
-    const requestedInitializationKey = `${authoringRouteKey}\u0000${accountScopeKey ?? ''}\u0000${privateSeedWithdrawn ? 'withdrawn' : ''}`;
-    const [initializedKey, setInitializedKey] = React.useState(requestedInitializationKey);
     // The first Save assigns an Artifact identity to this exact accepted draft.
     // Its URL promotion is not a new document or Account initialization boundary.
     const firstSavePromotion = sourceKind === 'saved'
@@ -699,7 +695,6 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         && contentScopeKey === accountScopeKey
         && agentSeedId === null
         && props.source.kind === 'saved' && props.source.agentRevision === undefined;
-    const initializationKey = requestedInitializationKey;
     const authoringSourceKey = String(sourceGenerationRef.current);
     const sideChat = useSideChat();
     const executeSideChatAction = React.useMemo(() => createFrontDoorActionExecute(), []);
@@ -808,10 +803,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const recentMachinePaths = accountMemory.recentMachinePaths as
         | ReadonlyArray<Readonly<{ machineId?: string | null; path?: string | null }>>
         | undefined;
-    const rememberedDefinitionId = initializedKey === initializationKey
-        ? saved?.definitionId ?? sourceDefinitionId : sourceDefinitionId;
-    const rememberedProject = rememberedDefinitionId === null ? null
-        : accountMemory.workflowProjectTargetsByDefinitionId[rememberedDefinitionId] ?? null;
+    const rememberedProject = editableDefinitionId === null ? null
+        : accountMemory.workflowProjectTargetsByDefinitionId[editableDefinitionId] ?? null;
     const rememberAuthoringMemory = accountMemory.remember;
     const newSessionProject = newSessionSeed?.project ? toWorkflowTriggerProject(newSessionSeed.project) : null;
     const resolveStarterProject = (target: WorkflowStarterSessionTarget): WorkflowProjectTargetV1 | null => {
@@ -895,7 +888,6 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         // import used to land in source B's editor.
         sourceGenerationRef.current += 1;
         setInitializedKey(initializationKey);
-        setCreatedDefinition(null);
         // An import replaces the document, not where the person chose to save it.
         if (!isInPlaceImport) setCreateOwner(initialCreateOwner);
         pendingRetargetRef.current = withdrawn ? null : triggerSeed?.retarget ?? null;
@@ -1162,7 +1154,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         };
         deviceDraftBasisRef.current = { key: deviceDraft.key, draft: next };
         persistDeviceDraft(next);
-        if (basis === undefined && deviceDraft.key !== null && props.source.kind !== 'saved' && createdDefinitionId === null) {
+        if (basis === undefined && deviceDraft.key !== null && editableDefinitionId === null) {
             destinationInstance?.navigation?.persistDraftPreview?.();
         }
     });
@@ -1892,15 +1884,29 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                             if (!copying && sourceKind === 'saved' && deviceDraftBasisRef.current !== null && snapshotRef.current !== null) {
                                 persistSnapshot(snapshotRef.current, false, result.revision);
                             }
-                            if (!copying && sourceKind === 'new' && kind === 'created') {
-                                // The draft moves to the created definition, so a reopen continues it and never creates again.
+                            if (kind === 'created' || copying) {
                                 const basis = deviceDraftBasisRef.current;
-                                const moved = basis !== null && basis.key === deviceDraftKey && snapshotRef.current !== null
-                                    ? { ...basis.draft, baseRevision: result.revision, snapshot: snapshotRef.current } : null;
-                                const movedKey = moveDeviceDraft(`saved:${result.definitionId}`, moved);
-                                deviceDraftBasisRef.current = movedKey !== null && moved !== null ? { key: movedKey, draft: moved } : null;
-                                setHandledRecoveryKey(movedKey);
-                                setCreatedDefinition({ sourceKey: unsavedSourceKey, definitionId: result.definitionId });
+                                const current = snapshotRef.current;
+                                let recovery: WorkflowDeviceDraft | null = null;
+                                if (copying && current !== null) {
+                                    // The Copy consumes the submitted draft. Only portable edits
+                                    // still outstanding belong in its recovery record.
+                                    if (definitionHasChanges(current.draft) || current.description !== acceptedDescription
+                                        || !pluginJsonValuesEqual(current.projectTarget, project)
+                                        || current.executionTarget !== savedExecutionTargetRef.current) {
+                                        recovery = { baseRevision: result.revision, snapshot: {
+                                            ...current, triggers: { rows: [], project: null, inputs: {} },
+                                            incompleteTriggers: EMPTY_WORKFLOW_TRIGGER_INCOMPLETE,
+                                        } };
+                                    }
+                                } else if (basis !== null && basis.key === deviceDraftKey && current !== null) {
+                                    recovery = { ...basis.draft, baseRevision: result.revision, snapshot: current };
+                                }
+                                const recoveryKey = kind === 'created'
+                                    ? moveDeviceDraft(`saved:${result.definitionId}`, recovery) : basis?.key ?? null;
+                                deviceDraftBasisRef.current = recoveryKey !== null && recovery !== null ? { key: recoveryKey, draft: recovery } : null;
+                                if (kind === 'created') setHandledRecoveryKey(recoveryKey);
+                                else persistDeviceDraft(recovery);
                             }
                             if (copying && kind === 'created') {
                                 setTriggerRecoveryIssue(null);
@@ -1924,7 +1930,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                     });
                 }
                 if (persisted === null || !isCurrent()) return { status: 'refused', reason: 'draft_retired' };
-                const persistedRemembered = persisted.definitionId === rememberedDefinitionId ? rememberedProject : null;
+                const persistedRemembered = persisted.definitionId === editableDefinitionId ? rememberedProject : null;
                 const shouldRememberProject = !pluginJsonValuesEqual(project, persistedRemembered);
                 if (copying) {
                     if (shouldRememberProject) {
@@ -2039,7 +2045,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 }
             }
         })();
-    }, [accountLifetime, canEditDefinition, canManagePersonalTriggers, captureSourceGeneration, clearDeviceDraft, createOwner, deviceDraftKey, moveDeviceDraft, unsavedSourceKey, definitionDraftDirty, descriptionDraftDirty, description, saved, saveConflict, savePending, sourceKind, persistSnapshot, triggerRecoveryIssue, triggers, history, machines, recentMachinePaths, rememberAuthoringMemory, rememberedDefinitionId, rememberedProject, retargetFailed, onStoreCopySaved]);
+    }, [accountLifetime, canEditDefinition, canManagePersonalTriggers, captureSourceGeneration, clearDeviceDraft, createOwner, deviceDraftKey, moveDeviceDraft, persistDeviceDraft, definitionHasChanges, definitionDraftDirty, descriptionDraftDirty, description, saved, saveConflict, savePending, sourceKind, persistSnapshot, triggerRecoveryIssue, triggers, history, machines, recentMachinePaths, rememberAuthoringMemory, editableDefinitionId, rememberedProject, retargetFailed, onStoreCopySaved]);
 
     const presentSaveResult = React.useCallback((asCopy: boolean) => {
         const draftId = snapshotRef.current?.draft.draftId;
