@@ -484,6 +484,44 @@ describe('Session-owned Run completion and transcript custody', () => {
 });
 
 describe('execution-run retained WorkerUpdate inbox custody', () => {
+
+  it('preserves the required Codex MCP server cause in the parent transcript report', async () => {
+    const sessionId = 'parent_session';
+    const actionCause = {
+      phase: 'codex.required_mcp_server_startup', errorClass: 'JsonRpcApplicationError',
+      errorCode: '-32603', nativeErrorReason: 'reports', httpStatus: null,
+    } as const;
+    const diagnostic = 'error creating thread: Fatal error: Failed to initialize session: required MCP servers failed to initialize: reports: handshaking with MCP server failed';
+    const failure: NonNullable<ExecutionRunState['error']> = {
+      code: 'agent_startup_rpc_rejected', message: diagnostic,
+      runtimeIssueV1: {
+        v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+        code: 'agent_startup_rpc_rejected', agentId: 'codex', occurredAt: 2,
+        failureCause: {
+          code: 'agent_startup_rpc_rejected', retryable: false, phase: 'thread_open',
+          failureReason: 'unclassified_provider_error', providerErrorCode: -32603,
+          providerErrorMessage: diagnostic, actionCause,
+        },
+      },
+    };
+    const fixture = createFinishingRun(sessionId, {
+      intent: 'agent', retentionPolicy: 'resumable', notifyParentOnCompletion: true,
+    });
+    await finishExecutionRun({ ...fixture, next: { status: 'failed', finishedAtMs: 2, error: failure },
+      toolResult: { output: { status: 'failed', error: failure } }, sendAcp: async () => {} });
+
+    const bridge = await createBridge();
+    try {
+      const report = await bridge.takeWorkerUpdate(sessionId, new AbortController().signal);
+      expect(report?.update.runtimeIssueV1?.failureCause).toMatchObject({
+        actionCause, providerErrorMessage: expect.stringContaining('handshaking with MCP server failed'),
+      });
+      expect(report?.update.result).toBeUndefined();
+      report?.acknowledgeAccepted();
+    } finally {
+      await bridge.dispose();
+    }
+  });
   it.each(['succeeded', 'failed', 'cancelled', 'timeout'] as const)('wakes the launching Session with the %s Run outcome and its resume handle', async status => {
     const sessionId = 'parent_session';
     const resumeHandle = ExecutionRunResumeHandleSchema.parse({

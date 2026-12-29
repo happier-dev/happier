@@ -14,12 +14,22 @@ export function deriveExecutionRunWorkerUpdateLocalId(terminalEventId: string): 
   return `execution-run-worker-update:${terminalEventId}`;
 }
 
-/** Recovery facts and codes, plus the Agent's own reason where the Run's record shows it to the person too; no other diagnostic text. */
+/** Recovery facts and the diagnostics already shown in the Run's record. */
 function projectWorkerRuntimeIssue(issue: SessionRuntimeIssueV1): SessionRuntimeIssueV1 {
   const metadata = projectSessionRuntimeIssueMetadataV1(issue);
+  if (!metadata.failureCause) return metadata;
+  const cause = issue.failureCause?.actionCause;
+  const requiredMcpCause = cause?.phase === 'codex.required_mcp_server_startup' ? cause : undefined;
   const reason = readNativeFailureReason(issue, projectRuntimeIssueForServer(issue))?.reason;
-  return reason && metadata.failureCause
-    ? { ...metadata, failureCause: { ...metadata.failureCause, providerErrorMessage: reason } } : metadata;
+  if (!reason && !requiredMcpCause) return metadata;
+  return {
+    ...metadata,
+    failureCause: {
+      ...metadata.failureCause,
+      ...(requiredMcpCause ? { actionCause: requiredMcpCause } : {}),
+      ...(reason ? { providerErrorMessage: reason } : {}),
+    },
+  };
 }
 
 /** What a delegated Run delivered, in reading order. A deliverable that only repeats the summary adds nothing. */
