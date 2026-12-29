@@ -100,7 +100,8 @@ function HomeRecoveryAuthenticationFlowBody(props: HomeRecoveryAuthenticationFlo
         return step({
             testID: 'home-recovery-authentication',
             title: heading,
-            subtitle: t('server.homes.signInAgainDescription'),
+            subtitle: [t('server.homes.signInAgainDescription'),
+                ...(loginActions.some(({ execution }) => execution.kind === 'key_entry') ? [t('server.homes.signInAgainKeyHint')] : [])].join(' '),
             body: <HomeAuthenticationFlow
                 target={{ kind: 'saved_profile', profileRef: profile.id }}
                 actions={retry ? [retry] : loginActions}

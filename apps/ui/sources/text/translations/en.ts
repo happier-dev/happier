@@ -12428,6 +12428,7 @@ const enServer = {
       `Sign in again to use ${name}`,
     signInAgainDescription:
       'This device is signed out of this Home, so its sessions and machines can’t load here.',
+    signInAgainKeyHint: "Use your saved recovery key, or copy it from a device that’s still signed in: Settings → Account.",
     accountModeDowngradeUnverifiedTitle: 'This account isn’t encrypted on this Home',
     accountModeDowngradeUnverifiedDescription: 'Your Account on this Home isn\'t encrypted. If you never turned encryption on, just continue. If you did, stop here and ask whoever runs this Home.',
     unavailableTitle: ({ name }: { name: string }) => `Can’t reach ${name}`,

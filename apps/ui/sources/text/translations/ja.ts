@@ -11898,6 +11898,7 @@ localTailscale: {
       signIn: 'サインイン',
       signInAgainTitle: ({ name }: { name: string }) => `${name} を使うには再度サインインしてください`,
       signInAgainDescription: 'このデバイスはこの Home からサインアウトしているため、セッションとマシンをここで読み込めません。',
+      signInAgainKeyHint: "保存した復旧キーを使うか、サインイン済みの端末の「設定 → アカウント」からコピーしてください。",
       accountModeDowngradeUnverifiedTitle: 'このアカウントはこの Home で暗号化されていません',
       accountModeDowngradeUnverifiedDescription: 'この Home のアカウントは暗号化されていません。一度も暗号化を有効にしたことがなければ、そのまま続行してください。有効にしたことがある場合は、ここで止まり、この Home の運営者に確認してください。',
       unavailableTitle: ({ name }: { name: string }) => `${name} に接続できません`,

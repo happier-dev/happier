@@ -9614,6 +9614,7 @@ export const ru: TranslationStructure = {
       signIn: 'Войти',
       signInAgainTitle: ({ name }: { name: string }) => `Войдите снова, чтобы использовать ${name}`,
       signInAgainDescription: 'Это устройство вышло из этого Home, поэтому его сеансы и машины не могут загрузиться здесь.',
+      signInAgainKeyHint: "Используйте сохранённый ключ восстановления или скопируйте его с устройства, где вход ещё выполнен: Настройки → Аккаунт.",
       accountModeDowngradeUnverifiedTitle: 'Эта учётная запись не зашифрована на этом Home',
       accountModeDowngradeUnverifiedDescription: 'Ваш аккаунт на этом Home не зашифрован. Если вы никогда не включали шифрование, продолжайте. Если включали, остановитесь и обратитесь к тому, кто управляет этим Home.',
       unavailableTitle: ({ name }: { name: string }) => `Не удаётся подключиться к ${name}`,

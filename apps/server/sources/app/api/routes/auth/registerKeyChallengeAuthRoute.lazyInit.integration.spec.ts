@@ -1491,6 +1491,62 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
         }
     });
 
+    it("renews a kept sign-in with the Account key after the Home's signing keys were replaced, and no ended one", async () => {
+        const app = createTestApp();
+        registerKeyChallengeAuthRoute(app);
+        await app.ready();
+        try {
+            const signing = tweetnacl.sign.keyPair();
+            const contentPublicKey = tweetnacl.box.keyPair().publicKey;
+            const keys = { signing, contentPublicKey, contentPublicKeySig: createContentKeyBinding(signing.secretKey, contentPublicKey) };
+            const earlierKeys = await privacyKit.createPersistentTokenGenerator({ service: "handy", seed: "signing-keys-before-they-were-replaced" });
+            const signInBeforeReplacement = async () => {
+                const signedIn = await app.inject({ method: "POST", url: "/v1/auth", payload: await createHomeKeySignIn(app, keys) });
+                expect(signedIn.statusCode).toBe(200);
+                const token: string = signedIn.json().token;
+                const { sub, iss: _iss, iat: _iat, nbf: _nbf, exp: _exp, jti: _jti, ...extras } = JSON.parse(
+                    Buffer.from(token.split(".")[1]!, "base64url").toString("utf8")) as Record<string, unknown> & { sub: string; sid: string };
+                const bearer = await earlierKeys.new({ user: sub, extras });
+                await expect(auth.verifyTokenForRoute(bearer)).resolves.toBeNull();
+                return { accountId: sub, signInId: extras.sid, token, bearer, extras };
+            };
+            const renew = async (accountId: string, bearer: string, key = signing) => await app.inject({
+                method: "POST", url: "/v1/auth", headers: { authorization: `Bearer ${bearer}` },
+                payload: await createHomeKeySignIn(app, { ...keys, signing: key, expectedAccountId: accountId, requireExistingAccount: true }),
+            });
+
+            const device = await signInBeforeReplacement();
+            const { accountId } = device;
+            const signIns = await db.accountSignIn.count({ where: { accountId } });
+            expect((await renew(accountId, device.bearer, tweetnacl.sign.keyPair())).statusCode).toBe(401);
+            const renewed = await renew(accountId, device.bearer);
+            expect(renewed.statusCode).toBe(200);
+            await expect(auth.verifyTokenForRoute(renewed.json().token)).resolves.toMatchObject({
+                userId: accountId, authTokenKind: "account", signIn: { id: device.signInId },
+            });
+            expect(await db.accountSignIn.count({ where: { accountId } })).toBe(signIns);
+
+            // Signed out from another device first, then the signing keys were replaced.
+            const ended = await signInBeforeReplacement();
+            await db.accountSignIn.delete({ where: { id: ended.signInId } });
+            expect((await renew(accountId, ended.bearer)).statusCode).toBe(401);
+            expect((await renew(accountId, ended.token)).statusCode).toBe(401);
+
+            // A bearer that names no sign-in, as Happier 0.2 issued them, can't show it wasn't ended.
+            const { sid: _sid, ...withoutSignIn } = device.extras;
+            expect((await renew(accountId, await earlierKeys.new({ user: accountId, extras: withoutSignIn }))).statusCode).toBe(401);
+            expect((await renew(accountId, await earlierKeys.new({ user: accountId }))).statusCode).toBe(401);
+
+            // "Sign out everywhere" raises the epoch the bearer was issued under.
+            await db.account.update({ where: { id: accountId }, data: { tokenEpoch: { increment: 1 } } });
+            expect((await renew(accountId, device.bearer)).statusCode).toBe(401);
+            expect((await renew(accountId, "hap_not-a-sign-in")).statusCode).toBe(401);
+        } finally {
+            await app.close();
+            harness.resetEnv();
+        }
+    });
+
     it.each([
         { operationKind: "password_credential_mutation_v1", operationDigest: null },
         { operationKind: null, operationDigest: "digest-only" },

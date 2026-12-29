@@ -9700,6 +9700,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             signIn: '登入',
             signInAgainTitle: ({ name }: { name: string }) => `重新登入以使用 ${name}`,
             signInAgainDescription: '此裝置已登出此 Home，因此無法在此載入它的工作階段和機器。',
+            signInAgainKeyHint: "使用你儲存的復原金鑰，或從仍處於登入狀態的裝置複製：設定 → 帳號。",
             accountModeDowngradeUnverifiedTitle: '此帳號在此 Home 上未加密',
             accountModeDowngradeUnverifiedDescription: '你在此 Home 上的帳號未加密。如果你從未啟用加密，請直接繼續。如果你啟用過加密，請在此停止並聯絡此 Home 的營運者。',
             unavailableTitle: ({ name }: { name: string }) => `無法連線到 ${name}`,

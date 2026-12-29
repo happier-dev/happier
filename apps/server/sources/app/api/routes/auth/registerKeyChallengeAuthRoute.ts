@@ -386,10 +386,12 @@ function registerKeyChallengeAuthRoutesForPurpose(
             const valid = renewsAccountCredential ? await auth.verifyTokenForRoute(bearer) : null;
             const incumbent = valid
                 ?? (renewsAccountCredential ? await auth.verifyExpiredAccountTokenForKeyChallengeReplacement(bearer) : null);
-            if (bearer && (!incumbent || incumbent.userId !== expectedAccount.id || incumbent.authTokenKind !== "account")) {
+            const keptSignIn = renewsAccountCredential && !incumbent
+                ? await auth.readKeptSignInOfUnverifiableBearer(bearer, expectedAccount.id) : null;
+            if (bearer && !keptSignIn && (!incumbent || incumbent.userId !== expectedAccount.id || incumbent.authTokenKind !== "account")) {
                 return reply.code(401).send({ error: "Invalid token" });
             }
-            const signIn = incumbent
+            const signIn = keptSignIn ? { replaces: keptSignIn } : incumbent
                 ? { replaces: { signInId: incumbent.signIn?.id, tokenEpoch: incumbent.tokenEpoch } }
                 : "new" as const;
             const directoryHome = await prepareDirectorySignInHome();

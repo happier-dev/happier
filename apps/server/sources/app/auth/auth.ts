@@ -8,7 +8,7 @@ import { RefreshCredentialBootstrapRefusedError, issueRefreshCredentialInTx, typ
 import { writeSessionEmbedRecipientEnvelopeInTx } from "@/app/session/encryption/sessionDataKeyEnvelopePersistence";
 import type { AccountApiTokenChildCreateRequestV1 } from "@happier-dev/protocol/auth/accountApiTokens";
 import * as privacyKit from "privacy-kit";
-import { decodeProtectedHeader } from 'jose';
+import { decodeJwt, decodeProtectedHeader } from 'jose';
 import { createServerAuthPurposeKeyReader, readLegacyServerMasterSecret, readServerKeyrings } from '@/modules/serverKeyring';
 import { createHash, randomBytes } from "node:crypto";
 import { readApprovalProfileBindingRefusalInTx, type ApprovalProfileBindingRefusal } from './apiTokenApprovalProfile';
@@ -2807,6 +2807,26 @@ class AuthModule {
         const verified = await this.verifyTokenInternal(token, { provenance: "current", allowExpired: true });
         return verified && !isRejectedRestrictedCredential(verified)
             && verified.authTokenKind === "account" && verified.signIn?.id ? verified : null;
+    }
+
+    /**
+     * After a Home got new signing keys it can't verify the bearers it issued before. For somebody who
+     * has just proved the Account key, such a bearer may name a sign-in this Home still keeps. An ended
+     * one is no longer kept, so it stays ended. The claims themselves are unverified and grant nothing.
+     */
+    async readKeptSignInOfUnverifiableBearer(token: string, accountId: string): Promise<{ signInId: string; tokenEpoch: number } | null> {
+        if (!this.tokens) throw new Error('Auth module not initialized');
+        if (isApiTokenCandidate(token) || await this.tokens.verifier.verify(token, { allowExpired: true })) return null;
+        let claims: DecodedAuthToken | null;
+        try {
+            const { sub, ...extras } = decodeJwt(token);
+            claims = this.decodeAuthToken({ user: sub, extras }, { allowLegacyHome: false });
+        } catch {
+            return null;
+        }
+        if (!claims?.signInId || claims.userId !== accountId || claims.provenance.kind !== "account") return null;
+        const kept = await db.accountSignIn.findUnique({ where: { id: claims.signInId, accountId, kind: "account" }, select: { id: true } });
+        return kept ? { signInId: kept.id, tokenEpoch: claims.tokenEpoch } : null;
     }
 
     /**
