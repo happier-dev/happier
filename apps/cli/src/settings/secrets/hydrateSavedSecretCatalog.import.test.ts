@@ -117,7 +117,7 @@ describe('Saved Secret reads and current writes beside released Settings', () =>
       expect(input.expectedSettingsVersion).toBe(version);
       raw = AccountSettingsPersistedObjectSchema.parse(input.nextSettings?.t === 'plain' ? input.nextSettings.v
         : openAccountScopedBlobCiphertext({ kind: 'account_settings', material: material!, ciphertext: input.nextSettings!.c })?.value);
-      promoted.push(input.displayName);
+      promoted.push(input.resourceId);
       const envelope = input.keyEnvelopes?.[0];
       resources.push({ resourceId: input.resourceId, encryptionMode: mode, storedContent: input.storedContent,
         recipientEnvelope: envelope ? { encryptedDataKey: envelope.encryptedDataKey,
