@@ -1,3 +1,4 @@
+export * from './hostAuthoredInput.js';
 export * from './messageDisplayText.js';
 export * from './messageMeta.js';
 export * from './messageMetaTypes.js';

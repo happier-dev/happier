@@ -7,7 +7,9 @@ import { ARTIFACT_HTML_BUNDLE_MIME_V1, encodeBase64 } from "@happier-dev/protoco
 import { workflowPublicLinkCopyIdentityV1, workflowPublicLinkCopyWriterInputV1 } from '@happier-dev/protocol/actions/executor/workflowPublicLinkCopy';
 import { WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { createHash } from 'node:crypto';
-import { loadPublicShareViewerContent, renderPublicShareViewer } from "./publicShareViewerClient";
+import { buildTrustedHostSessionInputAdmissionV1, withSessionInputAuthorityV1, type SessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { deriveManagerNoticeLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { loadPublicShareViewerContent, readPublicSessionTranscriptText, renderPublicShareViewer } from "./publicShareViewerClient";
 import { bundlePublicShareViewerForVm } from './publicShareViewerVmFixture';
 import { readPublicSessionVisualMessages } from './publicSessionVisuals';
 import { normalizeRawMessages } from '@happier-dev/session-core/raw';
@@ -709,6 +711,39 @@ describe("isolated public viewer browser boundary", () => {
         const rows = attachedElements(elements).filter(element => element.attributes['data-message-kind'] !== undefined);
         expect(Object.fromEntries(rows.map(element => [element.attributes['data-message-kind'], element.hidden])))
             .toEqual({ 'agent-event': true, 'agent-text': false });
+    });
+
+    it('gives a guest what people and the Agent said, never what the host wrote for the Agent', () => {
+        const admission = buildTrustedHostSessionInputAdmissionV1('agent');
+        const hostLine = (id: string, seq: number, localId: string, text: string, extra: Partial<SessionInputRequestV1> = {}) => {
+            const { permission: _requested, ...request } = { ...admission.request, ...extra };
+            return { id, publishedSessionId: 'session', seq, localId, createdAt: seq, reference: null,
+                raw: { role: 'user', content: { type: 'text', text }, meta: { happierProvenanceV1: admission.provenance,
+                    ...withSessionInputAuthorityV1({}, { ...request, permission: { admittedPermissionCeiling: 'default' } }) } } };
+        };
+        const person = (id: string, seq: number, text: string) => ({ id, publishedSessionId: 'session', seq, localId: id, createdAt: seq, reference: null,
+            raw: { role: 'user', content: { type: 'text', text } } });
+        const receipt = JSON.stringify({ artifactId: 'internal-approval-id', actionId: 'artifact.public_link.create', status: 'executed',
+            execution: { executedAtMs: 2, ok: true, result: { publicShare: { id: 'internal-share-id' } } } });
+        const messages = [
+            person('question', 1, 'Share the page'),
+            hostLine('receipt', 2, 'approval-result:internal-approval-id', receipt),
+            hostLine('follow', 3, 'follow-1', 'Worker internal-worker-id finished.', { followDeliveryV1: { v: 1, delivery: 'next_turn',
+                original: { sourceSessionId: 'internal-worker-id', sourceTurn: { id: 'turn-1', status: 'completed' } }, event: { kind: 'finished' } } }),
+            { ...person('manager', 4, 'Session internal-manager-id manages you now.'),
+                localId: deriveManagerNoticeLocalId({ sessionId: 'session', version: 1, managerSessionId: 'internal-manager-id' }) },
+            hostLine('answer', 5, 'question-reply-v1:1', 'Use the blue one', { returnedAnswer: { requestSessionId: 'session', requestLocalId: 'ask',
+                outcome: 'answer', delivery: 'wake' } }),
+            hostLine('agent-sent', 6, 'action-request:request-1', 'A note from a colleague’s Agent'),
+            // Words that only look like a receipt stay the person's own.
+            person('pasted', 7, '{"status":"executed"}'),
+        ];
+        const { root, elements } = createBrowserBoundary();
+        renderPublicShareViewer(root as unknown as HTMLElement, { status: 'ready', title: 'Shared Session', text: '',
+            messages, nextBeforeSeq: null, messagesAccessToken: null });
+        const said = ['Share the page', 'Use the blue one', 'A note from a colleague’s Agent', '{"status":"executed"}'];
+        expect(openedTexts(elements)).toEqual(said);
+        expect(readPublicSessionTranscriptText(messages)).toBe(said.join('\n\n'));
     });
 
     it('names the product, offers the app and folds thinking away from the reply of a shared Session', () => {

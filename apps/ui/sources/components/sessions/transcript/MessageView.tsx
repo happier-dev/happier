@@ -94,7 +94,7 @@ import { resolveSessionProviderRecoveryTarget } from '@/providers/connection/rec
 import { AgentAuthRequiredRecovery } from '@/components/sessions/transcript/events/AgentAuthRequiredRecovery';
 import { VisibleSessionStartFailureContext } from '@/components/sessions/startFailure/sessionStartFailureNotice';
 import { useTranscriptRuntimeIssueRepeatCount } from '@/components/sessions/transcript/events/runtimeIssueRepeatProjection';
-import { isAgentSentInput, isHostAuthoredInputMeta, isHostOnboardingInputMeta, readDiscussionInputOrigin, readHostDiscussionInputMeta, readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
+import { isAgentSentInput, isHostOnboardingInputMeta, isHostWrittenInput, readDiscussionInputOrigin, readHostDiscussionInputMeta, readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
 import { useDiscussionTitles } from '@/components/discussions/useDiscussionTitles';
 import type { AgentEvent } from "@happier-dev/session-core/raw";
 import { useTranscriptMarkdownTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
@@ -145,7 +145,7 @@ import { TranscriptJumpAttention } from '@/components/sessions/transcript/naviga
 import { TranscriptMessageCursorAddressContext, useTranscriptMessageCursorFocused } from '@/components/sessions/transcript/messageCursor/transcriptMessageCursorStore';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useManagerNoticeText } from './useManagerNoticeText';
-import { isHostSentLocalId, readManagerNoticeLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { readManagerNoticeLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { readExternalSessionInputProvenance } from '@/sync/domains/session/input/readExternalSessionInputProvenance';
 import { UserMessageBubble, userMessageBubbleAlignerStyle } from './UserMessageBubble';
 
@@ -703,9 +703,8 @@ export const MessageViewWithSessionCommon = React.memo(function MessageViewWithS
     props.messageDisplayCommon.debugInformationEnabled,
   ) === 'hidden') return null;
   const reactionWake = props.message.kind === 'user-text' ? props.message.admittedReactionWake ?? null : null;
-  const isHostSent = props.message.kind === 'user-text' && isHostSentLocalId(props.message.localId);
   const sentByAgent = props.message.kind === 'user-text' && isAgentSentInput(props.message);
-  const isHostFollowInput = isHostSent || (props.message.kind === 'user-text' && !sentByAgent && isHostAuthoredInputMeta(props.message.meta));
+  const isHostFollowInput = props.message.kind === 'user-text' && isHostWrittenInput(props.message);
   // An exact correlated card already presents this source. Otherwise keep the
   // admitted source visible, even when historical acceptance is unknown.
   if (props.message.kind === 'user-text' && !returnedAnswer
