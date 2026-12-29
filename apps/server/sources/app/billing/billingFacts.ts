@@ -138,6 +138,16 @@ export function readStoreCoverageEnd(subscription: RevenueCatSubscriber['subscri
     return !subscription.is_sandbox && grace && expiry && grace > expiry ? grace : expiry;
 }
 
+function isLiveStoreSubscription(
+    subscription: RevenueCatSubscriber["subscriptions"][string], endsAt: Date | null, now: Date,
+): boolean {
+    return !subscription.refunded_at && (endsAt ? endsAt > now : !subscription.is_sandbox);
+}
+
+function isOwnedProductionStoreSubscription(subscription: RevenueCatSubscriber["subscriptions"][string]): boolean {
+    return !subscription.is_sandbox && subscription.ownership_type?.toLowerCase() !== "family_shared";
+}
+
 function findRevenueCatSupporterRefundPurchase(
     purchases: RevenueCatSubscriber["non_subscriptions"][string], refund: RevenueCatSupporterRefund,
 ): number {
@@ -178,7 +188,15 @@ export function deriveRevenueCatFacts(
     const planCandidates: DerivedPlanFacts[] = [];
     const lastPeriodByStore = new Map<string, number>();
     const subscriberTerms: SubscriberTerm[] = [];
-    const liveOwnedStores = new Set<"app_store" | "play">();
+    // One entitlement can name only one of several live store purchases.
+    const liveOwnedStores = new Set<string>();
+    for (const [productId, subscription] of Object.entries(subscriber?.subscriptions ?? {})) {
+        const { store } = subscription;
+        if (!isOwnedProductionStoreSubscription(subscription)
+            || !plans.some(plan => isMonthlyRevenueCatPlanProduct(plan, store, productId))
+            || !isLiveStoreSubscription(subscription, readStoreCoverageEnd(subscription), now)) continue;
+        liveOwnedStores.add(store);
+    }
     let cancelling = false;
     let cancelAt: Date | null = null;
     const paidPlans: PaidPlan[] = [];
@@ -228,7 +246,7 @@ export function deriveRevenueCatFacts(
         const grace = subscription?.grace_period_expires_date ? new Date(subscription.grace_period_expires_date) : null;
         const sandbox = subscription?.is_sandbox === true;
         const endsAt = subscription ? readStoreCoverageEnd(subscription) : null;
-        const live = Boolean(subscription && !subscription.refunded_at && (endsAt ? endsAt > now : !sandbox));
+        const live = Boolean(subscription && isLiveStoreSubscription(subscription, endsAt, now));
         const store = subscription?.store === "play_store" ? "play" : "app_store";
         const productionSubscription = plan && qualifies && subscription && (sandboxEarns || !sandbox) ? subscription : null;
         const dates = purchases.map((item) => Date.parse(item.purchase_date));
@@ -246,8 +264,7 @@ export function deriveRevenueCatFacts(
         const unconfirmed = subscription && awaitsStoreRenewal(subscription, now);
         if (candidate && (live || unconfirmed)) planCandidates.push(candidate);
         if (candidate && endsAt) lastPeriodByStore.set(candidate.source, Math.max(endsAt.getTime(), lastPeriodByStore.get(candidate.source) ?? 0));
-        const ownPurchase = plan && !sandbox && subscription?.ownership_type?.toLowerCase() !== "family_shared" ? subscription : null;
-        if (ownPurchase && live) liveOwnedStores.add(store);
+        const ownPurchase = plan && subscription && isOwnedProductionStoreSubscription(subscription) ? subscription : null;
         if (plan && live && !sandbox && subscription?.unsubscribe_detected_at) {
             cancelling = true;
             if (endsAt && (!cancelAt || endsAt < cancelAt)) cancelAt = endsAt;
