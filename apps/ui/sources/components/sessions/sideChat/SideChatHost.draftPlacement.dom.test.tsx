@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit, type PluginUiTestkitHostHandlers } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { MAX_COMPOSER_ATTACHMENT_INSTANCES_V1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { SIDE_CHAT_ACTION_IDS } from '@happier-dev/protocol/actions/sideChatActionIds';
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import {
@@ -1343,7 +1344,7 @@ it('uses a pushed record pin in the header and the Workflow Session selector', a
   });
 });
 
-it.each(['Design', 'Workflow', 'refused', 'viewer', 'plain'] as const)(
+it.each(['Design', 'Workflow', 'refused', 'viewer', 'plain', 'limit'] as const)(
   'carries the record attachment only from an eligible draft when picking a Recent Session (%s)',
   async scenario => {
     const synced = scenario === 'Workflow' || scenario === 'refused';
@@ -1371,7 +1372,11 @@ it.each(['Design', 'Workflow', 'refused', 'viewer', 'plain'] as const)(
         presentation: { label: 'Home', typeLabel: 'Current page' },
       };
       await act(async () => owner.replaceDocument({ text: previousText,
-        structuredInputMentions: [previousMention], composerAttachments: [previousAttachment] }));
+        structuredInputMentions: [previousMention], composerAttachments: scenario === 'limit'
+          ? Array.from({ length: MAX_COMPOSER_ATTACHMENT_INSTANCES_V1 }, (_, index) => ({
+              ...previousAttachment, instanceId: `earlier-page-${index}`, key: `page-${index}`,
+            }))
+          : [previousAttachment] }));
       const beforeSwitch = owner.read().document;
       expect(beforeSwitch.structuredInputMentions).toHaveLength(1);
       const syncedComposer = () => {
@@ -1407,8 +1412,18 @@ it.each(['Design', 'Workflow', 'refused', 'viewer', 'plain'] as const)(
       const carriesRecord = scenario === 'Design' || scenario === 'Workflow' || scenario === 'refused';
       await vi.waitFor(() => expect(h.editor()).toBeTruthy());
       const draftId = h.draftId();
+      if (scenario === 'limit') await h.edit(editedLifecyclePrompt);
       const originalDraft = h.draft(draftId);
+      launchAlerts.mockClear();
       await chooseRecent();
+      if (scenario === 'limit') {
+        expect(beforeSwitch.composerAttachments).toHaveLength(MAX_COMPOSER_ATTACHMENT_INSTANCES_V1);
+        await vi.waitFor(() => expect(launchAlerts).toHaveBeenCalled());
+        expect(owner.read().document).toEqual(beforeSwitch);
+        const listedDraft = readNewSessionDraftProjectionFromRepository({ scope: h.scope, draftId, listedOnly: true });
+        expect(listedDraft?.draft.input).toBe(editedLifecyclePrompt);
+        return;
+      }
       const saved = await vi.waitFor(() => {
         const { document } = owner.read();
         expect(document.composerAttachments).toHaveLength(carriesRecord ? 2 : 1);

@@ -53,6 +53,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { t } from '@/text';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useKeyboardHeight } from '@/hooks/ui/useKeyboardHeight';
@@ -997,10 +998,14 @@ function OpenSideChatSwitcher(props: Readonly<{
                 // A fresh draft for the same record can have a different attachment instance.
                 const { kind, id } = recordDraft.record;
                 const key = computeCanonicalDomainSeparatedDigest('happier.composer.current-screen.record.v1', [kind, id]);
-                appendHostComposerAttachment({
+                const appended = appendHostComposerAttachment({
                     scope, ref: { kind: 'session', sessionId: target.sessionId }, attachment: { ...attachment, key },
                     replaceExisting: true,
                 });
+                if (appended.status === 'limitExceeded') {
+                    Modal.alert(t('common.error'), t('plugins.triage.picker.refusal.attachmentLimit')
+                        .replace('{maximum}', formatWithCachedNumberFormatter(appended.maximum)));
+                }
             }
         }
         return result;
