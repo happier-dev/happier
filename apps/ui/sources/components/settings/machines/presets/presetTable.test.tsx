@@ -17,7 +17,7 @@ installSettingsViewCommonModuleMocks({
 });
 afterEach(() => standardCleanup());
 
-const { PresetImageCell, readPresetTableImage } = await import('./presetTable');
+const { PresetImageCell, readPresetTableImage, readPresetTableMenuStep } = await import('./presetTable');
 
 function waitingPreset(): ManagedMachinePresetListEntryV1 {
   const {
@@ -45,6 +45,20 @@ function waitingPreset(): ManagedMachinePresetListEntryV1 {
 }
 
 describe('preset table Image cell', () => {
+  it('keeps the archived image state without offering Build from the row menu', () => {
+    const item = (archivedAt?: number) => ({
+      key: 'build', serverId: 'home', title: 'Build recipe',
+      preset: createPlainManagedMachinePresetFixture({
+        id: 'build', homeId: 'home', revision: 1, name: 'Build recipe', archivedAt,
+        owner: { kind: 'account', accountId: 'owner' }, preparation: { enabled: true },
+        launch: { provider: { pluginId: 'happier.machine.lima', localId: 'lima' }, schemaVersion: 1, name: 'Guest', choices: {} },
+      }).opened,
+    });
+    expect(readPresetTableImage(item(10)).kind).toBe('notBuilt');
+    expect(readPresetTableMenuStep(item())?.id).toBe('build');
+    expect(readPresetTableMenuStep(item(10))).toBeNull();
+  });
+
   it('shows the empty-value dash for a preset whose body cannot be read yet, like its Size and Last used cells', async () => {
     const image = readPresetTableImage({
       key: 'waiting',

@@ -104,7 +104,8 @@ function collectRecentFolderTimes(
             timestamps = new Map();
             foldersByMachine.set(folder.machineId, timestamps);
         }
-        if (!timestamps.has(folder.path)) timestamps.set(folder.path, folder.timestamp);
+        const previous = timestamps.get(folder.path);
+        if (previous === undefined || folder.timestamp > previous) timestamps.set(folder.path, folder.timestamp);
     }
     return foldersByMachine;
 }

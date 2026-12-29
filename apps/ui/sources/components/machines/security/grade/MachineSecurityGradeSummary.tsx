@@ -331,7 +331,9 @@ function GradeCard(
                 }),
                 describeCheck(failing[0]!, props.updates ?? null).title,
               ]
-            : [t('machineDetailPage.security.grade.nothingToFix'), null];
+            : unread > 0
+              ? [t('machineDetailPage.security.grade.incomplete'), null]
+              : [t('machineDetailPage.security.grade.nothingToFix'), null];
   const counts = [
     passed > 0
       ? t('machineDetailPage.security.grade.passed', { count: passed })

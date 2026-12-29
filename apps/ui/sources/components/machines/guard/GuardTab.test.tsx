@@ -474,6 +474,33 @@ describe('GuardTab', () => {
         }
     });
 
+    it('accepts the existing custom memory ceiling unchanged in the prompt', async () => {
+        const bytes = 8 * GiB + 1;
+        const policy = MachineResourcesPolicyV1Schema.parse({ v: 1, guard: { sessionMemoryCeiling: { bytes } } });
+        const prompt = vi.spyOn(Modal, 'prompt').mockImplementation(async (_title, _message, options) => options?.defaultValue ?? null);
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        const writes: unknown[] = [];
+        guardAnswer.current = createMachineGuardViewFixture({ ...VIEW, policy: policy.guard,
+            state: { ...VIEW.state, capabilities: { ...VIEW.state.capabilities, ceiling: { status: 'available' } } },
+        });
+        const { screen } = await mount({
+            overrides: { metadata: { ...machine().metadata!, platform: 'linux', resourcesPolicyV1: policy } },
+            rpc: (method, payload) => {
+                if (method === RPC_METHODS.MACHINES_RESOURCES_POLICY_SET) {
+                    writes.push(payload.patch);
+                    return { status: 'applied', policy, revision: 2 };
+                }
+            },
+        });
+        try {
+            await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-guard-ceiling-select.trigger')).not.toBeNull()); });
+            await act(async () => { policyControl(screen, 'machine-guard-ceiling-select').props.onSelect('custom'); });
+            expect(prompt).toHaveBeenCalled();
+            expect(alert).not.toHaveBeenCalled();
+            await vi.waitFor(() => expect(writes).toEqual([{ guard: { sessionMemoryCeiling: { bytes } } }]));
+        } finally { prompt.mockRestore(); alert.mockRestore(); await screen.unmount(); }
+    });
+
     it('turns the memory guard on through the machine’s one resources policy', async () => {
         const writes: unknown[] = [];
         const { screen } = await mount({ rpc: (method, payload) => {

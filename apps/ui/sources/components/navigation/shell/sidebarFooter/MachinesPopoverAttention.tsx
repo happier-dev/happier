@@ -210,9 +210,19 @@ export const MachinesSinceYouLastLooked = React.memo(function MachinesSinceYouLa
 });
 
 export const GuardActionRow = React.memo(function GuardActionRow(props: Readonly<{ entry: MachineAttentionEntry; action: MachineResourceAutomaticActionV1 }>) {
+    const execution = useMountedActionExecution(props.entry.serverId);
+    return <GuardReceipt key={JSON.stringify([props.entry.serverId, props.entry.machineId, props.action.entryId])}
+        {...props} execution={execution} />;
+});
+
+function GuardReceipt(props: Readonly<{
+    entry: MachineAttentionEntry;
+    action: MachineResourceAutomaticActionV1;
+    execution: ReturnType<typeof useMountedActionExecution>;
+}>) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
-    const execution = useMountedActionExecution(props.entry.serverId);
+    const { execution } = props;
     const [undoing, setUndoing] = React.useState(false);
     const [undone, setUndone] = React.useState(false);
     const undo = async () => {
@@ -248,7 +258,7 @@ export const GuardActionRow = React.memo(function GuardActionRow(props: Readonly
             ) : null}
         </View>
     );
-});
+}
 
 // The group stands on the collection column's geometry (its rows' text edge, glyph column and glyph gap), so a machine
 // that needs you shares its mark, name and readings edges with the machine rows below it.

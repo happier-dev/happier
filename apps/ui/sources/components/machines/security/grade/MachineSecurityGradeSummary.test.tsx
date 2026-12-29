@@ -552,6 +552,7 @@ describe('Machine Security grade summary', () => {
     );
     expect(gapToUnreadScreen.findByTestId('machine-security-grade.tile')?.props.accessibilityLabel)
       .toBe(t('machineDetailPage.security.grade.gradeUnknownLabel'));
+    expect(gapToUnreadScreen.getTextContent()).toContain(t('machineDetailPage.security.grade.incomplete'));
     expect(gapToUnreadScreen.findByTestId('machine-security-grade-fail')).toBeNull();
     expect(gapToUnreadScreen.findByTestId('machine-security-grade-fix-osUpdates')).toBeNull();
     expect(gapToUnreadScreen.findByTestId('machine-security-grade-unread')?.findAll((node) => node.props?.testID === 'machine-security-grade-row-osUpdates').length).toBeGreaterThan(0);

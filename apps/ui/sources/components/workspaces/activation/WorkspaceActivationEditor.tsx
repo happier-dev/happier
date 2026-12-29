@@ -155,16 +155,22 @@ export function useWorkspaceContentPolicyRows(input: Readonly<{
     testIdPrefix?: string;
 }>): WorkspaceActivationContentPolicyProps | null {
     const policy = input.policy;
-    const hasIncludes = Boolean(policy?.extraIncludePatterns.length);
-    const [includeIgnoredMode, setIncludeIgnoredMode] = React.useState<'exclude' | 'include_selected'>(hasIncludes ? 'include_selected' : 'exclude');
-    const [patternsDraft, setPatternsDraft] = React.useState(() => policy?.extraIncludePatterns.join(', ') ?? '');
     const patterns = policy?.extraIncludePatterns;
-    React.useEffect(() => { setIncludeIgnoredMode(hasIncludes ? 'include_selected' : 'exclude'); }, [hasIncludes]);
+    const [{ includeIgnoredMode, patternsDraft }, setDraft] = React.useState<{
+        includeIgnoredMode: WorkspaceActivationContentPolicyProps['includeIgnoredMode'];
+        patternsDraft: string;
+    }>(() => ({
+        includeIgnoredMode: patterns?.length ? 'include_selected' : 'exclude',
+        patternsDraft: patterns?.join(', ') ?? '',
+    }));
     React.useEffect(() => {
-        setPatternsDraft(current => {
-            const parsed = parseSessionHandoffIgnoredIncludeGlobs(current);
-            return parsed.length === (patterns?.length ?? 0) && parsed.every((value, index) => value === patterns?.[index])
-                ? current : patterns?.join(', ') ?? '';
+        setDraft(current => {
+            const parsed = parseSessionHandoffIgnoredIncludeGlobs(current.patternsDraft);
+            if (parsed.length === (patterns?.length ?? 0) && parsed.every((value, index) => value === patterns?.[index])) return current;
+            return {
+                includeIgnoredMode: patterns?.length ? 'include_selected' : 'exclude',
+                patternsDraft: patterns?.join(', ') ?? '',
+            };
         });
     }, [patterns]);
     if (!policy) return null;
@@ -180,12 +186,12 @@ export function useWorkspaceContentPolicyRows(input: Readonly<{
         onContentSelectionChange: selection => updatePolicy({ selection }),
         includeIgnoredMode,
         onIncludeIgnoredModeChange: mode => {
-            setIncludeIgnoredMode(mode);
+            setDraft(current => ({ ...current, includeIgnoredMode: mode }));
             updatePolicy({ extraIncludePatterns: mode === 'include_selected' ? parseSessionHandoffIgnoredIncludeGlobs(patternsDraft) : [] });
         },
         patternsDraft,
         onPatternsDraftChange: value => {
-            setPatternsDraft(value);
+            setDraft(current => ({ ...current, patternsDraft: value }));
             if (!commitOnEnd) updatePolicy({ extraIncludePatterns: parseSessionHandoffIgnoredIncludeGlobs(value) });
         },
         ...(commitOnEnd ? { onPatternsEndEditing: () => {

@@ -151,7 +151,7 @@ export type PresetImageState = Readonly<{
   tone: 'quiet' | 'warning' | 'danger' | 'running';
   /** When and from what it was built ("Built 10:45 from revision 7"); `null` when unknown or not built. */
   line: string | null;
-  /** The one next step a row offers beside it; a healthy image keeps Rebuild in its "…" menu. */
+  /** The next step available for this image; null when the preset cannot offer one. */
   next: 'build' | 'rebuild' | 'retry' | null;
 }>;
 
@@ -166,6 +166,7 @@ export function describePresetImage(
 ): PresetImageState {
   const enabled = readManagedMachinePresetPreparationPreferenceV1(preset.launch?.provider, preset.preparation)?.enabled;
   const status = preset.prepared?.status ?? null;
+  const active = preset.archivedAt === undefined;
   if (enabled !== true && status === null)
     return enabled === false
       ? { kind: 'off', word: t('machinePresets.imageOff'), tone: 'quiet', line: null, next: null }
@@ -176,18 +177,18 @@ export function describePresetImage(
     case 'building':
       return { kind: 'building', word: t('machinePresets.prepareBuilding'), tone: 'running', line: null, next: null };
     case 'failed':
-      return { kind: 'failed', word: t('inbox.actionOperations.status.failed'), tone: 'danger', line: null, next: 'retry' };
+      return { kind: 'failed', word: t('inbox.actionOperations.status.failed'), tone: 'danger', line: null, next: active ? 'retry' : null };
     case 'cancelled':
       // The person stopped it, so it reads as not built yet, quietly, with Build in the row's "…" (ruling 11-19 10:38Z).
-      return { kind: 'notBuilt', word: t('machinePresets.prepareNotBuilt'), tone: 'quiet', line: null, next: 'build' };
+      return { kind: 'notBuilt', word: t('machinePresets.prepareNotBuilt'), tone: 'quiet', line: null, next: active ? 'build' : null };
     case 'ready': {
       const line = describePreparedImageBuilt(summary);
       return summary?.stale
-        ? { kind: 'stale', word: t('machinePresets.prepareStale'), tone: 'warning', line, next: 'rebuild' }
-        : { kind: 'ready', word: t('machinePresets.prepareReady'), tone: 'quiet', line, next: null };
+        ? { kind: 'stale', word: t('machinePresets.prepareStale'), tone: 'warning', line, next: active ? 'rebuild' : null }
+        : { kind: 'ready', word: t('machinePresets.prepareReady'), tone: 'quiet', line, next: active ? 'rebuild' : null };
     }
     default:
-      return { kind: 'notBuilt', word: t('machinePresets.prepareNotBuilt'), tone: 'quiet', line: null, next: 'build' };
+      return { kind: 'notBuilt', word: t('machinePresets.prepareNotBuilt'), tone: 'quiet', line: null, next: active ? 'build' : null };
   }
 }
 

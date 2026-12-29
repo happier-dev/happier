@@ -28,6 +28,7 @@ import { AutomationEventFilterFields } from '@/components/automations/editor/Aut
 import { useAutomationEventFilterDraft } from '@/components/automations/editor/useAutomationEventFilterDraft';
 
 import {
+  matchesWorkflowEventFilter,
   readWorkflowEventWhen,
   readWorkflowEventDraftIntent,
   readWorkflowEventDeploymentEnvironment,
@@ -190,7 +191,7 @@ export const WorkflowLiveEventsPane = React.memo(
             renderExpanded={renderExpanded}
           />
         </ItemList>
-        {barred && expanded !== null && !isAdded(expanded) ? (
+        {barred && expanded !== null && expandedFact !== undefined && matchesWorkflowEventFilter(expandedFact, filter) && !isAdded(expanded) ? (
           <LiveEventBar
             fact={expandedFact}
             active={props.active}

@@ -10,7 +10,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { SESSION_CONSUMPTION_REPLACE_EVENT, SessionConsumptionReplaceV1Schema } from '@happier-dev/protocol/sessions';
 import { socketRpcCodec } from '@happier-dev/sync-client';
-import { act, createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, createDeferred, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createWorkflowActionHttpTransport } from '@/dev/testkit/fixtures/workflowActionHttpTransport';
 import { EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE } from '@/dev/testkit/fixtures/executionRunCapabilitiesDescribe';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -29,6 +29,7 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
 
 await initializeRealAppRuntimeForTests();
 const { WorkflowEventDetailPage } = await import('./WorkflowEventDetail');
+const { WorkflowLiveEventsPane } = await import('./WorkflowLiveEventsPane');
 const { WorkflowEventsRows, useWorkflowEventsFeed } = await import('./WorkflowEventsList');
 const { CollectionNavigationRow } = await import('@/components/ui/lists/collection/CollectionList');
 const { PageHeader } = await import('@/components/ui/layout/PageHeader');
@@ -79,6 +80,31 @@ beforeEach(async () => {
   });
 });
 afterEach(async () => { await standardCleanup(); await connection?.dispose(); connection = undefined; vi.restoreAllMocks(); });
+
+it('hides the phone action bar when the expanded event is filtered out', async () => {
+  workflowResponse = async actionId => actionId === 'workflow.trigger.list'
+    ? { ok: true, result: { sets: [] } }
+    : { ok: true, result: { runs: [], projection: 'activity', metadataByRunId: {} } };
+  const events = await renderHook(() => useWorkflowEventsFeed(true));
+  const projection = events.getCurrent().feed.projection;
+  const event = { key: 'machine-came-online', kind: 'machine', machineId, event: 'online',
+    sourceRevision: 1, occurredAt: Date.now(), coverage: 'live' } as const;
+  await act(async () => { projection.apply([event]); });
+  const screen = await renderScreen(<WorkflowLiveEventsPane active presentation="sheet" testID="phone-events"
+    onClose={null} onAddTrigger={async () => undefined} hasTriggerRow={null} />);
+  try {
+    const rows = () => screen.findAllByType(CollectionNavigationRow);
+    await expect.poll(() => rows().length).toBe(1);
+    await screen.pressByTestIdAsync(rows()[0]!.props.testID);
+    expect(screen.findByTestId('phone-events:add')).toBeTruthy();
+    await screen.pressByTestIdAsync('phone-events:filter:session');
+    expect(rows()).toHaveLength(0);
+    expect(screen.findByTestId('phone-events:add')).toBeNull();
+    expect(screen.findByTestId('phone-events:bar')).toBeNull();
+    await screen.pressByTestIdAsync('phone-events:filter:all');
+    expect(screen.findByTestId('phone-events:add')).toBeTruthy();
+  } finally { await screen.unmount(); await events.unmount(); }
+});
 
 it('names retained History rows and the selected event from the same Workflow labels as Runs', async () => {
   const workflows = [

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Machine, Session } from '@/sync/domains/state/storageTypes';
 import { storage } from '@/sync/domains/state/storage';
 
-import { getRecentPathsForMachine } from './recentPaths';
+import { getRecentPathsForMachine, readRecentSessionFolderFacts } from './recentPaths';
 
 function createMachine(id: string, overrides: Partial<Machine> = {}): Machine {
     return {
@@ -176,6 +176,22 @@ describe('getRecentPathsForMachine', () => {
 
         expect(first).toEqual(['/Users/test/workspace/current']);
         expect(second).toEqual(first);
+    });
+
+    it('orders a repeated folder by its latest session regardless of input order', () => {
+        const session = (id: string, path: string, updatedAt: number) =>
+            createSession({ id, path, updatedAt, machineId: 'machine-target' });
+        const sessions = [
+            session('older', '/Users/test/repeated', 10),
+            session('other', '/Users/test/other', 20),
+            session('newest', '/Users/test/repeated', 30),
+        ];
+        expect(readRecentSessionFolderFacts(sessions)).toEqual([
+            'machine-target', 2, '/Users/test/repeated', '/Users/test/other',
+        ]);
+        expect(getRecentPathsForMachine({
+            machineId: 'machine-target', recentMachinePaths: [], sessions, preferProvidedSessionMetadata: true,
+        })).toEqual(['/Users/test/repeated', '/Users/test/other']);
     });
 
     it('never offers a no-folder session’s private folder as a recent folder', () => {

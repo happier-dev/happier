@@ -81,7 +81,7 @@ describe('the prepared image in one word (preset page, Presets table, Sandboxes 
       ['off', 'quiet', null],
       ['notBuilt', 'quiet', 'build'],
       ['building', 'running', null],
-      ['ready', 'quiet', null],
+      ['ready', 'quiet', 'rebuild'],
       ['stale', 'warning', 'rebuild'],
       ['failed', 'danger', 'retry'],
       // A build the person stopped reads as not built yet, quietly (its Build is in the row's "…").

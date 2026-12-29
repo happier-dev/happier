@@ -2351,6 +2351,31 @@ describe('Presets in the Machines collection', () => {
     await screen.unmount();
   });
 
+  it('leaves preset usage unknown while the host inventory is unreadable', async () => {
+    const { MachinePresetsIndex, MachinePresetsPage } = await import('./presets/MachinePresetsIndex');
+    await setMachines([{ serverId: 'srv_a', serverName: 'Home A', status: 'idle', machines: [] }]);
+    const profileId = homeProfiles.get('srv_a')!;
+    home.answer(profileId, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [
+      createPlainManagedMachinePresetFixture({
+        id: 'build', homeId: 'srv_a', revision: 1, owner: { kind: 'account', accountId: 'account-a' },
+        name: 'Build recipe',
+        launch: { provider: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, name: 'Build box', choices: {} },
+      }),
+    ] } });
+    const screen = await renderScreen(<MachinePresetsIndex />);
+    try {
+      await waitForHomeGovernance(() => expect(screen.findByTestId('preset-table.row.preset:srv_a:build')).toBeTruthy());
+      await act(async () => { await vi.waitFor(() => expect(home.requests.some(request =>
+        request.path === '/v1/machines/managed/actions/list')).toBe(true)); });
+      const inUse = () => screen.tree.findByType(MachinePresetsPage).props.inUseByKey?.get('preset:srv_a:build');
+      await waitForHomeGovernance(() => expect(inUse()).toBe(0));
+      await act(async () => storage.setState({ machineListStatusByServerId: { srv_a: 'loading' } }));
+      expect(inUse()).toBeUndefined();
+      await act(async () => storage.setState({ machineListStatusByServerId: { srv_a: 'idle' } }));
+      await waitForHomeGovernance(() => expect(inUse()).toBe(0));
+    } finally { await screen.unmount(); }
+  });
+
   it('explains Duplicate save refusals and Archive revision conflicts from the Home', async () => {
     const { MachinePresetsIndex } = await import('./presets/MachinePresetsIndex');
     const { Modal } = await import('@/modal');

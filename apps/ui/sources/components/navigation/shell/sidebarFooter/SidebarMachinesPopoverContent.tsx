@@ -22,6 +22,8 @@ import {
     machineCollectionHref,
     machineCollectionRowKey,
     machinesIndexHref,
+    matchesMachineCollectionQuery,
+    normalizeMachineCollectionQuery,
     type MachineCollectionRow,
     type MachineCollectionSection,
 } from '@/components/settings/machines/collection/machineCollectionModel';
@@ -160,11 +162,10 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
     const matchesConditions = React.useMemo(() => compileEntityListFilterV1(POPOVER_FILTER_REGISTRY, filters), [filters]);
     const currentRows = React.useMemo(() => new Map(livePresenceRows.map(row => [machineCollectionRowKey(row), row])), [livePresenceRows]);
     const normalizedQuery = (query ?? '').trim();
-    const needle = normalizedQuery.toLocaleLowerCase();
+    const needle = normalizeMachineCollectionQuery(query);
     const matches = React.useCallback((row: MachineCollectionRow) => {
         if (filter.activeCount > 0 && matchesConditions(machineColumnFacts(currentRows.get(machineCollectionRowKey(row)) ?? row)) !== 'match') return false;
-        if (!needle) return true;
-        return row.title.toLocaleLowerCase().includes(needle) || (row.host?.toLocaleLowerCase().includes(needle) ?? false);
+        return matchesMachineCollectionQuery(needle, row.title, row.host);
     }, [currentRows, filter.activeCount, matchesConditions, needle]);
     // When the last Machine retires, keep its recovery row within reach. Needs you rows appear only once.
     const sections = React.useMemo(() => collection.sections.filter(section => !section.archived || machineCount === 0).map(section => ({
@@ -231,7 +232,7 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
 
     if (empty) {
         return (
-            <View testID="sidebar-machines-popover-content" style={styles.invitation}>
+            <View testID="sidebar-machines-popover-content" style={[styles.invitation, { maxHeight: props.maxHeight }]}>
                 {/* The popover shrink-wraps the state: no pane lift below it. */}
                 <HappierSurfaceStateFit.Provider value="content">
                 <MachinesPopoverEmpty
@@ -239,6 +240,9 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
                     addMachine={() => open(MACHINES_ADD_ROUTE)}
                 />
                 </HappierSurfaceStateFit.Provider>
+                <RailPopoverRosterList testID="sidebar-machines-empty-pools" initialViewportHeight={props.maxHeight}>
+                    <MachinePoolsSection groups={model.visibleMachineGroups} variant="rail" onOpen={open} />
+                </RailPopoverRosterList>
             </View>
         );
     }
@@ -610,10 +614,10 @@ const MachinesOfflineFold = React.memo(function MachinesOfflineFold(props: Reado
 }>) {
     const { theme } = useUnistyles();
     const { rows } = props;
-    const needle = props.open ? props.query.trim().toLocaleLowerCase() : '';
+    const needle = props.open ? normalizeMachineCollectionQuery(props.query) : '';
     const found = React.useMemo(() => {
         if (!props.open) return [];
-        return needle ? rows.filter(row => row.title.toLocaleLowerCase().includes(needle)) : rows;
+        return needle ? rows.filter(row => matchesMachineCollectionQuery(needle, row.title, row.host)) : rows;
     }, [needle, props.open, rows]);
     const shown = found.slice(0, OFFLINE_FOLD_WINDOW);
     const newest = lastSeenAt(rows[0]!);
