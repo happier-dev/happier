@@ -1,4 +1,5 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import { createPluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
 import { TriageReadSourceSessionLinksResultV1Schema } from '@happier-dev/triage-protocol/v1';
 
 import { createFixtureHostApi } from '@/app/(app)/dev/plugin-tabs';
@@ -22,4 +23,22 @@ it.each([
 it('reports a failed Triage relation read through the resource boundary', async () => {
     const host = createFixtureHostApi(createPluginSurfaceContextFixture(), 'failed');
     await expect(host.readResource('session-links-v1')).rejects.toThrow('Fixture session links unavailable');
+});
+
+it('keeps successfully read Triage relations available when the static fixture cannot watch', async () => {
+    const host = createFixtureHostApi(createPluginSurfaceContextFixture(), 'empty');
+    const store = createPluginUiResourceStore({ client: host, pluginId: 'happier.triage' });
+    const entry = store.getEntry('session-links-v1');
+    const unsubscribe = entry.subscribe(() => {}, true);
+    try {
+        await vi.waitFor(() => {
+            const snapshot = entry.getSnapshot();
+            expect(snapshot.pending).toBe('idle');
+            expect(snapshot.value).toBeDefined();
+            expect(snapshot.error).toBeUndefined();
+        });
+    } finally {
+        unsubscribe();
+        store.dispose();
+    }
 });
