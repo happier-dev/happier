@@ -54,7 +54,8 @@ export function ManagedWorkspaceStoppedState(
   );
 }
 
-function StartableWorkspaceStoppedState(
+/** Presents recovery from the enclosing workspace Start scope. */
+export function StartableWorkspaceStoppedState(
   props: Readonly<{
     workspaceName: string | null;
     reason: string;

@@ -68,6 +68,8 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { resolveAgentIdFromSessionMetadata, getAgentCore } from '@/agents/catalog/catalog';
 import { useSessionTerminalAction } from '@/components/sessions/terminal/useSessionTerminalAction';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { useWorkspaceStartPresentation } from '@/components/workspaces/reachability/ManagedWorkspaceStartScope';
+import { StartableWorkspaceStoppedState } from '@/components/workspaces/reachability/ManagedWorkspaceStoppedState';
 import { t } from '@/text';
 import { GitPaneLayout, resolveGitPaneActiveSubTab } from '@/components/workspaces/scm/GitPaneLayout';
 import { SessionRightPanelGitCommitTabContent } from './SessionRightPanelGitCommitTabContent';
@@ -456,6 +458,7 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
     // The pane header (desktop band, phone large title) carries where you are, the one change count and the
     // next sync step; the body never draws a header of its own.
     const machineName = useSessionMachineName(props.sessionId, props.serverId);
+    const workspacePower = useWorkspaceStartPresentation();
     const writeOperation = useSessionScmWriteOperation({
         sessionId: props.sessionId,
         serverId: props.serverId,
@@ -672,6 +675,17 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
         />
     ) : null;
 
+    const managedStoppedState = workspacePower?.stopped ? (
+        <StartableWorkspaceStoppedState
+            testID="session-rightpanel-git-managed-stopped"
+            workspaceName={machineName}
+            reason={t('files.pane.managedStoppedChangesReason')}
+            size={effectiveScmSnapshot ? 'line' : undefined}
+        />
+    ) : null;
+
+    if (!effectiveScmSnapshot && managedStoppedState) return managedStoppedState;
+
     if (!effectiveScmSnapshot && scmSnapshotError && startingLabel === undefined) {
         if (sessionPaused) {
             return (
@@ -713,7 +727,7 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
     // `F-SCM-2`: from here on the content is real but possibly stale, so a refresh failure travels WITH it.
     // While the session is paused its machine cannot be asked, so the last-known rows stay at full strength
     // under ONE freshness line that says why, with Resume as the recovery.
-    const staleSnapshotNotice = sessionPaused || startingLabel !== undefined ? (
+    const staleSnapshotNotice = managedStoppedState ?? (sessionPaused || startingLabel !== undefined ? (
         <SurfaceFreshnessLine
             testID="session-rightpanel-git-paused"
             asOf={effectiveScmSnapshot.fetchedAt}
@@ -726,7 +740,7 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
             error={scmSnapshotError}
             onRetry={() => void refreshGitPane()}
         />
-    );
+    ));
 
     if (!effectiveScmSnapshot.repo.isRepo) {
         return (
