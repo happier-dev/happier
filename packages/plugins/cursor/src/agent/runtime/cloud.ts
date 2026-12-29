@@ -268,12 +268,68 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
       if (!signal.aborted) logger?.warn('Cursor Cloud run usage is unavailable.');
     }
   }
+
+  async function followRun(observed: Run, signal: AbortSignal, stream: AbortController, credential?: PoolCredential) {
+    const client = credential?.client ?? cloudHttp;
+    const scope = { turnId: observed.turnId, agentTurnId: observed.id };
+    let cursor: string | undefined;
+    let end: TerminalRun | null = null;
+    while (!end && !observed.ended && !signal.aborted) {
+      const before = cursor;
+      let response;
+      try {
+        const streamSignal = AbortSignal.any([signal, stream.signal]);
+        const auth = await client.authentication('GET', streamSignal);
+        response = await http.requestStream({
+          url: CURSOR_CLOUD_ORIGIN + observed.path + '/stream', method: 'GET', redirect: 'error',
+          ...auth,
+          headers: { Accept: 'text/event-stream', ...(before ? { 'Last-Event-ID': before } : {}), ...auth.headers },
+        }, { signal: streamSignal });
+        if (response.status !== 200) {
+          await leaveRefusedKey(credential, { httpStatus: response.status }, signal, true);
+          break;
+        }
+        if (!response.headers['content-type']?.toLowerCase().startsWith('text/event-stream')) break;
+        for await (const frame of readCursorCloudFrames(response.chunks)) {
+          if (observed.ended) break;
+          if (frame.id && frame.id === before && frame.type !== 'result') continue;
+          if (frame.id) cursor = frame.id;
+          if (frame.type === 'assistant' && typeof frame.payload.text === 'string') {
+            observed.text += frame.payload.text;
+            emit({ kind: 'message-delta', channel: 'assistant', text: frame.payload.text, messageId: observed.id, ...scope });
+          } else if (frame.type === 'result' && frame.payload.runId === observed.id) {
+            end = readTerminalRun(frame.payload.status, frame.payload.text, frame.payload.git);
+            if (end) break;
+          } else if (frame.type === 'error') {
+            if (typeof frame.payload.message === 'string') {
+              observed.streamFailure = redactBugReportSensitiveText(frame.payload.message).trim();
+            }
+            // The stream's error is only diagnostic context until the run confirms failure.
+            break;
+          } else if (frame.type === 'done') {
+            break;
+          }
+        }
+      } catch {
+        // Losing the stream says nothing about the run, so the run itself is asked below.
+      } finally {
+        await response?.dispose().catch(() => logger?.warn('Cursor Cloud observer cleanup failed.'));
+      }
+      if (cursor === before) break;
+    }
+    if (!end && !observed.ended && !signal.aborted) {
+      // The vendor can confirm the result even if the stream ended without it.
+      end = await readRunEnd(observed, signal, credential).catch(() => null);
+    }
+    if (end) finishRun(observed, end, credential);
+  }
+
   const unreadableCatalog = problem('cursor_cloud_model_catalog_unavailable', 'Could not load the Cursor Cloud model catalog.');
 
   return {
     ...(request.runtimeDescriptorV1 ? { runtimeDescriptorV1: request.runtimeDescriptorV1 } : {}),
     ...runtime,
-    // A stream can end before its run does; readings then go on. Cursor documents no interval, so this one is our choice.
+    // Cursor documents no fallback interval. A quiet stream still needs the exact run status.
     cloudTranscriptReadingIntervalMs: 10_000,
     async dispose() {
       runtime.dispose();
@@ -342,19 +398,29 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
       }
     },
     takeUpCloudTurn({ turnId, agentTurnId }) {
-      if (!providerId) return;
-      latestRun = openRun(agentTurnId, turnId, providerId);
+      if (!providerId || running || (latestRun && !latestRun.ended)) return;
+      const signal = turn.signalFor();
+      if (signal.aborted) return;
+      const observed = openRun(agentTurnId, turnId, providerId);
+      const observation = { stream: new AbortController(), lastReadTextLength: observed.text.length };
+      latestRun = observed;
+      running = observation;
       emit({ kind: 'turn-start', startedBy: 'provider', turnId, agentTurnId });
+      void selectPoolCredential(signal).then(credential => followRun(observed, signal, observation.stream, credential))
+        .catch(() => {
+          if (!signal.aborted) logger?.warn('Cursor Cloud run observation is unavailable.');
+        }).finally(() => {
+          if (running === observation) running = undefined;
+        });
     },
     async readCloudTranscript({ after, signal: demand, retainedTurn }) {
       const nothingNew = { status: 'replay', events: [], nextCursor: after } as const;
       const signal = turn.signalFor(demand);
       const run = latestRun;
       if (run?.ended) return nothingNew;
-      const sending = running;
-      if (run && sending && sending.lastReadTextLength !== run.text.length) {
-        // A stream still delivering text does not need a separate status request.
-        sending.lastReadTextLength = run.text.length;
+      // A stream can stay open after the connection stops delivering progress.
+      if (run && running && running.lastReadTextLength !== run.text.length) {
+        running.lastReadTextLength = run.text.length;
         return nothingNew;
       }
       // A turn that an earlier process ended without its answer: an exact GET recovers the final reply.
@@ -394,8 +460,6 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
           agentTurnId: active.id,
           finish: () => { active.ended = true; },
         } : undefined, signal);
-      } finally {
-        if (run?.ended) sending?.stream.abort();
       }
     },
     async send(input, options) {
@@ -477,56 +541,7 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
         if (vendorLink) emit({ kind: 'transcript-message-committed', role: 'assistant',
           messageId: run.id + ':agent-link', text: vendorLink });
 
-        let cursor: string | undefined;
-        let end: TerminalRun | null = null;
-        while (!end && !observed.ended && !signal.aborted) {
-          const before = cursor;
-          let response;
-          try {
-            const streamSignal = AbortSignal.any([signal, stream.signal]);
-            const auth = await client.authentication('GET', streamSignal);
-            response = await http.requestStream({
-              url: CURSOR_CLOUD_ORIGIN + observed.path + '/stream', method: 'GET', redirect: 'error',
-              ...auth,
-              headers: { Accept: 'text/event-stream', ...(before ? { 'Last-Event-ID': before } : {}), ...auth.headers },
-            }, { signal: streamSignal });
-            if (response.status !== 200) {
-              await leaveRefusedKey(credential, { httpStatus: response.status }, signal, true);
-              break;
-            }
-            if (!response.headers['content-type']?.toLowerCase().startsWith('text/event-stream')) break;
-            for await (const frame of readCursorCloudFrames(response.chunks)) {
-              if (observed.ended) break;
-              if (frame.id && frame.id === before && frame.type !== 'result') continue;
-              if (frame.id) cursor = frame.id;
-              if (frame.type === 'assistant' && typeof frame.payload.text === 'string') {
-                observed.text += frame.payload.text;
-                emit({ kind: 'message-delta', channel: 'assistant', text: frame.payload.text, messageId: run.id, ...scope });
-              } else if (frame.type === 'result' && frame.payload.runId === run.id) {
-                end = readTerminalRun(frame.payload.status, frame.payload.text, frame.payload.git);
-                if (end) break;
-              } else if (frame.type === 'error') {
-                if (typeof frame.payload.message === 'string') {
-                  observed.streamFailure = redactBugReportSensitiveText(frame.payload.message).trim();
-                }
-                // The stream's error is only diagnostic context until the run confirms failure.
-                break;
-              } else if (frame.type === 'done') {
-                break;
-              }
-            }
-          } catch {
-            // Losing the stream says nothing about the run, so the run itself is asked below.
-          } finally {
-            await response?.dispose().catch(() => logger?.warn('Cursor Cloud observer cleanup failed.'));
-          }
-          if (cursor === before) break;
-        }
-        if (!end && !observed.ended && !signal.aborted) {
-          // Not ended, or no answer now: the host's readings go on with this run.
-          end = await readRunEnd(observed, signal, credential).catch(() => null);
-        }
-        if (end) finishRun(observed, end, credential);
+        await followRun(observed, signal, stream, credential);
       } catch (error) {
         if (error instanceof AgentInputImageUnavailableError) return reject(error.toSendResult().diagnostic);
         const failure = diagnostic(error, problem('custody_unknown', 'Check the Cursor Cloud Agent before sending this message again.'));

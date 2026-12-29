@@ -29,12 +29,12 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
   });
 
   async function openFixture(
-    outcome: 'success' | 'stalled' | 'failed-with-stream-error' | 'unfinished' | 'ambiguous' | 'refused' | 'invalid-run' | 'held-stream' | 'cancel' | 'cancel-raced' | 'cancel-uncertain',
-    { modelId, modelCatalogStatus = 200, modeId = null, thinking, inputFiles, submitRefusal, resume, pool }:
+    outcome: 'success' | 'stalled' | 'failed-with-stream-error' | 'unfinished' | 'ambiguous' | 'refused' | 'invalid-run' | 'held-stream' | 'reopened-stream' | 'cancel' | 'cancel-raced' | 'cancel-uncertain',
+    { modelId, modelCatalogStatus = 200, modeId = null, thinking, inputFiles, submitRefusal, resume, pool, streamWithoutProgress }:
       { modelId?: string; modelCatalogStatus?: number; modeId?: string | null; thinking?: string;
         inputFiles?: AgentSessionRuntimeContext['session']['services']['inputFiles'];
         submitRefusal?: { path: string; status?: number; body: unknown; headers: Record<string, string> };
-        resume?: boolean; pool?: true } = {},
+        resume?: boolean; pool?: true; streamWithoutProgress?: true } = {},
   ) {
     const calls: [method: string, path: string, bodyOrCursor: unknown][] = [];
     const submissions: string[] = [];
@@ -142,7 +142,11 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
         if (path.endsWith('/run-two/stream')) return { ...response, status: 410, chunks: [] };
         async function* chunks() {
           const status = frame('status', { runId: 'run-one', status: 'RUNNING' });
-          if (outcome === 'held-stream') {
+          if (streamWithoutProgress) {
+            yield encoder.encode(status);
+            return;
+          }
+          if (outcome === 'held-stream' || outcome === 'reopened-stream') {
             yield encoder.encode(status + frame('assistant', { text: 'Partial reply' }, 'partial'));
             streamWaiting.resolve();
             const aborted = Promise.withResolvers<void>();
@@ -151,6 +155,9 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
             else options?.signal?.addEventListener('abort', onAbort, { once: true });
             try { await Promise.race([cancelStreamFinished, aborted.promise]); }
             finally { options?.signal?.removeEventListener('abort', onAbort); }
+            if (outcome === 'reopened-stream' && !options?.signal?.aborted && vendorRun.status !== 'RUNNING') {
+              yield encoder.encode(frame('result', { runId: 'run-one', status: vendorRun.status, text: vendorRun.result }, 'end'));
+            }
             return;
           }
           if (outcome === 'cancel' || outcome === 'cancel-raced' || outcome === 'cancel-uncertain') {
@@ -192,11 +199,11 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
         return source.subscribe(snapshot => observedModes.push(snapshot));
       },
     };
-    const open = (reopen: boolean) => runtime.sessions.open({
-      ...(reopen ? { kind: 'resume', providerSessionId: agentId } : { kind: 'create' }),
+    const open = (reopen: boolean, retainedId = agentId) => runtime.sessions.open({
+      ...(reopen ? { kind: 'resume', providerSessionId: retainedId } : { kind: 'create' }),
       sessionId: 'session', cwd: '/fixture',
       ...(pool ? {} : { connectedAccounts: [{ purpose: 'cloud-session', account: currentAccount }] }),
-      runtimeDescriptorV1: reopen ? runtime.sessions.resolveCloudSourceDescriptor?.({ kind: 'resume', providerSessionId: agentId }) : descriptor!,
+      runtimeDescriptorV1: reopen ? runtime.sessions.resolveCloudSourceDescriptor?.({ kind: 'resume', providerSessionId: retainedId }) : descriptor!,
       configuration,
     }, {
       signal,
@@ -232,7 +239,7 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
     const send = (turnId: string, text: string, structuredInput?: AgentSessionSendRequest['input']['structuredInput']) => session.send({
       inputIds: [turnId], input: { text, ...(structuredInput === undefined ? {} : { structuredInput }) }, delivery: { kind: 'newTurn', turnId },
     });
-    return { session, reopen: () => open(true), calls, submissions, acceptedPrompts, refusedAccounts, accountRefusals, requestKeys, cursors, events, send, signal, http, firstRunObserved, finishCancelStream, streamWaiting: streamWaiting.promise, firstRunUsage: firstRunUsage.promise, cancelPath, observedModes, vendorRun, movePool, savePoolKey };
+    return { session, reopen: (retainedId?: string) => open(true, retainedId), calls, submissions, acceptedPrompts, refusedAccounts, accountRefusals, requestKeys, cursors, events, send, signal, http, firstRunObserved, finishCancelStream, streamWaiting: streamWaiting.promise, firstRunUsage: firstRunUsage.promise, cancelPath, observedModes, vendorRun, movePool, savePoolKey };
   }
 
   it('opens the Cloud runtime with the retained qualified Cursor identity', async () => {
@@ -316,6 +323,49 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
       await expect(send('second', 'Continue here')).resolves.toMatchObject({ status: 'rejected', diagnostic });
       expect(vendorRun.status).toBe('RUNNING');
     } finally { await session.dispose(); }
+  });
+
+  it('publishes the final answer in the background when the stream and first run read have no answer', async () => {
+    const { session, calls, send, vendorRun, events } = await openFixture('unfinished', { streamWithoutProgress: true });
+    const lifetime = new AbortController();
+    const runPath = '/v1/agents/' + agentId + '/runs/run-one';
+    const runReads = () => calls.filter(([method, path]) => method === 'GET' && path === runPath);
+    const observation = createCloudTranscriptObservation({
+      lifetime: lifetime.signal,
+      committedLocalIds: new Set(),
+      projectReplayEvent: async () => true,
+      observeTerminalTurn: () => {},
+      readCloudTranscript: params => session.readCloudTranscript!(params),
+    });
+    let following: Promise<void> | undefined;
+    vi.useFakeTimers();
+    try {
+      await expect(send('first', 'Start here')).resolves.toEqual({ status: 'admitted' });
+      expect(runReads()).toHaveLength(1);
+      expect(events.some(event => event.kind === 'turn-complete')).toBe(false);
+      const interval = session.cloudTranscriptReadingIntervalMs;
+      expect(interval).toBeDefined();
+      following = observation.followTurn(interval!, lifetime.signal, error => { throw error; });
+
+      vendorRun.refusal = { status: 503, headers: {} };
+      await vi.advanceTimersByTimeAsync(interval!);
+      expect(runReads()).toHaveLength(2);
+      vendorRun.refusal = { status: 401, headers: {} };
+      await vi.advanceTimersByTimeAsync(interval! * 2);
+      expect(runReads()).toHaveLength(3);
+
+      delete vendorRun.refusal;
+      Object.assign(vendorRun, { status: 'FINISHED', result: 'The answer arrived without a viewer' });
+      await vi.advanceTimersByTimeAsync(interval! * 4);
+      cloudProviderConformance.terminal(events, 'first', 'turn-complete');
+      expect(events.filter(event => event.kind === 'transcript-message-committed' && event.messageId === 'run-one'))
+        .toEqual([expect.objectContaining({ text: vendorRun.result })]);
+    } finally {
+      lifetime.abort();
+      await following;
+      vi.useRealTimers();
+      await session.dispose();
+    }
   });
 
   it('keeps following a running task after the pool leaves a refused key', async () => {
@@ -660,6 +710,47 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
     }
   });
 
+  it('takes up the accepted run on a reopened session and receives its answer through the stream', async () => {
+    const fixture = await openFixture('reopened-stream');
+    const original = fixture.send('first', 'Start here');
+    try {
+      await fixture.streamWaiting;
+      const accepted = fixture.events.find(event => event.kind === 'turn-start');
+      const thread = fixture.events.find(event => event.kind === 'provider-session-id');
+      if (!accepted?.turnId || !accepted.agentTurnId || !thread?.providerSessionId) {
+        throw new Error('Expected the vendor acceptance to produce the Agent and both turn IDs');
+      }
+      await fixture.session.dispose();
+      await original;
+
+      const reopened = await fixture.reopen(thread.providerSessionId);
+      const events: AgentSessionRuntimeEvent[] = [];
+      const unsubscribe = reopened.watch(event => events.push(event));
+      try {
+        reopened.takeUpCloudTurn!({ turnId: accepted.turnId, agentTurnId: accepted.agentTurnId });
+        const runPath = '/v1/agents/' + thread.providerSessionId + '/runs/' + accepted.agentTurnId;
+        await vi.waitFor(() => expect(fixture.calls.filter(([method]) => method === 'stream')).toEqual([
+          ['stream', runPath + '/stream', undefined], ['stream', runPath + '/stream', undefined],
+        ]));
+        Object.assign(fixture.vendorRun, { status: 'FINISHED', result: 'Answer after reopening' });
+        fixture.finishCancelStream();
+        await vi.waitFor(() => cloudProviderConformance.terminal(events, 'first', 'turn-complete'));
+
+        expect(events.filter(event => event.kind === 'transcript-message-committed')).toMatchObject([
+          { turnId: 'first', messageId: accepted.agentTurnId, text: 'Answer after reopening' },
+        ]);
+        expect(fixture.submissions).toEqual(['Start here']);
+        expect(fixture.calls.filter(([method, path]) => method === 'GET' && path === runPath)).toEqual([]);
+      } finally {
+        unsubscribe.dispose();
+        await reopened.dispose();
+      }
+    } finally {
+      await fixture.session.dispose();
+      await original;
+    }
+  });
+
   it.each([
     ['FINISHED', 'turn-complete'], ['CANCELLED', 'turn-cancelled'], ['ERROR', 'turn-failed'],
   ] as const)('keeps a run open after its stream went quiet and ends it with its own status (%s)', async (status, terminal) => {
@@ -677,7 +768,7 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
       expect(events.at(-1)).toMatchObject({ kind: 'turn-progress', turnId: 'first', retry: { reason: 'rate_limited' } });
       expect(ends()).toEqual([]);
 
-      // The host stops asking with a refused key until somebody looks again.
+      // A refused key keeps the same run available for another read.
       vendorRun.refusal = { status: 401, headers: {} };
       await expect(session.readCloudTranscript!({ after: null, signal })).resolves.toMatchObject({ status: 'unavailable', diagnostic: { code: 'credential_unavailable' } });
       expect(ends()).toEqual([]);
@@ -769,8 +860,10 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
       await session.readCloudTranscript!({ after: null, signal });
       expect(events).toHaveLength(1);
       Object.assign(vendorRun, { status: 'FINISHED', result: 'The answer after the restart' });
-      await session.readCloudTranscript!({ after: null, signal });
-      cloudProviderConformance.terminal(events, 'first', 'turn-complete');
+      await vi.waitFor(async () => {
+        await session.readCloudTranscript!({ after: null, signal });
+        cloudProviderConformance.terminal(events, 'first', 'turn-complete');
+      });
       expect(events).toContainEqual(expect.objectContaining({ kind: 'transcript-message-committed', messageId: 'run-one', text: 'The answer after the restart' }));
     } finally {
       await session.dispose();
@@ -854,18 +947,30 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
     }
   });
 
-  it('finishes a quiet open stream from the run status and allows the next prompt', async () => {
-    const { session, calls, submissions, events, send, signal, streamWaiting, finishCancelStream, vendorRun } = await openFixture('held-stream');
+  it('reads a finished run in the background when its open stream goes silent', async () => {
+    const { session, calls, submissions, events, send, streamWaiting, finishCancelStream, vendorRun } = await openFixture('held-stream');
     const runPath = '/v1/agents/' + agentId + '/runs/run-one';
+    const lifetime = new AbortController();
+    const observation = createCloudTranscriptObservation({
+      lifetime: lifetime.signal,
+      committedLocalIds: new Set(),
+      projectReplayEvent: async () => true,
+      observeTerminalTurn: () => {},
+      readCloudTranscript: params => session.readCloudTranscript!(params),
+    });
+    let following: Promise<void> | undefined;
+    vi.useFakeTimers();
     const sending = send('first', 'Start here');
     try {
       await streamWaiting;
-      await session.readCloudTranscript!({ after: null, signal });
+      const interval = session.cloudTranscriptReadingIntervalMs!;
+      following = observation.followTurn(interval, lifetime.signal, error => { throw error; });
+      await vi.advanceTimersByTimeAsync(interval);
       expect(calls.filter(([method, path]) => method === 'GET' && path === runPath)).toEqual([]);
 
       vendorRun.status = 'FINISHED';
       vendorRun.result = 'First answer';
-      await session.readCloudTranscript!({ after: null, signal });
+      await vi.advanceTimersByTimeAsync(interval * 2);
       cloudProviderConformance.terminal(events, 'first', 'turn-complete');
       await expect(sending).resolves.toEqual({ status: 'admitted' });
       await expect(send('second', 'Next question')).resolves.toEqual({ status: 'admitted' });
@@ -876,6 +981,9 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
       expect(submissions).toEqual(['Start here', 'Next question']);
       expect(calls.filter(([method, path]) => method === 'GET' && path === runPath)).toHaveLength(1);
     } finally {
+      lifetime.abort();
+      await following;
+      vi.useRealTimers();
       finishCancelStream();
       await sending;
       await session.dispose();

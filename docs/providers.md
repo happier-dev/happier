@@ -500,11 +500,14 @@ News, or a person opening or refreshing the Session, starts the pace anew.
 Reading ends with the turn or the Session. Without a usable sign-in it waits for
 a person's next look.
 
-A stream that ends says nothing about the run. Cursor streams a run and then
-asks for it (`GET` of that run). While the run hasn't ended, or Cursor gives no
-answer, the same readings go on. Kilo streams only the first message of a task
-and needs them for every follow-up. Neither vendor documents an interval; 10 s
-is our choice. While a stream is open, a reading calls nobody.
+Cursor streams the exact run, including when Home takes up an existing turn.
+It reconnects with Cursor's last event ID when the stream has made progress.
+If the stream ends or is refused, Happier reads that exact run until it ends.
+While the stream stays open, the existing interval checks the run when the
+stream has made no progress since the previous check.
+Kilo streams the first message of a task. On follow-ups, Happier reads the
+result for the exact message. Neither vendor documents a fallback interval.
+The initial 10-second interval is a Happier default.
 
 A turn ends only with its own end:
 
