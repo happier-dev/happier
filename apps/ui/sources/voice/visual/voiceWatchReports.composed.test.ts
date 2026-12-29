@@ -1488,31 +1488,68 @@ describe('a Session watched by speaking', () => {
         });
     });
 
-    it('lists two named Session Watches, then stops the ID for just one name', async () => {
+    it.each(['completed', 'failed after a question'] as const)('reports the remaining named Session once when both Home turns settle together (%s)', async outcome => {
         const secondId = 'cedar-desk';
         const secondTitle = 'Cedar Desk';
         const secondMetadata = { path: '/cedar', host: 'notes.test', summary: { text: secondTitle, updatedAt: 1 } };
-        const setSecond = (latestTurnStatus: 'in_progress' | 'completed') => {
-            environment.sessionHttp.replaceSession(secondId, {
-                ...createPlainSessionCurrentProjectionRecordFixture({ id: secondId, active: true, metadata: secondMetadata }),
-                latestTurnId: 'cedar-turn', latestTurnStatus, pendingCount: 0, pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0,
+        const startedAt = Date.now() - 10_000;
+        const sessions = [
+            { id: sessionId, title: 'Blue notes', metadata, turnId: 'blue-turn' },
+            { id: secondId, title: secondTitle, metadata: secondMetadata, turnId: 'cedar-turn' },
+        ];
+        type WatchedSession = (typeof sessions)[number];
+        const retain = (session: WatchedSession, latestTurnStatus: 'in_progress' | 'completed' | 'waiting' | 'failed', at: number, questions = 0) => {
+            if (session.id === sessionId) status = latestTurnStatus;
+            const turn = { latestTurnId: session.turnId, latestTurnStatus, latestTurnStatusObservedAt: at };
+            environment.sessionHttp.replaceSession(session.id, {
+                ...createPlainSessionCurrentProjectionRecordFixture({
+                    id: session.id, active: true, activeAt: startedAt, metadata: session.metadata, updatedAt: at,
+                }),
+                ...turn, pendingCount: 0, pendingPermissionRequestCount: 0, pendingUserActionRequestCount: questions,
             });
+            return turn;
         };
-        setSecond('in_progress');
-        storage.getState().applySessions([createSessionFixture({ id: secondId, serverId: environment.accountConnection.home.id,
-            active: true, encryptionMode: 'plain', metadata: secondMetadata, latestTurnStatus: 'in_progress' })]);
+        for (const session of sessions) {
+            retain(session, 'in_progress', startedAt);
+        }
+        const { sync } = await import('@/sync/syncEngine');
+        const { handleUpdate } = sync as unknown as { handleUpdate(update: unknown): Promise<void> };
+        for (const session of sessions) {
+            expect(await sync.ensureSessionVisibleForMessageRoute(session.id, { forceRefresh: true, hydrateMessages: false }))
+                .toMatchObject({ kind: 'available' });
+        }
+        // Their current work began before Voice. Neither Session is open on screen.
+        const { isSessionListRowVisible } = await import('@/sync/domains/session/sessionSurfaceVisibility');
+        expect(isSessionListRowVisible(secondId, environment.accountConnection.home.id, 'session')).toBe(false);
+        const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
+        await environment.configureVoice({ ...voice, privacy: { ...voice.privacy, shareSessionSummary: true } });
+
+        const failed = outcome === 'failed after a question';
+        const releaseTerminalActivityRead = createDeferred<void>();
+        let cedarStatus = 'in_progress';
+        let cedarPending = 1;
+        let cedarQuestions = 0;
+        let holdTerminalActivityRead = false;
         const answer = voiceRequest.getMockImplementation()!;
-        let secondStatus = 'in_progress';
-        voiceRequest.mockImplementation((path, init) => path === `/v1/sessions/${secondId}/messages`
-            ? Response.json({ messages: [], hasMore: false, activity: { latestTurnStatus: secondStatus, pendingCount: 0,
-                pendingBlockedCount: 0, pendingBlockedNoEffectCount: 0, pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0 } })
-            : answer(path, init));
+        voiceRequest.mockImplementation(async (path, init) => {
+            if (path !== `/v1/sessions/${secondId}/messages`) return answer(path, init);
+            if (holdTerminalActivityRead) {
+                holdTerminalActivityRead = false;
+                await releaseTerminalActivityRead.promise;
+            }
+            return Response.json({ messages: [], hasMore: false, activity: {
+                latestTurnStatus: cedarStatus, pendingCount: cedarPending, pendingBlockedCount: 0,
+                pendingBlockedNoEffectCount: 0, pendingPermissionRequestCount: 0, pendingUserActionRequestCount: cedarQuestions,
+            } });
+        });
+        async function deliver(id: string, seq: number, createdAt: number, body: Record<string, unknown>) {
+            const update = { id, seq, createdAt, body };
+            const accepted = handleUpdate.call(sync, update);
+            for (const socket of homeSockets) for (const listener of socket.listeners('update')) listener(update);
+            await accepted;
+        }
 
         await withCall(async call => {
-            const { settings } = storage.getState();
-            storage.setState({ settings: { ...settings, voice: { ...settings.voice,
-                privacy: { ...settings.voice.privacy, shareSessionSummary: true },
-            } } });
             expect(await call.askFor('Watch Blue notes until it finishes', 'startVoiceWatch', watch)).toMatchObject({ ok: true });
             call.beginReply('blue-watched');
             call.endReply('blue-watched');
@@ -1538,19 +1575,85 @@ describe('a Session watched by speaking', () => {
             expect(await call.askFor('What are you watching now?', 'getVoiceWatches', {})).toMatchObject({ ok: true, watches: [cedar] });
             call.beginReply('cedar-listed');
             call.endReply('cedar-listed');
-            endTurn('completed');
             await settled();
-            expect(call.spokenTexts()).toEqual([]);
-            secondStatus = 'completed';
-            setSecond('completed');
-            for (const socket of homeSockets) for (const listener of socket.listeners('update')) listener({
-                id: 'cedar-ended', seq: 3, createdAt: 3,
-                body: { t: 'update-session', id: secondId, latestTurnStatus: 'completed', pendingCount: 0,
-                    pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0 },
+            if (!failed) {
+                const at = Date.now() - 1;
+                await deliver('cedar-active-with-input', 1, at, {
+                    t: 'update-session', id: secondId, latestTurnStatus: 'in_progress', pendingCount: 1,
+                    pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0,
+                });
+                await settled();
+            }
+            const completedAt = Date.now();
+            const advanceCedar = (next: string, questions = 0) => {
+                cedarStatus = next;
+                cedarPending = 0;
+                cedarQuestions = questions;
+            };
+            const pushTurn = (session: WatchedSession, next: Parameters<typeof retain>[1], seq: number, at: number,
+                questions?: number) => {
+                const turn = retain(session, next, at, questions);
+                return deliver(`turn-${seq}`, seq, at, {
+                    t: 'update-session', id: session.id, ...turn, lastRuntimeIssue: null,
+                    ...(questions === undefined ? {} : { pendingCount: 0, pendingPermissionRequestCount: 0, pendingUserActionRequestCount: questions }),
+                });
+            };
+            if (failed) {
+                advanceCedar('waiting', 1);
+                await pushTurn(sessions[1]!, 'waiting', 2, completedAt - 1, 1);
+                await vi.waitFor(() => expect(storage.getState().sessions[secondId]).toMatchObject({
+                    pendingUserActionRequestCount: 1,
+                }));
+                expect(await call.askFor('Still watching Cedar Desk?', 'getVoiceWatches', {}))
+                    .toMatchObject({ ok: true, watches: [{ label: secondTitle }] });
+                call.beginReply('waiting-on-question');
+                call.endReply('waiting-on-question');
+                expect(call.spokenTexts()).toEqual([]);
+            }
+            advanceCedar(failed ? 'failed' : 'completed');
+            holdTerminalActivityRead = !failed;
+            try {
+                await Promise.all([
+                    pushTurn(sessions[0]!, 'completed', 3, completedAt),
+                    pushTurn(sessions[1]!, failed ? 'failed' : 'completed', 4, completedAt + 19, failed ? 0 : undefined),
+                ]);
+                if (!failed) {
+                    await vi.waitFor(() => expect(holdTerminalActivityRead).toBe(false));
+                    // Home sends ready while the sparse terminal update's activity read is still in flight.
+                    await deliver('cedar-ready', 5, completedAt + 20, {
+                        t: 'new-message', sid: secondId, delivery: 'full', message: {
+                            id: 'cedar-ready-message', seq: 5, localId: null, sidechainId: null,
+                            createdAt: completedAt + 20, updatedAt: completedAt + 20,
+                            content: { t: 'plain', v: { role: 'agent', content: { type: 'event', data: { type: 'ready' } } } },
+                        },
+                    });
+                    await settled();
+                }
+            } finally {
+                releaseTerminalActivityRead.resolve();
+            }
+            await vi.waitFor(() => {
+                for (const session of sessions) {
+                    expect(storage.getState().sessions[session.id]?.latestTurnStatus)
+                        .toBe(session.id === secondId && failed ? 'failed' : 'completed');
+                }
             });
             await vi.waitFor(() => expect(call.spokenTexts()).toEqual([
-                expect.stringContaining(t('voicePresence.sessionWatch.finished', { name: secondTitle })),
+                expect.stringContaining(t(failed ? 'voicePresence.sessionWatch.failed' : 'voicePresence.sessionWatch.finished',
+                    { name: secondTitle })),
             ]), { timeout: 5_000 });
+            if (!failed) {
+                call.beginReply('cedar-report');
+                call.endReply('cedar-report');
+                // The same Session can be watched again after Stop, even if it is now idle.
+                expect(await call.askFor('Watch Blue notes again', 'startVoiceWatch', watch)).toMatchObject({ ok: true });
+                call.beginReply('blue-watched-again');
+                call.endReply('blue-watched-again');
+                await vi.waitFor(() => expect(call.spokenTexts()).toEqual([
+                    expect.stringContaining(t('voicePresence.sessionWatch.finished', { name: secondTitle })),
+                    expect.stringContaining(t('voicePresence.sessionWatch.finished', { name: 'Blue notes' })),
+                ]), { timeout: 5_000 });
+            }
         });
     });
 

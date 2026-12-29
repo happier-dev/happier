@@ -547,6 +547,10 @@ export async function waitForIdleObservation(params: Readonly<{
 
       if (hasTurnInFlight() || (!isIdle(latestSummary) && !staleAgentStateSnapshot)) {
         waitingForIdleAfterFreshBusy = true;
+        // Ready supersedes the earlier read. Reconcile retained input against current activity.
+        if (lifecycleEvent === 'ready' && requiresTranscriptIdleEvidence) {
+          resolveIdle();
+        }
         if (idleConfirmTimer) {
           clearTimeout(idleConfirmTimer);
           idleConfirmTimer = null;
