@@ -283,7 +283,7 @@ export function buildPluginListingRoute(
 /** One installed plugin's page (settings, updates, machines, leave actions) in `host`, on `machine` when the opener was looking at one. */
 export function buildPluginDetailRoute(
     host: PluginsSurfaceHost, pluginId: string, project?: QualifiedProjectKeyV1 | null, setting?: string,
-    machine?: QualifiedMachineV1 | null,
+    machine?: QualifiedMachineV1 | null, name?: string,
 ) {
     return {
         pathname: DETAIL_PATHNAMES[host],
@@ -292,6 +292,7 @@ export function buildPluginDetailRoute(
             ...(host === 'app' && project ? storeProjectRouteParams(project) : {}),
             ...(setting ? { [SETTING_ANCHOR_QUERY_PARAM]: setting } : {}),
             ...(machine ? storeMachineRouteParams(machine) : {}),
+            ...(name ? { name } : {}),
         },
     } as const;
 }

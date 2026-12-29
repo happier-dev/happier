@@ -984,11 +984,16 @@ function renderPluginPassiveDocument(input: PassiveDocumentProps): React.ReactNo
     return <React.Suspense fallback={null}><LazyPluginPassiveDocumentFrame {...input} /></React.Suspense>;
 }
 
-function PluginDependencyRecovery({ pluginId, reason }: Readonly<{ pluginId: string; reason: string }>) {
+function PluginDependencyRecovery({ pluginId, name, reason, machine }: Readonly<{
+    pluginId: string;
+    name?: string;
+    reason: string;
+    machine: Parameters<typeof buildPluginDetailRoute>[4];
+}>) {
     const router = useRouter();
     return <SurfaceStateCard kind="unavailable" size="line" title={reason}
         testID="plugin-surface-manage-plugin" action={{ label: t('settingsPlugins.managePlugin'),
-            onPress: () => { router.push(buildPluginDetailRoute('settings', pluginId) as never); } }} />;
+            onPress: () => { router.push(buildPluginDetailRoute('settings', pluginId, undefined, undefined, machine, name)); } }} />;
 }
 
 function PluginReactNativeSurfaceHost(props: Readonly<{
@@ -1480,7 +1485,10 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
                     if (failure.errorCode === 'plugin_service_unavailable' && remediation.path.startsWith(pluginPath)) {
                         const plugin = PluginIdSchema.safeParse(remediation.path.slice(pluginPath.length));
                         const reason = failure.message ?? failure.error;
-                        if (plugin.success && reason) return <PluginDependencyRecovery pluginId={plugin.data} reason={reason} />;
+                        if (plugin.success && reason) return <PluginDependencyRecovery pluginId={plugin.data} reason={reason}
+                            name={readOptionalString(readRecord(failure.details)?.enginePluginName)}
+                            machine={props.machineId && props.liveStreamServerId
+                                ? { machineId: props.machineId, serverId: props.liveStreamServerId } : null} />;
                     }
                     if (!presentsActionFailureRecovery || remediation.path !== MACHINES_ADD_ROUTE) return undefined;
                     const recovery = readMachineResourceRecovery();
@@ -1499,6 +1507,8 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
             mediaStage,
             props.openableContentViewer,
             props.entityDragBinding,
+            props.machineId,
+            props.liveStreamServerId,
             hostStateSize,
             hostQuietStateActions,
             presentsActionFailureRecovery,

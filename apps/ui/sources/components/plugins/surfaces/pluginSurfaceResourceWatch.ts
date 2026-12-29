@@ -96,7 +96,7 @@ function resourceAbortPayload(isCurrent: (() => boolean) | undefined): PluginUiJ
 function resourceClientFailure(
     code: string,
     message: string,
-    options?: Pick<PluginUiHostApiErrorPayloadV1, 'layer' | 'phase' | 'retryable' | 'details'>,
+    options?: Pick<PluginUiHostApiErrorPayloadV1, 'layer' | 'phase' | 'retryable' | 'details' | 'remediation'>,
 ): never {
     throw new PluginError(createPluginSurfaceHostApiPluginErrorData(code, [], message, options));
 }
@@ -174,7 +174,7 @@ export function createPluginContextualResourceWatchClient(input: Readonly<{
                 signal?.removeEventListener('abort', onAbort);
                 return resourceClientFailure(
                     opened.reason,
-                    opened.reason,
+                    opened.metadata?.message ?? opened.reason,
                     { ...opened.metadata, retryable: !opened.terminal },
                 );
             }
@@ -376,7 +376,7 @@ export function createPluginSurfaceResourceWatchHandlers(input: Readonly<{
                     ...(signal === undefined ? {} : { signal }),
                 });
                 if (signal?.aborted) return resourceAbortPayload(input.isCurrent);
-                if (!opened.ok) return createPluginSurfaceHostApiError(opened.reason, [opened.diagnostic ?? opened.reason], undefined,
+                if (!opened.ok) return createPluginSurfaceHostApiError(opened.reason, [opened.diagnostic ?? opened.reason], opened.metadata?.message,
                     { ...opened.metadata, retryable: !opened.terminal });
                 if (input.isCurrent?.() === false) {
                     admittedOwner.retire(subscriptionId);

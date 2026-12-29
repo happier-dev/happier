@@ -7,10 +7,10 @@ import { installTimerCensus, renderHook, standardCleanup } from '@/dev/testkit';
 import { createRegistryPluginCatalogFixture, createRegistryNpmPackageFixture } from '@/dev/testkit/fixtures/registryPluginCatalog';
 import { installPromptRegistriesCommonModuleMocks } from '@/components/settings/prompts/registries/promptRegistriesScreenTestHelpers';
 
-const discoveryRoute = vi.hoisted(() => ({ pathname: '/', reset: undefined as (() => void) | undefined }));
+const discoveryRoute = vi.hoisted(() => ({ pathname: '/', params: {} as Record<string, string>, reset: undefined as (() => void) | undefined }));
 installPromptRegistriesCommonModuleMocks({ storage: original => original(), router: async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-    const router = createExpoRouterMock({ pathname: () => discoveryRoute.pathname });
+    const router = createExpoRouterMock({ pathname: () => discoveryRoute.pathname, params: () => discoveryRoute.params });
     discoveryRoute.reset = router.resetParams;
     return router.module;
 }, modal: async () =>
@@ -27,6 +27,7 @@ const { AppPaneProvider } = await import('@/components/appShell/panes/AppPanePro
 const { renderSettingsView } = await import('@/dev/testkit/harness/settingsViewHarness');
 const { PluginSettingsHomeScreen } = await import('./PluginSettingsHomeScreen');
 const { PluginListingScreen } = await import('./listing/PluginListingScreen');
+const { PluginDetailScreen } = await import('./detail/PluginDetailScreen');
 const { PluginAddModal } = await import('./add/openPluginAddModal');
 const { CorePluginUiPresentationScope } = await import('@/components/plugins/surfaces/CorePluginUiPresentationScope');
 function renderAddDialog(params: React.ComponentProps<typeof PluginAddModal>['params']) {
@@ -609,6 +610,26 @@ it.each(['catalog', 'npm'] as const)('retries the selected Browse listing after 
     ]);
     expect(reads.filter(read => read.action === 'registries.items.list')).toHaveLength(listsBeforeOpen);
     expect(screen.findByTestId(row)).not.toBeNull();
+    await screen.unmount();
+});
+
+it.each([true, false])('opens the missing DuckDB management link with a Store listing or recovery (listed=%s)', async listed => {
+    const pluginId = 'happier.database.duckdb';
+    const { fixture } = await setupCatalog(`duckdb-detail-${listed}`, {
+        curatedEntries: listed ? [{ pluginId, title: 'DuckDB', review: 'approved' }] : [],
+    });
+    discoveryRoute.params = { name: 'DuckDB' };
+    onTestFinished(() => { discoveryRoute.params = {}; });
+    const screen = await renderSettingsView(<AppPaneProvider><PluginDetailScreen pluginId={pluginId} /></AppPaneProvider>);
+    const recovery = 'settings.plugins.detail.readOnlySnapshot';
+    if (listed) {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('settings.plugins.listing.install')).not.toBeNull());
+    } else {
+        await waitForHomeGovernance(() => expect(screen.findByTestId(recovery)).not.toBeNull());
+        expect(screen.findByTestId('settings.plugins.listing.install')).toBeNull();
+    }
+    expect(screen.getTextContent()).toContain('DuckDB');
+    expect(fixture.mutations).toEqual([]);
     await screen.unmount();
 });
 

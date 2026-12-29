@@ -1,8 +1,9 @@
 import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import * as React from 'react';
 import { useRouteLaunchCurtainHold } from '@/components/appShell/workspace/useRouteLaunchCurtainHold';
-import { Redirect } from '@/components/appShell/workspace/destinationRoute';
+import { Redirect, useLocalSearchParams } from '@/components/appShell/workspace/destinationRoute';
 import type { PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plugins/availability';
+import { HAPPIER_PICKS_SOURCE_ID } from '@happier-dev/protocol/registries';
 
 import type { PluginProjectionEntry } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import { MachineAdministrationContextBar } from '@/components/settings/machines/MachineAdministrationContextBar';
@@ -36,6 +37,7 @@ import {
 } from './PluginDetailInvocationLogsSection';
 import { PluginDetailLeaveActions } from './PluginDetailLeaveActions';
 import { PluginMachineMatrixSection } from '../machines/PluginMachineMatrixSection';
+import { PluginListingScreen } from '../listing/PluginListingScreen';
 import {
     usePluginSettingsScreenState,
     type InstalledPluginActionId,
@@ -331,6 +333,7 @@ export const PluginDetailScreen = React.memo(function PluginDetailScreen(props: 
     // Settings or the app page: a missing plugin falls back to the Plugins home of the same host.
     const host = usePluginsSurfaceHost();
     const routeMachine = usePluginsRouteMachine();
+    const { name } = useLocalSearchParams();
     const state = usePluginSettingsScreenState({
         routeMachine,
         projectionSections: props.pluginId ? pluginDetailSections(props.pluginId) : DAEMON_AGENT_CATALOG_SECTIONS,
@@ -340,7 +343,8 @@ export const PluginDetailScreen = React.memo(function PluginDetailScreen(props: 
     if (!props.pluginId) {
         return <Redirect href={buildPluginsHomeRoute(host)} />;
     }
-    return <PluginDetailView pluginId={props.pluginId} state={state} presentation="page"
+    return <PluginDetailView pluginId={props.pluginId} name={typeof name === 'string' ? name.trim() : undefined}
+        state={state} presentation="page"
         machineQualified={routeMachine.initialTarget != null} approvalReview={approvalReview} />;
 });
 
@@ -350,6 +354,7 @@ export const PluginDetailScreen = React.memo(function PluginDetailScreen(props: 
  */
 export const PluginDetailView = React.memo(function PluginDetailView(props: Readonly<{
     pluginId: string;
+    name?: string;
     state: PluginSettingsScreenState;
     presentation: PluginDetailPresentation;
     machineQualified?: boolean;
@@ -396,7 +401,7 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
     );
     const headerTitle = resolveInstalledPluginText(props.pluginId, 'displayName', projection?.title)
         ?? observedInstallation?.title
-        ?? (props.pluginId ? resolvePluginSettingsTitle(props.pluginId, accountSettingsDeclaration?.displayName) : '');
+        ?? (props.pluginId ? resolvePluginSettingsTitle(props.pluginId, accountSettingsDeclaration?.displayName, props.name || props.pluginId) : '');
 
     if (!projection && readUnderWay && (installed || !accountRecoveryPluginId)) {
         return props.presentation === 'page'
@@ -405,7 +410,9 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
     }
 
     if (!installed && !projection && !accountRecoveryPluginId) {
-        if (state.readOnlySnapshotNotice && state.readOnlySnapshotNotice.reason !== 'refreshing') return (
+        const notice = state.readOnlySnapshotNotice;
+        const showSnapshot = notice && notice.reason !== 'refreshing';
+        const recovery = showSnapshot ? (
             <ItemList style={{ paddingTop: 0 }}>
                 {/* The page still names its plugin, and the chip that answers "which Machine" stays on it while there is one to choose. */}
                 {props.presentation === 'page' ? <>
@@ -431,17 +438,7 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
                 <PluginDetailTechnicalDetails pluginId={props.pluginId} />
                 <PluginDetailConnectedServiceDiagnosticsSection pluginId={props.pluginId} />
             </ItemList>
-        );
-        /*
-         * Truth has settled and this plugin is not here — uninstalled, never
-         * installed on the selected machine, or removed from the Account. The
-         * predecessor redirected to the Plugins home, which silently discarded
-         * the deep link the reader followed and left them to work out what had
-         * happened. The tombstone keeps the route and the plugin id, names what
-         * changed, and offers only what is actually true right now: re-read the
-         * selected machine, choose a different one, or go back.
-         */
-        return (
+        ) : (
             <ItemList style={{ paddingTop: 0 }}>
                 {props.presentation === 'page' && pluginPageShowsMachineChip(state.readOnlySnapshotNotice) ? (
                     <MachineAdministrationContextBar
@@ -455,7 +452,7 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
                     testID={`settings.plugins.detail.${props.pluginId}.missing`}
                     kind="unavailable"
                     title={t('settingsPlugins.detailMissingTitle')}
-                    reason={t('settingsPlugins.detailMissingBody', { pluginId: props.pluginId })}
+                    reason={t('settingsPlugins.detailMissingBody', { pluginId: headerTitle })}
                     action={{
                         label: t('settingsPlugins.detailMissingRetry'),
                         onPress: state.refreshPluginTruth,
@@ -476,6 +473,14 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
                 <PluginDetailConnectedServiceDiagnosticsSection pluginId={props.pluginId} />
             </ItemList>
         );
+        if (props.presentation === 'page' && props.pluginId && (!showSnapshot || notice.reason === 'noTarget')) {
+            return <PluginListingScreen
+                sourceId={HAPPIER_PICKS_SOURCE_ID}
+                pluginId={props.pluginId}
+                missingFallback={recovery}
+            />;
+        }
+        return recovery;
     }
 
     if (installed || projection) {

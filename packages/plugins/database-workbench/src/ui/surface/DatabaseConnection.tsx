@@ -14,6 +14,7 @@ import {
   projectPluginActionControlExecutionV1, projectPluginActionRejectionV1, usePluginHostApi, type PluginActionExecution,
   usePluginUiEphemeralSharedScope,
 } from '@happier-dev/plugin-ui/hostApi';
+import { CatalogueReadFailure } from './CatalogueReadFailure.js';
 import { DatabaseConnectionShareReadOnlyResultSchema } from '../../databaseConnectionShareResult.js';
 import { mintOneTimeConnectionId } from '../../targetIdentity.js';
 import { holdOneTimeConnection } from './oneTimeConnection.js';
@@ -99,20 +100,6 @@ function ConnectActions(props: Readonly<{ children: React.ReactNode; onCancel():
   return <ModalCardFooterActions cancel={{ onPress: props.onCancel }} note={props.footnote}>{props.children}</ModalCardFooterActions>;
 }
 
-function ConnectFailure({ execution }: Readonly<{ execution: PluginActionExecution }>) {
-  const t = usePluginTranslation();
-  if (execution.status === 'error' && execution.code === 'plugin_service_unavailable') {
-    const details = execution.details;
-    const plugin = details && typeof details === 'object' && !Array.isArray(details) ? Reflect.get(details, 'enginePluginName') : undefined;
-    if (typeof plugin === 'string') {
-      const message = t('plugins.database.connect.enginePluginUnavailable',
-        'In Settings → Plugins, install or re-enable the {plugin} plugin on this computer.', { plugin });
-      return <Action.Failure execution={{ ...execution, message, authoredMessage: message }} />;
-    }
-  }
-  return <Action.Failure execution={execution} />;
-}
-
 function SavedSecretConnection({ scope, onConnected, onCancel, save }: Readonly<{
   scope: WorktreeScope | MachineScope;
   save?: Readonly<{ name: string }>;
@@ -138,7 +125,7 @@ function SavedSecretConnection({ scope, onConnected, onCancel, save }: Readonly<
       <TextField label={connectionName} value={name} onChange={setName}
         placeholder={t('plugins.database.connect.namePlaceholder', 'The database’s own name')} />
     </Form.Field> : null}
-    <ConnectFailure execution={execution} />
+    <CatalogueReadFailure execution={execution} />
     {awaitingApproval ? <Text tone="secondary" value={t('plugins.database.connect.pending', 'Waiting for approval.')} /> : null}
     <ConnectActions onCancel={onCancel} footnote={encrypted && theirs
       ? t('plugins.database.connect.footnoteTheirComputer', 'The address stays in your Saved Secrets. This computer’s owner can read it while you use it here, also for a connection shared with you.')
@@ -221,7 +208,7 @@ function OneTimeConnectionForm({ scope, onOpened, onCancel }: Readonly<{ scope: 
       <TextField label={connectionString} value={address} onChange={setAddress} secure
         placeholder={t('plugins.database.connect.oncePlaceholder', 'postgresql://user:password@host/database')} />
     </Form.Field>
-    <ConnectFailure execution={execution} />
+    <CatalogueReadFailure execution={execution} />
     <ConnectActions onCancel={cancel} footnote={t('plugins.database.connect.onceFootnote', 'Nothing is saved. Close the database to forget its address.')}>
       <Button variant="primary" title={t('plugins.database.connect.once', 'Connect once')} busy={execution.status === 'pending'}
         disabled={!address.trim() || execution.status === 'pending'} onPress={() => { void connect(); }} />

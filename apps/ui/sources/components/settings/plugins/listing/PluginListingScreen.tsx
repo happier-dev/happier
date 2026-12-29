@@ -56,10 +56,12 @@ import type { InstalledPluginSettledSetupKind } from '../model/installedPluginSe
  * The listing is re-read from its exact source and pin on arrival, so a
  * reload or a deep link shows current truth, and Install acts under the same authority as a card.
  */
-export const PluginListingScreen = React.memo(function PluginListingScreen(props: PluginListingRouteParams) {
+export const PluginListingScreen = React.memo(function PluginListingScreen({ missingFallback, ...listing }: PluginListingRouteParams & {
+    missingFallback?: React.ReactNode;
+}) {
     const routeMachine = usePluginsRouteMachine();
-    const state = usePluginSettingsScreenState({ listing: props, routeMachine });
-    return <PluginListingView {...props} state={state} presentation="page" listingRequested />;
+    const state = usePluginSettingsScreenState({ listing, routeMachine });
+    return <PluginListingView {...listing} state={state} presentation="page" listingRequested missingFallback={missingFallback} />;
 });
 
 /** The visible pane shares its Home's administration state and exact listing read. */
@@ -96,6 +98,7 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
     presentation: 'page' | 'pane';
     /** The surface has requested the exact listing from its source. */
     listingRequested?: boolean;
+    missingFallback?: React.ReactNode;
 }>) {
     const router = useRouter();
     const { project: projectParam } = useLocalSearchParams();
@@ -218,6 +221,7 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
 
     // A phone's navigation bar already leads back; the crumb would say it twice (lab ideas-1118-platform R4 detail phone).
     const chromeShowsBack = useNavigationChromeShowsBack();
+    if (!entry && props.missingFallback !== undefined) return props.missingFallback;
     if (presetHandoff) {
         return <StorePresetEditorHandoff choice={presetHandoff.choice} item={presetHandoff.item} onReturn={closePresetHandoff} />;
     }

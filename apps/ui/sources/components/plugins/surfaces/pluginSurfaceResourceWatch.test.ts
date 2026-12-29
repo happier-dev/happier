@@ -527,6 +527,28 @@ it('preserves the managed read recovery in the failed signed connection stream',
     } finally { lifetime.abort(); }
 });
 
+it('carries the missing engine name and settings link from a refused saved connection watch', async () => {
+    const daemon = createFakeDaemon();
+    const failure = {
+        message: 'Install or re-enable the DuckDB plugin on this computer.',
+        details: { enginePluginName: 'DuckDB' },
+        remediation: { kind: 'openSettings', path: '/settings/plugins/happier.database.duckdb' },
+    } as const;
+    const resource = { machineId: 'machine', serverId: 'home', expectedCallerOccurrenceId: 'occurrence',
+        context: { kind: 'surface', mountInstanceKey: 'saved-connection', launchInput: { scope: 'rail' } } } as const;
+    const client = createPluginContextualResourceWatchClient({ pluginId: DATABASE_PLUGIN_ID_V1, resource,
+        subscriptionIdPrefix: 'saved-connection', transport: { ...daemon.transport,
+            async follow() {
+                return { supported: true, result: { ok: false, code: 'plugin_service_unavailable', reason: 'unavailable' }, failure };
+            } } });
+    const input = { operation: 'describe', target: { kind: 'connection', ownerAccountId: 'owner', connectionId: 'saved' } };
+    const lifetime = new AbortController();
+    try {
+        await expect(client.watchResource(DATABASE_CONNECTION_RESOURCE_ID_V1, vi.fn(), { input, signal: lifetime.signal }))
+            .rejects.toMatchObject({ code: 'plugin_service_unavailable', data: failure });
+    } finally { lifetime.abort(); }
+});
+
 it('settles an established connection when reconnect refuses the saved reader', async () => {
     const daemon = createFakeDaemon();
     const drop = createDeferred<MachinePluginUiResourceWatchOpenResult>();

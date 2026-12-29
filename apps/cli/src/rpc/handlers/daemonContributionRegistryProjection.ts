@@ -3411,6 +3411,9 @@ export function registerDaemonContributionRegistryProjectionHandler(
             if (databaseReference && context?.originalActionEnvelope && isPluginError(error)) {
                 const details = readDatabaseProviderReadRecoveryDetailsV1(error.code, error.details);
                 if (details) throw createDaemonHostResourceActionFailure({ ok: false, errorCode: error.code, error: error.code, details });
+                if (error.code === 'plugin_service_unavailable' && error.remediation?.kind === 'openSettings') {
+                    throw createDaemonHostResourceActionFailure({ ok: false, errorCode: error.code, error: error.code, details: error.data });
+                }
             }
             if (!('callerPluginId' in request.data) && context?.originalActionEnvelope
                 && readDaemonHostResourceActionFailure(error)) throw error;
