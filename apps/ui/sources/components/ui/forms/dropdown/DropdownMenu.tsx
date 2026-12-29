@@ -1193,6 +1193,8 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
         );
     };
 
+    const footer = props.footerNote ? <DropdownMenuFooterNoteLine note={props.footerNote} />
+        : typeof props.footer === 'function' ? props.footer(selection) : props.footer;
     const renderMenu = ({ maxHeight, maxWidth, placement, presentation, pushesSubmenus, requestClose }: PopoverRenderProps) => {
         requestPopoverCloseRef.current = requestClose;
         // A phone's menu pushes its submenus in place: no hover intent opens or closes them.
@@ -1228,8 +1230,7 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
             // The search field stays pinned above the scrolling results, so a long list scrolled to
             // its current choice never carries the field out of view.
             header={!contentInPlace && (props.header || props.search) ? <>{props.header}{searchField}</> : undefined}
-            footer={contentInPlace ? undefined : props.footerNote ? <DropdownMenuFooterNoteLine note={props.footerNote} />
-                : typeof props.footer === 'function' ? props.footer(selection) : props.footer}
+            footer={contentInPlace || (presentation === 'sheet' && !levelLayout) ? undefined : footer}
             maxHeight={maxHeight}
             scrollEnabled={contentInPlace ? undefined : !props.contentOwnsScroll}
             edgeFades={{ top: true, bottom: true }}
@@ -1339,7 +1340,8 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
             }}
             boundaryRef={props.popoverBoundaryRef}
             phonePresentation={phonePresentation}
-            sheetFooter={props.popoverSheetFooter}
+            // The sheet body can scroll independently of the results. Its frame pins the footer outside both.
+            sheetFooter={footer == null ? props.popoverSheetFooter : <>{footer}{props.popoverSheetFooter}</>}
             accessibilityLabel={props.popoverAccessibilityLabel}
             sheetSubtitle={props.popoverSheetSubtitle}
             sheetHeader={props.popoverSheetHeader}
