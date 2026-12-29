@@ -8628,6 +8628,7 @@ export const zhHans: TranslationStructure = {
     serverError: "Home 暂时无法完成此操作。请稍后重试。",
     unknownError: "发生未知错误",
     connectionTimeout: "连接超时",
+    recoveryKeyDoesNotOpenAccount: "此恢复密钥无法打开此账号。如果你创建了新的密钥，请使用最新的密钥。",
     authenticationFailed: "认证失败",
     permissionDenied: "权限被拒绝",
     planWriteRefused: "计划模式已拒绝",

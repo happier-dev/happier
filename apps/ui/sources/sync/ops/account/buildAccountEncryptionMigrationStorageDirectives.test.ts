@@ -1,4 +1,6 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { gcm } from '@noble/ciphers/aes.js';
+import * as nativeEncryption from 'rn-encryption';
 import { buildTaskAddressKeyV1 } from '@happier-dev/protocol/todos/taskResourceV1';
 import { admitItemRecipientsV1, buildItemSharesKvKeyV1, emptyItemSharesV1, ItemSharesV1Schema, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { createE2eeAccountScopedStorageFixture, PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -1324,6 +1326,54 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             sourceEncryption: encryption, targetEncryption: null,
             sessionSourceCredentials: legacyCredentials, sessionTargetCredentials: null,
         })).rejects.toThrow('source Account mode');
+    });
+
+    it.each(['machines', 'artifacts', 'todos'] as const)('yields during owned %s conversion with the same census reads', async kind => {
+        const ids = Array.from({ length: 50 }, (_, index) => `item-${index}`);
+        const targetEncryption = await Encryption.create(new Uint8Array(32).fill(7));
+        const targetAccountRecipient = await targetRecipient(7);
+        const readArtifactRecipients = vi.fn(emptyTransitionInventories.readArtifactRecipients);
+        const machines = kind === 'machines' ? ids.map(id => ({
+            id, metadata: encodePlainMachineStoredContent({ host: id, platform: 'linux', happyCliVersion: '0.2.10', happyHomeDir: '/tmp/happier', homeDir: '/tmp' }),
+            metadataVersion: 1, daemonState: null, daemonStateVersion: 0, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+        })) : [];
+        const artifacts = kind === 'artifacts' ? ids.map(id => ({
+            id, ownership: { kind: 'ordinary' as const }, publicAudience: 'none' as const,
+            header: encodePlainArtifactStoredContent({ title: id }), headerVersion: 1,
+            body: encodePlainArtifactStoredContent({ body: 'Plain body' }), bodyVersion: 1,
+            dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, revisions: [],
+        })) : [];
+        const todos = kind === 'todos' ? ids.map(id => ({
+            key: `todo.${id}`, version: 1,
+            value: Buffer.from(JSON.stringify({ t: 'plain', v: { id, title: id, done: false, createdAt: 1, updatedAt: 1 } })).toString('base64'),
+            resource: { ownerAccountId: 'account-a', access: 'owner' as const, encryptionMode: 'plain' as const,
+                dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [] },
+        })) : [];
+        // The native AES test adapter normally uses Web Crypto, which can release the event loop by itself.
+        // Keep the platform ciphertext format but complete AES inside the same turn to exercise the batching pause.
+        const encrypt = vi.spyOn(nativeEncryption, 'encryptAsyncAES').mockImplementation(async (value, key) => {
+            const nonce = randomBytes(12);
+            const ciphertext = gcm(Buffer.from(key, 'base64'), nonce).encrypt(Buffer.from(value));
+            return Buffer.concat([nonce, ciphertext]).toString('base64');
+        });
+        let responsive = false;
+        const timer = setTimeout(() => { responsive = true; }, 0);
+        try {
+            const result = await buildAccountEncryptionMigrationStorageDirectives({
+                ...emptyTransitionInventories, fromMode: 'plain', toMode: 'e2ee',
+                sourceEncryption: null, targetEncryption, targetAccountRecipient,
+                machines, artifacts, todos, sessions: [], sessionSourceCredentials: tokenOnlyCredentials,
+                sessionTargetCredentials: legacyCredentials, readArtifactRecipients,
+            });
+            expect(result[kind]).toMatchObject({ action: 'migrate' });
+            const converted = result[kind];
+            expect(converted.action === 'migrate' && converted.items).toHaveLength(ids.length);
+            expect(readArtifactRecipients.mock.calls.map(([id]) => id)).toEqual(artifacts.map(row => row.id));
+            expect(responsive).toBe(true);
+        } finally {
+            clearTimeout(timer);
+            encrypt.mockRestore();
+        }
     });
 
     it('rewrites complete plaintext Machine, Todo, Artifact, and Session inventories for e2ee', async () => {

@@ -162,10 +162,11 @@ const AccountDirectoryKeyLoginFormBody = React.memo(function AccountDirectoryKey
 
     const submit = React.useCallback(async (key: Readonly<{ secret: Uint8Array; locator?: Uint8Array }>) => {
         const result = await authenticate(key);
-        if (result.kind === 'failed' && result.error instanceof HappyError && result.error.code === 'account-not-found') {
+        if (result.kind === 'failed' && result.error instanceof HappyError
+            && (result.error.code === 'account-not-found' || result.error.code === 'invalid-signature')) {
             return {
                 kind: 'failed' as const,
-                message: authenticationErrorMessage(result.error, props.service.endpointUrl) ?? undefined,
+                message: authenticationErrorMessage(result.error, props.service.endpointUrl, { isRecoveryKeySignIn: true }) ?? undefined,
             };
         }
         return result.kind === 'stopped'

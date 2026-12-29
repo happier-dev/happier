@@ -761,6 +761,19 @@ describe('key-challenge negotiation, typed failures and address trust at an expl
         });
     }
 
+    it('explains a refused recovery key using the Home’s existing proof failure', async () => {
+        serve({
+            '/v1/features': () => jsonResponse({ features: keyChallengeEnabled, capabilities: keyChallengeV2Capabilities('srv_policy') }),
+            '/v1/auth/challenge': () => issuedChallenge({ origin: homeOrigin, serverIdentityId: 'srv_policy' }),
+            '/v1/auth': () => jsonResponse({ error: 'Invalid signature' }, 401),
+        });
+        const failure = await authenticate().catch((error: unknown) => error);
+        expect(failure).toMatchObject({ kind: 'auth', code: 'invalid-signature', status: 401 });
+        const { authenticationErrorMessage } = await import('./authenticationErrorMessage');
+        expect(authenticationErrorMessage(failure, homeOrigin, { isRecoveryKeySignIn: true }))
+            .toBe("This recovery key doesn't open this Account. If you made a new one, use the newest.");
+    });
+
     it('fails fast when the Home disables key-challenge login', async () => {
         serve({ '/v1/features': () => jsonResponse({ features: { auth: { login: { keyChallenge: { enabled: false } } } }, capabilities: {} }) });
         await expect(authenticate()).rejects.toMatchObject({ kind: 'config', code: 'key-sign-in-unavailable' });

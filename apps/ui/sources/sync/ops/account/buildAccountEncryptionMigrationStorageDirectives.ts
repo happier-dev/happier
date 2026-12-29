@@ -1,3 +1,4 @@
+import { mapAsyncCryptoBatchWithYield } from '@/sync/encryption/cryptoBatchYield';
 import { artifactDataKeyOpeningPurposesV1, resolveArtifactDataKeyPurposeV1, resolveArtifactLibraryItemOwnKeyPurposeV1,
     shouldSealArtifactOwnDataKeyCopyV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { AccountRecipientKeyUnavailableError, sealAccountRecipientDataKey, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -295,8 +296,7 @@ async function buildMachineDirective(params: Readonly<{
     await targetEncryption.initializeMachines(targetKeys);
     const contentPublicKeyFingerprint =
         computeContentPublicKeyFingerprint(recipient.publicKey);
-    const items = [];
-    for (const { row, metadata, daemonState } of opened) {
+    const items = await mapAsyncCryptoBatchWithYield(opened, async ({ row, metadata, daemonState }) => {
         const dataKey = targetKeys.get(row.id);
         const machineEncryption =
             targetEncryption.getMachineEncryption(row.id);
@@ -305,7 +305,7 @@ async function buildMachineDirective(params: Readonly<{
                 `Target Machine encryption is unavailable (${row.id})`,
             );
         }
-        items.push({
+        return {
             machineId: row.id,
             expectedDataEncryptionKey: row.dataEncryptionKey ?? null,
             expectedMetadataVersion: row.metadataVersion,
@@ -319,8 +319,9 @@ async function buildMachineDirective(params: Readonly<{
                 dataKey, purpose: 'machine', randomBytes: getRandomBytes, recipient: { kind: 'other', recipient },
             })).encryptedDataKey,
             contentPublicKeyFingerprint,
-        });
-    }
+        };
+    }, { isCurrent: () => params.scope.isCurrent(), sequential: true });
+    assertAccountEncryptionMigrationScopeCurrent(params.scope);
     return { action: 'migrate', items };
 }
 
@@ -457,9 +458,8 @@ export async function buildArtifactDirective(params: Readonly<{
     scope: AccountEncryptionMigrationScope;
 }>): Promise<AccountEncryptionMigrateArtifactsDirective> {
     if (params.rows.length === 0) return { action: 'assert_empty' };
-    const items = [];
     const verifyRecipient = createResourceRecipientVerificationPassV1();
-    for (const row of params.rows) {
+    const items = await mapAsyncCryptoBatchWithYield(params.rows, async (row) => {
         const opened = await openArtifactRow({
             fromMode: params.fromMode,
             row,
@@ -533,7 +533,7 @@ export async function buildArtifactDirective(params: Readonly<{
             return blobs;
         };
         if (params.toMode === 'plain') {
-            items.push({
+            return {
                 artifactId: row.id,
                 ...(row.reviewGraph ? { reviewGraph: { expected: row.reviewGraph, target: await buildArtifactReviewGraphAccountEncryptionMigration({
                     reviewId: row.id, graph: row.reviewGraph, fromMode: params.fromMode, toMode: params.toMode,
@@ -562,8 +562,7 @@ export async function buildArtifactDirective(params: Readonly<{
                     provenance: revision.provenance === undefined ? null : await sealArtifactPrivateRevisionMetadata({
                         mode: 'plain', artifactId: row.id, bodyVersion: revision.bodyVersion, provenance: revision.provenance }),
                 }))),
-            });
-            continue;
+            };
         }
         const currentRecipient = params.targetAccountRecipient;
         if (!currentRecipient || currentRecipient.recipientAccountId !== params.scope.scope.accountId) {
@@ -586,7 +585,7 @@ export async function buildArtifactDirective(params: Readonly<{
             ? ArtifactEncryption.generateDataEncryptionKey() : null;
         const recipients = census?.recipients.filter(recipient => recipient.recipientAccountId !== census.ownerAccountId) ?? [];
         const artifactEncryption = new ArtifactEncryption(dataKey);
-        items.push({
+        const item = {
             artifactId: row.id,
             ...(row.reviewGraph ? { reviewGraph: { expected: row.reviewGraph, target: await buildArtifactReviewGraphAccountEncryptionMigration({
                 reviewId: row.id, graph: row.reviewGraph, fromMode: params.fromMode, toMode: params.toMode,
@@ -627,9 +626,11 @@ export async function buildArtifactDirective(params: Readonly<{
                 provenance: revision.provenance === undefined ? null : await sealArtifactPrivateRevisionMetadata({
                     mode: 'e2ee', artifactId: row.id, bodyVersion: revision.bodyVersion, provenance: revision.provenance, dataKey: provenanceDataKey }),
             }))),
-        });
+        };
         params.reportSharedRecipients?.(recipients, row.id);
-    }
+        return item;
+    }, { isCurrent: () => params.scope.isCurrent(), sequential: true });
+    assertAccountEncryptionMigrationScopeCurrent(params.scope);
     return { action: 'migrate', items };
 }
 

@@ -3,6 +3,8 @@ import { x25519 } from '@noble/curves/ed25519';
 import nacl from 'tweetnacl';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { sealSavedSecretResourceRecipientEnvelopesV1 } from '../account/settings/savedSecretResourceContentV1.js';
+import type { SavedSecretResourceEnvelopeCensusRecipientV1 } from '../account/settings/savedSecretCatalogV1.js';
 import { sealArtifactRecipientKeyEnvelopesV1 } from '../artifacts/artifactRecipientKeyPreparationV1.js';
 import { signAccountContentKeyBindingV1 } from '../crypto/accountContentKeyBindingV1.js';
 import * as accountMlDsa65 from '../crypto/accountMlDsa65.js';
@@ -130,6 +132,49 @@ describe('PQ recipient envelope preparation', () => {
       expect(possession).toHaveBeenCalledTimes(selected.length);
       expect(incumbent).toHaveBeenCalledTimes(selected.length);
     });
+  });
+
+  it.each(['discussion', 'artifact', 'saved-secret'] as const)('lets other work run while preparing %s recipients', async purpose => {
+    const members = await Promise.all(Array.from({ length: 50 }, (_, index) => createRecipient(index)));
+    const recipients = members.map(({ row }) => row);
+    const saveRecipients = recipients.map((row): SavedSecretResourceEnvelopeCensusRecipientV1 => ({
+      account: { kind: 'account', accountId: row.recipientAccountId, firstName: 'Member', lastName: null, username: null, avatarUrl: null },
+      readiness: { status: 'unavailable', reason: 'encryption_setup_required' },
+      envelopeStatus: 'stale',
+      signedXWingRecipient: row.signedXWingRecipient,
+      recipientEd25519Pk: row.recipientEd25519Pk,
+    }));
+    const verify = vi.spyOn(accountMlDsa65, 'verifyAccountMlDsa65');
+    const params = { homeId, actor: { accountId: 'owner' }, admits: () => true, randomBytes, replaceExisting: true };
+    const start = performance.now();
+    let lastSample = start;
+    let longestTurn = 0;
+    let samples = 0;
+    const sample = () => {
+      const now = performance.now();
+      longestTurn = Math.max(longestTurn, now - lastSample);
+      lastSample = now;
+    };
+    const timer = setInterval(() => {
+      samples++;
+      sample();
+    }, 0);
+    try {
+      const prepared = purpose === 'saved-secret'
+        ? await sealSavedSecretResourceRecipientEnvelopesV1({ ...params, purpose, resourceDataKey: dataKey, recipients: saveRecipients })
+        : purpose === 'artifact'
+          ? await sealArtifactRecipientKeyEnvelopesV1({ ...params, contentPurpose: purpose, dataKey, recipients, provenanceDataKey })
+          : await sealResourceRecipientKeyEnvelopesV1({ ...params, purpose, dataKey, recipients });
+      sample();
+      if (process.env.HAPPIER_MEASURE_CRYPTO_YIELD === '1') {
+        console.info(`${purpose}: 50 recipients, longest turn ${longestTurn.toFixed(1)} ms, elapsed ${(lastSample - start).toFixed(1)} ms`);
+      }
+      expect(prepared.map(entry => entry.recipientAccountId)).toEqual(recipients.map(row => row.recipientAccountId));
+      expect(verify).toHaveBeenCalledTimes(recipients.length);
+      expect(samples).toBeGreaterThan(0);
+    } finally {
+      clearInterval(timer);
+    }
   });
 
   it('verifies each proof once across all items in an owed repair pass', async () => {

@@ -9218,6 +9218,7 @@ localTailscale: {
     serverError: "Homeは今この操作を実行できませんでした。少し待ってからもう一度お試しください。",
     unknownError: "不明なエラーが発生しました",
     connectionTimeout: "接続がタイムアウトしました",
+    recoveryKeyDoesNotOpenAccount: "このリカバリーキーではこのアカウントを開けません。新しいキーを作成した場合は、最新のキーを使ってください。",
     authenticationFailed: "認証に失敗しました",
     permissionDenied: "権限がありません",
     planWriteRefused: "計画モードで拒否",

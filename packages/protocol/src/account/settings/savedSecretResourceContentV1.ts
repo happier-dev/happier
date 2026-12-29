@@ -1,3 +1,4 @@
+import { yieldToEventLoop } from '../../crypto/yieldToEventLoop.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import tweetnacl from 'tweetnacl';
 import { hmac } from '@noble/hashes/hmac.js';
@@ -109,6 +110,7 @@ export async function sealSavedSecretResourceRecipientEnvelopesV1(params: Readon
       throw new AccountRecipientKeyUnavailableError(!row.signedXWingRecipient && row.readiness.status === 'unavailable'
         ? row.readiness.reason : 'encryption_setup_required');
     }
+    if (prepared.length > 0) await yieldToEventLoop();
     const recipient = await resolveResourceSealRecipientV1({ ...row, homeId: params.homeId, accountId, actor: params.actor }, params.verifyRecipient);
     if (!recipient) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
     const ownEnvelope = isOwnAccount && params.freshKey && params.purpose === 'machine-preset'

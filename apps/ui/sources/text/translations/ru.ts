@@ -8646,6 +8646,7 @@ export const ru: TranslationStructure = {
     serverError: "Home сейчас не смог это выполнить. Попробуйте ещё раз чуть позже.",
     unknownError: "Произошла неизвестная ошибка",
     connectionTimeout: "Время соединения истекло",
+    recoveryKeyDoesNotOpenAccount: "Этот ключ восстановления не открывает этот аккаунт. Если вы создали новый ключ, используйте самый свежий.",
     authenticationFailed: "Ошибка авторизации",
     permissionDenied: "Доступ запрещен",
     planWriteRefused: "Отклонено режимом «План»",

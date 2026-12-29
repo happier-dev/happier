@@ -7743,6 +7743,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         serverError: "Home 暫時無法完成此操作。請稍後重試。",
         unknownError: '發生未知錯誤',
         connectionTimeout: '連線逾時',
+        recoveryKeyDoesNotOpenAccount: "此復原金鑰無法開啟此帳號。如果你建立了新的金鑰，請使用最新的金鑰。",
         authenticationFailed: '驗證失敗',
         permissionDenied: '權限被拒絕',
         planWriteRefused: '計畫模式已拒絕',

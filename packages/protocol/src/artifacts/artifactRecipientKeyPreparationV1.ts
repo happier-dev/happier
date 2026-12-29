@@ -1,3 +1,4 @@
+import { yieldToEventLoop } from '../crypto/yieldToEventLoop.js';
 import type { ArtifactSharedFolderKeyPreparationV1, SharedFolderKeyPreparationOutcome } from './artifactSharedFolderV1.js';
 import { createActionExecuteFailureError } from '../actions/actionExecutionResult.js';
 import { UNREAD_ITEM_ENTRY_V1, type ItemRecipientAdmissionV1 } from '../teams/itemShareRecordV1.js';
@@ -76,6 +77,7 @@ export async function sealArtifactRecipientKeyEnvelopesV1(params: Readonly<{
       throw new AccountRecipientKeyUnavailableError('encryption_setup_required');
     }
     if (!actor) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+    if (prepared.length > 0) await yieldToEventLoop();
     const recipient = await resolveResourceSealRecipientV1({ ...row, homeId: params.homeId, accountId: row.recipientAccountId, actor }, params.verifyRecipient);
     if (!recipient || recipient.bindingFingerprint !== row.contentPublicKeyFingerprint) {
       throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');

@@ -1,3 +1,4 @@
+import { yieldToEventLoop } from '../crypto/yieldToEventLoop.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { AccountPqCurrentBindingProofSchema, createAccountPqCurrentBindingSigningInput, verifyAccountPqCurrentBinding,
   type AccountPqCurrentBinding } from '../crypto/accountPqCurrentBinding.js';
@@ -311,6 +312,7 @@ export async function sealResourceRecipientKeyEnvelopesV1(params: Readonly<{
     if (!row.recipientEd25519Pk || !params.homeId) {
       throw new AccountRecipientKeyUnavailableError('encryption_setup_required');
     }
+    if (prepared.length > 0) await yieldToEventLoop();
     const recipient = await resolveResourceSealRecipientV1({ ...row, homeId: params.homeId, accountId: row.recipientAccountId, actor: params.actor }, params.verifyRecipient);
     if (!recipient || recipient.bindingFingerprint !== row.contentPublicKeyFingerprint) {
       throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');

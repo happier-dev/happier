@@ -9263,6 +9263,7 @@ const enErrors = {
   serverError: "The Home couldn’t do this just now. Try again in a moment.",
   unknownError: 'An unknown error occurred',
   connectionTimeout: 'Connection timed out',
+  recoveryKeyDoesNotOpenAccount: "This recovery key doesn't open this Account. If you made a new one, use the newest.",
   authenticationFailed: 'Authentication failed',
   permissionDenied: 'Permission denied',
   planWriteRefused: "Refused by Plan",

@@ -10,13 +10,16 @@ import { resolveHomeDisplayAddressForUrl } from '@/components/settings/server/ho
 export function authenticationErrorMessage(
     error: unknown,
     home?: string,
-    context: Readonly<{ isPersonalHome?: boolean }> = {},
+    context: Readonly<{ isPersonalHome?: boolean; isRecoveryKeySignIn?: boolean }> = {},
 ): string | null {
     if (!(error instanceof HappyError) || error.kind !== 'auth') return null;
     // The flow's audience and persistence stay canonical; the person is told the address this device uses.
     const homeAddress = home ? resolveHomeDisplayAddressForUrl(home) : undefined;
     if (error.code === 'account-disabled' && error.status === 403 && homeAddress) {
         return t('errors.accountDisabled', { home: homeAddress });
+    }
+    if (context.isRecoveryKeySignIn && error.code === 'invalid-signature' && error.status === 401) {
+        return t('errors.recoveryKeyDoesNotOpenAccount');
     }
     if (error.code === 'account-not-found' && error.status === 401 && homeAddress) {
         return t('errors.recoveryKeyAccountNotFound', { home: homeAddress });
