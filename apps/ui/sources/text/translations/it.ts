@@ -3397,6 +3397,7 @@ export const it: TranslationStructure = {
     runDetails: {
       failedToLoad: "Impossibile caricare l'esecuzione",
       failedWithoutCause: "Questa esecuzione si è interrotta con un errore.",
+      openForDetails: "Apri l’esecuzione per vedere i dettagli.",
       hostLost: "Il servizio si è arrestato o è stato aggiornato. Il risultato potrebbe essere parziale.",
       agentInactive: "L’agente non risponde più. Riprova.",
       budgetExceeded: "Questa esecuzione ha esaurito il budget. Avvia una nuova esecuzione.",

@@ -2,6 +2,8 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { composeExecutionRunWorkerUpdateHeadlineV1, composeExecutionRunWorkerUpdateV1, composeWorkflowRunWorkerUpdateHeadlineV1, type WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
+import { projectTeamCredentialRuntimeIssueForSharedSessionV1, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { composeWorkflowRunWorkerUpdateV1 } from '@happier-dev/protocol/workflows/composeWorkflowRunWorkerUpdateV1';
 
@@ -19,6 +21,7 @@ import { t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 
 import { AgentIcon } from '@/agents/registry/AgentIcon';
+import { presentExecutionRunFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { SessionWorkSourcesProvider, type SessionWorkSources } from './sessionWorkSources';
 import { WorkerUpdateCard } from './WorkerUpdateCard';
 import type { Message } from '@happier-dev/session-core/messages';
@@ -163,10 +166,10 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
         const update: WorkerUpdateV1 = { v: 1, workerKind: 'execution_run', workerId: 'failed-child', ownerState: 'failed',
             wake: 'needs_you', headline: 'Background run failed', canInspect: true,
             runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit',
-                occurredAt: 1000, sanitizedPreview: 'Account quota exhausted', usageLimit: { v: 1, resetAtMs,
+                occurredAt: 1000, usageLimit: { v: 1, resetAtMs,
                     retryAfterMs: null, quotaScope: 'provider', recoverability: 'wait' } } };
         const card = await renderCard(update, getActiveServerSnapshot().serverId);
-        // A usage limit is said as the limit itself; the provider's words stay under Details.
+        // A usage limit is said as the limit itself.
         expect(card.getTextContent()).toContain(t('session.usageLimitRecovery.banner.title'));
         expect(card.getTextContent()).toContain(t('sessionWork.workerUpdate.state.failed'));
         expect(card.findAllHostsByTestId('worker-update-reset')).toHaveLength(resetAtMs === null ? 0 : 1);
@@ -232,6 +235,49 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
         const card = await renderCard(update, getActiveServerSnapshot().serverId);
         expect(card.findByTestId('worker-update-issue')?.props.children).toBe(t(words));
         expect(card.getTextContent()).not.toContain(t('approvals.failureNoReason'));
+    });
+    const failedRun = (issue: Partial<SessionRuntimeIssueV1>): SessionRuntimeIssueV1 => ({ v: 1, scope: 'primary_session',
+        status: 'failed', code: 'agent_session_error', source: 'agent_session_error', occurredAt: 1000, agentId: 'codex', ...issue });
+    // What the Run's computer sends to the Session that started it: the recovery facts and the Team's typed reason.
+    const reported = (issue: SessionRuntimeIssueV1, canInspect = true) => {
+        const { teamCredential } = projectTeamCredentialRuntimeIssueForSharedSessionV1(issue);
+        return composeExecutionRunWorkerUpdateV1({ runId: 'failed-run', sessionId: 'lead', status: 'failed', canInspect,
+            runtimeIssueV1: { ...projectSessionRuntimeIssueMetadataV1(issue), ...(teamCredential ? { teamCredential } : {}) } });
+    };
+    const teamRefusal = (reasonCode: NonNullable<SessionRuntimeIssueV1['teamCredential']>['reasonCode']) => failedRun({
+        code: 'team_credential', source: 'team_credential', sanitizedPreview: 'Shared Team credential refused the request',
+        teamCredential: { v: 1, resourceId: 'shared', reasonCode } });
+    it.each([
+        ...(['model_not_granted', 'model_selection_required', 'provider_connection_not_found', 'provider_compatibility_unverified',
+            'provider_model_not_found', 'provider_model_config_option_unsupported'] as const).map(code => [code, failedRun({ code,
+            failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', retryable: false } })] as const),
+        ...(['connected_service_credential_reconnect_required', 'team_seat_required', 'model_not_allowed', 'resource_changed',
+            'broker_unavailable', 'update_required'] as const).map(reason => [reason, teamRefusal(reason)] as const),
+    ])('gives the reason that the Run’s own page gives: %s', async (_name, issue) => {
+        const page = presentExecutionRunFailure({ code: issue.code, runtimeIssueV1: issue }, 'Codex')?.message;
+        expect(page).not.toBe(t('errors.agentStoppedWithError'));
+        const card = await renderCard(reported(issue), getActiveServerSnapshot().serverId);
+        const row = card.findByTestId('worker-update-issue');
+        expect(row?.props.children).toBe(page);
+        // A long reason wraps in full; only the card's head is cut to one line.
+        expect(row?.props.numberOfLines).toBeUndefined();
+    });
+    it('points to the Run where its report leaves out the provider’s own message', async () => {
+        const issue = failedRun({ code: 'dependency_failure', source: 'dependency_failure', failureCause: { phase: 'turn',
+            failureReason: 'unknown', providerErrorMessage: 'The upload service refused the file.' } });
+        expect(presentExecutionRunFailure({ code: issue.code, runtimeIssueV1: issue })?.message).toBe('The upload service refused the file.');
+        const card = await renderCard(reported(issue), getActiveServerSnapshot().serverId);
+        expect(card.findByTestId('worker-update-issue')?.props.children)
+            .toBe(`${t('errors.agentStoppedWithError')} ${t('runs.runDetails.openForDetails')}`);
+        await card.unmount();
+        // Without a page to open, the row promises none.
+        const closed = await renderCard(reported(issue, false), getActiveServerSnapshot().serverId);
+        expect(closed.findByTestId('worker-update-issue')?.props.children).toBe(t('errors.agentStoppedWithError'));
+    });
+    it.each(['disabled', 'shared_connection_off', 'resource_forbidden'] as const)(
+        'says that the shared credential refused, without a reason this reader isn’t told or that has no sentence: %s', async reason => {
+        const card = await renderCard(reported(teamRefusal(reason)), getActiveServerSnapshot().serverId);
+        expect(card.findByTestId('worker-update-issue')?.props.children).toBe(t('session.startFailure.cause.teamCredential'));
     });
     it('says that no reason was recorded when a failed Run carries no cause at all', async () => {
         const update: WorkerUpdateV1 = { v: 1, workerKind: 'execution_run', workerId: 'no-cause', ownerState: 'failed',

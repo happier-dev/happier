@@ -3417,6 +3417,7 @@ export const ca: TranslationStructure = {
         runDetails: {
             failedToLoad: 'No s\'ha pogut carregar l\'execució',
             failedWithoutCause: "Aquesta execució s'ha aturat amb un error.",
+            openForDetails: "Obre l’execució per veure’n els detalls.",
             hostLost: "El servei s’ha aturat o s’ha actualitzat. El resultat pot ser parcial.",
             agentInactive: "L’agent ha deixat de respondre. Torna-ho a provar.",
             budgetExceeded: "Aquesta execució ha esgotat el pressupost. Inicia’n una de nova.",

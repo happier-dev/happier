@@ -3654,6 +3654,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         runDetails: {
             failedToLoad: '載入執行失敗',
             failedWithoutCause: "此執行因錯誤而停止。",
+            openForDetails: "開啟執行即可查看詳細資料。",
             hostLost: "服務已停止或更新。輸出可能不完整。",
             agentInactive: "代理程式已停止回應。請再試一次。",
             budgetExceeded: "此執行已用完預算。請開始新的執行。",

@@ -24,7 +24,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { describeWorkKind, WORKER_KIND_GLYPHS } from './workerKindGlyphs';
 import { Text } from '@/components/ui/text/Text';
 import { describeWorkerUpdateHeadline, isContentFreeWorkerUpdateHeadline, resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
-import { presentSessionRuntimeIssue, readExecutionRunIssueReason, readUnexplainedTurnReason, readUnreadableRunAnswer } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { presentExecutionRunFailure, presentSessionRuntimeIssue, readUnexplainedTurnReason, readUnreadableRunAnswer } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { readableRuntimeIssue } from '@/components/sessions/presentation/visitorRuntimeIssue';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { workStatusWordStyle } from '@/components/work/status/workStatusTreatment';
@@ -80,10 +80,16 @@ function buildWorkerUpdateDisplayText(update: WorkerUpdateV1, options: Readonly<
         sessionRestart: update.workerKind === 'session' ? undefined : 'unavailable',
         ...(resultIsFailure && runtimeIssue === update.runtimeIssueV1 ? { failureText: update.result } : {}),
     });
-    // Why, where the worker carries the Agent's reason; a known cause keeps its own words.
-    const readIssueReason = update.workerKind === 'execution_run' ? readExecutionRunIssueReason : readUnexplainedTurnReason;
-    const issueText = unreadableAnswer ?? (runtimeIssue ? readIssueReason(issue, runtimeIssue) : null)
-        ?? (issue.unexplained && issue.details === runtimeIssue?.code ? `${issue.summary} ${t('approvals.failureNoReason')}` : issue.summary);
+    // A Run says here what its own page says; a Session worker, the Agent's reason where it carries one.
+    const reason = !runtimeIssue ? null : update.workerKind === 'execution_run'
+        ? presentExecutionRunFailure({ code: runtimeIssue.code, runtimeIssueV1: runtimeIssue }, engineLabel)?.message ?? null
+        : readUnexplainedTurnReason(issue, runtimeIssue);
+    // A report without a reason: none was recorded, or it left out one that the Run's own page may show.
+    const withoutReason = issue.unexplained && (reason === null || reason === issue.summary)
+        ? issue.details === runtimeIssue?.code ? t('approvals.failureNoReason')
+            : update.workerKind === 'execution_run' && options.canInspect ? t('runs.runDetails.openForDetails') : null
+        : null;
+    const issueText = unreadableAnswer ?? (withoutReason ? `${issue.summary} ${withoutReason}` : reason ?? issue.summary);
     const event = classifyWorkerUpdateEventV1(update);
     const workflowEvent = update.workerKind === 'workflow_run' ? event : null;
     const workflowProblem = !resultIsFailure && update.result && (workflowEvent === 'failed_or_stopped' || workflowEvent === 'needs_you')

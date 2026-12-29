@@ -3561,6 +3561,7 @@ export const ja: TranslationStructure = {
     runDetails: {
       failedToLoad: "実行を読み込めませんでした",
       failedWithoutCause: "この実行はエラーで停止しました。",
+      openForDetails: "詳細を見るには実行を開いてください。",
       hostLost: "サービスが停止したか更新されました。出力が途中までしかない場合があります。",
       agentInactive: "エージェントの応答が止まりました。もう一度お試しください。",
       budgetExceeded: "この実行は予算を使い切りました。新しい実行を開始してください。",

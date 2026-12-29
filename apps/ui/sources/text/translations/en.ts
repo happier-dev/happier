@@ -2646,6 +2646,7 @@ const enRuns = {
   runDetails: {
     failedToLoad: 'Failed to load run',
     failedWithoutCause: "This run stopped with an error.",
+    openForDetails: "Open the run for details.",
     hostLost: "The service stopped or was updated. Output may be partial.",
     agentInactive: "The Agent stopped responding. Try again.",
     budgetExceeded: "This run used up its budget. Start a new run.",

@@ -3404,6 +3404,7 @@ export const fr: TranslationStructure = {
     runDetails: {
       failedToLoad: "Échec du chargement du run",
       failedWithoutCause: "Cette exécution s’est arrêtée sur une erreur.",
+      openForDetails: "Ouvrez le run pour voir les détails.",
       hostLost: "Le service s’est arrêté ou a été mis à jour. Le résultat peut être incomplet.",
       agentInactive: "L’agent a cessé de répondre. Réessayez.",
       budgetExceeded: "Cette exécution a épuisé son budget. Lancez une nouvelle exécution.",

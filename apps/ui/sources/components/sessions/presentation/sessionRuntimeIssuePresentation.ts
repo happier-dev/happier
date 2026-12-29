@@ -53,7 +53,7 @@ import { EXECUTION_RUN_OWN_AGENT_UNAVAILABLE, EXECUTION_RUN_TOOL_REFUSED, Execut
 import { readHappierActionToolPayload } from '@happier-dev/protocol/actions/happierActionToolResult';
 import type { SessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { SessionTeamCredentialBindingMutationRejectionV1Schema, type SessionTeamCredentialBindingRejectionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
-import { readTeamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
+import { readTeamCredentialRefusalCodeV1, SessionTeamCredentialBindingRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { presentProviderConnectionSnapshotSourceLabel } from '@/providers/connection/presentation';
 import type { ProviderConnectionReviewRecovery } from '@/providers/connection/recovery';
 
@@ -223,9 +223,8 @@ function resolveSessionStartupFailureCause(
     const shareRefusal = teamCredentialShareRefusalForMember(
         issue?.teamCredential?.reasonCode ?? code, undefined, failureCause?.actionCause);
     if (shareRefusal) return shareRefusal;
-    if (issue?.teamCredential?.reasonCode === 'access_removed') {
-        return presentSessionTeamCredentialBindingRejection(issue.teamCredential.reasonCode);
-    }
+    const teamReason = SessionTeamCredentialBindingRejectionV1Schema.safeParse(issue?.teamCredential?.reasonCode);
+    if (teamReason.success) return presentSessionTeamCredentialBindingRejection(teamReason.data);
     if (needsProviderCredit(code, failureCause) && failureCause?.failureReason !== 'plan') return t('session.runtimeFailure.providerCreditRequired');
     if (code === 'update_required') return resourceStateLabel('update_required');
     if (code === 'ACP_CATALOG_UNAVAILABLE') return t('settings.acpCatalogUnavailable');
@@ -281,7 +280,8 @@ function resolveSessionStartupFailureCause(
     }
     const teamRefusal = readTeamCredentialRefusalCodeV1(code);
     if (teamRefusal) return presentSessionTeamCredentialBindingRejection(teamRefusal);
-    if (code === 'team_credential_provider_binding_unavailable') return t('session.startFailure.cause.teamCredential');
+    // Also a reason that has no sentence, or that this reader isn't told.
+    if (code === 'team_credential_provider_binding_unavailable' || code === 'team_credential') return t('session.startFailure.cause.teamCredential');
     const provider = ProviderErrorCodeV1Schema.safeParse(code);
     if (provider.success) {
         // The cause first (its title), then what to do: a one-line reader shows the cause.
@@ -596,8 +596,7 @@ export function presentExecutionRunFailure(error: ExecutionRunFailureInput | nul
     if (error.runtimeIssueV1) {
         const issue = presentSessionRuntimeIssue(error.runtimeIssueV1, { sessionRestart: 'unavailable' });
         const message = readExecutionRunIssueReason(issue, error.runtimeIssueV1)
-            ?? (issue.providerKeyError ? issue.summary : issue.unexplained ? issue.summary : issue.message)
-            ?? presentExecutionRunTurnFailure(error.runtimeIssueV1.failureCause);
+            ?? (issue.providerKeyError || issue.unexplained ? issue.summary : issue.message ?? issue.summary);
         if (message) return {
             message, reset: issue.reset, recovery: issue.recovery,
             ...(issue.providerKeyError ? { providerKeyError: issue.providerKeyError } : {}),

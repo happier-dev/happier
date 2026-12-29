@@ -3618,6 +3618,7 @@ export const pt: TranslationStructure = {
       controlFailed: 'Não foi possível atualizar esta conversa',
       failedToLoad: "Falha ao carregar a execução",
       failedWithoutCause: "Esta execução parou com um erro.",
+      openForDetails: "Abra a execução para ver os detalhes.",
       hostLost: "O serviço parou ou foi atualizado. O resultado pode estar incompleto.",
       agentInactive: "O agente parou de responder. Tente novamente.",
       budgetExceeded: "Esta execução esgotou seu orçamento. Inicie uma nova execução.",

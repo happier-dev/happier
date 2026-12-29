@@ -3247,6 +3247,7 @@ export const de: TranslationStructure = {
         runDetails: {
             failedToLoad: 'Lauf konnte nicht geladen werden',
             failedWithoutCause: "Dieser Lauf wurde mit einem Fehler beendet.",
+            openForDetails: "Öffne den Run, um die Details zu sehen.",
             hostLost: "Der Dienst wurde beendet oder aktualisiert. Die Ausgabe kann unvollständig sein.",
             agentInactive: "Der Agent hat aufgehört zu antworten. Versuche es erneut.",
             budgetExceeded: "Dieser Lauf hat sein Budget aufgebraucht. Starte einen neuen Lauf.",

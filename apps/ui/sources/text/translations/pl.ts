@@ -3421,6 +3421,7 @@ export const pl: TranslationStructure = {
         runDetails: {
           failedToLoad: "Nie udało się wczytać uruchomienia",
           failedWithoutCause: "To uruchomienie zatrzymało się z błędem.",
+          openForDetails: "Otwórz uruchomienie, aby zobaczyć szczegóły.",
           hostLost: "Usługa zatrzymała się lub została zaktualizowana. Wynik może być niepełny.",
           agentInactive: "Agent przestał odpowiadać. Spróbuj ponownie.",
           budgetExceeded: "To uruchomienie wyczerpało swój budżet. Rozpocznij nowe uruchomienie.",
