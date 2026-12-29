@@ -639,7 +639,7 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
                 const result = await host.deploy({ serverId: input.serverId, environmentId: environmentId!, targetLinkId: targetLinkId ?? refuse('target_mismatch'),
                     requestKey: input.deploy.requestKey, sourceIntent: plan.definition }, context, source);
                 if ('ok' in result && !result.ok && 'errorCode' in result) {
-                    const retained = DeploymentReceiptSettlementFailureDetailsV1Schema.safeParse(result.details);
+                    const retained = DeploymentReceiptSettlementFailureDetailsV1Schema.safeParse('details' in result ? result.details : undefined);
                     if (retained.success) {
                         deployment = projectDeploymentReceiptSettlementAcceptedResultV1(retained.data);
                         revision = deployment.revision;

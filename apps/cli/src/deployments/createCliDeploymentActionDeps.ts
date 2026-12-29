@@ -712,7 +712,7 @@ export function createCliDeploymentActionDeps(params: Readonly<{
           ? params.dispatchReceipt({ actionId, input: DeploymentRollbackInputV1Schema.parse(input), receipt, context })
           : params.dispatchReceipt({ actionId, input: DeploymentDeployInputV1Schema.parse(input), receipt, context }));
     // Preserve the dispatch owner's typed details, including nested receipt recovery.
-    if ('errorCode' in settled) return settled.details === undefined
+    if ('errorCode' in settled) return !('details' in settled) || settled.details === undefined
       ? { ...settled, details: projectDeploymentFailureRecoveryV1({}, settled.errorCode) } : settled;
     if (!('ok' in settled) || !settled.ok) return settled;
     if (!('deploymentId' in settled)) return settled;
