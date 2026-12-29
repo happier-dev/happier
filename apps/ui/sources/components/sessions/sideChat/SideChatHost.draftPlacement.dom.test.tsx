@@ -456,10 +456,13 @@ it.each(['person', 'Action'] as const)('keeps a pinned record title when the edi
     if (caller === 'Action') {
       await draftSwitch({ minimize: true });
       expect(container.querySelector('[data-testid="side-chat-collapsed-bar"]')).not.toBeNull();
+      await draftSwitch({ placement: 'floating' });
+      expect(container.querySelector('[data-testid="side-chat-collapsed-bar"]')).not.toBeNull();
       await draftSwitch({});
-      expect(container.querySelector('[data-testid="side-chat-draft-docked"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="side-chat-draft-docked"]')).toBeNull();
       expect(chip()).toBe(away);
       expect(draftText()).toBe(prompt);
+      expect(sideChat!.presentation!.readDevice().placement).toBe(savedPlacement);
     }
   } finally {
     try {

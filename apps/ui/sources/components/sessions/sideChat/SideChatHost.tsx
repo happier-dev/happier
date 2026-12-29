@@ -495,7 +495,7 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
         current.seed.onCreated?.(target);
     }, [draftWindowId, lifetime, presentation]);
     const placeDraft = useEventCallback((placement: SideChatPlacement, options?: { remember: boolean }) => {
-        if (!desktopRef.current || !draftVisible) return false;
+        if (!desktopRef.current || (!draftVisible && !draftCollapsed)) return false;
         if (options?.remember !== false) presentation?.choosePlacement(placement);
         setDraft(current => current?.owner === presentation && current.frame.stagger === draftWindowId
             ? { ...current, frame: { ...current.frame, placement } } : current);
