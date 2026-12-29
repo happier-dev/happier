@@ -621,6 +621,11 @@ export function createQualifiedConnectedAccountDaemonPersistence(
       secrets: params.secrets,
     }),
     attempts: Object.freeze({
+      async createSavedSecretResourceId() {
+        const accountMode = await resolveAccountMode({ usage: 'fresh-authority' });
+        const { allocateSavedSecretResourceIdForOperation } = await import('@/settings/secrets/hydrateSavedSecretCatalog');
+        return allocateSavedSecretResourceIdForOperation(params.credentials, accountMode);
+      },
       readHomeWebappUrl: () => readHomeWebappUrl(params.resolveServerFeaturesSnapshot?.()),
       assertAuthenticationActionAllowed(
         input: Parameters<

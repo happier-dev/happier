@@ -845,6 +845,7 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
         stageArtifactBlob?: (artifactId: string, blobId: string, content: ArtifactBlobStoredContentV1) => Promise<ArtifactBlobAccountEncryptionStageV1>;
         /** The owner's Saved Secret materials read for this exact transition. */
         savedSecretResources?: readonly SavedSecretResourceMaterialV1[];
+        readKeptSavedSecretOwnerKeys?: () => Promise<readonly Uint8Array[] | undefined>;
         /** Account-owned opaque labels enumerated by their ordinary read routes. */
         privateLabels?: readonly AccountEncryptionMigrationPrivateLabelCandidate[];
         managedMachinePresetsInventory?: ManagedMachinePresetAccountEncryptionMigrationInventoryV1;
@@ -979,6 +980,10 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
         ? await buildAccountEncryptionSavedSecretResourcesDirective({
             accountId: params.scope.scope.accountId, fromMode: params.fromMode, toMode: params.toMode,
             resources: params.savedSecretResources,
+            readSourceOwnerKeys: params.sourceEncryption
+                ? () => params.sourceEncryption!.readSavedSecretOwnerKeys?.() ?? Promise.resolve(undefined)
+                : params.readKeptSavedSecretOwnerKeys,
+            readTargetOwnerKeys: () => params.targetEncryption?.readSavedSecretOwnerKeys?.(undefined, false) ?? Promise.resolve(undefined),
             openSourceDataKey: async encryptedDataKey => params.sourceEncryption
                 ? await params.sourceEncryption.decryptEncryptionKey(encryptedDataKey,
                     { ...params.scope.scope, dataKeyPurpose: 'saved-secret', workClass: 'interactive' })

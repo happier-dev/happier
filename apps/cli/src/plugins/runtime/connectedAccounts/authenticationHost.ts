@@ -128,7 +128,8 @@ export function createCredentialedConnectedAccountAuthenticationHost(input: Read
                 && connectedAccountSourceCustodyV1Equal(identity.sourceCustody, selected.sourceCustody),
         });
         const attempts = createConnectedAccountAuthenticationAttemptOwner({
-            createAttemptId: randomUUID, createAccountId: randomUUID, createSavedSecretResourceId: randomUUID,
+            createAttemptId: randomUUID, createAccountId: randomUUID,
+            createSavedSecretResourceId: persistence.attempts.createSavedSecretResourceId,
             now: Date.now, accounts: persistence.attempts.accounts, configuration,
             ...(readHomeFeatures ? { readHomeWebappUrl: async () => readHomeWebappUrl(await readHomeFeatures()) } : {}),
             async readSelectedSecrets(selections, signal) {

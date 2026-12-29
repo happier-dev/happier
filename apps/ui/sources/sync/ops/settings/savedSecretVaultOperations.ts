@@ -4,7 +4,7 @@ import { PERSONAL_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1, PERSONAL_SAVED_SECRET_AC
 import { PluginSecretSourceListResultV1Schema, PluginSecretSourceStoreResultV1Schema, PluginSecretSourceVerifyResultV1Schema,
     PluginSecretSourceFailureV1Schema, type PluginSecretSourceFailureV1, type PluginSecretSourceVerifyResultV1 } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { readRpcRequestDisposition } from '@happier-dev/sync-client';
@@ -117,7 +117,12 @@ export async function linkSavedSecretVaultItemsInContext(account: LazyActionAcco
     });
     if (!result.ok) refuseSavedSecretVaultOperation(result.failure?.code ?? (result.reason === 'changed' ? 'revision_conflict' : result.reason),
         undefined, result.failure?.context);
-    return { secrets: resources.map(resource => ({ secretId: resource.id, secretRef: result.resourceRefs.get(resource.id)! })) };
+    return { secrets: resources.map(resource => {
+        const secretRef = result.resourceRefs.get(resource.id)!;
+        const ref = parseSavedSecretRefV1(secretRef);
+        if (ref.kind !== 'shared_resource') refuseSavedSecretVaultOperation('outcome_unknown');
+        return { secretId: ref.resourceId, secretRef };
+    }) };
 }
 
 /** A failed store never edits the inline original; a settled conversion retains its identity and references. */

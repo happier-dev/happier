@@ -4,7 +4,6 @@ import { createManagedBootstrapSshCredential, createManagedBootstrapSshKeyPair,
 import type { ManagedMachineFullV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { getRandomBytes } from '@/platform/cryptoRandom';
-import { randomUUID } from '@/platform/randomUUID';
 import { admitProfileAccount } from '@/sync/api/account/apiProfileCatalog';
 import { readSavedSecretReferenceInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { prepareSavedSecretResourceCreateInContext } from '@/sync/ops/settings/savedSecretResourceOperations';
@@ -43,7 +42,7 @@ export function createUiManagedAccountCredential(input: Readonly<{
                     const login = createManagedBootstrapSshKeyPair({ randomBytes: getRandomBytes });
                     const value = createManagedBootstrapSshCredential({ bootstrapPrivateKey: login.privateKey, randomBytes: getRandomBytes });
                     const prepared = await prepareSavedSecretResourceCreateInContext(account, mode, {
-                        resourceId: randomUUID(), displayName: 'Managed machine bootstrap', kind: 'other', value,
+                        displayName: 'Managed machine bootstrap', kind: 'other', value,
                         accountGrants: [], teamGrants: [], groupGrants: [],
                     });
                     try {

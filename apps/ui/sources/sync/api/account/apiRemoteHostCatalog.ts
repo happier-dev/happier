@@ -33,7 +33,6 @@ import { readAccountSettingsBaseline } from '@/sync/engine/settings/accountSetti
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
 import { decryptSecretValueWithKeys } from '@/sync/encryption/secretSettings';
 import { normalizeAccountSettingsHistoryAfterTransfer } from '@/sync/engine/settings/accountSettingsHistoryRestore';
-import { randomUUID } from '@/platform/randomUUID';
 import { SavedSecretCatalogReferenceCensusV1Schema, type SavedSecretCatalogReferenceCensusV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { applyAcknowledgedRemoteHostCatalog } from '@/sync/store/settings/remoteHostCatalogSnapshot';
 
@@ -354,7 +353,7 @@ async function retainedHostMatches(context: RemoteHostAccountContext, material: 
 }
 
 async function prepareCredentialResource(context: RemoteHostAccountContext, mode: 'plain' | 'e2ee', name: string,
-    slot: 'password' | 'identityPrivateKey', value: string, resourceId: string) {
+    slot: 'password' | 'identityPrivateKey', value: string, resourceId?: string) {
     const { prepareSavedSecretResourceCreateInContext } = await import('@/sync/ops/settings/savedSecretResourceOperations');
     return prepareSavedSecretResourceCreateInContext(context, mode, { resourceId, displayName: `${name} SSH ${slot === 'password' ? 'password' : 'private key'}`,
         kind: slot === 'password' ? 'password' : 'other', value, accountGrants: [], teamGrants: [], groupGrants: [] });
@@ -377,8 +376,8 @@ export async function prepareRemoteHostSaveInContext(context: ProfileAccountCont
                 if (!change) continue;
                 const field = slot === 'password' ? 'passwordSecretRef' : 'identityPrivateKeySecretRef';
                 if (change.kind === 'clear') { host.ssh[field] = null; continue; }
-                const resourceId = randomUUID();
-                const prepared = await prepareCredentialResource(context, mode, host.name, slot, change.value, resourceId);
+                const prepared = await prepareCredentialResource(context, mode, host.name, slot, change.value);
+                const { resourceId } = prepared.input;
                 resources.push(prepared.input); disposers.push(prepared.dispose); revisions.push({ resourceId, revision: 1 });
                 host.ssh[field] = formatSharedSavedSecretRefV1(resourceId);
             }

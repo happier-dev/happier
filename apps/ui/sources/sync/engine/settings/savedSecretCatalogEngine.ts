@@ -103,11 +103,13 @@ const loader = createScopedSnapshotLoader<Target>({
                         } };
                         try {
                             // Resource material is independent of legacy Settings admission.
-                            const encryption = outcome.resources.some(resource => 'resourceId' in resource && resource.encryptionMode === 'e2ee')
+                            const encryption = mode === 'e2ee' || outcome.resources.some(resource => 'resourceId' in resource && resource.encryptionMode === 'e2ee')
                                 ? (await captured.resolveAccountEncryption().catch(() => null))?.encryption ?? null
                                 : null;
                             const materialized = await materializeSavedSecretResources({
                                 resources: outcome.resources,
+                                readOwnerKeys: mode === 'e2ee' && encryption
+                                    ? includeHistory => encryption.readSavedSecretOwnerKeys?.(context.signal, includeHistory) ?? Promise.resolve([]) : undefined,
                                 decryptDataKeyEnvelope: async (encryptedDataKey, dataKeyPurpose) => encryption
                                     ? encryption.decryptEncryptionKey(encryptedDataKey, { ...scope, dataKeyPurpose }) : null,
                             });

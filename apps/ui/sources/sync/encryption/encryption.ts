@@ -3,7 +3,7 @@ import { clearRecoverySelectedResealHistory, createRecoverySelectedResealHistory
 import { AccountEncryptionMaterialUnavailableError } from './accountEncryptionMaterialUnavailable';
 import type { PublicShareReviewEncryptedEmailV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { borrowRecoveryHistoryReader, type ScopedRecoveryHistoryReader, type SessionRecoveryHistoryRead } from './readScopedRecoveryHistory';
-import { deriveAccountContentRootV2, deriveAccountXWingSeedV1, deriveDataKeyReadSelfWrappingKeyV1,
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1, deriveSavedSecretOwnerKeyV1, deriveDataKeyReadSelfWrappingKeyV1,
     type DataKeyReadBindingV1, type DataKeySelfBindingV1, type ResourceDataKeyPurpose } from '@happier-dev/protocol/crypto/keyDerivation';
 import type { isWorkflowQuestionConfirmedV1 } from '@happier-dev/protocol/workflows/workflowQuestionKeyV1';
 import { deriveKey } from "@/encryption/deriveKey";
@@ -512,6 +512,30 @@ export class Encryption {
         const rotatedRoot = await this.readRotatedContentRoot();
         if (!this.isAccountMaterialCurrent() || (this.loadRotatedContentRoot && !rotatedRoot)) return undefined;
         return this.deriveFromContentRoot(root => root.slice(), rotatedRoot);
+    }
+
+    async readSavedSecretOwnerKeys(signal?: AbortSignal, includeHistory = true): Promise<Uint8Array[]> {
+        const root = await this.copyCurrentAccountContentRoot();
+        if (!root) return [];
+        const keys = [deriveSavedSecretOwnerKeyV1(root)];
+        root.fill(0);
+        const readHistory = includeHistory && this.createAccountContentHistoryReader(signal);
+        try {
+            const history = readHistory ? await readHistory().catch(() => null) : null;
+            try {
+                for (const predecessor of history?.predecessorContentRoots ?? []) {
+                    keys.push(deriveSavedSecretOwnerKeyV1(predecessor));
+                }
+                signal?.throwIfAborted();
+                if (!this.isAccountMaterialCurrent()) throw new DataKeyOpeningCancelledError();
+                return keys;
+            } finally {
+                clearRecoverySelectedResealHistory(history);
+            }
+        } catch (error) {
+            for (const key of keys) key.fill(0);
+            throw error;
+        }
     }
 
     /** Everybody can seal a question to this Account; only its current root derives the key of a real one. */

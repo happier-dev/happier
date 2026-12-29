@@ -6,7 +6,7 @@ import { projectManagedMachineRolePurposeBindingsV1, readManagedMachineRoleCrede
     readManagedOpaquePresetAcquireEffectDigestV1 } from '@happier-dev/cli-common/machines/managed';
 import { captureManagedMachineRoleCredentialConfigurationsV1, type ManagedNativeInvocationIO } from '@happier-dev/cli-common/machines/managed/reconcile';
 import type { ConnectedAccountInvocationPurposeBinding } from '@happier-dev/cli-common/connectedAccounts';
-import { generateKeyPair, randomBytes, randomUUID } from 'node:crypto';
+import { generateKeyPair, randomBytes } from 'node:crypto';
 import { readManagedGuestHomeWarning, resolveManagedGuestHome } from './homeQualification';
 import { join } from 'node:path';
 import { reconcileManagedMachine as reconcileManagedMachineShared, reconcileManagedAcquisitionIdentity as reconcileManagedAcquisitionIdentityShared,
@@ -209,7 +209,6 @@ async function prepareBootstrapCredential(params: ManagedMachineReconciliationIn
             }, (error, _publicKey, privateKey) => error ? reject(error) : resolve(privateKey));
         });
         const value = kind === 'ssh' ? createManagedBootstrapSshCredential({ bootstrapPrivateKey: bootstrapCredential, randomBytes }) : bootstrapCredential;
-        const resourceId = randomUUID();
         const content = { v: 1 as const, name: 'Managed machine bootstrap', kind: 'other' as const, value };
         let credential: ReturnType<typeof SharedSavedSecretCreateInputV1Schema.parse>;
         {
@@ -217,7 +216,7 @@ async function prepareBootstrapCredential(params: ManagedMachineReconciliationIn
             credential = await prepareSavedSecretResourceCreateForOperation({
                 credentials: stored, accountId: machine.custodianAccountId, accountMode: currentness.mode,
                 serverHttpBaseUrl: params.input.serverUrl, signal: params.options.signal, randomBytes,
-                resourceId, displayName: content.name, kind: content.kind, content,
+                displayName: content.name, kind: content.kind, content,
             });
         }
         // The server invokes the canonical SavedSecret mutation and records
@@ -225,7 +224,7 @@ async function prepareBootstrapCredential(params: ManagedMachineReconciliationIn
         machine = await params.client.row('create-bootstrap-credential', { ...params.client.correlation(machine), credential });
         // A replay can return the incumbent key. Only retain the material
         // whose resource this mutation actually selected.
-        if (machine.bootstrapCredentialRef?.resourceId === resourceId) {
+        if (machine.bootstrapCredentialRef?.resourceId === credential.resourceId) {
             const generated = readManagedBootstrapCredential(value);
             operation.retain({ value: generated.bootstrapPrivateKey,
                 ...(generated.guestHostPrivateKey === undefined ? {} : { guestHostPrivateKey: generated.guestHostPrivateKey }),

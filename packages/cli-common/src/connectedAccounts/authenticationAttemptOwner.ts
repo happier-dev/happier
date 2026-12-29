@@ -559,7 +559,7 @@ export class ConnectedAccountAttemptCleanupError extends Error {
 export function createConnectedAccountAuthenticationAttemptOwner(params: Readonly<{
     createAttemptId(): string;
     createAccountId(): string;
-    createSavedSecretResourceId?(): string;
+    createSavedSecretResourceId?(): MaybePromise<string>;
     readSelectedSecrets?(selections: NonNullable<ConnectedAccountManualInput['selectedSecrets']>, signal?: AbortSignal): Promise<Readonly<Record<string, string>>>;
     now(): number;
     /** The Home's advertised web app (`capabilities.server.webappUrl`), whose relay a mode without its own callback uses. */
@@ -2136,7 +2136,11 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
             if (!Object.hasOwn(stagedCredentials, key)) continue;
             const selected = attempt.manualSubmission?.selectedSecrets?.[fieldId];
             if (selected) { secretRefs[key] = selected; continue; }
-            if (!params.createSavedSecretResourceId) {
+            let resourceId: string | undefined;
+            try { resourceId = await params.createSavedSecretResourceId?.(); } catch { /* Report the existing persistence refusal. */ }
+            const ownershipFailure = attemptOwnershipFailure(attempt);
+            if (ownershipFailure) return ownershipFailure;
+            if (!resourceId) {
                 const response: AttemptResponse = { status: 'unavailable', attemptId: attempt.id,
                     code: 'connected_account_credential_persistence_unavailable' };
                 await destroyAttempt(attempt, response);
@@ -2145,7 +2149,7 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
             const field = attempt.admission.descriptor.kind === 'manual'
                 ? attempt.admission.descriptor.fields.find(field => field.id === fieldId) : undefined;
             const title = typeof field?.title === 'string' ? field.title : field?.title?.fallback;
-            secretResources[key] = { resourceId: params.createSavedSecretResourceId(),
+            secretResources[key] = { resourceId,
                 displayName: nameNewConnectedAccountSecretV1({ name: attempt.manualSubmission?.savedSecretName, fieldTitle: title ?? key, createsSeveral }) };
         }
         attempt.completionObservation = completionObservation;

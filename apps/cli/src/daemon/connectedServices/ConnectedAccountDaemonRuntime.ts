@@ -149,7 +149,7 @@ export type ConnectedAccountDaemonPersistence = Readonly<{
     attempts: Pick<
         AttemptOwnerParams,
         'accounts' | 'oauth' | 'settlement'
-    > & Partial<Pick<AttemptOwnerParams, 'deviceTransactions' | 'lateEvidence' | 'attemptAddresses' | 'readHomeWebappUrl'>>
+    > & Partial<Pick<AttemptOwnerParams, 'deviceTransactions' | 'lateEvidence' | 'attemptAddresses' | 'readHomeWebappUrl' | 'createSavedSecretResourceId'>>
       & Readonly<{
           listPending?(service: PluginContributionRef): Promise<readonly PendingConnectedAccountAttemptTransaction[]>;
           assertAuthenticationActionAllowed?(input: Readonly<{
@@ -372,7 +372,7 @@ export function createConnectedAccountDaemonRuntime(params: Readonly<{
     const attempts = createConnectedAccountAuthenticationAttemptOwner({
         createAttemptId: params.createAttemptId ?? (() => `caa_${randomUUID()}`),
         createAccountId: params.createAccountId ?? (() => `ca_${randomUUID()}`),
-        createSavedSecretResourceId: randomUUID,
+        createSavedSecretResourceId: params.persistence.attempts.createSavedSecretResourceId ?? randomUUID,
         readSelectedSecrets: async (selections, signal) => {
             const secrets = params.persistence.configuration.secrets;
             await secrets.admit?.(Object.values(selections).map(selection => selection.ref), { signal });

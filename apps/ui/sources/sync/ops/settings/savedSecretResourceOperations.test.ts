@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1, deriveSavedSecretOwnerKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, AccountRecipientEnvelopeUnavailableReasonSchema } from '@happier-dev/protocol/account/encryptionMode';
@@ -12,8 +12,9 @@ import React from 'react';
 import { act } from 'react-test-renderer';
 import { buildApprovalRequestArtifactHeaderV1} from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { decodePlainArtifactStoredContent} from '@happier-dev/protocol/storage/artifactStoredContent';
-import { openSavedSecretResourceStoredContentV1,
+import { makeOwnedSavedSecretIdV1, openSavedSecretResourceStoredContentV1, recognizesOwnedSavedSecretIdV1,
     sealSavedSecretResourceStoredContentV1, type SavedSecretResourceStoredContentV1, type SavedSecretResourceContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { tryWriteServerEnabledBitInPlace} from '@happier-dev/protocol/features/serverEnabledBit';
 import {
     StoredApprovalRequestSchema,
@@ -1151,9 +1152,11 @@ describe('Saved Secret operations through their real Account and Action owners',
                     content = openSavedSecretResourceStoredContentV1({ resourceId: resource.resourceId, mode,
                         storedContent: resource.storedContent });
                 } else {
-                    if (!key) throw new Error('Expected encrypted fixture material key');
+                    if (!key || !encryption) throw new Error('Expected encrypted fixture material key');
+                    const ownerKeys = await encryption.readSavedSecretOwnerKeys(undefined, false);
+                    expect(ownerKeys[0] && recognizesOwnedSavedSecretIdV1(ownerKeys[0], resource.resourceId)).toBe(true);
                     content = openSavedSecretResourceStoredContentV1({ resourceId: resource.resourceId, mode,
-                        storedContent: resource.storedContent, resourceDataKey: key });
+                        storedContent: resource.storedContent, resourceDataKey: key, ownerKeys });
                 }
                 expect(content).toMatchObject({ v: 2, source });
                 account.materialRow(resource.resourceId, mode, resource.storedContent, 1, key ?? undefined);
@@ -2662,10 +2665,11 @@ describe('Saved Secret operations through their real Account and Action owners',
         const originalSettings = account.raw;
         const draft = { id: 'notification-signing-draft', name: 'Signing key', kind: 'token' as const,
             encryptedValue: { _isSecretValue: true as const, value: 'new-signing-key' }, createdAt: 10, updatedAt: 10 };
-        const ref = `happier:shared-secret:v1:${draft.id}`;
+        let ref = '';
         account.setEffect(async (path, body) => {
             if (path !== SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.promote']) throw new Error('Expected one outer resource transaction');
             const input = SharedSavedSecretPromoteInputV1Schema.parse(body);
+            expect(formatSharedSavedSecretRefV1(input.resourceId)).toBe(ref);
             const notification = NotificationChannelCatalogMutationV1Schema.parse(input.notificationChannelMutation);
             expect(notification.expectedRevision).toBe(12);
             expect(notification.savedSecretRevisions).toEqual([{ resourceRef: ref, revision: 1 }]);
@@ -2694,12 +2698,15 @@ describe('Saved Secret operations through their real Account and Action owners',
         });
         const { createSavedSecretResourcesWithCatalogMutation } = await import('./savedSecretResourceOperations');
         const result = await createSavedSecretResourcesWithCatalogMutation({ scope: account.scope,
-            referenceScope: 'full', resources: [draft], mutateCatalogs: ({ rawSettings, catalogs, resourceRefs }) => ({
-                settings: rawSettings,
-                catalogs: { ...catalogs, notificationChannels: NotificationChannelCatalogRecordV1Schema.parse({ ...record,
-                    channels: record.channels.map(channel => channel.kind === 'webhook'
-                        ? { ...channel, signingSecretRef: resourceRefs.get(draft.id)! } : channel) }) },
-            }),
+            referenceScope: 'full', resources: [draft], mutateCatalogs: ({ rawSettings, catalogs, resourceRefs }) => {
+                ref = resourceRefs.get(draft.id)!;
+                return {
+                    settings: rawSettings,
+                    catalogs: { ...catalogs, notificationChannels: NotificationChannelCatalogRecordV1Schema.parse({ ...record,
+                        channels: record.channels.map(channel => channel.kind === 'webhook'
+                            ? { ...channel, signingSecretRef: ref } : channel) }) },
+                };
+            },
         });
         if (staleTarget) {
             expect(account.resources.size).toBe(0);
@@ -2737,13 +2744,14 @@ describe('Saved Secret operations through their real Account and Action owners',
         const originalSettings = account.raw;
         const draft = { id: 'atomic-ssh-password', name: 'SSH password', kind: 'password' as const,
             encryptedValue: { _isSecretValue: true as const, value: 'new-ssh-password' }, createdAt: 10, updatedAt: 10 };
-        const ref = `happier:shared-secret:v1:${draft.id}`;
+        let ref = '';
         account.setEffect(async (path, body) => {
             if (path !== SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.promote']) throw new Error('Expected one outer resource transaction');
             const input = SharedSavedSecretPromoteInputV1Schema.parse(body);
+            expect(formatSharedSavedSecretRefV1(input.resourceId)).toBe(ref);
             const remoteHost = RemoteHostCatalogRowMutationV1Schema.parse(input.remoteHostMutation);
             expect(remoteHost.expectedRevision).toBe(14);
-            expect(remoteHost.referencedSavedSecretRevisions).toEqual([{ resourceId: draft.id, revision: 1 }]);
+            expect(remoteHost.referencedSavedSecretRevisions).toEqual([{ resourceId: input.resourceId, revision: 1 }]);
             expect(input.nextSettings).toBeNull();
             expect(input.referenceCensus.remoteHosts).toEqual({ revision: 14, resourceRefs: [] });
             expect(openRemoteHostCatalogContentV1({ content: remoteHost.content,
@@ -2765,11 +2773,14 @@ describe('Saved Secret operations through their real Account and Action owners',
         });
         const { createSavedSecretResourcesWithCatalogMutation } = await import('./savedSecretResourceOperations');
         const result = await createSavedSecretResourcesWithCatalogMutation({ scope: account.scope,
-            referenceScope: 'full', resources: [draft], mutateCatalogs: ({ rawSettings, catalogs, resourceRefs }) => ({
-                settings: rawSettings,
-                catalogs: { ...catalogs, remoteHostRecords: record.hosts.map(host => ({ ...host,
-                    ssh: { ...host.ssh, passwordSecretRef: resourceRefs.get(draft.id)! } })) },
-            }),
+            referenceScope: 'full', resources: [draft], mutateCatalogs: ({ rawSettings, catalogs, resourceRefs }) => {
+                ref = resourceRefs.get(draft.id)!;
+                return {
+                    settings: rawSettings,
+                    catalogs: { ...catalogs, remoteHostRecords: record.hosts.map(host => ({ ...host,
+                        ssh: { ...host.ssh, passwordSecretRef: ref } })) },
+                };
+            },
         });
         if (staleTarget) {
             expect(result).toMatchObject({ ok: false });
@@ -2917,7 +2928,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         }));
         const draft = { id: 'full-unknown-resource', name: 'Recovered credential', kind: 'token' as const,
             encryptedValue: { _isSecretValue: true as const, value: 'private-original-value' }, createdAt: 10, updatedAt: 10 };
-        const ref = `happier:shared-secret:v1:${draft.id}`;
+        let ref = '';
         const record = ProfileRecordV1Schema.parse({ v: 1, id: 'full-unknown-profile', enabled: true, promptStack: [],
             definition: { kind: 'legacy', profile: { id: 'full-unknown-profile', name: 'Profile', environmentVariables: [], createdAt: 1, updatedAt: 1 } },
             secretBindings: {} });
@@ -2935,7 +2946,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         account.setEffect(async (path, body) => {
             if (path !== SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.promote']) throw new Error('Expected only the original S2 intent');
             const input = SharedSavedSecretPromoteInputV1Schema.parse(body);
-            expect(input.resourceId).toBe(draft.id);
+            expect(formatSharedSavedSecretRefV1(input.resourceId)).toBe(ref);
             expect(input.expectedSettingsVersion).toBe(7);
             expect(input.nextSettings === null).toBe(observation === 'unchanged-settings' || observation === 'top-only');
             if (input.nextSettings) {
@@ -2967,13 +2978,17 @@ describe('Saved Secret operations through their real Account and Action owners',
         });
         const { createSavedSecretResourcesWithCatalogMutation } = await import('./savedSecretResourceOperations');
         const result = await createSavedSecretResourcesWithCatalogMutation({ scope: account.scope, referenceScope: 'full', resources: [draft],
-            mutateCatalogs: ({ rawSettings, catalogs, resourceRefs }) => ({
-                settings: observation === 'unchanged-settings' || observation === 'top-only' ? rawSettings : { ...rawSettings, untouched: 'committed' },
-                catalogs: { ...catalogs, profileRecords: observation === 'top-only' ? catalogs.profileRecords : catalogs.profileRecords.map(current => ({ ...current,
-                    secretBindings: { TOKEN: resourceRefs.get(draft.id)! } })),
-                    notificationChannels: { ...notification, channels: notification.channels.map(channel => ({ ...channel, signingSecretRef: ref })) },
-                    remoteHostRecords: hosts.hosts.map(host => ({ ...host, ssh: { ...host.ssh, passwordSecretRef: ref } })) },
-            }) });
+            mutateCatalogs: ({ rawSettings, catalogs, resourceRefs }) => {
+                ref = resourceRefs.get(draft.id)!;
+                return {
+                    settings: observation === 'unchanged-settings' || observation === 'top-only' ? rawSettings : { ...rawSettings, untouched: 'committed' },
+                    catalogs: { ...catalogs, profileRecords: observation === 'top-only' ? catalogs.profileRecords : catalogs.profileRecords.map(current => ({ ...current,
+                        secretBindings: { TOKEN: ref } })),
+                        notificationChannels: { ...notification, channels: notification.channels.map(channel => ({ ...channel, signingSecretRef: ref })) },
+                        remoteHostRecords: hosts.hosts.map(host => ({ ...host, ssh: { ...host.ssh, passwordSecretRef: ref } })) },
+                };
+            },
+        });
         expect(result).toMatchObject({ ok: false, reason: 'outcome_unknown' });
         if (observation === 'changed-settings') { account.raw = { ...account.raw, untouched: 'different winner' }; account.settingsVersion = 9; }
         if (observation === 'changed-profile') account.rows[0] = { id: record.id, revision: 3, content: profileContent };
@@ -2988,7 +3003,7 @@ describe('Saved Secret operations through their real Account and Action owners',
             : { ok: false, reason: 'outcome_unknown' });
         expect(typeof verify).toBe('function');
         expect(account.writes.map(write => write.path)).toEqual([SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.promote']]);
-        expect([...account.resources.keys()]).toEqual([draft.id]);
+        expect([...account.resources.keys()].map(formatSharedSavedSecretRefV1)).toEqual([ref]);
         if (observation === 'unchanged-settings' || observation === 'top-only') expect(account.raw).toEqual(original);
     });
     it.each([
@@ -3010,6 +3025,7 @@ describe('Saved Secret operations through their real Account and Action owners',
             transport: 'stdio', stdio: { command: 'mcp-server', args: [] }, env: {
                 TOKEN: { t: 'savedSecret', secretId: draft.id }, SECOND_TOKEN: { t: 'savedSecret', secretId: second.id } },
             createdAt: 1, updatedAt: 1 }], bindings: [] });
+        let secondResourceId = '';
         account.setEffect(async (effectPath, body) => {
             if (effectPath !== SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.promote']) throw new Error('Expected single S2 mutation');
             const input = SharedSavedSecretPromoteInputV1Schema.parse(body);
@@ -3019,7 +3035,7 @@ describe('Saved Secret operations through their real Account and Action owners',
                 const key = envelope ? await getSyncSingleton().encryption!.decryptEncryptionKey(envelope.encryptedDataKey,
                     { dataKeyPurpose: 'saved-secret', workClass: 'interactive', serverId: account.scope.serverId, accountId: account.scope.accountId }) : null;
                 const resource = account.materialRow(created.resourceId, mode, created.storedContent, 1, key ?? undefined);
-                if ((observation !== 'incomplete-audience' || created.resourceId !== second.id) && 'resourceId' in resource) {
+                if ((observation !== 'incomplete-audience' || created.resourceId !== secondResourceId) && 'resourceId' in resource) {
                     account.resources.set(resource.resourceId, { ...resource,
                         ...(envelope ? { recipientEnvelope: { encryptedDataKey: envelope.encryptedDataKey,
                             recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint } } : {}), entry: { ...resource.entry,
@@ -3032,22 +3048,27 @@ describe('Saved Secret operations through their real Account and Action owners',
         });
         const { createSavedSecretResourcesWithCatalogMutation } = await import('./savedSecretResourceOperations');
         const result = await createSavedSecretResourcesWithCatalogMutation({ scope: account.scope, resources: [draft, second], catalogKeys: ['mcp'],
-            mutateCatalogs: ({ resourceRefs }) => ({ catalogs: { mcp: remapMcpServerCatalogSavedSecretReferencesV1(candidate,
-                Object.fromEntries(resourceRefs)) } }) });
+            mutateCatalogs: ({ resourceRefs }) => {
+                const secondRef = parseSavedSecretRefV1(resourceRefs.get(second.id)!);
+                if (secondRef.kind !== 'shared_resource') throw new Error('Expected the prepared Saved Secret reference');
+                secondResourceId = secondRef.resourceId;
+                return { catalogs: { mcp: remapMcpServerCatalogSavedSecretReferencesV1(candidate, Object.fromEntries(resourceRefs)) } };
+            },
+        });
         expect(result).toMatchObject({ ok: false, reason: 'outcome_unknown' });
         if (observation === 'changed-row') account.catalogRows.set(path, { status: 'present', revision: 5,
             content: { t: 'plain', v: { v: 1, servers: [], bindings: [] } } });
-        if (observation === 'changed-resource') account.materialRow(second.id, 'plain', sealSavedSecretResourceStoredContentV1({
-            resourceId: second.id, mode: 'plain', content: { v: 1, name: second.name, kind: second.kind, value: 'different-material' },
+        if (observation === 'changed-resource') account.materialRow(secondResourceId, 'plain', sealSavedSecretResourceStoredContentV1({
+            resourceId: secondResourceId, mode: 'plain', content: { v: 1, name: second.name, kind: second.kind, value: 'different-material' },
         }), 1);
-        if (observation === 'corrupt-resource') account.resources.set(second.id, { entry: {
+        if (observation === 'corrupt-resource') account.resources.set(secondResourceId, { entry: {
             materialStatus: 'resource_corrupt', relationship: 'owner',
-            repair: { kind: 'delete_resource', resourceId: second.id, expectedRevision: 1 },
+            repair: { kind: 'delete_resource', resourceId: secondResourceId, expectedRevision: 1 },
         } });
         if (observation === 'changed-envelope') {
-            const resource = account.resources.get(second.id);
+            const resource = account.resources.get(secondResourceId);
             if (!resource || !('resourceId' in resource) || !resource.recipientEnvelope) throw new Error('Expected committed encrypted material');
-            account.resources.set(second.id, { ...resource, recipientEnvelope: { ...resource.recipientEnvelope,
+            account.resources.set(secondResourceId, { ...resource, recipientEnvelope: { ...resource.recipientEnvelope,
                 recipientContentPublicKeyFingerprint: 'different-content-key' } });
         }
         if (observation === 'retired-scope') {
@@ -4343,6 +4364,35 @@ describe('Saved Secret operations through their real Account and Action owners',
         const update = SharedSavedSecretUpdateInputV1Schema.parse(body);
         expect(openSavedSecretResourceStoredContentV1({ resourceId: 'resource-a', mode: 'e2ee',
             storedContent: update.storedContent, resourceDataKey: key })).toEqual({ ...content, ...change });
+    });
+
+    it('rejects unsigned content for an owned ID and can replace a keyless plain write', async () => {
+        const account = await openAccount('e2ee');
+        const ownerKeys = [deriveSavedSecretOwnerKeyV1(deriveAccountContentRootV2(new Uint8Array(32).fill(24)))];
+        const resourceId = makeOwnedSavedSecretIdV1(ownerKeys[0]!, tweetnacl.randomBytes);
+        const ref = `happier:shared-secret:v1:${resourceId}`;
+        const key = new Uint8Array(32).fill(9);
+        const content = { v: 1 as const, name: 'Key', kind: 'token' as const, value: 'original' };
+        const read = () => withProfileAccount(account.scope, undefined, context => readSavedSecretReferenceInContext(context, ref));
+        const sealEncrypted = (keys?: readonly Uint8Array[]) => sealSavedSecretResourceStoredContentV1({
+            resourceId, mode: 'e2ee', resourceDataKey: key, randomBytes: tweetnacl.randomBytes, content, ownerKeys: keys,
+        });
+        account.materialRow(resourceId, 'e2ee', sealEncrypted(), 1, key);
+        expect(await read()).toMatchObject({ ok: false, reason: 'unavailable' });
+        account.materialRow(resourceId, 'e2ee', sealEncrypted(ownerKeys), 2, key);
+        expect(await read()).toMatchObject({ ok: true, value: 'original' });
+        account.materialRow(resourceId, 'plain',
+            sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain', content: { ...content, value: 'keyless edit' } }), 3);
+        expect(await read()).toMatchObject({ ok: false, reason: 'unavailable' });
+
+        account.setEffect((_path, body) => {
+            const update = SharedSavedSecretUpdateInputV1Schema.parse(body);
+            account.materialRow(resourceId, 'plain', update.storedContent, 4);
+            return Response.json({ resourceId, revision: 4 });
+        });
+        expect(await updateSavedSecretResource({ scope: account.scope, resourceId, expectedRevision: 3, toMode: 'plain',
+            nextValue: 'replacement', decryptDataKeyEnvelope: async () => null })).toEqual({ ok: true });
+        expect(await read()).toMatchObject({ ok: true, value: 'replacement', revision: 4 });
     });
 
     it('on an E2EE Account, "Keep Home-managed" sends the confirmed Plain directive for a resource that is already Plain', async () => {

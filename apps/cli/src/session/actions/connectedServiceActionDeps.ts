@@ -230,7 +230,11 @@ export function createCliConnectedServiceAction(params: Readonly<{
           ? sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain', payload, randomBytes })
           : sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee', payload, material: current.material, writePolicy: current.admittedWritePolicy, randomBytes });
       },
-      createSavedSecretResourceId: randomUUID,
+      async createSavedSecretResourceId() {
+        const current = await resolveCredentialStorage();
+        const { allocateSavedSecretResourceIdForOperation } = await import('@/settings/secrets/hydrateSavedSecretCatalog');
+        return allocateSavedSecretResourceIdForOperation(params.credentials, current.mode);
+      },
       prepareAccountCredentialSecretRotations: async ({ secrets }) => {
         const { prepareOwnedSavedSecretCredentialRotationsForOperation } = await import('@/settings/secrets/personalSavedSecretActionHost');
         return prepareOwnedSavedSecretCredentialRotationsForOperation({ credentials: params.credentials, secrets, serverHttpBaseUrl, signal,

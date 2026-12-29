@@ -123,6 +123,12 @@ export function resolveSessionContentReader<TAccountReader extends object>(encry
     return owner && isOwnerCurrent(owner) ? owner.historicalReader : null;
 }
 
+export function resolveKeptSavedSecretOwnerKeys(serverId: string, credentials: AuthCredentials, signal?: AbortSignal) {
+    const owner = owners.get(resolveServerProfileScopeIdForIdentifier(serverId));
+    if (!owner || !isOwnerCurrent(owner) || owner.credentialScopeKey !== resolveAuthCredentialsScopeKey(credentials)) return;
+    return owner.historicalReader?.readSavedSecretOwnerKeys(signal);
+}
+
 /** Enrollment borrows the admitted identity for this sign-in and key material. */
 export function readScopedAccountEncryptionIdentity(serverId: string, credentials: AuthCredentials): AccountEncryptionIdentity | null {
     const owner = owners.get(resolveServerProfileScopeIdForIdentifier(serverId));

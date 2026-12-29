@@ -129,6 +129,10 @@ export function deriveDataKeyReadSelfWrappingKeyV1(contentRoot: Uint8Array, bind
     : deriveDataKeySelfWrappingKeyV1(contentRoot, binding);
 }
 
+export function deriveSavedSecretOwnerKeyV1(contentRoot: Uint8Array): Uint8Array {
+  return deriveContentRootChild(contentRoot, 'happier:saved-secret-owner:v1');
+}
+
 export function deriveAccountXWingSeedV1(contentRoot: Uint8Array): Uint8Array {
   return deriveContentRootChild(contentRoot, 'happier:xwing:account:v1');
 }

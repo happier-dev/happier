@@ -109,7 +109,10 @@ export function createUiConnectedServiceAction(
                     assertCurrent();
                     return content.seal('credential', mode, payload);
                 },
-                createSavedSecretResourceId: randomUUID,
+                async createSavedSecretResourceId() {
+                    const { allocateSavedSecretResourceIdInContext } = await import('@/sync/ops/settings/savedSecretResourceOperations');
+                    return allocateSavedSecretResourceIdInContext(account);
+                },
                 prepareAccountCredentialSecretRotations: async ({ secrets }) => {
                     const { prepareSavedSecretResourceCredentialRotationsInContext } = await import('@/sync/ops/settings/savedSecretResourceOperations');
                     return prepareSavedSecretResourceCredentialRotationsInContext(account, secrets);

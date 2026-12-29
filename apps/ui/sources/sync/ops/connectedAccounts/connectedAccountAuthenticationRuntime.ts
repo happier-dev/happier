@@ -175,7 +175,11 @@ export async function createUiConnectedAccountAuthenticationRuntime(input: Reado
         } finally { network.dispose(); cancellation.dispose(); }
     };
     const attempts = createConnectedAccountAuthenticationAttemptOwner({
-        createAttemptId: randomUUID, createAccountId: randomUUID, createSavedSecretResourceId: randomUUID,
+        createAttemptId: randomUUID, createAccountId: randomUUID,
+        async createSavedSecretResourceId() {
+            const { allocateSavedSecretResourceIdInContext } = await import('@/sync/ops/settings/savedSecretResourceOperations');
+            return allocateSavedSecretResourceIdInContext(account);
+        },
         readSelectedSecrets: persistence.readSelectedSecrets, now: Date.now, accounts: persistence.accounts,
         async readHomeWebappUrl() {
             const snapshot = await getServerFeaturesSnapshot({ serverId: account.serverId, signal: registration.lifecycle.signal });

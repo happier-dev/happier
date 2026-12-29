@@ -80,7 +80,7 @@ export type ConnectedServiceConfigurationActionHostV1 = Readonly<{
     Promise<Readonly<{ status: 'prepared'; updates: readonly SharedSavedSecretUpdateInputV1[] }>
       | Readonly<{ status: 'conflict' | 'unavailable' }>>;
   /** A fresh opaque Saved Secret resource identity for a declared credential secret. */
-  createSavedSecretResourceId?(): string;
+  createSavedSecretResourceId?(): string | Promise<string>;
   /**
    * The Saved Secret resource owner's one transaction: create `secrets` and the
    * credential that references them, or neither. The credential content is
@@ -288,16 +288,17 @@ export async function executeConnectedServiceConfigurationActionV1(
       }
       const enteredSecretFields = entered.filter(([key]) => secretKeys.has(key));
       const createsSeveral = enteredSecretFields.filter(([key]) => !heldRefs[key]).length > 1;
-      const enteredSecrets = enteredSecretFields.map(([key, value]) => {
+      const enteredSecrets = await Promise.all(enteredSecretFields.map(async ([key, value]) => {
         const field = mode.fields.find(candidate => candidate.id === secretKeys.get(key));
         const title = typeof field?.title === 'string' ? field.title : field?.title?.fallback;
         const heldRef = heldRefs[key];
         const resource = heldRef ? parseSavedSecretRefV1(heldRef) : null;
         if (resource && resource.kind !== 'shared_resource') throw new Error('connected_account_credential_secret_unavailable');
         if (!resource && !createResourceId) throw new Error('unsupported_action');
-        return { key, held: resource !== null, resourceId: resource?.resourceId ?? createResourceId!(), kind: 'apiKey' as const, value,
+        return { key, held: resource !== null, resourceId: resource?.resourceId ?? await createResourceId!(), kind: 'apiKey' as const, value,
           displayName: nameNewConnectedAccountSecretV1({ name: args.savedSecretName ?? args.displayName, fieldTitle: title ?? key, createsSeveral }) };
-      });
+      }));
+      host.assertCurrent();
       const secrets = enteredSecrets.filter(secret => !secret.held);
       const rotations = enteredSecrets.filter(secret => secret.held);
       if ((secrets.length && !promote) || (rotations.length && !host.prepareAccountCredentialSecretRotations)) {

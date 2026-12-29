@@ -1,7 +1,8 @@
-import { openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { mayRecognizeOwnedSavedSecretIdV1, openSavedSecretResourceStoredContentV1, recognizesOwnedSavedSecretIdV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import type { SavedSecretResourceContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import type { SavedSecretCatalogCorruptEntryV1, SavedSecretCatalogEntryV1, SavedSecretResourceMaterialV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 
+import { AccountEncryptionMaterialUnavailableError } from '@/sync/encryption/accountEncryptionMaterialUnavailable';
 import type { ScopedSnapshotError } from '@/sync/domains/scope/scopedSnapshotFacts';
 import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
 
@@ -20,6 +21,7 @@ export async function materializeSavedSecretResources(params: Readonly<{
     resources: readonly SavedSecretResourceMaterialV1[];
     decryptDataKeyEnvelope: (encryptedDataKey: string, purpose: 'saved-secret') => Promise<Uint8Array | null>;
     labelsOnly?: boolean;
+    readOwnerKeys?: (includeHistory: boolean) => Promise<readonly Uint8Array[]>;
     /** Optional mounted-consumer lifetime; never an authorization decision. */
     isCurrent?: () => boolean;
 }>): Promise<Readonly<{
@@ -38,6 +40,18 @@ export async function materializeSavedSecretResources(params: Readonly<{
 
     // Launch all recipient data-key openings in the same microtask turn so batched
     // key-opening adapters coalesce the entire catalog into one worker IPC wave.
+    let currentOwnerKeys: Promise<readonly Uint8Array[]> | undefined;
+    let historicalOwnerKeys: Promise<readonly Uint8Array[]> | undefined;
+    const readOwnerKeys = async (resourceId: string) => {
+        if (!params.readOwnerKeys || !mayRecognizeOwnedSavedSecretIdV1(resourceId)) return [];
+        // An earlier recovery key can't check marks, but ordinary unencrypted rows still open.
+        const keys = await (currentOwnerKeys ??= params.readOwnerKeys(false).catch(error => {
+            if (error instanceof AccountEncryptionMaterialUnavailableError) return [];
+            throw error;
+        }));
+        if (!keys[0] || recognizesOwnedSavedSecretIdV1(keys[0], resourceId)) return keys;
+        return await (historicalOwnerKeys ??= params.readOwnerKeys(true).catch(() => keys));
+    };
     const outcomes: ResourceOutcome[] = await Promise.all(params.resources.map(async (resource): Promise<ResourceOutcome> => {
         // Corrupt rows expose only row-local repair metadata and deliberately
         // have no canonical Saved Secret reference. They cannot enter the
@@ -53,23 +67,26 @@ export async function materializeSavedSecretResources(params: Readonly<{
         try {
             if (params.isCurrent?.() === false) throw new Error('Saved Secret material read retired');
             if (!resource.storedContent) throw Object.assign(new Error('Ready Saved Secret resource omitted content'), { code: 'saved_secret_material_content_missing' });
+            const openPlain = async () => {
+                const ownerKeys = await readOwnerKeys(resource.resourceId);
+                if (params.isCurrent?.() === false) return null;
+                return openSavedSecretResourceStoredContentV1({
+                    resourceId: resource.resourceId, mode: 'plain', storedContent: resource.storedContent, ownerKeys,
+                });
+            };
             const content = resource.encryptionMode === 'plain'
-                ? openSavedSecretResourceStoredContentV1({
-                    resourceId: resource.resourceId,
-                    mode: 'plain',
-                    storedContent: resource.storedContent,
-                })
+                ? await openPlain()
                 : await (async () => {
                     if (!resource.recipientEnvelope) throw Object.assign(new Error('Missing recipient key'), { code: 'credential_unavailable' });
                     const dataKey = await params.decryptDataKeyEnvelope(resource.recipientEnvelope.encryptedDataKey, 'saved-secret');
                     if (!dataKey) throw Object.assign(new Error('Recipient key unavailable'), { code: 'credential_unavailable' });
                     try {
                         if (params.isCurrent?.() === false) return null;
+                        const ownerKeys = await readOwnerKeys(resource.resourceId);
+                        if (params.isCurrent?.() === false) return null;
                         return openSavedSecretResourceStoredContentV1({
-                            resourceId: resource.resourceId,
-                            mode: 'e2ee',
-                            storedContent: resource.storedContent,
-                            resourceDataKey: dataKey,
+                            resourceId: resource.resourceId, mode: 'e2ee', storedContent: resource.storedContent,
+                            resourceDataKey: dataKey, ownerKeys,
                         });
                     } finally {
                         dataKey.fill(0);
@@ -111,6 +128,9 @@ export async function materializeSavedSecretResources(params: Readonly<{
             };
         }
     }));
+    for (const pending of [currentOwnerKeys, historicalOwnerKeys]) {
+        for (const key of await pending?.catch(() => []) ?? []) key.fill(0);
+    }
 
     const entries: SavedSecretCatalogEntryV1[] = [];
     const corruptEntries: SavedSecretCatalogCorruptEntryV1[] = [];

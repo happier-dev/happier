@@ -30,6 +30,8 @@ export async function buildAccountEncryptionSavedSecretResourcesDirective(
     /** Opens the owner's source envelope; only consulted for E2EE resources. */
     openSourceDataKey: (encryptedDataKey: string) => Promise<Uint8Array | null>;
     targetAccountRecipient?: VerifiedOtherResourceRecipientV1;
+    readSourceOwnerKeys?: () => Promise<readonly Uint8Array[] | undefined>;
+    readTargetOwnerKeys?: () => Promise<readonly Uint8Array[] | undefined>;
   }>,
 ): Promise<
   AccountEncryptionMigrateSavedSecretResourcesDirectiveV1 | undefined
@@ -47,69 +49,80 @@ export async function buildAccountEncryptionSavedSecretResourcesDirective(
   if (owned.length === 0) return undefined;
   const items: AccountEncryptionMigrateSavedSecretResourcesDirectiveV1['items'][number][] =
     [];
-  for (const row of owned) {
-    if (!row.storedContent || row.entry.revision === null)
-      throw new Error('saved_secret_migration_unavailable');
-    let sourceDataKey: Uint8Array | null = null;
-    let targetDataKey: Uint8Array | null = null;
-    try {
-      if (row.encryptionMode === 'e2ee') {
-        sourceDataKey = row.recipientEnvelope
-          ? await params.openSourceDataKey(
-              row.recipientEnvelope.encryptedDataKey,
-            )
-          : null;
-        if (!sourceDataKey)
-          throw new Error('saved_secret_migration_unavailable');
-      }
-      const content =
-        row.encryptionMode === 'plain'
-          ? openSavedSecretResourceStoredContentV1({
+  const sourceOwnerKeys = await params.readSourceOwnerKeys?.() ?? [];
+  let targetOwnerKeys: readonly Uint8Array[] = [];
+  try {
+    targetOwnerKeys = await params.readTargetOwnerKeys?.() ?? [];
+    for (const row of owned) {
+      if (!row.storedContent || row.entry.revision === null)
+        throw new Error('saved_secret_migration_unavailable');
+      let sourceDataKey: Uint8Array | null = null;
+      let targetDataKey: Uint8Array | null = null;
+      try {
+        if (row.encryptionMode === 'e2ee') {
+          sourceDataKey = row.recipientEnvelope
+            ? await params.openSourceDataKey(
+                row.recipientEnvelope.encryptedDataKey,
+              )
+            : null;
+          if (!sourceDataKey)
+            throw new Error('saved_secret_migration_unavailable');
+        }
+        const content =
+          row.encryptionMode === 'plain'
+            ? openSavedSecretResourceStoredContentV1({
+                resourceId: row.resourceId,
+                mode: 'plain',
+                storedContent: row.storedContent,
+              })
+            : openSavedSecretResourceStoredContentV1({
+                resourceId: row.resourceId,
+                mode: 'e2ee',
+                storedContent: row.storedContent,
+                resourceDataKey: sourceDataKey!,
+                ownerKeys: sourceOwnerKeys,
+              });
+        if (!content) throw new Error('saved_secret_migration_unavailable');
+        if (params.toMode === 'plain') {
+          items.push({
+            resourceId: row.resourceId,
+            expectedRevision: row.entry.revision,
+            storedContent: sealSavedSecretResourceStoredContentV1({
               resourceId: row.resourceId,
               mode: 'plain',
-              storedContent: row.storedContent,
-            })
-          : openSavedSecretResourceStoredContentV1({
-              resourceId: row.resourceId,
-              mode: 'e2ee',
-              storedContent: row.storedContent,
-              resourceDataKey: sourceDataKey!,
-            });
-      if (!content) throw new Error('saved_secret_migration_unavailable');
-      if (params.toMode === 'plain') {
+              content,
+              ownerKeys: sourceOwnerKeys,
+            }),
+          });
+          continue;
+        }
+        targetDataKey = getRandomBytes(32);
+        const storedContent = sealSavedSecretResourceStoredContentV1({
+          resourceId: row.resourceId, mode: 'e2ee', resourceDataKey: targetDataKey, content, randomBytes: getRandomBytes,
+          ownerKeys: [...targetOwnerKeys, ...sourceOwnerKeys],
+        });
+        const target = params.targetAccountRecipient;
+        let ownerKeyEnvelope: NonNullable<AccountEncryptionMigrateSavedSecretResourcesDirectiveV1['items'][number]['ownerKeyEnvelope']>;
+        {
+          ownerKeyEnvelope = await sealAccountRecipientDataKey({
+            recipient: target?.recipientAccountId === params.accountId ? { kind: 'other', recipient: target }
+              : { kind: 'unavailable', reason: 'encryption_setup_required' },
+            purpose: 'saved-secret', dataKey: targetDataKey, randomBytes: getRandomBytes,
+          });
+        }
         items.push({
           resourceId: row.resourceId,
           expectedRevision: row.entry.revision,
-          storedContent: sealSavedSecretResourceStoredContentV1({
-            resourceId: row.resourceId,
-            mode: 'plain',
-            content,
-          }),
+          storedContent, ownerKeyEnvelope,
         });
-        continue;
+      } finally {
+        sourceDataKey?.fill(0);
+        targetDataKey?.fill(0);
       }
-      targetDataKey = getRandomBytes(32);
-      const storedContent = sealSavedSecretResourceStoredContentV1({
-        resourceId: row.resourceId, mode: 'e2ee', resourceDataKey: targetDataKey, content, randomBytes: getRandomBytes,
-      });
-      const target = params.targetAccountRecipient;
-      let ownerKeyEnvelope: NonNullable<AccountEncryptionMigrateSavedSecretResourcesDirectiveV1['items'][number]['ownerKeyEnvelope']>;
-      {
-        ownerKeyEnvelope = await sealAccountRecipientDataKey({
-          recipient: target?.recipientAccountId === params.accountId ? { kind: 'other', recipient: target }
-            : { kind: 'unavailable', reason: 'encryption_setup_required' },
-          purpose: 'saved-secret', dataKey: targetDataKey, randomBytes: getRandomBytes,
-        });
-      }
-      items.push({
-        resourceId: row.resourceId,
-        expectedRevision: row.entry.revision,
-        storedContent, ownerKeyEnvelope,
-      });
-    } finally {
-      sourceDataKey?.fill(0);
-      targetDataKey?.fill(0);
     }
+    return { items };
+  } finally {
+    for (const key of sourceOwnerKeys) key.fill(0);
+    for (const key of targetOwnerKeys) key.fill(0);
   }
-  return { items };
 }

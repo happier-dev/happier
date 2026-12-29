@@ -185,10 +185,8 @@ function createCliNotificationActionDepsForHost(
           if (edit.kind === 'refused') return { ok: false, errorCode: edit.code, error: edit.code };
           let receipt: Awaited<ReturnType<typeof store.writeRecord>>;
           if (edit.kind === 'signing-secret') {
-            const { formatSharedSavedSecretRefV1 } = await import('@happier-dev/protocol/account/settings/savedSecretReferenceV1');
-            const resourceId = randomUUID();
-            receipt = await store.writeRecord({ expectedRevision: catalog.revision, record: edit.attach(formatSharedSavedSecretRefV1(resourceId)),
-              signingSecret: { resourceId, value: edit.secret, before: { v: 1, channels: [...catalog.channels] } } });
+            receipt = await store.writeRecord({ expectedRevision: catalog.revision,
+              signingSecret: { attach: edit.attach, value: edit.secret, before: { v: 1, channels: [...catalog.channels] } } });
           } else {
             receipt = await store.writeRecord({ expectedRevision: catalog.revision, record: edit.record, preferences: edit.preferences });
           }

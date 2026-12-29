@@ -87,6 +87,7 @@ export async function readSavedSecretCatalogLabelsInContext(
                 const opened = await materializeSavedSecretResources({
                     resources: material.resources,
                     labelsOnly: true,
+                    readOwnerKeys: includeHistory => encryption.readSavedSecretOwnerKeys?.(signal, includeHistory) ?? Promise.resolve([]),
                     isCurrent: () => { try { context.assertCurrent(); return !signal?.aborted; } catch { return false; } },
                     decryptDataKeyEnvelope: (encryptedDataKey, dataKeyPurpose) => encryption.decryptEncryptionKey(encryptedDataKey, {
                         serverId: context.serverId, accountId: context.accountId, dataKeyPurpose, workClass: 'interactive', signal,
@@ -474,15 +475,21 @@ async function readSavedSecretContents(
             resources = resources.filter(resource => resource.encryptionMode !== 'e2ee');
             needsAccountEncryption = false;
         }
-        const encryption = needsAccountEncryption
-            ? resolveRotatedEncryption
-                ? (await resolveRotatedEncryption(signal, accountIdentity)).encryption
-                : await createEncryptionFromAuthCredentials(context.credentials)
-            : null;
+        const canCheckPlain = accountIdentity.mode === 'e2ee' && (resolveRotatedEncryption
+            || resolveCurrentAccountScopedCryptoMaterialSnapshot({ credentials: context.credentials, accountCurrentness: accountIdentity }));
+        const readEncryption = async () => resolveRotatedEncryption
+            ? (await resolveRotatedEncryption(signal, accountIdentity)).encryption
+            : await createEncryptionFromAuthCredentials(context.credentials);
+        const encryption = needsAccountEncryption || canCheckPlain ? await readEncryption().catch(error => {
+            if (!needsAccountEncryption && error instanceof AccountEncryptionMaterialUnavailableError) return null;
+            throw error;
+        }) : null;
         assertDisclosureCurrent();
 
         const opened = await materializeSavedSecretResources({
             resources,
+            readOwnerKeys: accountIdentity.mode === 'e2ee' && encryption
+                ? includeHistory => encryption.readSavedSecretOwnerKeys?.(signal, includeHistory) ?? Promise.resolve([]) : undefined,
             isCurrent: () => { try { assertDisclosureCurrent(); return true; } catch { return false; } },
             decryptDataKeyEnvelope: async (encryptedDataKey, dataKeyPurpose) => encryption
                 ? encryption.decryptEncryptionKey(encryptedDataKey, { serverId: context.serverId, accountId: context.accountId,

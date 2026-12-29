@@ -2,7 +2,7 @@ import { decryptArtifactListItems } from '@/sync/engine/artifacts/syncArtifacts'
 import { projectAccountEncryptionIdentity } from '@happier-dev/sync-client';
 import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { deriveLegacyAccountContentKey } from '@/sync/encryption/encryption';
-import { resolveScopedAccountEncryption } from '@/sync/encryption/scopedAccountEncryption';
+import { resolveKeptSavedSecretOwnerKeys, resolveScopedAccountEncryption } from '@/sync/encryption/scopedAccountEncryption';
 import { requestAccountPqEnrollmentAtHome } from '@/auth/flows/enrollCreatedAccountPq';
 import { readOriginalRecoverySecretForModeConversion } from '@/auth/encryption/readOriginalRecoveryContentKey';
 import { authChallengeProofV3, readReportedHomeAddress } from '@/auth/flows/challenge';
@@ -295,7 +295,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         }
         const sourceIdentity = projectAccountEncryptionIdentity(currentness);
         if (currentness.mode === 'e2ee' && isTokenOnlyAuthCredentials(credentials)) throw new AccountScopedContentRootRequiredError();
-        const sourceEncryption = currentness.mode === 'plain' ? null : await resolveScopedAccountEncryption({
+        const sourceEncryption = await resolveScopedAccountEncryption({
             serverId: target.serverId, serverUrl: target.serverUrl, credentials, observedIdentity: sourceIdentity,
         });
         const sourceStorage = await resolveAccountScopedStorageContext(credentials, {
@@ -697,6 +697,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                         ? sourceEncryption
                         : null,
                 targetEncryption,
+                readKeptSavedSecretOwnerKeys: async () => resolveKeptSavedSecretOwnerKeys(target.serverId, credentials, params.signal),
                 targetWritePolicy,
                 ...targetRecipient,
                 machines: machineRows,

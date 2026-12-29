@@ -242,6 +242,7 @@ export const SavedSecretResourceStoredContentV1Schema = lazyZodSchema(() => z.di
   z.strictObject({
     t: z.literal('plain'),
     v: SavedSecretResourceContentV1Schema,
+    ownerProof: z.optional(z.unknown()),
     storage: z.optional(SavedSecretStorageDescriptorV1Schema),
   }),
   z.strictObject({

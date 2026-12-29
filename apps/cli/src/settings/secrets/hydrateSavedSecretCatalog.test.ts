@@ -1,8 +1,10 @@
 import { isRecord } from '@/plugins/runtime/lifecycle/utils';
 import axios from 'axios';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1, deriveSavedSecretOwnerKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import tweetnacl from 'tweetnacl';
+import { makeOwnedSavedSecretIdV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { AccountSettingsSchema, AIBackendProfileSchema, ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES, encryptSecretStringV1, FeaturesResponseSchema, formatSavedSecretCatalogReferenceV1, sealEncryptedDataKeyEnvelopeV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -468,6 +470,55 @@ describe('Saved Secret catalog hydration', () => {
       fingerprint: expect.stringMatching(/^saved-secret-record:v1:/u),
       source: 'shared_resource',
     });
+  });
+
+  it.each(['plain', 'e2ee'] as const)('rejects unsigned %s material for an owned ID', async (mode) => {
+    const token = 'account-token';
+    const secret = new Uint8Array(32).fill(37);
+    const credentials = { token, encryption: { type: 'legacy' as const, secret } };
+    const ownerKeys = [deriveSavedSecretOwnerKeyV1(deriveAccountContentRootV2(secret))];
+    const resourceId = makeOwnedSavedSecretIdV1(ownerKeys[0]!, tweetnacl.randomBytes);
+    const ref = formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: resourceId });
+    const name = 'Owner key';
+    const key = new Uint8Array(32).fill(8);
+    const content = { v: 1 as const, name, kind: 'token' as const, value: 'fixture' };
+    const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+    const snapshot = { source: 'network' as const, settings: AccountSettingsSchema.parse({}), settingsVersion: 1,
+      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey };
+    const context = createInvocationSavedSecretOperationContextV1({ credentials, snapshot,
+      serverHttpBaseUrl: 'https://owner-proof.example', isCurrent: async () => true });
+    const entry = { ref, name, kind: 'token', relationship: 'owner', source: 'shared_resource', ownerAccountId: 'owner-account',
+      revision: 1, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } };
+    const recipientEnvelope = mode === 'plain' ? null : {
+      encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: key,
+        recipientPublicKey: tweetnacl.box.keyPair.fromSecretKey(resolveAccountContentSecretKey(credentials.encryption)).publicKey,
+        randomBytes: tweetnacl.randomBytes })).toString('base64'),
+      recipientContentPublicKeyFingerprint: 'owner-fingerprint',
+    };
+    let signed = false;
+    let modeUnavailable = false;
+    let modeReads = 0;
+    vi.mocked(axios.get).mockImplementation(async url => {
+      if (String(url).endsWith('/v1/account/encryption/currentness')) {
+        modeReads++;
+        if (modeUnavailable) throw new Error('mode offline');
+        return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' }) };
+      }
+      const common = { resourceId, content, ownerKeys: signed ? ownerKeys : undefined };
+      const storedContent = mode === 'plain' ? sealSavedSecretResourceStoredContentV1({ ...common, mode })
+        : sealSavedSecretResourceStoredContentV1({ ...common, mode, resourceDataKey: key, randomBytes: tweetnacl.randomBytes });
+      return { status: 200, data: { resources: [{ resourceId, entry, encryptionMode: mode, recipientEnvelope, storedContent }] } };
+    });
+    const read = async () => {
+      await hydrateSavedSecretCatalog({ token, operationContext: context, resourceIds: [resourceId] });
+      return createSavedSecretMaterializerFromSnapshotV1(context.readSnapshot()!, { operationContext: context }).resolve(ref);
+    };
+    expect(await read()).toEqual({ status: 'temporarily_unavailable' });
+    modeUnavailable = true;
+    expect(await read()).toEqual({ status: 'temporarily_unavailable' });
+    signed = true;
+    expect(await read()).toMatchObject({ status: 'ready', value: 'fixture' });
+    expect(modeReads).toBe(mode === 'plain' ? 2 : 0);
   });
 
   it('preserves an authorized repair status when the server intentionally withholds material', async () => {

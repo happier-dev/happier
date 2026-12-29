@@ -1,10 +1,11 @@
 import { createActionExecuteFailureError, SAVED_CONTENT_AUTHORSHIP_REQUIRED, type SavedContentAuthorshipKind } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { mayRecognizeOwnedSavedSecretIdV1, recognizesOwnedSavedSecretIdV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { AccountRecipientKeyUnavailableError, requireAccountSealCurrentnessProofV1, requireOwnAccountSealRecipientV1, sealAccountRecipientDataKey, type AdmittedAccountSealRecipient } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import tweetnacl from 'tweetnacl';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag, sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { deriveAccountContentRootV2, deriveAccountXWingSeedV1, type DataKeyReadBindingV1, type DataKeySelfBindingV1, type ResourceDataKeyPurpose } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1, deriveSavedSecretOwnerKeyV1, type DataKeyReadBindingV1, type DataKeySelfBindingV1, type ResourceDataKeyPurpose } from '@happier-dev/protocol/crypto/keyDerivation';
 import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { accountDataKeyPredecessorsV1 } from '@happier-dev/protocol/crypto/accountDataKeyReadV1';
@@ -101,6 +102,34 @@ export function withResourceContentRoot<T>(encryption: Credentials['encryption']
     return use(root);
   } finally {
     root.fill(0);
+  }
+}
+
+export async function withSavedSecretOwnerKeys<T>(
+  credentials: StoredCredentials,
+  use: (ownerKeys: readonly Uint8Array[], readOwnerKeysForId: (resourceId: string) => Promise<readonly Uint8Array[]>) => Promise<T>,
+): Promise<T> {
+  assertAccountContentKeysAvailable(credentials);
+  if (!credentials.encryption || !hasResourceContentRoot(credentials.encryption)) return await use([], async () => []);
+  const current = withResourceContentRoot(credentials.encryption, deriveSavedSecretOwnerKeyV1);
+  const keys = [current];
+  const predecessors: Uint8Array[] = [];
+  let historicalKeys: Promise<readonly Uint8Array[]> | undefined;
+  try {
+    return await use(keys, async resourceId => {
+      if (!mayRecognizeOwnedSavedSecretIdV1(resourceId)) return [];
+      if (recognizesOwnedSavedSecretIdV1(current, resourceId)) return keys;
+      return await (historicalKeys ??= withStoredCredentialRecoveryHistory(credentials, async history => {
+        const recovered = await history?.read().catch(() => null);
+        for (const root of recovered?.predecessorContentRoots ?? []) {
+          predecessors.push(deriveSavedSecretOwnerKeyV1(root));
+        }
+        return [current, ...predecessors];
+      }));
+    });
+  } finally {
+    current.fill(0);
+    for (const key of predecessors) key.fill(0);
   }
 }
 

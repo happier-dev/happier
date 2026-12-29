@@ -9,7 +9,7 @@ import { configureConnectedServerSocketBoundary, installDisconnectedServerSocket
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
-import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
+import { AccountEncryptionMaterialUnavailableError, createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { encodeBase64 } from '@/encryption/base64';
 import { createAccountScopedCryptoMaterialSnapshotV1, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -303,7 +303,8 @@ describe('SavedSecret catalog captured request boundary', () => {
         expect(getSavedSecretCatalogSnapshot(restoredScope)).toMatchObject({ status: 'ready', stale: false, data: [], error: null });
         expect(materialReads).toBeGreaterThan(0);
     });
-    it.each(['plain', 'e2ee'] as const)('opens only the selected Home-managed Plain resource keylessly in a %s Account and refuses mismatched material', async accountMode => {
+    it.each(['plain', 'e2ee', 'rotated'] as const)('opens only the selected Home-managed Plain resource keylessly in a %s Account and refuses mismatched material', async account => {
+        const accountMode = account === 'plain' ? 'plain' : 'e2ee';
         const ref = 'happier:shared-secret:v1:ssh-password';
         const credentials: AuthCredentials = accountMode === 'plain' ? { token: createAccountTokenForTests('account-a') }
             : { token: createAccountTokenForTests('account-a'), secret: encodeBase64(new Uint8Array(32).fill(11), 'base64url') };
@@ -314,11 +315,17 @@ describe('SavedSecret catalog captured request boundary', () => {
         const context = { serverId: 'home-a', accountId: 'account-a',
             credentials,
             resolveAccountMode: async () => accountMode,
-            resolveAccountEncryption: async () => { throw new Error('Plain resource must not request Account keys'); },
+            resolveAccountEncryption: async () => {
+                if (account === 'rotated') throw new AccountEncryptionMaterialUnavailableError();
+                throw new Error('Plain resource must not request Account keys');
+            },
             assertCurrent: () => { if (!current) throw Object.assign(new Error('changed'), { code: 'action_account_scope_changed' }); },
             request: (async path => {
                 if (path === '/v1/account/encryption') return Response.json({ mode: accountMode, updatedAt: 1 });
-                if (path === '/v1/account/encryption/currentness') return Response.json(createAccountEncryptionCurrentnessFixtureForCredentials(credentials));
+                if (path === '/v1/account/encryption/currentness') {
+                    const identity = createAccountEncryptionCurrentnessFixtureForCredentials(credentials);
+                    return Response.json(account === 'rotated' ? { ...identity, rotatedContentKeyFingerprint: identity.contentKeyFingerprint } : identity);
+                }
                 materialReads.push(String(path));
                 return Response.json({ resources: [{ resourceId: 'ssh-password', encryptionMode: wrongMode ? 'e2ee' : 'plain',
                     recipientEnvelope: null, storedContent: { t: 'plain', v: { v: 1, name: 'SSH', kind: 'password', value: 'private-password' } },

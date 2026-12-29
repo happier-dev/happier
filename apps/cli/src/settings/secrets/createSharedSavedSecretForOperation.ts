@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { executeItemShareActionV1 } from '@happier-dev/protocol/actions/executor/itemShares';
@@ -55,7 +54,7 @@ export async function createSharedSavedSecretForOperation(input: Readonly<{
         }
         const prepared = await prepareSavedSecretResourceCreateForOperation({ credentials, accountId,
             ...(input.createdByPlugin ? { createdByPlugin: input.createdByPlugin } : {}),
-            accountMode: storage.mode, resourceId: randomUUID(), displayName: input.name, kind: 'other', value: input.value,
+            accountMode: storage.mode, displayName: input.name, kind: 'other', value: input.value,
             serverHttpBaseUrl: input.operationContext?.serverHttpBaseUrl, signal: input.signal });
         const { homeDomainAction: home, itemShareRecord } = createAccountServerActionDeps({ credentials, token: credentials.token,
             isCredentialCurrent: async () => { await assertCurrent(); return true; } });
