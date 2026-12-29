@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+// @vitest-environment-options {"resources":"usable"}
 import { act } from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { ActionExecutionOptions, PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
@@ -10,6 +11,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { designActions, openDesignWorkRevision } from '../../actions/designActions.js';
 import { decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../../artifacts/designPackageV1.js';
+import { importDesignHtml } from '../../artifacts/designMarkup.js';
 import { DesignWorkV1Schema } from '../../artifacts/designWorkV1.js';
 import { runDesignRenderAction, type DesignRenderEffects } from '../../actions/designRenderActions.js';
 import {
@@ -1005,6 +1007,7 @@ describe('Design Fill', () => {
 
   it('sends the filled formats in preview order to Social with matching ALT and no new Design Work', async () => {
     const source = createFillTemplate();
+    const widthQueries = '@media (min-width: 1150px){.phone{display:none}} @media (max-width: 1149px){.wide{display:none}}';
     const screenshots: Array<{ viewport: { width: number; height: number }; expression: string }> = [];
     const effects: DesignRenderEffects = {
       requesterAccountId: 'designer', signal: new AbortController().signal,
@@ -1027,6 +1030,8 @@ describe('Design Fill', () => {
       work.assets = [];
       // One linked design is drawn at Landscape and Story. The separate Portrait design remains pinned.
       const { viewportId: _viewportId, ...linked } = work.frames.og!;
+      linked.stylesheet = widthQueries;
+      linked.layerTree = importDesignHtml('<h1 data-design-param="headline">Launch</h1><p class="wide">In store only</p><p class="phone">Online only</p>');
       work.frames = { og: linked, portrait: work.frames.portrait! };
       delete work.nodes.story;
       work.nodes.kit!.children = ['og', 'portrait'];
@@ -1044,14 +1049,34 @@ describe('Design Fill', () => {
       .map(host => host.shadowRoot?.querySelector<HTMLElement>('[data-sc-frame]'))
       .map(frame => ({ width: parseInt(frame?.style.width ?? ''), height: parseInt(frame?.style.height ?? '') }));
     expect(previewSizes()).toEqual(sizes);
+    // jsdom doesn't evaluate container queries. Chromium QA exercises the actual cascade under the hosted policy.
+    const computeStyle = window.getComputedStyle.bind(window);
+    const hiddenStyle = document.createElement('span').style;
+    hiddenStyle.display = 'none';
+    const layout = vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudo) => {
+      const frame = element.closest<HTMLElement>('[data-sc-frame]');
+      if (frame) {
+        const narrow = parseInt(frame.style.width) < 1150;
+        if (element.classList.contains(narrow ? 'wide' : 'phone')) return hiddenStyle;
+      }
+      return computeStyle(element, pseudo);
+    });
+    onTestFinished(() => layout.mockRestore());
     await kit.press('Send to Social');
     await vi.waitFor(() => expect(kit.openSurface).toHaveBeenCalledOnce());
     expect(screenshots.map(({ viewport }) => viewport)).toEqual(sizes);
     expect(screenshots.every(({ expression }) => expression.includes('Filled launch week'))).toBe(true);
+    expect(screenshots.slice(0, 2).map(({ expression }) => [
+      expression.includes('@container (min-width: 1150px)'),
+      expression.includes('In store only'),
+      expression.includes('Online only'),
+    ])).toEqual([[true, true, true], [true, true, true]]);
+    const descriptions = ['Filled launch week. In store only', 'Filled launch week. Online only',
+      expect.stringContaining('Filled launch week')];
     expect(kit.openSurface).toHaveBeenCalledWith({ pluginId: 'happier.social', localId: 'posts' }, { compose: {
       draftId: expect.any(String),
       media: source.viewports.map((_, index) => expect.objectContaining({ artifactId: `capture-${index + 1}`,
-        altText: expect.stringContaining('Filled launch week') })),
+        altText: descriptions[index] })),
     } }, expect.anything());
     expect(kit.applied).toEqual([]);
   });

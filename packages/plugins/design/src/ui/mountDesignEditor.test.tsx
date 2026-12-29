@@ -885,6 +885,9 @@ describe('hosted Design editor mounted observation', () => {
 
     it.each(['with a headline', 'without text', 'with three slides after a managed-render refusal'])('sends a checked image from a Work %s to Composer for accessible publication', async (scene) => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        // jsdom disables subresource loading here. Chromium QA verifies the real data: stylesheets.
+        const loadedSheets = vi.spyOn(HTMLLinkElement.prototype, 'sheet', 'get').mockReturnValue({} as CSSStyleSheet);
+        onTestFinished(() => loadedSheets.mockRestore());
         const host = document.createElement('div');
         document.body.append(host);
         const lifetime = new AbortController();

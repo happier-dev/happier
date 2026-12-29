@@ -14,7 +14,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from 'react';
-import { designCaptureAltText, designFormatRows, designPresetName } from '../designWorkIntents.js';
+import { designFormatRows, designPresetName, type DesignCaptureAltScene } from '../designWorkIntents.js';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import type { DesignBulkOutputRow as DesignBulkRowOutcome } from '../../actions/designRepoContracts.js';
@@ -67,7 +67,8 @@ export type DesignFillCreateRequest = Readonly<{
   output?: 'per-row';
 }>;
 export type DesignFilledFormat = Readonly<{
-  frameId: string; frameRevision: number; viewportId: string; modeId?: string; altText: string;
+  target: Readonly<{ frameId: string; frameRevision: number; viewportId: string; modeId?: string }>;
+  scene: DesignCaptureAltScene;
 }>;
 type DesignFillBatch = Readonly<{
   outcomes: readonly DesignBulkRowOutcome[];
@@ -1432,13 +1433,24 @@ export function DesignFill(props: {
     if (!result.ok) return;
     setSendingSocial(true);
     setSocialError(undefined);
-    const formats = fillPlacements(work, result.frames).map(({ sourceFrameId, frameId, viewport }) => {
-      const frame = result.work.frames[frameId]!;
-      const modeId = frame.modeId ?? props.modeId ?? work.themeModes[0]?.id;
-      return { frameId: sourceFrameId, frameRevision: work.frames[sourceFrameId]!.frameRevision,
-        viewportId: viewport.id, ...(modeId ? { modeId } : {}), altText: designCaptureAltText(frame) };
-    });
-    void controls.onSendToSocial!(formats, { ...values }).catch(async error => {
+    const send = async () => {
+      const formats = fillPlacements(work, result.frames).map(({ sourceFrameId, frameId, viewport }) => {
+        const frame = result.work.frames[frameId]!;
+        const modeId = frame.modeId ?? props.modeId ?? work.themeModes[0]?.id;
+        const scene = resolveDesignRenderScene(result.work, {
+          frameId, frameRevision: frame.frameRevision, viewportId: viewport.id, ...(modeId ? { modeId } : {}),
+        });
+        if (!scene.ok) throw new Error(say('plugins.design.ui.thePreviewFormatIsUnavailable', 'The preview format is unavailable.'));
+        return {
+          target: { frameId: sourceFrameId, frameRevision: work.frames[sourceFrameId]!.frameRevision,
+            viewportId: viewport.id, ...(modeId ? { modeId } : {}) },
+          scene: { frame: scene.frame, viewport: scene.viewport, ...(scene.tokens ? { tokens: scene.tokens } : {}),
+            ...(result.media ? { assets: result.media.assets } : {}) },
+        };
+      });
+      return controls.onSendToSocial!(formats, { ...values });
+    };
+    void send().catch(async error => {
       setSocialError(await refusalText(error, say('plugins.design.ui.theFormatsCouldNotBe', 'The formats could not be sent to Social.')));
     }).finally(() => setSendingSocial(false));
   };

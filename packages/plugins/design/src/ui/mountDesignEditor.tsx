@@ -123,7 +123,7 @@ import { settleDesignBulkWriteFailure } from '../actions/designBulkApplyResult.j
 import { DesignBulkOutputRowsSchema } from '../actions/designRepoContracts.js';
 import {
   DESIGN_WORK_CONTEXT_KIND, designFormatRows, designPanelFrames, designSelectionAttachment, designUiContext, designPanelStartInput, designToggledViewports,
-  designCaptureAltText, designSocialLaunch, designThemeModesWithDark, readDesignCaptureReceipt, SOCIAL_POSTS_SURFACE, type DesignPanelProject, type DesignViewportsChange,
+  designCaptureAltText, designSocialLaunch, designThemeModesWithDark, readDesignCaptureReceipt, SOCIAL_POSTS_SURFACE, type DesignCaptureAltScene, type DesignPanelProject, type DesignViewportsChange,
 } from './designWorkIntents.js';
 import { designPanelNewSessionPrompt } from '../artifacts/designExplore.js';
 import type { DesignSocialDraft } from './designStudioRoutes.js';
@@ -2549,7 +2549,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       onCreate: createFromTemplate,
       ...(addFormat ? { onAddFormat: addFillFormat } : {}),
       ...(!input.readOnly && openSurface ? { onSendToSocial: async (formats: readonly DesignFilledFormat[], values: DesignBulkRow['values']) => {
-        await sendFormatsToSocial(await exportBasis(), formats.map(({ altText, ...target }) => ({ target, altText })), values);
+        await sendFormatsToSocial(await exportBasis(), formats, values);
       } } : {}),
       canCreatePerRow: true,
       ...(input.hostApi ? { onAskAgent: (frameId: string) => {
@@ -2671,15 +2671,21 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   const openSurface = input.hostApi?.openSurface?.bind(input.hostApi);
-  async function sendFormatsToSocial(saved: ExportBasis, formats: readonly { target: ExportTarget; altText?: string }[], filledValues?: DesignBulkRow['values']) {
+  async function sendFormatsToSocial(saved: ExportBasis, formats: readonly { target: ExportTarget; scene?: DesignCaptureAltScene }[], filledValues?: DesignBulkRow['values']) {
     if (!openSurface) throw new Error(say('plugins.design.ui.socialIsUnavailable', 'Social is unavailable.'));
-    const scenes = await Promise.all(formats.map(async ({ target, altText }) => {
+    const scenes = await Promise.all(formats.map(async ({ target, scene }) => {
       const addressed = addressedExport(saved, target);
-      if (altText === undefined) {
-        const scene = resolveDesignRenderScene(saved.scene.work, addressed, undefined, saved.scene.repoTokenModes);
-        if (!scene.ok) throw new PluginError({ code: scene.code, message: say('plugins.design.ui.theSelectedDesignFrameIs', 'The selected Design frame is unavailable.') });
-        altText = designCaptureAltText(scene.frame);
+      if (!scene) {
+        const resolved = resolveDesignRenderScene(saved.scene.work, addressed, undefined, saved.scene.repoTokenModes);
+        if (!resolved.ok) throw new PluginError({ code: resolved.code, message: say('plugins.design.ui.theSelectedDesignFrameIs', 'The selected Design frame is unavailable.') });
+        scene = { frame: resolved.frame, viewport: resolved.viewport, ...(resolved.tokens ? { tokens: resolved.tokens } : {}),
+          ...(saved.scene.rasterMedia ? { assets: saved.scene.rasterMedia.assets } : {}) };
       }
+      const { frame, viewport, tokens, assets } = scene;
+      const altText = await designCaptureAltText(frame, {
+        viewport, ...(tokens ? { tokens } : {}), signal: input.signal,
+        ...(assets ? { resolveAsset: designImageResolver(() => assets) } : {}),
+      });
       const check = filledValues === undefined ? await checkedFrame(addressed) : await checkFrame(addressed, 1, filledValues);
       return { addressed, check, altText };
     }));

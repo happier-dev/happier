@@ -9,7 +9,9 @@ import { ArtifactRevisionV1Schema } from '@happier-dev/plugin-sdk/resources';
 import { DESIGN_FRAME_PRESETS, isDesignFramePreset } from '../artifacts/designFramePresets.js';
 import type { DesignLintResultV1 } from '../artifacts/designLint.js';
 import type { DesignFrameV1, DesignWorkV1 } from '../artifacts/designWorkV1.js';
-import { inlineDesignCascade } from '../artifacts/designCode.js';
+import type { DesignParameterMedia } from '../artifacts/designParameters.js';
+import { withMountedDesignFrame } from '../render/mountedDesignRender.js';
+import type { DesignRenderInput } from '../render/renderDesignFrame.js';
 import { designViewportSize } from './editor/designWorkProjection.js';
 import { DESIGN_ACTION_IDS, designActionName } from '../actions/designActionIds.js';
 import { DESIGN_MIX_ATTACHMENT_ID } from '../actions/designAttachmentIds.js';
@@ -264,30 +266,47 @@ export const SOCIAL_POSTS_SURFACE = {
 
 const SHA256 = /^[a-f0-9]{64}$/u;
 
+export type DesignCaptureAltScene = Pick<DesignRenderInput, 'frame' | 'tokens'> & Readonly<{
+  viewport: Readonly<{ width: number; height: number }>;
+  assets?: DesignParameterMedia['assets'];
+}>;
+
 /** Draft the capture's description from the rendered scene's headline and supporting text. */
-export function designCaptureAltText(frame: DesignFrameV1): string {
-  const styles = inlineDesignCascade(frame);
-  const { roots, nodes } = frame.layerTree;
-  const pending: Array<{ id: string; section?: string[] }> = [...roots].reverse().map(id => ({ id }));
+export function designCaptureAltText(frame: DesignFrameV1, {
+  viewport, tokens, signal, resolveAsset,
+}: Omit<DesignCaptureAltScene, 'frame' | 'assets'> & Readonly<{
+  signal: AbortSignal;
+  resolveAsset?: (assetId: string) => string | null;
+}>): Promise<string> {
+  const input = { frame, width: viewport.width, height: viewport.height, ...(tokens ? { tokens } : {}) };
+  return withMountedDesignFrame(document, input, signal, visibleDesignCopy, resolveAsset ? { resolveAsset } : undefined);
+}
+
+function visibleDesignCopy(frame: HTMLElement): string {
+  const pending: Array<{ node: Node; section?: string[] }> = [{ node: frame }];
   const fallback: string[] = [];
   const headlines: string[][] = [];
   const paragraphs: string[][] = [];
   while (pending.length) {
-    const { id, section } = pending.pop()!;
-    const node = nodes[id]!;
-    if (node.kind === 'text') {
-      if (node.text.trim()) fallback.push(node.text.trim());
-      section?.push(node.text);
+    const { node, section } = pending.pop()!;
+    if (node.nodeType === Node.TEXT_NODE) {
+      const copy = node.textContent ?? '';
+      if (copy.trim()) fallback.push(copy.trim());
+      section?.push(copy);
       continue;
     }
-    const computed = styles.get(id);
-    if (computed?.display === 'none' || computed?.visibility === 'hidden' || node.tag === 'defs'
-        || Object.hasOwn(node.attributes, 'hidden') || node.attributes['aria-hidden'] === 'true') continue;
-    const collection = /^h[1-6]$/u.test(node.tag) ? headlines : node.tag === 'p' ? paragraphs : undefined;
+    if (!(node instanceof Element)) continue;
+    const computed = getComputedStyle(node);
+    const tag = node.localName;
+    if (computed.display === 'none' || computed.visibility === 'hidden' || computed.visibility === 'collapse'
+        || computed.opacity === '0' || computed.contentVisibility === 'hidden' || tag === 'defs'
+        || node.hasAttribute('hidden') || node.getAttribute('aria-hidden') === 'true') continue;
+    const collection = /^h[1-6]$/u.test(tag) ? headlines : tag === 'p' ? paragraphs : undefined;
     const text = collection ? [] : section;
     if (collection && text) collection.push(text);
-    if (node.tag === 'img' && node.attributes.alt?.trim()) fallback.push(node.attributes.alt.trim());
-    for (let index = node.children.length - 1; index >= 0; index--) pending.push({ id: node.children[index]!, section: text });
+    const imageAlt = tag === 'img' ? node.getAttribute('alt')?.trim() : undefined;
+    if (imageAlt) fallback.push(imageAlt);
+    for (let index = node.childNodes.length - 1; index >= 0; index--) pending.push({ node: node.childNodes[index]!, section: text });
   }
   const visibleCopy = (sections: string[][]) => sections.map(parts => parts.join('').replace(/\s+/gu, ' ').trim()).filter(Boolean);
   const [headline, nextHeadline] = visibleCopy(headlines);
