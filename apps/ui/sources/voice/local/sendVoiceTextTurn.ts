@@ -55,6 +55,7 @@ type VoicePlaybackControllerLike = Readonly<{
 }>;
 
 type VoiceAgentSessionsLike = Readonly<{
+  appendAttemptContextUpdate?: (sessionId: string, update: string) => void;
   readVoiceAgentHandle?: (sessionId: string) => import('@/voice/agent/types').VoiceAgentHandle | undefined;
   commitUserTranscript?: (sessionId: string, userText: string, localId: string) => Promise<void>;
   stop?: (sessionId: string) => Promise<void>;

@@ -18,7 +18,11 @@ type ToolArguments = Readonly<{ id: string; name: string; arguments: string }>;
 type StreamTurnInput = Readonly<{
     signal: AbortSignal;
     onTextDelta?: (delta: string) => void;
-}> & (Readonly<{ text: string; images?: readonly ExecutionRunVoiceTurnImage[] }> | Readonly<{ toolResults: readonly ToolResult[]; followUpInstruction?: string }>);
+}> & (Readonly<{ text: string; images?: readonly ExecutionRunVoiceTurnImage[] }> | Readonly<{
+    toolResults: readonly ToolResult[];
+    followUpInstruction?: string;
+    repair?: true;
+}>);
 
 export type StreamBackgroundTaskTurn = (turn: StreamTurnInput) => Promise<Readonly<{
     text: string;
@@ -325,7 +329,6 @@ export function createBackgroundTaskStreaming(input: Readonly<{
     let pendingTurn: { items: JsonObject[]; toolIds: Set<string> } | null = null;
     let sending = false;
     return async turn => {
-        turn.signal.throwIfAborted();
         if (sending) throw invalidStream();
         if ('toolResults' in turn) {
             const ids = new Set(turn.toolResults.map(result => result.id));
@@ -333,12 +336,14 @@ export function createBackgroundTaskStreaming(input: Readonly<{
             if (!expected || ids.size !== turn.toolResults.length || ids.size !== expected.size
                 || [...ids].some(id => !expected.has(id))) throw invalidStream();
         } else {
+            turn.signal.throwIfAborted();
             // A new utterance supersedes a tool round left incomplete by barge-in.
             pendingTurn = null;
         }
+        let next = [...(pendingTurn?.items ?? []), ...projectTurnInput(protocol, turn)];
         sending = true;
         try {
-            let next = [...(pendingTurn?.items ?? []), ...projectTurnInput(protocol, turn)];
+            turn.signal.throwIfAborted();
             // Images belong to this request only. Tool continuations and later turns replay text.
             const body = (messages: JsonObject[]) => ({
                 ...(protocol === 'openai_responses' ? { input: messages, store: false, include: ['reasoning.encrypted_content'] }
@@ -383,7 +388,8 @@ export function createBackgroundTaskStreaming(input: Readonly<{
             if (ids.size !== toolCalls.length || (silent && (!('toolResults' in turn) || !round.finishedAnswer))) {
                 throw invalidStream();
             }
-            const items = [...next, ...round.continueWith];
+            if ('toolResults' in turn) history.push(...next);
+            const items = 'toolResults' in turn ? round.continueWith : [...next, ...round.continueWith];
             if (ids.size) {
                 pendingTurn = { items, toolIds: ids };
             } else {
@@ -391,6 +397,13 @@ export function createBackgroundTaskStreaming(input: Readonly<{
                 pendingTurn = null;
             }
             return { text: silent ? '' : text, toolCalls };
+        } catch (error) {
+            if ('toolResults' in turn && turn.signal.aborted) {
+                // Stop discards the unfinished answer but leaves completed effects in the conversation.
+                if (!turn.repair) history.push(...next);
+                pendingTurn = null;
+            }
+            throw error;
         } finally {
             sending = false;
         }

@@ -336,7 +336,19 @@ export class VoiceAgentManager {
           if (!runtime.executeAction) {
             return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Native Action execution is unavailable.' };
           }
-          return projectNativeJsonValueForTransport(await runtime.executeAction(decoded.actionId, decoded.input, context.callId));
+          const result = await runtime.executeAction(decoded.actionId, decoded.input, context.callId);
+          const projected = projectNativeJsonValueForTransport(result);
+          if (result.ok) {
+            instance.history.push({
+              role: 'tool',
+              text: JSON.stringify({
+                callId: context.callId,
+                actionId: decoded.actionId,
+                result: redactTranscriptSecrets(projected),
+              }),
+            });
+          }
+          return projected;
         } finally {
           trace?.({ phase: 'native_tool_end', toolName: tool.name });
         }

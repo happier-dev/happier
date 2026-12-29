@@ -389,6 +389,14 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
     expect(result.toolResultBatches).toEqual([
       [expect.objectContaining({ t: 'sendSessionMessage', result: expect.objectContaining({ ok: true }) })],
     ]);
+    voiceAgentSessions.appendAttemptContextUpdate(VOICE_AGENT_GLOBAL_SESSION_ID, 'Queued context for the next turn.');
+    queueFinal('It was sent.');
+    await run('Did you do it?');
+    expect(wireTurns).toHaveLength(2);
+    expect(wireTurns[1]?.message).toContain('Queued context for the next turn.');
+    expect(wireTurns[1]?.message).toContain('"status":"accepted"');
+    expect(wireTurns[1]?.message.match(/"t":"sendSessionMessage"/g)).toHaveLength(1);
+    expect(targetPendingRequests()).toHaveLength(1);
   });
 
   it('executes one action when a canonical stable effect is replayed in the same stream', async () => {

@@ -151,7 +151,7 @@ describe('Broker streaming generation', () => {
 
     it.each(['invalid last', 'invalid first', 'invalid alone', 'valid batch', 'silent after send', 'stop during repair'] as const)(
         'handles a direct Voice batch through the manager and broker (%s)', async scenario => {
-            const send = { t: 'sendSessionMessage', args: { message: 'Please continue.' } };
+            const send = { t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Please continue.' } };
             const list = { t: 'listSessions', args: { limit: 2 } };
             const malformed = { t: list.t, args: { limit: 'not-a-number' } };
             const sendCall = { id: 'initial-send', action: send };
@@ -412,6 +412,66 @@ describe('Broker streaming generation', () => {
             expect(requests).toEqual(Array(3).fill({ path: fixture.path, credential }));
             expect(spawn).not.toHaveBeenCalled();
         });
+    });
+
+    it.each(fixtures.flatMap(fixture => [
+        { fixture, stop: 'before dispatch' },
+        { fixture, stop: 'after result' },
+        { fixture, stop: 'during the second continuation' },
+    ] as const))('keeps only completed tool pairs after Stop $stop ($fixture.protocol)', async ({ fixture, stop }) => {
+        const bodies: Array<{ input?: unknown[]; messages?: unknown[] }> = [];
+        const stopped = new AbortController();
+        const secondRound = stop === 'during the second continuation';
+        const secondCall = fixture.toolCall.map(frame => frame === '[DONE]' ? frame :
+            JSON.parse(JSON.stringify(frame).replaceAll('call_1', 'call_2').replaceAll('item_1', 'item_2')));
+        await withUpstream(async (req, res) => {
+            const bytes: Buffer[] = [];
+            for await (const chunk of req) bytes.push(chunk);
+            bodies.push(JSON.parse(Buffer.concat(bytes).toString()));
+            res.writeHead(200, { 'content-type': 'text/event-stream' });
+            if (bodies.length === 1) res.end([...fixture.text, ...fixture.toolCall].map(sse).join(''));
+            else if (secondRound && bodies.length === 2) res.end([...fixture.text, ...secondCall].map(sse).join(''));
+            else res.end(fixture.reply.map(sse).join(''));
+        }, async endpointUrl => {
+            const signal = new AbortController().signal;
+            const send = bindBackgroundTaskStreamingGeneration({
+                route: readProviderBrokerGenerationRouteV1(fixture.protocol)!, modelId: 'selected-model', tools: [tool],
+                request: bindBackgroundTaskBrokerRequest({ endpointUrl, credentialHeader: 'authorization', credentialValue: 'Bearer fixture' }),
+            });
+            const first = await send({ text: 'Do the first action', signal });
+            expect(first.toolCalls.map(({ id }) => id)).toEqual(['call_1']);
+            const result = { id: first.toolCalls[0].id, output: '{"ok":true}' };
+            if (secondRound) {
+                const second = await send({ toolResults: [result], followUpInstruction, signal });
+                expect(second.toolCalls.map(({ id }) => id)).toEqual(['call_2']);
+                await expect(send({
+                    toolResults: [{ id: second.toolCalls[0].id, output: '{"ok":true,"second":true}' }],
+                    signal: stopped.signal,
+                    onTextDelta: () => stopped.abort(),
+                })).rejects.toMatchObject({ name: 'AbortError' });
+            } else {
+                stopped.abort();
+                const continuation = stop === 'before dispatch'
+                    ? { text: 'An utterance interrupted before it starts' }
+                    : { toolResults: [result], followUpInstruction };
+                await expect(send({ ...continuation, signal: stopped.signal })).rejects.toMatchObject({ name: 'AbortError' });
+            }
+            await expect(send({ text: 'Did you do it?', signal })).resolves.toMatchObject({ text: 'Done.', toolCalls: [] });
+        });
+        expect(bodies).toHaveLength(secondRound ? 4 : 2);
+        const followUp = bodies.at(-1)!;
+        const messages = followUp.input ?? followUp.messages;
+        expect(messages?.at(-1)).toEqual({ role: 'user', content: 'Did you do it?' });
+        if (stop === 'before dispatch') {
+            expect(messages).toHaveLength(1);
+        } else {
+            expect(followUp).toMatchObject(fixture.toolResult);
+            expect(JSON.stringify(messages).match(/call_1/g)).toHaveLength(2);
+            if (secondRound) {
+                expect(messages).toEqual([...(bodies[2].input ?? bodies[2].messages)!, messages?.at(-1)]);
+                expect(JSON.stringify(messages).match(/call_2/g)).toHaveLength(2);
+            }
+        }
     });
 
     it.each([

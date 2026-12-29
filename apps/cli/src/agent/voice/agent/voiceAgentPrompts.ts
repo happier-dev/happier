@@ -7,9 +7,10 @@ import { listDisabledActionIdsForSurface } from '../../../settings/actionsSettin
 import type { VoiceAgentTurn, VoiceAgentStartParams } from './voiceAgentTypes';
 
 function renderConversationHistory(history: readonly VoiceAgentTurn[]): string {
+  const labels = { context: 'Context', user: 'User', assistant: 'Voice agent', tool: 'Tool result' };
   return [
     'Conversation (reference context only; do not repeat previous requests, actions, or tool effects):',
-    ...history.map((turn) => `${turn.role === 'context' ? 'Context' : turn.role === 'user' ? 'User' : 'Voice agent'}: ${turn.text}`),
+    ...history.map((turn) => `${labels[turn.role]}: ${turn.text}`),
   ].join('\n');
 }
 
@@ -161,7 +162,8 @@ export function buildVoiceAgentCommitPrompt(params: Readonly<{
   history: readonly VoiceAgentTurn[];
   maxChars?: number;
 }>): string {
-  const conversationText = params.history.length > 0 ? renderConversationHistory(params.history) : '';
+  const conversation = params.history.filter(turn => turn.role !== 'tool');
+  const conversationText = conversation.length > 0 ? renderConversationHistory(conversation) : '';
 
   return renderPromptPlanV1(buildPromptPlanV1({
     modality: 'voice',

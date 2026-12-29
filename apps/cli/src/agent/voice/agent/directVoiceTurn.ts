@@ -54,7 +54,10 @@ export function bindDirectVoiceTurn(
     }
     const sentPreparedPrompt = 'text' in turn;
     while (true) {
-      const result = await stream(turn);
+      const result = await stream(turn).catch(error => {
+        if (signal.aborted) pending = [];
+        throw error;
+      });
       const decoded = decodeVoiceAssistantActions(result.toolCalls.map(({ name, args }) => {
         if (!toolNames.has(name)) return undefined;
         return name === VOICE_ACTION_FUNCTION_NAME ? args : { t: name, args };
@@ -74,7 +77,7 @@ export function bindDirectVoiceTurn(
           error: 'This call was not run because another call in this answer was invalid. Send it again if still needed.',
         }),
       }));
-      turn = { toolResults, followUpInstruction: repairInstruction, signal, onTextDelta };
+      turn = { toolResults, followUpInstruction: repairInstruction, repair: true, signal, onTextDelta };
     }
   };
   return Object.assign(send, { imageDestination });

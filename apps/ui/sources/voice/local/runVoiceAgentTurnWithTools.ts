@@ -2,6 +2,7 @@ import { VOICE_END_ACTION_ID_V1, VOICE_WATCH_START_ACTION_ID_V1 } from '@happier
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isBrowserVoiceActionIdV1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { segmentSentencesForSynthesis } from '@happier-dev/protocol/voice/speechText';
+import { formatVoiceToolResultsFollowUp } from '@happier-dev/protocol/voice/toolResultsChannel';
 import { decodeVoiceToolInput, resolveVoiceExecutionSpec, VOICE_ACTION_EXECUTE_TOOL_NAME } from '@/voice/tools/voiceActionExecution';
 import { isVoiceSendRecipientQuestion, readActionReadoutDisposition, readSpokenActionOutcomeOwner } from '@/voice/context/spokenActionOutcome';
 import { resolveVoiceToolResultHumanSummary } from '@/voice/context/resolveVoiceToolResultHumanSummary';
@@ -34,7 +35,7 @@ import {
 import { storage } from '@/sync/domains/state/storage';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
 import type { VoiceToolResultRedactionPrefs } from '@/voice/context/redactVoiceToolResult';
-import { buildToolResultsFollowUpPrompt, projectVoiceToolResultsForFollowUp } from '@/voice/context/buildVoiceToolResultsFollowUp';
+import { buildToolResultsFollowUpPrompt, projectVoiceToolResultsForDelivery, projectVoiceToolResultsForFollowUp } from '@/voice/context/buildVoiceToolResultsFollowUp';
 import type { VoiceCurrentUiToolPort } from '@/voice/tools/currentUiContextToolPort';
 import { resolveVoiceToolExecutionFailure } from '@/voice/tools/voiceToolExecutionFailure';
 import { executeVoiceToolSequence } from '@/voice/tools/executeVoiceToolSequence';
@@ -55,6 +56,7 @@ function resolveVoiceToolResultPrivacyPrefs(): VoiceToolResultPrivacyPrefs {
 }
 
 type VoiceAgentSessionsLike = Readonly<{
+  appendAttemptContextUpdate?: (sessionId: string, update: string) => void;
   readVoiceAgentHandle?: (sessionId: string) => import('@/voice/agent/types').VoiceAgentHandle | undefined;
   commitUserTranscript?: (sessionId: string, userText: string, localId: string) => Promise<void>;
   sendTurn: (
@@ -288,6 +290,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
     return { ...await outcome, completedOrReused: true };
   };
 
+  let unsubmittedToolResults: readonly LocalVoiceAgentToolResultEntry[] = [];
   const runActionsOnce = async (
     actions: ReadonlyArray<unknown>,
     turnOrigin: SpokenActionTurnOrigin,
@@ -334,6 +337,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
         };
       }, params.signal, call => createLocalToolErrorResult(call.toolName, call.args, 'tool_cancelled'),
     );
+    unsubmittedToolResults = results;
     if (!interruptedAfterRetainedOutcome) throwIfAborted(params.signal);
     return { results, interruptedAfterRetainedOutcome };
   };
@@ -367,6 +371,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
     }
     for (let turnIndex = 0; ; turnIndex += 1) {
       throwIfAborted(params.signal);
+      unsubmittedToolResults = [];
 
       // If the App has to ask for a recipient, it also reads the earlier sends in this provider turn.
       const nativeSendResults: LocalVoiceAgentToolResultEntry[] = [];
@@ -509,6 +514,14 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
       }
     }
   } finally {
+    if (isAbortRequested(params.signal)) {
+      const completed = unsubmittedToolResults.filter(entry => readToolResultErrorCode(entry.result) !== 'tool_cancelled');
+      if (completed.length > 0) {
+        params.voiceAgentSessions.appendAttemptContextUpdate?.(params.sessionId, formatVoiceToolResultsFollowUp({
+          toolResults: projectVoiceToolResultsForDelivery(completed, resolveVoiceToolResultPrivacyPrefs()),
+        }));
+      }
+    }
     if (personTurnSeq !== undefined) finishVoiceVisualTurn(decisionLedger, personTurnSeq);
   }
 
