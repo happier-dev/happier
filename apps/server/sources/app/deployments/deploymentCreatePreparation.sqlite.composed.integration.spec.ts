@@ -55,7 +55,13 @@ import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_EFFECT_
 import { DeploymentChildRpcV1Schema, projectDeploymentChildRoutingV1, DeploymentDomainMutationResultV1Schema, deploymentDomainObservationProofPayloadV1 } from '@happier-dev/protocol';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
+import { readAdmittedExternalActionMachineInTx } from '@/app/auth/externalActionHandoffAdmission';
+import { MACHINE_OWNER_SHARE_REQUIRED } from '@happier-dev/protocol/machines/machineAccessV1';
+import type { MachineMetadataFieldPortV1 } from '@happier-dev/protocol/machines/machineMetadataFieldV1';
+import { updateMachineOwnerShareStatementV1 } from '@happier-dev/protocol/machines/machineOwnerShareStatementV1';
+import { authorizeMachineRpcRequest } from '../../../../cli/src/api/machine/machineRpcAuthorization';
 import { verifyExternalActionMachineRpcExecution, verifyExternalActionDomainExecutionRequest,
     isDeploymentNativeHttpPurpose } from '@/app/auth/externalActionExecutionAuthorization';
 import { ManagedControlAdmissionInputV1Schema, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -169,8 +175,10 @@ describe('reviewed create preparation authority', () => {
         return { mint, save, signedHeaders, reserve };
     }
 
-    function registerDeploymentClientRoutes(app: ReturnType<typeof createAuthenticatedTestApp>) {
-        registerExternalActionRoutes(app, { dispatch: async () => { throw new Error('Unexpected daemon dispatch'); } });
+    function registerDeploymentClientRoutes(app: ReturnType<typeof createAuthenticatedTestApp>,
+        dispatch: NonNullable<Parameters<typeof registerExternalActionRoutes>[1]>['dispatch']
+            = async () => { throw new Error('Unexpected daemon dispatch'); }) {
+        registerExternalActionRoutes(app, { dispatch });
         registerDeploymentRoutes(app);
         registerAccountEncryptionRoutes(app);
         artifactsRoutes(app);
@@ -187,10 +195,11 @@ describe('reviewed create preparation authority', () => {
             select: { id: true, tokenEpoch: true } }).then(({ id, tokenEpoch }) => ({ accountId: id, tokenEpoch }));
         const team = await db.team.create({ data: { name: 'Deployment team' } });
         const owner = { kind: 'team' as const, teamId: team.id };
+        const promoteRequester = project === 'existing' && requesterMode === 'encrypted';
         await db.teamMembership.createMany({ data: [
             { teamId: team.id, accountId: custodian.accountId, role: 'owner' },
             { teamId: team.id, accountId: reader.accountId, role: 'member' },
-            { teamId: team.id, accountId: requester.accountId, role: 'admin' },
+            { teamId: team.id, accountId: requester.accountId, role: promoteRequester ? 'member' : 'admin' },
         ] });
         const installation = nacl.sign.keyPair();
         const installationId = crypto.randomUUID();
@@ -202,10 +211,11 @@ describe('reviewed create preparation authority', () => {
                 .encodeStored({ host: 'Team computer' }),
             dataEncryptionKey: machineOwnerEnvelope,
             installationId, installationPublicKey: installation.publicKey, operationProtocolCapabilitiesRevision: 1,
-            operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
+            operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] },
+                ownerShareAdmission: { protocolVersions: [1] } },
         } });
         expect(await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: custodian.accountId,
-            machineId, principal: owner, level: 'admin' }))).toMatchObject({ kind: 'saved' });
+            machineId, principal: owner, level: promoteRequester ? 'view' : 'admin' }))).toMatchObject({ kind: 'saved' });
         for (const account of encryptedRequester ? [reader, encryptedRequester] : [reader]) {
             const recipient = await sealEnrolledRecipientKey(account.accountId, machineKey, 'machine');
             await db.machineKeyEnvelope.create({ data: { machineId, recipientAccountId: account.accountId,
@@ -244,17 +254,43 @@ describe('reviewed create preparation authority', () => {
             }) : { v: 1 as const, requestId, target, input: rootInput };
         };
 
+        const ownerIdentity = { homeId: serverId, accountId: custodian.accountId, machineId, installationId };
+        const manager = { kind: 'account', accountId: requester.accountId } as const;
+        let metadata: Record<string, unknown> = {};
+        let metadataVersion = 0;
+        const port: MachineMetadataFieldPortV1 = {
+            read: async () => ({ status: 'ready', metadata, metadataVersion }),
+            compareAndSwap: async input => {
+                metadata = input.metadata;
+                return { status: 'applied', metadata, metadataVersion: ++metadataVersion };
+            },
+        };
+        const share = (principal: typeof owner | typeof manager, role: 'use' | 'manage') => updateMachineOwnerShareStatementV1({
+            port, identity: ownerIdentity, contentRoot: custodian.rotatedRoot, randomBytes: nacl.randomBytes, change: { principal, role },
+        });
         await withAuthenticatedTestApp(app => {
             registerDeploymentClientRoutes(app);
             registerTeamMemberRoutes(app);
         }, async app => {
             const client = deploymentClient(app, { id: machineId, installationId, privateKey: installation.secretKey });
+            if (promoteRequester) {
+                expect(await share(owner, 'use')).toBe('applied');
+                await db.teamMembership.update({ where: { teamId_accountId: { teamId: team.id, accountId: requester.accountId } },
+                    data: { role: 'admin' } });
+                const useOnly = await client.mint(actionId, requesterToken, seal(actionId, input, encryptedRequester));
+                expect(useOnly.statusCode, useOnly.body).toBe(403);
+                expect(useOnly.json()).toMatchObject({ failureCause: { errorCode: 'machine_manage_required' } });
+                expect(await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: custodian.accountId,
+                    machineId, principal: manager, level: 'admin' }))).toMatchObject({ kind: 'saved' });
+            }
             const envelope = seal(actionId, input, encryptedRequester);
             const minted = await client.mint(actionId, requesterToken, envelope);
             const authorization = await (async () => {
                 if (encryptedRequester) {
                     expect(minted.statusCode, minted.body).toBe(200);
-                    return ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+                    const root = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+                    expect(root.binding.admittedMachineRole).toBe('manage');
+                    return root;
                 }
                 expect(minted.statusCode, minted.body).toBe(409);
                 expect(minted.json()).toMatchObject({ code: 'target_unavailable',
@@ -268,6 +304,33 @@ describe('reviewed create preparation authority', () => {
                 }, { input });
             })();
             expect(authorization.binding).toMatchObject({ accountId: requester.accountId, custodianAccountId: custodian.accountId });
+            if (promoteRequester) {
+                const { binding } = authorization;
+                const { authentication } = binding;
+                const admission = await readAdmittedExternalActionMachineInTx(db, binding, machineId, installationId);
+                if (!admission || !authentication) throw new Error('Expected the Home-admitted Account Create');
+                const { kind: _kind, accessClass: _accessClass, ...machineAdmission } = admission;
+                // Substitute the relay transport and consume the signed root issued by the real Create route.
+                const admitCreate = () => authorizeMachineRpcRequest({
+                    method: `${machineId}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`,
+                    authorization: ACTION_API_SERVER_ORIGIN,
+                    machineAdmission,
+                    params: { actionId, envelope, executionAuthorization: authorization, placement: { machineId, target },
+                        principal: { accountId: binding.accountId, authentication, authority: 'present_user' } },
+                }, {
+                    machineId, resolveInstallationId: () => installationId, resolveCustodianAccountId: async () => custodian.accountId,
+                    resolveHomeServerIdentityId: async () => serverId,
+                    verifyMachineAdmission: async () => { throw new Error('Expected authenticated Home admission'); },
+                    readOwnerShareCustody: () => ({ installed: { token: custodianToken }, read: async () => ({
+                        accountId: custodian.accountId, contentRoot: custodian.rotatedRoot,
+                        statement: metadata.ownerShareStatement, metadataVersion,
+                    }) }),
+                }, 'authenticated_home_socket');
+                expect(await admitCreate()).toMatchObject({ ok: false, errorCode: MACHINE_OWNER_SHARE_REQUIRED,
+                    admissionPredicate: 'machine_admission' });
+                expect(await share(manager, 'manage')).toBe('applied');
+                expect(await admitCreate()).toMatchObject({ ok: true });
+            }
             const url = await app.listen({ host: '127.0.0.1', port: 0 });
             await runWithServerHttpBaseUrl(url, async () => {
                 const store = (account: typeof custodian, value: string) =>

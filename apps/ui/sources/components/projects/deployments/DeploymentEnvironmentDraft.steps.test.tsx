@@ -5,6 +5,7 @@ import { DEPLOY_HOST_DOCKER_ITEM } from '@happier-dev/protocol/deployments/deplo
 import { OWN_SERVER_DEPLOYMENT_TARGET_V1 } from '@happier-dev/deployments';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import { buildDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { MACHINE_OWNER_SHARE_REQUIRED } from '@happier-dev/protocol/machines/machineAccessV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -713,18 +714,22 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
     } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
   });
 
-  it('a refused Create says so on Setup, and the dialog says nothing was created (journey-deploy revFail)', async () => {
+  it.each(['invalid_parameters', MACHINE_OWNER_SHARE_REQUIRED])('a Create refused with %s says why and leaves nothing created', async refusalCode => {
     const serverId = await homes.addHome({ name: 'Deploy refused', serverUrl: 'https://draft-steps-refused.test', accountId: 'alice',
       serverIdentityId: `srv_${'9'.repeat(32)}`, currentAccount: true });
     const account = await captureLazyActionAccountContext(serverId);
     const previous = storage.getState();
     const frames: DeploymentDraftFrame[] = [];
     const templateRef = { sourceId: 'apps', itemId: 'plausible', version: '2.1.0', ref: { kind: 'content' as const, digest: `sha256:${'b'.repeat(64)}` } };
+    let createAttempts = 0;
     try {
       homes.answer(serverId, 'GET /v1/projects/sources', { body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } } });
       await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
         actionId: 'deployments.environments.create', tokenEpoch: 0, execute: input => {
-          if (typeof input !== 'object' || input === null || !('mode' in input)) return { refused: true };
+          if (typeof input !== 'object' || input === null || !('mode' in input) || input.mode !== 'preview') {
+            createAttempts++;
+            return { refused: true };
+          }
           const { mode: _mode, name: _name, definition: _definition, firstTargetLink: _link, ...selectors } =
             DeploymentEnvironmentCreateIntentInputV1Schema.parse(input);
           return DeploymentEnvironmentCreatePreviewV1Schema.parse({ kind: 'preview', input: { ...selectors,
@@ -733,7 +738,7 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
               sources: { controllerMachineId: 'explicit', retainPreviousDeployments: 'builtin' } } } });
         },
         failure: result => typeof result === 'object' && result !== null && 'refused' in result
-          ? { errorCode: 'invalid_parameters', error: 'invalid_parameters' } : null });
+          ? { errorCode: refusalCode, error: refusalCode, effectAttempted: false } : null });
       await publishMachineInventoryForTest(account.accountLifetime.scope, [createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() })]);
       const steps = { onFrame: (frame: DeploymentDraftFrame) => { frames.push(frame); }, onExit: () => {} };
       function CatalogDraft() {
@@ -754,11 +759,15 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       expect(frame().step).toBe('configure');
       expect(frame().refused, 'the dialog says nothing was created').toBe(true);
       expect(frame().created).toBe(false);
+      expect(createAttempts).toBe(1);
       // The stop is the shared state line every Setup stop uses (R4 N5), and it never points at a review the wizard
       // does not have: its remedy names the choices on Setup itself.
       const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
       const line = screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'project-deployments.draft.refused');
       expect(line?.props.size).toBe('line');
+      if (refusalCode === MACHINE_OWNER_SHARE_REQUIRED) {
+        expect(line?.props.reason).toBe(translate('errors.machineOwnerShareRequired', { owner: null }));
+      }
       const { readDeploymentRefusalRecoveryV1 } = await import('@happier-dev/protocol/deployments/deploymentFailureRecoveryV1');
       expect(readDeploymentRefusalRecoveryV1('invalid_parameters')?.nextAction.destination).not.toBe('review');
       await screen.unmount();

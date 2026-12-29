@@ -1133,6 +1133,18 @@ export function resolveTeamAuthenticationRefusalCopy(code: unknown): string | nu
     return null;
 }
 
+export function resolveMachineShareRefusalCopy(
+    code: unknown, cause: ActionFailureCauseV1 | null | undefined,
+): Readonly<{ code: typeof MACHINE_SHARE_SYNC_PENDING | typeof MACHINE_OWNER_SHARE_REQUIRED; message: string }> | null {
+    if (code === MACHINE_SHARE_SYNC_PENDING || cause?.errorCode === MACHINE_SHARE_SYNC_PENDING) {
+        return { code: MACHINE_SHARE_SYNC_PENDING, message: t('errors.machineShareSyncPending') };
+    }
+    if (code === MACHINE_OWNER_SHARE_REQUIRED || cause?.errorCode === MACHINE_OWNER_SHARE_REQUIRED) {
+        return { code: MACHINE_OWNER_SHARE_REQUIRED, message: describeMachineOwnerShareRequired() };
+    }
+    return null;
+}
+
 /** Copy for a refusal to bring the requester's own material to a Machine. */
 export function resolveRequesterAccountMaterialCauseCopy(
     code: unknown, cause: ActionFailureCauseV1 | null | undefined, machine?: string | null,
@@ -1145,8 +1157,8 @@ export function resolveRequesterAccountMaterialCauseCopy(
     // The person's own Machine holds no key for this Account, or an older one.
     if (code === PAIRING_CONTENT_RELINK_REQUIRED && cause?.phase === OWN_MACHINE_ACCOUNT_KEYS_PHASE) return t('errors.ownMachineKeysOutdated');
     if (code === ACCOUNT_KEY_PROOF_REQUIRED) return t('errors.accountKeyProofRequired');
-    if (code === MACHINE_SHARE_SYNC_PENDING || cause?.errorCode === MACHINE_SHARE_SYNC_PENDING) return t('errors.machineShareSyncPending');
-    if (code === MACHINE_OWNER_SHARE_REQUIRED || cause?.errorCode === MACHINE_OWNER_SHARE_REQUIRED) return describeMachineOwnerShareRequired();
+    const shareRefusal = resolveMachineShareRefusalCopy(code, cause);
+    if (shareRefusal) return shareRefusal.message;
     // The recipient is waiting for the owner to share the Machine data key.
     if (code === 'recipient_key_pending' || cause?.errorCode === 'recipient_key_pending') return t('errors.machineKeyPending');
     if (!cause || 'kind' in cause) return null;

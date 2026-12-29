@@ -110,6 +110,7 @@ import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/Cor
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
 import { describeMachinePresenceLine } from '@/utils/sessions/machinePresenceLine';
 import { resolveMachinePresence } from '@/sync/domains/machines/reachability/machinePresence';
+import { resolveMachineShareRefusalCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { presentSavedSecretReferencePicker } from '@/components/ui/forms/valueRefs/presentSavedSecretReferencePicker';
 import type { SharedSavedSecretReferenceSelectionV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -2565,6 +2566,8 @@ export const DeploymentEnvironmentDraft = React.memo(
               onWaitingForChange={stepped ? onPlatformWaiting : undefined} onCreatingChange={stepped ? setPlatformCreating : undefined} renderSetup={renderSetup}
               onApproval={onApprovalRequested} onClose={props.onDiscard} />
           ) : null;
+    const hostShareRefusal = host.prepared?.ok === false
+      ? resolveMachineShareRefusalCopy(host.prepared.errorCode, host.prepared.failureCause) : null;
     const hostNeedsReview = !onPlatform && chosen !== null && !sharedMachineStops
       && ((Boolean(host.setup) && !host.prepared) || (!host.setup && host.readiness === 'unknown' && !awayMachine));
     // Setup's first deploy to a fresh Machine (lab deploy-target-step r4/r5): one calm line names the prerequisite and its
@@ -2585,17 +2588,17 @@ export const DeploymentEnvironmentDraft = React.memo(
             <AttentionBanner
               testID={host.readiness === 'needsSetup' ? 'project-deployments.draft.hostNeedsSetup' : 'project-deployments.draft.hostUnchecked'}
               tone="warning"
-              title={t(host.readiness === 'needsSetup' ? 'projects.deployments.platformLink.hostNeedsSetup'
+              title={hostShareRefusal?.message ?? t(host.readiness === 'needsSetup' ? 'projects.deployments.platformLink.hostNeedsSetup'
                 : 'projects.deployments.platformLink.hostUnchecked')}
               // Unknown readiness says what Review setup does, on which Machine (DESIGN-ACCEPT C5: status is not
               // guidance); a confirmed setup need keeps the review reassurance.
-              description={host.readiness === 'needsSetup' ? t('projects.deployments.platformLink.hostSetupBody')
+              description={hostShareRefusal ? undefined : host.readiness === 'needsSetup' ? t('projects.deployments.platformLink.hostSetupBody')
                 : resolveActionExecutionFailureMessage(host.prepared,
                     t('projects.deployments.platformLink.hostUncheckedBody', { machine: machineName(chosen.id) }),
                     { closedCodesOnly: true }) ?? undefined}
               // The Machine field above names it, so the title says "this Machine"; the way forward stays quiet beside the
               // footer's one primary (R2-D5).
-              action={{ label: t('projects.deployments.platformLink.hostReviewShort'),
+              action={hostShareRefusal ? undefined : { label: t('projects.deployments.platformLink.hostReviewShort'),
                 onPress: () => {
                   if (host.setup) void host.review();
                   else if (props.lifetime) router.pushRetainingCurrent(machinePageHref({ door: 'rail',

@@ -2,7 +2,7 @@ import { readDeploymentFailureRecoverySentencesV1, readDeploymentFailureRecovery
   type DeploymentFailureRecoveryPresentationV1, type DeploymentRecoverySentenceV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 
 import { t } from '@/text';
-import { describeSavedContentAuthorshipRefusal } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { describeSavedContentAuthorshipRefusal, resolveMachineShareRefusalCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 
 type RecoveryArgs = Parameters<typeof readDeploymentFailureRecoveryV1>;
 
@@ -17,6 +17,9 @@ export function readDeploymentRefusalRecoveryText(
   context?: { machine?: string | null },
 ): DeploymentFailureRecoveryPresentationV1 | null {
   const args: RecoveryArgs = [errorCode, details, request, cause];
+  const shareRefusal = resolveMachineShareRefusalCopy(errorCode, cause);
+  if (shareRefusal) return { requiredFact: shareRefusal.code, remedy: shareRefusal.message, remedyIsCause: true,
+    nextAction: { kind: 'navigate', destination: 'machines', label: t('targetSelection.chooseMachine') } };
   const recovery = readDeploymentRefusalRecoveryV1(...args);
   const authorship = describeSavedContentAuthorshipRefusal(errorCode, details);
   if (authorship) return { ...readDeploymentFailureRecoveryV1(...args), remedy: authorship };

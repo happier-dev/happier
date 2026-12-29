@@ -12,6 +12,7 @@ import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePre
 import { PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE } from '@/dev/testkit/fixtures/pluginProviderDaemonProjection';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { ManagedMachineActionInputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MACHINE_OWNER_SHARE_REQUIRED } from '@happier-dev/protocol/machines/machineAccessV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -228,7 +229,7 @@ it.each(['strict-reject', 'omit-field'] as const)('falls back cleanly when an ol
   } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
 });
 
-it.each(['unknown', 'unavailable', 'offline-target'] as const)('keeps unknown hosting readiness out of recipe inputs and opens the Machine setup owner (%s)', async outcome => {
+it.each(['unknown', 'unavailable', 'offline-target', 'owner-share'] as const)('keeps unknown hosting readiness out of recipe inputs and opens the Machine setup owner (%s)', async outcome => {
   const { t } = await import('@/text');
   const serverIdentityId = `srv_${(outcome === 'unknown' ? '4' : outcome === 'unavailable' ? '5' : '6').repeat(32)}`;
   const serverId = await homes.addHome({ name: 'Host unchecked', serverUrl: `https://deploy-host-${outcome}.test`,
@@ -251,7 +252,10 @@ it.each(['unknown', 'unavailable', 'offline-target'] as const)('keeps unknown ho
     await answerExternalActionAccountForHome(homes, serverId, { machineId: 'host', installationId: 'host-installation',
       actionId: 'machines.setup.plan', tokenEpoch: 0, requesterInvocation: 'none',
       failure: () => outcome === 'unavailable' ? { errorCode: 'target_unavailable', error: 'target_unavailable',
-        details: { diagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } } } : null,
+        details: { diagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } } }
+        : outcome === 'owner-share' ? { errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false,
+          failureCause: { phase: 'rpc.admission', errorClass: 'RpcError', errorCode: MACHINE_OWNER_SHARE_REQUIRED, httpStatus: 409 } }
+        : null,
       execute: raw => {
         const input = ManagedMachineActionInputSchemasV1['machines.setup.plan'].parse(raw);
         if (!('targets' in input)) throw new Error('Expected the production combined Plan request');
@@ -278,6 +282,12 @@ it.each(['unknown', 'unavailable', 'offline-target'] as const)('keeps unknown ho
       await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.draft.hostUnchecked')).not.toBeNull());
       expect(screen.findAllByType(MachineSetupRecipeInputs)).toHaveLength(0);
       expect(screen.findAllByType(SoftwareInputFields)).toHaveLength(0);
+      if (outcome === 'owner-share') {
+        expect(screen.getTextContent()).toContain(t('errors.machineOwnerShareRequired', { owner: null }));
+        expect(screen.getTextContent()).not.toContain(t('projects.deployments.platformLink.hostUnchecked'));
+        expect(screen.findByTestId('project-deployments.draft.hostSetup.prepare')).toBeNull();
+        return;
+      }
       expect(screen.findByTestId('project-deployments.draft.hostSetup.prepare')?.props.disabled).toBe(false);
       await screen.pressByTestIdAsync('project-deployments.draft.hostSetup.prepare');
       expect(retainDraftAndOpenSetup).toHaveBeenCalledWith(machinePageHref({ door: 'rail',
