@@ -1,3 +1,7 @@
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { isPidAlive, readTestProcessPid, waitForProcessExit } from '@/testkit/process/spawn';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -78,18 +82,43 @@ describe('difftastic run', () => {
         });
     });
 
-    it('releases the caller when the request is cancelled (teardown goes to the canonical process-tree owner)', async () => {
-        const child = Object.assign(new ChildProcess(), {
-            stdout: new PassThrough(),
-            stderr: new PassThrough(),
+    it('stops both processes when a registered difftastic request is cancelled', async () => {
+        const { spawn } = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+        const fixture = [
+            'const { spawn } = require("node:child_process");',
+            'const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });',
+            'console.log(String(child.pid));',
+            'setInterval(() => {}, 1000);',
+        ].join('\n');
+        let parent: ChildProcess | undefined;
+        let childPid: number | undefined;
+        spawnMock.mockImplementation((_command, _args, options) => {
+            const renderer = spawn(process.execPath, ['-e', fixture], options);
+            parent = renderer;
+            void readTestProcessPid(renderer).then(pid => { childPid = pid; }, () => {});
+            return renderer;
         });
-        spawnMock.mockReturnValue(child);
+        const rpc = new RpcHandlerManager({ scopePrefix: 'fixture', encryptionMode: 'plain', logger: vi.fn() });
+        registerDifftasticHandler(rpc, process.cwd());
         const controller = new AbortController();
+        const result = rpc.invokeLocal(RPC_METHODS.DIFFTASTIC, { args: ['a.ts', 'b.ts'] }, { signal: controller.signal });
 
-        const resultPromise = run(['a.ts', 'b.ts'], { signal: controller.signal });
-        await vi.waitFor(() => expect(spawnMock).toHaveBeenCalledOnce());
-        controller.abort();
+        try {
+            await vi.waitFor(() => {
+                expect(parent?.pid).toBeGreaterThan(0);
+                expect(childPid).toBeGreaterThan(0);
+            }, { timeout: 2_000 });
+            expect(isPidAlive(parent!.pid!)).toBe(true);
+            expect(isPidAlive(childPid!)).toBe(true);
+            controller.abort();
 
-        await expect(resultPromise).rejects.toMatchObject({ name: 'AbortError' });
-    });
+            const exits = await Promise.all([waitForProcessExit(parent!.pid!), waitForProcessExit(childPid!)]);
+            expect(exits, 'renderer and descendant stopped after RPC cancellation').toEqual([true, true]);
+            await expect(result).resolves.toMatchObject({ success: false });
+        } finally {
+            if (childPid !== undefined && isPidAlive(childPid)) process.kill(childPid, 'SIGKILL');
+            if (parent?.pid !== undefined && isPidAlive(parent.pid)) parent.kill('SIGKILL');
+            await result;
+        }
+    }, 15_000);
 });

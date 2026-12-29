@@ -43,7 +43,7 @@ export function registerDifftasticHandler(
 
         try {
             await assertFilesystemEffectCurrent(context);
-            const result = await runDifftastic(data.args, { cwd });
+            const result = await runDifftastic(data.args, { cwd, signal: context?.signal });
             await assertFilesystemEffectCurrent(context);
             return {
                 success: true,
