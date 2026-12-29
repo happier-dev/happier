@@ -23,7 +23,12 @@ import { DiscussionMessageAddressingV1Schema } from '@happier-dev/protocol/discu
 import { buildSessionInputAdmissionReceipt, isSameSessionInputAdmission, isSameSessionInputAdmissionIssuer, readCurrentSessionInputMachineTargetInTx, readRetainedSessionMachineBinding, readStoredCommittedSessionInputMachineTarget, readStoredSessionMachineBinding, resolveCommittedSessionInputMachineTargetInTx, readStoredSessionInputAdmissionReceipt, isSessionInputTargetCurrentForPublisherInTx, areCurrentSessionInputMachineTargetsInTx, SessionInputPermissionModesDisjointError } from "@/app/session/messages/sessionInputAdmission";
 import { markSessionProjectionRecipientsChanged, type SessionRecipientCursor, type SessionRecipientPublication } from "@/app/session/changeTracking/markSessionProjectionRecipientsChanged";
 import { markPendingStateChangedRecipients } from "@/app/session/pending/markPendingStateChangedRecipients";
+import type { SignedBrokerPressV1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { coerceSessionUserPromptV1 } from '@happier-dev/protocol/sessions/messages/coerceSessionUserPromptV1';
+import type { PrivateBrokerSendAdmission } from '@/app/deployments/privateBroker/privateBrokerSessionContract';
+import { admitHomeCloudBrokerSend } from '../cloud/admitHomeCloudBrokerSend';
 import type { HomeCloudRequester } from '../cloud/homeCloudRequester';
+import { readRetainedHomeCloudAction } from '../cloud/readRetainedHomeCloudAction';
 import { matchesHomeCloudPendingWorkflowInvocation, readHomeCloudPendingRequester, storeHomeCloudPendingRequester } from './homeCloudPendingRequester';
 import { pendingPublicationResult, type PendingPublicationFields } from "./pendingPublicationResult";
 import { isRetainedPendingContextForPublisherInTx, placeInputAdmissionReceipt } from './retainedPendingContext';
@@ -81,7 +86,7 @@ import { isWorkflowRunHeldByMachine, isWorkflowRunHeldForGuestInTx } from '@/app
 import { readPressedWorkflowStepRecordId } from '@/app/workflows/pressedWorkflowRunAdmission';
 import { readRunningRestrictedMachineSessionInTx } from '@/app/api/utils/apiTokenRouteAdmission';
 import type { VerifiedExternalActionExecutionRequest } from '@/app/auth/externalActionExecutionAuthorization';
-import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectActionFailureCauseV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readSessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionMessageProvenanceV1';
 import { rejectMachineReachDeniedSessionInputV1, rejectUnavailableSessionInputV1, SessionInputAdmissionReceiptV1Schema, SessionInputRequestEqualityEvidenceV1Schema, SESSION_INPUT_REQUEST_META_KEY, SESSION_INPUT_AUTHORITY_META_KEY, readSessionInputAuthority, readSessionInputRequest, requiresAuthenticatedMachineAdmissionForSessionInput, projectSettledSessionInputMeta, settleSessionInputRequest, deriveWorkflowSessionInputLocalIdV2, type SessionInputAdmissionReceiptV1, type SessionInputAdmissionResultV1, type SessionInputEnqueueResultV1, type SessionInputRequestEqualityEvidenceV1, type SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -978,6 +983,7 @@ type PendingMessageInput = {
     requestEqualityEvidenceV1?: SessionInputRequestEqualityEvidenceV1;
     diagnosticCorrelationId?: string;
     homeCloudAction?: Readonly<{ placement: HomeSessionRuntimePlacement; requestId: HomeCloudRequester['requestId'];
+        brokerJob?: HomeCloudRequester['brokerJob']; brokerSendAdmission?: HomeCloudRequester['brokerSendAdmission'];
         workflowInvocation?: HomeCloudRequester['workflowInvocation']; bindPicturesInTx?(tx: Tx): Promise<boolean> }>;
 } & (
     | Readonly<{ ciphertext: string; content?: never }>
@@ -2331,6 +2337,8 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     accountId: actorUserId,
                     requestId: params.homeCloudAction?.requestId ?? randomUUID(),
                     workflowInvocation: params.homeCloudAction?.workflowInvocation,
+                    brokerJob: params.homeCloudAction?.brokerJob,
+                    brokerSendAdmission: params.homeCloudAction?.brokerSendAdmission,
                     authentication: admission.authentication,
                     sessionActionOrigin: admission.sessionActionOrigin,
                 })
@@ -3765,6 +3773,7 @@ export async function settlePendingInputAdmission(params: Readonly<{
 }
 
 export type UpdatePendingMessageResult =
+    | { ok: false; error: 'broker-admission-refused'; failure: ActionExecuteFailure }
     | { ok: true; localId: string; pendingVersion: number; pendingCount: number; pendingBlockedCount: number; recipientCursors: RecipientCursor[]; meaningfulActivityAt?: Date }
     | { ok: false; error: PendingSessionAccessError | "forbidden" | "invalid-params" | "not-found" | "local-id-conflict" | "pending-mutation-conflict" | "delivery-settlement-conflict" | "internal"; code?: EncryptionPolicyRejectionCode | SessionInputPermissionModesDisjointError["code"] | "session_access_forbidden" };
 
@@ -4087,7 +4096,13 @@ export async function updatePendingRequestedAction(params: Readonly<{
     }
 }
 
+const pendingBrokerSignerUnavailable = {
+    ok: false, error: 'broker-admission-refused',
+    failure: { ok: false, errorCode: 'broker_signer_unavailable', error: 'broker_signer_unavailable' },
+} as const;
+
 export async function updatePendingMessage(params: {
+    brokerPress?: SignedBrokerPressV1;
     usageTimingV1?: UsageTimingBoundsV1 | null;
     actorUserId: string;
     sessionId: string;
@@ -4168,6 +4183,27 @@ export async function updatePendingMessage(params: {
         capability: "submitAgentInput",
     });
     if (accessDecision.status !== "allowed") return projectPendingInputAccessFailure(accessDecision.status);
+
+    let brokerSendAdmission: PrivateBrokerSendAdmission | undefined;
+    if (params.brokerPress) {
+        const message = content.t === 'plain' ? coerceSessionUserPromptV1(content.v)?.text : undefined;
+        if (!message?.trim() || requestsReplacement || targetExecutionRunId !== null) {
+            return { ok: false, error: 'invalid-params' };
+        }
+        const requester: HomeCloudRequester = {
+            accountId: actorUserId, requestId: randomUUID(), authentication: params.authentication,
+            brokerJob: { press: params.brokerPress, input: { sessionId, localId, message } },
+        };
+        const target = await readRetainedHomeCloudAction({
+            sessionId, requester, operation: { kind: 'send', readOwnerMetadata: true },
+        });
+        if (target.kind !== 'queue') return pendingBrokerSignerUnavailable;
+        const startOperationId = target.sendMetadata?.runtime?.cloudBrokerStartOperationId;
+        if (!startOperationId) return pendingBrokerSignerUnavailable;
+        const result = await admitHomeCloudBrokerSend({ requester, placement: target.placement, startOperationId });
+        if (!result.ok) return { ok: false, error: 'broker-admission-refused', failure: result };
+        brokerSendAdmission = result.result;
+    }
 
     try {
         return await inTx(async (tx) => pendingPublicationResult<UpdatePendingMessageResult>(async () => {
@@ -4290,6 +4326,11 @@ export async function updatePendingMessage(params: {
                 sentByEmbedVisitor: params.authentication.sentByEmbedVisitor });
             // A picture stays with the requester and occurrence that admitted its bytes.
             const cloudRequester = readHomeCloudPendingRequester(existing.requesterBootstrap);
+            if ((brokerSendAdmission && !cloudRequester)
+                || (cloudRequester?.brokerJob && !cloudRequester.brokerSendAdmission)
+                || (cloudRequester?.brokerSendAdmission && !brokerSendAdmission)) {
+                return pendingBrokerSignerUnavailable;
+            }
             const retainedMeta = cloudRequester ? readPlainMessageMeta(existing.content) : undefined;
             const pictureRefs = retainedMeta?.[HOME_PICTURE_UPLOAD_IDS_META_KEY];
             if (pictureRefs !== undefined && (cloudRequester?.accountId !== actorUserId
@@ -4328,6 +4369,7 @@ export async function updatePendingMessage(params: {
                     inputAdmissionReceipt,
                     ...(cloudRequester ? { requesterBootstrap: storeHomeCloudPendingRequester({
                         accountId: actorUserId, requestId: cloudRequester.requestId, authentication: params.authentication,
+                        brokerSendAdmission,
                     }) } : {}),
                     ...(replacementLocalId
                         ? {

@@ -233,3 +233,13 @@ export function redactSessionMessageContentSecrets(message: unknown, mask: Trans
         : redactUnknownBody(content, mask);
     return projected === content ? message : { ...message, content: projected };
 }
+
+/** Provider observations can place credential text in dynamic payload keys as well as values. */
+export function redactProviderObservation(value: unknown, mask: TranscriptTextMask): unknown {
+    if (typeof value === 'string') return mask(value);
+    if (Array.isArray(value)) return value.map(item => redactProviderObservation(item, mask));
+    if (value !== null && typeof value === 'object') {
+        return Object.fromEntries(Object.entries(value).map(([key, item]) => [mask(key), redactProviderObservation(item, mask)]));
+    }
+    return value;
+}

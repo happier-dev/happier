@@ -17,25 +17,17 @@ import {
     type Layout1SessionCreateRequest,
 } from '@/app/session/create/prepareLayout1SessionCreate';
 
-/** Adapt admitted Home Start to the ordinary Layout 1 Session birth and tag-rejoin owner. */
-export async function createHomeCloudSessionBirth(params: Readonly<{
-    homeId: string;
-    authentication: SessionAccessAuthentication;
-    input: SessionSpawnNewHomeActionInputV2;
-    descriptor: RuntimeDescriptorV1;
-    providerSessionId?: string;
-    accountSettings?: Readonly<Record<string, unknown>>;
-    birth: Pick<Layout1SessionCreateRequest, 'accountId' | 'tag' | 'storagePolicy' | 'defaultAccountMode'
-        | 'accountEncryptionMode' | 'originKind' | 'originSessionId' | 'workDepth'>;
-}>): Promise<Layout1SessionCreateOutcome> {
-    const { input, descriptor, providerSessionId, accountSettings } = params;
+export function buildHomeCloudLaunchMetadata(
+    input: SessionSpawnNewHomeActionInputV2, descriptor: RuntimeDescriptorV1,
+    providerSessionId?: string, accountSettings?: Readonly<Record<string, unknown>>,
+) {
     const { configuration } = input;
     const requestedPermissionMode = input.permissionMode ?? configuration?.permissionIntent.value ?? undefined;
     const model = configuration?.model;
     const overrides = Object.fromEntries(Object.entries(configuration?.options ?? {}).map(([id, entry]) => [id, {
         value: entry.value, updatedAt: entry.updatedAtMs,
     }]));
-    const metadata = buildCommittedLaunchMetadata({
+    return buildCommittedLaunchMetadata({
         options: {
             directoryKind: input.directory.kind,
             runtimeDescriptorV1: descriptor,
@@ -65,6 +57,26 @@ export async function createHomeCloudSessionBirth(params: Readonly<{
         agentModeUpdatedAt: configuration?.mode.updatedAtMs,
         accountSettings,
     });
+}
+
+/** Adapt admitted Home Start to the ordinary Layout 1 Session birth and tag-rejoin owner. */
+export async function createHomeCloudSessionBirth(params: Readonly<{
+    homeId: string;
+    authentication: SessionAccessAuthentication;
+    input: SessionSpawnNewHomeActionInputV2;
+    descriptor: RuntimeDescriptorV1;
+    providerSessionId?: string;
+    accountSettings?: Readonly<Record<string, unknown>>;
+    preparedSessionId?: string;
+    brokerStartOperationId?: string;
+    birth: Pick<Layout1SessionCreateRequest, 'accountId' | 'tag' | 'storagePolicy' | 'defaultAccountMode'
+        | 'accountEncryptionMode' | 'originKind' | 'originSessionId' | 'workDepth'>;
+}>): Promise<Layout1SessionCreateOutcome> {
+    const { input, descriptor, providerSessionId, accountSettings } = params;
+    const metadata = {
+        ...buildHomeCloudLaunchMetadata(input, descriptor, providerSessionId, accountSettings),
+        ...(params.brokerStartOperationId ? { cloudBrokerStartOperationId: params.brokerStartOperationId } : {}),
+    };
     const ownerMetadata = createSessionOwnerMetadataV1({ metadata });
     if (!ownerMetadata.ok) return { kind: 'rejected', rejection: { reason: 'invalid-params' } };
     const preparation = prepareLayout1SessionCreate({
@@ -75,7 +87,7 @@ export async function createHomeCloudSessionBirth(params: Readonly<{
         dataEncryptionKey: null,
         requestedEncryptionMode: 'plain',
         requestedStorageState: undefined,
-        preparedFinalSessionId: input.initialTriggers?.preparedFinalSessionId,
+        preparedFinalSessionId: params.preparedSessionId ?? input.initialTriggers?.preparedFinalSessionId,
         initialTriggers: input.initialTriggers?.definitions,
         organizationPlacement: input.organizationPlacement && {
             folderId: input.organizationPlacement.sectionId, tagIds: input.organizationPlacement.tagIds,

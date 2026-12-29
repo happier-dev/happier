@@ -31,10 +31,10 @@ export function connectedAccountBrokerFailure(code: string): never {
     throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code });
 }
 
-export function bindUiBrokerAccount(account: LazyActionAccountContext, signal?: AbortSignal,
+export function bindUiBrokerAccountCustody(account: LazyActionAccountContext, signal?: AbortSignal,
     pin: AppConfig['happierCloudBrokerPin'] = loadAppConfig().happierCloudBrokerPin) {
-    if (!pin || !('proofLifetimeMs' in pin) || account.serverIdentityId !== pin.homeId
-        || new URL(account.endpointUrl).origin !== pin.homeOrigin) return null;
+    if (!pin || account.serverIdentityId !== pin.homeId
+        || new URL(account.endpointUrl).origin !== new URL(pin.homeOrigin).origin) return null;
     const { homeId } = pin;
     const persistence = createUiConnectedAccountCredentialPersistence(account, signal);
     const authority = async () => ({
@@ -58,6 +58,13 @@ export function bindUiBrokerAccount(account: LazyActionAccountContext, signal?: 
             return answer;
         });
     return { pin, authority, post, persistence };
+}
+
+export function bindUiBrokerAccount(account: LazyActionAccountContext, signal?: AbortSignal,
+    pin: AppConfig['happierCloudBrokerPin'] = loadAppConfig().happierCloudBrokerPin) {
+    const bound = bindUiBrokerAccountCustody(account, signal, pin);
+    if (!bound || !('proofLifetimeMs' in bound.pin)) return null;
+    return { ...bound, pin: bound.pin };
 }
 
 /** An installed pin identifies its Home even when the current request cannot bind to it. */

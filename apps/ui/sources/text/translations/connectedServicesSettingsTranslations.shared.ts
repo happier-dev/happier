@@ -59,6 +59,7 @@ export const en = {
     cloudWithoutComputer: ({ home }: { home: string }) => `Start from ${home} without a computer`,
     homeCloudConsentEncryptedTitle: ({ vendor }: { vendor: string }) => `Allow ${vendor} cloud Sessions without end-to-end encryption?`,
     homeCloudConsentEncryptedDisclosure: ({ home, account, vendor }: { home: string; account: string; vendor: string }) => `${home} can then read these Sessions and your key (${account}), and use it for workflows it runs for you. ${vendor} can read what you send. Started from your own computer, they stay encrypted on your Home. To take this back, withdraw it in the account’s settings and replace the key at ${vendor}.`,
+    homeCloudConsentBrokerDisclosure: ({ home, vendor }: { home: string; vendor: string }) => `${home} can read these Sessions, including your draft and replies. ${vendor} can read what you send. Sessions started from your own computer stay encrypted on your Home. You can withdraw this permission in the connected account’s settings.`,
     homeCloudConsentEncryptedGranted: ({ home, vendor }: { home: string; vendor: string }) => `${home} can use this Connected Account to run Cloud Sessions and workflows. To make the old key unusable, replace it at ${vendor}.`,
     homeCloudConsentAllowAgain: ({ home }: { home: string }) => `Cloud Sessions and workflows need your Allow again to use the changed sign-in. ${home} can then read it.`,
     homeCloudConsentAllow: "Allow",

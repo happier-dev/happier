@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+
 import { createNativeAgentSessionPublications } from '@happier-dev/agent-session-host/nativeAgentSessionPublications';
 import type { PluginInvocationLogSink } from '@happier-dev/agent-session-host/pluginLogger';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -13,6 +15,7 @@ import { createHomeCloudInvocationServices, type HomeCloudStopObservation } from
 import { bindHomeCloudMetadataPublication, type readAdmittedHomeCloudOwnerMetadata } from './homeCloudOwnerMetadata';
 import { createHomeCloudPublication } from './homeCloudPublication';
 import type { HomeCloudRequester } from './homeCloudRequester';
+import { openHomeBrokerCloudRuntime } from './openHomeBrokerCloudRuntime';
 import { openHomeCloudNativeSession } from './openHomeCloudNativeSession';
 import type { prepareAdmittedHomeCloudRuntime } from './prepareAdmittedHomeCloudRuntime';
 import { projectHomeCloudOpenConfiguration } from './projectHomeCloudOpenConfiguration';
@@ -35,12 +38,14 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
     logSink: PluginInvocationLogSink;
     classifyTurnFailure: PublicationOptions['classifyTurnFailure'];
     poolTransport?: PublicationOptions['poolTransport'];
-    onRuntimeEnded(): void;
+    onRuntimeEnded(recoverReply?: true): void;
     reportCleanupFailure(error: unknown): void;
 }>) {
     const { authority, prepared, metadata, signal } = params;
     const { agent, descriptor, connectedAccounts } = prepared;
     let credentialSelection = prepared.credentialSelection;
+    const { brokerStartOperationId } = prepared;
+    const brokerRequester = brokerStartOperationId ? new AsyncLocalStorage<HomeCloudRequester>() : undefined;
     const { localId, identity } = agent;
     const contribution = { pluginId: identity.pluginId, localId };
     const occurrenceId = authority.sessionId + ':' + authority.publisherGeneration.toString();
@@ -53,13 +58,16 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
     });
     const runAdmittedEffect = <T>(requester: HomeCloudRequester, effectSignal: AbortSignal,
         effect: () => T | Promise<T>, stop?: HomeCloudStopObservation,
-        readVerifiedImage?: AgentSessionInputFilesService['readVerifiedImage']): Promise<T> =>
-        invocationServices.run(createAdmittedHomeCloudInvocation({
+        readVerifiedImage?: AgentSessionInputFilesService['readVerifiedImage']): Promise<T> => {
+        if (brokerRequester) return brokerRequester.run(requester, async () => await effect());
+        if (!credentialSelection) throw new Error('Expected admitted Home Cloud credential');
+        return invocationServices.run(createAdmittedHomeCloudInvocation({
             agent, publisher: authority, credentialSelection, requester, occurrenceId,
-            onCredentialRenewed: (pin) => { credentialSelection = { ...credentialSelection, ...pin }; },
+            onCredentialRenewed: (pin) => { if (credentialSelection) credentialSelection = { ...credentialSelection, ...pin }; },
             signal: AbortSignal.any([signal, effectSignal]),
             logger: invocationServices.services.logger,
         }), effect, stop, readVerifiedImage);
+    };
     const metadataPublication = bindHomeCloudMetadataPublication({
         publisher: authority, agentId: identity.agentId, reportPublicationFailure: params.reportCleanupFailure,
     });
@@ -72,8 +80,8 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
         reopensRetainedSession: prepared.providerSessionId !== undefined,
         provider: identity.agentId,
         signal,
-        protectProviderContent: invocationServices.protectProviderContent,
-        readAdmittedRequester: invocationServices.readAdmittedRequester,
+        protectProviderContent: brokerStartOperationId ? value => value : invocationServices.protectProviderContent,
+        readAdmittedRequester: brokerRequester ? () => brokerRequester.getStore() : invocationServices.readAdmittedRequester,
         poolTransport: params.poolTransport,
         classifyTurnFailure: params.classifyTurnFailure,
         onRuntimeEnded: params.onRuntimeEnded,
@@ -107,6 +115,11 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
             openStarted = true;
             const opened = await openHomeCloudNativeSession({
                 agent, request, signal, openSignal: params.openSignal, invocationServices,
+                ...(brokerStartOperationId ? { openRuntime: () => openHomeBrokerCloudRuntime({
+                    sessionId: authority.sessionId, startOperationId: brokerStartOperationId, signal,
+                    starting: prepared.startingOnBroker,
+                    readRequester: () => brokerRequester?.getStore(),
+                }) } : {}),
                 publications,
                 features: params.features,
                 operations: {
@@ -165,6 +178,7 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
             return {
                 runtime: openedRuntime, publication: openedPublication, publications, runAdmittedEffect,
                 explicitTurnCancellationSupported, stopTargetsRun,
+                canObserveStopDispatch: !brokerStartOperationId,
                 recordStopHold: metadataPublication.recordStopHold,
                 publishTurnProgress: metadataPublication.publishTurnProgressBestEffort,
                 /** Reads a turn on that an ended process started, with the rights of the person who opened this for it. */

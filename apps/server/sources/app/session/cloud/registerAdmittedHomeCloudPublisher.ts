@@ -22,7 +22,11 @@ export type OpenHomeCloudPublisher = (params: Pick<RegisteredOpenInput, 'prepare
         expectedPublisherGeneration: bigint;
         metadata?: Awaited<ReturnType<typeof readAdmittedHomeCloudOwnerMetadata>>;
         /** The retained vendor turn this requester is admitted to take up. */
-        runningTurn?: Readonly<{ turnId: string; agentTurnId: string }>;
+        runningTurn?: Readonly<{
+            turnId: string; agentTurnId: string;
+            /** Opened by a Stop, which also closes it. What waits stays where it is until somebody resumes the Session. */
+            onlyToStop?: true;
+        }>;
     }>) => Promise<void>;
 
 /** Adopt the registered generation before the admitted Open reaches the vendor. */
@@ -81,7 +85,24 @@ export async function registerAdmittedHomeCloudPublisher(params: Omit<Parameters
             });
             return closing;
         }
-        let turnToTakeUp = runningTurn;
+        // A recovered Broker turn reaches this publisher through the observation stream.
+        // Stop shares that observation before asking the native runtime to cancel its turn.
+        const retainedTurnReady = runningTurn && open.prepared.brokerStartOperationId
+            ? Promise.withResolvers<void>() : undefined;
+        if (retainedTurnReady) {
+            const unsubscribe = opened.runtime.subscribeRuntimeEvents(event => {
+                if (event.kind === 'runtime-ended'
+                    || (event.kind === 'turn-start' && event.turnId === runningTurn?.turnId)) retainedTurnReady.resolve();
+            });
+            signal.addEventListener('abort', retainedTurnReady.resolve, { once: true });
+            if (signal.aborted) retainedTurnReady.resolve();
+            void retainedTurnReady.promise.then(() => {
+                unsubscribe();
+                signal.removeEventListener('abort', retainedTurnReady.resolve);
+            });
+        }
+        // Only the turn itself goes to the runtime; `onlyToStop` stays in this Home.
+        let turnToTakeUp = runningTurn && { turnId: runningTurn.turnId, agentTurnId: runningTurn.agentTurnId };
         let pendingWake = false;
         let drainingPending = false;
         function wakePending() {
@@ -96,8 +117,8 @@ export async function registerAdmittedHomeCloudPublisher(params: Omit<Parameters
                     turnToTakeUp = undefined;
                     if (takesUp) await opened.takeUpTurn(takesUp).catch(error => {
                         if (!signal.aborted) reportCleanupFailure(error);
-                    });
-                    while (pendingWake && !closing && !signal.aborted) {
+                    }).finally(() => retainedTurnReady?.resolve());
+                    while (pendingWake && !runningTurn?.onlyToStop && !closing && !signal.aborted) {
                         pendingWake = false;
                         await drainHomeCloudPendingInputs({
                             publisher, signal,
@@ -121,7 +142,7 @@ export async function registerAdmittedHomeCloudPublisher(params: Omit<Parameters
         }
         // Open reconciles accepted input even when its wake happened while stopped.
         wakePending();
-        return { authority, opened, signal, close, wakePending };
+        return { authority, opened, signal, close, wakePending, retainedTurnReady: retainedTurnReady?.promise };
     } catch (error) {
         lifetime.abort();
         if (authority) await presence.closeHomePublisher(authority, requester.requestId).catch(reportCleanupFailure);

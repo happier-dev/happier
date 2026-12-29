@@ -77,7 +77,7 @@ import { readMcpServerCatalogRowInTx, mutateMcpServerCatalogRowInTx } from '@/ap
 import { readConfiguredAgentCatalogRowInTx, mutateConfiguredAgentCatalogRowInTx, transferConfiguredAgentCatalogSourceInTx } from '@/app/account/agents/configuredAgentRows';
 import { readProviderConnectionsRowInTx, mutateProviderConnectionsRowInTx } from '@/app/account/providers/connectionRows';
 import { readConnectedAccountCatalogRowInTx, mutateConnectedAccountCatalogRowInTx } from '@/app/account/connectedAccounts/configurationRows';
-import { isQualifiedConnectedAccountKeyUnchangedSinceInTx, listQualifiedConnectedAccountCredentialSavedSecretResourceIdsInTx, listQualifiedConnectedAccountRefsHoldingSavedSecretInTx, mutateQualifiedConnectedServiceCredentialInTx, readQualifiedConnectedAccountSourceIdentityInTx } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
+import { isQualifiedConnectedAccountKeyUnchangedSinceInTx, listQualifiedConnectedAccountCredentialSavedSecretResourceIdsInTx, listQualifiedConnectedAccountRefsHoldingSavedSecretInTx, mutateQualifiedConnectedServiceCredentialInTx, readQualifiedConnectedAccountCredentialCustodyInTx, readQualifiedConnectedAccountSourceIdentityInTx } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { recordConnectedServiceAccountProfileChange } from '@/app/api/routes/connect/connectedServicesAccountProfileChange';
 import type { SharedSavedSecretPromoteInputV1 as SharedSavedSecretPromoteWireInputV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { AccountEncryptionMigrateSavedSecretResourcesDirectiveV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
@@ -1143,13 +1143,13 @@ export async function listHostedCredentialResourcesInTx(tx: Tx, input: Extract<S
 }>) {
     if (input.purpose === 'cloud_session') {
         const lookup = { ownerAccountId: input.requesterAccountId, ref: input.ref };
-        const { selections, ambiguous, selection } = await readOwnedHomeCloudCredentialOptionsInTx(tx, lookup);
-        const ready = selection && await isHomeCloudCredentialCopyCurrentInTx(tx, lookup, selection.copyRevision);
+        const { selections, cloudSelection } = await readOwnedHomeCloudCredentialConsentInTx(tx, lookup,
+            input.brokerCredentialRevision === undefined ? undefined : { credentialRevision: input.brokerCredentialRevision });
         return {
             resources: selections.map(({ resourceId, revision, displayName }) => ({
                 resourceId, revision, displayName, source: 'qualified_connected_account' as const,
             })),
-            ...(ambiguous ? { cloudSelection: 'ambiguous' as const } : ready ? { cloudSelection: 'ready' as const } : {}),
+            ...(cloudSelection ? { cloudSelection } : {}),
         };
     }
     const candidates = await tx.savedSecretResource.findMany({
@@ -1264,8 +1264,8 @@ export async function withdrawHomeCloudCredentialCopiesInTx(tx: Tx, input: Reado
     ownerAccountId: string;
     ref?: QualifiedConnectedAccountRef;
     heldSecretResourceId?: string;
-    /** The connection itself is gone: its Allow ends on a plain Account too, where no key copy exists. */
-    connectionRemoved?: true;
+    /** A removed connection or replaced Broker credential may have consent without a Home key copy. */
+    includeConsentWithoutCopy?: boolean;
 }>): Promise<void> {
     const rows = await tx.savedSecretResource.findMany({
         where: {
@@ -1278,7 +1278,7 @@ export async function withdrawHomeCloudCredentialCopiesInTx(tx: Tx, input: Reado
         const content = readStoredContent(row.id, row.storedContent);
         const ref = readHomeCloudConsentRef(content);
         if (!ref || (input.ref && !sameQualifiedConnectedAccountRef(input.ref, ref))) return [];
-        if (!input.connectionRemoved && !readHomeCloudCredentialCopy(content)) return [];
+        if (!input.includeConsentWithoutCopy && !readHomeCloudCredentialCopy(content)) return [];
         const withdrawn = removeHomeCloudCredentialConsent(content);
         return withdrawn ? [{ row, ref, withdrawn }] : [];
     });
@@ -1357,6 +1357,29 @@ async function readOwnedHomeCloudCredentialOptionsInTx(tx: Tx, input: OwnedHomeC
     const [first, duplicate] = selections;
     const ambiguous = duplicate !== undefined;
     return { selections, ambiguous, selection: ambiguous ? null : first ?? null };
+}
+
+/** Broker custody is carried by the exact entry snapshot the App opened for signing. */
+async function readOwnedHomeCloudCredentialConsentInTx(tx: Tx, input: OwnedHomeCloudCredentialLookup,
+    broker?: Readonly<{ credentialRevision?: string }>) {
+    if (broker) {
+        const custody = await readQualifiedConnectedAccountCredentialCustodyInTx(tx, { accountId: input.ownerAccountId, ref: input.ref });
+        if (custody?.secretLocation !== 'broker'
+            || (broker.credentialRevision !== undefined && custody.credentialRevision !== broker.credentialRevision)) {
+            return { selections: [], cloudSelection: undefined };
+        }
+    }
+    const { selections, ambiguous, selection } = await readOwnedHomeCloudCredentialOptionsInTx(tx, input);
+    if (ambiguous) return { selections, cloudSelection: 'ambiguous' as const };
+    if (selection && (broker || await isHomeCloudCredentialCopyCurrentInTx(tx, input, selection.copyRevision))) {
+        return { selections, cloudSelection: 'ready' as const };
+    }
+    return { selections, cloudSelection: undefined };
+}
+
+/** A Broker continuation uses the same owned Allow as the App. Broker admission verifies the retained entry itself. */
+export async function readOwnedHomeCloudBrokerCredentialConsentInTx(tx: Tx, input: OwnedHomeCloudCredentialLookup): Promise<boolean> {
+    return (await readOwnedHomeCloudCredentialConsentInTx(tx, input, {})).cloudSelection === 'ready';
 }
 
 export async function readOwnedHomeCloudCredentialSelectionInTx(tx: Tx, input: OwnedHomeCloudCredentialLookup & Readonly<{
@@ -2398,7 +2421,14 @@ async function admitHostedWorkerConsentWriteInTx(tx: Tx, input: Readonly<{
         if (input.homeCloudCredentialConsentByOwner !== true) return 'forbidden';
     }
     if (copy && (input.ownerMode !== 'e2ee' || input.hasOtherAudience)) return 'account_mode_mismatch';
-    if (ref && input.ownerMode === 'e2ee' && !copy) return 'account_mode_mismatch';
+    if (ref && input.ownerMode === 'e2ee' && !copy) {
+        if (input.hasOtherAudience) return 'account_mode_mismatch';
+        if (!previousRef || !sameQualifiedConnectedAccountRef(previousRef, ref)) {
+            const custody = await readQualifiedConnectedAccountCredentialCustodyInTx(tx, { accountId: input.accountId, ref });
+            if (custody?.secretLocation !== 'broker') return 'account_mode_mismatch';
+            if (input.homeCloudCredentialConsentByOwner !== true) return 'forbidden';
+        }
+    }
     if (newCopy) {
         if (!ref || input.homeCloudCredentialConsentByOwner !== true) return 'forbidden';
         const revision = await readHomeCloudCredentialCopyBasisInTx(tx, { ownerAccountId: input.accountId, ref });

@@ -1342,10 +1342,26 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         );
         return pendingTurnIds.size === 1 ? [...pendingTurnIds][0]! : null;
     };
+    const waitForTurnStart = async (turnId: string, completion: NativeTurnCompletion): Promise<void> => {
+        await new Promise<void>(resolve => {
+            const waiter = { resolve: () => finish(), reject: () => finish(), cancelDeadline: null };
+            const listener = (event: AgentSessionRuntimeEvent) => {
+                if (event.kind === 'turn-start' && event.turnId === turnId) finish();
+            };
+            const finish = () => {
+                listeners.delete(listener);
+                completion.waiters.delete(waiter);
+                resolve();
+            };
+            listeners.add(listener);
+            completion.waiters.add(waiter);
+        });
+    };
     const requestTurnCancellation = async (
         turnId: string,
         reason: NativeTurnCancelReason,
         started: boolean,
+        waitForStart = false,
     ): Promise<void | 'runtime_reports_outcome'> => {
         if (controls.cancellation.declared === false) return;
         const result = await controls.cancellation.cancel({
@@ -1363,6 +1379,13 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 if (invariant.read().activeTurnId === turnId) {
                     return requestTurnCancellation(turnId, reason, true);
                 } else if (turnCompletion && !turnCompletion.settled && readPendingNewTurnId() === turnId) {
+                    if (waitForStart) {
+                        await waitForTurnStart(turnId, turnCompletion);
+                        if (invariant.read().activeTurnId === turnId) return requestTurnCancellation(turnId, reason, true);
+                        // The input may already be with the vendor, so this Stop can't count as done.
+                        if (disposeStarted || invariant.read().runtimeEnded) throw createNativeAgentRuntimeEndedError(runtimeEndedIssue);
+                        return;
+                    }
                     turnCompletion.cancelRequested = { turnId, reason };
                 }
                 return;
@@ -1946,7 +1969,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             : cloudTranscript ? cloudTranscript.observe : async () => ({ status: 'unsupported', code: 'unsupported_operation' });
     async function cancelTurn(
         reason: NativeTurnCancelReason, expectedTurnId?: string, onRequest?: () => boolean,
-        options?: Parameters<NativeSessionOperations['cancelTurnById']>[2],
+        options?: Parameters<NativeSessionOperations['cancelTurnById']>[2] & Parameters<NativeSessionOperations['cancelTurn']>[1],
     ): Promise<Awaited<ReturnType<NativeSessionOperations['cancelTurnById']>> | 'runtime_reports_outcome'> {
         if (disposeStarted || invariant.read().runtimeEnded) return false;
         ensureSubscription();
@@ -2000,7 +2023,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             settleUnstartedTurn();
             return 'requested';
         }
-        return await requestTurnCancellation(turnId, reason, startedTurnId === turnId) ?? 'requested';
+        return await requestTurnCancellation(turnId, reason, startedTurnId === turnId, options?.waitForStart) ?? 'requested';
     }
 
     const operations: NativeSessionOperations = Object.freeze({
@@ -2756,8 +2779,8 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         },
         ...(controls.cancellation.declared === false && controls.cancellation.explicitCancellationUnsupported
             ? { explicitTurnCancellationSupported: false } : {}),
-        async cancelTurn(reason = 'user') {
-            if (await cancelTurn(reason) === 'runtime_reports_outcome') return 'runtime_reports_outcome';
+        async cancelTurn(reason = 'user', options) {
+            if (await cancelTurn(reason, undefined, undefined, options) === 'runtime_reports_outcome') return 'runtime_reports_outcome';
         },
         async cancelTurnById(turnId, onRequest, options) {
             const result = await cancelTurn('user', turnId, onRequest, options);

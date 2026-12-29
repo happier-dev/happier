@@ -1,6 +1,7 @@
 import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import { SessionPendingWithdrawReasonV1Schema } from "@happier-dev/protocol/sessions/control/pendingWithdrawV1";
 import { PENDING_DELIVERY_HIDDEN_DISCARDED_REASONS_V1, PendingDeliveryFailureCauseV1Schema } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
+import { SignedBrokerPressV1Schema } from '@happier-dev/protocol/broker/brokerJobV1';
 import { TEAM_PRINCIPAL_ROLES_V1 } from '@happier-dev/protocol/teams';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { z } from "zod/mini";
@@ -959,6 +960,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                     }),
                     mutationBody({
                         content: executionRunTarget ? StrictSessionStoredMessageContentEnvelopeSchema : SessionStoredMessageContentSchema,
+                        ...(!executionRunTarget ? { brokerPress: z.optional(SignedBrokerPressV1Schema) } : {}),
                         usageTimingV1: UsageWriteTimingBoundsV1Schema,
                         replacementLocalId: z.optional(PendingLocalIdSchema),
                         replacementMutationFingerprint: z.optional(PendingMessageMutationFingerprintV1Schema),
@@ -1002,8 +1004,10 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
             const usageTimingV1 = body && typeof body === 'object' && 'usageTimingV1' in body
                 ? UsageWriteTimingBoundsV1Schema.parse(body.usageTimingV1) : undefined;
 
+            const brokerPress = body && typeof body === 'object' && 'brokerPress' in body
+                ? SignedBrokerPressV1Schema.parse(body.brokerPress) : undefined;
             const res = await (content
-                ? updatePendingMessage({ actorUserId: request.userId, authentication: readSessionAccessAuthenticationFromRequest(request), sessionId, ...(request.params.runId ? { targetExecutionRunId: request.params.runId } : {}), localId, content, usageTimingV1, replacementLocalId, replacementMutationFingerprint, messageRole })
+                ? updatePendingMessage({ actorUserId: request.userId, authentication: readSessionAccessAuthenticationFromRequest(request), sessionId, ...(request.params.runId ? { targetExecutionRunId: request.params.runId } : {}), localId, content, usageTimingV1, replacementLocalId, replacementMutationFingerprint, messageRole, brokerPress })
                 : updatePendingMessage({ actorUserId: request.userId, authentication: readSessionAccessAuthenticationFromRequest(request), sessionId, ...(request.params.runId ? { targetExecutionRunId: request.params.runId } : {}), localId, ciphertext: ciphertext ?? "", usageTimingV1, replacementLocalId, replacementMutationFingerprint, messageRole }));
             if (!res.ok) {
                 const authenticationStatus = pendingAuthenticationStatus(res.error);
@@ -1022,6 +1026,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 if (res.error === "local-id-conflict") return reply.code(409).send({ error: res.error });
                 if (res.error === "pending-mutation-conflict") return reply.code(409).send({ error: res.error });
                 if (res.error === "delivery-settlement-conflict") return reply.code(409).send({ error: res.error });
+                if (res.error === 'broker-admission-refused') return reply.code(409).send(res.failure);
                 return reply.code(500).send({ error: res.error });
             }
 

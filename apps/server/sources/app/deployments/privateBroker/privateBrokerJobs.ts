@@ -17,6 +17,8 @@ import { readHostedBrokerContributions } from '@/app/plugins/readHostedBrokerCon
 import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
 import { createOutboundFetch, type ResolveAddresses } from '@/app/net/outboundIdentityFetch';
 
+import { BROKER_SESSIONS_PATH } from './privateBrokerSessionContract';
+import { createPrivateBrokerSessions } from './privateBrokerSessions';
 import { readBrokerEntryWrappingKey, type BrokerEntryKeyring } from './privateBrokerEntrySecret';
 import { createBrokerEntryRenewal, type HostedBrokerCredentialLifecycle } from './privateBrokerEntryRenewal';
 import { readBrokerOAuthEntry, registerBrokerOAuth, type HostedBrokerOAuth } from './privateBrokerOAuth';
@@ -140,6 +142,8 @@ export function registerPrivateBrokerJobRoutes(
         resolveAddresses: settings.resolveProviderAddresses,
     });
     app.addHook('onClose', () => outbound.close());
+    const closing = new AbortController();
+    app.addHook('preClose', done => { closing.abort(); done(); });
     const http = createFetchPluginHttpRuntime(outbound.fetch);
     const materialize = createBrokerEntryRenewal(store, settings, http);
     const { readAction, isOAuth: readOAuthMode, readOAuth } = readHostedBrokerContributions(settings.hostedContributions);
@@ -192,6 +196,11 @@ export function registerPrivateBrokerJobRoutes(
         return { ok: true, entryDigest: withdrawal.entryDigest };
     });
 
+    app.post(BROKER_SESSIONS_PATH, createPrivateBrokerSessions(store, settings, http, {
+        admit: input => admitBrokerPress({ ...input, readOAuthMode }),
+        readPressDigest: readBrokerSignedPressDigest,
+        closing: closing.signal,
+    }));
     app.post(BROKER_JOBS_PATH_V1, async (request, reply) => {
         const parsed = BrokerJobV1Schema.safeParse(request.body);
         if (!parsed.success) return reply.code(403).send(brokerUnavailable());

@@ -6,7 +6,7 @@ import {
     type PluginInvocationLogSink,
     type PluginInvocationSecretRedactionScope,
 } from '@happier-dev/agent-session-host/pluginLogger';
-import { redactSessionMessageContentSecrets, type TranscriptTextMask } from '@happier-dev/agent-session-host/transcriptContentProtection';
+import { redactProviderObservation, redactSessionMessageContentSecrets, type TranscriptTextMask } from '@happier-dev/agent-session-host/transcriptContentProtection';
 import { createUnavailablePluginServices } from '@happier-dev/agent-session-host/pluginServices';
 import type { ConnectedAccountMaterialization } from '@happier-dev/cli-common/connectedAccounts';
 import {
@@ -59,10 +59,12 @@ export function createHomeCloudInvocationServices(params: Readonly<{
     occurrenceId: string;
     signal: AbortSignal;
     logSink: PluginInvocationLogSink;
+    httpAdapter?: ReturnType<typeof createFetchPluginHttpRuntime>;
 }>): Readonly<{
     services: PluginServices;
     inputFiles: AgentSessionInputFilesService;
     protectProviderContent(content: unknown): unknown;
+    protectProviderObservation(observation: unknown): unknown;
     readInvocation(): InvocationFacts | undefined;
     readAdmittedRequester(): HomeCloudRequester | undefined;
     bindTurnUsage(read: () => Promise<void>): (() => Promise<void>) | undefined;
@@ -91,7 +93,7 @@ export function createHomeCloudInvocationServices(params: Readonly<{
     });
     const fetch = globalThis.fetch;
     const host = createStablePluginHttpHost<InvocationSeed, InvocationBinding>({
-        adapter: createFetchPluginHttpRuntime((url, init) => {
+        adapter: params.httpAdapter ?? createFetchPluginHttpRuntime((url, init) => {
             const response = fetch(url, init);
             execution.getStore()?.stop?.onHttpDispatch();
             return response;
@@ -160,6 +162,13 @@ export function createHomeCloudInvocationServices(params: Readonly<{
                 throw new PluginError({ code: 'session_publisher_authority_lost', effectAttempted: false });
             }
             return redactSessionMessageContentSecrets(content, active.mask);
+        },
+        protectProviderObservation(observation) {
+            const active = execution.getStore();
+            if (!active || active.signal.aborted) {
+                throw new PluginError({ code: 'session_publisher_authority_lost', effectAttempted: false });
+            }
+            return redactProviderObservation(observation, active.mask);
         },
         notifyProviderStopAccepted() {
             execution.getStore()?.stop?.onProviderStopAccepted();

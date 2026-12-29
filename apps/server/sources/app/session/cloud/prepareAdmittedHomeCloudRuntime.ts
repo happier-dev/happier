@@ -12,7 +12,9 @@ import type { RuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadat
 import type { SessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { SessionSpawnNewHomeActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 
-import { readOwnedHomeCloudCredentialSelectionInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
+import {
+    readOwnedHomeCloudBrokerCredentialConsentInTx, readOwnedHomeCloudCredentialSelectionInTx,
+} from '@/app/account/savedSecrets/savedSecretResourceService';
 import { inReadSnapshot } from '@/storage/inTx';
 
 import { activateHomeCloudAgent } from './homeCloudAgentCatalog';
@@ -46,6 +48,7 @@ export function readRetainedHomeCloudSelection(ownerMetadata: SessionOwnerMetada
         identity: target.identity,
         selection: { kind: 'retained' as const, descriptor, providerSessionId: providerSessionId ?? undefined },
         connectedServices: ownerMetadata.connectedServices?.connectedServices,
+        brokerStartOperationId: ownerMetadata.runtime?.cloudBrokerStartOperationId,
     };
 }
 
@@ -57,6 +60,9 @@ export async function prepareAdmittedHomeCloudRuntime(params: Readonly<{
     connectedServices: ConnectedServiceBindingsV2 | undefined;
     ownerAccountId: string;
     accountEncryptionMode?: 'plain' | 'e2ee';
+    brokerStartOperationId?: string;
+    startingOnBroker?: boolean;
+    continuingAdmittedBrokerWork?: true;
     signal: AbortSignal;
     reportCleanupFailure(error: unknown): void;
 }>) {
@@ -73,11 +79,17 @@ export async function prepareAdmittedHomeCloudRuntime(params: Readonly<{
         }
         const binding = agent.resolveCredentialBinding(params.connectedServices);
         const ref = binding.account;
-        const credentialSelection = await inReadSnapshot(tx => readOwnedHomeCloudCredentialSelectionInTx(tx, {
+        const credentialSelection = params.brokerStartOperationId ? undefined : await inReadSnapshot(tx => readOwnedHomeCloudCredentialSelectionInTx(tx, {
             ownerAccountId, ref, accountEncryptionMode: params.accountEncryptionMode,
         }), { transactionClass: 'home-cloud-session-selection', singleStatementRead: params.accountEncryptionMode !== 'e2ee' });
+        // A fresh Start or Open needs the current Allow. Work already admitted can continue.
+        const allowed = params.brokerStartOperationId
+            ? params.continuingAdmittedBrokerWork || await inReadSnapshot(tx => readOwnedHomeCloudBrokerCredentialConsentInTx(tx, {
+                ownerAccountId, ref,
+            }), { signal, transactionClass: 'home-cloud-session-selection' })
+            : Boolean(credentialSelection);
         signal.throwIfAborted();
-        if (!credentialSelection) throw new PluginError({ code: 'cloud_credential_missing', effectAttempted: false });
+        if (!allowed) throw new PluginError({ code: 'cloud_credential_missing', effectAttempted: false });
         return {
             agent,
             descriptor,
@@ -85,6 +97,8 @@ export async function prepareAdmittedHomeCloudRuntime(params: Readonly<{
                 : selection.launch.kind === 'resume' ? selection.launch.providerSessionId : undefined,
             connectedAccounts: [binding],
             credentialSelection,
+            brokerStartOperationId: params.brokerStartOperationId,
+            startingOnBroker: params.startingOnBroker === true,
         };
     } catch (error) {
         await agent.dispose().catch(params.reportCleanupFailure);

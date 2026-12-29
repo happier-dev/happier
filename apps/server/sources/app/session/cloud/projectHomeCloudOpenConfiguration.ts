@@ -22,6 +22,14 @@ export function projectHomeCloudOpenConfiguration(
         sharedMetadata: admitted.admittedSharedMetadata,
         ownerMetadata: admitted.ownerEnvelope.v,
     });
+    return projectHomeCloudRuntimeConfiguration(metadata, identity, supportsCloudModelSelection);
+}
+
+export function projectHomeCloudRuntimeConfiguration(
+    metadata: ReturnType<typeof projectAdmittedSessionOwnerCompatibilityViewV1>,
+    identity: PluginContributionIdentityV1,
+    supportsCloudModelSelection: boolean,
+) {
     const model = supportsCloudModelSelection
         ? resolveSessionModelSelectionFromMetadata(metadata, buildBackendTargetKeyV2({ kind: 'agent', identity }))
         : null;

@@ -4,11 +4,13 @@ import {
     projectSessionActionOriginContextV1,
     type ActionExecutorContext,
 } from '@happier-dev/protocol/actions';
+import type { BrokerJobV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import type { ExternalActionServerPrincipalV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { SessionMessageProvenanceV2 } from '@happier-dev/protocol/sessions/messages/sessionMessageProvenanceV1';
 import type { FastifyRequest } from 'fastify';
 import type { SessionActionRpcOriginV1 } from '@happier-dev/protocol/rpc/socketWorkspaceSyncRoutingV1';
 
+import type { PrivateBrokerSendAdmission } from '@/app/deployments/privateBroker/privateBrokerSessionContract';
 import { readSessionAccessAuthenticationFromRequest, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 
 /** The admitted actor. The retained target and the credential owner are separate. */
@@ -18,6 +20,8 @@ export type HomeCloudRequester = Readonly<{
     authentication: SessionAccessAuthentication;
     sessionActionOrigin?: SessionActionRpcOriginV1;
     workflowInvocation?: SessionMessageProvenanceV2;
+    brokerJob?: BrokerJobV1;
+    brokerSendAdmission?: PrivateBrokerSendAdmission;
 }>;
 
 /** Capture the already verified Action caller for Session admission and subsequent effects. */

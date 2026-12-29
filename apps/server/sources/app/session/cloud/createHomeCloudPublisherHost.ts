@@ -62,10 +62,11 @@ export function createHomeCloudPublisherHost(
                 features: { isEnabled: featureId => isFeatureId(featureId) && isServerFeatureEnabledForRequest(featureId, env) },
                 signal: lifetime.signal,
                 openSignal: input.openSignal ?? lifetime.signal,
-                onRuntimeEnded() {
+                onRuntimeEnded(recoverReply) {
                     void registration.then(async publisher => {
                         await publisher.opened.publication.drain().catch(params.reportCleanupFailure);
-                        await release(publisher, input.requester.requestId);
+                        const closed = await release(publisher, input.requester.requestId);
+                        if (recoverReply && closed.status === 'closed') await takeUpRunningTurns([sessionId]);
                     }, () => undefined).catch(params.reportCleanupFailure);
                 },
             });
@@ -80,6 +81,12 @@ export function createHomeCloudPublisherHost(
         opening.add(pending);
         return pending.finally(() => opening.delete(pending));
     };
+
+    function takeUpRunningTurns(sessionIds?: readonly string[]) {
+        return takeUpRunningHomeCloudTurns({
+            sessionIds, openPublisher, signal: lifetime.signal, reportCleanupFailure: params.reportCleanupFailure,
+        });
+    }
 
     function readLocalPublisher(placement: HomeSessionRuntimePlacement): Publisher | undefined {
         const publisher = active.get(placement.sessionId);
@@ -98,25 +105,27 @@ export function createHomeCloudPublisherHost(
     }
 
     async function stopAndClose(publisher: Publisher, requester: HomeCloudRequester, stop?: SessionExplicitStopV1): Promise<SessionStopResult> {
+        if (publisher.retainedTurnReady) await publisher.retainedTurnReady;
         if (stop) await publisher.opened.recordStopHold(stop);
-        const dispatched = Promise.withResolvers<void>();
         const { opened } = publisher;
+        const dispatched = opened.canObserveStopDispatch ? Promise.withResolvers<void>() : undefined;
         const { sessionId } = publisher.authority;
         let providerStopAccepted = false;
         const cancellation = opened.runAdmittedEffect(requester, publisher.signal,
-            () => opened.runtime.cancelTurn('user'), {
+            // Closing the Session would lose a person's Stop that still waits for its turn to start.
+            () => opened.runtime.cancelTurn('user', { waitForStart: stop !== undefined }), dispatched && {
                 onHttpDispatch: dispatched.resolve,
                 onProviderStopAccepted: () => { providerStopAccepted = true; },
             }).then(
             () => ({ status: 'answered' }) as const,
             (error: unknown) => ({ status: 'failed', error }) as const,
         );
-        // Credential use needs the current publisher. Retire only once Stop has reached the transport or ended.
-        await Promise.race([dispatched.promise, cancellation]);
+        // The direct transport reports when Stop reaches the vendor. The Broker reports its result.
+        await (dispatched ? Promise.race([dispatched.promise, cancellation]) : cancellation);
         await opened.publishTurnProgress(null);
         await opened.publication.drain().catch(params.reportCleanupFailure);
         // Once the vendor has accepted, finish the local receipt write before retiring its publisher.
-        const outcome = providerStopAccepted ? await cancellation
+        const outcome = !dispatched || providerStopAccepted ? await cancellation
             : await Promise.race([cancellation, { status: 'pending' } as const]);
         if (outcome.status === 'failed') {
             const { error } = outcome;
@@ -142,10 +151,7 @@ export function createHomeCloudPublisherHost(
 
     return {
         openPublisher,
-        /** After a restart, and when the Session of a process that crashed has expired. */
-        takeUpRunningTurns: (sessionIds?: readonly string[]) => takeUpRunningHomeCloudTurns({
-            sessionIds, openPublisher, signal: lifetime.signal, reportCleanupFailure: params.reportCleanupFailure,
-        }),
+        takeUpRunningTurns,
         async stopPublisher(input: Readonly<{
             placement: HomeSessionRuntimePlacement;
             requester: HomeCloudRequester;
@@ -159,21 +165,36 @@ export function createHomeCloudPublisherHost(
             const underway = observedPublisher && stops.get(observedPublisher);
             if (underway) return await underway;
 
-            const publisher = observedPublisher && await readActive(placement, signal, observedPublisher);
+            let publisher = observedPublisher && await readActive(placement, signal, observedPublisher);
             // The checked generation may have closed while its concurrent Stop was underway.
             const joined = observedPublisher && stops.get(observedPublisher);
             if (joined) return await joined;
+            const opensToStop = !publisher;
             if (!publisher) {
                 const metadata = await readAdmittedHomeCloudOwnerMetadata({ sessionId, ownerAccountId: placement.accountId });
                 if (metadata.active) throw new PluginError({ code: 'target_unavailable', effectAttempted: false });
-                return { sessionId, stopped: false, stopOutcome: { status: 'already_stopped', reason: 'no_runtime_session_inactive' } };
+                const runtime = metadata.ownerEnvelope.v.runtime;
+                if (!metadata.runningTurnId || !runtime?.cloudBrokerStartOperationId || runtime.cloudStopAcceptedTurnId === metadata.runningTurnId) {
+                    return { sessionId, stopped: false, stopOutcome: { status: 'already_stopped', reason: 'no_runtime_session_inactive' } };
+                }
+                await takeUpRunningHomeCloudTurns({
+                    sessionIds: [sessionId], openPublisher, signal, reportCleanupFailure: params.reportCleanupFailure, stopRequester: requester,
+                });
+                // Opened a moment ago for this Stop. From here on only the release below may end it, also when the request goes away.
+                publisher = readLocalPublisher(placement);
+                if (!publisher) throw new PluginError({ code: 'target_unavailable', effectAttempted: false });
+                const recoveredStop = stops.get(publisher);
+                if (recoveredStop) return await recoveredStop;
             }
-            const operation = Promise.resolve().then(() => stopAndClose(publisher, requester, stop));
-            stops.set(publisher, operation);
+            const stopping = publisher;
+            const operation = Promise.resolve().then(() => stopAndClose(stopping, requester, stop));
+            stops.set(stopping, operation);
             try {
                 return await operation;
             } catch (error) {
-                stops.delete(publisher);
+                stops.delete(stopping);
+                // Nothing else may use what this Stop opened for itself.
+                if (opensToStop) await release(stopping, requester.requestId).catch(params.reportCleanupFailure);
                 throw error;
             }
         },

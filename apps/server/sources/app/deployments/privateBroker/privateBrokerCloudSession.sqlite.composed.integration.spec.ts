@@ -1,0 +1,1028 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomBytes, randomUUID } from 'node:crypto';
+
+import { AGENT_MODELS_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import {
+    SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1,
+    SHARED_SAVED_SECRET_CREATE_ACTION_ID_V1,
+} from '@happier-dev/protocol/account/settings/savedSecretResourceActionIdsV1';
+import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import { HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_WITHDRAW_ENTRY_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { expect, it, vi } from 'vitest';
+
+import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
+import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
+import { registerQualifiedConnectedAccountCredentialRoutesV4 } from '@/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4';
+import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
+import { registerHomeBrokerRoutes } from '@/app/api/routes/deployments/registerHomeBrokerRoutes';
+import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
+import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
+import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { createHomeCloudPublisherHost } from '@/app/session/cloud/createHomeCloudPublisherHost';
+import { startHomeCloudPublisherHost } from '@/app/session/cloud/startHomeCloudPublisherHost';
+import { db } from '@/storage/db';
+import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createAccountTokenForTests, createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
+
+import { createAccountEncryptionCurrentnessFixtureForCredentials } from '../../../../../ui/sources/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '../../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness';
+import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '../../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness';
+import { prepareInstalledBrokerEntry, prepareInstalledBrokerPress, prepareInstalledBrokerWithdrawal } from '../../../../../ui/sources/sync/ops/actions/actionAccountAutomationArming';
+import { createBrokerTestDatabase } from './privateBroker.testFixture';
+import { BROKER_SESSIONS_PATH } from './privateBrokerSessionContract';
+import { createPrivateDeploymentBroker } from './privateDeploymentBroker';
+
+vi.mock('socket.io-client', async original =>
+    (await import('../../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
+
+// Each case drives a Home, a Broker and the App through many Sessions; a full worker needs several times the usual 20 seconds.
+vi.setConfig({ testTimeout: 180_000 });
+
+it('streams, resumes, and stops a signed Home Cloud Session using credentials held only by its Broker', () =>
+    exerciseBrokerCloudSession('e2ee'));
+
+it('recovers Broker Cloud after failed immediate take-up by Send, Open, and Stop', () =>
+    exerciseBrokerCloudSession('e2ee', { outageOnly: true }));
+
+it.each(['plain', 'e2ee'] as const)('requires current Allow for a signed Broker Start and inactive Open (%s)', mode =>
+    exerciseBrokerCloudSession(mode, { verifyAllow: true }));
+
+async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: { verifyAllow?: true; outageOnly?: true }) {
+    const outageOnly = options?.outageOnly === true;
+    const origin = 'https://cloud-broker.example.test';
+    const submitToken = randomBytes(32).toString('base64url');
+    const home = await createLightSqliteHarness({ initAuth: true, initEncrypt: true, tempDirPrefix: 'broker-cloud-session-', env: {
+        HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+        HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: origin,
+        HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN: submitToken,
+    } });
+    const homes = createHomeGovernanceHarness();
+    installHomeGovernanceBoundaries(homes);
+    try {
+        const homeId = await readCurrentServerIdentityId();
+        if (!homeId) throw new Error('Expected the Home identity');
+        const storage = await createBrokerTestDatabase();
+        try {
+            const proofLifetimeMs = 55_000;
+            const brokerId = 'cloud-broker';
+            const keyId = 'cloud-wrapping-key';
+            const { publicKey, secretKey: privateKey } = await createXWingDraft11Recipient(randomBytes(32));
+            const secret = randomBytes(32);
+            const { id: accountId } = await db.account.create({ data: {
+                encryptionMode: mode,
+                ...(mode === 'e2ee' ? {
+                    ...createSignedAccountContentBinding(),
+                    pqSigningPublicKey: Buffer.from(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(secret))),
+                } : {}),
+            } });
+            const token = await createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user', signIn: 'new' });
+            const credentials = { token, ...(mode === 'e2ee' ? { secret: encodeBase64(secret, 'base64url') } : {}) };
+            const authority = { homeId, accountId, isCurrent: () => true, credentials, encryptionMode: mode };
+            const homeOrigin = 'https://cloud-home.example.test';
+            const ref = { service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' }, accountId: 'broker-cursor' };
+            const selected = await prepareInstalledBrokerEntry(authority, {
+                brokerId, wrappingKey: { keyId, publicKey: encodeBase64(publicKey, 'base64url') },
+                entry: { entryId: randomUUID(), entryVersion: 1, authenticationModeId: 'api-key', destination: null, ref, settings: {} },
+                secret: { credentialValues: { apiKey: 'cursor-private-boundary-key' }, configurationValues: {} },
+            });
+            if (!selected) throw new Error('Expected the App to prepare the entry');
+            const providerSessionId = 'bc-00000000-0000-0000-0000-000000000001';
+            const posts: unknown[] = [];
+            const providerPaths: string[] = [];
+            const observations: unknown[] = [];
+            const releaseThirdReply = Promise.withResolvers<void>();
+            const heldRecoveryReplies = new Map<string, Promise<void>>();
+            let finishedWithoutStream: string | undefined;
+            const releaseFirstReceipt = Promise.withResolvers<void>();
+            const followUpReceived = Promise.withResolvers<void>();
+            const releaseFollowUpReceipt = Promise.withResolvers<void>();
+            const followUpStartPrompt = 'Start before stopping the next turn';
+            const followUpPrompt = 'Stop while the follow-up receipt is held';
+            let heldCancel: Promise<Response> | undefined;
+            let slowStartReached = false;
+            const slowStartPrompt = 'Start with a slow Broker receipt';
+            const withdrawnStartPrompt = 'Start before withdrawing its Broker credential';
+            const brokerClock = new AsyncLocalStorage<number>();
+            let brokerOffsetMs = 0;
+            const foreignHomeId = randomUUID();
+            const foreignSubmitToken = randomBytes(32).toString('base64url');
+            const brokerSettings: Parameters<typeof createPrivateDeploymentBroker>[0] = {
+                databaseUrl: storage.url, brokerId, proofLifetimeMs, key: { keyId, publicKey, privateKey },
+                submissionTokens: [{ homeId, token: submitToken }, { homeId: foreignHomeId, token: foreignSubmitToken }],
+                resolveProviderAddresses: async () => ['1.1.1.1'],
+                async fetchProvider(target, init) {
+                    const url = new URL(String(target));
+                    expect(url.origin).toBe('https://api.cursor.com');
+                    providerPaths.push(url.pathname);
+                    expect(new Headers(init?.headers).get('authorization')).toBe(`Basic ${Buffer.from('cursor-private-boundary-key:').toString('base64')}`);
+                    if (url.pathname === '/v1/models') return Response.json({ items: [{ id: 'broker-model', displayName: 'Broker Model' }] });
+                    if (url.pathname === '/v1/environments/broker-fixture') return Response.json({ id: 'broker-fixture', name: 'Broker fixture' });
+                    if (url.pathname === '/v1/agents' && init?.method === 'POST') {
+                        const payload: { prompt: { text: string } } = await new Response(init.body).json();
+                        if (payload.prompt.text === slowStartPrompt) {
+                            slowStartReached = true;
+                            await releaseFirstReceipt.promise;
+                            return Response.json({ agent: { id: providerSessionId }, run: { id: 'run-51', agentId: providerSessionId, status: 'CREATING' } });
+                        }
+                        if (payload.prompt.text === withdrawnStartPrompt) {
+                            return Response.json({ agent: { id: providerSessionId }, run: { id: 'run-52', agentId: providerSessionId, status: 'CREATING' } });
+                        }
+                        if (payload.prompt.text === followUpStartPrompt) {
+                            return Response.json({ agent: { id: providerSessionId }, run: { id: 'run-53', agentId: providerSessionId, status: 'CREATING' } });
+                        }
+                        posts.push(payload);
+                        return Response.json({ agent: { id: providerSessionId }, run: { id: 'run-1', agentId: providerSessionId, status: 'CREATING' } });
+                    }
+                    if (url.pathname.endsWith('/runs') && init?.method === 'POST') {
+                        const payload: { prompt: { text: string } } = await new Response(init.body).json();
+                        if (payload.prompt.text === followUpPrompt) {
+                            followUpReceived.resolve();
+                            await releaseFollowUpReceipt.promise;
+                            return Response.json({ run: { id: 'run-54', agentId: providerSessionId, status: 'CREATING' } });
+                        }
+                        posts.push(payload);
+                        return Response.json({ run: { id: `run-${posts.length}`, agentId: providerSessionId, status: 'CREATING' } });
+                    }
+                    if (url.pathname.endsWith('/usage')) return Response.json({ runs: [] });
+                    const runId = url.pathname.match(/\/runs\/(run-\d+)/)?.[1];
+                    const answer = 'reply from Broker for ' + runId;
+                    if (url.pathname.endsWith('/cancel')) {
+                        if (heldCancel) return await heldCancel;
+                        return Response.json({ id: runId });
+                    }
+                    if (url.pathname.endsWith('/stream')) {
+                        const frame = (type: string, value: unknown) => 'event: ' + type + '\ndata: ' + JSON.stringify(value) + '\n\n';
+                        const release = outageOnly ? heldRecoveryReplies.get(runId ?? '')
+                            : runId === 'run-3' ? releaseThirdReply.promise : undefined;
+                        if (release || (!outageOnly && (runId === 'run-4' || runId === 'run-51' || runId === 'run-52' || runId === 'run-54'))) return new Response(new ReadableStream({
+                            start(controller) {
+                                const signal = init?.signal;
+                                if (signal?.aborted) controller.error(signal.reason);
+                                else {
+                                    const encoder = new TextEncoder();
+                                    controller.enqueue(encoder.encode(frame('status', { runId, status: 'RUNNING' })));
+                                    const abort = () => controller.error(signal?.reason);
+                                    signal?.addEventListener('abort', abort, { once: true });
+                                    if (release) void release.then(() => {
+                                        if (signal?.aborted) return;
+                                        signal?.removeEventListener('abort', abort);
+                                        controller.enqueue(encoder.encode(frame('assistant', { text: answer })
+                                            + frame('result', { runId, status: 'FINISHED', text: answer })));
+                                        controller.close();
+                                    });
+                                }
+                            },
+                        }), { headers: { 'content-type': 'text/event-stream' } });
+                        return new Response(frame('status', { runId, status: 'RUNNING' }) + frame('assistant', { text: answer })
+                            + frame('result', { runId, status: 'FINISHED', text: answer }), { headers: { 'content-type': 'text/event-stream' } });
+                    }
+                    if (outageOnly && heldRecoveryReplies.has(runId ?? '') && finishedWithoutStream !== runId) {
+                        return Response.json({ id: runId, agentId: providerSessionId, status: 'RUNNING' });
+                    }
+                    if (url.pathname.endsWith('/runs/' + runId)) return Response.json({ id: runId, agentId: providerSessionId, status: 'FINISHED', result: answer });
+                    throw new Error(`Unexpected provider path ${url.pathname}`);
+                },
+            };
+            async function createBroker() {
+                const broker = await createPrivateDeploymentBroker(brokerSettings);
+                broker.app.addHook('preHandler', (request, _reply, done) => {
+                    if (request.url === BROKER_SESSIONS_PATH) brokerClock.run(brokerOffsetMs, done);
+                    else done();
+                });
+                return broker;
+            }
+            let broker = await createBroker();
+            async function closeBroker() {
+                const closed = broker.close();
+                // A spare connection of the Home's HTTP client would otherwise hold this for its keep-alive time.
+                broker.app.server.closeAllConnections();
+                await closed;
+            }
+            const realNow = Date.now;
+            const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + (brokerClock.getStore() ?? 0));
+            const app = createAuthenticatedTestApp({ authentication: 'real' });
+            const publisher = startHomeCloudPublisherHost(app, createSessionPublisherPresence());
+            const priorFetch = globalThis.fetch;
+            let address = await broker.app.listen({ host: '127.0.0.1', port: 0 });
+            const disconnectStartedReply = new AbortController();
+            let failedAttaches = 0;
+            const traffic: Array<{ path: string; status: number; failure?: string }> = [];
+            const brokerStopRequests: string[] = [];
+            const brokerStopReplies: unknown[] = [];
+            let startTurnId: string | undefined;
+            const relay = vi.spyOn(globalThis, 'fetch').mockImplementation(async (target, init) => {
+                const url = new URL(String(target));
+                expect(url.origin).toBe(origin);
+                const request = url.pathname === BROKER_SESSIONS_PATH && typeof init?.body === 'string'
+                    ? JSON.parse(init.body) : undefined;
+                const signal = request?.kind === 'start' && !disconnectStartedReply.signal.aborted
+                    ? AbortSignal.any([disconnectStartedReply.signal, ...(init?.signal ? [init.signal] : [])])
+                    : init?.signal;
+                if (request?.kind === 'start') startTurnId = request.turnId;
+                if (request?.kind === 'stop') brokerStopRequests.push(request.sessionId);
+                const response = await priorFetch(new URL(url.pathname + url.search, address), { ...init, signal }).catch(error => {
+                    if (request?.kind === 'attach') failedAttaches += 1;
+                    throw error;
+                });
+                if (request?.kind === 'stop') brokerStopReplies.push(await response.clone().json());
+                traffic.push({ path: url.pathname, status: response.status, ...(response.ok ? {} : { failure: await response.clone().text() }) });
+                if (response.headers.get('content-type')?.startsWith('application/x-ndjson')) {
+                    const stream = response.clone().body!;
+                    void (async () => {
+                        let buffered = '';
+                        const decoder = new TextDecoder();
+                        for await (const chunk of stream) {
+                            const pieces = (buffered + decoder.decode(chunk, { stream: true })).split('\n');
+                            buffered = pieces.pop() ?? '';
+                            for (const piece of pieces) {
+                                const item = JSON.parse(piece);
+                                observations.push({ kind: item.event?.kind, code: item.event?.diagnostic?.code ?? item.errorCode });
+                            }
+                        }
+                    })().catch(() => undefined);
+                }
+                return response;
+            });
+            let device: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
+            try {
+                registerExternalActionRoutes(app, { dispatch: async () => { throw new Error('Cloud must execute from its Home'); } });
+                registerHomeBrokerRoutes(app);
+                registerQualifiedConnectedAccountCredentialRoutesV4(app);
+                registerSavedSecretResourceRoutes(app);
+                const sendPath = `/v1/actions/${SESSION_MESSAGE_SEND_ACTION_ID_V1}`;
+                const receivedSends: unknown[] = [];
+                app.addHook('preHandler', async request => {
+                    if (request.url === sendPath) receivedSends.push(request.body);
+                });
+                async function restoreDevice(deviceCredentials: typeof credentials) {
+                    const serverId = await homes.addHome({ name: 'Cloud Home', serverUrl: homeOrigin, serverIdentityId: homeId,
+                        accountId, credentials: deviceCredentials, accountEncryptionMode: mode });
+                    if (mode === 'e2ee') homes.answer(serverId, '/v1/account/encryption/currentness', {
+                        body: createAccountEncryptionCurrentnessFixtureForCredentials(deviceCredentials),
+                    });
+                    return restoreServerAccountForTest({ serverUrl: homeOrigin, serverIdentityId: homeId, accountId,
+                        credentials: deviceCredentials, configureSocket: configureConnectedServerSocketBoundary,
+                        async request(input, init) {
+                            const url = new URL(String(input));
+                            if (url.pathname !== '/v4/connect/qualified/credential'
+                                && !url.pathname.startsWith('/v1/account/saved-secrets/resources')) return homes.request(input, init);
+                            const response = await app.inject({
+                                method: (init?.method ?? 'GET') as 'GET' | 'POST',
+                                url: url.pathname + url.search,
+                                headers: Object.fromEntries(new Headers(init?.headers)),
+                                ...(init?.body ? { payload: String(init.body) } : {}),
+                            });
+                            return new Response(response.body, {
+                                status: response.statusCode,
+                                headers: { 'Content-Type': 'application/json' },
+                            });
+                        },
+                    });
+                }
+                const [{ captureLazyActionAccountContext }, { createUiConnectedAccountCredentialPersistence },
+                    { prepareSavedSecretResourceCreateInContext, updateSavedSecretResourceInContext },
+                    { readHomeCloudDisclosureRefusal }] = await Promise.all([
+                    import('../../../../../ui/sources/sync/ops/actions/actionAccountContext'),
+                    import('../../../../../ui/sources/sync/ops/connectedAccounts/connectedAccountCredentialPersistence'),
+                    import('../../../../../ui/sources/sync/ops/settings/savedSecretResourceOperations'),
+                    import('../../../../../ui/sources/sync/api/externalActionAccountTransport'),
+                ]);
+                type DeviceAccount = Awaited<ReturnType<typeof captureLazyActionAccountContext>>;
+                const consent = { service: 'always_on', purpose: 'cloud_session' } as const;
+                async function allowCloud(account: DeviceAccount) {
+                    const prepared = await prepareSavedSecretResourceCreateInContext(account, mode, {
+                        resourceId: randomUUID(), displayName: 'Cursor Cloud', kind: 'token',
+                        source: { kind: 'qualified-connected-account', ref }, accountGrants: [], teamGrants: [], groupGrants: [],
+                        hostedWorkerConsents: [consent], createdForCloudSession: true,
+                    });
+                    try {
+                        const allowed = await account.request(homeDomainActionPathForMethod(SHARED_SAVED_SECRET_CREATE_ACTION_ID_V1, 'POST'), {
+                            method: 'POST', headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ ...prepared.input, termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } }),
+                        });
+                        expect(allowed.status, await allowed.clone().text()).toBe(200);
+                        return SharedSavedSecretMutationOutputV1Schema.parse(await allowed.json());
+                    } finally {
+                        prepared.dispose();
+                    }
+                }
+                const headers = { authorization: `Bearer ${token}` };
+                const enrolled = await app.inject({ method: 'POST', url: HOME_BROKER_ENTRIES_PATH_V1, headers, payload: selected.enrollment });
+                expect(enrolled.statusCode, enrolled.body).toBe(201);
+                const { entry } = selected.enrollment;
+                device = await restoreDevice(credentials);
+                const firstApp = await captureLazyActionAccountContext(device.serverId);
+                const persistence = createUiConnectedAccountCredentialPersistence(firstApp);
+                // This manually enrolled test key has no OAuth completion.
+                const credentialContent = { v: 1, signedEntry: selected.signedEntry, entryDigest: selected.entryDigest };
+                const written = await persistence.mutateCredential({
+                    ref, authenticationModeId: entry.authenticationModeId, expectedCredentialRevision: null,
+                    content: await persistence.content.seal('credential', undefined, credentialContent),
+                    metadata: { kind: 'token', secretLocation: 'broker' }, savedSecretResourceIds: [], directExportContract: null,
+                });
+                const selectedSnapshot = await persistence.readBrokerCredentialSnapshot(ref);
+                expect(selectedSnapshot).toMatchObject({
+                    credentialRevision: written.credentialRevision, content: { t: mode === 'e2ee' ? 'encrypted' : 'plain' },
+                });
+                const asked = { ref, brokerCredentialRevision: written.credentialRevision };
+                expect(await readHomeCloudDisclosureRefusal({ account: firstApp, ...asked })).toMatchObject({
+                    errorCode: 'cloud_credential_missing', effectAttempted: false,
+                });
+                const allowed = await allowCloud(firstApp);
+                expect(await readHomeCloudDisclosureRefusal({ account: firstApp, ...asked })).toBe(null);
+                const sessionId = randomUUID();
+                const actionId = SESSION_SPAWN_NEW_ACTION_ID_V1;
+                const input = {
+                    agentTarget: { kind: 'agent', identity: { pluginId: ref.service.pluginId, localId: 'cursor' } },
+                    directory: { kind: 'managed' }, sessionPlacement: { kind: 'home' },
+                    configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+                        permissionIntent: { value: 'yolo', updatedAtMs: 1 }, options: {},
+                        providerEnvironment: { selection: { savedEnvironmentId: 'broker-fixture' } } },
+                    connectedServices: { v: 2, bindingsByServiceId: {
+                        'happier.agent.cursor/cursor-account': { source: 'connected', selection: 'profile', profileId: ref.accountId },
+                    } },
+                    initialInput: { text: 'Start on the Broker' },
+                    creationKey: randomUUID(),
+                };
+                const modelInput = { homeCloud: { agentTarget: input.agentTarget, connectedServices: input.connectedServices } };
+                const modelPress = await prepareInstalledBrokerPress(authority, {
+                    brokerId, actionId: AGENT_MODELS_LIST_ACTION_ID_V1, entries: [selected], proofLifetimeMs, input: modelInput,
+                });
+                if (!modelPress) throw new Error('Expected the App to sign the model request');
+                const listModels = (input: unknown) => app.inject({ method: 'POST', url: `/v1/actions/${AGENT_MODELS_LIST_ACTION_ID_V1}`,
+                    headers, payload: { v: 1, requestId: randomUUID(), input, brokerPress: modelPress.press } });
+                const editedModelRequest = await listModels({ ...modelInput, limit: 1 });
+                expect(editedModelRequest.json()).toMatchObject({ execution: { ok: false, errorCode: 'broker_operation_unavailable' } });
+                expect(providerPaths).toHaveLength(0);
+                const models = await listModels(modelInput);
+                expect(models.json(), models.body).toMatchObject({ execution: { ok: true, result: { items: [{ id: 'broker-model', label: 'Broker Model' }] } } });
+                expect((await listModels(modelInput)).json()).toMatchObject({ execution: { ok: true } });
+                expect(providerPaths).toEqual(['/v1/models', '/v1/models']);
+                expect((await storage.database.query('SELECT operation_id FROM broker_operation')).rows).toEqual([]);
+                const successor = await prepareInstalledBrokerEntry(authority, {
+                    brokerId, wrappingKey: { keyId, publicKey: encodeBase64(publicKey, 'base64url') },
+                    entry: { entryId: randomUUID(), entryVersion: 1, authenticationModeId: 'api-key', destination: null, ref, settings: {} },
+                    secret: { credentialValues: { apiKey: 'cursor-private-boundary-key' }, configurationValues: {} },
+                });
+                if (!successor) throw new Error('Expected the App to prepare the replacement entry');
+                const enrolledSuccessor = await app.inject({
+                    method: 'POST', url: HOME_BROKER_ENTRIES_PATH_V1, headers, payload: successor.enrollment,
+                });
+                expect(enrolledSuccessor.statusCode, enrolledSuccessor.body).toBe(201);
+                // Supply the persisted same-identity replacement made by Unit 1's OAuth completion.
+                // This Cursor boundary fixture uses a manual key, so it has no OAuth callback.
+                await storage.database.query(
+                    'UPDATE broker_credential_binding SET replaced_by_digest = $2, envelope = NULL WHERE entry_digest = $1',
+                    [selected.entryDigest, successor.entryDigest],
+                );
+                const signedStart = await prepareInstalledBrokerPress(authority, {
+                    brokerId, actionId, sessionId, entries: [selected], proofLifetimeMs, input,
+                });
+                if (!signedStart) throw new Error('Expected the App to sign the Session press');
+                const start = () => app.inject({ method: 'POST', url: `/v1/actions/${actionId}`, headers, payload: {
+                    v: 1, requestId: `new-session-attempt-${input.creationKey}`, input, brokerPress: signedStart.press,
+                } });
+                const started = await start();
+                expect(started.json(), started.body).toMatchObject({ execution: { ok: true, result: { sessionId } } });
+                expect(await db.session.count({ where: { id: sessionId, accountId } })).toBe(1);
+                expect((await start()).json()).toMatchObject({ execution: { ok: true, result: { sessionId } } });
+                await vi.waitFor(() => expect(posts, JSON.stringify(traffic)).toEqual([expect.objectContaining({ prompt: { text: 'Start on the Broker' } })]));
+                expect(started.body).not.toContain('cursor-private-boundary-key');
+                const readTranscript = async () => JSON.stringify(await db.sessionMessage.findMany({
+                    where: { sessionId }, orderBy: { seq: 'asc' }, select: { content: true },
+                }));
+                await vi.waitFor(async () => expect(await readTranscript(), JSON.stringify({ traffic, providerPaths, observations })).toContain('reply from Broker for run-1'), { timeout: 5000 });
+                const startReceipt = await storage.database.query(
+                    'SELECT result FROM broker_operation WHERE operation_id = $1', [signedStart.press.request.operationId],
+                );
+                expect(startReceipt.rows).toEqual([expect.objectContaining({ result: expect.objectContaining({
+                    result: expect.objectContaining({ entryDigest: selected.entryDigest }),
+                }) })]);
+                if (options?.verifyAllow) {
+                    await publisher.close();
+                    expect(await db.session.findUnique({ where: { id: sessionId }, select: { active: true } })).toEqual({ active: false });
+                    expect(await updateSavedSecretResourceInContext(firstApp, {
+                        ...allowed, withdrawHostedWorkerConsent: consent,
+                    })).toMatchObject({ ok: true });
+                    const reopenedHome = createAuthenticatedTestApp({ authentication: 'real' });
+                    const reopenedPublisher = startHomeCloudPublisherHost(reopenedHome, createSessionPublisherPresence());
+                    try {
+                        registerExternalActionRoutes(reopenedHome, { dispatch: async () => { throw new Error('Cloud must execute from its Home'); } });
+                        const reopen = () => reopenedHome.inject({ method: 'POST', url: `/v1/actions/${SESSION_OPEN_ACTION_ID_V1}`, headers, payload: {
+                            v: 1, requestId: randomUUID(), input: { sessionId, intent: 'resume' },
+                        } });
+                        const openWithoutAllow = await reopen();
+                        expect.soft(openWithoutAllow.json(), openWithoutAllow.body).toMatchObject({
+                            execution: { ok: false, errorCode: 'cloud_credential_missing', effectAttempted: false },
+                        });
+                        const newSessionId = randomUUID();
+                        const newInput = { ...input, creationKey: randomUUID() };
+                        const newPress = await prepareInstalledBrokerPress(authority, {
+                            brokerId, actionId, sessionId: newSessionId, entries: [successor], proofLifetimeMs, input: newInput,
+                        });
+                        if (!newPress) throw new Error('Expected the App to sign a fresh Start');
+                        const startWithoutAllow = await reopenedHome.inject({ method: 'POST', url: `/v1/actions/${actionId}`, headers, payload: {
+                            v: 1, requestId: newInput.creationKey, input: newInput, brokerPress: newPress.press,
+                        } });
+                        expect.soft(startWithoutAllow.json(), startWithoutAllow.body).toMatchObject({
+                            execution: { ok: false, errorCode: 'cloud_credential_missing', effectAttempted: false },
+                        });
+                        expect.soft(await db.session.count({ where: { id: newSessionId, accountId } })).toBe(0);
+                        await allowCloud(firstApp);
+                        const openWithAllow = await reopen();
+                        expect(openWithAllow.json(), openWithAllow.body).toMatchObject({ execution: { ok: true, result: { sessionId } } });
+                    } finally {
+                        firstApp.dispose();
+                        await reopenedPublisher.close();
+                        await reopenedHome.close();
+                    }
+                    return;
+                }
+                const action = SESSION_MESSAGE_SEND_ACTION_ID_V1;
+                const message = { sessionId, localId: randomUUID(), message: 'Send once through the Broker' };
+                const signedSend = await prepareInstalledBrokerPress(authority, {
+                    brokerId, actionId: action, sessionId, entries: [selected], proofLifetimeMs, input: message,
+                });
+                if (!signedSend) throw new Error('Expected the App to sign the message press');
+                const send = (signed: boolean) => app.inject({ method: 'POST', url: `/v1/actions/${action}`, headers, payload: {
+                    v: 1, requestId: message.localId, input: message, ...(signed ? { brokerPress: signedSend.press } : {}),
+                } });
+                const unsigned = await send(false);
+                expect(unsigned.json(), unsigned.body).toMatchObject({ execution: { ok: false, errorCode: 'broker_signer_unavailable' } });
+                expect(await readHomeCloudDisclosureRefusal({ account: firstApp, ...asked })).toBe(null);
+                const sent = await send(true);
+                expect(sent.json(), sent.body).toMatchObject({ execution: { ok: true } });
+                const replayed = await send(true);
+                expect(replayed.json(), replayed.body).toMatchObject({ execution: { ok: true } });
+                await vi.waitFor(async () => expect(await readTranscript(), JSON.stringify(traffic)).toContain('reply from Broker for run-2'), { timeout: 5000 });
+                expect(posts).toEqual([
+                    expect.objectContaining({ prompt: { text: 'Start on the Broker' } }),
+                    expect.objectContaining({ prompt: { text: 'Send once through the Broker' } }),
+                ]);
+                expect(await readTranscript()).not.toContain('cursor-private-boundary-key');
+
+                if (outageOnly) {
+                    const recoveryHome = () => {
+                        const app = createAuthenticatedTestApp({ authentication: 'real' });
+                        const host = startHomeCloudPublisherHost(app, createSessionPublisherPresence());
+                        registerExternalActionRoutes(app, { dispatch: async () => { throw new Error('Cloud must execute from its Home'); } });
+                        return { app, host };
+                    };
+                    let recovering = { app, host: publisher };
+                    const click = (actionId: typeof SESSION_OPEN_ACTION_ID_V1 | typeof SESSION_STOP_ACTION_ID_V1) => recovering.app.inject({
+                        method: 'POST', url: `/v1/actions/${actionId}`, headers,
+                        payload: { v: 1, requestId: randomUUID(),
+                            input: actionId === SESSION_OPEN_ACTION_ID_V1 ? { sessionId, intent: 'resume' } : { sessionId },
+                        },
+                    });
+                    async function sendDuringRecovery(message: string) {
+                        const input = { sessionId, localId: randomUUID(), message };
+                        const job = await prepareInstalledBrokerPress(authority, {
+                            brokerId, actionId: action, sessionId, entries: [successor], proofLifetimeMs, input,
+                        });
+                        if (!job) throw new Error('Expected the App to sign the recovery Send');
+                        const reply = await recovering.app.inject({
+                            method: 'POST', url: sendPath, headers,
+                            payload: { v: 1, requestId: input.localId, input, brokerPress: job.press },
+                        });
+                        expect(reply.json(), reply.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                        return input.localId;
+                    }
+                    const sessionTurn = () => db.session.findUnique({
+                        where: { id: sessionId }, select: { latestTurnStatus: true, active: true },
+                    });
+                    const openRecoveredSession = async () => {
+                        const opened = await click(SESSION_OPEN_ACTION_ID_V1);
+                        expect(opened.json(), opened.body).toMatchObject({ execution: { ok: true, result: { status: 'opened' } } });
+                    };
+                    try {
+                        for (const recoveryAction of ['Send', 'Open', 'Stop', 'Stop again', 'Stop as it finishes'] as const) {
+                            const firstPost = posts.length;
+                            const runId = `run-${firstPost + 1}`;
+                            const streamPath = `/v1/agents/${providerSessionId}/runs/${runId}/stream`;
+                            const reads = () => providerPaths.filter(path => path === streamPath).length;
+                            const release = Promise.withResolvers<void>();
+                            heldRecoveryReplies.set(runId, release.promise);
+                            const stopsTwice = recoveryAction === 'Stop again' || recoveryAction === 'Stop as it finishes';
+                            const cancelAnswer = Promise.withResolvers<Response>();
+                            cancelAnswer.promise.catch(() => undefined);
+                            try {
+                                const heldMessage = `Held turn before ${recoveryAction}`;
+                                const waiting = [`First waiting before ${recoveryAction}`, `Second waiting before ${recoveryAction}`];
+                                await sendDuringRecovery(heldMessage);
+                                await vi.waitFor(async () => {
+                                    expect(reads()).toBe(1);
+                                    expect(await sessionTurn()).toEqual({ active: true, latestTurnStatus: 'in_progress' });
+                                }, { timeout: 5000 });
+                                const waitingIds: string[] = [];
+                                for (const message of waiting) waitingIds.push(await sendDuringRecovery(message));
+                                const waitingRows = () => db.sessionPendingMessage.count({ where: { sessionId, localId: { in: waitingIds } } });
+                                expect(await waitingRows()).toBe(2);
+
+                                const cancels = () => providerPaths.filter(path => path === `/v1/agents/${providerSessionId}/runs/${runId}/cancel`).length;
+                                const beforeOutage = failedAttaches;
+                                if (stopsTwice) {
+                                    // The Stop stays unanswered until the Home has noticed that its reply stream ended.
+                                    heldCancel = cancelAnswer.promise;
+                                    void click(SESSION_STOP_ACTION_ID_V1);
+                                    await vi.waitFor(() => expect(cancels()).toBe(1), { timeout: 5000 });
+                                }
+                                const brokerClosed = broker.close();
+                                await vi.waitFor(async () => {
+                                    // The first Stop holds the Session, so nothing reads on by itself.
+                                    if (!stopsTwice) {
+                                        expect(failedAttaches, `Immediate take-up during the ${recoveryAction} outage`).toBe(beforeOutage + 1);
+                                    }
+                                    expect(await sessionTurn()).toEqual({ active: false, latestTurnStatus: 'in_progress' });
+                                }, { timeout: 5000 });
+                                heldCancel = undefined;
+                                cancelAnswer.reject(new TypeError('fetch failed'));
+                                await brokerClosed;
+                                expect(await waitingRows()).toBe(2);
+                                expect(posts).toHaveLength(firstPost + 1);
+
+                                if (recoveryAction === 'Send') {
+                                    // Both waiting admissions predate this Home process and remain deliverable once their press expires.
+                                    await recovering.host.close();
+                                    await recovering.app.close();
+                                    recovering = recoveryHome();
+                                    await vi.waitFor(async () => {
+                                        expect(failedAttaches, 'Home startup attempted take-up while the Broker was still away').toBe(beforeOutage + 2);
+                                        expect(await sessionTurn()).toEqual({ active: false, latestTurnStatus: 'in_progress' });
+                                    }, { timeout: 5000 });
+                                }
+
+                                broker = await createBroker();
+                                address = await broker.app.listen({ host: '127.0.0.1', port: 0 });
+                                if (recoveryAction === 'Send') {
+                                    const next = 'Next Send after the Broker returns';
+                                    await sendDuringRecovery(next);
+                                    waiting.push(next);
+                                } else if (recoveryAction === 'Open') {
+                                    await openRecoveredSession();
+                                } else {
+                                    const lostCancels = cancels();
+                                    const lateAnswer = Promise.withResolvers<Response>();
+                                    if (recoveryAction === 'Stop as it finishes') heldCancel = lateAnswer.promise;
+                                    const stopping = click(SESSION_STOP_ACTION_ID_V1);
+                                    if (recoveryAction === 'Stop as it finishes') {
+                                        await vi.waitFor(() => expect(cancels()).toBe(lostCancels + 1), { timeout: 5000 });
+                                        release.resolve();
+                                        await vi.waitFor(async () => expect((await sessionTurn())?.latestTurnStatus).toBe('completed'), { timeout: 5000 });
+                                        await expect(vi.waitFor(() => expect(posts.length).toBeGreaterThan(firstPost + 1), { timeout: 1000 }),
+                                            'A Stop sends nothing that still waits').rejects.toThrow();
+                                        heldCancel = undefined;
+                                        lateAnswer.resolve(Response.json({ id: runId }));
+                                    }
+                                    const stopped = await stopping;
+                                    expect(stopped.json(), stopped.body).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+                                    expect(cancels()).toBe(lostCancels + 1);
+                                    const repeated = await click(SESSION_STOP_ACTION_ID_V1);
+                                    expect(repeated.json(), repeated.body).toMatchObject({ execution: { ok: true, result: {
+                                        stopped: false, stopOutcome: { status: 'already_stopped' },
+                                    } } });
+                                    expect(cancels()).toBe(lostCancels + 1);
+                                    expect(await waitingRows()).toBe(2);
+                                    // The explicit Stop holds Pending until the person resumes the Session.
+                                    release.resolve();
+                                    await openRecoveredSession();
+                                }
+                                await vi.waitFor(() => expect(reads()).toBe(2), { timeout: 5000 });
+                                if (recoveryAction === 'Send') brokerOffsetMs = proofLifetimeMs;
+                                release.resolve();
+                                await vi.waitFor(async () => {
+                                    expect(posts.slice(firstPost)).toEqual([heldMessage, ...waiting].map(text =>
+                                        expect.objectContaining({ prompt: { text } })));
+                                    expect(await readTranscript()).toContain(`reply from Broker for run-${firstPost + waiting.length + 1}`);
+                                    expect(await waitingRows()).toBe(0);
+                                    expect((await sessionTurn())?.latestTurnStatus).not.toBe('in_progress');
+                                }, { timeout: 5000 });
+                            } finally {
+                                release.resolve();
+                                heldRecoveryReplies.delete(runId);
+                                brokerOffsetMs = 0;
+                                heldCancel = undefined;
+                                cancelAnswer.reject(new TypeError('fetch failed'));
+                            }
+                        }
+
+                        // The vendor finishes, but its live reply never says so. The Home then reads the answer by itself.
+                        const quietRun = `run-${posts.length + 1}`;
+                        heldRecoveryReplies.set(quietRun, new Promise(() => undefined));
+                        await sendDuringRecovery('A reply that only a reading finds');
+                        await vi.waitFor(async () => expect(await sessionTurn()).toEqual({ active: true, latestTurnStatus: 'in_progress' }), { timeout: 5000 });
+                        finishedWithoutStream = quietRun;
+                        await vi.waitFor(async () => {
+                            expect(await readTranscript()).toContain(`reply from Broker for ${quietRun}`);
+                            expect((await sessionTurn())?.latestTurnStatus).toBe('completed');
+                        }, { timeout: 25_000 });
+
+                        const slowSessionId = randomUUID();
+                        const slowInput = { ...input, creationKey: randomUUID(), initialInput: { text: slowStartPrompt } };
+                        const slowStart = await prepareInstalledBrokerPress(authority, {
+                            brokerId, actionId, sessionId: slowSessionId, entries: [successor], proofLifetimeMs, input: slowInput,
+                        });
+                        if (!slowStart) throw new Error('Expected the App to sign the slow Start');
+                        const slowStarted = await recovering.app.inject({ method: 'POST', url: `/v1/actions/${actionId}`, headers, payload: {
+                            v: 1, requestId: slowInput.creationKey, input: slowInput, brokerPress: slowStart.press,
+                        } });
+                        expect(slowStarted.json(), slowStarted.body).toMatchObject({ execution: { ok: true } });
+                        await vi.waitFor(() => expect(slowStartReached).toBe(true), { timeout: 5000 });
+                        const lostStop = recovering.app.inject({ method: 'POST', url: `/v1/actions/${SESSION_STOP_ACTION_ID_V1}`, headers, payload: {
+                            v: 1, requestId: randomUUID(), input: { sessionId: slowSessionId },
+                        } });
+                        await vi.waitFor(() => expect(brokerStopReplies).toContainEqual({ ok: true, result: { status: 'notRunning' } }), { timeout: 5000 });
+                        const closed = broker.close();
+                        // The vendor may have the message, so this Stop must not claim that the work ended.
+                        expect((await lostStop).json()).not.toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+                        releaseFirstReceipt.resolve();
+                        await closed;
+                        broker = await createBroker();
+                    } finally {
+                        await recovering.host.close();
+                        await recovering.app.close();
+                    }
+
+                    return;
+                }
+
+                firstApp.dispose();
+                await device.dispose();
+                const secondToken = await createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user', signIn: 'new' });
+                expect(secondToken).not.toBe(token);
+                device = await restoreDevice({ ...credentials, token: secondToken });
+                const secondApp = await captureLazyActionAccountContext(device.serverId);
+                try {
+                    const list = await secondApp.request(homeDomainActionPathForMethod(SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1, 'POST'), {
+                        method: 'POST', headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ purpose: consent.purpose, ...asked }),
+                    });
+                    expect(list.status, await list.clone().text()).toBe(200);
+                    expect(await list.json()).toMatchObject({
+                        cloudSelection: 'ready', resources: [expect.objectContaining(allowed)],
+                    });
+                    expect(await updateSavedSecretResourceInContext(secondApp, {
+                        ...allowed, withdrawHostedWorkerConsent: consent,
+                    })).toMatchObject({ ok: true });
+                } finally {
+                    secondApp.dispose();
+                }
+                await device.dispose();
+
+                device = await restoreDevice(credentials);
+                const resumedApp = await captureLazyActionAccountContext(device.serverId);
+                try {
+                    const refusedDraft = { sessionId, localId: randomUUID(), message: 'Draft after another device withdrew Allow' };
+                    const beforeDraft = receivedSends.length;
+                    const refusal = await readHomeCloudDisclosureRefusal({ account: resumedApp, ...asked });
+                    if (!refusal) {
+                        const attempted = await prepareInstalledBrokerPress(authority, {
+                            brokerId, actionId: action, sessionId, entries: [selected], proofLifetimeMs, input: refusedDraft,
+                        });
+                        if (!attempted) throw new Error('Expected to sign with the retained entry');
+                        await app.inject({ method: 'POST', url: sendPath, headers, payload: {
+                            v: 1, requestId: refusedDraft.localId, input: refusedDraft, brokerPress: attempted.press,
+                        } });
+                    }
+                    expect(refusal).toMatchObject({ errorCode: 'cloud_credential_missing', effectAttempted: false });
+                    expect(receivedSends).toHaveLength(beforeDraft);
+                    expect(await db.sessionPendingMessage.count({ where: { sessionId, localId: refusedDraft.localId } })).toBe(0);
+                    expect(posts).toHaveLength(2);
+                    await allowCloud(resumedApp);
+                    expect(await readHomeCloudDisclosureRefusal({ account: resumedApp, ...asked })).toBe(null);
+                } finally {
+                    resumedApp.dispose();
+                    await device.dispose();
+                    device = undefined;
+                }
+
+                const retriedStart = await prepareInstalledBrokerPress(authority, {
+                    brokerId, actionId, sessionId, entries: [selected], proofLifetimeMs, input,
+                });
+                if (!retriedStart) throw new Error('Expected the App to sign again for the same Session');
+                const rejoined = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}`, headers, payload: {
+                    v: 1, requestId: randomUUID(), input, brokerPress: retriedStart.press,
+                } });
+                expect.soft(rejoined.json(), rejoined.body).toMatchObject({ execution: { ok: true, result: { sessionId, disposition: 'rejoined' } } });
+                expect(posts).toHaveLength(2);
+
+                const next = { sessionId, localId: randomUUID(), message: 'A turn that outlives Home' };
+                const signedNext = await prepareInstalledBrokerPress(authority, {
+                    brokerId, actionId: action, sessionId, entries: [successor], proofLifetimeMs, input: next,
+                });
+                if (!signedNext) throw new Error('Expected the App to sign the message before restart');
+                const nextRequest = { method: 'POST' as const, url: `/v1/actions/${action}`, headers, payload: {
+                    v: 1, requestId: next.localId, input: next, brokerPress: signedNext.press,
+                } };
+                const nextAccepted = await app.inject(nextRequest);
+                expect(nextAccepted.json(), nextAccepted.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                const livePath = `/v1/agents/${providerSessionId}/runs/run-3/stream`;
+                const liveReads = () => providerPaths.filter(path => path === livePath).length;
+                await vi.waitFor(async () => {
+                    const session = await db.session.findUnique({ where: { id: sessionId }, select: { latestTurnStatus: true, active: true } });
+                    const pending = await db.sessionPendingMessage.findMany({ where: { sessionId }, select: { localId: true, deliveryBlockedReason: true } });
+                    expect(liveReads(), JSON.stringify({ providerPaths, traffic, observations, session, pending })).toBe(1);
+                    expect(session).toMatchObject({ latestTurnStatus: 'in_progress' });
+                }, { timeout: 15_000 });
+                // Break the Home's live response while the vendor still owns this turn.
+                disconnectStartedReply.abort();
+                await vi.waitFor(async () => {
+                    expect(liveReads()).toBe(2);
+                    expect(await db.session.findUnique({ where: { id: sessionId }, select: { latestTurnStatus: true, active: true } }))
+                        .toEqual({ latestTurnStatus: 'in_progress', active: true });
+                }, { timeout: 5000 });
+                expect(posts).toHaveLength(3);
+
+                await publisher.close();
+                expect(providerPaths.filter(path => path.endsWith('/cancel'))).toHaveLength(0);
+                await closeBroker();
+                broker = await createBroker();
+                address = await broker.app.listen({ host: '127.0.0.1', port: 0 });
+
+                const reopened = createAuthenticatedTestApp({ authentication: 'real' });
+                const resumed = startHomeCloudPublisherHost(reopened, createSessionPublisherPresence());
+                try {
+                    registerExternalActionRoutes(reopened, { dispatch: async () => { throw new Error('Cloud must execute from its Home'); } });
+                    sessionPendingRoutes(reopened);
+                    await vi.waitFor(() => expect(liveReads()).toBe(3), { timeout: 5000 });
+                    expect((await reopened.inject(nextRequest)).json()).toMatchObject({ execution: { ok: true } });
+
+                    async function queueRequest(message: string) {
+                        const queued = { sessionId, localId: randomUUID(), message };
+                        const job = await prepareInstalledBrokerPress(authority, {
+                            brokerId, actionId: action, sessionId, entries: [selected], proofLifetimeMs, input: queued,
+                        });
+                        if (!job) throw new Error('Expected the App to sign the queued Send');
+                        return { method: 'POST' as const, url: `/v1/actions/${action}`, headers, payload: {
+                            v: 1, requestId: queued.localId, input: queued, brokerPress: job.press,
+                        } };
+                    }
+
+                    const expired = await queueRequest('An expired press must stay outside the transcript');
+                    brokerOffsetMs = proofLifetimeMs;
+                    const refused = await reopened.inject(expired);
+                    expect.soft(refused.json(), refused.body).toMatchObject({
+                        execution: { ok: false, errorCode: 'broker_operation_unavailable' },
+                    });
+                    expect.soft(await db.sessionPendingMessage.count({
+                        where: { sessionId, localId: expired.payload.input.localId },
+                    })).toBe(0);
+                    brokerOffsetMs = 0;
+
+                    const queued = await queueRequest('A Send waiting behind the held reply');
+                    expect((await reopened.inject(queued)).json()).toMatchObject({ execution: { ok: true } });
+                    expect(posts).toHaveLength(3);
+
+                    const { localId } = queued.payload.input;
+                    const pendingWhere = { sessionId_localId: { sessionId, localId } };
+                    const original = await db.sessionPendingMessage.findUniqueOrThrow({ where: pendingWhere });
+                    expect.soft(original.requesterBootstrap).toMatchObject({
+                        brokerSendAdmission: { operationId: queued.payload.brokerPress.request.operationId },
+                    });
+                    expect.soft(Object.hasOwn(original.requesterBootstrap ?? {}, 'brokerJob')).toBe(false);
+
+                    if (original.content.t !== 'plain') throw new Error('Expected the Home’s readable waiting message');
+                    const { OutgoingUserTextRecordSchema } = await import('../../../../../ui/sources/sync/domains/messages/outgoingUserMessage');
+                    const rawRecord = OutgoingUserTextRecordSchema.parse(original.content.v);
+                    const editedText = 'Edited while the previous reply is held';
+                    const editPress = await prepareInstalledBrokerPress(authority, {
+                        brokerId, actionId: action, sessionId, entries: [selected], proofLifetimeMs,
+                        input: { sessionId, localId, message: editedText },
+                    });
+                    if (!editPress) throw new Error('Expected the installed Account to sign the edited Send');
+                    const edited = await reopened.inject({
+                        method: 'PATCH', url: `/v2/sessions/${sessionId}/pending/${localId}`, headers,
+                        payload: {
+                            content: { t: 'plain', v: { ...rawRecord, content: { type: 'text', text: editedText } } },
+                            brokerPress: editPress.press,
+                        },
+                    });
+                    expect(edited.statusCode, edited.body).toBe(200);
+                    expect(edited.json()).toMatchObject({ ok: true, localId });
+                    const updated = await db.sessionPendingMessage.findUniqueOrThrow({ where: pendingWhere });
+                    expect.soft(updated.id).toBe(original.id);
+                    expect.soft(updated.requesterBootstrap).toHaveProperty('brokerSendAdmission.operationId', editPress.press.request.operationId);
+                    expect.soft(Object.hasOwn(updated.requesterBootstrap ?? {}, 'brokerJob')).toBe(false);
+
+                    brokerOffsetMs = proofLifetimeMs;
+                    releaseThirdReply.resolve();
+                    await vi.waitFor(() => expect(posts).toEqual([
+                        expect.objectContaining({ prompt: { text: 'Start on the Broker' } }),
+                        expect.objectContaining({ prompt: { text: 'Send once through the Broker' } }),
+                        expect.objectContaining({ prompt: { text: 'A turn that outlives Home' } }),
+                        expect.objectContaining({ prompt: { text: editedText } }),
+                    ]), { timeout: 5000 });
+                    const editedRunStream = `/v1/agents/${providerSessionId}/runs/run-4/stream`;
+                    brokerOffsetMs = 0;
+                    await vi.waitFor(async () => {
+                        expect(providerPaths).toContain(editedRunStream);
+                        const running = await db.session.findUnique({
+                            where: { id: sessionId }, select: { latestTurnStatus: true, active: true },
+                        });
+                        expect(running).toEqual({ latestTurnStatus: 'in_progress', active: true });
+                    }, { timeout: 5000 });
+                    expect(await readTranscript()).not.toContain(expired.payload.input.message);
+                } finally {
+                    brokerOffsetMs = 0;
+                    releaseThirdReply.resolve();
+                    await resumed.close();
+                    await reopened.close();
+                }
+
+                async function withdrawEntry() {
+                    const withdrawal = await prepareInstalledBrokerWithdrawal(authority, { brokerId, entry: selected, proofLifetimeMs });
+                    if (!withdrawal) throw new Error('Expected the App to sign the withdrawal');
+                    const withdrawn = await app.inject({
+                        method: 'POST', url: HOME_BROKER_WITHDRAW_ENTRY_PATH_V1, headers, payload: withdrawal,
+                    });
+                    expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+                }
+
+                // Stop can arrive before this Home has recovered an inactive publisher.
+                const stopHome = createAuthenticatedTestApp({ authentication: 'real' });
+                const recovery = createHomeCloudPublisherHost({
+                    presence: createSessionPublisherPresence(),
+                    operations: { host: { logger: { debug() {}, warn() {}, infoFile() {} },
+                        classifyRuntimeIssue() { throw new Error('Unexpected provider failure'); } } },
+                    classifyTurnFailure() { throw new Error('Unexpected turn failure'); },
+                    logSink: { write() {} },
+                    reportCleanupFailure(error) { throw error; },
+                });
+                stopHome.openHomeCloudPublisher = recovery.openPublisher;
+                stopHome.stopHomeCloudPublisher = recovery.stopPublisher;
+                try {
+                    registerExternalActionRoutes(stopHome, { dispatch: async () => { throw new Error('Cloud must execute from its Home'); } });
+                    const stopped = await stopHome.inject({ method: 'POST', url: `/v1/actions/${SESSION_STOP_ACTION_ID_V1}`, headers, payload: {
+                        v: 1, requestId: randomUUID(), input: { sessionId },
+                    } });
+                    expect(stopped.json(), stopped.body).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+                    expect(providerPaths.filter(path => path.endsWith('/cancel'))).toEqual([`/v1/agents/${providerSessionId}/runs/run-4/cancel`]);
+
+                    async function startForStop(text: string) {
+                        const newSessionId = randomUUID();
+                        const startInput = { ...input, creationKey: randomUUID(), initialInput: { text } };
+                        const signed = await prepareInstalledBrokerPress(authority, {
+                            brokerId, actionId, sessionId: newSessionId, entries: [selected], proofLifetimeMs, input: startInput,
+                        });
+                        if (!signed) throw new Error('Expected the App to sign the Session press');
+                        const started = await stopHome.inject({ method: 'POST', url: `/v1/actions/${actionId}`, headers, payload: {
+                            v: 1, requestId: randomUUID(), input: startInput, brokerPress: signed.press,
+                        } });
+                        expect(started.json(), started.body).toMatchObject({ execution: { ok: true, result: { sessionId: newSessionId } } });
+                        return { startOperationId: signed.press.request.operationId, sessionId: newSessionId };
+                    }
+
+                    const stop = (sessionId: string) => stopHome.inject({ method: 'POST', url: `/v1/actions/${SESSION_STOP_ACTION_ID_V1}`, headers, payload: {
+                        v: 1, requestId: randomUUID(), input: { sessionId },
+                    } });
+
+                    const slow = await startForStop(slowStartPrompt);
+                    await vi.waitFor(() => expect(slowStartReached, JSON.stringify({ traffic, providerPaths, observations })).toBe(true), { timeout: 5000 });
+                    const beforeSlowStop = brokerStopReplies.length;
+                    const stopping = stop(slow.sessionId);
+                    try {
+                        await vi.waitFor(() => expect(brokerStopRequests).toContain(slow.sessionId), { timeout: 5000 });
+                        releaseFirstReceipt.resolve();
+                        const response = await stopping;
+                        expect(response.json(), response.body).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+                        // The first try finds nothing to cancel; Stop tries again once the turn has started.
+                        expect(brokerStopReplies.slice(beforeSlowStop)).toEqual([{ ok: true, result: { status: 'notRunning' } }, { ok: true, result: {
+                            status: 'requested', turnId: startTurnId, providerStopAccepted: true,
+                        } }]);
+                    } finally {
+                        releaseFirstReceipt.resolve();
+                        await stopping;
+                    }
+
+                    await vi.waitFor(() => expect(providerPaths).toContain(
+                        `/v1/agents/${providerSessionId}/runs/run-51/cancel`,
+                    ), { timeout: 5000 });
+
+                    const followUp = await startForStop(followUpStartPrompt);
+                    await vi.waitFor(async () => {
+                        expect(await db.session.findUnique({
+                            where: { id: followUp.sessionId }, select: { latestTurnStatus: true, active: true },
+                        })).toEqual({ latestTurnStatus: 'completed', active: true });
+                    }, { timeout: 5000 });
+                    const followUpMessage = { sessionId: followUp.sessionId, localId: randomUUID(), message: followUpPrompt };
+                    const followUpPress = await prepareInstalledBrokerPress(authority, {
+                        brokerId, actionId: action, sessionId: followUp.sessionId, entries: [selected], proofLifetimeMs, input: followUpMessage,
+                    });
+                    if (!followUpPress) throw new Error('Expected the App to sign the follow-up');
+                    const sendingFollowUp = stopHome.inject({ method: 'POST', url: `/v1/actions/${action}`, headers, payload: {
+                        v: 1, requestId: followUpMessage.localId, input: followUpMessage, brokerPress: followUpPress.press,
+                    } });
+                    try {
+                        await vi.waitFor(() => Promise.race([
+                            followUpReceived.promise,
+                            sendingFollowUp.then(response => { throw new Error(response.body); }),
+                        ]), { timeout: 5000 });
+                        const stoppingFollowUp = stop(followUp.sessionId);
+                        try {
+                            await vi.waitFor(() => expect(brokerStopRequests).toContain(followUp.sessionId), { timeout: 5000 });
+                            // Hold the vendor receipt while the Stop reaches the Broker.
+                            await Promise.race([stoppingFollowUp, new Promise(resolve => setTimeout(resolve, 250))]);
+                            releaseFollowUpReceipt.resolve();
+                            const response = await stoppingFollowUp;
+                            expect(response.json(), response.body).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+                            expect(providerPaths.filter(path => path === `/v1/agents/${providerSessionId}/runs/run-54/cancel`)).toHaveLength(1);
+                        } finally {
+                            releaseFollowUpReceipt.resolve();
+                            await stoppingFollowUp;
+                        }
+                    } finally {
+                        releaseFollowUpReceipt.resolve();
+                        await sendingFollowUp;
+                    }
+
+                    const live = await startForStop(withdrawnStartPrompt);
+                    await vi.waitFor(async () => {
+                        const receipt = await storage.database.query('SELECT result FROM broker_operation WHERE operation_id = $1', [live.startOperationId]);
+                        expect(receipt.rows).toEqual([expect.objectContaining({ result: expect.objectContaining({ ok: true }) })]);
+                        const session = await db.session.findUnique({
+                            where: { id: live.sessionId }, select: { latestTurnStatus: true, active: true },
+                        });
+                        expect(session).toEqual({ latestTurnStatus: 'in_progress', active: true });
+                    }, { timeout: 5000 });
+                    expect(startTurnId).toBeDefined();
+                    const directStop = (submissionToken: string, sessionId: string) => broker.app.inject({
+                        method: 'POST', url: BROKER_SESSIONS_PATH, headers: { authorization: `Bearer ${submissionToken}` },
+                        payload: { kind: 'stop', startOperationId: live.startOperationId, sessionId, turnId: startTurnId },
+                    });
+                    const foreign = await directStop(foreignSubmitToken, live.sessionId);
+                    expect(foreign.statusCode).toBe(403);
+                    expect(foreign.json(), foreign.body).toMatchObject({ ok: false, errorCode: 'broker_operation_unavailable' });
+                    const wrongSession = await directStop(submitToken, randomUUID());
+                    expect(wrongSession.statusCode).toBe(403);
+                    expect(wrongSession.json(), wrongSession.body).toMatchObject({ ok: false, errorCode: 'broker_operation_unavailable' });
+                    await withdrawEntry();
+                    const beforeWithdrawnStop = brokerStopReplies.length;
+                    const response = await stop(live.sessionId);
+                    expect(response.json(), response.body).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+                    expect(brokerStopReplies.slice(beforeWithdrawnStop)).toEqual([{ ok: true, result: {
+                        status: 'requested', turnId: startTurnId, providerStopAccepted: true,
+                    } }]);
+                    expect(providerPaths.filter(path => path.endsWith('/cancel'))).toEqual([
+                        `/v1/agents/${providerSessionId}/runs/run-4/cancel`,
+                        `/v1/agents/${providerSessionId}/runs/run-51/cancel`,
+                        `/v1/agents/${providerSessionId}/runs/run-54/cancel`,
+                        `/v1/agents/${providerSessionId}/runs/run-52/cancel`,
+                    ]);
+                } finally {
+                    await recovery.close();
+                    await stopHome.close();
+                }
+
+                const attach = (submissionToken: string) => broker.app.inject({
+                    method: 'POST', url: BROKER_SESSIONS_PATH, headers: { authorization: `Bearer ${submissionToken}` },
+                    payload: { kind: 'attach', startOperationId: signedStart.press.request.operationId, sessionId },
+                });
+                const beforeRefusals = providerPaths.length;
+                const foreignAttach = await attach(foreignSubmitToken);
+                expect(foreignAttach.statusCode, foreignAttach.body).toBe(403);
+                expect(foreignAttach.json()).toMatchObject({ ok: false, errorCode: 'broker_operation_unavailable' });
+                const withdrawnAttach = await attach(submitToken);
+                expect(withdrawnAttach.json(), withdrawnAttach.body).toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
+                const modelJob = await prepareInstalledBrokerPress(authority, {
+                    brokerId, actionId: AGENT_MODELS_LIST_ACTION_ID_V1, entries: [selected], proofLifetimeMs, input: modelInput,
+                });
+                if (!modelJob) throw new Error('Expected a new model-list press');
+                const refusedModel = await app.inject({
+                    method: 'POST', url: `/v1/actions/${AGENT_MODELS_LIST_ACTION_ID_V1}`, headers,
+                    payload: { v: 1, requestId: randomUUID(), input: modelInput, brokerPress: modelJob.press },
+                });
+                expect(refusedModel.json(), refusedModel.body).toMatchObject({ execution: { ok: false, errorCode: 'broker_credential_withdrawn' } });
+                const lateMessage = { sessionId, localId: randomUUID(), message: 'A new Send after credential withdrawal' };
+                const lateJob = await prepareInstalledBrokerPress(authority, {
+                    brokerId, actionId: action, sessionId, entries: [selected], proofLifetimeMs, input: lateMessage,
+                });
+                if (!lateJob) throw new Error('Expected a new Send press');
+                const refusedSend = await app.inject({ method: 'POST', url: `/v1/actions/${action}`, headers, payload: {
+                    v: 1, requestId: lateMessage.localId, input: lateMessage, brokerPress: lateJob.press,
+                } });
+                expect(refusedSend.json(), refusedSend.body).toMatchObject({ execution: { ok: false, errorCode: 'broker_credential_withdrawn' } });
+                expect(await db.sessionPendingMessage.count({ where: { sessionId, localId: lateMessage.localId } })).toBe(0);
+                expect(providerPaths).toHaveLength(beforeRefusals);
+            } finally {
+                releaseFirstReceipt.resolve();
+                releaseThirdReply.resolve();
+                await device?.dispose();
+                await publisher.close();
+                clock.mockRestore();
+                relay.mockRestore();
+                await app.close();
+                await closeBroker();
+            }
+        } finally {
+            await storage.close();
+        }
+    } finally {
+        await home.close();
+    }
+}

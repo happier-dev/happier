@@ -3,6 +3,7 @@ import { WorkflowRunProviderSignInsV1Schema } from '../workflows/workflowRunSign
 import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { ManagedSessionDefaultsContextV1Schema } from '../teams/managedDefaults.js';
 import { SessionApprovalProfilePolicyV1Schema } from './approvalProfileActionRowV1.js';
+import { SignedBrokerPressV1Schema } from '../broker/brokerJobV1.js';
 import { isWorkflowMachineVitalsReadActionIdV1 } from './specs/machineVitalsActionIdsV1.js';
 import { ExternalActionActionIdV1Schema, type ExternalActionActionIdV1 } from './externalActionRequestId.js';
 import { isOriginalAccountSessionSpawnCustodyV1, isOriginalSessionInputExternalActionCustody } from './externalActionBindingAuthority.js';
@@ -985,6 +986,7 @@ export function readExternalActionPatAdmissionSurfaceV1(
 }
 
 export const ExternalActionRequestEnvelopeV1Schema: z.ZodMiniObject<{
+    brokerPress: z.ZodMiniOptional<typeof SignedBrokerPressV1Schema>;
     v: z.ZodMiniLiteral<1>;
     surface: z.ZodMiniOptional<typeof ExternalActionPatSurfaceV1Schema>;
     requestId: z.ZodMiniOptional<typeof ExternalActionRequestIdV1Schema>;
@@ -1014,6 +1016,7 @@ export const ExternalActionRequestEnvelopeV1Schema: z.ZodMiniObject<{
   idempotencyKey: z.optional(AutomationManualIdempotencyKeyV1Schema),
   target: z.optional(ExternalActionTargetV1Schema),
   input: StrictJsonValueSchema,
+  brokerPress: z.optional(SignedBrokerPressV1Schema),
   workflowPreparation: z.optional(ExternalActionWorkflowPreparationV1Schema),
   resourceContinuation: z.optional(MachineServiceLogsResourceContinuationV1Schema),
   machineServiceLogsGeneration: z.optional(MachineServiceLogsGenerationV1Schema),

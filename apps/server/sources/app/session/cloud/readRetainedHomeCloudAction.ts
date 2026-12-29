@@ -1,4 +1,5 @@
 import type { ActionId } from '@happier-dev/protocol/actions';
+import type { SessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 import { readSessionManagedSubtreeSessionIdsInTx } from '@/app/session/follow/sessionManagerSubtree';
 import { readSessionManagerInTx } from '@/app/session/follow/sessionManagerService';
@@ -12,11 +13,12 @@ import {
     readStoredCommittedSessionInputMachineTarget,
     type HomeSessionRuntimePlacement,
 } from '@/app/session/messages/sessionInputAdmission';
+import { parsePersistedSessionOwnerMetadataEnvelopeV1 } from '@/app/session/metadata/sessionOwnerMetadataPersistence';
 import { inReadSnapshot } from '@/storage/inTx';
 
 import type { HomeCloudRequester } from './homeCloudRequester';
 
-type HomeCloudOperation = Readonly<{ kind: 'send' }> | Readonly<{
+type HomeCloudOperation = Readonly<{ kind: 'send'; readOwnerMetadata?: true }> | Readonly<{
     kind: 'open' | 'stop';
     actionId: ActionId;
 }>;
@@ -26,7 +28,10 @@ type RetainedHomeCloudAction =
     | Readonly<{ kind: 'denied'; decision: Exclude<SessionAccessOperationDecision, { status: 'allowed' }> }>
     | Readonly<{ kind: 'scope-denied' }>
     | Readonly<{ kind: 'unavailable' }>
-    | Readonly<{ kind: 'queue'; placement: HomeSessionRuntimePlacement; requester: HomeCloudRequester }>
+    | Readonly<{
+        kind: 'queue'; placement: HomeSessionRuntimePlacement; requester: HomeCloudRequester;
+        sendMetadata?: SessionOwnerMetadataV1;
+    }>
     | Readonly<{
         kind: 'execute'; placement: HomeSessionRuntimePlacement; requester: HomeCloudRequester;
         manager: Readonly<{ sessionId: string }> | null;
@@ -42,9 +47,14 @@ export async function readRetainedHomeCloudAction(params: Readonly<{
     return await inReadSnapshot<RetainedHomeCloudAction>(async tx => {
         const accessRow = operation.kind === 'send' ? undefined
             : await readSessionAccessProjectionRowInTx(tx, sessionId, requester.accountId, true);
-        const row = accessRow !== undefined ? accessRow : await tx.session.findUnique({
-            where: { id: sessionId },
-            select: { id: true, accountId: true, archivedAt: true, runtimeMachineTarget: true },
+        const placementSelect = { id: true, accountId: true, archivedAt: true, runtimeMachineTarget: true } as const;
+        const sendRow = operation.kind === 'send' && operation.readOwnerMetadata
+            ? await tx.session.findUnique({
+                where: { id: sessionId },
+                select: { ...placementSelect, encryptionMode: true, metadataLayoutVersion: true, ownerMetadata: true },
+            }) : undefined;
+        const row = accessRow !== undefined ? accessRow : sendRow !== undefined ? sendRow : await tx.session.findUnique({
+            where: { id: sessionId }, select: placementSelect,
         });
         const placement = row && row.archivedAt !== undefined
             ? readStoredCommittedSessionInputMachineTarget({ ...row, archivedAt: row.archivedAt, runtimeMachineTarget: row.runtimeMachineTarget })
@@ -64,7 +74,13 @@ export async function readRetainedHomeCloudAction(params: Readonly<{
             return { kind: 'unavailable' };
         }
         // The ordinary Pending owner admits Send, including input held while the publisher is stopped.
-        if (operation.kind === 'send') return { kind: 'queue', placement, requester };
+        if (operation.kind === 'send') {
+            if (!sendRow) return { kind: 'queue', placement, requester };
+            const envelope = sendRow.encryptionMode === 'plain'
+                ? parsePersistedSessionOwnerMetadataEnvelopeV1({ ...sendRow, accountMode: 'plain' })
+                : null;
+            return { kind: 'queue', placement, requester, sendMetadata: envelope?.t === 'plain' ? envelope.v : undefined };
+        }
         const source = requester.sessionActionOrigin?.caller.sessionId;
         if (operation.kind === 'stop' && source && source !== sessionId) {
             const scope = await readSessionManagedSubtreeSessionIdsInTx(tx, {

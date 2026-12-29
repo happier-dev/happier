@@ -1306,8 +1306,21 @@ describe('External Home-domain reads on an encrypted Account', () => {
             if (modelGrant === 'send') {
                 await vi.waitFor(async () => expect(await readTurns()).toEqual(['completed']), { timeout: 30_000 });
                 expect(submissions).toEqual([{ prompt: 'first prompt', repos: ['owner/repo'] }]);
-                const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'next prompt' }, await modelToken());
+                let ownerTupleReads = 0;
+                let pendingWriteStarted = false;
+                const stopObserving = observeSqliteRequests({ before: request => {
+                    if (request.model === 'SessionPendingMessage' && request.action === 'create') pendingWriteStarted = true;
+                    if (!pendingWriteStarted && request.model === 'Session' && request.action === 'findUnique'
+                        && selectsField(request, 'ownerMetadata') && selectsField(request, 'publisherGeneration')) {
+                        ownerTupleReads++;
+                    }
+                } });
+                const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'next prompt' }, await modelToken())
+                    .finally(stopObserving);
                 expect(sent.json(), sent.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                // Admission projects placement and Send metadata together. The
+                // Pending publisher's metadata read is still needed for delivery.
+                expect(ownerTupleReads).toBe(1);
                 const localId = sent.json().execution.result.localId as string;
                 await vi.waitFor(async () => {
                     expect(submissions).toHaveLength(1);
@@ -2096,7 +2109,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
         expect(await db.session.count({ where: { accountId: requester.id } })).toBe(0);
     });
 
-    it('keeps ordinary Send in stopped Home Pending and refuses an unrelated person’s Open', async () => {
+    it.each(['readable metadata', 'unreadable metadata'] as const)(
+        'keeps ordinary Send in stopped Home Pending with %s and refuses an unrelated person’s Open', async metadata => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
         const cursor = { pluginId: 'happier.agent.cursor', localId: 'cursor' } as const;
@@ -2125,12 +2139,16 @@ describe('External Home-domain reads on an encrypted Account', () => {
         })}` });
         const denied = await invoke(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, await headers(outsider.id));
         expect(denied.json()).toMatchObject({ execution: { ok: false, errorCode: 'session_access_session_not_found' } });
+        if (metadata === 'unreadable metadata') {
+            await db.session.update({ where: { id: sessionId }, data: { ownerMetadata: 'unreadable-owner-metadata' } });
+        }
         const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'Keep this for the next Open' }, await headers(owner.id));
         expect(sent.json()).toMatchObject({ execution: { ok: true, result: { status: 'accepted', localId: expect.any(String) } } });
         await expect(db.session.findUnique({ where: { id: sessionId }, select: { active: true, publisherGeneration: true } }))
             .resolves.toEqual({ active: false, publisherGeneration });
         await expect(db.sessionPendingMessage.findMany({ where: { sessionId }, select: { status: true } }))
             .resolves.toEqual([{ status: 'queued' }]);
+        if (metadata === 'unreadable metadata') return;
         // Whose words these are: the owner's, a guest's own, and nobody's typing when a program sends them.
         const guest = await db.account.create({ data: { encryptionMode: 'plain' } });
         await db.sessionGrant.create({ data: { principalKind: 'account', sessionId, createdByAccountId: owner.id,
@@ -2168,6 +2186,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'encrypted Cursor consent and reopen', branch: 'encrypted' },
         { name: 'Cursor sends again after key and consent change', branch: 'renewed' },
         { name: 'asks for consent before Cursor uses a key after its owner turns encryption on', branch: 'encryption_turned_on' },
+        { name: 'cancels a direct Cursor follow-up before reporting the Session stopped', branch: 'cancel_before_receipt' },
         { name: 'leaves Cursor Turn uncancelled on 202', branch: 'cancel' },
         { name: 'closes the Home Session when Cursor refuses cancellation', branch: 'cancel_refused' },
         { name: 'closes the Home Session after the Cursor connection is removed', branch: 'cancel_removed' },
@@ -2382,6 +2401,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const installedCanary = 'cursor-installed-fake-boundary-key';
         const vendorRequests: string[] = [];
         const finishCursorCancellation = Promise.withResolvers<void>();
+        const releaseFollowUpReceipt = Promise.withResolvers<void>();
+        let followUpReceived = false;
         const usedOwnerCredential: boolean[] = [];
         const vendorSubmissions: Array<{ path: string; input: unknown }> = [];
         const submissionsWithRotatedKey: boolean[] = [];
@@ -2440,10 +2461,14 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     throw new TypeError('Fixture lost the first POST response');
                 }
                 if (watchesCursorUsage && vendorSubmissions.length === 2) sendCredentialUses = await readCursorCredentialUses();
+                if (branch === 'cancel_before_receipt' && vendorSubmissions.length === 2) {
+                    followUpReceived = true;
+                    await releaseFollowUpReceipt.promise;
+                }
                 const run = { id: `run-${vendorSubmissions.length}`, agentId: vendorAgentId, status: 'CREATING' };
                 return Response.json({ agent: { id: vendorAgentId }, run });
             }
-            if (readsCursor && init?.method === 'POST' && url.pathname === agentPath + '/runs/run-2/cancel') {
+            if ((readsCursor || branch === 'cancel_before_receipt') && init?.method === 'POST' && url.pathname === agentPath + '/runs/run-2/cancel') {
                 return Response.json({ id: 'run-2' }, { status: 202 });
             }
             if (init?.method === 'POST' && url.pathname === agentPath + '/runs/run-1/cancel') {
@@ -2962,6 +2987,30 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 expect(fresh.json()).toMatchObject({ execution: { ok: false, errorCode: 'cloud_credential_missing' } });
                 expect(vendorRequests).toHaveLength(vendorCalls);
                 expect(await db.session.count({ where: { accountId: owner.id } })).toBe(1);
+                return;
+            }
+            if (branch === 'cancel_before_receipt') {
+                await vi.waitFor(async () => expect(await db.sessionTurn.findFirst({
+                    where: { sessionId }, select: { status: true },
+                })).toEqual({ status: 'completed' }), { timeout: 5000 });
+                const sending = invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'follow-up' }, startHeaders, targetApp);
+                try {
+                    await vi.waitFor(() => expect(followUpReceived).toBe(true), { timeout: 5000 });
+                    const stopping = invoke(SESSION_STOP_ACTION_ID_V1, { sessionId }, startHeaders, targetApp);
+                    try {
+                        await Promise.race([stopping, new Promise(resolve => setTimeout(resolve, 250))]);
+                        releaseFollowUpReceipt.resolve();
+                        const stopped = await stopping;
+                        expect(stopped.json(), stopped.body).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+                        expect(vendorRequests.filter(path => path === agentPath + '/runs/run-2/cancel')).toHaveLength(1);
+                    } finally {
+                        releaseFollowUpReceipt.resolve();
+                        await stopping;
+                    }
+                } finally {
+                    releaseFollowUpReceipt.resolve();
+                    await sending;
+                }
                 return;
             }
             if (rotatesDuringStream && encrypted && rotated) {

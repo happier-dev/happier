@@ -8037,6 +8037,7 @@ class Sync {
         options?: Readonly<{
             replacementLocalId?: string;
             preparedComposerAdmission?: Parameters<typeof updatePendingMessageV2>[0]['preparedComposerAdmission'];
+            prepareBrokerPress?: Parameters<typeof updatePendingMessageV2>[0]['prepareBrokerPress'];
             serverId?: string | null;
             accountLifetime?: ServerAccountScopeLifetime;
             session?: Session;
@@ -8049,6 +8050,7 @@ class Sync {
             structuredInput,
             replacementLocalId: options?.replacementLocalId,
             preparedComposerAdmission: options?.preparedComposerAdmission,
+            prepareBrokerPress: options?.prepareBrokerPress,
             encryption,
             wakeProofCredentials,
             ...(!options?.accountLifetime ? {

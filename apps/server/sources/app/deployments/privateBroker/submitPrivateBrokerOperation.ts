@@ -1,3 +1,7 @@
+import { Dispatcher1Wrapper, getGlobalDispatcher } from 'undici/index.js';
+
+import { isNodeTlsCertificateErrorCode } from '@happier-dev/protocol/connectivity/nodeTlsCertificateErrorCode';
+import type { BROKER_SESSIONS_PATH } from './privateBrokerSessionContract';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { BROKER_ENTRIES_PATH_V1, BROKER_JOBS_PATH_V1, BROKER_WITHDRAW_ENTRY_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import {
@@ -38,6 +42,25 @@ export function readDeploymentCredentialCustody(): DeploymentCredentialCustodyV1
 const unavailable = { ok: false, errorCode: 'broker_operation_unavailable', error: 'broker_operation_unavailable' } as const;
 const uncertain = { ok: false, errorCode: 'broker_operation_outcome_uncertain', error: 'broker_operation_outcome_uncertain' } as const;
 
+function failedToConnect(error: unknown): boolean {
+    if (error instanceof AggregateError) {
+        return error.errors.length > 0 && error.errors.every(failedToConnect);
+    }
+    if (!(error instanceof Error) || !('code' in error) || typeof error.code !== 'string') return false;
+    if (error.code === 'UND_ERR_CONNECT_TIMEOUT' || isNodeTlsCertificateErrorCode(error.code)) return true;
+    if ('syscall' in error) return error.syscall === 'connect' || error.syscall === 'getaddrinfo';
+    // Bun reports these DNS and TCP-open failures on the fetch error itself, without a syscall.
+    return error.code === 'ECONNREFUSED' || error.code === 'ENETUNREACH' || error.code === 'EHOSTUNREACH'
+        || error.code === 'ENOTFOUND' || error.code === 'EAI_AGAIN';
+}
+
+// Reuse the native fetch transport and its TCP keepalive for a quiet response.
+const streamingFetchOptions = () => process.versions.bun ? { timeout: false } : {
+    // Older Node fetch uses the legacy Undici dispatch handler.
+    dispatcher: new Dispatcher1Wrapper(getGlobalDispatcher().compose(dispatch => (options, handler) =>
+        dispatch({ ...options, bodyTimeout: 0 }, handler))) as unknown as NonNullable<RequestInit['dispatcher']>,
+};
+
 /** This process authenticates only to the private transport. The worker decides broker authority. */
 export async function submitPrivateBrokerOperation<T extends z.ZodMiniType>(
     signed: z.infer<typeof SignedPrivateBrokerOperationV1Schema> | SignedPrivateBrokerEffectV1 | SignedPrivateBrokerDataViewArmV1
@@ -67,7 +90,8 @@ type PrivateBrokerPath = typeof DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1 |
     | typeof PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1 | typeof PRIVATE_BROKER_DATA_VIEW_PRIVATE_CANCEL_HTTP_PATH_V1
     | typeof PRIVATE_WEBHOOK_CREDENTIAL_PATH_V1 | typeof PRIVATE_WEBHOOK_VERIFICATION_PATH_V1
     | typeof PRIVATE_BROKER_GSC_RUN_PATH | typeof PRIVATE_BROKER_GSC_EFFECT_PATH
-    | typeof BROKER_ENTRIES_PATH_V1 | typeof BROKER_JOBS_PATH_V1 | typeof BROKER_WITHDRAW_ENTRY_PATH_V1;
+    | typeof BROKER_ENTRIES_PATH_V1 | typeof BROKER_JOBS_PATH_V1 | typeof BROKER_WITHDRAW_ENTRY_PATH_V1
+    | typeof BROKER_SESSIONS_PATH;
 
 /** Fixed private broker routes share origin pinning and typed transport outcomes. */
 export async function submitPrivateBrokerRequest<T extends z.ZodMiniType>(
@@ -106,9 +130,18 @@ async function decodePrivateBrokerResponse<T extends z.ZodMiniType>(
     return { status: 409, body: uncertain };
 }
 
+/** Open the same pinned transport for a caller that consumes the reply incrementally. */
+export function openPrivateBrokerResponse(
+    path: PrivateBrokerPath, input: unknown, signal: AbortSignal,
+    env: NodeJS.ProcessEnv = process.env,
+    query?: URLSearchParams,
+) {
+    return openPinnedBrokerResponse(path, input, signal, env, query, true);
+}
+
 async function openPinnedBrokerResponse(
     path: PrivateBrokerPath, input: unknown, signal: AbortSignal,
-    env: NodeJS.ProcessEnv, query?: URLSearchParams,
+    env: NodeJS.ProcessEnv, query?: URLSearchParams, keepResponseOpen = false,
 ): Promise<{ ok: true; response: Response } | { ok: false; status: number; body: typeof unavailable | typeof uncertain }> {
     const origin = readPrivateDeploymentBrokerOrigin(env);
     const token = env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN?.trim();
@@ -124,9 +157,13 @@ async function openPinnedBrokerResponse(
     }
     try {
         const response = await fetch(url, { method: 'POST', redirect: 'error', signal,
-            headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(input) });
+            headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(input),
+            ...(keepResponseOpen ? streamingFetchOptions() : {}) });
         return { ok: true, response };
-    } catch {
+    } catch (error) {
+        if (!signal.aborted && error instanceof Error && failedToConnect(error.cause ?? error)) {
+            return { ok: false, status: 503, body: unavailable };
+        }
         return { ok: false, status: 409, body: uncertain };
     }
 }

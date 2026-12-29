@@ -6266,6 +6266,7 @@ const pl: ConnectedServicesSettingsCopy = {
     cloudWithoutComputer: ({ home }: { home: string }) => `Uruchom z ${home} bez komputera`,
     homeCloudConsentEncryptedTitle: ({ vendor }: { vendor: string }) => `Zezwolić na sesje w chmurze ${vendor} bez szyfrowania od końca do końca?`,
     homeCloudConsentEncryptedDisclosure: ({ home, account, vendor }: { home: string; account: string; vendor: string }) => `${home} będzie wtedy móc odczytać te sesje i Twój klucz (${account}) oraz używać go w przepływach pracy, które dla Ciebie uruchamia. ${vendor} może odczytać to, co wysyłasz. Uruchomione z Twojego komputera pozostają zaszyfrowane w Twoim Home. Aby to cofnąć, wycofaj zgodę w ustawieniach konta i wymień klucz u ${vendor}.`,
+    homeCloudConsentBrokerDisclosure: ({ home, vendor }: { home: string; vendor: string }) => `${home} będzie móc odczytać te sesje, w tym Twoje szkice i odpowiedzi. ${vendor} może odczytać to, co wysyłasz. Jeśli uruchomisz te sesje ze swojego komputera, pozostaną zaszyfrowane w Twoim Home. Możesz wycofać zgodę w ustawieniach połączonego konta.`,
     homeCloudConsentEncryptedGranted: ({ home, vendor }: { home: string; vendor: string }) => `${home} może używać tego połączonego konta do uruchamiania sesji w chmurze i przepływów pracy. Aby unieważnić stary klucz, wymień go u ${vendor}.`,
     homeCloudConsentAllowAgain: ({ home }: { home: string }) => `Sesje w chmurze i przepływy pracy ponownie potrzebują Twojej zgody, aby używać zmienionego logowania. ${home} będzie wtedy mógł je odczytać.`,
     homeCloudConsentAllow: "Zezwól",

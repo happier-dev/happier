@@ -248,6 +248,220 @@ async function captureEncryptedActionHome(secret: Uint8Array, accountScopedWrite
     return account;
 }
 
+it.each(['plain', 'e2ee'] as const)('uses only the Send request for a direct Home on a %s Account', async mode => {
+    const { executeAccountHomeCloudAction } = await import('./externalActionAccountTransport');
+    const device = mode === 'e2ee' ? await captureEncryptedActionHome(new Uint8Array(32).fill(46)) : account!;
+    const actionId = SESSION_MESSAGE_SEND_ACTION_ID_V1;
+    const url = '/v1/actions/' + actionId;
+    const requestId = 'direct-home-send';
+    const input = { sessionId: 'running-direct-home', localId: 'direct-message', message: 'Keep this on my Home' };
+    const accepted = { status: 'accepted', localId: input.localId };
+    homes.answer(serverId, url, { body: { v: 1, actionId, requestId, execution: { ok: true, result: accepted } } });
+    const first = homes.requests.length;
+    await expect(executeAccountHomeCloudAction({
+        account: device, actionId, requestId, input, sessionEncryptionMode: 'plain',
+    })).resolves.toMatchObject({ ok: true, result: accepted });
+    expect(homes.requests.slice(first).map(({ method, path, input: body }) => [method, path, body])).toEqual([
+        ['POST', url, { v: 1, requestId, input }],
+    ]);
+});
+
+it('uses current Broker consent before dispatching Cloud Start, Send and Models at the App network boundary', async () => {
+    const { computeActionInputApprovalDigestV1 } = await import('@happier-dev/protocol/actions/actionInputApprovalDigestV1');
+    const { AGENT_MODELS_LIST_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+    const { createBrokerPressSigningInputV1, verifyBrokerOwnerSignatureV1 } = await import('@happier-dev/protocol/broker/brokerJobV1');
+    const { createSessionOwnerMetadataV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
+    const { prepareInstalledBrokerOAuthEntry } = await import('@/sync/ops/actions/actionAccountAutomationArming');
+    const { createUiConnectedAccountCredentialPersistence } = await import('@/sync/ops/connectedAccounts/connectedAccountCredentialPersistence');
+    const { bindUiBrokerAccount } = await import('@/sync/ops/connectedAccounts/connectedAccountBroker');
+    const { SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1 } = await import('@happier-dev/protocol/account/settings/savedSecretResourceActionIdsV1');
+    const { SHARED_SAVED_SECRET_ACTION_PATHS_V1 } = await import('@happier-dev/protocol/account/settings/savedSecretResourceActionsV1');
+    const appConfig = await import('@/sync/runtime/appConfig');
+    const { executeAccountHomeCloudAction, executeAccountHomeCloudModelsList } = await import('./externalActionAccountTransport');
+    const captured = await captureEncryptedActionHome(new Uint8Array(32).fill(41));
+    const { accountId, credentials } = captured;
+    const homeId = captured.serverIdentityId;
+    if (!homeId) throw new Error('Expected the addressed Home identity');
+    const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(22));
+    const pin = { v: 1 as const, homeId, homeOrigin: new URL('/', captured.endpointUrl).href, brokerId: 'private-broker', proofLifetimeMs: 55_000,
+        wrappingKey: { keyId: 'test-wrap', publicKey: encodeBase64(recipient.publicKey, 'base64url') },
+        callbackUrl: 'https://broker.test/v1/broker/oauth/callback',
+        appCallbackUrl: 'https://app.test/oauth/connected-account/callback',
+    };
+    const installedPin = vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ happierCloudBrokerPin: pin });
+    onTestFinished(() => installedPin.mockRestore());
+    const ref = { service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' }, accountId: 'cursor-profile' };
+    const selected = await prepareInstalledBrokerOAuthEntry({ homeId, accountId, credentials, isCurrent: () => true }, {
+        ...pin, authorizeOrigin: 'https://cursor.test', configurationValues: {},
+        entry: { entryId: 'a57eb631-7faa-40ec-92ba-75937e0dcaef', entryVersion: 1, authenticationModeId: 'subscription',
+            ref, destination: null, settings: {} },
+    });
+    if (!selected) throw new Error('Expected the installed Account to sign its Broker enrollment');
+    onTestFinished(selected.close);
+    const { signedEntry, entryDigest } = selected;
+    const kept = { v: 1, signedEntry, entryDigest, completion: { accountId: 'cursor-owner', displayName: null } };
+    const persistence = createUiConnectedAccountCredentialPersistence(captured);
+    const brokerCredentialRevision = 'csr_123456789ABCDEFGHJKMNPQRST';
+    homes.answer(serverId, 'GET /v4/connect/qualified/credential', { body: { ref, authenticationModeId: 'subscription',
+        revisionSemantics: 'revisioned', credentialRevision: brokerCredentialRevision, configurationRevision: null,
+        metadata: { kind: 'oauth', secretLocation: 'broker' }, content: await persistence.content.seal('credential', undefined, kept),
+    } });
+    expect(await bindUiBrokerAccount(captured, undefined, pin)?.persistence.readBrokerCredential(ref)).toMatchObject({ entryDigest });
+    const selection = {
+        agentTarget: { kind: 'agent' as const, identity: { pluginId: ref.service.pluginId, localId: 'cursor' } },
+        connectedServices: { v: 2 as const, bindingsByServiceId: {
+            'happier.agent.cursor/cursor-account': { source: 'connected' as const, selection: 'profile' as const, profileId: ref.accountId },
+        } },
+    };
+    const start = { ...selection, directory: { kind: 'managed' as const }, sessionPlacement: { kind: 'home' as const },
+        initialInput: { text: 'Start on the Broker' }, creationKey: 'cloud-start-app-test' };
+    const sessionId = 'running-cloud-session';
+    const message = { sessionId, localId: 'message-cloud-app-test', message: 'Send on the Broker' };
+    const owner = createSessionOwnerMetadataV1({ metadata: {
+        runtimeDescriptorV1: { v: 1, agentId: 'cursor', agent: { source: 'cloud', savedEnvironmentId: 'cursor-environment' } },
+        connectedServices: selection.connectedServices,
+        cloudBrokerStartOperationId: 'cloud-start-operation',
+    } });
+    if (!owner.ok) throw new Error('Expected the Home Session owner metadata');
+    const { runWithServerRequestAuthorityForServerAccountScope } = await import(
+        '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope');
+    const { readMachineControlTargetForSessionAuthority } = await import('@/sync/ops/sessionMachineTarget');
+    const { projectSessionMessageTarget } = await import('@/sync/ops/actions/sessionMessageDelivery');
+    homes.answer(serverId, `/v2/sessions/${sessionId}`, { body: { session: {
+        ...createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true }),
+        ownerMetadata: { t: 'plain', v: owner.ownerMetadata }, runtimePlacement: { kind: 'home' },
+    } } });
+    const running = await runWithServerRequestAuthorityForServerAccountScope({
+        scope: captured.accountLifetime.scope, activeRequest: captured.request,
+    }, authority => readMachineControlTargetForSessionAuthority({ authority, sessionId }));
+    const target = projectSessionMessageTarget(running);
+    expect(target.stopped).toBe(false);
+    expect(target.start?.ownerMetadata).toEqual(owner.ownerMetadata);
+    const consentPath = SHARED_SAVED_SECRET_ACTION_PATHS_V1[SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1];
+    const expectedConsentInput = { purpose: 'cloud_session', ref, brokerCredentialRevision };
+    const resource = { resourceId: 'cloud-session-consent', revision: 1, source: 'qualified_connected_account', displayName: 'Cursor' };
+    let grant: 'withdrawn' | 'stale' | 'current' = 'stale';
+    homes.answer(serverId, consentPath, { select: () => ({ body: {
+        resources: grant === 'withdrawn' ? [] : [resource],
+        ...(grant === 'current' ? { cloudSelection: 'ready' } : {}),
+    } }) });
+    const person = { surface: 'ui', authority: 'present_user' } as const;
+    for (const actionId of [AGENT_MODELS_LIST_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1]) {
+        const path = '/v1/actions/' + actionId;
+        homes.answer(serverId, path, { select: body => {
+            const { requestId } = ExternalActionRequestEnvelopeV1Schema.parse(body);
+            return { body: { v: 1, actionId, requestId,
+                execution: { ok: false, errorCode: 'broker_operation_unavailable', error: 'broker_operation_unavailable' },
+            } };
+        } });
+        const signal = new AbortController().signal;
+        if (actionId === AGENT_MODELS_LIST_ACTION_ID_V1) {
+            const listModels = () => executeAccountHomeCloudModelsList({ scope: captured.accountLifetime.scope, selection, signal });
+            await expect(listModels()).resolves.toMatchObject({ ok: false, errorCode: 'cloud_credential_missing', effectAttempted: false });
+            expect(homes.requestsFor(path)).toHaveLength(0);
+            grant = 'current';
+            await expect(listModels()).resolves.toMatchObject({ ok: false, errorCode: 'broker_operation_unavailable' });
+            expect(homes.requestsFor(consentPath).map(request => request.input)).toEqual(Array(2).fill(expectedConsentInput));
+            grant = 'stale';
+        } else if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
+            const send = { account: captured, requestId: 'cloud-send-app-test', actionId, input: message,
+                sessionEncryptionMode: target.encryptionMode, ownerMetadata: target.start?.ownerMetadata, signal };
+            await expect(executeAccountHomeCloudAction(send)).resolves.toMatchObject({
+                ok: false, errorCode: 'broker_signer_unavailable', effectAttempted: false,
+            });
+            expect(homes.requestsFor(path)).toHaveLength(0);
+            grant = 'current';
+            await expect(executeAccountHomeCloudAction({
+                ...send, personAuthoredInApp: true, context: person,
+            })).resolves.toMatchObject({ ok: false, errorCode: 'broker_operation_unavailable' });
+            grant = 'withdrawn';
+            const device = await captureLazyActionAccountContext(serverId);
+            try {
+                await expect(executeAccountHomeCloudAction({
+                    ...send, account: device, personAuthoredInApp: true, context: person,
+                })).resolves.toMatchObject({ ok: false, errorCode: 'cloud_credential_missing', effectAttempted: false });
+                expect(homes.requestsFor(path)).toHaveLength(1);
+            } finally {
+                device.dispose();
+            }
+        } else {
+            const launch = () => executeAccountHomeCloudAction({ account: captured, requestId: 'cloud-app-test', actionId, input: start,
+                context: person, signal });
+            await expect(launch()).resolves.toMatchObject({ ok: false, errorCode: 'cloud_credential_missing', effectAttempted: false });
+            expect(homes.requestsFor(path)).toHaveLength(0);
+            grant = 'current';
+            await expect(launch()).resolves.toMatchObject({ ok: false, errorCode: 'broker_operation_unavailable' });
+        }
+        const requests = homes.requestsFor(path);
+        expect(requests).toHaveLength(1);
+        const wire = ExternalActionRequestEnvelopeV1Schema.parse(requests[0]?.input);
+        const press = wire.brokerPress;
+        if (!press) throw new Error('Expected the App to send the Broker press');
+        expect(press.request).toMatchObject({
+            homeId, brokerId: pin.brokerId, actionId, requester: { accountId },
+            inputDigest: computeActionInputApprovalDigestV1(actionId, wire.input), entries: [{ entryDigest }],
+        });
+        expect(Boolean(press.request.requester.sessionId)).toBe(actionId !== AGENT_MODELS_LIST_ACTION_ID_V1);
+        if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) expect(press.request.requester.sessionId).toBe(sessionId);
+        await expect(verifyBrokerOwnerSignatureV1(signedEntry.entry.ownerSigningPublicKey, press.signature,
+            createBrokerPressSigningInputV1(press.request))).resolves.toBe(true);
+    }
+    expect(homes.requestsFor(consentPath).slice(2).map(request => request.input)).toEqual(Array(4).fill(expectedConsentInput));
+
+    await import('@/sync/syncEngine');
+    const [{ createUiPendingEditAction }, { createSessionFixture }, { SESSION_OWNER_METADATA_PROJECTION },
+        { SignedBrokerPressV1Schema }] = await Promise.all([
+        import('@/sync/ops/actions/pendingEdit'),
+        import('@/dev/testkit/fixtures/sessionFixtures'),
+        import('@/sync/domains/session/readSessionOwnerMetadataView'),
+        import('@happier-dev/protocol/broker/brokerJobV1'),
+    ]);
+    const activeSession = createSessionFixture({
+        id: sessionId, serverId: captured.serverId, encryptionMode: 'plain', active: true,
+        runtimePlacement: { kind: 'home', homeId },
+        [SESSION_OWNER_METADATA_PROJECTION]: {
+            kind: 'owner', ownerMetadataEnvelope: { t: 'plain', v: owner.ownerMetadata }, ownerMetadata: owner.ownerMetadata,
+        },
+    });
+    const { localId } = message;
+    storage.setState(state => ({ sessions: { ...state.sessions, [sessionId]: activeSession } }));
+    storage.getState().upsertPendingMessage(sessionId, {
+        id: localId, localId, text: message.message, source: 'server_pending', deliveryStatus: 'accepted',
+        pendingOutboxScope: captured.accountLifetime.scope, createdAt: 1, updatedAt: 1,
+        rawRecord: { role: 'user', content: { type: 'text', text: message.message }, meta: {} },
+    });
+    onTestFinished(() => storage.setState(state => {
+        const { [sessionId]: _finishedSession, ...sessions } = state.sessions;
+        const { [sessionId]: _finishedPending, ...sessionPending } = state.sessionPending;
+        return { sessions, sessionPending };
+    }));
+    const pendingPath = `/v2/sessions/${sessionId}/pending/${localId}`;
+    homes.answer(serverId, `PATCH ${pendingPath}`, { body: { ok: true, localId } });
+    const editedText = 'Change the waiting Broker Send';
+    const edit = () => createUiPendingEditAction(captured, () => true)({
+        input: { sessionId, localId, text: editedText, structuredInput: { v: 1 } },
+        context: { ...person, serverId: captured.serverId },
+    });
+    grant = 'withdrawn';
+    await expect(edit()).resolves.toMatchObject({ ok: false, errorCode: 'cloud_credential_missing', effectAttempted: false });
+    expect(homes.requestsFor(pendingPath)).toHaveLength(0);
+    grant = 'current';
+    await expect(edit()).resolves.toMatchObject({ status: 'accepted', localId });
+    const [patch] = homes.requestsFor(pendingPath);
+    expect(homes.requestsFor(pendingPath)).toHaveLength(1);
+    expect(patch?.input).toMatchObject({ content: { t: 'plain', v: { content: { type: 'text', text: editedText } } } });
+    const patchInput = patch?.input;
+    const editPress = SignedBrokerPressV1Schema.parse(patchInput && typeof patchInput === 'object' && Reflect.get(patchInput, 'brokerPress'));
+    expect(editPress.request).toMatchObject({
+        actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, requester: { accountId, sessionId },
+        inputDigest: computeActionInputApprovalDigestV1(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, localId, message: editedText }),
+        entries: [{ entryDigest }],
+    });
+    await expect(verifyBrokerOwnerSignatureV1(signedEntry.entry.ownerSigningPublicKey, editPress.signature,
+        createBrokerPressSigningInputV1(editPress.request))).resolves.toBe(true);
+    expect(homes.requestsFor(consentPath).slice(-2).map(request => request.input)).toEqual(Array(2).fill(expectedConsentInput));
+});
+
 function answerOwnedMachine() {
     const machine = { ...createPlainMachineRowFixture({ id: 'machine-1', accountId: 'owner' }), installationId: 'installation-1' };
     homes.answer(serverId, '/v1/machines/machine-1', { body: { machine } });

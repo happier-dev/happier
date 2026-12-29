@@ -26,6 +26,8 @@ type Reopening = Readonly<{
     openPublisher: OpenHomeCloudPublisher;
     signal: AbortSignal;
     reportCleanupFailure(error: unknown): void;
+    /** An admitted Stop of these Sessions. It reads on as itself, also where nobody may continue the turn by itself. */
+    stopRequester?: HomeCloudRequester;
 }>;
 
 /**
@@ -89,24 +91,26 @@ async function readRetainedTurns(candidates: readonly RecoveryCandidate[], signa
 
 async function takeUp(
     { placement, turnId, agentTurnId, receipt }: RetainedTurn,
-    { openPublisher, signal, reportCleanupFailure }: Reopening,
+    { openPublisher, signal, reportCleanupFailure, stopRequester }: Reopening,
 ): Promise<void> {
     if (signal.aborted) return;
     const { sessionId, accountId: ownerAccountId } = placement;
-    const requester = await admitTurnSender(sessionId, receipt, signal);
+    const requester = stopRequester ?? await admitTurnSender(sessionId, receipt, signal);
     if (!requester || signal.aborted) return;
 
     const metadata = await readAdmittedHomeCloudOwnerMetadata({ sessionId, ownerAccountId });
     // A Session somebody stopped stays stopped.
-    if (metadata.active || metadata.runningTurnId !== turnId || resolveSessionAutoResumeAdmissionV1({
+    if (metadata.active || metadata.runningTurnId !== turnId || (!stopRequester && resolveSessionAutoResumeAdmissionV1({
         metadata: metadata.ownerEnvelope.v.runtime ?? {}, machineAvailable: true, authorityAvailable: true,
-    }) !== 'eligible') return;
+    }) !== 'eligible')) return;
     const selection = readRetainedHomeCloudSelection(metadata.ownerEnvelope.v, metadata.hasTurn);
     if (!selection) return;
-    const prepared = await prepareAdmittedHomeCloudRuntime({ ...selection, ownerAccountId, signal, reportCleanupFailure });
+    const prepared = await prepareAdmittedHomeCloudRuntime({
+        ...selection, ownerAccountId, signal, reportCleanupFailure, continuingAdmittedBrokerWork: true,
+    });
     await openPublisher({
         placement, expectedPublisherGeneration: metadata.publisherGeneration, prepared, metadata, requester, openSignal: signal,
-        runningTurn: { turnId, agentTurnId },
+        runningTurn: { turnId, agentTurnId, ...(stopRequester ? { onlyToStop: true } : {}) },
     });
 }
 

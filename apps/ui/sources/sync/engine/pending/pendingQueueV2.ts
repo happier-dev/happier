@@ -6,7 +6,8 @@ import type { SessionPendingWithdrawReasonV1 } from '@happier-dev/protocol/sessi
 import { SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1, SessionMessageNotDeliveredV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { readSessionMessageByLocalId } from '@/sync/api/session/readSessionMessageByLocalId';
 import { isApprovalResultLocalIdV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { ActionFailureCauseV1Schema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { SignedBrokerPressV1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { ActionFailureCauseV1Schema, createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { loadAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
@@ -816,6 +817,8 @@ function createPendingTargetConflictError(): Error & { code: string } {
 
 async function readPendingAdmissionRejectionError(response: Response) {
     const body = await response.clone().json().catch(() => null) as unknown;
+    const refusal = parseActionExecuteFailure(body);
+    if (refusal) return createActionExecuteFailureError(refusal);
     if (!isPlainObject(body)) return null;
     const code = SessionInputAdmissionRejectionCodeV1Schema.safeParse(body.code);
     if (!code.success) return null;
@@ -3415,6 +3418,7 @@ export async function updatePendingMessageV2(params: {
     structuredInput?: RawIngressStructuredInputV1 | HappierStructuredInputV1;
     /** Opaque daemon-produced staged-media handles; the canonical writer returns them only after PATCH acceptance. */
     preparedComposerAdmission?: PreparedPendingComposerAdmission;
+    prepareBrokerPress?: (localId: string, text: string) => Promise<SignedBrokerPressV1 | undefined>;
     encryption: PendingQueueUpdateEncryption | null;
     wakeProofCredentials?: AuthCredentials | null;
     fetchArtifactWithBody?: (artifactId: string) => Promise<DecryptedArtifact | null>;
@@ -3572,10 +3576,12 @@ export async function updatePendingMessageV2(params: {
         const beforePatch = (await findPendingOutboxMessage(sessionId, localId, params.outboxScope));
         await assertCurrent();
         if (beforePatch?.operation === 'cancel') throw new Error('Pending cancellation is outstanding');
+        const brokerPress = params.prepareBrokerPress ? await params.prepareBrokerPress(localId, text) : undefined;
+        if (brokerPress) await assertCurrent();
         const response = await request(pendingMessagePath(sessionId, localId, recipient), {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(writeBody),
+            body: JSON.stringify(brokerPress ? { ...writeBody, brokerPress } : writeBody),
         });
         if (!response.ok) {
             const rejection = await readPendingAdmissionRejectionError(response);

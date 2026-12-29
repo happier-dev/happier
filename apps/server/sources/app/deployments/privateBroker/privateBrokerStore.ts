@@ -283,21 +283,24 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                 return removed.rowCount === 1;
             });
         },
-        async consumeEntries(digests: readonly string[], operationId: string, digest: string): Promise<BrokerPinnedEntryRow[] | undefined> {
-            const { rows } = await pool.query<BrokerPinnedEntryRow>(`WITH active AS (
+        async consumeEntries(
+            digests: readonly string[], operationId: string, digest: string,
+            { database = pool, initialResult }: { database?: Pool | PoolClient; initialResult?: object } = {},
+        ): Promise<BrokerPinnedEntryRow[] | undefined> {
+            const { rows } = await database.query<BrokerPinnedEntryRow>(`WITH active AS (
                 SELECT live.resource_id, live.revision, live.scope, live.entry_digest, live.envelope, live.withdrawn, live.storage_version,
                     live.reauth_required, live.target->'installation' AS installation, pin.entry_digest AS pinned_digest
                 ${resolvedBrokerEntry}
                 WHERE pin.entry_digest = ANY($1::text[]) AND NOT live.withdrawn AND live.envelope IS NOT NULL
                 ORDER BY live.entry_digest COLLATE "C" FOR UPDATE OF live
             ), consumed AS (
-                INSERT INTO broker_operation (operation_id, resource_id, credential_revision, digest)
-                SELECT $2, resource_id, revision, $3 FROM active
+                INSERT INTO broker_operation (operation_id, resource_id, credential_revision, digest, result)
+                SELECT $2, resource_id, revision, $3, $4::jsonb FROM active
                 WHERE (SELECT COUNT(*) FROM active) = cardinality($1::text[])
                 ORDER BY pinned_digest COLLATE "C" LIMIT 1
                 ON CONFLICT (operation_id) DO NOTHING RETURNING operation_id
             ) SELECT scope, entry_digest, pinned_digest, envelope, withdrawn, storage_version, reauth_required, installation FROM active
-                WHERE EXISTS (SELECT 1 FROM consumed) ORDER BY pinned_digest COLLATE "C"`, [digests, operationId, digest]);
+                WHERE EXISTS (SELECT 1 FROM consumed) ORDER BY pinned_digest COLLATE "C"`, [digests, operationId, digest, initialResult ?? null]);
             return rows.length ? rows : undefined;
         },
         async read(resourceId: string): Promise<BindingRow | undefined> {
@@ -532,6 +535,13 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                             AND b.revision = o.credential_revision AND NOT b.withdrawn
                     )` : ''}`, [operationId, ...(activeGrant ? [activeGrant.resourceId, activeGrant.resourceRevision] : [])]);
             return rows[0];
+        },
+        async claimAdmittedOperation(operationId: string, digest: string, admission: object) {
+            const result = await pool.query(
+                'UPDATE broker_operation SET result = NULL WHERE operation_id = $1 AND digest = $2 AND result = $3',
+                [operationId, digest, admission],
+            );
+            return result.rowCount === 1;
         },
         async settle(operationId: string, result: object) {
             await pool.query('UPDATE broker_operation SET result = $2 WHERE operation_id = $1 AND result IS NULL', [operationId, result]);

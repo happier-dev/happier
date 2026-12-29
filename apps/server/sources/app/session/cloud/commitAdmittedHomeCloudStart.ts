@@ -54,6 +54,13 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
         throw new PluginError({ code: 'invalid_parameters', effectAttempted: false });
     }
     const origin = requester.sessionActionOrigin;
+    const brokerProof = requester.brokerJob?.press.request;
+    if (brokerProof && (origin || requester.authentication.authority !== 'present_user'
+        || brokerProof.requester.accountId !== requester.accountId || brokerProof.homeId !== homeId
+        || !brokerProof.requester.sessionId
+        || (input.initialTriggers?.preparedFinalSessionId && input.initialTriggers.preparedFinalSessionId !== brokerProof.requester.sessionId))) {
+        throw new PluginError({ code: 'broker_signer_unavailable', effectAttempted: false });
+    }
     if (origin && !origin.agentStartAdmission) {
         throw new PluginError({ code: 'session-origin-forbidden', effectAttempted: false });
     }
@@ -66,6 +73,10 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
         throw new PluginError({ code: 'present_user_required', effectAttempted: false });
     }
     const retained = existing && await readAdmittedHomeCloudOwnerMetadata({ sessionId: existing.id, ownerAccountId: requester.accountId });
+    if (retained && brokerProof && (existing.id !== brokerProof.requester.sessionId
+        || !retained.ownerEnvelope.v.runtime?.cloudBrokerStartOperationId)) {
+        throw new PluginError({ code: 'broker_operation_unavailable', effectAttempted: false });
+    }
     const scope = { kind: 'creation' as const, creationKey: identity.creationKey };
     await retireUnboundHomeSessionInputPictures({
         actorAccountId: requester.accountId, authentication: requester.authentication, scope, keepUploadIds: uploadIds,
@@ -94,6 +105,8 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
         const birth = await createHomeCloudSessionBirth({
             homeId, input: existing ? { ...input, initialTriggers: undefined } : input, authentication: requester.authentication,
             descriptor: source.descriptor, providerSessionId: prepared?.providerSessionId,
+            preparedSessionId: brokerProof?.requester.sessionId ?? undefined,
+            brokerStartOperationId: brokerProof?.operationId,
             accountSettings: params.accountSettings ?? undefined,
             birth: {
                 ...encryptionPolicy,
@@ -133,6 +146,7 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
         if (!selection) throw new PluginError({ code: 'invalid_parameters', effectAttempted: false });
         return await prepareAdmittedHomeCloudRuntime({
             ...selection, ownerAccountId: requester.accountId, accountEncryptionMode: params.accountEncryptionMode,
+            brokerStartOperationId: brokerProof?.operationId, startingOnBroker: Boolean(brokerProof),
             signal, reportCleanupFailure,
         });
     }

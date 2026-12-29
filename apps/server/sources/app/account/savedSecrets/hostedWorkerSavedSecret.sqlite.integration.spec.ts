@@ -22,6 +22,7 @@ import {
     type HostedWorkerSecretConsentV1,
 } from "@happier-dev/protocol/account/settings/savedSecretResourceContentV1";
 import { readHomeDomainActionErrorV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
+import { SharedHostedCredentialListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import * as logModule from "@/utils/logging/log";
 
 import {
@@ -661,6 +662,85 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
             expect(await inReadSnapshot(tx => readOwnedHomeCloudCredentialSelectionInTx(tx, {
                 ownerAccountId: owner.id, ref,
             }))).toMatchObject({ resourceId: firstPin.resourceId });
+        } finally {
+            vi.unstubAllEnvs();
+            await app.close();
+        }
+    });
+
+    it('pins an encrypted owner’s Broker Session consent to the current connection and withdraws it on replacement', async () => {
+        const signing = tweetnacl.sign.keyPair();
+        const contentPublicKey = new Uint8Array(tweetnacl.box.keyPair().publicKey);
+        const owner = await db.account.create({ data: { publicKey: Buffer.from(signing.publicKey).toString('hex'), encryptionMode: 'e2ee',
+            contentPublicKey, contentPublicKeySig: signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey }) } });
+        const service = { pluginId: 'happier.agent.cursor', localId: 'cursor-account' };
+        const brokerage = { service, accountId: 'broker-cloud' };
+        const direct = { service, accountId: 'direct-cloud' };
+        async function writeCredential(ref: typeof brokerage, previous?: { credentialRevision: string; configurationRevision: string | null }) {
+            const written = await mutateQualifiedConnectedServiceCredential({
+                accountId: owner.id, ref, authenticationModeId: 'api-key',
+                ...(previous ? { expectedCredentialRevision: previous.credentialRevision,
+                    expectedConfigurationRevision: previous.configurationRevision } : { expectedCredentialRevision: null }),
+                content: { t: 'encrypted', c: encodeBase64(new Uint8Array(64).fill(previous ? 14 : 13), 'base64') },
+                metadata: { kind: 'token', ...(ref === brokerage ? { secretLocation: 'broker' as const } : {}) },
+            });
+            if (written.status !== 'written') throw new Error(`Could not persist credential: ${written.status}`);
+            return written;
+        }
+        const initial = await writeCredential(brokerage);
+        const directlyHeld = await writeCredential(direct);
+        const headers = { 'x-test-user-id': owner.id };
+        const app = createAuthenticatedTestApp();
+        registerSavedSecretResourceRoutes(app);
+        const resourceId = randomUUID();
+        const fields = { resourceId, displayName: 'Cloud Account', kind: 'token' };
+        const content = (ref: typeof brokerage, consent: boolean) => ({ t: 'plain', v: {
+            v: 3, name: fields.displayName, kind: fields.kind, source: { kind: 'qualified-connected-account', ref },
+            hostedWorkerConsents: consent ? [{ service: 'always_on', purpose: 'cloud_session' }] : [],
+        } });
+        const create = (ref: typeof brokerage, extraHeaders?: Record<string, string>) => app.inject({
+            method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.create', 'POST'),
+            headers: { ...headers, ...extraHeaders },
+            payload: { ...fields, encryptionMode: 'plain', storedContent: content(ref, true),
+                termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } },
+        });
+        const list = async (ref: typeof brokerage, brokerCredentialRevision?: string) => {
+            const response = await app.inject({
+                method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.hostedCredentials.list', 'POST'),
+                headers, payload: { ref, purpose: 'cloud_session', brokerCredentialRevision },
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            return SharedHostedCredentialListOutputV1Schema.parse(response.json());
+        };
+        const update = (expectedRevision: number, consent: boolean) => app.inject({
+            method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.update', 'POST'), headers,
+            payload: { ...fields, expectedRevision, toMode: 'plain', storedContent: content(brokerage, consent) },
+        });
+        vi.stubEnv('HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY', 'optional');
+        try {
+            const directRefusal = await create(direct, { 'x-test-auth-token-kind': 'terminal' });
+            expect(directRefusal.statusCode).toBe(409);
+            expect(directRefusal.json()).toEqual({ error: 'account_mode_mismatch' });
+            expect((await create(brokerage, { 'x-test-auth-token-kind': 'terminal' })).statusCode).toBe(403);
+            const allowed = await create(brokerage);
+            expect(allowed.statusCode, allowed.body).toBe(200);
+            const pin = { resourceId, revision: 1, displayName: fields.displayName, source: 'qualified_connected_account' };
+            expect(await list(brokerage)).toEqual({ resources: [pin] });
+            expect(await list(brokerage, initial.credentialRevision)).toEqual({ resources: [pin], cloudSelection: 'ready' });
+            expect(await list(brokerage, directlyHeld.credentialRevision)).toEqual({ resources: [] });
+            expect(await list(direct)).toEqual({ resources: [] });
+
+            const replacement = await writeCredential(brokerage, initial);
+            expect(await list(brokerage)).toEqual({ resources: [] });
+            expect(await list(brokerage, replacement.credentialRevision)).toEqual({ resources: [] });
+            const reallowed = await update(2, true);
+            expect(reallowed.statusCode, reallowed.body).toBe(200);
+            expect(await list(brokerage, initial.credentialRevision)).toEqual({ resources: [] });
+            expect(await list(brokerage, replacement.credentialRevision)).toEqual({ resources: [{ ...pin, revision: 3 }], cloudSelection: 'ready' });
+
+            const withdrawn = await update(3, false);
+            expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+            expect(await list(brokerage, replacement.credentialRevision)).toEqual({ resources: [] });
         } finally {
             vi.unstubAllEnvs();
             await app.close();

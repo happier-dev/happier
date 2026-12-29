@@ -12,6 +12,8 @@ import { usePluginSurfaceAccountEncryptionMode } from '@/components/plugins/surf
 import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
 import { createSavedSecretResource, updateSavedSecretResource, type SavedSecretAdmittedMutationExecute } from '@/sync/ops/settings/savedSecretResourceOperations';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { bindUiBrokerAccountCustody } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t, tLoose } from '@/text';
@@ -53,8 +55,8 @@ export function useHomeCloudConsent(
         credentialRevision: typeof credentialRevision;
         pins: readonly HomeCloudConsentPin[] | null;
         ambiguous?: boolean;
-        /** The Home holds a copy of the account's current key. */
         ready?: boolean;
+        broker?: boolean;
         /** The Allow was there when this page last looked, and somebody else than this page ended it. */
         ended?: boolean;
     }>();
@@ -62,7 +64,7 @@ export function useHomeCloudConsent(
         && loaded.credentialRevision === credentialRevision ? loaded : null;
     const allowAgain = encrypted && snapshot?.ended === true;
     const canGrant = Boolean(snapshot?.pins && !snapshot.ambiguous
-        && (encrypted ? surface === 'start' || allowAgain : snapshot.pins.length === 0));
+        && (snapshot.broker ? !snapshot.ready : encrypted ? surface === 'start' || allowAgain : !snapshot.pins[0]));
     const canWithdraw = surface === 'settings' && Boolean(snapshot?.pins?.length);
     const signalRef = React.useRef<AbortSignal | null>(null);
     const pending = React.useRef<AbortSignal | null>(null);
@@ -78,12 +80,23 @@ export function useHomeCloudConsent(
             signalRef.current = signal;
             const retirement = binding.onRetire(() => controller.abort());
             void (async () => {
-                const result = await executeCaptured(binding, SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1,
-                    { purpose: HOME_CLOUD_SESSION_CONSENT.purpose, ref: account }, { signal });
+                const broker = encrypted ? await (async () => {
+                    const context = await captureLazyActionAccountContext(binding.scope.serverId, signal, undefined, binding.scope);
+                    try {
+                        const bound = bindUiBrokerAccountCustody(context, signal);
+                        return bound ? await bound.persistence.readBrokerCredentialSnapshot(account) : null;
+                    } finally {
+                        context.dispose();
+                    }
+                })() : null;
+                const result = broker?.credentialRevision === null ? null : await executeCaptured(binding,
+                    SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1,
+                    { purpose: HOME_CLOUD_SESSION_CONSENT.purpose, ref: account,
+                        brokerCredentialRevision: broker?.credentialRevision }, { signal });
                 if (!signal.aborted && binding.isCurrent()) {
-                    const parsed = result.ok ? SharedHostedCredentialListOutputV1Schema.safeParse(result.result) : null;
+                    const parsed = result?.ok ? SharedHostedCredentialListOutputV1Schema.safeParse(result.result) : null;
                     const pins = parsed?.success ? parsed.data.resources : null;
-                    setLoaded(previous => ({ binding, account, attempt, credentialRevision, pins,
+                    setLoaded(previous => ({ binding, account, attempt, credentialRevision, pins, broker: broker !== null,
                         ambiguous: parsed?.success && parsed.data.cloudSelection === 'ambiguous',
                         ready: parsed?.success && parsed.data.cloudSelection === 'ready',
                         ended: surface === 'settings' && pins?.length === 0 && previous?.binding === binding
@@ -98,7 +111,7 @@ export function useHomeCloudConsent(
                 if (signalRef.current === signal) signalRef.current = null;
             };
         });
-    }, [account, attempt, binding, credentialRevision, executeCaptured, permitted, presentation, scopeOrHome, surface]);
+    }, [account, attempt, binding, credentialRevision, encrypted, executeCaptured, permitted, presentation, scopeOrHome, surface]);
 
     async function change(intent: 'grant' | 'withdraw') {
         const signal = signalRef.current;
@@ -128,11 +141,11 @@ export function useHomeCloudConsent(
                         return;
                     }
                 }
-                setLoaded({ binding, account, attempt, credentialRevision, pins: [] });
+                setLoaded({ binding, account, attempt, credentialRevision, pins: [], broker: snapshot.broker });
                 return;
             }
 
-            const copy = encrypted
+            const copy = encrypted && !snapshot.broker
                 ? await (await import('@/sync/ops/connectedAccounts/prepareHomeCloudConsentCredentialCopy'))
                     .prepareHomeCloudConsentCredentialCopy({ scope: binding.scope, ref: account, signal })
                 : null;

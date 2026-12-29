@@ -14,6 +14,41 @@ import { bindHomeCloudCredentialMaterializer } from './homeCloudCredentialMateri
 import { createHomeCloudInvocationServices } from './homeCloudInvocationServices';
 import type { HomeCloudRequester } from './homeCloudRequester';
 
+export function requireHomeCloudModelProbe(agent: NonNullable<Awaited<ReturnType<typeof activateHomeCloudAgent>>>) {
+    const probe = agent.cloudModels;
+    if (!probe || probe.kind === 'unpublished') {
+        throw new PluginError({ code: CLOUD_MODEL_CATALOG_NOT_PUBLISHED, effectAttempted: false });
+    }
+    if (qualifiedPurposeKey(probe.purpose) !== qualifiedPurposeKey(agent.cloudPurpose)) {
+        throw new PluginError({ code: 'target_unavailable', effectAttempted: false });
+    }
+    return probe;
+}
+
+export async function readCloudModelInventory(
+    probe: ReturnType<typeof requireHomeCloudModelProbe>,
+    services: ReturnType<typeof createHomeCloudInvocationServices>,
+    qualifiedId: string,
+    signal: AbortSignal,
+    limit?: number,
+) {
+    const availableModels = await probe.read({ http: services.services.http, signal });
+    const probeObservation = AgentModelsProbeObservationSchema.parse({
+        agentId: qualifiedId, source: 'dynamic', availableModels: services.protectProviderContent(availableModels),
+        supportsFreeform: false, cacheable: false,
+    });
+    return projectAgentModelInventoryLimit({
+        agentId: qualifiedId,
+        source: 'dynamic',
+        supportsFreeform: false,
+        items: probeObservation.availableModels.map(({ id, name, description, searchRank }) => ({
+            id, label: name, ...(searchRank !== undefined ? { searchRank } : {}),
+            ...(description !== undefined ? { description } : {}),
+        })),
+        probeObservation,
+    }, limit);
+}
+
 export async function readHomeCloudAgentModels(params: Readonly<{
     selection: HomeCloudModelsListSelection;
     requester: HomeCloudRequester;
@@ -27,13 +62,7 @@ export async function readHomeCloudAgentModels(params: Readonly<{
     const agent = await activateHomeCloudAgent(identity, signal, params.reportCleanupFailure);
     if (!agent) throw new PluginError({ code: 'target_unavailable', effectAttempted: false });
     try {
-        const probe = agent.cloudModels;
-        if (!probe || probe.kind === 'unpublished') {
-            throw new PluginError({ code: CLOUD_MODEL_CATALOG_NOT_PUBLISHED, effectAttempted: false });
-        }
-        if (qualifiedPurposeKey(probe.purpose) !== qualifiedPurposeKey(agent.cloudPurpose)) {
-            throw new PluginError({ code: 'target_unavailable', effectAttempted: false });
-        }
+        const probe = requireHomeCloudModelProbe(agent);
         const { account: ref } = agent.resolveCredentialBinding(selection.connectedServices);
         const admitted = await inTx(async tx => {
             const scope = await mintHomeCloudModelListSecretUseInTx(tx, {
@@ -73,23 +102,7 @@ export async function readHomeCloudAgentModels(params: Readonly<{
                 });
                 return await bind(request, options);
             },
-        }, async () => {
-            const availableModels = await probe.read({ http: invocationServices.services.http, signal });
-            const probeObservation = AgentModelsProbeObservationSchema.parse({
-                agentId: qualifiedId, source: 'dynamic', availableModels: invocationServices.protectProviderContent(availableModels),
-                supportsFreeform: false, cacheable: false,
-            });
-            return projectAgentModelInventoryLimit({
-                agentId: qualifiedId,
-                source: 'dynamic',
-                supportsFreeform: false,
-                items: probeObservation.availableModels.map(({ id, name, description, searchRank }) => ({
-                    id, label: name, ...(searchRank !== undefined ? { searchRank } : {}),
-                    ...(description !== undefined ? { description } : {}),
-                })),
-                probeObservation,
-            }, params.limit);
-        });
+        }, () => readCloudModelInventory(probe, invocationServices, qualifiedId, signal, params.limit));
     } finally {
         await agent.dispose().catch(params.reportCleanupFailure);
     }

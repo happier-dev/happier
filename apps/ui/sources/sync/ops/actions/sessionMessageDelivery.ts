@@ -209,7 +209,8 @@ export function createSessionMessageDelivery(params: Readonly<{
         await pictureSubmission?.onSendPrepared?.(input);
         const execution = await executeAccountHomeCloudAction({
           account, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, input: { ...input, sessionId },
-          sessionEncryptionMode: target.encryptionMode, requestId: actionContext.actionRequestId ?? randomUUID(),
+          sessionEncryptionMode: target.encryptionMode, ownerMetadata: target.start?.ownerMetadata, personAuthoredInApp,
+          requestId: actionContext.actionRequestId ?? randomUUID(),
           context: { ...actionContext, actionCaller: args.actionCaller ?? actionContext.actionCaller }, signal,
         });
         return execution.ok ? execution.result : execution;

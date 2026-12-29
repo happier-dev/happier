@@ -6,10 +6,13 @@
 
 With the Account owner's consent, a Home Cloud Session is the exception that
 lets an encrypted Account start a plain Session with plain owner metadata on a
-Home whose policy allows it. Withdrawing consent, replacing the Connected
-Account credential or its held Saved Secret, disconnecting the Connected
-Account, or turning off Account encryption erases the Home's credential copy
-and blocks new key acquisitions.
+Home whose policy allows it. The App checks consent for the selected Connected
+Account before sending the draft to Home. When the Broker holds the vendor
+credential, the grant covers the readable draft and transcript and the
+credential stays at the Broker. For credentials copied to Home, withdrawing
+consent, replacing the Connected Account credential or its held Saved Secret,
+disconnecting the Connected Account, or turning off Account encryption erases
+the Home's copy and blocks new key acquisitions.
 
 ## Restore receipt identity (unreleased 0.3)
 

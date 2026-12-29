@@ -57,6 +57,13 @@ import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeD
 import { SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionIdsV1';
 import { SharedHostedCredentialListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { resolveHomeCloudBundledAgentId } from '@happier-dev/agents/runtime/identity/routing';
+import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
+import { deriveSessionCreationTagV1, resolveSessionSpawnCreationKeyV1, SESSION_CREATION_TAG_V1_PREFIX } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import type { SessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import type { BrokerJobV1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import { bindUiBrokerAccountCustody } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
+import { prepareInstalledBrokerPress } from '@/sync/ops/actions/actionAccountAutomationArming';
 import { readCloudCredential } from '@/agents/registry/agentCloudDeclarationPresentation';
 import { BUNDLED_CANONICAL_AGENT_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
 import { resolveAgentUiBehavior } from '@/agents/registry/registryUiBehavior';
@@ -108,7 +115,7 @@ import { requesterProviderConnectionReaderV1 } from '@happier-dev/protocol/provi
 import { openSelectedProviderCredentialsV1, selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { deriveWorkflowRunQuestionKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { readProviderCatalogForAction } from '@/sync/engine/settings/providerCatalogEngine';
-import { captureActionAccountTransport, captureLazyActionAccountContext, withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { captureLazyActionAccountContext, withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { parseTokenPayload } from '@/utils/auth/parseToken';
 import { isLegacyHomeAccountToken } from '@/auth/context/credentialAuthority';
@@ -1029,12 +1036,21 @@ export async function executeAccountHomeCloudModelsList(params: Readonly<{
     signal: AbortSignal;
 }>): Promise<ActionExecuteResult> {
     const { scope, selection, signal } = params;
-    const account = await captureActionAccountTransport(scope, signal);
+    const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
     const actionId = AGENT_MODELS_LIST_ACTION_ID_V1;
     const requestId = randomUUID();
     try {
         const input = projectNativeJsonValueForTransport({ homeCloud: selection });
-        const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, input });
+        const ref = readHomeCloudCredentialRef(selection);
+        const signed = await signHomeCloudPress({ account, actionId, input, ref, signal });
+        if (signed.kind === 'unavailable') return { ...failure('broker_signer_unavailable'), effectAttempted: false };
+        if (signed.kind === 'signed') {
+            const refusal = await readHomeCloudDisclosureRefusal({ account, ref, signal, brokerCredentialRevision: signed.credentialRevision });
+            if (refusal) return refusal;
+        }
+        const envelope = ExternalActionRequestEnvelopeV1Schema.parse({
+            v: 1, requestId, input, ...(signed.kind === 'signed' ? { brokerPress: signed.press } : {}),
+        });
         const response = await account.request(`${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${actionId}`, {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(envelope), signal,
         }, { includeAuth: true, retry: 'none', recoveryRead: 'unbounded', requestOrigin: ACTION_REQUEST_ORIGIN, requestTraceId: requestId });
@@ -1051,7 +1067,9 @@ export async function executeAccountHomeCloudModelsList(params: Readonly<{
     }
 }
 
-function readHomeCloudStartCredentialRef({ agentTarget: { identity }, connectedServices }: SessionSpawnNewHomeActionInputV2) {
+type HomeCloudCredentialSelection = Pick<SessionSpawnNewHomeActionInputV2, 'agentTarget' | 'connectedServices'>;
+
+function readHomeCloudCredentialRef({ agentTarget: { identity }, connectedServices }: HomeCloudCredentialSelection) {
     const agentId = resolveHomeCloudBundledAgentId(identity);
     if (!agentId || !connectedServices) return null;
     const purpose = readCloudCredential(resolveAgentUiBehavior(agentId).cloud)?.purpose.purpose;
@@ -1125,6 +1143,83 @@ export async function executeWithStagedHomeSessionPictures(params: Readonly<{
     }
 }
 
+function readRetainedHomeCloudCredentialSelection(metadata: SessionOwnerMetadataV1): HomeCloudCredentialSelection | null {
+    if (!metadata.nativeSession) return null;
+    const agentTarget = resolveAgentExecutionTargetFromSessionMetadata(metadata.nativeSession);
+    return agentTarget ? { agentTarget, connectedServices: metadata.connectedServices?.connectedServices } : null;
+}
+
+async function signHomeCloudPress(params: Readonly<{
+    account: LazyActionAccountContext;
+    actionId: typeof AGENT_MODELS_LIST_ACTION_ID_V1 | typeof SESSION_SPAWN_NEW_ACTION_ID_V1 | typeof SESSION_MESSAGE_SEND_ACTION_ID_V1;
+    input: ReturnType<typeof projectNativeJsonValueForTransport>;
+    ref: QualifiedConnectedAccountRef | null;
+    signal?: AbortSignal;
+    sessionId?: string;
+    requiresBroker?: boolean;
+}>) {
+    const { account, actionId, input, ref, signal, sessionId, requiresBroker } = params;
+    const fallback = { kind: requiresBroker ? 'unavailable' : 'local' } as const;
+    if (!ref) return fallback;
+    const bound = bindUiBrokerAccountCustody(account, signal);
+    if (!bound) return fallback;
+    const selected = await bound.persistence.readBrokerCredentialSnapshot(ref);
+    if (!selected) return fallback;
+    const { pin } = bound;
+    if (!selected.credentialRevision || !('proofLifetimeMs' in pin)) return { kind: 'unavailable' } as const;
+    const entry = await bound.persistence.openBrokerCredential(selected);
+    const job = await prepareInstalledBrokerPress(await bound.authority(), {
+        actionId, brokerId: pin.brokerId, proofLifetimeMs: pin.proofLifetimeMs, entries: [entry], input, sessionId,
+    });
+    return job
+        ? { kind: 'signed', press: job.press, credentialRevision: selected.credentialRevision } as const
+        : { kind: 'unavailable' } as const;
+}
+
+export async function readHomeCloudDisclosureRefusal(params: Readonly<{
+    account: LazyActionAccountContext;
+    ref: QualifiedConnectedAccountRef | null;
+    brokerCredentialRevision?: string;
+    context?: ActionExecutorContext;
+    signal?: AbortSignal;
+}>): Promise<ActionExecuteFailure | null> {
+    const { account, ref, brokerCredentialRevision, context, signal } = params;
+    const missingConsent = { ...failure('cloud_credential_missing'), effectAttempted: false };
+    if (!ref) return missingConsent;
+    const read = createHomeDomainActionExecutorForScope(account.accountLifetime.scope, undefined, undefined, account);
+    const consent = await read({ actionId: SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1,
+        input: { purpose: 'cloud_session', ref, brokerCredentialRevision }, context: context ?? {}, signal });
+    const refusal = parseActionExecuteFailure(consent);
+    if (refusal) return { ...refusal, effectAttempted: false };
+    return SharedHostedCredentialListOutputV1Schema.parse(consent).cloudSelection === 'ready' ? null : missingConsent;
+}
+
+/** Sign the exact Send input and confirm current Allow before sending it to the Home. */
+export async function prepareHomeCloudSendPress(params: Readonly<{
+    account: LazyActionAccountContext;
+    input: ReturnType<typeof projectNativeJsonValueForTransport>;
+    sessionId: string;
+    ownerMetadata?: SessionOwnerMetadataV1;
+    personAuthoredInApp?: boolean;
+    context?: ActionExecutorContext;
+    signal?: AbortSignal;
+}>): Promise<ActionExecuteFailure | { ok: true; press?: BrokerJobV1['press'] }> {
+    const { account, input, sessionId, ownerMetadata, personAuthoredInApp, context, signal } = params;
+    if (!ownerMetadata?.runtime?.cloudBrokerStartOperationId) return { ok: true };
+    const signerUnavailable = { ...failure('broker_signer_unavailable'), effectAttempted: false };
+    if (!personAuthoredInApp || account.credentialAuthorityKind !== 'account') return signerUnavailable;
+    const selection = readRetainedHomeCloudCredentialSelection(ownerMetadata);
+    const ref = selection ? readHomeCloudCredentialRef(selection) : null;
+    const signed = await signHomeCloudPress({
+        account, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, input, ref, signal, sessionId, requiresBroker: true,
+    });
+    if (signed.kind !== 'signed') return signerUnavailable;
+    const refusal = await readHomeCloudDisclosureRefusal({
+        account, ref, context, signal, brokerCredentialRevision: signed.credentialRevision,
+    });
+    return refusal ?? { ok: true, press: signed.press };
+}
+
 /** A person sends a Cloud Action to the addressed Home with the original Account authority. */
 export async function executeAccountHomeCloudAction(params: Readonly<{
     account: LazyActionAccountContext;
@@ -1136,7 +1231,8 @@ export async function executeAccountHomeCloudAction(params: Readonly<{
     | { actionId: typeof SESSION_SPAWN_NEW_ACTION_ID_V1;
         input: SessionSpawnNewHomeActionInputV2 }
     | { actionId: typeof SESSION_MESSAGE_SEND_ACTION_ID_V1 | typeof SESSION_OPEN_ACTION_ID_V1 | typeof SESSION_STOP_ACTION_ID_V1;
-        input: Readonly<{ sessionId: string }>; sessionEncryptionMode: 'plain' | 'e2ee' | undefined }
+        input: Readonly<{ sessionId: string }>; sessionEncryptionMode: 'plain' | 'e2ee' | undefined;
+        ownerMetadata?: SessionOwnerMetadataV1; personAuthoredInApp?: boolean }
 )): Promise<ActionExecuteResult> {
     const { account, actionId, context, requestId, signal, pictureSubmission } = params;
     account.assertCurrent();
@@ -1152,31 +1248,40 @@ export async function executeAccountHomeCloudAction(params: Readonly<{
     let issued = false;
     let discardPictures: (() => Promise<void>) | undefined;
     try {
+        // Use the exact same JSON value for signing and for broker transport.
+        let input = projectNativeJsonValueForTransport(params.input);
+        let brokerPress: BrokerJobV1['press'] | undefined;
         if (params.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1) {
+            const creationKey = resolveSessionSpawnCreationKeyV1(params.input.creationKey, requestId);
+            const creationTag = creationKey && deriveSessionCreationTagV1({
+                callerCreationNamespace: JSON.stringify(['cloud-session', account.serverIdentityId, account.accountId]), creationKey,
+            });
+            const sessionId = params.input.initialTriggers?.preparedFinalSessionId
+                ?? (creationTag ? `cloud-start-${creationTag.slice(SESSION_CREATION_TAG_V1_PREFIX.length)}` : undefined);
+            const ref = readHomeCloudCredentialRef(params.input);
+            const signed = await signHomeCloudPress({ account, actionId, input, ref, sessionId, signal });
+            if (signed.kind === 'unavailable') return { ...failure('broker_signer_unavailable'), effectAttempted: false };
             if (await account.resolveAccountMode(signal) === 'e2ee') {
-                // Read this Account's consent from Home before sending the Session draft there.
-                const ref = readHomeCloudStartCredentialRef(params.input);
-                if (!ref) return { ...failure('cloud_credential_missing'), effectAttempted: false };
-                const read = createHomeDomainActionExecutorForScope({ serverId: account.serverId, accountId: account.accountId },
-                    undefined, undefined, account);
-                const consent = await read({ actionId: SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1,
-                    input: { purpose: 'cloud_session', ref }, context: context ?? {}, signal });
-                const refusal = parseActionExecuteFailure(consent);
-                if (refusal) return { ...refusal, effectAttempted: false };
-                if (SharedHostedCredentialListOutputV1Schema.parse(consent).cloudSelection !== 'ready') {
-                    return { ...failure('cloud_credential_missing'), effectAttempted: false };
-                }
+                const refusal = await readHomeCloudDisclosureRefusal({ account, ref, context, signal,
+                    brokerCredentialRevision: signed.kind === 'signed' ? signed.credentialRevision : undefined });
+                if (refusal) return refusal;
             }
+            if (signed.kind === 'signed') brokerPress = signed.press;
         } else if (params.sessionEncryptionMode !== 'plain') {
             // Existing Sessions use the mode of the addressed Session record.
             return { ...failure('encryption_material_unavailable'), effectAttempted: false };
+        } else if (params.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
+            const prepared = await prepareHomeCloudSendPress({
+                account, input, sessionId: params.input.sessionId, ownerMetadata: params.ownerMetadata,
+                personAuthoredInApp: params.personAuthoredInApp, context, signal,
+            });
+            if (!prepared.ok) return prepared;
+            brokerPress = prepared.press;
         }
         account.assertCurrent();
         signal?.throwIfAborted();
-        // The authored input can contain native optional fields. Use the same
-        // JSON projection as the Machine Action carrier before strict parsing.
-        let input = projectNativeJsonValueForTransport(params.input);
         if (pictureSubmission && params.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1) {
+            if (brokerPress) return { ...failure('unsupported_action'), effectAttempted: false };
             const pictureTarget = params.input.creationKey ? { creationKey: params.input.creationKey } : undefined;
             if (!pictureTarget) return { ...failure('invalid_parameters'), effectAttempted: false };
             const pictures = createHomeSessionPictureUpload(account.request, pictureTarget, signal);
@@ -1191,7 +1296,7 @@ export async function executeAccountHomeCloudAction(params: Readonly<{
         }
         account.assertCurrent();
         signal?.throwIfAborted();
-        const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, input });
+        const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, input, ...(brokerPress ? { brokerPress } : {}) });
         const result = await account.requestEffectReceipt(`${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${actionId}`, {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(envelope), signal,
         }, { includeAuth: true, retry: 'none', requestOrigin: ACTION_REQUEST_ORIGIN, requestTraceId: requestId,

@@ -1,10 +1,12 @@
 import { randomUUID } from '@/platform/randomUUID';
-import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { SessionPendingEditResultV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, type SessionPendingMessageComposerAdmissionPrepareResponseV1 } from '@happier-dev/protocol/sessions/userMessageRpc';
 import { readSessionAttachmentDescriptorsV1, sameIssuedSessionAttachmentSelectionV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { prepareHomeCloudSendPress } from '@/sync/api/externalActionAccountTransport';
+import { SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { storage } from '@/sync/domains/state/storage';
 import { findCanonicalPendingProjection } from '@/sync/engine/pending/pendingQueueV2';
 import { sync } from '@/sync/sync';
@@ -61,10 +63,23 @@ export function createUiPendingEditAction(account: LazyActionAccountContext, edi
         prepared = preparation;
       }
       if (!current()) { await abandon(); return failure('pending_message_edit_stale'); }
+      const ownerMetadata = session[SESSION_OWNER_METADATA_PROJECTION]?.ownerMetadata;
       const admission = await sync.updatePendingMessage(input.sessionId, input.localId, prepared?.text ?? input.text, prepared?.structuredInput ?? input.structuredInput, {
         ...options, session,
         ...(replacementLocalId ? { replacementLocalId } : {}),
         ...(prepared ? { preparedComposerAdmission: prepared } : {}),
+        ...(ownerMetadata?.runtime?.cloudBrokerStartOperationId ? {
+          prepareBrokerPress: async (localId, message) => {
+            const result = await prepareHomeCloudSendPress({
+              account, sessionId: input.sessionId, input: { sessionId: input.sessionId, localId, message }, ownerMetadata,
+              personAuthoredInApp: !replacementLocalId && context.surface === 'ui' && context.authority === 'present_user',
+              signal, context,
+            });
+            if (!result.ok) throw createActionExecuteFailureError(result);
+            if (!current()) throw createActionExecuteFailureError(failure('pending_message_edit_stale'));
+            return result.press;
+          },
+        } : {}),
       });
       if (!admission) throw new Error('Pending edit did not return its Home acceptance');
       accepted = true;

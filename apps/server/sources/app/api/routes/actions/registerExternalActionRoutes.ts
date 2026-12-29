@@ -27,6 +27,8 @@ import { SessionSendMessagePublicInputSchema } from '@happier-dev/protocol/actio
 import { SessionInputEnqueueResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { executeAdmittedHomeCloudSend } from '@/app/session/cloud/executeAdmittedHomeCloudSend';
 import { AgentsModelsListInputSchema } from '@happier-dev/protocol/actions/specs/agentCatalog';
+import { BROKER_SESSIONS_PATH, privateBrokerModelInventorySchema } from '@/app/deployments/privateBroker/privateBrokerSessionContract';
+import { submitPrivateBrokerRequest } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { readHomeCloudAgentModels } from '@/app/session/cloud/readHomeCloudAgentModels';
 import { readRetainedHomeCloudAction } from '@/app/session/cloud/readRetainedHomeCloudAction';
 import { reopenAdmittedHomeCloudSession, wakeIdleHomeCloudSession } from '@/app/session/cloud/reopenAdmittedHomeCloudSession';
@@ -2026,6 +2028,16 @@ export function registerExternalActionRoutes(
                 if (modeRejection?.reason === 'encryption-mode-not-allowed') return sendHomeRead({
                     ok: false, errorCode: modeRejection.code, error: modeRejection.code, effectAttempted: false,
                 }, envelope.requestId);
+                const brokerPress = envelope.v === 1 ? envelope.brokerPress : undefined;
+                if (brokerPress) {
+                    if (brokerPress.request.requester.accountId !== principal.accountId) {
+                        return sendHomeRead({ ok: false, errorCode: 'broker_signer_unavailable', error: 'broker_signer_unavailable' }, envelope.requestId);
+                    }
+                    const result = await submitPrivateBrokerRequest(BROKER_SESSIONS_PATH, {
+                        kind: 'models', job: { press: brokerPress, input: envelope.input },
+                    }, privateBrokerModelInventorySchema, lifetime.signal);
+                    return sendHomeRead(result, envelope.requestId);
+                }
                 try {
                     const result = await readHomeCloudAgentModels({
                         selection: input.data.homeCloud, limit: input.data.limit,
@@ -2047,14 +2059,17 @@ export function registerExternalActionRoutes(
             const homeInput = open?.success
                 ? { input: open.data, operation: { kind: 'open', actionId: SESSION_OPEN_ACTION_ID_V1 } } as const
                 : send?.success
-                    ? { input: send.data, operation: { kind: 'send', actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1 } } as const
+                    ? { input: send.data, operation: { kind: 'send', actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, readOwnerMetadata: true } } as const
                     : stop?.success
                         ? { input: stop.data, operation: { kind: 'stop', actionId: SESSION_STOP_ACTION_ID_V1 } } as const
                         : undefined;
             if (homeInput && typeof homeInput.input.sessionId === 'string'
                 && (!envelope.target || signedSessionCarrier
                     || (envelope.target.kind === 'session' && envelope.target.sessionId === homeInput.input.sessionId))) {
-                const requester = captureHomeCloudActionRequester(request, principal, envelope.requestId);
+                const captured = captureHomeCloudActionRequester(request, principal, envelope.requestId);
+                const requester = send?.success && envelope.v === 1 && envelope.brokerPress
+                    ? { ...captured, brokerJob: { press: envelope.brokerPress, input: envelope.input } }
+                    : captured;
                 const retained = await readRetainedHomeCloudAction({
                     sessionId: homeInput.input.sessionId, requester, operation: homeInput.operation,
                 });
@@ -2172,7 +2187,10 @@ export function registerExternalActionRoutes(
                     }, envelope.requestId);
                 }
                 const homeId = await getOrCreateServerIdentityId();
-                const requester = captureHomeCloudActionRequester(request, principal, envelope.requestId);
+                const requester = {
+                    ...captureHomeCloudActionRequester(request, principal, envelope.requestId),
+                    ...(envelope.v === 1 && envelope.brokerPress ? { brokerJob: { press: envelope.brokerPress, input: envelope.input } } : {}),
+                };
                 try {
                     const started = await startAdmittedHomeCloudSession({
                         homeId, requester, input: start.data, encryptionPolicy: policy,

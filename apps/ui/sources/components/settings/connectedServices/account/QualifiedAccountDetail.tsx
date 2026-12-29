@@ -101,6 +101,9 @@ export const QualifiedAccountDetail = React.memo(function QualifiedAccountDetail
                                 testID="qualified-account-detail:home-cloud-consent"
                                 title={t('connectedServicesSettings.homeCloudConsentTitle')}
                                 subtitle={cloudReadFailed || cloud.snapshot?.ambiguous ? t('common.unavailable')
+                                    : cloud.snapshot?.broker ? cloudGranted
+                                        ? t('connectedServicesSettings.homeCloudConsentGranted', { home: cloud.home })
+                                        : t('connectedServicesSettings.homeCloudConsentBrokerDisclosure', { home: cloud.home, vendor: props.serviceLabel })
                                     : cloudGranted ? cloud.encrypted
                                         ? t('connectedServicesSettings.homeCloudConsentEncryptedGranted', { home: cloud.home, vendor: props.serviceLabel })
                                         : t('connectedServicesSettings.homeCloudConsentGranted', { home: cloud.home })

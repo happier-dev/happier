@@ -48,6 +48,7 @@ export async function enqueueAdmittedHomeCloudInput(params: Readonly<{
         authentication: requester.authentication,
         sessionActionOrigin: requester.sessionActionOrigin,
         homeCloudAction: { placement, requestId: requester.requestId, workflowInvocation: requester.workflowInvocation,
+            brokerJob: requester.brokerJob, brokerSendAdmission: requester.brokerSendAdmission,
             bindPicturesInTx: pictures && (tx => bindHomeSessionInputPicturesInTx(tx, {
                 ...pictures, actorAccountId: actorUserId, authentication: requester.authentication, sessionId, localId,
             })),

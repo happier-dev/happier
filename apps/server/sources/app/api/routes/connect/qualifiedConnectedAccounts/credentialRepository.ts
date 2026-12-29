@@ -967,8 +967,10 @@ export async function readQualifiedConnectedAccountCredentialCustodiesInTx(
     );
     return rows.map(current => {
         if (!current) return null;
-        const { savedSecretResourceIds } = resolveQualifiedConnectedAccountStoredMetadata({ rowId: current.id, metadata: current.metadata });
-        return { id: current.id, savedSecretResourceIds };
+        const { credentialRevision, savedSecretResourceIds, presentation } = resolveQualifiedConnectedAccountStoredMetadata({
+            rowId: current.id, metadata: current.metadata,
+        });
+        return { id: current.id, credentialRevision, savedSecretResourceIds, secretLocation: presentation.secretLocation };
     });
 }
 
@@ -1369,7 +1371,10 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
         if (!updated.ok) throw new SavedSecretResourceTransactionAbort(updated.error === 'backup_rekey_required' ? 'references_conflict' : updated.error);
     }
     if (accountMode === 'e2ee' && !accountEncryptionTransitionMode) {
-        await withdrawHomeCloudCredentialCopiesInTx(tx, { ownerAccountId: params.accountId, ref: params.ref });
+        await withdrawHomeCloudCredentialCopiesInTx(tx, {
+            ownerAccountId: params.accountId, ref: params.ref,
+            includeConsentWithoutCopy: currentProjection?.presentation.secretLocation === 'broker',
+        });
     }
     const previousIdentity = currentProjection?.presentation.providerIdentity;
     const nextIdentity = metadataSettlement.metadata.providerIdentity;
@@ -3470,7 +3475,7 @@ export async function deleteQualifiedConnectedServiceCredential(
                 }
             }
 
-            await withdrawHomeCloudCredentialCopiesInTx(tx, { ownerAccountId: params.accountId, ref, connectionRemoved: true });
+            await withdrawHomeCloudCredentialCopiesInTx(tx, { ownerAccountId: params.accountId, ref, includeConsentWithoutCopy: true });
             await withdrawSessionConnectedAccountLoanInTx(tx, { accountId: params.accountId, ref });
             await recheckAdmission();
             if (memberships.length > 0) {

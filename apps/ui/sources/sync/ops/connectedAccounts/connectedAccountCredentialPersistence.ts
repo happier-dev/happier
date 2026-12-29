@@ -89,12 +89,15 @@ export function createUiConnectedAccountCredentialPersistence(account: LazyActio
         if (opened.status === 'unavailable') throw new QualifiedConnectedAccountCredentialSecretUnavailableError();
         return parseBrokerCredential(row.ref, opened.value, row.authenticationModeId);
     };
+    const readBrokerCredentialSnapshot = async (ref: QualifiedConnectedAccountRef) => {
+        const row = await readCredential(ref);
+        return row?.metadata.secretLocation === 'broker' ? row : null;
+    };
     return {
-        content, readCredential, openBrokerCredential,
+        content, readCredential, openBrokerCredential, readBrokerCredentialSnapshot,
         async readBrokerCredential(ref: QualifiedConnectedAccountRef) {
-            const row = await readCredential(ref);
-            if (row?.metadata.secretLocation !== 'broker') return null;
-            return openBrokerCredential(row);
+            const row = await readBrokerCredentialSnapshot(ref);
+            return row ? openBrokerCredential(row) : null;
         },
         async writeBrokerCredential(input: Readonly<{
             ref: QualifiedConnectedAccountRef;

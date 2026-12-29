@@ -1,0 +1,52 @@
+import { z } from 'zod/mini';
+
+import { AGENT_MODELS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
+import { BrokerJobV1Schema } from '@happier-dev/protocol/broker/brokerJobV1';
+import { AgentSessionRuntimeEventV1Schema } from '@happier-dev/protocol/runtime';
+
+export const BROKER_SESSIONS_PATH = '/v1/broker/sessions';
+
+const id = z.string().check(z.minLength(1));
+const target = { startOperationId: id, sessionId: id };
+const turn = { turnId: id, agentTurnId: id };
+
+export const privateBrokerSendAdmissionSchema = z.strictObject({ operationId: z.uuid(), pressDigest: id });
+export type PrivateBrokerSendAdmission = z.output<typeof privateBrokerSendAdmissionSchema>;
+export const privateBrokerSendAdmittedSchema = z.strictObject({ ok: z.literal(true), result: privateBrokerSendAdmissionSchema });
+
+export const privateBrokerSessionRequestSchema = z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('models'), job: BrokerJobV1Schema }),
+    z.strictObject({ kind: z.literal('start'), job: BrokerJobV1Schema, turnId: id, inputId: id }),
+    z.strictObject({ kind: z.literal('attach'), ...target }),
+    z.strictObject({ kind: z.literal('admit-send'), ...target, job: BrokerJobV1Schema }),
+    z.strictObject({ kind: z.literal('send'), ...target, admission: privateBrokerSendAdmissionSchema, localId: id, message: z.string(), turnId: id }),
+    z.strictObject({ kind: z.literal('stop'), ...target, turnId: id }),
+    z.strictObject({ kind: z.literal('take-up'), ...target, turn: z.strictObject({
+        ...turn, providerStopAccepted: z.optional(z.literal(true)),
+    }) }),
+    z.strictObject({ kind: z.literal('read'), ...target, after: z.nullable(z.string()), retainedTurn: z.optional(z.strictObject(turn)) }),
+]);
+
+const event = AgentSessionRuntimeEventV1Schema;
+export const privateBrokerCloudTranscriptSchema = z.strictObject({
+    ok: z.literal(true),
+    result: z.discriminatedUnion('status', [
+        z.strictObject({
+            status: z.literal('replay'), nextCursor: z.nullable(z.string()),
+            events: z.array(event), terminalTurn: z.optional(event),
+        }),
+        z.strictObject({
+            status: z.enum(['unavailable', 'unsupported']), diagnostic: z.looseObject({ code: z.string() }),
+            retryAfterMs: z.optional(z.nullable(z.number())),
+        }),
+    ]),
+});
+
+export const privateBrokerSessionEventSchema = z.strictObject({ event: AgentSessionRuntimeEventV1Schema });
+/** Sent before the first event when the vendor's own runtime asks its host to read a running Turn, and how often. */
+export const privateBrokerSessionReadingSchema = z.strictObject({ reading: z.strictObject({ intervalMs: z.number(), spacingMs: z.optional(z.number()) }) });
+export const privateBrokerModelInventorySchema = z.strictObject({
+    ok: z.literal(true), result: PUBLIC_ACTION_OUTPUT_SCHEMAS[AGENT_MODELS_LIST_ACTION_ID_V1],
+});
+export const privateBrokerSessionAcceptedSchema = z.strictObject({ ok: z.literal(true), result: z.literal('admitted') });

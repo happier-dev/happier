@@ -116,6 +116,12 @@ returns the Session it already made before any of these checks. The guard return
 the existing typed refusal before vendor dispatch for a stricter ceiling,
 mediated approval requirements, or a Machine policy that excludes YOLO.
 
+In 0.3 development, the Broker verifies a signed Send press before Home accepts
+the input into Pending. Home retains the resulting admission reference with the
+queued input. When the input reaches dispatch, the Broker claims the same
+operation record for the exact accepted input. A press that expires while
+waiting in Pending can still be dispatched.
+
 Native skill changes use the strict `catalog-changed` Session runtime event with
 `catalog: 'skills'`. The host publishes a content-free observation token in
 `agentState.nativeCatalogChangesV1.skills`. The existing Session catalog reader
@@ -1453,8 +1459,14 @@ uses the admitted requester context, including a signed agent Session
 requester. Persisted reads follow Session reader access. On-demand vendor
 refresh also requires `submitAgentInput` and an active publisher. Viewers and
 link recipients read committed transcript updates through their available
-Session read surfaces. This Home placement refuses E2EE before starting a
-Session or executing an effect.
+Session read surfaces. The Account owner can also consent to a plain Cloud
+Session on a Home that allows it. The [Account encryption contract](encryption-account.md#home-cloud-sessions-03-development)
+describes the disclosure and credential custody.
+
+For Broker-held credentials, the private `/v1/broker/sessions` route opens the
+vendor runtime for the lifetime of the response. A retained Start binds the
+vendor Session to the Home Session. The Broker masks credential text before
+streaming observations, and Home publishes them through its Session owners.
 
 ## Native Agent seam
 

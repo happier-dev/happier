@@ -12,6 +12,10 @@ import { projectPendingInputAdmissionResult } from '@/app/session/pending/pendin
 import { readHomeCloudAgentInputPictures } from './homeCloudAgentCatalog';
 import { readRetainedHomeCloudSelection } from './prepareAdmittedHomeCloudRuntime';
 import { readAdmittedHomeCloudOwnerMetadata } from './homeCloudOwnerMetadata';
+import type { PrivateBrokerSendAdmission } from '@/app/deployments/privateBroker/privateBrokerSessionContract';
+import type { SessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+
+import { admitHomeCloudBrokerSend } from './admitHomeCloudBrokerSend';
 import { enqueueAdmittedHomeCloudInput } from './enqueueAdmittedHomeCloudInput';
 import { projectHomeCloudActionContext, type HomeCloudRequester } from './homeCloudRequester';
 
@@ -21,6 +25,7 @@ export async function executeAdmittedHomeCloudSend(params: Readonly<{
     context: ActionExecutorContext;
     placement: HomeSessionRuntimePlacement;
     requester: HomeCloudRequester;
+    sendMetadata?: SessionOwnerMetadataV1;
     reportPublicationFailure(error: unknown): void;
 }>): Promise<ActionExecuteResult> {
     const { input, placement, requester } = params;
@@ -60,8 +65,17 @@ export async function executeAdmittedHomeCloudSend(params: Readonly<{
                         return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
                     }
                 }
+                const brokerStartOperationId = params.sendMetadata?.runtime?.cloudBrokerStartOperationId;
+                let brokerSendAdmission: PrivateBrokerSendAdmission | undefined;
+                if (brokerStartOperationId) {
+                    const result = await admitHomeCloudBrokerSend({
+                        requester, placement, startOperationId: brokerStartOperationId, signal: send.signal,
+                    });
+                    if (!result.ok) return result;
+                    brokerSendAdmission = result.result;
+                }
                 const result = await enqueueAdmittedHomeCloudInput({
-                    placement, requester, localId: send.localId,
+                    placement, requester: { ...requester, brokerSendAdmission }, localId: send.localId,
                     text: send.message, requestedAction: send.requestedAction, messageMeta: send.messageMeta,
                     pictures: uploadIds && pictureLimits ? {
                         scope: { kind: 'session', sessionId: placement.sessionId }, uploadIds, maxFileBytes: pictureLimits.maxFileBytes,

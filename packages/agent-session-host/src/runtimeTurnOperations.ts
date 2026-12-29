@@ -255,7 +255,8 @@ export type RuntimeTurnOperations = Readonly<{
   /** The opened runtime can withdraw explicit cancellation while still supporting local disposal. */
   explicitTurnCancellationSupported?: boolean;
   /** The result is present when the runtime owns the terminal outcome of this Stop request. */
-  cancelTurn: (reason?: RuntimeTurnCancelReason) => Promise<void | 'runtime_reports_outcome'>;
+  /** `waitForStart` keeps the promise open until an input still on its way has started and been cancelled, or was refused. */
+  cancelTurn: (reason?: RuntimeTurnCancelReason, options?: Readonly<{ waitForStart?: boolean }>) => Promise<void | 'runtime_reports_outcome'>;
   /**
    * Read-only projection of the canonical active-turn admission witness for
    * host-internal consumers such as the per-Session MCP bridge. `null` means

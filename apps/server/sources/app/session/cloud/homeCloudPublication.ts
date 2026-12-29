@@ -19,6 +19,7 @@ import type { HomeSessionPublisherAuthority } from '@/app/session/pending/hasExa
 import { createHomeCloudTranscriptPort, readHomeCloudCommittedTranscriptLocalIds } from './homeCloudTranscriptPort';
 import { createHomeCloudTurnPort, readHomeCloudRecoveryTurn } from './homeCloudTurnPort';
 import type { HomeCloudRequester } from './homeCloudRequester';
+import { HOME_BROKER_REPLY_STREAM_LOST } from './openHomeBrokerCloudRuntime';
 import type { openHomeCloudNativeSession } from './openHomeCloudNativeSession';
 
 type HomeCloudRuntime = Pick<Awaited<ReturnType<typeof openHomeCloudNativeSession>>['runtime'],
@@ -39,7 +40,7 @@ export function createHomeCloudPublication(params: Readonly<{
     readAdmittedRequester(): HomeCloudRequester | undefined;
     poolTransport?: Parameters<typeof createHomeCloudTurnPort>[2];
     classifyTurnFailure: SessionTurnLifecycleParams['classifyTurnFailure'];
-    onRuntimeEnded(): void;
+    onRuntimeEnded(recoverReply?: true): void;
 }>) {
     const { publisher, agentId, provider, signal } = params;
     const session = createHomeCloudTranscriptPort({
@@ -136,6 +137,12 @@ export function createHomeCloudPublication(params: Readonly<{
                     }
                     recordPublicationFailure(error);
                 });
+                if (event.kind === 'runtime-ended' && event.diagnostic?.code === HOME_BROKER_REPLY_STREAM_LOST) {
+                    // The reply stream ended. Its vendor turn may still be running.
+                    void params.publishTurnProgress(null);
+                    params.onRuntimeEnded(true);
+                    return;
+                }
                 lifecycle.observeRuntimeEvent(event);
                 if (event.kind === 'turn-start') unannouncedTurnId = undefined;
                 if (event.kind === 'turn-complete') unannouncedTurnId = event.turnId;

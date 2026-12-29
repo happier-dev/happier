@@ -1,0 +1,177 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { z } from 'zod/mini';
+
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { PluginError } from '@happier-dev/plugin-sdk';
+import type { AgentSessionRuntime, AgentSessionRuntimeEvent, AgentSessionSendResult } from '@happier-dev/plugin-sdk/agents/runtime';
+
+import { BrokerNdjsonProtocolError, BROKER_NDJSON_CONTENT_TYPE, readBrokerNdjson } from '@/app/deployments/privateBroker/privateBrokerNdjson';
+import { BROKER_SESSIONS_PATH, privateBrokerCloudTranscriptSchema, privateBrokerSessionAcceptedSchema, privateBrokerSessionEventSchema, privateBrokerSessionReadingSchema, type privateBrokerSessionRequestSchema } from '@/app/deployments/privateBroker/privateBrokerSessionContract';
+import { openPrivateBrokerResponse, submitPrivateBrokerRequest } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
+
+import type { HomeCloudRequester } from './homeCloudRequester';
+
+type SessionRequest = z.output<typeof privateBrokerSessionRequestSchema>;
+export const HOME_BROKER_REPLY_STREAM_LOST = 'broker_reply_stream_lost';
+
+function unavailable(code = 'broker_operation_unavailable') {
+    return { status: 'unavailable' as const, diagnostic: { code }, retryable: false };
+}
+
+/** Consume the Broker's response with the ordinary Home native Session subscribers. */
+export async function openHomeBrokerCloudRuntime(params: Readonly<{
+    sessionId: string;
+    startOperationId: string;
+    starting: boolean;
+    signal: AbortSignal;
+    readRequester(): Pick<HomeCloudRequester, 'brokerJob' | 'brokerSendAdmission'> | undefined;
+}>): Promise<AgentSessionRuntime> {
+    const { sessionId, startOperationId } = params;
+    const target = { sessionId, startOperationId };
+    const close = new AbortController();
+    const signal = AbortSignal.any([params.signal, close.signal]);
+    const listeners = new Set<(event: AgentSessionRuntimeEvent) => void>();
+    let mapInvocation = AsyncLocalStorage.snapshot();
+    let sequence = 0;
+    let activeRead: Promise<AgentSessionSendResult> | undefined;
+    let takingUp: Promise<unknown> | undefined;
+    let reading: z.output<typeof privateBrokerSessionReadingSchema>['reading'] | undefined;
+    function publish(event: AgentSessionRuntimeEvent) {
+        sequence = Math.max(sequence, event.sequence);
+        mapInvocation(() => {
+            for (const listener of listeners) listener(event);
+        });
+    }
+
+    async function stream(request: SessionRequest): Promise<AgentSessionSendResult> {
+        const ready = Promise.withResolvers<AgentSessionSendResult>();
+        void read().catch(() => {
+            ready.resolve(unavailable('broker_operation_outcome_uncertain'));
+        });
+        return await ready.promise;
+
+        async function read() {
+            const submitted = await openPrivateBrokerResponse(BROKER_SESSIONS_PATH, request, signal);
+            if (!submitted.ok) {
+                ready.resolve(unavailable(submitted.body.errorCode));
+                return;
+            }
+            const { response } = submitted;
+            if (!response.ok) {
+                const failure = ActionExecuteFailureSchema.safeParse(await response.json());
+                ready.resolve(unavailable(failure.success ? failure.data.errorCode : undefined));
+                return;
+            }
+            if (!response.body || !response.headers.get('content-type')?.startsWith(BROKER_NDJSON_CONTENT_TYPE)) {
+                ready.resolve(unavailable());
+                return;
+            }
+            let cause: 'connectionLost' | 'protocolError' = 'connectionLost';
+            let admitted = false;
+            let refusalCode: string | undefined;
+            try {
+                for await (const value of readBrokerNdjson(response.body)) {
+                    const event = privateBrokerSessionEventSchema.safeParse(value);
+                    if (event.success && event.data.event.sessionId === sessionId) {
+                        publish(event.data.event);
+                        continue;
+                    }
+                    const readingAsked = privateBrokerSessionReadingSchema.safeParse(value);
+                    if (readingAsked.success) {
+                        ({ reading } = readingAsked.data);
+                        continue;
+                    }
+                    if (privateBrokerSessionAcceptedSchema.safeParse(value).success) {
+                        admitted = true;
+                        ready.resolve({ status: 'admitted' });
+                        continue;
+                    }
+                    const refusal = ActionExecuteFailureSchema.safeParse(value);
+                    if (!refusal.success) throw new BrokerNdjsonProtocolError('Invalid Broker Session observation');
+                    refusalCode = refusal.data.errorCode;
+                    ready.resolve(unavailable(refusalCode));
+                    return;
+                }
+            } catch (error) {
+                if (error instanceof BrokerNdjsonProtocolError) cause = 'protocolError';
+            } finally {
+                ready.resolve(unavailable('broker_operation_outcome_uncertain'));
+                const diagnostic = refusalCode ? { code: refusalCode, severity: 'error' } as const
+                    : admitted && cause === 'connectionLost' ? { code: HOME_BROKER_REPLY_STREAM_LOST, severity: 'warning' } as const : undefined;
+                if (!signal.aborted) publish({ kind: 'runtime-ended', sessionId, sequence: sequence + 1,
+                    emittedAtMs: Date.now(), cause, retryable: true, ...(diagnostic ? { diagnostic } : {}) });
+            }
+        }
+    }
+
+    const exchange = <T extends z.ZodMiniType>(request: SessionRequest, resultSchema: T, effectSignal = signal) =>
+        submitPrivateBrokerRequest(BROKER_SESSIONS_PATH, request, resultSchema, AbortSignal.any([signal, effectSignal]));
+    if (!params.starting) {
+        activeRead = stream({ kind: 'attach', ...target });
+        const opened = await activeRead;
+        if (opened.status !== 'admitted') throw new PluginError({ code: opened.diagnostic.code, effectAttempted: false });
+    }
+    const runtime: AgentSessionRuntime = {
+        watch(listener) {
+            listeners.add(listener);
+            return { dispose() { listeners.delete(listener); } };
+        },
+        dispose() { close.abort(); },
+        async updateConfiguration() { return { status: 'unsupported', diagnostic: { code: 'unsupported_operation' } }; },
+        async send(input, options) {
+            if (input.delivery.kind !== 'newTurn' || input.inputIds.length !== 1) return unavailable('unsupported_operation');
+            mapInvocation = AsyncLocalStorage.snapshot();
+            const { turnId } = input.delivery;
+            const requester = params.readRequester();
+            const job = requester?.brokerJob;
+            if (job?.press.request.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1) {
+                activeRead ??= stream({ kind: 'start', job, turnId, inputId: input.inputIds[0] });
+                return await activeRead;
+            }
+            const admission = requester?.brokerSendAdmission;
+            if (!admission) return unavailable('broker_signer_unavailable');
+            const result = await exchange({
+                kind: 'send', ...target, admission, turnId, localId: input.inputIds[0], message: input.input.text,
+            }, privateBrokerSessionAcceptedSchema, options?.signal);
+            return result.ok ? { status: 'admitted' } : unavailable(result.errorCode);
+        },
+        get cloudTranscriptReadingIntervalMs() { return reading?.intervalMs; },
+        get cloudTranscriptReadingSpacingMs() { return reading?.spacingMs; },
+        async readCloudTranscript({ after, retainedTurn, signal }) {
+            const response = await exchange({ kind: 'read', ...target, after, retainedTurn }, privateBrokerCloudTranscriptSchema, signal);
+            if (!response.ok) return unavailable(response.errorCode);
+            const { result } = response;
+            if (result.status !== 'replay') return result;
+            const events = result.events.filter(event => event.kind === 'transcript-message-committed'
+                || event.kind === 'tool-call' || event.kind === 'tool-result');
+            const terminal = result.terminalTurn;
+            const terminalTurn = terminal && (terminal.kind === 'turn-complete' || terminal.kind === 'turn-failed'
+                || terminal.kind === 'turn-cancelled') ? terminal : undefined;
+            if (events.length !== result.events.length || (terminal && !terminalTurn)
+                || events.some(event => event.sessionId !== sessionId) || (terminalTurn && terminalTurn.sessionId !== sessionId)) {
+                return unavailable('broker_operation_unavailable');
+            }
+            return { ...result, events, terminalTurn };
+        },
+        async cancel(input, options) {
+            await takingUp;
+            const result = await exchange({ kind: 'stop', ...target, turnId: input.turnId }, z.strictObject({
+                ok: z.literal(true), result: z.discriminatedUnion('status', [
+                    z.strictObject({ status: z.literal('requested'), turnId: z.string(), providerStopAccepted: z.optional(z.literal(true)) }),
+                    z.strictObject({ status: z.enum(['notRunning', 'unavailable', 'unsupported']),
+                        diagnostic: z.optional(z.looseObject({ code: z.string() })) }),
+                ]),
+            }), options?.signal);
+            return result.ok ? result.result : unavailable(result.errorCode);
+        },
+        takeUpCloudTurn(turn) {
+            mapInvocation = AsyncLocalStorage.snapshot();
+            takingUp = exchange({ kind: 'take-up', ...target, turn }, privateBrokerSessionAcceptedSchema).then(result => {
+                if (!result.ok && !signal.aborted) publish({ kind: 'runtime-ended', sessionId, sequence: sequence + 1,
+                    emittedAtMs: Date.now(), cause: 'connectionLost', retryable: true, diagnostic: { code: result.errorCode, severity: 'error' } });
+            });
+        },
+    };
+    return runtime;
+}

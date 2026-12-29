@@ -21,6 +21,7 @@ export async function reopenAdmittedHomeCloudSession(params: Readonly<{
     requester: HomeCloudRequester;
     context: ActionExecutorContext;
     manager: Readonly<{ sessionId: string }> | null;
+    continuingAdmittedBrokerWork?: true;
     signal: AbortSignal;
     openPublisher: OpenHomeCloudPublisher;
     reportCleanupFailure(error: unknown): void;
@@ -52,12 +53,14 @@ export async function reopenAdmittedHomeCloudSession(params: Readonly<{
         : [];
     const prepared = await prepareAdmittedHomeCloudRuntime({
         ...selection, ownerAccountId, signal, reportCleanupFailure,
+        continuingAdmittedBrokerWork: params.continuingAdmittedBrokerWork,
     });
     // The publisher owns the prepared Agent when Open starts, including on failure.
     const stop = readSessionExplicitStopV1FromMetadata(runtimeMetadata);
     await params.openPublisher({
         placement, expectedPublisherGeneration: metadata.publisherGeneration, prepared,
-        metadata, requester, openSignal: signal, runningTurn,
+        metadata, requester, openSignal: signal,
+        runningTurn: runningTurn && { turnId: runningTurn.turnId, agentTurnId: runningTurn.agentTurnId },
         ...(stop && 'requestId' in stop ? { resumedStopRequestId: stop.requestId } : {}),
     });
     return { ok: true, result: { ok: true, status: 'opened', sessionId, serverId: homeId,
@@ -70,7 +73,7 @@ export async function reopenAdmittedHomeCloudSession(params: Readonly<{
  * When the start fails, the message stays and says why.
  */
 export async function wakeIdleHomeCloudSession(
-    params: Omit<Parameters<typeof reopenAdmittedHomeCloudSession>[0], 'manager'> & Readonly<{ localId: string }>,
+    params: Omit<Parameters<typeof reopenAdmittedHomeCloudSession>[0], 'manager' | 'continuingAdmittedBrokerWork'> & Readonly<{ localId: string }>,
 ): Promise<void> {
     const { sessionId, accountId: ownerAccountId } = params.placement;
     const metadata = await readAdmittedHomeCloudOwnerMetadata({ sessionId, ownerAccountId });
@@ -84,6 +87,7 @@ export async function wakeIdleHomeCloudSession(
     // Another person's Agent starts it only when its Session leads this one.
     const manager = params.requester.sessionActionOrigin ? await readSessionManagerInTx(db, sessionId) : null;
     const reopened = await reopenAdmittedHomeCloudSession({ ...params,
+        continuingAdmittedBrokerWork: true,
         manager: manager?.destinationSessionId ? { sessionId: manager.destinationSessionId } : null,
     }).catch(async (error: unknown) => {
         // When another start won, its publisher sends the message.

@@ -6141,6 +6141,7 @@ const zhHans: ConnectedServicesSettingsCopy = {
     cloudWithoutComputer: ({ home }: { home: string }) => `通过 ${home} 启动，无需电脑`,
     homeCloudConsentEncryptedTitle: ({ vendor }: { vendor: string }) => `允许 ${vendor} 云会话不使用端到端加密？`,
     homeCloudConsentEncryptedDisclosure: ({ home, account, vendor }: { home: string; account: string; vendor: string }) => `允许后，${home} 可以读取这些会话和你的密钥（${account}），并将其用于为你运行的工作流。${vendor} 可以读取你发送的内容。如果从你自己的电脑启动，会话在你的 Home 上仍保持加密。如需收回，请在账号设置中撤回授权，并在 ${vendor} 更换密钥。`,
+    homeCloudConsentBrokerDisclosure: ({ home, vendor }: { home: string; vendor: string }) => `允许后，${home} 可以读取这些会话，包括你的草稿和回复。${vendor} 可以读取你发送的内容。如果从你自己的电脑启动，会话在你的 Home 上仍保持加密。你可以在已连接账号的设置中撤回授权。`,
     homeCloudConsentEncryptedGranted: ({ home, vendor }: { home: string; vendor: string }) => `${home} 可以使用此已连接账号运行云会话和工作流。要使旧密钥失效，请在 ${vendor} 更换密钥。`,
     homeCloudConsentAllowAgain: ({ home }: { home: string }) => `云会话和工作流需要你再次允许，才能使用更改后的登录信息。允许后，${home} 可以读取该信息。`,
     homeCloudConsentAllow: "允许",
