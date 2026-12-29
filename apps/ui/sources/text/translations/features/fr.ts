@@ -24075,6 +24075,7 @@ const workflowExamplesTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'c
         dailySelfRepair: { title: "Auto-réparation quotidienne", description: "Examinez les exécutions en échec et créez des tâches de suivi. Ajoutez une planification quotidienne pour automatiser ce travail." },
         repoHygieneSweep: { title: "Bilan de santé du dépôt", description: "Lancez une inspection de tout le dépôt avec les relecteurs et les vérifications de votre choix." },
         workALabelledQueue: { title: "Traiter une file de tâches étiquetées", description: "Prenez en charge les tâches portant l’étiquette agent-ok, faites relire le correctif et ouvrez une pull request." },
+        taskResultPost: { title: "Publier le résultat dans le ticket ou la pull request", description: "Quand la tâche est prête à être relue, publiez un bref résumé et le lien vers la pull request dans le ticket ou la pull request GitHub associé." },
         fixAnIncident: { title: "Corriger un incident", description: "Choisissez une tâche d’incident, faites relire l’enquête par un relecteur indépendant et ouvrez une pull request avec le correctif." },
         checkFirstCiFailure: { title: "Vérification CI avant agent", description: "Vérifiez d’abord discrètement les tâches CI en échec ; ne réveillez un agent que si quelque chose échoue réellement." },
         checkFirstSentryRegression: { title: "Vérification Sentry avant agent", description: "Filtrez les régressions Sentry par une vérification de code discrète et ne réveillez un agent qu’en cas de triage nécessaire." },

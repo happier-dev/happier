@@ -1,3 +1,6 @@
+import { resolveGithubResourceEntry } from '../../../scm-github/src/triage/resourceLinks.js';
+import { GITHUB_REPOSITORY_RESPONSE } from '../../../scm-github/src/triage/__fixtures__/githubResponses.js';
+import { createStubGithubTransport, createTestGithubApiClient, fixedClock } from '../../../scm-github/src/triage/testkit/githubTriage.test-support.js';
 import { expect, it, vi } from 'vitest';
 import { definePlugin, type PluginServices } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit, type PluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -146,6 +149,46 @@ it.each(['plain', 'e2ee'] as const)('resolves a URL through agent admission in a
             sourceInstanceId: resolved.sourceInstance.sourceInstanceId,
         }, { surface: 'agent' }));
         expect(detail).toMatchObject({ kind: 'read', instance: { ...fixture.configuredInstance, instance: sourceInstance } });
+    });
+});
+
+it('resolves the first accessible conversation in Task link order and sends no GitHub request for a foreign URL', async () => {
+    const foreign = 'https://gitlab.example/octo-org/example-app/-/issues/7';
+    const inaccessible = 'https://github.com/octo-org/private/issues/7';
+    const selected = 'https://github.com/octo-org/example-app/pull/42';
+    const later = 'https://github.com/octo-org/other/issues/71';
+    const transport = createStubGithubTransport({ respond: request => request.url.endsWith('/repos/octo-org/example-app')
+        ? { status: 200, body: GITHUB_REPOSITORY_RESPONSE }
+        : { status: 404, body: { message: 'Not Found' } } });
+    const client = await createTestGithubApiClient(transport);
+    await withSource('plain', async ({ plugin, seed, answer, requests }) => {
+        seed(1);
+        answer(({ resource }) => resolveGithubResourceEntry(resource, { client, now: fixedClock(1000) }));
+        expect(await plugin.invokeAction(TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1, {
+            v: 1, kind: 'conversationAmongLinks',
+            links: [{ url: foreign, title: 'Foreign issue' }, { url: inaccessible }, { url: selected }, { url: later }],
+        }, { surface: 'agent' })).toMatchObject({
+            kind: 'resolved', entryRef: { kindId: 'pull-request', entryId: '42' }, locator: { webUrl: selected },
+        });
+        expect(requests.map(({ resource }) => resource)).toEqual([
+            { kind: 'issue', url: foreign }, { kind: 'pullRequest', url: foreign },
+            { kind: 'issue', url: inaccessible }, { kind: 'pullRequest', url: inaccessible },
+            { kind: 'issue', url: selected }, { kind: 'pullRequest', url: selected },
+        ]);
+        expect(transport.requests.map(request => new URL(request.url).pathname)).toEqual([
+            '/repos/octo-org/private', '/repos/octo-org/example-app',
+        ]);
+    });
+});
+
+it.each([[[]], [[{ url: 'https://example.test/issue/7' }]]])('reports the existing remedy when no Task link resolves (%j)', async (links) => {
+    await withSource('plain', async ({ plugin, seed, answer, requests }) => {
+        seed(1);
+        answer(async () => ({ kind: 'unavailable', failure: { class: 'unsupportedContract', code: 'other_forge' } }));
+        expect(await plugin.invokeAction(TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1, {
+            v: 1, kind: 'conversationAmongLinks', links,
+        }, { surface: 'agent' })).toMatchObject({ kind: 'unavailable', code: 'sourceUnavailable', remedy: expect.any(String) });
+        expect(requests).toHaveLength(2 * links.length);
     });
 });
 

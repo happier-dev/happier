@@ -23515,6 +23515,7 @@ const workflowExamplesTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'c
         dailySelfRepair: { title: "Tägliche Selbstreparatur", description: "Prüfe fehlgeschlagene Durchläufe und erstelle Folgeaufgaben. Lege einen täglichen Zeitplan fest, um das zu automatisieren." },
         repoHygieneSweep: { title: "Repository-Pflege", description: "Untersuche das gesamte Repository mit den Prüfern und Checks deiner Wahl." },
         workALabelledQueue: { title: "Eine markierte Aufgabenliste abarbeiten", description: "Übernimm Aufgaben mit dem Label agent-ok, lass die Korrektur prüfen und öffne einen Pull Request." },
+        taskResultPost: { title: "Ergebnis im Issue oder Pull Request posten", description: "Sobald die Aufgabe zur Prüfung bereit ist, poste eine kurze Zusammenfassung und den Link zum Pull Request im verknüpften GitHub-Issue oder Pull Request." },
         fixAnIncident: { title: "Einen Vorfall beheben", description: "Wähle die Aufgabe zum Vorfall, lass die Untersuchung unabhängig prüfen und öffne einen Pull Request mit der Korrektur." },
         checkFirstCiFailure: { title: "Zuerst CI-Fehler prüfen", description: "Prüfe zuerst leise auf fehlgeschlagene CI-Jobs; wecke einen Agenten nur auf, wenn tatsächlich etwas fehlschlägt." },
         checkFirstSentryRegression: { title: "Zuerst Sentry-Regression prüfen", description: "Filtere Sentry-Regressionen mit einem leisen Code-Check und wecke einen Agenten nur bei echtem Triage-Bedarf." },

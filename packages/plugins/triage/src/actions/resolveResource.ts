@@ -120,7 +120,12 @@ export function createTriageResolveResourceActionHandler(): TriageDataActionHand
   return async (input, context) => {
     throwIfAborted(context.signal);
     const options = { signal: context.signal };
-    const resource = 'resource' in input ? input.resource : await resourceForSession(input, context);
+    const amongLinks = 'kind' in input && input.kind === 'conversationAmongLinks';
+    const resources: readonly SourceResource[] = 'resource' in input ? [input.resource]
+      : input.kind === 'conversationAmongLinks'
+        ? input.links.flatMap(({ url }) => [{ kind: 'issue', url }, { kind: 'pullRequest', url }])
+        : [await resourceForSession(input, context)];
+    if (resources.length === 0) return disconnectedSource();
     const { sourceInstances } = bindCorpusCollections(requireTriageAccountStorage(context));
     const observation = context.services.targetedContributions.observeForSelf(
       TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1, { onInvalidated: () => {} },
@@ -132,7 +137,8 @@ export function createTriageResolveResourceActionHandler(): TriageDataActionHand
         ...options, accountDataSources: readAccountDataSourceRecordsV1(sources),
       });
       throwIfAborted(context.signal);
-      if (configured.rows.length > 0) {
+      for (const resource of resources) {
+        if (configured.rows.length === 0) break;
         const probeController = new AbortController();
         const abortProbes = () => probeController.abort();
         context.signal.addEventListener('abort', abortProbes, { once: true });
@@ -147,11 +153,11 @@ export function createTriageResolveResourceActionHandler(): TriageDataActionHand
           });
           const resolved = await Promise.any(probes);
           throwIfAborted(context.signal);
-          probeController.abort();
           return resolved;
         } catch (error) {
           throwIfAborted(context.signal);
           if (!(error instanceof AggregateError)) throw error;
+          if (amongLinks) continue;
           const refusal = readSourceRefusal(error.errors);
           if (refusal) throw sourceResourceReadError(refusal);
           const placementRefusal = (error.errors as unknown[]).find(
@@ -164,7 +170,7 @@ export function createTriageResolveResourceActionHandler(): TriageDataActionHand
         }
       }
       throwIfAborted(context.signal);
-      if ('resource' in input) return disconnectedSource();
+      if (amongLinks || 'resource' in input) return disconnectedSource();
       throw disconnectedSourceError();
     } finally {
       observation.dispose();

@@ -352,6 +352,14 @@ describe('built-in workflow catalog', () => {
     });
   });
 
+  it.each(['work-a-labelled-queue', 'fix-an-incident'] as const)('offers opt-in Task result posting in %s', key => {
+    const example = catalog.getWorkflowStarterExamplesV1().find(entry => entry.key === key);
+    if (!example) throw new Error('missing_task_workflow');
+    expect(example.definition.inputs.find(input => input.name === 'postResult')).toMatchObject({
+      valueType: 'boolean', required: false, default: false,
+    });
+  });
+
   it.each(['work-a-labelled-queue', 'fix-an-incident'] as const)(
     'binds %s to one acquired Session and clears the exact Task claim on the no-PR path', (key) => {
       const example = catalog.getWorkflowStarterExamplesV1().find(entry => entry.key === key);

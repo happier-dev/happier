@@ -23897,6 +23897,7 @@ const workflowExamplesTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'c
         dailySelfRepair: { title: "每日自我修復", description: "檢查失敗的執行並建立後續任務。新增每日排程以自動執行。" },
         repoHygieneSweep: { title: "程式碼儲存庫健康檢查", description: "使用你選擇的審查者和檢查項目掃描整個程式碼儲存庫。" },
         workALabelledQueue: { title: "處理有標籤的任務佇列", description: "領取附有 agent-ok 標籤的任務，審查修正並開啟拉取請求。" },
+        taskResultPost: { title: "在議題或拉取請求中發佈結果", description: "任務準備好接受審查後，在關聯的 GitHub 議題或拉取請求中發佈簡短摘要和拉取請求連結。" },
         fixAnIncident: { title: "修復一起事故", description: "選擇事故任務，請獨立審查者複核調查結果，再為修正開啟拉取請求。" },
         checkFirstCiFailure: { title: "先檢查 CI 失敗", description: "先靜默檢查失敗的 CI 工作；僅在確實發生失敗時才喚醒代理。" },
         checkFirstSentryRegression: { title: "先檢查 Sentry 回歸", description: "透過靜默程式碼檢查篩選 Sentry 回歸，僅在需要分類處理時喚醒代理。" },

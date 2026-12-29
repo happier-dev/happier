@@ -23937,6 +23937,7 @@ const workflowExamplesTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'c
         dailySelfRepair: { title: "毎日の自己修復", description: "失敗した実行を確認し、フォローアップタスクを作成します。毎日のスケジュールを追加すると自動化できます。" },
         repoHygieneSweep: { title: "リポジトリの健全性チェック", description: "選択したレビュアーとチェック項目でリポジトリ全体を調査します。" },
         workALabelledQueue: { title: "ラベル付きのタスクを処理", description: "agent-ok ラベルの付いたタスクを引き受け、修正のレビューを経てプルリクエストを開きます。" },
+        taskResultPost: { title: "Issue またはプルリクエストに結果を投稿", description: "タスクがレビュー可能になったら、関連する GitHub の Issue またはプルリクエストに短い要約とプルリクエストへのリンクを投稿します。" },
         fixAnIncident: { title: "インシデントを修正", description: "インシデントのタスクを選び、調査を第三者にレビューしてもらい、修正のプルリクエストを開きます。" },
         checkFirstCiFailure: { title: "CI失敗を先にチェック", description: "失敗したCIジョブを先に静かに確認し、実際に問題がある場合のみエージェントを起動します。" },
         checkFirstSentryRegression: { title: "Sentry回帰を先にチェック", description: "静かなコードチェックでSentryの回帰を絞り込み、トリアージが必要な場合のみエージェントを起動します。" },

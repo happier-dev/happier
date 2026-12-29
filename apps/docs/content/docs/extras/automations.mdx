@@ -509,6 +509,17 @@ without a pull request. If you stop the Run or the work Session becomes
 unavailable before handoff, check the claim in Tasks. You can also
 [watch a linked pull request](#watch-a-linked-pull-request) separately.
 
+Both Task starters share this optional input.
+
+| Input | Default | What it does |
+| --- | --- | --- |
+| Post the result on the issue or pull request (`postResult`) | Off | After the Task is ready for review, post a short summary and pull request link if the first Task link that a connected source resolves is a GitHub issue or pull request. The existing GitHub comment approval settings apply. |
+
+Without a link, the Run skips posting. If no connected source can resolve a
+Task link, the resolve step shows how to connect a source. The Task stays
+ready for review if posting fails or GitHub’s response leaves the outcome
+uncertain. The Run does not automatically retry the comment.
+
 Sentry and PostHog issue workflows list the sources connected to your Account.
 If the Source list is empty, open **PRs & Issues → Connect** and add a source.
 To start an agent automatically when an issue opens, choose **Start an investigation**

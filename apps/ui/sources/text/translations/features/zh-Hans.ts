@@ -23876,6 +23876,7 @@ const workflowExamplesTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'c
         dailySelfRepair: { title: "每日自修复", description: "检查失败的运行并创建后续任务。添加每日计划以自动执行。" },
         repoHygieneSweep: { title: "代码仓库健康检查", description: "使用你选择的审查者和检查项扫描整个代码仓库。" },
         workALabelledQueue: { title: "处理带标签的任务队列", description: "领取带有 agent-ok 标签的任务，审查修复并发起拉取请求。" },
+        taskResultPost: { title: "在议题或拉取请求中发布结果", description: "任务准备好接受审查后，在关联的 GitHub 议题或拉取请求中发布简要摘要和拉取请求链接。" },
         fixAnIncident: { title: "修复一起事故", description: "选择事故任务，请独立审查者复核调查结果，然后为修复开启拉取请求。" },
         checkFirstCiFailure: { title: "先检查 CI 失败", description: "先静默检查失败的 CI 任务；仅在确实存在失败时才唤醒代理。" },
         checkFirstSentryRegression: { title: "先检查 Sentry 回归", description: "通过静默代码检查筛选 Sentry 回归，仅在需要分诊时唤醒代理。" },

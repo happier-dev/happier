@@ -34,6 +34,9 @@ import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/d
 import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { PLUGIN_MANIFEST as TRIAGE_MANIFEST } from '@happier-dev/plugins-triage/manifest';
+import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
+import { PLUGIN_MANIFEST as GITHUB_MANIFEST } from '@happier-dev/plugins-scm-github/manifest';
+import { GITHUB_CONVERSATION_COMMENT_CREATE_ACTION_ID_V1, TRIAGE_READ_ENTRY_DETAIL_ACTION_ID_V1, TRIAGE_RESOLVE_RESOURCE_ACTION_ID_V1 } from '../../../../../packages/protocol/src/workflows/workflowEffectActionIdsV1';
 import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { ApprovalProfileV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
 import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
@@ -883,15 +886,38 @@ async function openNativeReviewTools(params: {
     args: { actionId, input }, sessionContext: mcp.readContext() });
 }
 
+function taskResultActionDefinitions() {
+  return [TRIAGE_RESOLVE_RESOURCE_ACTION_ID_V1, TRIAGE_READ_ENTRY_DETAIL_ACTION_ID_V1,
+    GITHUB_CONVERSATION_COMMENT_CREATE_ACTION_ID_V1].map(id => {
+    const manifest = id === GITHUB_CONVERSATION_COMMENT_CREATE_ACTION_ID_V1 ? GITHUB_MANIFEST : TRIAGE_MANIFEST;
+    const parsedManifest = PluginManifestV2Schema.parse(manifest);
+    const action = parsedManifest.contributes.actions.find(action => id === `${parsedManifest.id}/actions/${action.id}`);
+    if (!action) throw new Error(`Missing Action: ${id}`);
+    return projectDaemonContributedActionDefinition(parsedManifest, action);
+  });
+}
+
 describe('built-ins through accepted materialization and native leaf adapters', () => {
-  it.each([
+  it('compiles the labelled queue with Task result posting enabled', async () => {
+    const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'work-a-labelled-queue');
+    if (!starter) throw new Error('Expected the labelled queue starter');
+    await expect(accepted(starter.definition, { base: 'main', reviewEngine: engine, postResult: true }, false, false,
+      { contributedActions: taskResultActionDefinitions() })).resolves.toMatchObject({ inputs: { postResult: true } });
+  });
+
+  it.each<{
+    ready: boolean; linked: boolean; environmentRefused: boolean; restart: boolean;
+    posting?: 'default' | 'off' | 'no-links' | 'unavailable' | 'other-provider' | 'refused-settlement' | 'applied' | 'failed' | 'uncertain';
+  }>([
     { ready: false, linked: true, environmentRefused: false, restart: false },
     { ready: true, linked: false, environmentRefused: false, restart: false },
     { ready: true, linked: true, environmentRefused: false, restart: false },
     { ready: true, linked: true, environmentRefused: false, restart: true },
     { ready: true, linked: true, environmentRefused: true, restart: false },
-  ])('handles an incident Task with ready=$ready, linked issue=$linked, Environment refusal=$environmentRefused, restart=$restart',
-    async ({ ready, linked, environmentRefused, restart }) => {
+    ...(['default', 'off', 'no-links', 'unavailable', 'other-provider', 'refused-settlement', 'applied', 'failed', 'uncertain'] as const)
+      .map(posting => ({ ready: true, linked: posting !== 'applied', environmentRefused: false, restart: false, posting })),
+  ])('handles an incident Task with ready=$ready, linked issue=$linked, Environment refusal=$environmentRefused, restart=$restart, posts Task result=$posting',
+    async ({ ready, linked, environmentRefused, restart, posting }) => {
     const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'fix-an-incident');
     if (!starter) throw new Error('Expected the incident starter');
     const transitions: ReturnType<typeof InternalTaskTransitionInputSchema.parse>[] = [];
@@ -908,9 +934,21 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     const declaration = TRIAGE_MANIFEST.contributes.actions.find(action => action.id === TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1);
     if (!declaration) throw new Error('Expected the Task origin Action');
     const originAction = projectDaemonContributedActionDefinition(TRIAGE_MANIFEST, declaration);
+    const declarations = [originAction, ...taskResultActionDefinitions()];
+    const taskLinks = posting === undefined || posting === 'no-links' ? []
+      : [{ url: 'https://example.test/not-a-conversation' }, { url: 'https://github.com/octo/repo/issues/42', title: 'Original issue' }];
+    const source = { pluginId: posting === 'other-provider' ? 'happier.scm.forge.gitlab' : GITHUB_MANIFEST.id, localId: 'github-forge' };
+    const sourceInstance = { source, sourceInstanceId: '00000000-0000-4000-8000-000000000033' };
+    const localRef = { kindId: 'issue', collisionScope: 'github:42', entryId: '42' };
+    const locator = { v: 1, routingToken: 'octo/repo' };
+    const instance = { v: 1, instance: sourceInstance, localInstanceKey: 'octo/repo',
+      configuration: { v: 1, token: 'repo-42' }, binding: { purpose: 'github-source', source: 'native',
+        service: { pluginId: GITHUB_MANIFEST.id, localId: 'github' } } };
+    const postingActions: { id: string; input: unknown }[] = [];
+    const failure = { class: 'permission', code: 'github_request_denied' };
     const task = (version: number, state: 'unstarted' | 'started' | 'ready_for_review') =>
       InternalTaskSnapshotSchema.parse({ id: 'incident', title: 'The incident Task',
-        done: false, createdAt: 1, updatedAt: 1, version, state });
+        done: false, createdAt: 1, updatedAt: 1, version, state, links: taskLinks });
     const h = harness({
       workSessionId,
       onInvocationCommitted: row => {
@@ -919,6 +957,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
         'tasks.internal.transition': ['agent'], 'scm.remote.push': ['agent'],
         'scm.pullRequest.openOrReuse': ['agent'], 'workflow.trigger.add': ['agent'],
+        [GITHUB_CONVERSATION_COMMENT_CREATE_ACTION_ID_V1]: ['agent'],
       } }),
       originalCommittedRevision: 'a'.repeat(40),
       checks: ['Findings'],
@@ -928,9 +967,22 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         return environmentRefused ? { ok: false, error: 'deployment_access_denied' }
           : { ok: true, environment, targetLinks: [] };
       },
-      contributedActions: [originAction],
+      contributedActions: declarations,
       invokeContributedAction: async ({ action, input }) => {
-        expect(action).toEqual({ pluginId: TRIAGE_MANIFEST.id, localId: declaration.id });
+        const id = `${action.pluginId}/actions/${action.localId}`;
+        if (id !== originAction.id) {
+          expect(transitions.at(-1)?.claim?.kind).toBe('result');
+          postingActions.push({ id, input });
+          if (id === TRIAGE_RESOLVE_RESOURCE_ACTION_ID_V1) return { ok: true, result: posting === 'unavailable'
+            ? { kind: 'unavailable', code: 'sourceUnavailable', remedy: 'Connect a source' }
+            : { kind: 'resolved', sourceInstance, entryRef: { source, ...localRef }, locator } };
+          if (id === TRIAGE_READ_ENTRY_DETAIL_ACTION_ID_V1) return { ok: true, result: { kind: 'read', instance, linkedSessions: [] } };
+          if (id === GITHUB_CONVERSATION_COMMENT_CREATE_ACTION_ID_V1) {
+            if (posting === 'failed' || posting === 'uncertain') return { ok: true, result: { kind: posting, failure } };
+            return { ok: true, result: { kind: 'applied', effect: 'changed', comment: { id: 'comment-id', body: 'posted' } } };
+          }
+          throw new Error(`Unexpected contributed Action: ${id}`);
+        }
         expect(input).toEqual({ v: 1, entryRef: taskEntry });
         return { ok: true, result: { v: 1, originError: linked ? {
           entryRef: { source: { pluginId: 'happier.sentry', localId: 'sentry-issues' }, kindId: 'error-issue',
@@ -947,6 +999,9 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         if (actionId !== 'tasks.internal.transition') throw new Error(`Unexpected Task Action: ${actionId}`);
         const transition = InternalTaskTransitionInputSchema.parse(input);
         transitions.push(transition);
+        if (posting === 'refused-settlement' && transition.claim?.kind === 'result') {
+          return { status: 'refused', reason: 'task_claim_conflict' };
+        }
         return { status: 'applied', scope, todo: task(17 + transitions.length,
           transition.state === 'started' ? 'started' : ready ? 'ready_for_review' : 'unstarted') };
       },
@@ -967,7 +1022,8 @@ describe('built-ins through accepted materialization and native leaf adapters', 
 
     const snapshot = await accepted(starter.definition, { taskId: 'incident', ownerAccountId: 'owner', taskEntry,
       environment: { serverId: scope.serverId, environmentId: environment.id },
-      base: 'main', reviewEngine: engine }, false, false, { contributedActions: [originAction] });
+      base: 'main', reviewEngine: engine, ...(posting !== undefined && posting !== 'default'
+        ? { postResult: posting !== 'off' } : {}) }, false, false, { contributedActions: declarations });
     const start = () => h.runAccepted(snapshot, false, 'builtin-run', interruption.signal);
     if (restart) {
       await expect(start()).rejects.toThrow('runtime_interrupted');
@@ -994,7 +1050,39 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       kind: 'result', finish: { kind: 'leave_in_review', prRef: { url: 'https://example.test/pr/1' },
         ...(linked ? { sentryIssueId: 'sentry-issue', deployTo: { environmentId: environment.id, projectSourceId: environment.projectSourceId } } : {}) },
     } : { kind: 'release' }]);
-    expect(result).toMatchObject(ready
+    const evidence = JSON.stringify({ result, steps: h.store.list().filter(row => row.lifecycle !== 'completed')
+      .map(({ blockId, lifecycle, reason }) => ({ blockId, lifecycle, reason })) });
+    const resolveTarget = { id: TRIAGE_RESOLVE_RESOURCE_ACTION_ID_V1, input: { v: 1, kind: 'conversationAmongLinks', links: taskLinks } };
+    const readDetail = { id: TRIAGE_READ_ENTRY_DETAIL_ACTION_ID_V1, input: { v: 1, entryRef: { source, ...localRef },
+      sourceInstanceId: sourceInstance.sourceInstanceId } };
+    if (posting === 'applied' || posting === 'failed' || posting === 'uncertain') {
+      expect(postingActions, evidence).toEqual([resolveTarget, readDetail,
+        { id: GITHUB_CONVERSATION_COMMENT_CREATE_ACTION_ID_V1, input: { v: 1, instance, localRef,
+          routingToken: locator.routingToken, body: 'Fix the incident\n\nPull request: https://example.test/pr/1' } },
+      ]);
+      if (posting !== 'applied') {
+        expect(h.store.list().filter(row => row.blockId === 'post-task-result')).toEqual([
+          expect.objectContaining({ lifecycle: posting === 'failed' ? 'failed' : 'outcome_uncertain', reason: failure.code }),
+        ]);
+        await h.runRetained('builtin-run');
+        expect(postingActions).toHaveLength(3);
+        expect(transitions).toHaveLength(2);
+        return;
+      }
+    } else {
+      expect(postingActions).toEqual(posting === 'unavailable' || posting === 'other-provider' ? [resolveTarget] : []);
+    }
+    if (posting === 'unavailable') {
+      expect(h.store.list().find(row => row.blockId === 'resolve-task-result-target')).toMatchObject({
+        lifecycle: 'completed', result: { kind: 'unavailable', remedy: 'Connect a source' },
+      });
+    }
+    if (posting === 'refused-settlement') {
+      expect(h.store.list().find(row => row.blockId === 'finish-task')).toMatchObject({
+        result: { status: 'refused', reason: 'task_claim_conflict' },
+      });
+    }
+    expect(result, evidence).toMatchObject(ready
       ? { state: 'succeeded', finalOutput: 'https://example.test/pr/1' }
       : { state: 'skipped', skippedReason: 'no_work' });
   });

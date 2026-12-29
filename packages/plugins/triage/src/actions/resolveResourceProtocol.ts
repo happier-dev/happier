@@ -1,4 +1,5 @@
 import {
+  defineProtocolArray,
   defineProtocolLiteral,
   defineProtocolNumber,
   defineProtocolObject,
@@ -27,6 +28,14 @@ export const TriageResolveResourceActionInputV1Schema = defineProtocolUnion([
       defineProtocolNumber({ integer: true, minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
     ]),
     sessionId: defineProtocolString({ minLength: 1 }),
+  }, { policy: 'closed' }),
+  defineProtocolObject({
+    v: defineProtocolLiteral(1),
+    kind: defineProtocolLiteral('conversationAmongLinks'),
+    links: defineProtocolArray(defineProtocolObject({
+      url: defineProtocolString(),
+      title: defineProtocolString().optional(),
+    }, { policy: 'closed' })),
   }, { policy: 'closed' }),
 ]);
 

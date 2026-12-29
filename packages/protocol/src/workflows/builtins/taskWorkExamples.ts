@@ -12,6 +12,11 @@ import { formatInlineReferenceTokenV1 } from '../../runtime/input/inlineReferenc
 import { formatQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
 import type { PluginUiOpenAutomationEventRequestV1 } from '../../plugins/ui/hostApiRequests.js';
 import { INTERNAL_TASK_SOURCE_V1 } from '../../tasks/entryRefV1.js';
+import {
+  GITHUB_CONVERSATION_COMMENT_CREATE_ACTION_ID_V1,
+  TRIAGE_READ_ENTRY_DETAIL_ACTION_ID_V1,
+  TRIAGE_RESOLVE_RESOURCE_ACTION_ID_V1,
+} from '../workflowEffectActionIdsV1.js';
 import type { WorkflowCondition, WorkflowReferenceScope, WorkflowValueReference } from '../workflowReferenceV1.js';
 import type { WorkflowActionLeafV1, WorkflowBlock, WorkflowDefinitionV1 } from '../workflowV1.js';
 import { agent, input, literal, result } from './definitionParts.js';
@@ -64,6 +69,66 @@ function claimResult(sentryIssueId?: WorkflowValueReference): WorkflowActionLeaf
     deploymentProjectSource(settlementScope)] };
 }
 
+const postTaskResultInput: WorkflowDefinitionV1['inputs'][number] = {
+  name: 'postResult', valueType: 'boolean', required: false, default: false,
+  presentation: {
+    title: { key: 'workflows.examples.taskResultPost.title', fallback: 'Post the result on the issue or pull request' },
+    description: { key: 'workflows.examples.taskResultPost.description',
+      fallback: 'After the Task is ready for review, post a short summary and pull request link to its linked GitHub issue or pull request.' },
+  },
+};
+
+function taskResultPosting(settlementSteps: readonly WorkflowActionLeafV1[]): WorkflowActionLeafV1[] {
+  const resultIs = (stepId: string, field: string, value: string): WorkflowCondition => {
+    const fieldValue = result(stepId, [field]);
+    return { kind: 'all', conditions: [
+      { kind: 'exists', value: fieldValue },
+      { kind: 'compare', operator: 'eq', left: fieldValue, right: literal(value) },
+    ] };
+  };
+  const taskLinks = result('take-task', ['todo', 'links'], settlementScope);
+  const target = 'resolve-task-result-target';
+  const detail = 'read-task-result-target';
+  const title = actionValueToken(0, 'Pull request title');
+  const pr = actionValueToken(1, 'Pull request URL');
+  return [
+    { kind: 'action', id: target, name: 'Resolve a linked issue or pull request', actionId: TRIAGE_RESOLVE_RESOURCE_ACTION_ID_V1,
+      onlyWhen: { kind: 'all', conditions: [
+        { kind: 'compare', operator: 'eq', left: input(postTaskResultInput.name), right: literal(true) },
+        { kind: 'exists', value: result('take-task', ['todo', 'links', 0], settlementScope) },
+        { kind: 'any', conditions: settlementSteps.map(step => resultIs(step.id, 'status', 'applied')) },
+      ] },
+      input: { v: literal(1), kind: literal('conversationAmongLinks'), links: taskLinks },
+    },
+    { kind: 'action', id: detail, name: 'Read the linked GitHub conversation', actionId: TRIAGE_READ_ENTRY_DETAIL_ACTION_ID_V1,
+      onlyWhen: { kind: 'all', conditions: [
+        resultIs(target, 'kind', 'resolved'),
+        { kind: 'compare', operator: 'eq', left: result(target, ['entryRef', 'source', 'pluginId']), right: literal('happier.scm.forge.github') },
+      ] },
+      input: {
+        v: literal(1), entryRef: result(target, ['entryRef']),
+        sourceInstanceId: result(target, ['sourceInstance', 'sourceInstanceId']),
+      },
+    },
+    { kind: 'action', id: 'post-task-result', name: 'Post the Task result on GitHub',
+      actionId: GITHUB_CONVERSATION_COMMENT_CREATE_ACTION_ID_V1,
+      onlyWhen: resultIs(detail, 'kind', 'read'),
+      onFailure: { then: 'continue' },
+      input: {
+        v: literal(1), instance: result(detail, ['instance']),
+        localRef: { kind: 'object', fields: {
+          kindId: result(target, ['entryRef', 'kindId']),
+          collisionScope: result(target, ['entryRef', 'collisionScope']),
+          entryId: result(target, ['entryRef', 'entryId']),
+        } },
+        routingToken: result(target, ['locator', 'routingToken']),
+        body: { kind: 'text', document: { text: `${title.token}\n\nPull request: ${pr.token}`, references: [title, pr] },
+          input: [result('work', ['fix', 'title'], settlementScope), scopedPr(settlementScope)] },
+      },
+    },
+  ];
+}
+
 function taskWork(address: TaskAddress, steps: WorkflowBlock[], issueLink?: TaskIssueLink): Pick<WorkflowDefinitionV1, 'blocks' | 'alwaysAtEnd'> {
   const expectedVersion = result('take-task', ['todo', 'version'], settlementScope);
   const claimConversation = { kind: 'from_step', producer: { ...acquiredWorkSession, scope: settlementScope } } as const;
@@ -72,8 +137,7 @@ function taskWork(address: TaskAddress, steps: WorkflowBlock[], issueLink?: Task
     execution: { conversation: claimConversation },
     input: { ...address, expectedVersion, state: literal('ready_for_review'), claim: claimResult() },
   };
-  const handoff: WorkflowActionLeafV1[] = issueLink === undefined ? [finish] : [
-    issueLink.read,
+  const settlementSteps: WorkflowActionLeafV1[] = issueLink === undefined ? [finish] : [
     { ...finish, onlyWhen: issueLink.exists, input: { ...finish.input, claim: claimResult(issueLink.issueId) } },
     { ...finish, id: 'finish-task-without-issue', onlyWhen: { kind: 'not', condition: issueLink.exists } },
   ];
@@ -95,7 +159,7 @@ function taskWork(address: TaskAddress, steps: WorkflowBlock[], issueLink?: Task
       ] },
       then: [{ kind: 'if', id: 'check-pr', name: 'Check whether the Run opened a pull request',
         when: { kind: 'exists', value: scopedPr(workScope) },
-        then: handoff,
+        then: [...(issueLink === undefined ? [] : [issueLink.read]), ...settlementSteps, ...taskResultPosting(settlementSteps)],
         otherwise: [
           { kind: 'action', id: 'release-task', name: 'Release the Task claim', actionId: 'tasks.internal.transition',
             execution: { conversation: claimConversation },
@@ -225,7 +289,7 @@ const incidentReview = review({
 const queueReview = review(literal('Review the committed fix for correctness, tests, and risk.'));
 
 export const WORK_A_LABELLED_QUEUE_EXAMPLE_V1: WorkflowDefinitionV1 = {
-  version: 1, defaults: { conversation: { kind: 'fresh' } }, inputs: reviewInputs(),
+  version: 1, defaults: { conversation: { kind: 'fresh' } }, inputs: [...reviewInputs(), postTaskResultInput],
   ...taskWork({ taskId: matchedTask('taskId'), ownerAccountId: matchedTask('ownerAccountId') }, [
     { ...fix, input: [task] },
     { ...queueReview,
@@ -283,6 +347,7 @@ export const FIX_AN_INCIDENT_EXAMPLE_V1: WorkflowDefinitionV1 = {
     { name: 'watchCiDeadlineMs', valueType: 'number', required: false,
       description: 'The CI watch deadline in Unix milliseconds.' },
     ...reviewInputs(REVIEW_REPOSITORY_TRANSCRIPT_ENGINES_OPTIONS_SOURCE_ID_V1),
+    postTaskResultInput,
   ],
   ...incidentTaskWork,
   blocks: [

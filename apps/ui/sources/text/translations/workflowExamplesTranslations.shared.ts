@@ -12,7 +12,7 @@ export type Copy = Readonly<{
     investigateFailingPrCheck: ExampleCopy; reviewOpenedPullRequest: ExampleCopy;
     weeklyDependencyCheck: ExampleCopy; investigateNewSentryIssue: ExampleCopy;
     dailySelfRepair: ExampleCopy; repoHygieneSweep: ExampleCopy;
-    workALabelledQueue: ExampleCopy; fixAnIncident: ExampleCopy;
+    workALabelledQueue: ExampleCopy; fixAnIncident: ExampleCopy; taskResultPost: ExampleCopy;
     checkFirstCiFailure: ExampleCopy; checkFirstSentryRegression: ExampleCopy;
     checkFirstDeploymentHealth: ExampleCopy; checkFirstDependencyAdvisory: ExampleCopy;
     checkFirstFlakyTestEvidence: ExampleCopy;
@@ -40,6 +40,7 @@ export const workflowExamplesTranslationsEnglish: Pick<Record<'en'|'de'|'es'|'fr
         dailySelfRepair: { title: 'Daily self-repair', description: 'Review failed runs and file follow-up tasks. Add a daily schedule to run it automatically.' },
         repoHygieneSweep: { title: 'Repo hygiene sweep', description: 'Run a whole-repository Hunt with the reviewers and checks you choose.' },
         workALabelledQueue: { title: 'Work a labelled queue', description: 'Claim Tasks labelled agent-ok, review the fix, and open a pull request.' },
+        taskResultPost: { title: 'Post the result on the issue or pull request', description: 'After the Task is ready for review, post a short summary and pull request link to its linked GitHub issue or pull request.' },
         fixAnIncident: { title: 'Fix an incident', description: 'Choose an incident Task, get an independent review of the investigation, and open a pull request with the fix.' },
         checkFirstCiFailure: { title: 'Check-first CI failure', description: 'Run a quiet check for failing CI jobs first; wake an agent only when something actually fails.' },
         checkFirstSentryRegression: { title: 'Check-first Sentry regression', description: 'Filter Sentry regressions with a quiet code check and wake an agent only when triage is needed.' },

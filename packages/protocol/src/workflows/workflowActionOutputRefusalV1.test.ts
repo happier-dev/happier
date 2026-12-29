@@ -4,6 +4,7 @@ import { ACTION_INVOKE_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { DATABASE_EDITS_APPLY_ACTION_ID_V1, DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '../actions/actionIdsDatabaseV1.js';
 import { readWorkflowActionOutputRefusalV1 } from './workflowActionOutputRefusalV1.js';
+import { GITHUB_CONVERSATION_COMMENT_CREATE_ACTION_ID_V1 } from './workflowEffectActionIdsV1.js';
 
 const id = (letter: string) => letter.repeat(43);
 const published = { kind: 'published', externalRef: 'review:1' };
@@ -172,5 +173,24 @@ describe('a review publication that did not arrive', () => {
   it('leaves other results of that kind alone', () => {
     expect(readWorkflowActionOutputRefusalV1('acme.forge/actions/labels', { kind: 'settled', failure })).toBeNull();
     expect(readWorkflowActionOutputRefusalV1('acme.forge/actions/labels', { kind: 'settled', publication: { url: 'x' }, failure })).toBeNull();
+  });
+});
+
+describe('GitHub conversation comment receipts', () => {
+  const comment = GITHUB_CONVERSATION_COMMENT_CREATE_ACTION_ID_V1;
+
+  it('settles a refused comment with the provider reason', () => {
+    const output = { kind: 'failed', failure: { class: 'permission', code: 'forge_forbidden', detail: 'The issue is locked.' } };
+    expect(readWorkflowActionOutputRefusalV1(comment, output)).toEqual({ code: 'forge_forbidden', message: 'The issue is locked.' });
+    expect(readWorkflowActionOutputRefusalV1('acme.forge/actions/comment', output)).toBeNull();
+  });
+
+  it('keeps lost comment responses uncertain, including when no provider detail is available', () => {
+    const output = { kind: 'uncertain', failure: { class: 'network', code: 'forge_network', detail: 'No response from GitHub.' } };
+    expect(readWorkflowActionOutputRefusalV1(comment, output))
+      .toEqual({ code: 'forge_network', message: 'No response from GitHub.', lifecycle: 'outcome_uncertain' });
+    expect(readWorkflowActionOutputRefusalV1(comment, { kind: 'uncertain' }))
+      .toEqual({ code: 'action_outcome_unknown', lifecycle: 'outcome_uncertain' });
+    expect(readWorkflowActionOutputRefusalV1(comment, { kind: 'applied', effect: 'changed', comment: { id: '1', body: 'Fixed' } })).toBeNull();
   });
 });

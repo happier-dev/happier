@@ -18,6 +18,7 @@ import {
   type ActionFailureCauseV1,
 } from '../actions/actionExecutionResult.js';
 import { SessionInputAdmissionRejectionCodeV1Schema } from '../sessions/messages/sessionInputAdmissionRejectionV1.js';
+import { GITHUB_CONVERSATION_COMMENT_CREATE_ACTION_ID_V1 } from './workflowEffectActionIdsV1.js';
 import { readWorkflowActionInvocationEffect, readWorkflowPaidWorkAction } from './workflowPaidWorkActionV1.js';
 
 export type WorkflowActionOutputRefusalV1 = Readonly<{
@@ -133,6 +134,16 @@ export function readWorkflowActionOutputRefusalV1(
         return { code: record.code, ...(typeof record.reason === 'string' ? { message: record.reason } : {}) };
       }
     }
+  }
+  if ((record.kind === 'failed' || record.kind === 'uncertain')
+    && readWorkflowActionInvocationEffect({ kind: 'action', actionId, input })?.actionId === GITHUB_CONVERSATION_COMMENT_CREATE_ACTION_ID_V1) {
+    const { code, detail } = readRecord(record.failure);
+    const uncertain = record.kind === 'uncertain';
+    return {
+      code: typeof code === 'string' ? code : uncertain ? 'action_outcome_unknown' : 'action_failed',
+      ...(typeof detail === 'string' ? { message: detail } : {}),
+      ...(uncertain ? { lifecycle: 'outcome_uncertain' } : {}),
+    };
   }
   if (actionId === DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1) return readUncheckedRestoreRefusal(record, input);
   // Source control Actions answer a failed push, commit or pull request as data; the step did not do its work.

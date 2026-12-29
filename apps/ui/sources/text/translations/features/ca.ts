@@ -24015,6 +24015,7 @@ const workflowExamplesTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'c
         dailySelfRepair: { title: "Autoreparació diària", description: "Revisa les execucions fallides i crea tasques de seguiment. Afegeix una programació diària per automatitzar-ho." },
         repoHygieneSweep: { title: "Revisió de l’estat del repositori", description: "Revisa tot el repositori amb els revisors i les comprovacions que triïs." },
         workALabelledQueue: { title: "Treballa en una cua etiquetada", description: "Assigna’t les tasques amb l’etiqueta agent-ok, revisa la correcció i obre una sol·licitud de canvis." },
+        taskResultPost: { title: "Publica el resultat a la incidència o a la sol·licitud de canvis", description: "Quan la tasca estigui a punt per revisar, publica un resum breu i l’enllaç a la sol·licitud de canvis a la incidència o sol·licitud de canvis de GitHub vinculada." },
         fixAnIncident: { title: "Resol un incident", description: "Tria una tasca d’incident, demana una revisió independent de la investigació i obre una sol·licitud de canvis amb la correcció." },
         checkFirstCiFailure: { title: "Comprova primer les fallades de CI", description: "Executa primer una comprovació silenciosa dels treballs de CI fallits; desperta un agent només quan alguna cosa falli." },
         checkFirstSentryRegression: { title: "Comprova primer les regressions de Sentry", description: "Filtra regressions de Sentry amb una comprovació silenciosa de codi i desperta un agent només quan calgui triatge." },
