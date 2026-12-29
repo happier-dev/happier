@@ -11,7 +11,7 @@ import { formatSessionModelTransitionFailureCode, projectSessionModelTransitionR
 import type { AgentRuntimeDiagnosticDataV1 } from '@happier-dev/protocol/runtime/agentRuntimeDiagnosticV1';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
-import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
+import type { SessionTeamCredentialBindingIntentV1, TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
 import { resolveRetainedTeamProviderBindingRevisionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import type { SessionModelSelection, SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
 import type { SessionRouteModelTransitionDividerV2 } from '@happier-dev/protocol/sessions/agentTransitionDivider';
@@ -392,6 +392,11 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   agentTargetKey: string;
   ownerScope?: SessionModelMutationScopeV1;
   initialActiveTarget: AuthorizedSessionModelTransitionTarget;
+  /** A native model intent and the separate accepted Home slot that funds its launch. */
+  initialNativeTeamModel?: Readonly<{
+    intent: SessionModelSelectionV2;
+    binding: SessionTeamCredentialBindingIntentV1;
+  }>;
   initialActiveTargetConfirmed: boolean;
   /** The Agent whose conversation this is, and whether it already had messages when this run began. */
   conversation?: Readonly<{ agentId: AgentId; hasMessages: boolean }>;
@@ -504,6 +509,27 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
 }> {
   let activeTarget = params.initialActiveTarget;
   let conversationHasMessages = params.conversation?.hasMessages === true;
+  const carriesOpenedNativeTeamModel = (
+    selection: SessionModelRef,
+    intent: SessionModelSelection | null,
+    opened: ReturnType<typeof readTeamRoute>,
+  ): boolean => {
+    const launch = params.initialNativeTeamModel;
+    const binding = launch?.binding;
+    // The intent may stay native while the protected launch runs through the Team broker.
+    // Reuse that admission only for the same intent and the exact slot actually opened.
+    return launch !== undefined && intent?.v === 2 && intent.ref.source === 'native'
+      && (!('source' in selection) || selection.source === 'native')
+      && isDeepStrictEqual(launch.intent, intent)
+      && binding?.slot.kind === 'provider_model' && binding.resourceId !== null
+      && binding.deliveryMode === 'brokered' && binding.providerModelSelection !== undefined
+      && opened != null && opened.agentTargetKey === intent.ref.agentTargetKey && opened.modelId === intent.ref.modelId
+      && binding.providerModelSelection.agentTargetKey === opened.agentTargetKey
+      && binding.providerModelSelection.modelId === opened.modelId
+      && resolveRetainedTeamProviderBindingRevisionV1(opened, binding, { requireExactRevision: true }) !== null
+      && sameSelection(activeTarget.selection, projectSessionModelTransitionRequestedSelectionV1(selection))
+      && sameSelection(activeTarget.selection, projectSessionModelTransitionRequestedSelectionV1(intent.ref));
+  };
   const isActivePromptModelSelection = (selection: SessionModelRef): boolean => {
     if (!sameSelection(activeTarget.selection, projectSessionModelTransitionRequestedSelectionV1(selection))) return false;
     if ('source' in selection && selection.source === 'connected_account') {
@@ -513,8 +539,9 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     if ('source' in selection && selection.source === 'team_resource') {
       return activeTeam?.modelId === selection.modelId && sameTeamResourceBinding(selection, activeTeam);
     }
-    // An unqualified model operand cannot stand in for an opened Team or Connected Account source.
-    return (activeTeam == null || activeTarget.selection.providerConnectionId !== null) && activeTarget.connectedAccountSelection === undefined
+    const retainsNativeModel = activeTeam != null && carriesOpenedNativeTeamModel(selection, params.readModelSelectionIntent(), activeTeam);
+    return (activeTeam == null || retainsNativeModel || activeTarget.selection.providerConnectionId !== null)
+      && activeTarget.connectedAccountSelection === undefined
       && activeTarget.providerBinding?.source?.kind !== 'connected_account';
   };
   let runtimeReplacement: {
@@ -1457,6 +1484,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     const carriesRetainedConnectedAccountIntent = (carriesActiveConnectedAccountSelection || reopensConnectedAccount)
       && retainedV2Ref?.source === 'connected_account'
       && areConnectedAccountSessionModelRefsEqual(connectedAccountSelection, retainedV2Ref);
+    const carriesNativeTeamIntent = carriesOpenedNativeTeamModel(proposal.modelRef, retainedIntent, activeTeam);
     const carriesRetainedPersonalIntent = retainedIntent !== null
       && (desiredModel === null || desiredModel.source === 'native' || desiredModel.source === 'account_provider_connection')
       && (retainedV2Ref === null || retainedV2Ref.source === 'native' || retainedV2Ref.source === 'account_provider_connection')
@@ -1465,13 +1493,14 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     const promptCarriesDurableIntent = proposal.source === 'prompt'
       && (carriesAcceptedTeamIntent || (
         (armedSelection === null || isDeepStrictEqual(armedSelection.ref, proposal.modelRef))
-        && (carriesRetainedTeamIntent || carriesRetainedConnectedAccountIntent || carriesRetainedPersonalIntent)
+        && (carriesRetainedTeamIntent || carriesRetainedConnectedAccountIntent || carriesRetainedPersonalIntent || carriesNativeTeamIntent)
       ));
     // The composer can echo the selection already admitted for this runtime on
     // every turn. Prompt custody still owns the effect on that runtime.
     const promptEchoesActiveTarget = proposal.source === 'prompt'
       && (carriesActiveConnectedAccountSelection
         || (carriesActiveTeamSelection && sameSelection(activeTarget.selection, proposal.selection))
+        || (promptCarriesDurableIntent && carriesNativeTeamIntent && proposal.restartRuntime?.required !== true)
         || (promptCarriesDurableIntent
           && carriesRetainedPersonalIntent
           && activeTarget.providerBinding != null
@@ -1485,7 +1514,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     const carriesOpenedSelection = proposal.reuseInitialAdmission === true
       && proposal.source === 'metadata'
       && activeTarget === params.initialActiveTarget
-      && (activeTarget.providerBinding != null
+      && (activeTarget.providerBinding != null || carriesNativeTeamIntent
         || (desiredModel?.source === 'team_resource'
           && sameTeamResourceBinding(desiredModel, activeTeam)))
       && sameSelection(activeTarget.selection, proposal.selection)

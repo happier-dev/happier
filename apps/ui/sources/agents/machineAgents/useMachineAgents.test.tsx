@@ -1,7 +1,7 @@
 import { act } from 'react-test-renderer';
 import { createElement, Profiler, useLayoutEffect, type ProfilerOnRenderCallback, type PropsWithChildren } from 'react';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createDeferred, createMachineFixture, renderHook, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import type { MachineAgentInventoryItem} from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -1265,10 +1265,25 @@ describe('machine inventory lifecycle boundary', () => {
                     status: 'signedIn', via: { kind: 'connected', profileLabel: 'Codex pool' },
                 });
             });
-            await act(async () => selectSharedPool('team-two'));
-            await vi.waitFor(() => {
-                for (const row of [...rows(), heldRead()]) expect(row?.signIn).toMatchObject({ status: 'signedOut', via: null });
-            });
+            const { MachineAgentRow } = await import('@/components/machines/agents/MachineAgentRow');
+            const renderRow = () => {
+                const agent = hook.getCurrent().inventory.agents[0];
+                if (!agent) throw new Error('Expected the projected Codex inventory row');
+                return createElement(MachineAgentRow, { agent, mark: null, testID: 'codex-pool', onAction: vi.fn() });
+            };
+            const screen = await renderScreen(renderRow());
+            try {
+                expect(screen.getTextContent()).toContain('Codex pool');
+                expect(screen.findByTestId('codex-pool.action.signIn')).toBeNull();
+                await act(async () => selectSharedPool('team-two'));
+                await vi.waitFor(() => {
+                    for (const row of [...rows(), heldRead()]) expect(row?.signIn).toMatchObject({ status: 'signedOut', via: null });
+                });
+                await screen.update(renderRow());
+                expect(screen.findByTestId('codex-pool.action.signIn')).not.toBeNull();
+            } finally {
+                await screen.unmount();
+            }
             expect(network.requests.filter(request => request.method === 'capabilities.detect')).toHaveLength(detects);
         } finally { await hook.unmount(); resetServerFeaturesClientForTests(); }
     });

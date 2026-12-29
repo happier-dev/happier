@@ -4171,6 +4171,9 @@ async function runHostedSessionRuntime(
     agentTargetKey: modelTargetKey,
     get ownerScope() { return modelMutationScope; },
     initialActiveTarget,
+    initialNativeTeamModel: startupSeed.modelSelection?.v === 2
+      && startupSeed.modelSelection.ref.source === 'native' && acceptedLaunchBinding
+      ? { intent: startupSeed.modelSelection, binding: acceptedLaunchBinding } : undefined,
     initialActiveTargetConfirmed: false,
     requestProviderRefresh: daemonModelTransitionAuthorizer?.refresh,
     conversation: { agentId: policyAgentId, hasMessages: sessionIsNew === false

@@ -184,6 +184,9 @@ import { createSessionRunnerRespawnManager } from '@/daemon/processSupervision/s
 import { resolveSessionRunnerFailureExitCode } from '@/cli/resolveSessionRunnerFailureExitCode';
 import { SESSION_RUNNER_EXIT_CODES } from '@/session/shared/spawnSessionContract';
 import { SessionTurnMutationV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { QualifiedConnectedAccountGroupV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '@/daemon/connectedServices/accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
+import { readActiveTeamCredentialGroupMember } from '@/daemon/connectedServices/accountGroups/switching/buildConnectedServiceAuthGroupSwitchState';
 import { buildCommittedLaunchMetadata, type CreateSessionMetadataOptions } from '@/agent/runtime/createSessionMetadata';
 import type { cleanupBackendRunResources } from '@/agent/runtime/cleanupBackendRunResources';
 import { initializeBackendRunSession, type InitializeBackendRunSessionOptions } from '@/agent/runtime/initializeBackendRunSession';
@@ -12108,6 +12111,97 @@ describe('runHostSessionRuntime', () => {
       await rm(directory, { recursive: true, force: true });
     }
   });
+
+  it.each([
+    { encryptionMode: 'plain', pool: 'sole', intent: 'admitted' },
+    { encryptionMode: 'e2ee', pool: 'sole', intent: 'admitted' },
+    { encryptionMode: 'plain', pool: 'mixed', intent: 'admitted' },
+    { encryptionMode: 'e2ee', pool: 'mixed', intent: 'admitted' },
+    { encryptionMode: 'plain', pool: 'mixed', intent: 'newer native' },
+    { encryptionMode: 'e2ee', pool: 'sole', intent: 'different payer' },
+  ] as const)(
+    'reconciles a $pool native pool at first input ($encryptionMode, $intent)', async ({ encryptionMode, pool, intent }) => {
+      const harness = createHarness();
+      harness.session.hasPendingProviderInput.mockReturnValue(false);
+      const directory = await mkdtemp(join(tmpdir(), 'native-pool-startup-'));
+      const home = Object.getOwnPropertyDescriptor(configuration, 'happyHomeDir')!;
+      Object.defineProperty(configuration, 'happyHomeDir', { ...home, value: directory });
+      onTestFinished(async () => {
+        Object.defineProperty(configuration, 'happyHomeDir', home);
+        await rm(directory, { recursive: true, force: true });
+      });
+      const selection = { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'gpt-5.6-luna' } as const;
+      const modelSelection = { v: 2, updatedAt: 10, ref: { source: 'native', agentTargetKey: selection.agentTargetKey,
+        modelId: selection.modelId } } as const;
+      const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+      const member = { v: 1, enabled: true, state: {}, createdAt: 1, updatedAt: 1 };
+      const group = QualifiedConnectedAccountGroupV4Schema.parse({
+        v: 1, ref: { service, groupId: 'my-pool' }, incarnation: 'pool-incarnation', displayName: 'Pool',
+        policy: DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, activeConnectedAccountId: null,
+        activeTeamCredentialMemberKey: 'borrowed', generation: 1, runtimeStateRevision: 1, state: {}, createdAt: 1, updatedAt: 1,
+        members: [
+          { ...member, memberKey: 'borrowed', teamCredential: { teamId: 'team-1', resourceId: 'resource-1' }, priority: 1 },
+          ...(pool === 'mixed' ? [{ ...member, connectedAccountId: 'own-account', priority: 0 }] : []),
+        ],
+      });
+      const payer = readActiveTeamCredentialGroupMember(group)?.teamCredential;
+      if (!payer) throw new Error('Expected the pool to select its borrowed account');
+      const acceptedTeamCredentialBinding = { v: 1, slot: { kind: 'provider_model' }, ...payer,
+        expectedResourceRevision: 7, deliveryMode: 'brokered',
+        providerModelSelection: { agentTargetKey: selection.agentTargetKey, modelId: selection.modelId } } as const;
+      const birth = {
+        ...buildCommittedLaunchMetadata({ directory, options: { modelSelection, teamCredentialBindings: [acceptedTeamCredentialBinding],
+          connectedServices: { v: 2, bindingsByServiceId: {
+            [`${service.pluginId}/${service.localId}`]: { source: 'connected', selection: 'group', groupId: group.ref.groupId },
+          } },
+        } }),
+        mcpSelectionV1: SessionMcpSelectionV1Schema.parse({ managedServersEnabled: false }),
+      };
+      const savedModelSelection = intent === 'newer native' ? { ...modelSelection, updatedAt: 11 } : modelSelection;
+      let metadata = { ...birth, modelSelectionIntentV2: savedModelSelection };
+      harness.config.policyAgentId = 'codex';
+      harness.opts.modelSelection = modelSelection;
+      harness.opts.existingSessionId = 'session-1';
+      harness.opts.sessionAttachSecret = {
+        ...(encryptionMode === 'plain' ? { encryptionMode } : {
+          encryptionMode, encryptionKey: new Uint8Array(32).fill(17), encryptionVariant: 'dataKey',
+        }),
+        snapshot: { metadata: birth, metadataVersion: 1, agentState: null, agentStateVersion: 1, acceptedTeamCredentialBinding },
+      };
+      harness.session.ensureMetadataSnapshot = async () => metadata;
+      harness.session.getMetadataSnapshot = () => metadata;
+      harness.session.updateMetadata.mockImplementation(async (update: Parameters<ApiSessionClient['updateMetadata']>[0]) => {
+        metadata = update(metadata, { acceptedTeamCredentialBinding }) as typeof metadata;
+      });
+      // These are the fields reported by the native broker open, before the
+      // Session claims its publisher and reads the committed model intent.
+      const { teamId, resourceId, expectedResourceRevision, deliveryMode } = acceptedTeamCredentialBinding;
+      harness.runtime.readAppliedTeamCredentialModel = () => ({ kind: 'team_credential_provider_model',
+        teamId, resourceId: intent === 'different payer' ? 'other-resource' : resourceId,
+        expectedResourceRevision, deliveryMode, ...acceptedTeamCredentialBinding.providerModelSelection });
+      harness.deps.initializeBackendRunSessionFn = (params: InitializeBackendRunSessionOptions) => initializeBackendRunSession({
+        ...params, credentials: undefined, api: { sessionSyncClient: () => harness.session },
+      }, { reportSessionToDaemonIfRunningFn: async () => undefined,
+        persistTerminalAttachmentInfoIfNeededFn: async () => undefined,
+        sendTerminalFallbackMessageIfNeededFn: () => undefined, nowFn: () => 20 });
+      harness.deps.runPermissionModePromptLoopFn = async ({ transitionModelSelectionBeforePrompt }) => {
+        if (!transitionModelSelectionBeforePrompt) throw new Error('Missing first-input model transition');
+        const firstInputSelection = encryptionMode === 'plain' ? selection : modelSelection.ref;
+        await expect(transitionModelSelectionBeforePrompt(firstInputSelection, async transfer => {
+          await transfer({ abortSignal: new AbortController().signal,
+            dispatch: async () => { await harness.runtime.sendPrompt('Continue on the selected pool'); } });
+        })).resolves.toMatchObject({ ok: true });
+      };
+      const run = withSessionRunnerOwnership(() => runHostSessionRuntime(harness.opts, harness.config, harness.deps));
+      if (intent === 'admitted') {
+        await expect(run).resolves.toBeUndefined();
+        expect(harness.runtime.sendPrompt).toHaveBeenCalledOnce();
+      } else {
+        await expect(run).rejects.toMatchObject({ code: 'provider_binding_changed' });
+        expect(harness.runtime.sendPrompt).not.toHaveBeenCalled();
+      }
+      expect(metadata.modelSelectionIntentV2).toEqual(savedModelSelection);
+    });
 
   it('preserves a closed startup model refusal through runner exit and the Session issue', async () => {
     const harness = createHarness();
