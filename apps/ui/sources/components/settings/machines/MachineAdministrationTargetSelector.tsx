@@ -465,7 +465,7 @@ export function useMachineAdministrationTargetFilter(
     const groupTitle = namedByPage ? t('sessionsList.filtersMachine') : props.groupTitle ?? t('settingsProviders.detail.targetMachine');
     const alternativeSelected = props.chipAlternativeSelected === true;
     const current = presentCurrentTarget(
-        alternativeSelected ? { kind: 'unselected' } : props.selection.state,
+        alternativeSelected ? { kind: 'unselected', candidates: [] } : props.selection.state,
         props.chosenTitle ?? props.unselectedTitle,
         props.missingTargetTitle,
         props.missingTargetSubtitle,
