@@ -398,22 +398,19 @@ function MachineProcessesTree(
   }, [expanded, model.actions]);
 
   const [revealed] = React.useState<{ current: ReadonlySet<string> }>(() => ({ current: new Set() }));
-  React.useEffect(() => {
-
-    OPEN_OWNERS_THIS_SESSION.set(openMemoryKey, [...model.openBranches].filter((key) => !revealed.current.has(key)));
-
-  }, [model.openBranches, openMemoryKey]);
-
-  // A search opens the owners its matches sit in, and closes them again when it is cleared.
+  // Only branches opened by the search are closed when the matches change.
   const revealKeys = view?.revealKeys;
   React.useEffect(() => {
-    const next = new Set(revealKeys ?? []);
-    for (const key of next)
+    const next = new Set<string>();
+    for (const key of revealKeys ?? []) {
+      if (revealed.current.has(key) || !model.openBranches.has(key)) next.add(key);
       if (!model.openBranches.has(key)) model.actions.setBranchOpen(key, true);
+    }
     for (const key of revealed.current)
       if (!next.has(key)) model.actions.setBranchOpen(key, false);
+    OPEN_OWNERS_THIS_SESSION.set(openMemoryKey, [...model.openBranches].filter((key) => !revealed.current.has(key)));
     revealed.current = next;
-  }, [model.actions, model.openBranches, revealKeys]);
+  }, [model.actions, model.openBranches, openMemoryKey, revealKeys]);
 
   const showDetails = React.useCallback(
     (key: string) => {

@@ -680,6 +680,35 @@ describe('MachineProcessesTab', () => {
     expect(textOf(screen.findByTestId('machine-processes-total-match'))).toContain('1');
     expect(textOf(screen.findByTestId('machine-processes-total-match'))).not.toContain('0 of');
   });
+  it('keeps the branch opened by hand when clearing a search that revealed another branch', async () => {
+    const answer = createProcessesAnswer({
+      notHappier: [
+        { appGroup: 'Docker Desktop', members: [
+          { name: 'docker-backend', appGroup: 'Docker Desktop', pid: 900, ref: 'docker-backend', memoryBytes: 640, cpuPercent: 0.1 },
+        ] },
+        { appGroup: 'OrbStack', members: [
+          { name: 'orbstack-backend', appGroup: 'OrbStack', pid: 901, ref: 'orbstack-backend', memoryBytes: 420, cpuPercent: 0.1 },
+        ] },
+      ],
+    });
+    const current = machine();
+    const { screen } = await mount({
+      answer,
+      machine: { metadata: { ...current.metadata, resourcesPolicyV1: { v: 1, processes: { allProcessesVisible: true } } } as Machine['metadata'] },
+    });
+    await act(async () => { screen.pressByTestId('machine-processes-scope:all'); });
+    await vi.waitFor(() => expect(screen.findByTestId('machine-processes-row-a:Docker Desktop')).not.toBeNull());
+    await act(async () => { screen.pressByTestId('machine-processes-row-a:Docker Desktop'); });
+    expect(screen.findByTestId('machine-processes-row-m:docker-backend')).not.toBeNull();
+    expect(screen.findByTestId('machine-processes-row-m:orbstack-backend')).toBeNull();
+
+    await act(async () => { screen.changeTextByTestId('machine-processes-search', 'backend'); });
+    await vi.waitFor(() => expect(screen.findByTestId('machine-processes-row-m:orbstack-backend')).not.toBeNull());
+    await act(async () => { screen.changeTextByTestId('machine-processes-search', ''); });
+    expect(screen.findByTestId('machine-processes-row-m:docker-backend')).not.toBeNull();
+    expect(screen.findByTestId('machine-processes-row-m:orbstack-backend')).toBeNull();
+  });
+
   it('does not open an empty detail under an external app’s member (it has nothing to peek)', async () => {
     const answer = createProcessesAnswer({
       notHappier: [{ appGroup: 'Docker Desktop', members: [
