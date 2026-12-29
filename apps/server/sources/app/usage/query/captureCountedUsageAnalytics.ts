@@ -61,7 +61,7 @@ export async function captureCountedUsageAnalytics(tx: Tx, accountId: string, qu
         }
         const widths = resolutions.size > 0 ? [...resolutions.values()] : [undefined];
         // The snapshot's reads share one transaction connection.
-        const summaries = [];
+        const summaries: Awaited<ReturnType<typeof readCountedUsage>>[] = [];
         for (const time of widths) {
             summaries.push(await readCountedUsage(tx, selection, {
                 time, description: publicTurns || time === widths[0], hasSession: needsWork || needsSessionRank || needsSessionScope,

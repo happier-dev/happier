@@ -2,7 +2,8 @@ import type { UsageAccountingCoverageReason, UsageAnalyticsBreakdownDimension, U
 import type { createUsageAccountingSessionEvidence } from '@happier-dev/protocol/usage/usageAccountingMembership';
 import { isReleasedCodexUsageReportKey, LegacyUsageReportDataSchema, legacyUsageReportAgentId, readLegacyUsageReportKey } from '../legacyUsageReportSchema';
 import { normalizeLegacyUsageCost, normalizeLegacyUsageTokens } from '../usageMetrics';
-import type { ScopedUsageEvidenceRow, ScopedUsageEventRow } from './scopedUsageEventRow';
+import type { ScopedUsageEventRow } from './resolveScopedUsageContributions';
+import type { ScopedUsageEvidenceRow } from './scopedUsageEventRow';
 import type { resolveUsageCostMode } from './resolveUsageCostMode';
 import type { UsageCoverageEvidence } from './projectUsageCoverageEvidence';
 import type { UsageLeaderDimension } from '@happier-dev/protocol/usage/usageLeaderProjection';

@@ -84,7 +84,7 @@ async function loadUsageConversationEvents(tx: Tx, accountId: string, subject: U
             // Keep the Account predicate so MySQL uses its indexes for retained ID batches.
             for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 2 })) {
                 signal?.throwIfAborted();
-                rows.push(...await tx.usageEvent.findMany({ where: { accountId, id: { in: chunk } }, select: usageEventSelect }));
+                rows.push(...await tx.usageEvent.findMany({ where: { accountId, id: { in: [...chunk] } }, select: usageEventSelect }));
             }
         }
         return rows;
@@ -126,7 +126,7 @@ export async function loadUsageConversation(tx: Tx, accountId: string, subject: 
     const reports: Prisma.UsageReportGetPayload<{ select: typeof usageReportSelect }>[] = [];
     const peers: UsageQueryEvent[] = [];
     for (const chunk of portableQueryChunks({ values: [...sessionIds], bindingsPerValue: 1, fixedBindings: 1 })) {
-        const where = { accountId, sessionId: { in: chunk } };
+        const where = { accountId, sessionId: { in: [...chunk] } };
         const linkedReports = await tx.usageReport.findMany({ where, orderBy: legacyUsageReportCanonicalOrder, select: usageReportSelect });
         const linkedBridges = await tx.usageEvent.findMany({ where: { ...where, source: 'legacy_usage_report' }, select: usageEventSelect });
         reports.push(...linkedReports);

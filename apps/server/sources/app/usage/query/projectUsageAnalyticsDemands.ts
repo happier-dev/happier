@@ -58,9 +58,9 @@ export async function projectUsageAnalyticsDemands(snapshot: UsageAnalyticsProje
     return async (query: UsageAnalyticsQueryRequest, captured: UsageAnalyticsProjectionContext) => {
         const value = prepared.select(query, captured);
         if (!prepareSummary) return value;
-        summary ??= await completeUsageAnalyticsProjection(inUsageAnalyticsSlices(shouldYield => prepareUsageAnalyticsSummarySteps(
+        summary ??= (await completeUsageAnalyticsProjection(inUsageAnalyticsSlices(shouldYield => prepareUsageAnalyticsSummarySteps(
             { ...prepared.value, coverage: value.coverage, costFacts: value.costFacts },
-            union, prepared.pricingPartitions, shouldYield, population.chartContributions)), isReaderClosed);
+            union, prepared.pricingPartitions, shouldYield, population.chartContributions)), isReaderClosed))!;
         const pricing = summary.pricing && Object.fromEntries(Object.entries(summary.pricing).filter(([key]) =>
             !key.startsWith('series:') || query.includeSeries));
         const rankedPricing = summary.rankedPricing && Object.fromEntries(Object.entries(summary.rankedPricing).filter(([key]) => {
