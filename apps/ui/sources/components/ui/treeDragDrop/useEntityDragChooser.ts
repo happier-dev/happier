@@ -68,5 +68,10 @@ export function useEntityDragChooser(runtime: EntityDragDropRuntime, sourceId: s
         onOpenChange(true);
         return true;
     }, [onOpenChange]);
-    return { open: open && state.phase === 'carrying', destinations: destinations ?? EMPTY_OPTIONS, onOpenChange, select, onMenuKeyDown };
+    return {
+        open: open && state.phase === 'carrying',
+        pending: state.phase === 'pending',
+        destinations: destinations ?? EMPTY_OPTIONS,
+        onOpenChange, select, onMenuKeyDown,
+    };
 }

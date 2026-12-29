@@ -59,7 +59,7 @@ export function SessionListMoveSheet(props: SessionListMoveSheetProps): React.Re
             : (props.runtime.subscribePhase ?? props.runtime.subscribe);
         return subscribe(retire);
     }, [onOpenChange, props.runtime, props.sourceId]);
-    const destinations = React.useMemo(
+    const availableDestinations = React.useMemo(
         () => props.composerOnly
             ? chooser.destinations.filter(isComposerEntityDropDestination)
             : props.includeDestination
@@ -67,8 +67,10 @@ export function SessionListMoveSheet(props: SessionListMoveSheetProps): React.Re
                 : chooser.destinations,
         [chooser.destinations, props.composerOnly, props.includeDestination],
     );
-    const destinationsRef = React.useRef(destinations);
-    destinationsRef.current = destinations;
+    const destinationsRef = React.useRef(availableDestinations);
+    if (!chooser.pending) destinationsRef.current = availableDestinations;
+    const destinations = destinationsRef.current;
+    const busy = chooser.pending;
     const folderChoices = props.folderChoices;
     const readFolderDestination = React.useMemo(() => {
         if (!folderChoices) return null;
@@ -88,6 +90,7 @@ export function SessionListMoveSheet(props: SessionListMoveSheetProps): React.Re
             return buildSessionFolderMoveSelectionStep({
                 title: t('sessionsList.moveSheetTitle', { item: props.sourceLabel }),
                 items: buildSessionSectionMoveMenuItems(folderChoices),
+                busy,
                 readRefusal: (id) => {
                     if (readSessionSectionMoveMenuChoice(id)?.kind === 'new') return null;
                     const destination = readFolderDestination(id);
@@ -112,13 +115,14 @@ export function SessionListMoveSheet(props: SessionListMoveSheetProps): React.Re
                 options: section.options.map(option => {
                     const destination = destinations[Number(option.id)]?.destination;
                     return buildSessionFolderSelectionListOption({
-                        id: option.id, label: option.label, subtitle: option.detail, disabled: option.disabled,
+                        id: option.id, label: option.label, subtitle: option.detail, disabled: busy || option.disabled,
                     }, destination && typeof destination === 'object' && 'depth' in destination
                         && typeof destination.depth === 'number' ? destination.depth : undefined);
                 }) })),
         };
-    }, [destinations, folderChoices, props.composerOnly, props.searchPlaceholder, props.sourceLabel, readFolderDestination]);
+    }, [busy, destinations, folderChoices, props.composerOnly, props.searchPlaceholder, props.sourceLabel, readFolderDestination]);
     const handleSelect = React.useCallback((id: string) => {
+        if (selecting.current) return;
         if (folderChoices?.onCreate && readSessionSectionMoveMenuChoice(id)?.kind === 'new') {
             onOpenChange(false);
             onCancel.current();
