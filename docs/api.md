@@ -4016,6 +4016,8 @@ both dictionary representations.
 Scalar v2 and retained v1 readers continue through the same accounting owner.
 Finite NDJSON batch responses participate in the API owner's existing Brotli/gzip
 negotiation; decoding preserves the same batch members and contribution pages.
+The UI accounting reader yields between frames during long NDJSON deliveries.
+This applies to both streamed and buffered responses and preserves admission order.
 
 Private accounting can request full filter identities through
 `scopeKeyDimensions`. This demand is independent of ranked `breakdowns` and

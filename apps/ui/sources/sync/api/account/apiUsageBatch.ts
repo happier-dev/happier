@@ -4,6 +4,7 @@ import { UsageAnalyticsQueryBatchResponseSchema, projectUsageQueryResultIssues, 
     type UsageAnalyticsQueryBatchResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
+import { yieldToEventLoop } from '@/sync/encryption/cryptoBatchYield';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { UsageContributionProjection } from '@happier-dev/protocol/usage/usageCost';
@@ -48,28 +49,44 @@ export async function queryUsageAnalyticsBatch(credentials: AuthCredentials,
         }
         const reader = typeof response.body?.getReader === 'function' ? response.body.getReader() : undefined;
         const framer = createUsageNdjsonFramer();
-        const admitLine = (line: string) => { if (/\S/.test(line)) admit(JSON.parse(line)); };
-        // Native fetch implementations without a stream still read this one
-        // response; they never fan it back out into scalar requests.
-        if (!reader) {
-            for (const line of framer.write(await response.text())) admitLine(line);
-            const line = framer.finish();
-            if (line !== undefined) admitLine(line);
-            return;
-        }
-        const decoder = new TextDecoder();
+        // A ready stream (or native text fallback) can deliver many frames in
+        // one turn. Give input a turn after spending one 60 Hz frame on admission.
+        const frameBudgetMs = 1000 / 60;
+        let processingMs = 0;
+        const admitLines = async (lines: Iterable<string>) => {
+            let startedAt = performance.now();
+            for (const line of lines) {
+                if (processingMs + performance.now() - startedAt >= frameBudgetMs) {
+                    await yieldToEventLoop();
+                    throwIfAborted(options.signal);
+                    processingMs = 0;
+                    startedAt = performance.now();
+                }
+                if (/\S/.test(line)) admit(JSON.parse(line));
+            }
+            processingMs += performance.now() - startedAt;
+        };
         try {
-            while (true) {
-                const chunk = await reader.read();
-                throwIfAborted(options.signal);
-                for (const line of framer.write(decoder.decode(chunk.value, { stream: !chunk.done }))) admitLine(line);
-                if (chunk.done) break;
+            // Native fetch implementations without a stream still read this one
+            // response; they never fan it back out into scalar requests.
+            if (!reader) {
+                await admitLines(framer.write(await response.text()));
+            } else {
+                const decoder = new TextDecoder();
+                while (true) {
+                    const chunk = await reader.read();
+                    throwIfAborted(options.signal);
+                    await admitLines(framer.write(decoder.decode(chunk.value, { stream: !chunk.done })));
+                    if (chunk.done) break;
+                }
             }
             const line = framer.finish();
-            if (line !== undefined) admitLine(line);
+            if (line !== undefined) await admitLines([line]);
         } finally {
-            await reader.cancel().catch(() => {});
-            reader.releaseLock();
+            if (reader) {
+                await reader.cancel().catch(() => {});
+                reader.releaseLock();
+            }
         }
     });
 }
