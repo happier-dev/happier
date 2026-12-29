@@ -529,7 +529,6 @@ export function applyAgentStateUpdateToSessionMessages(params: Readonly<{
             }
         }
 
-        previousMessages.set(message.id, message);
         messageRevisionsById[message.id] = (messageRevisionsById[message.id] ?? 0) + 1;
 
         if (message.kind === 'agent-text' && message.isThinking === true) {
@@ -874,7 +873,6 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                         }
                     }
 
-                    previousMessages.set(message.id, message);
                     messageRevisionsById[message.id] = (messageRevisionsById[message.id] ?? 0) + 1;
 
                     if (
