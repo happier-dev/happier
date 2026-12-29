@@ -21261,6 +21261,7 @@ settingsSession: {
         destinationExists: 'Folder o tej nazwie już tam jest',
         destinationExistsHint: 'Nic nie zostało sklonowane. Wybierz inną nazwę folderu albo otwórz ten folder bez zmian przez „Folder na maszynie…”.',
         copyDestinationOccupied: 'Ten folder nie jest pusty, więc nic nie skopiowano. Wybierz inny folder.',
+        copyDestinationAddMachine: ({ addMachine }: { addMachine: string }) => `„${addMachine}” może użyć tego folderu: po potwierdzeniu zastąpi pliki o tych samych nazwach, a potem będzie go stale synchronizować zamiast skopiować raz.`,
         privateDestinationTitle: 'Twoja kopia potrzebuje własnego folderu',
         privateDestinationReview: ({ folder }: { folder: string }) => `Ta maszyna oddziela pracę każdej osoby, więc twoja kopia trafi do ${folder}. Użyj tego folderu, a potem potwierdź przyciskiem Otwórz projekt.`,
         privateDestinationUse: 'Użyj tego folderu',

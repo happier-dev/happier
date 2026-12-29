@@ -63,7 +63,12 @@ type SourceWorkspace = Readonly<{ serverId: string; machineId: string }> & (
     Readonly<{ id?: string; rootPath: string }> | Readonly<{ id: string; rootPath?: string }>
 );
 type AddMachineOperation = { inFlight: boolean; abortController: AbortController | null };
-type AddMachineOptions = Readonly<{ targetMachineId?: string; purpose?: 'worker_clean_copy'; replace?: WorkspaceSyncRelationshipSummary }>;
+type AddMachineOptions = Readonly<{
+    targetMachineId?: string;
+    /** A folder on `targetMachineId` the person asked to prepare from the source: filled in, reviewed as always. */
+    prepareFolder?: string;
+    purpose?: 'worker_clean_copy'; replace?: WorkspaceSyncRelationshipSummary;
+}>;
 type AddMachineProps = CustomModalInjectedProps & Readonly<{
     source: SourceWorkspace;
     onOpenExisting: (summary: WorkspaceSyncRelationshipSummary) => void;
@@ -195,10 +200,10 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
     const [machineId, setMachineId] = React.useState<string | null>(props.options.targetMachineId ?? null);
     const replacement = props.options.replace;
     const extraIgnorePatterns = replacement?.relationship.contentPolicy.extraIgnorePatterns;
-    const [targetPath, setTargetPath] = React.useState(replacement?.beta.workspaceRef?.rootPath ?? '');
+    const [targetPath, setTargetPath] = React.useState(replacement?.beta.workspaceRef?.rootPath ?? props.options.prepareFolder ?? '');
     const [mode, setMode] = React.useState<WorkspaceSyncPersistentModeV1>(replacement?.relationship.mode ?? 'keep_synced');
     const [chosenDestinationIntent, setDestinationIntent] = React.useState<WorkspaceSyncDestinationIntentV1>(
-        props.options.purpose === 'worker_clean_copy' ? 'materialize_from_source_workspace' : 'use_existing');
+        props.options.purpose === 'worker_clean_copy' || props.options.prepareFolder ? 'materialize_from_source_workspace' : 'use_existing');
     const [chosenContentSelection, setContentSelection] = React.useState<'git_worktree' | 'all_files'>();
     const contentSelection = chosenContentSelection ?? replacement?.relationship.contentPolicy.selection
         ?? defaultProjectWorkspaceContentSelection(Boolean(hub && 'repositoryIdentity' in hub && hub.repositoryIdentity));

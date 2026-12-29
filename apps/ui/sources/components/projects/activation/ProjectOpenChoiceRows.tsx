@@ -166,6 +166,8 @@ export const ProjectOpenUseSection = React.memo(function ProjectOpenUseSection(
     destination: string;
     destinationPlaceholder: string;
     destinationError?: string;
+    /** The refusal's other way forward, under its words. */
+    destinationErrorAction?: React.ComponentProps<typeof FieldValueItem>['errorAction'];
     branch: string;
     onSelect: (use: ProjectOpenUse) => void;
     onChangeDestination: (path: string) => void;
@@ -253,6 +255,7 @@ export const ProjectOpenUseSection = React.memo(function ProjectOpenUseSection(
               value={props.destination}
               placeholder={props.destinationPlaceholder}
               error={props.destinationError}
+              errorAction={props.destinationErrorAction}
               autoCapitalize="none"
               monospace
               autoFocus={editingDestination}

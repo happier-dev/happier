@@ -21448,6 +21448,7 @@ settingsSession: {
         destinationExists: 'Esiste già una cartella con quel nome',
         destinationExistsHint: 'Non è stato clonato nulla. Scegli un altro nome per la cartella oppure apri quella cartella così com’è con «Una cartella su una macchina…».',
         copyDestinationOccupied: 'Questa cartella non è vuota, quindi non è stato copiato nulla. Scegli un’altra cartella.',
+        copyDestinationAddMachine: ({ addMachine }: { addMachine: string }) => `“${addMachine}” può usare questa: dopo la tua conferma sostituisce i file con lo stesso nome, poi mantiene la cartella sincronizzata invece di copiarla una sola volta.`,
         privateDestinationTitle: 'La tua copia ha bisogno di una cartella propria',
         privateDestinationReview: ({ folder }: { folder: string }) => `Questa macchina tiene separato il lavoro di ogni persona, quindi la tua copia va in ${folder}. Usa questa cartella, poi conferma con Apri progetto.`,
         privateDestinationUse: 'Usa questa cartella',

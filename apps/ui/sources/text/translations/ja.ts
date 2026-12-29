@@ -21361,6 +21361,7 @@ settingsSession: {
         destinationExists: 'その名前のフォルダーはすでにあります',
         destinationExistsHint: 'クローンは行われていません。別のフォルダー名を選ぶか、「マシン上のフォルダー…」でそのフォルダーをそのまま開いてください。',
         copyDestinationOccupied: 'このフォルダーは空ではないため、何もコピーされていません。別のフォルダーを選んでください。',
+        copyDestinationAddMachine: ({ addMachine }: { addMachine: string }) => `「${addMachine}」ならこのフォルダーを使えます。確認後に同じ名前のファイルを置き換え、その後は一度だけのコピーではなく同期を続けます。`,
         privateDestinationTitle: 'コピーには専用のフォルダーが必要です',
         privateDestinationReview: ({ folder }: { folder: string }) => `このマシンでは各ユーザーの作業を分けて保管するため、あなたのコピーは ${folder} に置かれます。このフォルダーを使い、「プロジェクトを開く」で確定してください。`,
         privateDestinationUse: 'このフォルダーを使う',

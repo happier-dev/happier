@@ -21325,6 +21325,7 @@ settingsSession: {
         destinationExists: 'Un dossier porte déjà ce nom à cet endroit',
         destinationExistsHint: 'Rien n’a été cloné. Choisissez un autre nom de dossier, ou ouvrez ce dossier tel quel avec «Un dossier sur une machine…».',
         copyDestinationOccupied: 'Ce dossier n’est pas vide : rien n’a été copié. Choisissez un autre dossier.',
+        copyDestinationAddMachine: ({ addMachine }: { addMachine: string }) => `« ${addMachine} » peut utiliser celui-ci : après votre confirmation, les fichiers du même nom sont remplacés, puis le dossier reste synchronisé au lieu d’être copié une seule fois.`,
         privateDestinationTitle: 'Votre copie a besoin de son propre dossier',
         privateDestinationReview: ({ folder }: { folder: string }) => `Cette machine sépare le travail de chaque personne : votre copie va dans ${folder}. Utilisez ce dossier, puis confirmez avec Ouvrir le projet.`,
         privateDestinationUse: 'Utiliser ce dossier',

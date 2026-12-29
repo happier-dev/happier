@@ -21543,6 +21543,7 @@ settingsSession: {
         destinationExists: 'Já existe uma pasta com esse nome',
         destinationExistsHint: 'Nada foi clonado. Escolha outro nome de pasta ou abra essa pasta como está com “Uma pasta em uma máquina…”.',
         copyDestinationOccupied: 'Esta pasta não está vazia, então nada foi copiado. Escolha outra pasta.',
+        copyDestinationAddMachine: ({ addMachine }: { addMachine: string }) => `“${addMachine}” pode usar esta: depois que você confirmar, substitui os arquivos com o mesmo nome e mantém a pasta sincronizada em vez de copiar uma única vez.`,
         privateDestinationTitle: 'Sua cópia precisa de uma pasta própria',
         privateDestinationReview: ({ folder }: { folder: string }) => `Esta máquina mantém o trabalho de cada pessoa separado, então sua cópia fica em ${folder}. Use esta pasta e confirme com Abrir projeto.`,
         privateDestinationUse: 'Usar esta pasta',

@@ -21072,6 +21072,7 @@ settingsSession: {
         destinationExists: '那里已有同名文件夹',
         destinationExistsHint: '没有克隆任何内容。请换一个文件夹名，或通过“机器上的文件夹…”按原样打开该文件夹。',
         copyDestinationOccupied: '此文件夹不为空，因此未复制任何内容。请选择另一个文件夹。',
+        copyDestinationAddMachine: ({ addMachine }: { addMachine: string }) => `“${addMachine}”可以使用此文件夹：经你确认后，会替换同名文件，之后持续同步，而不是只复制一次。`,
         privateDestinationTitle: '你的副本需要单独的文件夹',
         privateDestinationReview: ({ folder }: { folder: string }) => `这台机器会将每个人的工作分开存放，因此你的副本位于 ${folder}。使用此文件夹，然后点击“打开项目”确认。`,
         privateDestinationUse: '使用此文件夹',
