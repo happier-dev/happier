@@ -1171,7 +1171,7 @@ describe('MachineStorageTab', () => {
     it.each([RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET, RPC_METHODS.DAEMON_STORAGE_WATCH])
         ('ends first sizing when %s refuses Machine access, and reads again on Try again', async refusedMethod => {
             let refused = true;
-            const reply = Promise.withResolvers<never>();
+            const reply = createDeferred<never>();
             const { screen } = await mount({ id: 'storage' }, {}, ({ method }) => {
                 if (refused && method === refusedMethod) return reply.promise;
                 if (refused && method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) {
