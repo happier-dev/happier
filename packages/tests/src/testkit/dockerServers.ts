@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
-import { createHash, randomInt } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { connect, createServer as createTcpServer, type Socket } from 'node:net';
 import { join } from 'node:path';
@@ -9,18 +9,9 @@ import { promisify } from 'node:util';
 import { createHostedServerProviderWeb } from '../../../../apps/server/sources/app/workers/hostedServerProviderWeb.testkit';
 import { fakeClaudeFixturePath } from './fakeClaude';
 import { repoRootDir } from './paths';
+import { createServerContainerNetwork, docker } from './sshServerContainer';
 
 const run = promisify(execFile);
-const docker = async (...args: string[]) => (await run('docker', args, { maxBuffer: 16 * 1024 * 1024 })).stdout.trim();
-
-// A plain Debian server: systemd, sshd and nothing of Happier.
-const IMAGE = `FROM node:26.15.1-bookworm@sha256:46b1474ea201f33d5e7e48161021d9951de265d886ec0e638ebfb430ac3e84be
-ENV container=docker
-RUN apt-get update && apt-get install -y --no-install-recommends acl ca-certificates dbus-user-session git iptables libatomic1 libpam-systemd openssh-server procps sudo systemd systemd-sysv \\
-  && rm -rf /var/lib/apt/lists/* /etc/ssh/ssh_host_* && systemctl enable ssh
-STOPSIGNAL SIGRTMIN+3
-CMD ["/sbin/init"]
-`;
 
 /**
  * Answers the server provider's HTTP API and rents out each server as a container with a real sshd and systemd.
@@ -28,23 +19,14 @@ CMD ["/sbin/init"]
  */
 export async function startDockerServers(scratch: string, token: string) {
   const root = repoRootDir();
-  // Worker checkouts link to dependencies outside the source tree.
-  const workerDependencies = process.env.HSTACK_RUNNING === 'worker'
-    ? await realpath(join(root, 'node_modules', '.installed'))
-    : undefined;
-  const sourceMounts = [root, ...(workerDependencies ? [workerDependencies] : [])];
   await mkdir(join(scratch, 'package', 'happier'), { recursive: true });
-  const name = `happier-own-server-${process.pid}-${randomInt(1_000_000)}`;
-  const subnet = `10.${randomInt(64, 250)}.${randomInt(250)}`;
-  await writeFile(join(scratch, 'Dockerfile'), IMAGE);
-  await docker('build', '-q', '-t', 'happier-own-server-e2e', '-f', join(scratch, 'Dockerfile'), scratch);
-  await docker('network', 'create', '--subnet', `${subnet}.0/24`, '--gateway', `${subnet}.1`, name);
-  const address = (id: number) => `${subnet}.${id % 200 + 10}`;
-  const container = (id: number) => `${name}-${id}`;
-  const started = new Set<number>();
-  const removals = new Map<number, Promise<void>>();
   const files = join(scratch, 'files');
   await mkdir(files);
+  const network = await createServerContainerNetwork(scratch, files);
+  const { container, subnet } = network;
+  const address = (id: number) => `${subnet}.${id % 200 + 10}`;
+  const started = new Set<number>();
+  const removals = new Map<number, Promise<void>>();
 
   // Some workers allow Home -> guest SSH but filter guest -> host bridge ingress.
   // This socket carries raw TLS between the isolated guest and the same HTTPS test endpoint.
@@ -62,15 +44,13 @@ export async function startDockerServers(scratch: string, token: string) {
     async onCreate({ id, userData }) {
       const { users: [login], ssh_keys: keys } = JSON.parse(userData.replace('#cloud-config\n', ''));
       started.add(id);
-      await docker('run', '-d', '--name', container(id), '--network', name, '--ip', address(id), '--privileged', '--cgroupns', 'private',
-        '--tmpfs', '/run', '--tmpfs', '/run/lock',
-        ...sourceMounts.flatMap(path => ['-v', `${path}:${path}:ro`]), '-v', `${files}:/opt/journey:ro`, 'happier-own-server-e2e');
+      await network.start(id, address(id));
       // Bind mounts under /home/happier create its parent as root, before the daemon account is created.
-      const prepareMountedHome = sourceMounts.some(path => path.startsWith('/home/happier/'))
+      const prepareMountedHome = network.sourceMounts.some(path => path.startsWith('/home/happier/'))
         ? 'useradd -M -d /home/happier -U -s /bin/bash happier; usermod --lock happier; chown happier:happier /home/happier'
         : '';
       // What cloud-init does with the same document on a rented server.
-      const script = `set -eu
+      await network.script(id, `set -eu
 ${prepareMountedHome}
 useradd -m -s ${login.shell} ${login.name}
 install -d -m 700 -o ${login.name} -g ${login.name} /home/${login.name}/.ssh
@@ -81,11 +61,7 @@ umask 077
 printf '%s' '${keys.ed25519_private}' > /etc/ssh/ssh_host_ed25519_key
 printf '%s\\n' '${keys.ed25519_public}' > /etc/ssh/ssh_host_ed25519_key.pub
 systemctl restart ssh || true
-`;
-      const child = execFile('docker', ['exec', '-i', container(id), 'sh', '-s']);
-      child.stdin!.end(script);
-      const [status] = await once(child, 'exit');
-      if (status !== 0) throw new Error('The server could not be prepared');
+`);
       await startHomeRelay(id);
     },
     async onPower({ id, power }) {
@@ -227,7 +203,7 @@ rm -f "$errors"; exit "$status"
     async dispose() {
       await Promise.all(removals.values());
       for (const id of started) await docker('rm', '-f', container(id)).catch(() => {});
-      await docker('network', 'rm', name).catch(() => {});
+      await network.remove();
       for (const socket of relaySockets) socket.destroy();
       const relay = homeRelay;
       if (relay) await new Promise<void>(resolve => relay.close(() => resolve()));

@@ -1,7 +1,14 @@
+import { randomUUID } from 'node:crypto';
+import { mkdir } from 'node:fs/promises';
+import { delimiter } from 'node:path';
 import { expect, test, type Request, type WebSocketRoute } from '@playwright/test';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { buildHomeHubArtifactIdV1 } from '@happier-dev/protocol/home';
+import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
+import { createOwnServerDockerBoundary } from '../../../../apps/cli/src/deployments/targets/ownServer/ownServerDeployment.testkit';
+import { prepareAutomationsEverywhereDeployment } from '../../src/testkit/automationsEverywhereDeployment';
 import { startTestDaemon } from '../../src/testkit/daemon/daemon';
 import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
@@ -9,8 +16,11 @@ import { startServerLight } from '../../src/testkit/process/serverLight';
 import { resolveUiWebBeforeAllTimeoutMs, startUiWeb } from '../../src/testkit/process/uiWeb';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startCliAuthLoginForTerminalConnect } from '../../src/testkit/uiE2e/cliTerminalConnect';
+import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
+import { waitForDaemonMachineId } from '../../src/testkit/uiE2e/daemonMachineId';
 import { firstOpenAppUrl, requireFirstOpenFixtureHome } from '../../src/testkit/uiE2e/firstOpenFixtureTarget';
 import { gotoCommittedWithRetries, normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
+import { resolveCanonicalServerIdForUi } from '../../src/testkit/uiE2e/sessionFoldersDrag';
 import { secretBearingBrowserCapturePolicy } from '../../src/testkit/uiE2e/secretBearingBrowserCapture';
 
 const run = createRunDirs({ runLabel: 'ui-e2e' });
@@ -75,6 +85,7 @@ test.afterEach(async ({ request }) => {
 });
 
 test.afterAll(async () => {
+    test.setTimeout(120_000);
     try {
         await ui?.stop();
     } finally {
@@ -87,6 +98,8 @@ test.afterAll(async () => {
 });
 
 test('J128 | opens default Home and keeps its first widget placements', async ({ page, request }, testInfo) => {
+    // Two computers join and one publishes an app, all from source.
+    test.setTimeout(900_000);
     if (!server) throw new Error('Missing Home widgets fixture server');
     const home = new URL(server.baseUrl);
     const hub = page.getByTestId('home-hub');
@@ -125,11 +138,15 @@ test('J128 | opens default Home and keeps its first widget placements', async ({
         await gotoCommittedWithRetries(page, firstOpenAppUrl(appUrl, path));
     };
 
+    const webappUrl = new URL(appUrl).origin;
+    const cliHomeOf = (label: string) => testInfo.outputPath(label, 'cli-home');
+    // Only Docker itself is replaced on the computer that publishes; its containers answer as real ones would.
+    const dockerDir = testInfo.outputPath('docker');
+    const docker = await createOwnServerDockerBoundary(dockerDir);
     const joinComputer = async (label: string) => {
-        const cliHomeDir = testInfo.outputPath(label, 'cli-home');
-        const webappUrl = new URL(appUrl).origin;
+        const cliHomeDir = cliHomeOf(label);
         const env = {
-            ...process.env, CI: '1', HAPPIER_VARIANT: 'dev',
+            ...process.env, PATH: `${dockerDir}${delimiter}${process.env.PATH ?? ''}`, CI: '1', HAPPIER_VARIANT: 'dev',
             HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
             HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1',
         };
@@ -284,7 +301,7 @@ test('J128 | opens default Home and keeps its first widget placements', async ({
         // On a phone `/` is the Sessions tab and Home is a page of its own.
         await page.setViewportSize({ width: 390, height: 844 });
         await open('/home');
-        await expect(limits).toBeVisible();
+        await expect(limits).toBeVisible({ timeout: 60_000 });
         await expect(triage).toBeVisible();
         await expect.poll(async () => {
             const [a, b] = await Promise.all([limits.boundingBox(), triage.boundingBox()]);
@@ -367,5 +384,53 @@ test('J128 | opens default Home and keeps its first widget placements', async ({
         console.log('Home widgets Status collection traffic', { hiddenReads, resumedReads: statusReads - beforeReturn });
         expect(hiddenReads).toBe(0);
         expect(statusReads - beforeReturn).toBeGreaterThan(0);
+    });
+
+    await test.step('An app published to a computer shows on Status with its health, and a failure shows there too', async () => {
+        const cliHomeDir = cliHomeOf('first-computer');
+        const serverId = await resolveCanonicalServerIdForUi(home.origin);
+        const callsDir = testInfo.outputPath('publish');
+        await mkdir(callsDir, { recursive: true });
+        let calls = 0;
+        const invoke = async (actionId: ActionId, input: unknown) => {
+            const reply = await runCliJson({
+                testDir: callsDir, cliHomeDir, serverUrl: home.origin, webappUrl, label: `publish-${++calls}`,
+                env: { ...process.env, HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1' },
+                launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true },
+                args: ['actions', 'invoke', actionId, '--input-json', JSON.stringify(input), '--yes', '--json', '--server-id', home.origin],
+                acceptedExitCodes: [0, 1],
+            });
+            if (!reply.ok) throw new Error(`${actionId}: ${JSON.stringify(reply.error)}`);
+            return reply.data;
+        };
+        const source = ProjectSourcesReadOutputV1Schema.parse(await invoke('projects.sources.create', {
+            serverId, name: 'Published app', requestKey: randomUUID(),
+        }));
+        if (!source.ok) throw new Error(`Project setup: ${source.error}`);
+        const machineId = await waitForDaemonMachineId({ cliHomeDir });
+        const { environmentId } = await prepareAutomationsEverywhereDeployment({
+            serverId, projectSourceId: source.source.id, name: 'Live', machine: { homeDir: cliHomeDir, target: { machineId } }, docker, invoke,
+        });
+
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await open(`/deployments/${encodeURIComponent(source.source.id)}?serverId=${encodeURIComponent(serverId)}`
+            + `&deploymentEnvironment=${encodeURIComponent(environmentId)}`);
+        const deploy = page.getByTestId('project-deployments.environment.deploy');
+        await expect(deploy).toBeEnabled({ timeout: 60_000 });
+        await deploy.click();
+        await page.getByTestId('actions.confirmation-review.decision-approve').click();
+        await expect.poll(() => docker.readRunningImageConfig('app').catch(() => null), { timeout: 120_000 }).toEqual(expect.any(String));
+
+        await open();
+        await expect(hub).toBeVisible({ timeout: 60_000 });
+        await status.scrollIntoViewIfNeeded();
+        await expect(status.getByTestId(new RegExp(`\\.widget\\.environment\\.${environmentId}$`))).toBeVisible({ timeout: 60_000 });
+        await expect(status).toContainText('Published app');
+        await expect(status).toContainText('Live');
+        await expect(status).toContainText('Passing', { timeout: 60_000 });
+        await expect(statusEmpty).toBeHidden();
+
+        await docker.changeNativeHealth('app', 'unhealthy');
+        await expect(status).toContainText('Down', { timeout: 60_000 });
     });
 });
