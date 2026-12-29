@@ -83,5 +83,6 @@ export async function mountCommunityPayloadPreview({ container, item, readPayloa
       networkOff: true,
       signal: controller.signal,
     });
+    container.querySelector('[data-workflow-poster]')?.remove();
   }
 }

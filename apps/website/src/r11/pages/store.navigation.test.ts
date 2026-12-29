@@ -13,6 +13,7 @@ import {
 } from '@happier-dev/protocol/registries';
 
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { ENGLISH_WORK_MAP_LABELS_V1, projectWorkMapV1 } from '@happier-dev/protocol/workflows/workMapProjectionV1';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { freezePublishedDesignSystemV1 } from '../../../../../packages/plugins/design/src/artifacts/publishedDesignContentV1';
 
@@ -69,6 +70,7 @@ it('opens an exact listing while browse is pending and restores Discover with th
     };
     const listingUrl = new URL(communityIndexListingUrlV1(catalogUrl, summary.itemId));
     listingUrl.searchParams.set('creatorProfile', '1');
+    listingUrl.searchParams.set('workflowPreview', '1');
     const firstGalleryKey = '1'.repeat(64);
     const coverGalleryKey = '2'.repeat(64);
     const expectedGallery = [firstGalleryKey, coverGalleryKey].map(key =>
@@ -83,11 +85,18 @@ it('opens an exact listing while browse is pending and restores Discover with th
             inputs: [],
             defaults: {},
             blocks: [{
-                kind: 'wait', id: 'release', name: 'Confirm release',
-                document: { text: 'Ready to deploy?', references: [], attachments: [] },
+                kind: 'group', id: 'g', name: 'Release', body: [{
+                    kind: 'group', id: 'g', name: 'Review', body: [{
+                        kind: 'wait', id: 'release', name: 'Confirm release',
+                        document: { text: 'Ready to deploy?', references: [], attachments: [] },
+                    }],
+                }],
             }],
         },
     });
+    if (!payload) throw new Error('Expected a publishable Workflow with repeated group IDs');
+    const workflowPreview = projectWorkMapV1(payload.definition, ENGLISH_WORK_MAP_LABELS_V1)
+        .map(({ nodeId, parentNodeId, label }) => ({ nodeId, parentNodeId, label }));
     const catalog = (items: { summary: typeof summary }[]) =>
         Response.json({ v: 1, kind: 'happier-catalog', items });
     const designSummary = { sourceId: summary.sourceId, kind: 'designSystem', itemId: 'color-guide', title: 'Color Guide', version: '1' };
@@ -132,6 +141,7 @@ it('opens an exact listing while browse is pending and restores Discover with th
             return Response.json({
                 status: 'live',
                 summary: { ...summary, publisher: { name: 'Creator profile' } },
+                workflowPreview,
                 markdownDescription: 'Release checklist',
                 galleryKeys: [firstGalleryKey, 'older-metadata-only-key', coverGalleryKey],
                 cover: coverGalleryKey, creatorAccountId: 'creator-account',
@@ -144,6 +154,7 @@ it('opens an exact listing while browse is pending and restores Discover with th
         for (const [summary, payload] of [[designSummary, designPayload], [assetSummary, assetPayload]] as const) {
             const exactListing = new URL(communityIndexListingUrlV1(catalogUrl, summary.itemId));
             exactListing.searchParams.set('creatorProfile', '1');
+            exactListing.searchParams.set('workflowPreview', '1');
             if (url === exactListing.href) return Response.json(CommunityIndexListingReadV1Schema.parse({
                 status: 'live', summary,
                 markdownDescription: '', galleryKeys: [], cover: null, creatorAccountId: null,
@@ -163,6 +174,7 @@ it('opens an exact listing while browse is pending and restores Discover with th
     try {
         await import('./store.js');
         await vi.waitFor(() => expect(document.querySelector('[data-page] h1')?.textContent).toBe('Starlight'));
+        expect(document.querySelector('[data-page] [data-store-report]')).not.toBeNull();
         const addButton = document.querySelector<HTMLButtonElement>('[data-page] [data-add-slug]');
         expect(addButton).not.toBeNull();
         failNextListingRead = true;
@@ -180,10 +192,12 @@ it('opens an exact listing while browse is pending and restores Discover with th
         document.querySelector<HTMLButtonElement>('[data-add-close]')!.click();
         const pageStage = document.querySelector('[data-page] [data-stage]');
         await vi.waitFor(() => expect(pageStage?.querySelector('[data-preview-failure] button')).not.toBeNull(), { timeout: 25_000 });
+        expect(pageStage?.querySelector('[data-workflow-poster]')?.textContent).toContain('Confirm release');
         pageStage!.querySelector<HTMLButtonElement>('[data-preview-failure] button')!.click();
         expect(pageStage!.querySelector('[data-preview-failure]')).toBeNull();
         // The cold path resolves and transforms the shared viewer on first use in Vitest.
-        await vi.waitFor(() => expect(pageStage?.textContent).toContain('Confirm release'), { timeout: 25_000 });
+        await vi.waitFor(() => expect(pageStage?.querySelector('[data-workflow-poster]')).toBeNull(), { timeout: 25_000 });
+        expect(pageStage?.textContent).toContain('Confirm release');
         expect(pageStage?.closest('[aria-hidden="true"]')).toBeNull();
         expect(transitions).toHaveBeenCalled();
         const pageIndexFacts = () => ({

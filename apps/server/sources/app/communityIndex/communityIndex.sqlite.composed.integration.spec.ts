@@ -122,6 +122,43 @@ describe('Community Index through the server API', () => {
         }, { authentication: 'real' });
     });
 
+    it('shows only public Workflow step labels and withholds the projection when restricted', async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true' });
+        const creator = await db.account.create({ data: { publicKey: 'workflow-preview-creator' } });
+        const operator = await db.account.create({ data: { publicKey: 'workflow-preview-operator', homeRole: 'owner', encryptionMode: 'plain' } });
+        const signIn = (id: string) => auth.createToken(id, undefined,
+            { kind: 'account', authority: 'present_user', signIn: { none: 'readiness' } });
+        const [creatorToken, operatorToken] = await Promise.all([signIn(creator.id), signIn(operator.id)]);
+        const slug = 'public-workflow-steps';
+        const listing = `/v1/community-index/listings/${slug}`;
+        const prompt = 'The complete review instruction belongs to the Workflow payload.';
+        const payload = freezeRegistryWorkflowV1({ version: '1', definition: {
+            version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'group', id: 'release', name: 'Release', body: [
+                { kind: 'step', id: 'review', name: 'Review changes', document: { text: prompt, references: [], attachments: [] } },
+            ] }],
+        } });
+        await withAuthenticatedTestApp(registerCommunityIndexRoutes, async app => {
+            const created = await app.inject({ method: 'POST', url: '/v1/community-index/listings', headers: bearer(creatorToken),
+                payload: { slug, kind: 'workflow', version: '1', payload, title: 'Release notes', summary: '', markdownDescription: '',
+                    galleryKeys: [], tags: [], cover: null, category: null, license: 'CC0-1.0', publisherByline: 'Release author' } });
+            expect(created.statusCode, created.body).toBe(201);
+            const previewUrl = `${listing}?workflowPreview=1`;
+            const live = await app.inject(previewUrl);
+            expect(live.statusCode, live.body).toBe(200);
+            expect(live.json().workflowPreview).toEqual([
+                { nodeId: 'release', parentNodeId: null, label: 'Release' },
+                { nodeId: 'review', parentNodeId: 'release', label: 'Review changes' },
+            ]);
+            expect(live.body).not.toContain(prompt);
+            const restricted = await app.inject({ method: 'POST', url: `/v1/community-index/operator/listings/${slug}/restrict`,
+                headers: bearer(operatorToken), payload: { reason: 'Attribution review' } });
+            expect(restricted.statusCode, restricted.body).toBe(200);
+            const hidden = await app.inject(previewUrl);
+            expect(hidden.statusCode, hidden.body).toBe(403);
+            expect(hidden.json()).toEqual({ status: 'restricted', reason: 'Attribution review' });
+        }, { authentication: 'real' });
+    });
+
     it('publishes the live Theme face mode in discovery and preserves the mode of an exact older version', async () => {
         harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true' });
         const account = await db.account.create({ data: {

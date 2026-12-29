@@ -117,6 +117,7 @@ export function registerCommunityIndexRoutes(app: Fastify): void {
     const listingProjection = async (request: FastifyRequest<{ Querystring: z.infer<typeof CommunityIndexListingReadQueryV1Schema> }>) => ({
         ...(request.query.creatorProfile === '1' ? { creatorProfileEnv: await readRequestHomeEnv(request) } : {}),
         includeListingDetails: request.query.listingDetails === '1',
+        includeWorkflowPreview: request.query.workflowPreview === '1',
     });
 
     app.get(COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1, {

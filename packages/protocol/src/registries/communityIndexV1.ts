@@ -109,6 +109,7 @@ export { CommunityIndexListingDetailsV1Schema } from './communityIndexListingMet
 export const CommunityIndexListingReadQueryV1Schema = z.strictObject({
   creatorProfile: z.optional(z.literal('1')),
   listingDetails: z.optional(z.literal('1')),
+  workflowPreview: z.optional(z.literal('1')),
 });
 /** Original V1 detail representation remains closed for existing catalog clients. */
 export const CommunityIndexListingV1Schema = lazyZodSchema(() => z.strictObject(communityIndexListingV1Fields()));
@@ -122,8 +123,11 @@ export const CommunityIndexListingReadV1Schema = z.union([
   CommunityIndexListingWithCreatorProfileV1Schema,
   lazyZodSchema(() => z.strictObject({
     ...communityIndexListingV1Fields(),
-    tags: CommunityIndexListingDetailsV1Schema.shape.tags,
+    tags: z.optional(CommunityIndexListingDetailsV1Schema.shape.tags),
     creatorProfile: z.optional(CommunityIndexCreatorProfileV1Schema),
+    workflowPreview: z.optional(z.array(z.strictObject({
+      nodeId: z.string(), parentNodeId: z.nullable(z.string()), label: z.string(),
+    }))),
   })),
 ]);
 export const CommunityIndexRestrictedV1Schema = z.strictObject({ status: z.literal('restricted'), reason: z.string() });

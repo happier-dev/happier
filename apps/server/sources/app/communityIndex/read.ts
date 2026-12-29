@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client';
+import { ENGLISH_WORK_MAP_LABELS_V1, projectWorkMapV1 } from '@happier-dev/protocol/workflows/workMapProjectionV1';
 import {
     CommunityIndexListingDetailsV1Schema,
     readRegistryAssetMemberBytesV1,
@@ -30,7 +31,11 @@ const liveListing = { status: 'live' } as const;
 type Unavailable = typeof notFound | { status: 'restricted'; reason: string };
 type Conditional<T> = Unavailable | { status: 'not_modified'; etag: string } | { status: 'ready'; etag: string; value: T };
 type IfNoneMatch = string | string[] | undefined;
-type ListingProjection = Readonly<{ creatorProfileEnv?: NodeJS.ProcessEnv; includeListingDetails?: boolean }>;
+type ListingProjection = Readonly<{
+    creatorProfileEnv?: NodeJS.ProcessEnv;
+    includeListingDetails?: boolean;
+    includeWorkflowPreview?: boolean;
+}>;
 
 function availability(listing: { status: string; restrictionReason: string | null } | null, allowRetained = false): Unavailable | null {
     if (listing?.status === 'restricted') return { status: 'restricted', reason: listing.restrictionReason ?? '' };
@@ -109,7 +114,7 @@ export async function readCommunityIndexEngagement(accountId: string, slug: stri
 }
 
 export async function readCommunityIndexListing(
-    slug: string, ifNoneMatch: IfNoneMatch, { creatorProfileEnv, includeListingDetails }: ListingProjection = {},
+    slug: string, ifNoneMatch: IfNoneMatch, { creatorProfileEnv, includeListingDetails, includeWorkflowPreview }: ListingProjection = {},
 ) {
     return inReadSnapshot(async tx => {
         const listing = await tx.communityIndexListing.findUnique({
@@ -128,6 +133,9 @@ export async function readCommunityIndexListing(
             ? await readCommunityIndexCreatorProfile(tx, listing.publisherAccountId, creatorProfileEnv)
             : undefined;
         const themeMetadata = await readSelectedThemeMetadata(tx, [{ kind: listing.kind, versions: [latest] }]);
+        const workflowPreview = includeWorkflowPreview && listing.kind === 'workflow'
+            ? await readWorkflowPreview(tx, latest.id)
+            : undefined;
         return conditional({
             status: 'live' as const,
             summary: summaryForVersion(listing, latest, themeMetadata.get(latest.id)),
@@ -136,6 +144,7 @@ export async function readCommunityIndexListing(
             ...readListingGallerySelection(listing),
             creatorAccountId: listing.publisherAccountId,
             ...(creatorProfile ? { creatorProfile } : {}),
+            ...(workflowPreview ? { workflowPreview } : {}),
             versions: listing.versions.map(({ version, changelog, createdAt }) => ({ version, changelog, createdAt: createdAt.getTime() })),
         }, ifNoneMatch);
     });
@@ -171,6 +180,17 @@ function decodeVersionPayload(payloadBytes: Uint8Array): RegistryItemPayloadV1 {
         return projectStoredRegistryWorkflowPublicationV1(payload);
     }
     return payload;
+}
+
+async function readWorkflowPreview(tx: Tx, versionId: string) {
+    const { payloadBytes } = await tx.communityIndexVersion.findUniqueOrThrow({
+        where: { id: versionId },
+        select: { payloadBytes: true },
+    });
+    const payload = decodeVersionPayload(payloadBytes);
+    if (payload.kind !== 'workflow') return undefined;
+    return projectWorkMapV1(payload.definition, ENGLISH_WORK_MAP_LABELS_V1)
+        .map(({ nodeId, parentNodeId, label }) => ({ nodeId, parentNodeId, label }));
 }
 
 export async function readCommunityIndexVersion(

@@ -648,6 +648,26 @@ const sheetSteps = $('[data-sheet-steps]');
 let sheetArt = null;
 let previewDispose = null;
 const clearCommunityPreview = () => { previewDispose?.(); previewDispose = null; };
+function listingStage(it) {
+  if (it.kind !== 'workflow' || !it.workflowPreview?.length) {
+    return `<div class="lp__float">${markHTML(it, 'mark--xl').replace(' loading="lazy"', '')}</div>`;
+  }
+  const children = new Map();
+  for (const step of it.workflowPreview) {
+    const siblings = children.get(step.parentNodeId);
+    if (siblings) siblings.push(step);
+    else children.set(step.parentNodeId, [step]);
+  }
+  const steps = (parent, attributes = '') => {
+    const nodes = children.get(parent);
+    if (!nodes) return '';
+    children.delete(parent);
+    return `<ol${attributes}>${nodes.map(node =>
+      `<li><span>${esc(node.label)}</span>${steps(node.nodeId)}</li>`).join('')}</ol>`;
+  };
+  return steps(null, ' class="workflow-poster" data-workflow-poster aria-label="Workflow steps"');
+}
+
 function mountLiveCommunityPreview(container, it, page) {
   clearCommunityPreview();
   if (!container || !it?.slug?.startsWith('item-community-')) return;
@@ -820,7 +840,7 @@ function itemHTML(it) {
   const step = (x, dir) => x ? `<a class="icon-btn" href="#${x.slug}" aria-label="${dir === 'prev' ? 'Previous' : 'Next'}: ${esc(x.title)}" title="${esc(x.title)}">${ICON[dir === 'prev' ? 'left' : 'right']}</a>` : `<span class="icon-btn" aria-disabled="true" style="opacity:.3">${ICON[dir === 'prev' ? 'left' : 'right']}</span>`;
   sheetSteps.innerHTML = step(prev, 'prev') + step(next, 'next');
   return `<div class="ls">
-    <div class="ls__stage" data-sheet-stage><div class="lp__float">${markHTML(it, 'mark--xl').replace(' loading="lazy"', '')}</div></div>
+    <div class="ls__stage" data-sheet-stage>${listingStage(it)}</div>
     <div class="id ls__id">
       <span class="id__kicker">${esc(k.one)} · ${esc(it.category)}</span>
       <h2 class="id__name" id="sheet-title" tabindex="-1">${esc(it.title)}</h2>
@@ -1159,7 +1179,7 @@ function pageHTML(it) {
       </div>
       ${step(next, 'next')}
     </header>
-    <div class="lp__stage card-surface" data-stage><div class="lp__float">${markHTML(it, 'mark--xl').replace(' loading="lazy"', '')}</div></div>
+    <div class="lp__stage card-surface" data-stage>${listingStage(it)}</div>
     ${listingBody(it, { lede: headline })}
     ${listingReport(it)}`;
 }

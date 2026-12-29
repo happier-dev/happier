@@ -37,6 +37,7 @@ it('shows adoption counts on Community cards and exact details, and ranks the wh
     const second = listed('long-review', 'Long Review', 'Yuki', 5, 2);
     const detailUrl = new URL(communityIndexListingUrlV1(catalogUrl, second.summary.itemId));
     detailUrl.searchParams.set('creatorProfile', '1');
+    detailUrl.searchParams.set('workflowPreview', '1');
     const exactRoleText = 'Check long-running jobs before merging.';
     const versionUrl = communityIndexVersionUrlV1(catalogUrl, second.summary.itemId, second.summary.version);
     vi.stubGlobal('fetch', async (url: string) => {

@@ -86,13 +86,14 @@ export function createStoreData(fetchFile = fetch, communityCatalogUrl = import.
     const itemId = slug.slice(communityPrefix.length);
     const url = new URL(communityIndexListingUrlV1(communityCatalogUrl, itemId));
     url.searchParams.set('creatorProfile', '1');
+    url.searchParams.set('workflowPreview', '1');
     const response = await fetchFile(url.href, { cache: 'no-cache', credentials: 'omit', signal });
     const body = await response.json();
     if (response.status === 403) return CommunityIndexRestrictedV1Schema.parse(body);
     if (response.status === 404) return CommunityIndexNotFoundV1Schema.parse(body);
     if (!response.ok) throw new Error(`Community listing ${response.status}`);
 
-    const { summary, markdownDescription, creatorProfile, galleryKeys } = CommunityIndexListingReadV1Schema.parse(body);
+    const { summary, markdownDescription, creatorProfile, galleryKeys, workflowPreview } = CommunityIndexListingReadV1Schema.parse(body);
     if (summary.sourceId !== HAPPIER_COMMUNITY_SOURCE_ID || summary.itemId !== itemId) {
       throw new Error('Community listing identity does not match the request');
     }
@@ -103,6 +104,7 @@ export function createStoreData(fetchFile = fetch, communityCatalogUrl = import.
       reportItemId: itemId,
       ...(galleryImageUrls.length ? { galleryImageUrls } : {}),
       ...(creatorProfile ? { creatorProfile } : {}),
+      ...(workflowPreview ? { workflowPreview } : {}),
     });
   }
 

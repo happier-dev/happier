@@ -44,6 +44,7 @@ it('shows a verified Community listing in Discover and both exact listing views'
     const ordinary: RegistryItemSummaryV1 = { ...verified, itemId: 'moonrise', title: 'Moonrise', publisher: { name: 'Another author' } };
     const listingUrl = new URL(communityIndexListingUrlV1(catalogUrl, verified.itemId));
     listingUrl.searchParams.set('creatorProfile', '1');
+    listingUrl.searchParams.set('workflowPreview', '1');
     const avatarUrl = 'https://profiles.example.test/release-author.png';
     const expectAvatarFallback = (surface: string) => {
         const byline = document.querySelector(`${surface} .store-byline`);
