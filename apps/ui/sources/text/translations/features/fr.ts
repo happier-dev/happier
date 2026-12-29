@@ -26879,7 +26879,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         roleRunsAsMismatch: 'Le mode d’exécution de ce rôle n’est pas compatible avec cette étape. Choisis un autre rôle ou change le mode d’exécution de l’étape.',
         policyDeniedField: 'Tes réglages d’agent n’autorisent pas le réglage demandé pour le travail démarré par un agent.',
         permissionExceedsCeiling: 'Cela nécessite plus d’autorisations que n’en possède l’agent qui l’a démarré.',
-        workDepthExceeded: 'Cela dépasserait ta limite de délégation. Fais-le dans cette session ou augmente la limite dans Réglages › Délégation.',
+        workDepthExceeded: 'Cela dépasserait ta limite de délégation. Fais-le dans cette session ou augmente la limite dans Réglages › Sous-agents › Profondeur de travail.',
         definitionExceedsAuthority: 'Un agent ne peut ni enregistrer ni démarrer un flux de travail qui peut faire plus que lui. Enregistrez-le ou démarrez-le vous-même, ou donnez à l’agent un mode d’autorisation plus large.',
         sourceUnavailable: 'Ce flux de travail n’est pas disponible, donc ses déclencheurs ne peuvent pas s’exécuter.',
         projectFilesCloneSourceUnavailable: 'Ce dossier ne contient aucun dépôt que Happier puisse cloner. Choisis un autre dossier ou une autre façon de récupérer les fichiers du projet.',

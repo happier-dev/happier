@@ -1343,7 +1343,7 @@ export const en = {
         roleRunsAsMismatch: 'This role runs in a way this step cannot use. Choose another role or change how the step runs.',
         policyDeniedField: 'Your agent settings do not allow the requested setting for work an agent starts.',
         permissionExceedsCeiling: 'This needs more permission than the agent that started it has.',
-        workDepthExceeded: 'This would go deeper than your delegation limit. Do it in this session, or raise the limit in Settings › Delegation.',
+        workDepthExceeded: 'This would go deeper than your delegation limit. Do it in this session, or raise the limit in Settings › Subagents › Work depth.',
         definitionExceedsAuthority: 'An agent can’t save or start a workflow that may do more than the agent itself. Save or start it yourself, or give the agent a wider permission mode.',
         sourceUnavailable: 'This workflow is unavailable, so its triggers cannot run.',
         projectFilesCloneSourceUnavailable,

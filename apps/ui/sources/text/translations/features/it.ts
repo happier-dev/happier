@@ -26802,7 +26802,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         roleRunsAsMismatch: 'La modalità di esecuzione di questo ruolo non è compatibile con questo passaggio. Scegli un altro ruolo o cambia come viene eseguito il passaggio.',
         policyDeniedField: 'Le impostazioni del tuo agente non consentono l’impostazione richiesta per il lavoro avviato da un agente.',
         permissionExceedsCeiling: 'Servono più autorizzazioni di quelle possedute dall’agente che lo ha avviato.',
-        workDepthExceeded: 'Questo supererebbe il tuo limite di delega. Fallo in questa sessione oppure aumenta il limite in Impostazioni › Delega.',
+        workDepthExceeded: 'Questo supererebbe il tuo limite di delega. Fallo in questa sessione oppure aumenta il limite in Impostazioni › Subagenti › Profondità del lavoro.',
         definitionExceedsAuthority: 'Un agente non può salvare né avviare un flusso di lavoro che può fare più dell’agente stesso. Salvalo o avvialo tu, oppure dai all’agente una modalità di autorizzazione più ampia.',
         sourceUnavailable: 'Questo flusso di lavoro non è disponibile, quindi i suoi trigger non possono essere eseguiti.',
         projectFilesCloneSourceUnavailable: 'Questa cartella non contiene un repository che Happier possa clonare. Scegli un’altra cartella o un altro modo per importare i file del progetto.',

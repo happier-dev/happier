@@ -26819,7 +26819,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         roleRunsAsMismatch: 'La manera d’executar aquest rol no és compatible amb aquest pas. Tria un altre rol o canvia com s’executa el pas.',
         policyDeniedField: 'La configuració del teu agent no permet el paràmetre demanat per a la feina que inicia un agent.',
         permissionExceedsCeiling: 'Això necessita més permisos dels que té l’agent que ho ha iniciat.',
-        workDepthExceeded: 'Això superaria el teu límit de delegació. Fes-ho en aquesta sessió o augmenta el límit a Configuració › Delegació.',
+        workDepthExceeded: 'Això superaria el teu límit de delegació. Fes-ho en aquesta sessió o augmenta el límit a Configuració › Agents secundaris › Profunditat de treball.',
         definitionExceedsAuthority: 'Un agent no pot desar ni iniciar un flux de treball que pugui fer més que el mateix agent. Desa’l o inicia’l tu, o dona a l’agent un mode de permisos més ampli.',
         sourceUnavailable: 'Aquest flux de treball no està disponible, de manera que els seus activadors no es poden executar.',
         projectFilesCloneSourceUnavailable: 'Aquesta carpeta no té cap repositori que Happier pugui clonar. Tria una altra carpeta o una altra manera de portar els fitxers del projecte.',

@@ -26699,7 +26699,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         roleRunsAsMismatch: '此角色的執行方式不適用於這一步。請選擇其他角色或變更這一步的執行方式。',
         policyDeniedField: '你的代理設定不允許代理啟動的工作使用所要求的設定。',
         permissionExceedsCeiling: '這需要的權限超過了啟動它的代理所擁有的權限。',
-        workDepthExceeded: '這會超過你的委派深度上限。請在此工作階段中完成，或前往設定 › 委派提高上限。',
+        workDepthExceeded: '這會超過你的委派深度上限。請在此工作階段中完成，或前往設定 › 子代理 › 工作深度提高上限。',
         definitionExceedsAuthority: '代理無法儲存或啟動權限超出其自身的工作流程。請自行儲存或啟動，或為該代理設定更寬的權限模式。',
         sourceUnavailable: '此工作流程無法使用，因此其觸發器無法執行。',
         projectFilesCloneSourceUnavailable: '這個資料夾沒有 Happier 可以複製的儲存庫。請選擇其他資料夾，或用其他方式匯入專案檔案。',

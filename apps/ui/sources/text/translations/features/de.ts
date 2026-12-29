@@ -26312,7 +26312,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         roleRunsAsMismatch: 'Die Ausführungsart dieser Rolle passt nicht zu diesem Schritt. Wähle eine andere Rolle oder ändere, wie der Schritt ausgeführt wird.',
         policyDeniedField: 'Deine Agenteneinstellungen erlauben die angeforderte Einstellung nicht für Arbeit, die ein Agent startet.',
         permissionExceedsCeiling: 'Das erfordert mehr Berechtigungen, als der Agent hat, der es gestartet hat.',
-        workDepthExceeded: 'Das würde dein Delegationslimit überschreiten. Erledige es in dieser Session oder erhöhe das Limit unter Einstellungen › Delegation.',
+        workDepthExceeded: 'Das würde dein Delegationslimit überschreiten. Erledige es in dieser Session oder erhöhe das Limit unter Einstellungen › Subagents › Arbeitstiefe.',
         definitionExceedsAuthority: 'Ein Agent kann keinen Workflow speichern oder starten, der mehr darf als er selbst. Speichere oder starte ihn selbst, oder gib dem Agenten einen weiter gefassten Berechtigungsmodus.',
         sourceUnavailable: 'Dieser Workflow ist nicht verfügbar, deshalb können seine Trigger nicht ausgeführt werden.',
         projectFilesCloneSourceUnavailable: 'In diesem Ordner gibt es kein Repository, das Happier klonen kann. Wähle einen anderen Ordner oder eine andere Methode, um die Projektdateien zu übernehmen.',

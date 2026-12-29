@@ -26738,7 +26738,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         roleRunsAsMismatch: 'このロールの実行方法は、このステップでは使えません。別のロールを選ぶか、ステップの実行方法を変更してください。',
         policyDeniedField: 'エージェントが開始する作業では、要求された設定がエージェント設定で許可されていません。',
         permissionExceedsCeiling: 'これには、開始したエージェントが持つ以上の権限が必要です。',
-        workDepthExceeded: '委任の上限を超えます。このセッションで行うか、設定 › 委任で上限を引き上げてください。',
+        workDepthExceeded: '委任の上限を超えます。このセッションで行うか、設定 › サブエージェント › 作業の深さで上限を引き上げてください。',
         definitionExceedsAuthority: 'エージェントは、自身より多くのことができるワークフローを保存または開始できません。自分で保存または開始するか、エージェントの権限モードを広げてください。',
         sourceUnavailable: 'このワークフローは利用できないため、トリガーを実行できません。',
         projectFilesCloneSourceUnavailable: 'このフォルダには Happier がクローンできるリポジトリがありません。別のフォルダを選ぶか、別の方法でプロジェクトファイルを取り込んでください。',

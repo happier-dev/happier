@@ -26787,7 +26787,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         roleRunsAsMismatch: 'A forma como este papel é executado não é compatível com este passo. Escolhe outro papel ou altera a forma de execução do passo.',
         policyDeniedField: 'As definições do teu agente não permitem a definição pedida para trabalho iniciado por um agente.',
         permissionExceedsCeiling: 'Isto precisa de mais permissões do que o agente que o iniciou tem.',
-        workDepthExceeded: 'Isto ultrapassaria o teu limite de delegação. Faz o trabalho nesta sessão ou aumenta o limite em Definições › Delegação.',
+        workDepthExceeded: 'Isto ultrapassaria o teu limite de delegação. Faz o trabalho nesta sessão ou aumenta o limite em Definições › Subagentes › Profundidade de trabalho.',
         definitionExceedsAuthority: 'Um agente não pode guardar nem iniciar um fluxo de trabalho que possa fazer mais do que ele próprio. Guarde-o ou inicie-o você mesmo, ou dê ao agente um modo de permissões mais amplo.',
         sourceUnavailable: 'Este fluxo de trabalho está indisponível, pelo que os seus acionadores não podem ser executados.',
         projectFilesCloneSourceUnavailable: 'Esta pasta não tem nenhum repositório que o Happier possa clonar. Escolha outra pasta ou outra forma de trazer os arquivos do projeto.',

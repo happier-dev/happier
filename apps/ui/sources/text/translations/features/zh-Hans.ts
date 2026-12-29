@@ -26678,7 +26678,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         roleRunsAsMismatch: '此角色的运行方式不适用于这一步。请选择其他角色或更改这一步的运行方式。',
         policyDeniedField: '你的代理设置不允许代理启动的工作使用所请求的设置。',
         permissionExceedsCeiling: '这需要的权限超过了启动它的代理所拥有的权限。',
-        workDepthExceeded: '这会超过你的委派深度上限。请在此会话中完成，或前往设置 › 委派提高上限。',
+        workDepthExceeded: '这会超过你的委派深度上限。请在此会话中完成，或前往设置 › 子代理 › 工作深度提高上限。',
         definitionExceedsAuthority: '代理无法保存或启动权限超出其自身的工作流。请自行保存或启动，或为该代理设置更宽的权限模式。',
         sourceUnavailable: '此工作流不可用，因此其触发器无法运行。',
         projectFilesCloneSourceUnavailable: '此文件夹中没有 Happier 可以克隆的仓库。请选择其他文件夹，或换一种方式导入项目文件。',

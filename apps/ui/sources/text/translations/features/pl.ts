@@ -26830,7 +26830,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         roleRunsAsMismatch: 'Sposób uruchamiania tej roli jest niezgodny z tym krokiem. Wybierz inną rolę lub zmień sposób uruchamiania kroku.',
         policyDeniedField: 'Ustawienia agenta nie zezwalają na żądane ustawienie dla pracy rozpoczynanej przez agenta.',
         permissionExceedsCeiling: 'To wymaga większych uprawnień, niż ma agent, który to rozpoczął.',
-        workDepthExceeded: 'To przekroczyłoby Twój limit delegowania. Zrób to w tej sesji lub zwiększ limit w Ustawienia › Delegowanie.',
+        workDepthExceeded: 'To przekroczyłoby Twój limit delegowania. Zrób to w tej sesji lub zwiększ limit w Ustawienia › Subagenci › Głębokość pracy.',
         definitionExceedsAuthority: 'Agent nie może zapisać ani uruchomić przepływu pracy, który może więcej niż on sam. Zapisz go lub uruchom samodzielnie albo nadaj agentowi szerszy tryb uprawnień.',
         sourceUnavailable: 'Ten przepływ pracy jest niedostępny, więc jego wyzwalacze nie mogą się uruchomić.',
         projectFilesCloneSourceUnavailable: 'W tym folderze nie ma repozytorium, które Happier może sklonować. Wybierz inny folder lub inny sposób przeniesienia plików projektu.',
