@@ -65,10 +65,11 @@ describe('useNewSessionPreflightModelsState', () => {
 
   it.each([
     ['agent_startup_transport_failed', 'managed_service.health', 'plugin_managed_server_process_exited',
-      'SQLiteError: table account_state already exists'],
+      'SQLiteError: table account_state already exists', 'OpenCode stopped before it was ready.'],
     [undefined, 'capabilities.preflight.models', 'plugin_exec_system_tool_unavailable',
+      'No runnable executable for opencode-cli-v2 was found on this machine.',
       'No runnable executable for opencode-cli-v2 was found on this machine.'],
-  ])('shows the reported reason for a failed OpenCode model list (%s)', async (code, phase, errorCode, reason) => {
+  ])('explains a failed OpenCode model list (%s)', async (code, phase, errorCode, reason, headline) => {
     const observation = AgentModelsProbeObservationSchema.parse({
       source: 'unavailable', availableModels: [], supportsFreeform: true, refreshError: true,
       failureCause: { ...(code ? { code } : {}), phase: 'client_start', failureReason: 'unknown', providerErrorCode: errorCode,
@@ -80,7 +81,7 @@ describe('useNewSessionPreflightModelsState', () => {
       selectedMachineId: 'machine-1', capabilityServerId: preflight.serverId, cwd: '/repo',
     }));
     try {
-      await waitForHomeGovernance(() => expect(hook.getCurrent().probe.refreshErrorMessage).toBe(reason));
+      await waitForHomeGovernance(() => expect(hook.getCurrent().probe.refreshErrorMessage).toBe(headline));
     } finally { await hook.unmount(); }
   });
 

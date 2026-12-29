@@ -14142,7 +14142,8 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
                 startFailedTitle: "El servicio no pudo iniciarse",
                 stoppedTitle: "El servicio se detuvo",
                 startFailed: "El servicio se detuvo antes de estar listo.",
-                namedStartFailed: ({ service }: { service: string }): string => `${service} se detuvo antes de estar listo.`,
+                namedStartFailed: ({ service, exitCode }: { service: string; exitCode?: number }): string =>
+                  `${service} se detuvo antes de estar listo${exitCode === undefined ? '' : ` (código de salida ${exitCode})`}.`,
                 previewFailed: ({ servicesActionOffered = false }: { servicesActionOffered?: boolean } = {}) => servicesActionOffered
                   ? "No se pudo abrir la vista previa."
                   : 'No se pudo abrir la vista previa; revisa Servicios e inténtalo de nuevo.',

@@ -14446,7 +14446,8 @@ localTailscale: {
                 startFailedTitle: "サービスを起動できませんでした",
                 stoppedTitle: "サービスが停止しました",
                 startFailed: "サービスは準備が整う前に停止しました。",
-                namedStartFailed: ({ service }: { service: string }): string => `${service}は準備が整う前に停止しました。`,
+                namedStartFailed: ({ service, exitCode }: { service: string; exitCode?: number }): string =>
+                  `${service}は準備が整う前に停止しました${exitCode === undefined ? '' : `（終了コード ${exitCode}）`}。`,
                 previewFailed: ({ servicesActionOffered = false }: { servicesActionOffered?: boolean } = {}) => servicesActionOffered
                   ? "プレビューを開けませんでした。"
                   : 'プレビューを開けませんでした。「サービス」を確認して再試行してください。',

@@ -1290,6 +1290,36 @@ describe('OptionPickerOverlay', () => {
     expect(screen.getTextContent()).toContain('429');
   });
 
+  it('keeps OpenCode startup output inside model probe technical details', async () => {
+    const { OptionPickerOverlay } = await import('./OptionPickerOverlay');
+    const output = 'Error: Unexpected error';
+    const screen = await renderScreen(
+      <OptionPickerOverlay
+        title="Model"
+        options={[]}
+        selectedValue="default"
+        emptyText="empty"
+        canEnterCustomValue={false}
+        probe={{
+          phase: 'idle', failed: true, refreshErrorMessage: 'OpenCode stopped before it was ready (exit code 1).',
+          failureCause: {
+            phase: 'client_start', code: 'agent_startup_transport_failed', failureReason: 'unknown',
+            providerErrorCode: 1, providerErrorMessage: output,
+            actionCause: {
+              phase: 'managed_service.health', errorClass: 'Error',
+              errorCode: 'plugin_managed_server_process_exited', httpStatus: null,
+            },
+          },
+        }}
+        onSelect={() => {}}
+      />,
+    );
+
+    expect(screen.getTextContent()).not.toContain(output);
+    await screen.pressByTestIdAsync('model-picker-overlay-probe-failure-details-toggle');
+    expect(screen.getTextContent()).toContain(output);
+  });
+
   it('renders a loading hint when the probe is loading and only the default option is available', async () => {
     const { OptionPickerOverlay } = await import('./OptionPickerOverlay');
 

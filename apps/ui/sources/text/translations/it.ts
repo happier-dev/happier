@@ -14372,7 +14372,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
                 startFailedTitle: "Il servizio non è riuscito ad avviarsi",
                 stoppedTitle: "Il servizio si è arrestato",
                 startFailed: "Il servizio si è arrestato prima di essere pronto.",
-                namedStartFailed: ({ service }: { service: string }): string => `${service} si è arrestato prima di essere pronto.`,
+                namedStartFailed: ({ service, exitCode }: { service: string; exitCode?: number }): string =>
+                  `${service} si è arrestato prima di essere pronto${exitCode === undefined ? '' : ` (codice di uscita ${exitCode})`}.`,
                 previewFailed: ({ servicesActionOffered = false }: { servicesActionOffered?: boolean } = {}) => servicesActionOffered
                   ? "Impossibile aprire l’anteprima."
                   : 'Impossibile aprire l’anteprima; controlla Servizi e riprova.',

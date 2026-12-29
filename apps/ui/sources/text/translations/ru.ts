@@ -13996,7 +13996,8 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
                 startFailedTitle: "Не удалось запустить сервис",
                 stoppedTitle: "Сервис остановился",
                 startFailed: "Сервис остановился до завершения запуска.",
-                namedStartFailed: ({ service }: { service: string }): string => `${service} остановился до завершения запуска.`,
+                namedStartFailed: ({ service, exitCode }: { service: string; exitCode?: number }): string =>
+                  `${service} остановился до завершения запуска${exitCode === undefined ? '' : ` (код выхода ${exitCode})`}.`,
                 previewFailed: ({ servicesActionOffered = false }: { servicesActionOffered?: boolean } = {}) => servicesActionOffered
                   ? "Не удалось открыть предпросмотр."
                   : 'Не удалось открыть предпросмотр; проверьте «Сервисы» и повторите попытку.',

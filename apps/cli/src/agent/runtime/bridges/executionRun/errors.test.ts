@@ -32,7 +32,9 @@ describe('Run startup failure redaction', () => {
         expect(projected).toMatchObject({
             code: 'plugin_managed_service_establishment_failed',
             message,
-            runtimeIssueV1: { failureCause: { providerErrorCode: 'plugin_managed_server_process_exited' } },
+            runtimeIssueV1: { failureCause: {
+                providerErrorCode: 23, actionCause: { errorCode: 'plugin_managed_server_process_exited' },
+            } },
         });
         expect(JSON.stringify(projected)).not.toContain('PRIVATE_LAUNCH_OUTPUT');
     });

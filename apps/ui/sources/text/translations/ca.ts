@@ -13364,7 +13364,8 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
                 startFailedTitle: "El servei no s’ha pogut iniciar",
                 stoppedTitle: "El servei s’ha aturat",
                 startFailed: "El servei s’ha aturat abans d’estar a punt.",
-                namedStartFailed: ({ service }: { service: string }): string => `${service} s’ha aturat abans d’estar a punt.`,
+                namedStartFailed: ({ service, exitCode }: { service: string; exitCode?: number }): string =>
+                  `${service} s’ha aturat abans d’estar a punt${exitCode === undefined ? '' : ` (codi de sortida ${exitCode})`}.`,
                 previewFailed: ({ servicesActionOffered = false }: { servicesActionOffered?: boolean } = {}) => servicesActionOffered
                   ? "No s’ha pogut obrir la previsualització."
                   : 'No s’ha pogut obrir la previsualització; comprova Serveis i torna-ho a provar.',

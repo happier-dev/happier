@@ -13785,7 +13785,8 @@ export const zhHans: TranslationStructure = {
                 startFailedTitle: "服务未能启动",
                 stoppedTitle: "服务已停止",
                 startFailed: "服务在就绪前已停止。",
-                namedStartFailed: ({ service }: { service: string }): string => `${service}在就绪前已停止。`,
+                namedStartFailed: ({ service, exitCode }: { service: string; exitCode?: number }): string =>
+                  `${service}在就绪前已停止${exitCode === undefined ? '' : `（退出代码 ${exitCode}）`}。`,
                 previewFailed: ({ servicesActionOffered = false }: { servicesActionOffered?: boolean } = {}) => servicesActionOffered
                   ? "无法打开预览。"
                   : '无法打开预览，请检查“服务”后重试。',

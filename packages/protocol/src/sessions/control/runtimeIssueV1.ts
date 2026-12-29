@@ -677,11 +677,13 @@ export function readSessionRuntimeFailureCause(
   )) {
     const errorCode = action.data.errorCode;
     const serviceDetails = readDataField(providerError, 'details');
+    let providerExitCode: number | undefined;
     let message: string | undefined;
     switch (errorCode) {
       case 'plugin_managed_server_process_exited': {
         const evidence = LocalServiceEstablishmentFailureV1Schema.safeParse(readDataField(serviceDetails, 'establishmentFailure'));
         const exit = evidence.data;
+        providerExitCode = exit?.exitCode;
         message = exit?.lastStderrLine ?? (exit?.exitCode !== undefined ? `Managed server exited with code ${exit.exitCode}`
           : exit?.signal !== undefined && /^SIG[A-Z0-9]+$/u.test(exit.signal) ? `Managed server exited on ${exit.signal}`
             : 'Managed server exited during startup');
@@ -705,7 +707,7 @@ export function readSessionRuntimeFailureCause(
     }
     if (message && errorCode) return {
       phase: 'client_start', code: 'agent_startup_transport_failed', failureReason: 'unknown',
-      actionCause: action.data, providerErrorCode: errorCode, providerErrorMessage: message,
+      actionCause: action.data, providerErrorCode: providerExitCode ?? errorCode, providerErrorMessage: message,
       ...(action.data.httpStatus === null ? {} : { httpStatus: action.data.httpStatus }),
     };
   }

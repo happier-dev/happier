@@ -406,7 +406,7 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
             ? resolvePickedAccountModelsMachineId(params.capabilityServerId, params.selectedMachineId) : params.selectedMachineId;
         const listedOn = listed ? resolveServerScopedMachine(storage.getState(), params.capabilityServerId, listed) : null;
         const startupReason = hasCurrentIdentity && failure.failureCause
-            ? presentSessionStartupFailureCause(failure.failureCause.code, undefined, failure.failureCause)
+            ? presentSessionStartupFailureCause(failure.failureCause.code, undefined, failure.failureCause, undefined, agentType ?? undefined)
             : null;
         const refreshErrorMessage = ordinaryProgramMissing && listedOn && listed !== params.selectedMachineId
             ? t('settingsAgents.detailPage.notInstalledOnMachine', { machine: getMachineDisplayName(listedOn) ?? listedOn.id })
@@ -416,8 +416,6 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
             ? t('settingsAgents.detailPage.installTitle', { agent: resolveAgentCatalogTitle(agentType) })
             : probeUsesPreset && availability === 'notInstalled' && failureCode
             ? presentCapabilityInvokeFailure({ errorCode: failureCode, retryable: failure.retryable })
-            : hasCurrentIdentity && failure.failureCause?.actionCause?.errorCode === 'plugin_managed_server_process_exited' && agentType
-            ? startupReason ?? t('localServices.actions.failure.namedStartFailed', { service: resolveAgentCatalogTitle(agentType) })
             : startupReason ?? (hasCurrentIdentity && failure.errorCode
                 ? presentCapabilityInvokeFailure({ errorCode: failure.errorCode, retryable: failure.retryable })
                 : undefined);

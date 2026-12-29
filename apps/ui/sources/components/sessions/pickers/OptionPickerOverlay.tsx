@@ -6,6 +6,7 @@ import { Platform, Pressable, ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_PAGE_METRICS, HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
 
+import { presentManagedStartupOutput } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { normalizeNodeForView } from '@/components/ui/rendering/normalizeNodeForView';
 import {
@@ -800,6 +801,7 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
                         diagnosticDetail={probeFailureCause ? [
                             probeActionCause?.phase ?? probeFailureCause.phase,
                             probeActionCause?.errorClass,
+                            presentManagedStartupOutput(probeFailureCause),
                             probeFailureStatus == null ? undefined : t('runs.runDetails.httpStatus', { status: probeFailureStatus }),
                         ].filter(Boolean).join('\n') : undefined}
                         action={probe?.onRefresh ? { label: t('common.retry'), onPress: probe.onRefresh } : undefined}

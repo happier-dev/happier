@@ -340,16 +340,27 @@ export function hasSessionUsageLimitResetElapsed(resetAtMs: number | null, nowMs
         && nowMs >= resetAtMs;
 }
 
+function readManagedStartupExit(cause: SessionRuntimeIssueV1['failureCause']) {
+    return cause?.phase === 'client_start' && cause.actionCause?.errorCode === 'plugin_managed_server_process_exited'
+        ? cause : undefined;
+}
+
+export function presentManagedStartupOutput(cause: SessionRuntimeIssueV1['failureCause']): string | undefined {
+    const output = readManagedStartupExit(cause)?.providerErrorMessage;
+    return output ? redactBugReportSensitiveText(output).trim() || undefined : undefined;
+}
+
 export function presentSessionStartupFailureCause(
     code: unknown,
     issue?: SessionRuntimeIssueV1,
     failureCause = issue?.failureCause,
     executionRunMessage?: string,
+    startupAgentId?: string,
 ): string | null {
     return presentSessionStartupFailureCauseFromRedactedText(code, issue,
         failureCause?.providerErrorMessage ? { ...failureCause,
             providerErrorMessage: redactBugReportSensitiveText(failureCause.providerErrorMessage) } : failureCause,
-        executionRunMessage === undefined ? undefined : redactBugReportSensitiveText(executionRunMessage));
+        executionRunMessage === undefined ? undefined : redactBugReportSensitiveText(executionRunMessage), startupAgentId);
 }
 
 /** Spawn presentation redacts its two text carriers once before selecting a refusal branch. */
@@ -426,6 +437,14 @@ export function presentSessionStartupFailureCauseFromRedactedText(
             || Object.values(AGENT_STARTUP_FAILURE_PREVIEWS).some(preview => preview === reason);
         return generic ? phaseSentence : phaseSentence ? `${phaseSentence}: ${reason}` : reason;
     }
+    const startupExit = readManagedStartupExit(failureCause);
+    if (startupExit) {
+        const agentId = startupAgentId ?? issue?.agentId;
+        return t('localServices.actions.failure.namedStartFailed', {
+            service: agentId ? resolveAgentCatalogTitle(agentId) : t('newSession.wizardSection.agent'),
+            exitCode: typeof startupExit.providerErrorCode === 'number' ? startupExit.providerErrorCode : undefined,
+        });
+    }
     // The refusal is the issue itself, or the cause under the code of the message it refused.
     if ((code === 'agent_startup_rpc_rejected' || failureCause?.code === 'agent_startup_rpc_rejected')
         && (failureCause?.phase === 'thread_open' || (!issue && failureCause?.phase === 'client_start'))) {
@@ -436,9 +455,8 @@ export function presentSessionStartupFailureCauseFromRedactedText(
         return failureCause.providerErrorMessage?.trim() || message;
     }
     if (failureCause?.phase === 'client_start'
-        && (failureCause.actionCause?.phase === 'capabilities.preflight.models'
-            && failureCause.actionCause.errorCode === 'plugin_exec_system_tool_unavailable'
-            || failureCause.actionCause?.errorCode === 'plugin_managed_server_process_exited')) {
+        && failureCause.actionCause?.phase === 'capabilities.preflight.models'
+        && failureCause.actionCause.errorCode === 'plugin_exec_system_tool_unavailable') {
         const reason = failureCause.providerErrorMessage?.trim();
         if (reason) return reason;
     }
@@ -1032,7 +1050,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         ?? transitionTitle ?? localized ?? inputRefusal ?? (usageLimited ? t('session.usageLimitRecovery.banner.title') : null)
         ?? t('errors.agentStoppedWithError') : null;
     const rawText = context?.failureText
-        ?? (rejectedTurnModel || requiredMcpFailure ? issue?.failureCause?.providerErrorMessage : undefined)
+        ?? (rejectedTurnModel || requiredMcpFailure || readManagedStartupExit(issue?.failureCause) ? issue?.failureCause?.providerErrorMessage : undefined)
         ?? issue?.sanitizedPreview;
     const raw = rawText == null ? null : redactBugReportSensitiveText(rawText);
     const binding = context?.appliedProviderBinding;

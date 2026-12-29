@@ -14055,7 +14055,8 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
                 startFailedTitle: "Dienst konnte nicht starten",
                 stoppedTitle: "Dienst wurde beendet",
                 startFailed: "Der Dienst wurde beendet, bevor er bereit war.",
-                namedStartFailed: ({ service }: { service: string }): string => `${service} wurde beendet, bevor der Dienst bereit war.`,
+                namedStartFailed: ({ service, exitCode }: { service: string; exitCode?: number }): string =>
+                  `${service} wurde beendet, bevor der Dienst bereit war${exitCode === undefined ? '' : ` (Exit-Code ${exitCode})`}.`,
                 previewFailed: ({ servicesActionOffered = false }: { servicesActionOffered?: boolean } = {}) => servicesActionOffered
                   ? "Die Vorschau konnte nicht geöffnet werden."
                   : 'Die Vorschau konnte nicht geöffnet werden; prüfe Dienste und versuche es erneut.',

@@ -172,7 +172,7 @@ describe('runtime authentication recovery', () => {
       };
       const failure = {
         phase: 'client_start', code: 'agent_startup_transport_failed', failureReason: 'unknown',
-        actionCause, providerErrorCode: 'plugin_managed_server_process_exited',
+        actionCause, providerErrorCode: 23,
       };
       expect(readSessionRuntimeFailureCause(error, 'client_start')).toEqual({
         ...failure, providerErrorMessage: 'Error: invalid configuration ([REDACTED])',

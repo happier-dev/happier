@@ -13979,7 +13979,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
                 startFailedTitle: "Le service n’a pas pu démarrer",
                 stoppedTitle: "Le service s’est arrêté",
                 startFailed: "Le service s’est arrêté avant d’être prêt.",
-                namedStartFailed: ({ service }: { service: string }): string => `${service} s’est arrêté avant d’être prêt.`,
+                namedStartFailed: ({ service, exitCode }: { service: string; exitCode?: number }): string =>
+                  `${service} s’est arrêté avant d’être prêt${exitCode === undefined ? '' : ` (code de sortie ${exitCode})`}.`,
                 previewFailed: ({ servicesActionOffered = false }: { servicesActionOffered?: boolean } = {}) => servicesActionOffered
                   ? "L’aperçu n’a pas pu être ouvert."
                   : 'L’aperçu n’a pas pu être ouvert ; vérifie Services et réessaie.',

@@ -14252,7 +14252,8 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
                 startFailedTitle: "O serviço não conseguiu iniciar",
                 stoppedTitle: "O serviço parou",
                 startFailed: "O serviço parou antes de estar pronto.",
-                namedStartFailed: ({ service }: { service: string }): string => `${service} parou antes de estar pronto.`,
+                namedStartFailed: ({ service, exitCode }: { service: string; exitCode?: number }): string =>
+                  `${service} parou antes de estar pronto${exitCode === undefined ? '' : ` (código de saída ${exitCode})`}.`,
                 previewFailed: ({ servicesActionOffered = false }: { servicesActionOffered?: boolean } = {}) => servicesActionOffered
                   ? "Não foi possível abrir a prévia."
                   : 'Não foi possível abrir a prévia; confira Serviços e tente novamente.',

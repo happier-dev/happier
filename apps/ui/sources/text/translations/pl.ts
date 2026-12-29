@@ -13972,7 +13972,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
                 startFailedTitle: "Nie udało się uruchomić usługi",
                 stoppedTitle: "Usługa została zatrzymana",
                 startFailed: "Usługa zatrzymała się, zanim była gotowa.",
-                namedStartFailed: ({ service }: { service: string }): string => `${service} zatrzymał się przed osiągnięciem gotowości.`,
+                namedStartFailed: ({ service, exitCode }: { service: string; exitCode?: number }): string =>
+                  `${service} zatrzymał się przed osiągnięciem gotowości${exitCode === undefined ? '' : ` (kod zakończenia ${exitCode})`}.`,
                 previewFailed: ({ servicesActionOffered = false }: { servicesActionOffered?: boolean } = {}) => servicesActionOffered
                   ? "Nie udało się otworzyć podglądu."
                   : 'Nie udało się otworzyć podglądu; sprawdź Usługi i spróbuj ponownie.',

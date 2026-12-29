@@ -11811,7 +11811,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 startFailedTitle: "服務未能啟動",
                 stoppedTitle: "服務已停止",
                 startFailed: "服務在就緒前已停止。",
-                namedStartFailed: ({ service }: { service: string }): string => `${service}在就緒前已停止。`,
+                namedStartFailed: ({ service, exitCode }: { service: string; exitCode?: number }): string =>
+                  `${service}在就緒前已停止${exitCode === undefined ? '' : `（結束代碼 ${exitCode}）`}。`,
                 previewFailed: ({ servicesActionOffered = false }: { servicesActionOffered?: boolean } = {}) => servicesActionOffered
                   ? "無法開啟預覽。"
                   : '無法開啟預覽，請檢查「服務」後重試。',

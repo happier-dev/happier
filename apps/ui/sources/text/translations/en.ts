@@ -15152,7 +15152,8 @@ const enLocalServices = {
       startFailedTitle: "Service couldn’t start",
       stoppedTitle: "Service stopped",
       startFailed: "The service stopped before it was ready.",
-      namedStartFailed: ({ service }: { service: string }): string => `${service} stopped before it was ready.`,
+      namedStartFailed: ({ service, exitCode }: { service: string; exitCode?: number }): string =>
+        `${service} stopped before it was ready${exitCode === undefined ? '' : ` (exit code ${exitCode})`}.`,
       previewFailed: ({ servicesActionOffered = false }: { servicesActionOffered?: boolean } = {}): string => servicesActionOffered
         ? "The preview could not be opened."
         : 'The preview could not be opened; check Services and try again.',
