@@ -115,6 +115,9 @@ key can currently read and has received a Session key for. The SDK opens their
 titles. Use the returned cursor to read the next page. Visitor credentials can
 open their own Session only.
 
+Each page costs one read per Session it returns. If one of those reads hits your
+Home's rate limit, or its title can't be opened, that row carries only its ID.
+
 ## Allowed sites and dashboard framing
 
 Before using a child for any Session operation, the frame makes one token-self
