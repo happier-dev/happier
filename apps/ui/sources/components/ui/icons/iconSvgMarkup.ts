@@ -101,26 +101,25 @@ export function readIconSvgMarkup(name: IconName): string | null {
   return phosphorMarkup(name);
 }
 
-const DATA_URI_CACHE = new Map<string, string | null>();
+const DATA_URI_CACHE = new Map<string, string>();
 
 /** `url("data:image/svg+xml,…")` for CSS `mask-image`, or null when the concept has no drawing. */
 export function readIconSvgCssUrl(name: IconName): string | null {
   const key = `${getIconFamily()}\u0000${getIconStrokeWidth()}\u0000${name}`;
-  if (!DATA_URI_CACHE.has(key)) {
-    const markup = readIconSvgMarkup(name);
-    DATA_URI_CACHE.set(
-      key,
-      markup ? `url("data:image/svg+xml,${encodeURIComponent(markup)}")` : null,
-    );
-  }
-  return DATA_URI_CACHE.get(key) ?? null;
+  const cached = DATA_URI_CACHE.get(key);
+  if (cached !== undefined) return cached;
+  const markup = readIconSvgMarkup(name);
+  if (markup === null) return null;
+  const url = `url("data:image/svg+xml,${encodeURIComponent(markup)}")`;
+  DATA_URI_CACHE.set(key, url);
+  return url;
 }
 
 /** Republish CSS masks when the selected drawing becomes available or changes. */
-export function useIconSvgCssUrlReader(enabled = true) {
+export function useIconSvgCssUrlReader(names: readonly IconName[]) {
   const family = useIconFamily();
   const stroke = useIconStrokeWidth();
-  const phosphorRegistry = usePhosphorIconRegistry(enabled && family === 'phosphor');
+  const phosphorRegistry = usePhosphorIconRegistry(names.some(name => !resolveHugeIconGlyph(name, 'regular', family)));
   return React.useCallback((name: IconName) => {
     if (family === 'phosphor' && !phosphorRegistry) return null;
     return readIconSvgCssUrl(name);

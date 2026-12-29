@@ -8,7 +8,7 @@ import type { WorkflowDocumentV1 } from '@happier-dev/protocol/workflows/workflo
 import type { WorkflowBlock, WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import type { IconName } from '@/components/ui/icons/Icon';
-import { readIconSvgCssUrl } from '@/components/ui/icons/iconSvgMarkup';
+import { useIconSvgCssUrlReader } from '@/components/ui/icons/iconSvgMarkup';
 import { t } from '@/text';
 
 import { ReadOnlyWorkflowMap } from '../flow/readOnlyWorkflowMapBrowser';
@@ -30,6 +30,7 @@ type ViewMode = 'map' | 'list' | 'sentence';
 const SIDE_BY_SIDE_MIN_PX = 720;
 
 function Glyph(props: Readonly<{ name: IconName }>) {
+    const readIconSvgCssUrl = useIconSvgCssUrlReader([props.name]);
     const url = readIconSvgCssUrl(props.name);
     return url === null ? null : <span className="wfv-glyph" aria-hidden="true" style={{ WebkitMaskImage: url, maskImage: url }} />;
 }

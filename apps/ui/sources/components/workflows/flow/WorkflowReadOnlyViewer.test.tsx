@@ -9,6 +9,10 @@ import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 
 import workflowReadOnlyViewer from './WorkflowReadOnlyViewer';
+import { setIconFamily } from '@/components/ui/icons/iconFamily';
+
+vi.unmock('@/components/ui/icons/iconRegistry.generated');
+vi.unmock('@/components/ui/icons/iconRegistryHuge.generated');
 
 // The public build resolves `@/text` to the words the page ships with.
 vi.mock('@/text', async () => await import('@/components/artifacts/publicViewerText'));
@@ -74,6 +78,19 @@ async function openPublicPage() {
     const details = () => root.querySelector('[aria-label="Step details"]')?.textContent ?? '';
     return { root, headerSlot, button, press, details };
 }
+
+it('draws the If glyph on a cold public share with HugeIcons selected', async () => {
+    setIconFamily('hugeicons');
+    const page = await openPublicPage();
+    await page.press('Next step');
+    const ifHeader = page.root.querySelector('.wfv-eyebrow');
+    expect(ifHeader?.textContent).toContain('If');
+    await vi.waitFor(async () => {
+        await act(async () => {});
+        const glyph = ifHeader?.querySelector<HTMLElement>('.wfv-glyph');
+        expect(decodeURIComponent(glyph?.style.maskImage ?? '')).toContain('viewBox="0 0 256 256"');
+    });
+});
 
 it('lets a visitor read the steps as a map, a list or a sentence with one open step', async () => {
     const page = await openPublicPage();
