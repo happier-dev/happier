@@ -1,10 +1,11 @@
 /**
  * Atomic file writer
  *
- * Used for replacing durable files so consumers never read partially-written content.
+ * Replaces durable files with fully staged content. Create-only writes use an
+ * exclusive copy when the filesystem does not support hard links.
  */
 
-import { mkdir, link, rename, unlink, writeFile, chmod, open, stat, lstat, readFile } from 'node:fs/promises';
+import { constants, copyFile, mkdir, link, rename, unlink, writeFile, chmod, open, stat, lstat, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -40,6 +41,41 @@ export async function renameWithWindowsRetries(
       }
       await delay(WINDOWS_RENAME_RETRY_DELAY_MS * attempt);
     }
+  }
+}
+
+async function linkOrCopyExclusive(tmpPath: string, path: string, fsync: boolean | undefined): Promise<void> {
+  try {
+    await link(tmpPath, path);
+    return;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    // Linux filesystems can refuse unsupported links with EPERM. On Windows,
+    // libuv maps CreateHardLinkW's ERROR_INVALID_FUNCTION to EISDIR.
+    if (code !== 'ENOTSUP'
+      && !(process.platform === 'linux' && code === 'EPERM')
+      && !(process.platform === 'win32' && code === 'EISDIR')) {
+      throw error;
+    }
+  }
+
+  // copyFile owns cleanup if copying fails after it creates the destination.
+  await copyFile(tmpPath, path, constants.COPYFILE_EXCL);
+  if (!fsync) return;
+
+  // The copy has its own inode, so flushing the staged file did not flush it.
+  try {
+    const copied = await open(path, 'r+');
+    try {
+      await copied.sync();
+    } catch (error) {
+      await copied.close().catch(() => {});
+      throw error;
+    }
+    await copied.close();
+  } catch (error) {
+    await unlink(path).catch(() => {});
+    throw error;
   }
 }
 
@@ -83,7 +119,7 @@ export async function writeFileAtomically(input: Readonly<{
       await input.prepareCommit?.();
       input.beforeCommit?.();
       try {
-        await link(tmpPath, path);
+        await linkOrCopyExclusive(tmpPath, path, input.fsync);
       } catch (error) {
         if ((error as NodeJS.ErrnoException)?.code !== 'EEXIST') throw error;
         await unlink(tmpPath).catch(() => {});
