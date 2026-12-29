@@ -86,7 +86,7 @@ export function resolveBundledPluginUiArtifactsInputPaths(inventoryPath) {
  * Deletion, historical age and process/identity rechecks stay with Stack's reaper.
  */
 export async function reapBundledPluginUiArtifactStore({ artifactStoreDir, inventoryPaths = [],
-  procRoot = '/proc', dryRun = false, stagingOnly = false, retainCandidate = () => true }) {
+  procRoot = '/proc', dryRun = false, stagingOnly = false, minimumAgeMs, retainCandidate = () => true }) {
   const result = { reclaimedBytes: 0, reclaimedRoots: 0, retainedRoots: 0,
     observationUnavailable: null, reclaimableBytes: 0, reclaimableRoots: 0 };
   if (typeof process.getuid !== 'function') {
@@ -160,7 +160,7 @@ export async function reapBundledPluginUiArtifactStore({ artifactStoreDir, inven
       return true;
     });
     if (candidates.length === 0) return;
-    const swept = await reapHistoricalTempRoots(parent, procRoot, { candidateNames: candidates, dryRun, retainCandidate: keep });
+    const swept = await reapHistoricalTempRoots(parent, procRoot, { candidateNames: candidates, minimumAgeMs, dryRun, retainCandidate: keep });
     for (const key of ['reclaimedBytes', 'reclaimedRoots', 'retainedRoots', 'reclaimableBytes', 'reclaimableRoots']) result[key] += swept[key];
     result.observationUnavailable ??= swept.observationUnavailable;
     return swept.observationUnavailable === null;

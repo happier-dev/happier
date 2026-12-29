@@ -1,5 +1,6 @@
 import { dirname, extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readdirSync, statSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { WORKSPACE_BUILD_MODE_ENV, resolveWorkspaceBuildMode } from '../../../scripts/workspaces/workspaceChildBuildEnv.mjs';
 import { prepareUiBrowserBundles } from './prepareUiBrowserBundles.mjs';
@@ -123,8 +124,19 @@ function withPluginUiPublication(artifactStoreDir, signal, action) {
 
 export async function reapPublishedPluginUiArtifactStore({ inventoryPath, dryRun, signal }) {
   const artifactStoreDir = resolve(dirname(inventoryPath), 'artifacts');
+  const newest = new Map();
+  // A page that is still open loads parts of the builds just before the current one.
+  const isRecentBuild = directory => {
+    const pluginRoot = dirname(directory);
+    if (dirname(pluginRoot) !== artifactStoreDir) return false;
+    if (!newest.has(pluginRoot)) {
+      newest.set(pluginRoot, new Set(readdirSync(pluginRoot).map(name => resolve(pluginRoot, name))
+        .map(path => [path, statSync(path).mtimeMs]).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([path]) => path)));
+    }
+    return newest.get(pluginRoot).has(directory);
+  };
   return await withPluginUiPublication(artifactStoreDir, signal, () => reapBundledPluginUiArtifactStore({
-    artifactStoreDir, inventoryPaths: [inventoryPath], dryRun, retainCandidate: () => false,
+    artifactStoreDir, inventoryPaths: [inventoryPath], dryRun, minimumAgeMs: 12 * 60 * 60 * 1000, retainCandidate: isRecentBuild,
   }));
 }
 
