@@ -2306,7 +2306,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           const parsed = parseWorkflowDefinitionRefV1(ref);
           const child = parsed && await materialization.effects.readWorkflowDefinition?.(parsed);
           if (!child) throw workflowError('source_unavailable');
-          return child.definition;
+          const checked = validateWorkflowDefinition(child.definition, ingressContext ? { context: ingressContext } : {});
+          if (!checked.valid || !checked.normalizedDefinition) throw workflowError('invalid_input', { issues: checked.issues });
+          return checked.normalizedDefinition;
         });
         return { kind: 'cloud' as const, approval };
       }
