@@ -128,7 +128,7 @@ function managedTargetRow(row: ManagedMachineV1, input: Readonly<{ homeId: strin
 }
 
 type ManagedNativeInvocationInput = ManagedMachineReconciliationInput | (Omit<ManagedMachineReconciliationInput, 'action' | 'client'> & Readonly<{
-    action: 'deployments.backups.restore';
+    action: 'deployments.backups.restore' | typeof MANAGED_INSPECT_ACTION_ID_V1;
 }>) | (Omit<ManagedMachineReconciliationInput, 'action' | 'client'> & Readonly<{
     action: 'session.spawn_new';
     sessionTarget: ManagedSessionTargetAuthority;
