@@ -14,9 +14,11 @@ import { admitDeclaredSessionVoicePreferenceV1, readBuiltInSessionVoiceDeclarati
 import { VoiceProviderContributionSchema } from '@happier-dev/protocol/plugins/contributions/voice';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { withCliPromptLibraryArtifactReader } from '@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks';
+import { keepReportFiles } from '@/session/services/keepReportFiles';
+import { ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { workerDeliverablesBelongToSessionV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
-import { projectSessionManagerSourceKeyPreparationV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
+import { projectSessionManagerSourceKeyPreparationV1, readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import type { SessionFollowSourceKeyPreparationResultV1, ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import type { updateSessionStateFieldForTarget } from '@/session/services/updateSessionStateFieldForTarget';
 import type { resolveCurrentSessionUiBinding } from '@/session/presentation/currentSessionUiBindings';
@@ -59,8 +61,8 @@ type FamilyActionDeps = Pick<ActionExecutorDeps, 'sessionUpdatePost' | 'sessionM
 
 export function createCliMetadataActionDeps(
   params: CliActionDepsParams,
-  { callSessionActionRpc, executionRunActionFailure, isSameActionHomeId, normalizeStringValue, prepareSourceKeyAfterCommit, projectHomeId, readAccountSettings, readServerFeaturesSnapshot, resolveServerRequestHeaders, resolveTransportForSession, withProjectHome }: Readonly<{
-
+  { artifactAction, callSessionActionRpc, executionRunActionFailure, isSameActionHomeId, normalizeStringValue, prepareSourceKeyAfterCommit, projectHomeId, readAccountSettings, readServerFeaturesSnapshot, resolveServerRequestHeaders, resolveTransportForSession, withProjectHome }: Readonly<{
+    artifactAction: NonNullable<ActionExecutorDeps['artifactAction']>;
     callSessionActionRpc: (transport: ResolvedSessionTransport, method: string, input: unknown, context: ActionExecutorContext) => Promise<unknown>;
     executionRunActionFailure: (code: string, message?: string, details?: unknown) => Readonly<{ ok: false; errorCode: string; error: string; details?: unknown }>;
     isSameActionHomeId: (serverId: string) => boolean;
@@ -125,8 +127,14 @@ export function createCliMetadataActionDeps(
       context.signal?.throwIfAborted();
       // Transcript local IDs normalize punctuation. Hash the opaque Action
       // identity so distinct request IDs cannot collapse during normalization.
-      const eventId = context.actionRequestId ? createHash('sha256').update(context.actionRequestId).digest('hex') : undefined;
-      const committed = await params.postSessionUpdate(input, eventId);
+      const requestEventId = context.actionRequestId ? createHash('sha256').update(context.actionRequestId).digest('hex') : undefined;
+      const { report, eventId } = await keepReportFiles({ report: input, eventId: requestEventId,
+        by: { kind: 'session', id: params.sessionId }, ...(context.signal ? { signal: context.signal } : {}),
+        forSessionId: readSessionManagerSessionIdV1(current),
+        projectKey: normalizeStringValue(params.getCurrentSessionProjectKey?.() ?? current.projectKey),
+        publish: (file, returnPublication) => artifactAction({ actionId: ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1, input: file,
+          returnPublication, context, ...(context.signal ? { signal: context.signal } : {}) }) });
+      const committed = await params.postSessionUpdate(report, eventId);
       if (!committed.persisted || !committed.localId) return { ok: false, errorCode: 'session_update_not_committed', error: 'session_update_not_committed' };
       return { sessionId: params.sessionId, localId: committed.localId, persisted: true };
     },

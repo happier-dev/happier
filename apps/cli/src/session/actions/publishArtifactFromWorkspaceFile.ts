@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { basename, isAbsolute, join, relative, sep } from 'node:path';
 import { assembleArtifactHtmlBundleV1, isArtifactHtmlBundleEntrypointV1, prepareArtifactWorkspaceFileV1 } from '@happier-dev/protocol/artifacts/artifactWorkspaceFileV1';
 import type { ArtifactSavedByV1 } from '@happier-dev/protocol';
+import type { ArtifactReturnPublicationV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { UiSurfaceCapabilityRequestV1 } from '@happier-dev/protocol/plugins/contributions/ui/hostedHtmlCapabilitiesV1';
 import { configuration } from '@/configuration';
@@ -106,6 +107,8 @@ type ReadArtifactWorkspaceFileInput = Readonly<{
   caller: ArtifactWorkspaceCaller;
   path: string;
   entrypoint?: string;
+  /** Opens a folder at this page when the caller names only the folder. */
+  folderEntrypoint?: string;
   mime?: string;
   kind?: string;
   title?: string;
@@ -145,10 +148,11 @@ async function readArtifactFromSource(params: ReadArtifactWorkspaceFileInput, wo
     if (sourceStats.isSymbolicLink()) throw forbidden();
   }
   if (sourceStats.isSymbolicLink() || (!sourceStats.isFile() && !sourceStats.isDirectory())) throw forbidden();
+  const entrypoint = params.entrypoint ?? (sourceStats.isDirectory() ? params.folderEntrypoint : undefined);
   if (sourceStats.isDirectory()) {
-    if (params.entrypoint === undefined || !isArtifactHtmlBundleEntrypointV1(params.entrypoint)) throw forbidden();
+    if (entrypoint === undefined || !isArtifactHtmlBundleEntrypointV1(entrypoint)) throw forbidden();
     try {
-      if (!(await workspace.lstat(join(sourcePath, ...params.entrypoint.split('/')))).isFile()) throw forbidden();
+      if (!(await workspace.lstat(join(sourcePath, ...entrypoint.split('/')))).isFile()) throw forbidden();
     } catch {
       params.signal?.throwIfAborted();
       throw forbidden();
@@ -182,7 +186,7 @@ async function readArtifactFromSource(params: ReadArtifactWorkspaceFileInput, wo
     };
     const metadata = { name: basename(sourcePath), path: sourceRelativePath.split(sep).join('/') || '.' };
     if (sourceStats.isFile()) {
-      if (params.entrypoint !== undefined) throw forbidden();
+      if (entrypoint !== undefined) throw forbidden();
       const bytes = await readFile(sourcePath);
       const file = { ...metadata, bytes, sha: createHash('sha256').update(bytes).digest('hex') };
       const prepared = prepareArtifactWorkspaceFileV1({ caller: params.caller, file, input: params });
@@ -206,7 +210,7 @@ async function readArtifactFromSource(params: ReadArtifactWorkspaceFileInput, wo
     };
     const files = await visit(sourcePath);
     params.signal?.throwIfAborted();
-    const bundle = assembleArtifactHtmlBundleV1({ entrypoint: params.entrypoint!, files });
+    const bundle = assembleArtifactHtmlBundleV1({ entrypoint: entrypoint!, files });
     const bytes = Buffer.from(JSON.stringify(bundle), 'utf8');
     const file = { ...metadata, bytes, sha: createHash('sha256').update(bytes).digest('hex'), bundle };
     return { ...file, content: prepareArtifactWorkspaceFileV1({ caller: params.caller, file, input: params }) };
@@ -221,12 +225,25 @@ export async function publishArtifactFromWorkspaceFile(params: Readonly<{
   input: Readonly<{ path: string; entrypoint?: string; title?: string; mime?: string; kind?: string;
     requestedCapabilities?: UiSurfaceCapabilityRequestV1; expectedSha256?: string }>;
   savedBy?: ArtifactSavedByV1;
+  returnPublication?: ArtifactReturnPublicationV1;
   signal?: AbortSignal;
 }>) {
-  const file = await readArtifactWorkspaceFile({ caller: params.caller, ...params.input, signal: params.signal });
+  const { returnPublication, store } = params;
+  const options = { savedBy: params.savedBy, ...(params.signal ? { signal: params.signal } : {}) };
+  // The same path of the same report is one entry, whatever happened to the file since. A repeat gets what was
+  // returned the first time: its first version, even when somebody has edited the entry or the file is gone.
+  const artifactId = returnPublication && await store.allocateLibraryArtifactId(JSON.stringify(
+    ['returned', returnPublication.returned.by.kind, returnPublication.returned.by.id, returnPublication.eventId, params.input.path]), options);
+  const kept = artifactId && await store.read(artifactId, { signal: params.signal, prepareRecipients: false, includeSharedAudience: false });
+  if (kept) return { artifactId, revision: { headerVersion: 1, bodyVersion: 1 },
+    ...(typeof kept.header.mime === 'string' ? { mime: kept.header.mime } : {}) };
+  const file = await readArtifactWorkspaceFile({ caller: params.caller, ...params.input,
+    ...(returnPublication ? { folderEntrypoint: 'index.html' } : {}), signal: params.signal });
   const { bundle: _bundle, ...content } = file.content;
   params.signal?.throwIfAborted();
-  return params.store.create({ ...content,
-    savedBy: params.savedBy,
-    ...(params.signal ? { signal: params.signal } : {}) });
+  if (!returnPublication) return await store.create({ ...content, ...options });
+  const { returned, projectKey } = returnPublication;
+  const created = await store.create({ ...content, ...options, artifactId,
+    header: { ...content.header, returned, ...(projectKey ? { projectKey } : {}) } });
+  return { ...created, mime: content.header.mime };
 }

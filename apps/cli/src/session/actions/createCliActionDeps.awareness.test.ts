@@ -262,7 +262,9 @@ describe('CLI activity compatibility awareness', () => {
     expect(await owner.sessionUpdatePost!({ context, summary: 'Foreign source', deliverables: [{ kind: 'workspace_file', sessionId: 'other', path: 'docs/result.md' }] })).toMatchObject({ ok: false, errorCode: 'session_update_deliverable_scope_mismatch' });
     row.origin = { kind: 'run_step', runId: 'workflow-run' };
     expect(await owner.sessionUpdatePost!({ context, summary: 'Wrong carrier' })).toMatchObject({ ok: false, errorCode: 'session_update_run_step_requires_publish_draft' });
-    expect(committed).toEqual([{ summary: 'Partial finding', deliverables }]);
+    // No computer is recorded for this Session, so its file has nowhere to be read from. The report still arrives.
+    expect(committed).toEqual([{ summary: 'Partial finding', deliverables: [
+      { ...deliverables[0], notKept: { code: 'artifact_source_unavailable' } }, deliverables[1]] }]);
   });
   it('never reports an update as persisted without its original committed reference', async () => {
     const row = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadata: '{}' });

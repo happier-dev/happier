@@ -20,6 +20,13 @@ export { classifyWorkerUpdateEventV1, WORKFLOW_RUN_WORKER_REPORT_STATES_V1 } fro
 
 const WorkerUpdateSessionIdV1Schema = asProtocolZod<string, string>(SessionIdSchema);
 const ArtifactReferenceId = z.string().check(z.minLength(1));
+/** What the host adds when it keeps a listed file. `title` is the worker's own name for the thing. */
+const KeptDeliverableFields = {
+  bodyVersion: z.optional(z.int().check(z.positive())),
+  title: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  mime: z.optional(z.string().check(z.minLength(1))),
+  sourcePath: z.optional(z.string().check(z.minLength(1))),
+};
 const WorkerReportNote = z.optional(z.string().check(z.maxLength(EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH)));
 
 /** Paths are portable workspace-relative wire paths, not arbitrary machine paths. */
@@ -30,10 +37,13 @@ export const WorkerDeliverableReferenceV1Schema = lazyZodSchema(() => z.discrimi
     path: z.string().check(z.minLength(1), z.refine(path => !path.includes('\0') && !path.includes('\\')
       && !path.startsWith('~') && !/^[a-zA-Z]:/.test(path)
       && path.split('/').every(part => part !== '' && part !== '.' && part !== '..'))),
+    title: KeptDeliverableFields.title,
+    /** Set by the host when the file could not be kept: the owner's own code. The path is then all there is. */
+    notKept: z.optional(z.strictObject({ code: z.string().check(z.minLength(1)) })),
   }),
   // The containing report supplies the Home. A ref cannot select a foreign Account.
-  z.strictObject({ kind: z.literal('artifact'), artifactId: ArtifactReferenceId }),
-  z.strictObject({ kind: z.literal('screenshot'), artifactId: ArtifactReferenceId }),
+  z.strictObject({ kind: z.literal('artifact'), artifactId: ArtifactReferenceId, ...KeptDeliverableFields }),
+  z.strictObject({ kind: z.literal('screenshot'), artifactId: ArtifactReferenceId, ...KeptDeliverableFields }),
   z.strictObject({ kind: z.literal('check_outcome'), name: z.string().check(z.trim(), z.minLength(1)),
     outcome: z.enum(['passed', 'failed', 'skipped']) }),
   z.strictObject({ kind: z.literal('pull_request'), url: BrowserHttpUrlV1Schema }),
@@ -43,14 +53,17 @@ export type WorkerDeliverableReferenceV1 = z.infer<typeof WorkerDeliverableRefer
 export function workerDeliverablesBelongToSessionV1(deliverables: readonly WorkerDeliverableReferenceV1[] | undefined, sessionId: string | null | undefined): boolean {
   return !deliverables?.some(ref => ref.kind === 'workspace_file' && ref.sessionId !== sessionId);
 }
-const WorkerDeliverablesV1Schema = lazyZodSchema(() => z.array(WorkerDeliverableReferenceV1Schema).check(z.refine(refs => JSON.stringify(refs).length <= EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH)));
+/** What the worker wrote. The address the host adds must never push an admitted report over its bound. */
+const measureWorkerDeliverablesV1 = (refs: readonly WorkerDeliverableReferenceV1[]): number => JSON.stringify(refs,
+  (key, value) => key === 'bodyVersion' || key === 'mime' || key === 'sourcePath' || key === 'notKept' ? undefined : value).length;
+const WorkerDeliverablesV1Schema = lazyZodSchema(() => z.array(WorkerDeliverableReferenceV1Schema).check(z.refine(refs => measureWorkerDeliverablesV1(refs) <= EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH)));
 
 /** References share the existing result budget; no second retained payload. */
 export function workerDeliverableResultMaxLengthV1(
   deliverables?: readonly WorkerDeliverableReferenceV1[],
   notes?: Readonly<{ deviations?: string; nextStep?: string }>,
 ): number {
-  const deliverableLength = deliverables?.length ? JSON.stringify(deliverables).length : 0;
+  const deliverableLength = deliverables?.length ? measureWorkerDeliverablesV1(deliverables) : 0;
   return EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH - deliverableLength
     - (notes?.deviations?.length ?? 0) - (notes?.nextStep?.length ?? 0);
 }

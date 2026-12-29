@@ -4,6 +4,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { PromptDocArtifactRefV1Schema } from '../prompts/library/promptArtifactRefsV1.js';
 import { ArtifactActionOutputSchemasV1, ArtifactDocumentV1Schema, type ArtifactActionIdV1 } from './artifactActionsV1.js';
 import { ArtifactRevisionV1Schema } from './artifactRevisionV1.js';
+import type { ArtifactReturnPublicationV1 } from './artifactReturnedV1.js';
 import { CanvasArtifactRefV1Schema, CanvasEditProposalV1Schema, CanvasNodeRefV1Schema, DocEditProposalV1Schema, DocPassageRefV1Schema, type DocPassageRefV1 } from './artifactCollaborationV1.js';
 export { CanvasEditAcceptTransportInputV1Schema, type CanvasEditAcceptTransportInputV1 } from './artifactCollaborationV1.js';
 import { DiscussionAddressV1Schema, DiscussionLocalIdSchema, DiscussionMessageRefV1Schema } from '../discussions/references.js';
@@ -261,6 +262,8 @@ export type ArtifactHostActionInvocationV1 = Readonly<{
   /** Kind opened by the executor's Artifact deletion admission; null when the admitted document is untyped. */
   admittedDeleteKind?: string | null;
   crewMutation?: true;
+  /** `artifact.publish_from_file` from the host that is about to commit a worker's report. */
+  returnPublication?: ArtifactReturnPublicationV1;
 }>
   | Readonly<{ actionId: 'doc.edit.accept'; input: DocEditAcceptHostInputV1 }>
   | Readonly<{ actionId: 'doc.edit.decline'; input: DocEditDeclineInputV1 }>;
