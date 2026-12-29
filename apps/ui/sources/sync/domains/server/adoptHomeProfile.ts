@@ -15,6 +15,7 @@ import {
     preflightHomeProfileAdoption,
     type ServerProfile,
 } from './serverProfiles';
+import { invalidateAllServerReachabilitySupervisors } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { withHomeMutationAuthority, type HomeMutationAuthority } from './homeMutationLock';
 
@@ -284,7 +285,7 @@ export async function finalizeRetainedHomeProfileAdoption(
 ): Promise<ServerProfile | null> {
     if (!failure.canRetry || input.descriptor.homeServerIdentityId !== failure.serverIdentityId) return null;
     const { credentials, shouldCancel, ...adoption } = input;
-    return await withHomeMutationAuthority(undefined, async (authority) => {
+    const saved = await withHomeMutationAuthority(undefined, async (authority) => {
         const retained = await getHomeCredentialsUnderMutationAuthority(
             authority,
             failure.canonicalServerUrl,
@@ -295,6 +296,10 @@ export async function finalizeRetainedHomeProfileAdoption(
         await completeCommittedCredentialWrite(failure.completeCredentialWrite, profile.serverUrl);
         return profile;
     });
+    if (saved) {
+        fireAndForget(invalidateAllServerReachabilitySupervisors(), { tag: 'adoptHomeProfile.retry.reachability' });
+    }
+    return saved;
 }
 
 async function adoptHomeProfileWithCredentialsUnderAuthority(
