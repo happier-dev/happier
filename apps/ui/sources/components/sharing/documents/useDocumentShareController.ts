@@ -91,9 +91,10 @@ function readFailureCode(result: unknown): string {
 /** One message per Artifact grant failure; codes stay the host's, words stay here. */
 export function presentDocumentShareFailure(code: string, failure?: unknown): ShareUiError {
     switch (code) {
+        case 'artifact_kind_not_shareable':
+            return { code, message: resolveActionExecutionErrorMessage({ code }, t('shareSheet.documents.errors.failed')), retryable: false };
         case 'unsupported_action':
         case 'artifact_access_unavailable':
-        case 'artifact_kind_not_shareable':
         case 'not_authenticated':
             return { code, message: t('shareSheet.documents.errors.unavailable'), retryable: false };
         case 'artifact_access_forbidden':

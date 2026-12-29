@@ -22,6 +22,7 @@ import { actionTargetUnavailable } from '@happier-dev/protocol/actions/actionExe
 import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 
+import { presentRecordedApprovalFailure } from '@/components/tools/shell/approvals/approvalFailurePresentation';
 import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 import { resolveResumeFailurePresentation } from '@/sync/domains/session/resume/resolveResumeFailurePresentation';
 
@@ -29,6 +30,15 @@ import { presentActionExecutionFailure, presentPluginSettingSaveFailure, resolve
 import { resolveSessionSpawnErrorDetailFailureMessage, resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
 
 describe('Action failure presentation', () => {
+    it('explains the recorded refusal to create a public link for a Review', () => {
+        const errorCode = 'artifact_kind_not_shareable';
+
+        expect(presentRecordedApprovalFailure({ errorCode, error: errorCode })).toEqual({
+            code: errorCode,
+            reason: t('shareSheet.documents.errors.unavailable'),
+        });
+    });
+
     it.each([
         ['managed_start_failed', 'This machine couldn’t start.'],
         ['controller_unavailable', t('managedMachines.controller.requiredUnnamed')],
