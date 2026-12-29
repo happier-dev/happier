@@ -143,13 +143,24 @@ function inScope(snapshot: ActionOperationSnapshotV1, scope: ActionOperationQuer
     && (scope.sessionId === undefined || snapshot.scope.sessionId === scope.sessionId);
 }
 
+/**
+ * The authored Setup is only the way back into a run that did not finish. Once it succeeded, the Machine's own
+ * applied Setup is its one copy.
+ */
+function projectOperationDomainRef({ state, domainRef }: ActionOperationSnapshotV1): ActionOperationSnapshotV1['domainRef'] {
+  if (state !== 'succeeded' || domainRef?.kind !== 'machineSetup') return domainRef;
+  const { source: _source, ...applied } = domainRef;
+  return applied;
+}
+
 function freezeSnapshot(snapshot: ActionOperationSnapshotV1): ActionOperationSnapshotV1 {
+  const domainRef = projectOperationDomainRef(snapshot);
   return Object.freeze({
     ...snapshot,
     scope: Object.freeze({ ...snapshot.scope }),
     ...(snapshot.progress ? { progress: Object.freeze({ ...snapshot.progress }) } : {}),
     ...(snapshot.error ? { error: Object.freeze({ ...snapshot.error }) } : {}),
-    ...(snapshot.domainRef ? { domainRef: Object.freeze({ ...snapshot.domainRef }) } : {}),
+    ...(domainRef ? { domainRef: Object.freeze({ ...domainRef }) } : {}),
     ...(snapshot.observation ? { observation: Object.freeze({ ...snapshot.observation }) } : {}),
     ...(snapshot.setupReview ? { setupReview: Object.freeze({ ...snapshot.setupReview }) } : {}),
   });

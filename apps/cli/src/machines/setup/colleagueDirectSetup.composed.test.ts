@@ -188,6 +188,10 @@ describe.runIf(process.platform === 'linux')('Setup a guest applies on a compute
       expect(reopened).toMatchObject({ status: 'ready', policy: { sources: [
         { kind: 'direct', setup: { scripts: [{ body: reviewedScript }] } },
       ] } });
+      const settled = await shared.readOperation(applied.result);
+      if (settled.kind !== 'found') throw new Error('Expected the settled guest operation');
+      expect(settled.operation).toMatchObject({ state: 'succeeded', domainRef: { kind: 'machineSetup' } });
+      expect(JSON.stringify(settled.operation)).not.toContain(reviewedScript);
       expect(fixture.rootLaunches).toEqual([]);
     });
   }, 120_000);
