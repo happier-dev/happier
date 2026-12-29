@@ -27,7 +27,7 @@ import {
 import { DESIGN_EDITOR_CSS } from './editor/designEditorCss.js';
 import { DESIGN_EDITOR_PARTS_CSS } from './editor/designEditorParts.js';
 import { DesignMenu, DesignOverflowMenu } from './editor/DesignMenu.js';
-import { DESIGN_SWITCH_CSS, DesignSwitch } from './editor/designEffectControls.js';
+import { DESIGN_SWITCH_CSS, DesignSwitch, moveSegmentedChoice } from './editor/designEffectControls.js';
 import { readDesignImageHistogram } from './editor/designHistogram.js';
 import { DesignIcon, type DesignIconName } from './editor/designIcons.js';
 import {
@@ -672,6 +672,8 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
     work.themeModes.find(mode => mode.kind === props.appearance)?.id ?? work.themeModes[0]?.id,
   ) ?? null;
   const selectedMode = focusWork ? modeId(focusWork, focus?.frameId) : null;
+  const previewModes = light && dark ? [[light, 'sun', 'light'], [dark, 'moon', 'dark']] as const : null;
+  const previewChoice = previewModes?.findIndex(([mode]) => mode.id === selectedMode) ?? -1;
   const { pickedHere, previousPicks } = useMemo(() => {
     const pickedHere: { layerId: string; label: string }[] = [];
     const previousPicks: DesignMixPart[] = [];
@@ -1101,14 +1103,16 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
               ) : null}
             </div>
             <span className="sp" />
-            {light && dark ? (
-              <div className="dce-dir dpc-wide" role="radiogroup" aria-label={say('plugins.design.ui.previewMode', 'Preview mode')}>
-                {([[light, 'sun', 'light'], [dark, 'moon', 'dark']] as const).map(([mode, icon, kind]) => (
+            {previewModes ? (
+              <div className="dce-dir dpc-wide" role="radiogroup" aria-label={say('plugins.design.ui.previewMode', 'Preview mode')}
+                onKeyDown={event => moveSegmentedChoice(event, previewChoice, previewModes.length, next => setModeKind(previewModes[next]![2]))}>
+                {previewModes.map(([mode, icon, kind], index) => (
                   <button
                     key={kind}
                     type="button"
                     role="radio"
                     aria-checked={selectedMode === mode.id}
+                    tabIndex={index === Math.max(previewChoice, 0) ? 0 : -1}
                     aria-label={mode.name}
                     className={selectedMode === mode.id ? 'on' : ''}
                     onClick={() => setModeKind(kind)}

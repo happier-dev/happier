@@ -169,6 +169,22 @@ describe('Design panel card', () => {
         await card.unmount();
     });
 
+    it('changes preview mode from the arrow keys without switching designs', async () => {
+        const card = await mount();
+        try {
+            const [light, dark] = card.container.querySelectorAll<HTMLButtonElement>('[aria-label="Preview mode"] [role=radio]');
+            expect(light?.getAttribute('aria-checked')).toBe('true');
+            light!.focus();
+            await card.key(light!, 'ArrowRight');
+            expect(dark?.getAttribute('aria-checked')).toBe('true');
+            expect(document.activeElement).toBe(dark);
+            expect([light!.tabIndex, dark!.tabIndex]).toEqual([-1, 0]);
+            expect(card.calls.focus).not.toHaveBeenCalled();
+        } finally {
+            await card.unmount();
+        }
+    });
+
     it('keeps the open design’s tab whole in a narrow strip when its count of selected parts appears', async () => {
         const selecting = { onToggle: vi.fn(), onCancel: vi.fn(), onMix: vi.fn(), onExplore: vi.fn() };
         const card = await mount({ selecting });
