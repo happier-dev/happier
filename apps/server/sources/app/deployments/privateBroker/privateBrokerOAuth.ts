@@ -63,26 +63,30 @@ export function registerBrokerOAuth(app: FastifyInstance, store: Awaited<ReturnT
         const answer = parseOauthAuthorizationResponse({ input: request.url, redirectUri: callbackUrl });
         if (answer.kind !== 'callback' || !answer.state || Boolean(answer.code) === Boolean(answer.error)
             || !decodeCanonicalBase64UrlFixedLength(answer.state, 32)) {
-            return reply.code(403).send(brokerFailure('oauth_state_unavailable'));
+            return reply.redirect(appCallbackUrl, 303);
         }
         const stateDigest = computeBrokerOAuthStateDigestV1(answer.state);
         const attempt = await store.consumeEntryOAuth(stateDigest, Date.now());
-        if (!attempt) return reply.code(403).send(brokerFailure('oauth_state_unavailable'));
+        if (!attempt) return reply.redirect(appCallbackUrl, 303);
         const { scope, entry_digest: entryDigest } = attempt;
-        const returnUrl = (value: string) => formatBrokerOAuthAppReturnV1(appCallbackUrl, entryDigest, value);
         const returnValue = randomBytes(32).toString('base64url');
-        if (!answer.code) {
-            await store.denyEntryOAuth(entryDigest, 'connected_account_oauth_denied');
-            return reply.redirect(returnUrl(returnValue), 303);
-        }
-        const mode = await readContribution(scope);
-        const sealed = readSealedAttempt(attempt.verifier);
-        const attemptKey = sealed.success && readBrokerEntryWrappingKey(settings, sealed.data.keyId);
-        const staged = mode && sealed.success && attemptKey && await openBrokerEntrySecret(attemptKey,
-            attemptContext(entryDigest, stateDigest), sealed.data, stagedAttempt);
-        const answerKey = staged && decodeCanonicalBase64UrlFixedLength(staged.answerKey, 32);
-        if (!mode || !staged || !answerKey) return reply.code(403).send(brokerUnavailable());
+        const returnUrl = formatBrokerOAuthAppReturnV1(appCallbackUrl, entryDigest, returnValue);
+        const refuse = async (code: string) => {
+            await store.denyEntryOAuth(entryDigest, code);
+            return reply.redirect(returnUrl, 303);
+        };
+        if (!answer.code) return refuse('connected_account_oauth_denied');
+
+        let answerKey: Uint8Array | null = null;
         try {
+            const mode = await readContribution(scope);
+            const sealed = readSealedAttempt(attempt.verifier);
+            const attemptKey = sealed.success && readBrokerEntryWrappingKey(settings, sealed.data.keyId);
+            const staged = mode && sealed.success && attemptKey && await openBrokerEntrySecret(attemptKey,
+                attemptContext(entryDigest, stateDigest), sealed.data, stagedAttempt);
+            answerKey = staged ? decodeCanonicalBase64UrlFixedLength(staged.answerKey, 32) : null;
+            if (!mode || !staged || !answerKey) return refuse(brokerUnavailable().errorCode);
+
             const result = await mode.complete({ state: answer.state, code: answer.code, callbackUrl, pkceVerifier: staged.verifier,
                 attemptCredentials: staged.attemptCredentials, configurationValues: scope.settings, http,
                 signal: createRequestAbortSignal(reply) });
@@ -100,14 +104,13 @@ export function registerBrokerOAuth(app: FastifyInstance, store: Awaited<ReturnT
                 oauth: 'waiting', sealedAnswer, returnDigest,
                 ...(providerIdentity ? { providerIdentity } : {}),
                 ...(result.installation !== undefined ? { installation: result.installation } : {}),
-            }, envelope, Date.now())) return reply.code(403).send(brokerFailure('oauth_state_unavailable'));
-            return reply.redirect(returnUrl(returnValue), 303);
+            }, envelope, Date.now())) return refuse('oauth_state_unavailable');
+            return reply.redirect(returnUrl, 303);
         } catch (error) {
             const failure = isPluginError(error) ? brokerFailure(error.code) : brokerUnavailable();
-            await store.denyEntryOAuth(entryDigest, failure.errorCode);
-            return reply.redirect(returnUrl(returnValue), 303);
+            return refuse(failure.errorCode);
         } finally {
-            answerKey.fill(0);
+            answerKey?.fill(0);
         }
     });
 

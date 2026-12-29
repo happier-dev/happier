@@ -197,7 +197,9 @@ describe('signed Broker jobs', () => {
                     const verifier = new URLSearchParams(providerRequests[0]?.body).get('code_verifier');
                     if (!verifier) throw new Error('Expected the Broker PKCE verifier in the provider request');
                     expect(createHash('sha256').update(verifier).digest('base64url')).toBe(authorize.searchParams.get('code_challenge'));
-                    expect((await broker.app.inject({ method: 'GET', url: callback.pathname + callback.search })).statusCode).toBe(403);
+                    const repeatedReturn = await broker.app.inject({ method: 'GET', url: callback.pathname + callback.search });
+                    expect.soft(repeatedReturn.statusCode).toBe(303);
+                    expect.soft(repeatedReturn.headers.location).toBe(appCallbackUrl);
                     expect(providerRequests).toHaveLength(2);
                     const postThroughHome = (url: string, payload: object) => homeApi.inject({ method: 'POST', url,
                         headers: { 'x-test-user-id': accountId }, payload });
@@ -220,6 +222,36 @@ describe('signed Broker jobs', () => {
                     expect(providerRequests).toHaveLength(4);
                 } finally {
                     pending.close();
+                }
+
+                const interrupted = await prepare();
+                if (!interrupted) throw new Error('Expected App to prepare another entry');
+                try {
+                    const enroll = (payload: object) => homeApi.inject({ method: 'POST', url: HOME_BROKER_ENTRIES_PATH_V1,
+                        headers: { 'x-test-user-id': accountId }, payload });
+                    const start = await enroll(interrupted.enrollment);
+                    expect(start.statusCode).toBe(201);
+                    const link = interrupted.openUrl(start.json());
+                    if (!link) throw new Error('Expected App to authenticate the authorization link');
+                    const state = new URL(link).searchParams.get('state');
+                    if (!state) throw new Error('Expected App state in the authenticated authorization link');
+
+                    // The running Broker can no longer open the staged attempt after a key is retired.
+                    await broker.close();
+                    broker = await startBroker(oldKey, []);
+                    const failed = await broker.app.inject({ method: 'GET', url: new URL(callbackUrl).pathname,
+                        query: { state, code: 'interrupted-code' } });
+                    expect.soft(failed.statusCode).toBe(303);
+                    expect.soft(failed.headers.location).toEqual(expect.stringContaining(appCallbackUrl + '#'));
+                    const status = await enroll(interrupted.signedEntry);
+                    expect.soft(status.statusCode).toBe(403);
+                    expect.soft(status.json()).toMatchObject({ ok: false, errorCode: 'broker_operation_unavailable' });
+                    const activation = interrupted.prepareActivation(String(failed.headers.location));
+                    if (!activation) throw new Error('Expected the App to authenticate the failed return for its attempt');
+                    expect((await enroll(activation)).json()).toEqual(status.json());
+                    expect(providerRequests).toHaveLength(4);
+                } finally {
+                    interrupted.close();
                 }
 
                 const expired = await prepare();
@@ -247,7 +279,9 @@ describe('signed Broker jobs', () => {
                     const callback = new URL(callbackUrl);
                     callback.searchParams.set('state', state);
                     callback.searchParams.set('code', 'expired-code');
-                    expect((await broker.app.inject({ method: 'GET', url: callback.pathname + callback.search })).statusCode).toBe(403);
+                    const lateReturn = await broker.app.inject({ method: 'GET', url: callback.pathname + callback.search });
+                    expect(lateReturn.statusCode).toBe(303);
+                    expect(lateReturn.headers.location).toBe(appCallbackUrl);
                     expect(providerRequests).toHaveLength(4);
                     const { rows } = await brokerDb.database.query('SELECT 1 FROM broker_gsc_oauth_attempt WHERE resource_id = $1', [resourceId]);
                     expect(rows).toEqual([]);
