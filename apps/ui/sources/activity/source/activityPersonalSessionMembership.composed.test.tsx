@@ -35,12 +35,19 @@ const initial = getStorage().getState();
 const mutePath = '/v2/account/session-delivery-mutes';
 const serverUrl = 'https://activity-mute-demand.test';
 let restored: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
+let browser: Awaited<ReturnType<typeof import('@/dev/testkit/harness/browserRuntimeHarness').installBrowserRuntimeForTests>> | undefined;
 
 beforeEach(async () => { await homes.reset(); });
 afterEach(async () => {
     await standardCleanup();
     if (vi.isFakeTimers()) vi.useRealTimers();
+    if (browser) {
+        const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
+        await disconnectActiveServerConnection();
+    }
     await restored?.dispose();
+    browser?.restore();
+    browser = undefined;
     restored = undefined;
     getStorage().setState(initial, true);
 });
@@ -69,6 +76,170 @@ async function prepare(enabled: boolean) {
     await flushHookEffects();
     return { serverId, hook, scopes, reads, signals };
 }
+
+it.each(['hidden', 'visible'] as const)('handles a delayed answer in a %s Session after switching the same tab to another Home', async visibility => {
+    const { installBrowserRuntimeForTests } = await import('@/dev/testkit/harness/browserRuntimeHarness');
+    browser = await installBrowserRuntimeForTests({ url: 'https://app.happier.dev' });
+    await homes.reset();
+    const { getSyncSingleton } = await import('@/sync/runtime/getSyncSingleton');
+    const { selectClientHome } = await import('@/sync/domains/server/activeServerSwitch');
+    const { getActiveServerSnapshot, subscribeActiveServer } = await import('@/sync/domains/server/serverRuntime');
+    const { resolveSessionLiveConsumption } = await import('@/sync/runtime/sessionLiveConsumption');
+    const { useSessionSurfaceActivation } = await import('@/components/sessions/shell/view/useSessionSurfaceActivation');
+    const { startConcurrentSessionCacheSync, stopConcurrentSessionCacheSync } = await import('@/sync/runtime/orchestration/concurrentSessionCache');
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    const { InboxModelProvider, useInboxItems, useInboxModel } = await import('@/hooks/inbox/useInboxModel');
+    const { InboxSummaryProvider } = await import('@/hooks/inbox/useInboxSummary');
+    const { countInboxUpdates } = await import('@/components/inbox/inboxCounts');
+    const sourceUrl = 'https://activity-inbox-delayed.test';
+    const inboxId = await homes.addHome({ name: 'Inbox Home', serverUrl, accountId: 'alice', currentAccount: true });
+    const sourceId = await homes.addHome({ name: 'Session Home', serverUrl: sourceUrl, accountId: 'bob', currentAccount: true });
+    const sessionId = 'started-in-b';
+    const token = createAccountTokenForTests('bob', { currentAccount: true });
+    const sockets: import('socket.io-client').Socket[] = [];
+    const socketBoundary = installDisconnectedServerSocketBoundary(socket => {
+        configureConnectedServerSocketBoundary(socket);
+        sockets.push(socket);
+    });
+    const findSourceSocket = () => sockets.find(socket => typeof socket.auth === 'object'
+        && socket.auth.token === token && socket.auth.clientType === 'user-scoped'
+        && socket.connected && (socket.listeners('update').length > 0 || socket.listenersAny().length > 0));
+
+    const features = createRootLayoutFeaturesResponse();
+    expect(tryWriteServerEnabledBitInPlace(features, 'sessions.filteredListing', true)).toBe(true);
+    function wireRow(id: string, serverId: string, ownerAccountId: string, seq: number, lastViewedSessionSeq: number) {
+        const unread = lastViewedSessionSeq < seq;
+        const viewer = createSessionViewerFixture({
+            relevance: { relevant: true, reasons: ['owned_by_me'] },
+            readState: { state: 'tracking', lastViewedSessionSeq, unreadSince: unread ? lastViewedSessionSeq + 1 : null },
+            attention: { needsAttention: unread, reasons: unread ? ['unread'] : [], primary: unread ? 'unread' : null, presentation: 'full' },
+        });
+        const session = createSessionFixture({ id, serverId, ownerAccountId, seq, updatedAt: seq + 1,
+            encryptionMode: 'plain', access: createSessionAccessFixture('owner'), viewer });
+        return { ...createPlainSessionByIdResponseFixture(session).session, ownerAccountId, viewer, lastViewedSessionSeq };
+    }
+    const existingUpdates = ['inbox-one', 'inbox-two', 'inbox-three'];
+    const inboxRows = existingUpdates.map(id => wireRow(id, inboxId, 'alice', 1, 0));
+    let sourceRow: ReturnType<typeof wireRow> | undefined;
+    let answerRowReads = 0;
+    let trackAnswer = false;
+    const request = createSessionReadBatchFetchBoundary(homes.request);
+    for (const id of [inboxId, sourceId]) {
+        const rows = () => id === inboxId ? inboxRows : sourceRow ? [sourceRow] : [];
+        homes.answer(id, '/v1/features', { body: features });
+        homes.answer(id, '/v1/features/authenticated', { body: features });
+        primeServerFeaturesSnapshot({ serverId: id, snapshot: { status: 'ready', features } });
+        homes.answer(id, '/v2/sessions', { select: () => ({ body: { sessions: rows(), hasNext: false, nextCursor: null } }) });
+        homes.answer(id, '/v2/sessions/active', { body: { sessions: [], hasNext: false, nextCursor: null } });
+        homes.answer(id, '/v2/sessions/query', { select: () => ({ body: createSessionListSourceFixture({
+            sessions: rows(), hasNext: false, nextCursor: null, attentionHasNext: false, attentionNextCursor: null,
+        }) }) });
+        homes.answer(id, '/v2/account/session-follow-rules', { body: { rules: [] } });
+        homes.answer(id, '/v2/account/session-follow-preferences', { body: { assigned: false, direct: false, team: false, group: false } });
+        homes.answer(id, mutePath, { body: { scopes: [] } });
+    }
+    homes.answer(sourceId, `/v2/sessions/${sessionId}`, { select: () => ({ body: { session: sourceRow } }) });
+    try {
+        restored = await restoreServerAccountForTest({ serverUrl: sourceUrl, accountId: 'bob', credentials: { token },
+            additionalRequestOrigins: [serverUrl], request: async (input, init) => {
+                const url = new URL(String(input));
+                if (trackAnswer && url.origin === sourceUrl) {
+                    const batch = url.pathname === '/v2/sessions/read-batch' && init?.method === 'POST'
+                        ? SessionReadBatchRequestV1Schema.parse(JSON.parse(String(init.body))) : null;
+                    if ((batch?.includeSnapshot && batch.sessionIds.includes(sessionId))
+                        || ((init?.method ?? 'GET') === 'GET' && url.pathname === `/v2/sessions/${sessionId}`)) {
+                        answerRowReads++;
+                    }
+                }
+                return request(input, init);
+            },
+        });
+        await vi.waitFor(() => expect(getStorage().getState().isDataReady).toBe(true));
+        startConcurrentSessionCacheSync();
+        await vi.waitFor(() => expect(findSourceSocket()).toBeDefined());
+        const focusedSocket = findSourceSocket()!;
+
+        sourceRow = wireRow(sessionId, sourceId, 'bob', 2, 2);
+        await act(async () => deliverServerSocketUpdate(focusedSocket, {
+            id: 'start-on-b', seq: 10, createdAt: 3, body: { ...sourceRow, t: 'new-session' },
+        }));
+        const openSession = () => getSyncSingleton().ensureSessionVisibleForMessageRoute(sessionId, {
+            serverId: sourceId, hydrateMessages: false, includeTurnsProjection: false,
+        });
+        expect((await openSession()).kind).toBe('available');
+
+        let updates: readonly string[] = [];
+        let updatesCount = 0;
+        function Updates() {
+            updates = useInboxItems('updates').flatMap(item => item.source.kind === 'session' && !item.read ? [item.source.id] : []);
+            updatesCount = countInboxUpdates(useInboxModel());
+            return null;
+        }
+        function Tab() {
+            const active = React.useSyncExternalStore(subscribeActiveServer, getActiveServerSnapshot);
+            const sourceFocused = active.serverId === sourceId;
+            useSessionSurfaceActivation({
+                serverId: sourceId, sessionId, surfaceVisible: sourceFocused || visibility === 'visible',
+                surfaceFocused: sourceFocused, surfaceRetained: true, routeAnchor: false,
+            });
+            return <ActivityPersonalSessionMembershipProvider enabled>
+                <InboxSummaryProvider><InboxModelProvider hydratePendingRequests={false}><Updates /></InboxModelProvider></InboxSummaryProvider>
+            </ActivityPersonalSessionMembershipProvider>;
+        }
+        await renderScreen(<Tab />);
+        expect(resolveSessionLiveConsumption(sessionId, sourceId).isVisible).toBe(true);
+        await act(async () => {
+            expect(await selectClientHome({ serverId: inboxId, scope: 'tab' })).toBe('switched');
+        });
+        expect(getActiveServerSnapshot().serverId).toBe(inboxId);
+        await vi.waitFor(() => {
+            expect([...updates].sort()).toEqual([...existingUpdates].sort());
+            expect(updatesCount).toBe(3);
+        });
+        await vi.waitFor(() => expect(findSourceSocket()).toBeDefined());
+        expect(findSourceSocket()).not.toBe(focusedSocket);
+        const stillVisible = visibility === 'visible';
+        expect(resolveSessionLiveConsumption(sessionId, sourceId)).toEqual({
+            isVisible: stillVisible, isFullContentConsumer: stillVisible,
+        });
+        if (stillVisible) {
+            await act(async () => expect((await openSession()).kind).toBe('available'));
+        }
+
+        // Release the Agent answer only after A owns the connection and has presented its Inbox.
+        await flushHookEffects();
+        trackAnswer = true;
+        sourceRow = wireRow(sessionId, sourceId, 'bob', 3, 2);
+        await act(async () => deliverServerSocketUpdate(findSourceSocket()!, {
+            id: 'delayed-answer', seq: 20, createdAt: 4, body: {
+                t: 'new-message', sid: sessionId, delivery: stillVisible ? 'full' : 'hint',
+                message: { id: 'delayed-answer', seq: 3, localId: null, messageRole: 'agent',
+                    attentionImpact: SESSION_MESSAGE_USER_ATTENTION_IMPACT, createdAt: 4, updatedAt: 4,
+                    ...(stillVisible ? { content: { t: 'plain', v: { role: 'agent', content: { type: 'output',
+                        data: { type: 'assistant', uuid: 'delayed-answer', message: { role: 'assistant',
+                            content: [{ type: 'text', text: 'The delayed answer' }] } } } } } } : {}) },
+            },
+        }));
+        if (stillVisible) {
+            await vi.waitFor(() => {
+                const messages = getStorage().getState().sessionMessages[sessionId]?.messagesById ?? {};
+                expect(Object.values(messages).some(message => message.seq === 3)).toBe(true);
+            });
+        }
+        await vi.waitFor(() => {
+            expect([...updates].sort()).toEqual([...existingUpdates, ...(stillVisible ? [] : [sessionId])].sort());
+            expect(updatesCount).toBe(stillVisible ? 3 : 4);
+        });
+        expect(answerRowReads).toBe(stillVisible ? 0 : 1);
+        if (!stillVisible) {
+            expect(getStorage().getState().sessionListRowsByServerId[sourceId]?.[sessionId]?.viewer?.readState)
+                .toMatchObject({ state: 'tracking', lastViewedSessionSeq: 2, unreadSince: 3 });
+        }
+    } finally {
+        stopConcurrentSessionCacheSync();
+        socketBoundary.dispose();
+    }
+});
 
 it.each(['open', 'closed'] as const)('handles material message bursts for %s Sessions on both Homes', async mode => {
     const open = mode === 'open';

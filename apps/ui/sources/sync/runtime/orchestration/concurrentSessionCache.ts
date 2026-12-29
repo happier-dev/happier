@@ -161,6 +161,7 @@ type ConcurrentTarget = Readonly<{
     id: string;
     /** Visible Account readers share the connection without a Session snapshot. */
     observationOnly?: true;
+    queryRows?: true;
     machineInventory?: true;
     serverUrl: string;
     serverName: string;
@@ -184,6 +185,7 @@ type ConcurrentRefreshIntent = 'machines' | 'refresh' | 'continue' | 'replace';
 type ManagedConcurrentServer = {
     id: string;
     snapshotDemanded: boolean;
+    queryRowsDemanded: boolean;
     machineInventoryDemanded: boolean;
     serverUrl: string;
     serverName: string;
@@ -385,6 +387,7 @@ export function resolveConcurrentTargets(params: Readonly<{
     }>>;
     settings: ConcurrentSelectionSettings;
     observedServerIds?: readonly string[];
+    queryRowServerIds?: readonly string[];
     machineInventoryServerIds?: readonly string[];
 }>): ConcurrentTarget[] {
     const selection = getEffectiveServerSelectionFromRawSettings({
@@ -405,6 +408,7 @@ export function resolveConcurrentTargets(params: Readonly<{
     // A single chosen Home counts too: a link can open another Home's page while the list keeps showing the chosen one.
     const selected = new Set(selection.serverIds);
     const demanded = new Set((params.observedServerIds ?? []).map(resolveServerProfileScopeIdForIdentifier));
+    const queryRows = new Set((params.queryRowServerIds ?? []).map(resolveServerProfileScopeIdForIdentifier));
     const machineInventories = new Set((params.machineInventoryServerIds ?? []).map(resolveServerProfileScopeIdForIdentifier));
     for (const activeScopeId of activeScopeIds) {
         selected.delete(activeScopeId);
@@ -422,6 +426,7 @@ export function resolveConcurrentTargets(params: Readonly<{
         targets.push({
             id: scopeId,
             ...(!selected.has(scopeId) ? { observationOnly: true as const } : {}),
+            ...(queryRows.has(scopeId) ? { queryRows: true as const } : {}),
             ...(!selected.has(scopeId) && machineInventories.has(scopeId) ? { machineInventory: true as const } : {}),
             serverUrl,
             serverName: resolveHomeListDisplayLabel(profile, scopeId),
@@ -1405,6 +1410,7 @@ function createManagedServer(
     const entry: ManagedConcurrentServer = {
         id: target.id,
         snapshotDemanded: target.observationOnly !== true,
+        queryRowsDemanded: target.queryRows === true,
         machineInventoryDemanded: targetDemandsMachineInventory(target),
         serverUrl: normalizedServerUrl,
         serverName: target.serverName,
@@ -1478,6 +1484,10 @@ function applyConcurrentDurableMessageProjection(
     }]);
 }
 
+function observesConcurrentSessionListRows(entry: ManagedConcurrentServer): boolean {
+    return entry.snapshotDemanded || entry.queryRowsDemanded;
+}
+
 async function refreshConcurrentSessionListRow(
     entry: ManagedConcurrentServer,
     socket: ConcurrentServerSocket,
@@ -1487,7 +1497,7 @@ async function refreshConcurrentSessionListRow(
 ): Promise<void> {
     const retirementFence = captureSessionListRetirementFence();
     const credentials = entry.credentials;
-    const shouldContinue = () => isManagedServerActive(entry) && entry.snapshotDemanded
+    const shouldContinue = () => isManagedServerActive(entry) && observesConcurrentSessionListRows(entry)
         && entry.socket === socket && entry.credentials === credentials
         && entry.reachabilityState.phase === 'online'
         && !wasSessionRetiredSinceFence(retirementFence, entry.id, sessionId);
@@ -1529,11 +1539,12 @@ async function refreshConcurrentSessionListRow(
     if (!renderable) throw new Error('Concurrent Session observation read returned no row');
     if (!current) storage.getState().applyServerScopedSessionListRows(entry.id, [renderable], { source: 'rowOnly', mode: 'append' });
     if (update) applyConcurrentDurableMessageProjection(entry, update, renderable);
-    if (placeMembership) {
+    if (placeMembership || !entry.snapshotDemanded) {
         placeSessionListRows({
             serverId: entry.id,
             sessionIds: [sessionId],
             ordinaryHasMorePages: entry.sessionListFrontier.hasNext,
+            placeOrdinary: entry.snapshotDemanded,
         });
     }
 }
@@ -1689,14 +1700,14 @@ async function connectManagedServer(
                             fireAndForget(captureSessionRealtimeScope().then(scope => getSyncSingleton().consumeSessionRealtimeUpdateForHome({
                                 ...scope, update: update.data,
                             })), { tag: 'concurrentSessionCache.sessionRealtime' });
-                            if (!entry.snapshotDemanded) return;
+                            if (!observesConcurrentSessionListRows(entry)) return;
                             const sessionId = update.data.body.sid;
                             const renderable = storage.getState().sessionListRowsByServerId[entry.id]?.[sessionId];
                             const viewerMayChange = update.data.body.t === 'new-message'
                                 && shouldRefreshViewerAfterNewMessage(renderable, update.data.body.message)
                                 && !resolveSessionLiveConsumption(sessionId, entry.id).isFullContentConsumer;
                             if (renderable) applyConcurrentDurableMessageProjection(entry, update.data, renderable);
-                            if (!renderable || viewerMayChange) {
+                            if (viewerMayChange || (!renderable && entry.snapshotDemanded)) {
                                 fireAndForget(refreshConcurrentSessionListRow(entry, socket, sessionId,
                                     renderable ? undefined : update.data, viewerMayChange), {
                                     tag: 'concurrentSessionCache.durableMessageRow',
@@ -1706,7 +1717,7 @@ async function connectManagedServer(
                         return;
                     }
                     if (impact === 'rows') {
-                        if (entry.snapshotDemanded) for (const sessionId of accountEvent?.sessionRowRefreshIds ?? []) {
+                        if (observesConcurrentSessionListRows(entry)) for (const sessionId of accountEvent?.sessionRowRefreshIds ?? []) {
                             fireAndForget(refreshConcurrentSessionListRow(entry, socket, sessionId), {
                                 tag: 'concurrentSessionCache.accountChangeRow',
                             });
@@ -1719,7 +1730,7 @@ async function connectManagedServer(
                         publishSessionRecordHistorySocketUpdate(entry.id, ingressAccountId, update.data.body);
                     }
                     if (impact === 'snapshot' || impact === 'archive') {
-                        if (entry.snapshotDemanded && accountEvent?.changeKinds?.includes('session')) {
+                        if (observesConcurrentSessionListRows(entry) && accountEvent?.changeKinds?.includes('session')) {
                             const retainedRows = storage.getState().sessionListRowsByServerId[entry.id];
                             for (const sessionId of new Set(accountEvent.entityIds ?? [])) {
                                 if (!retainedRows?.[sessionId]) continue;
@@ -1764,7 +1775,7 @@ async function connectManagedServer(
                         queueRefresh(entry, 'socket', 'machines', machineIds);
                         return;
                     }
-                    if (!entry.snapshotDemanded) return;
+                    if (!observesConcurrentSessionListRows(entry)) return;
                     if (impact === 'snapshot') {
                         if (update.success && update.data.body.t === 'pending-changed') {
                             const body = update.data.body;
@@ -2062,6 +2073,7 @@ function resolveDesiredConcurrentTargets(): ConcurrentTarget[] {
         })),
         settings: selectionSettings,
         observedServerIds: getHomeAccountChangeDemandedServerIds(),
+        queryRowServerIds: getHomeAccountChangeDemandedServerIds('sessionListRows'),
         machineInventoryServerIds: getHomeAccountChangeDemandedServerIds('machines'),
     }).filter((target) => (
         !areServerProfileIdentifiersEquivalent(target.id, applyingActiveServerId)
@@ -2129,6 +2141,7 @@ async function reconcileConcurrentHome(
         && (existing.irohLease !== null || existing.carrierRecovery !== null)
     ) {
         const snapshotDemanded = target.observationOnly !== true;
+        existing.queryRowsDemanded = target.queryRows === true;
         const machineInventoryDemanded = targetDemandsMachineInventory(target);
         if (existing.snapshotDemanded !== snapshotDemanded || existing.machineInventoryDemanded !== machineInventoryDemanded) {
             const retiringSessions = existing.snapshotDemanded && !snapshotDemanded;

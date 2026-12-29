@@ -382,6 +382,7 @@ const homeAccountChangeObservers = new Map<HomeAccountChangeObserver, Readonly<{
     includeCatchUpPending: boolean | 'recovery';
     serverIds: readonly string[];
     machineInventory?: true;
+    sessionListRows?: true;
     usageSourcesMachineIds?: readonly string[];
     reconnect?: HomeAccountReconnectClass;
     artifactKinds?: readonly string[];
@@ -391,9 +392,12 @@ const homeAccountChangeObservers = new Map<HomeAccountChangeObserver, Readonly<{
 const homeAccountChangeDemandListeners = new Set<() => void>();
 
 /** Connection demand is derived from the existing live subscriptions, never retained separately. */
-export function getHomeAccountChangeDemandedServerIds(inventory?: 'machines'): readonly string[] {
-    return [...new Set([...homeAccountChangeObservers.values()].flatMap(observer =>
-        inventory === 'machines' && !observer.machineInventory ? [] : observer.serverIds))];
+export function getHomeAccountChangeDemandedServerIds(topic?: 'machines' | 'sessionListRows'): readonly string[] {
+    return [...new Set([...homeAccountChangeObservers.values()].flatMap(observer => {
+        if (topic === 'machines' && !observer.machineInventory) return [];
+        if (topic === 'sessionListRows' && !observer.sessionListRows) return [];
+        return observer.serverIds;
+    }))];
 }
 
 /** The canonical Home connection owner reconciles when visible observers mount or retire. */
@@ -709,6 +713,8 @@ export function subscribeHomeAccountChange(
         serverIds?: readonly string[];
         /** Retain the Machine roster with this exact Home's connection. */
         machineInventory?: true;
+        /** Keep the Home's exact Session rows current for a mounted list. */
+        sessionListRows?: true;
         /** Select exact source facts and recovery within the subscribed Homes. */
         usageSourcesMachineIds?: readonly string[];
         /** Exact Artifact kind hints selected by this reader; recovery and absent hints stay coarse. */
@@ -725,6 +731,7 @@ export function subscribeHomeAccountChange(
         includeCatchUpPending: options?.includeCatchUpPending ?? false,
         serverIds: (options?.serverIds ?? []).map(resolveServerProfileScopeIdForIdentifier).filter(Boolean),
         ...(options?.machineInventory ? { machineInventory: true as const } : {}),
+        ...(options?.sessionListRows ? { sessionListRows: true as const } : {}),
         ...(options?.usageSourcesMachineIds !== undefined
             ? { usageSourcesMachineIds: [...new Set(options.usageSourcesMachineIds)] } : {}),
         ...(options?.artifactKinds !== undefined ? { artifactKinds: [...new Set(options.artifactKinds)] } : {}),

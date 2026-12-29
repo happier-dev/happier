@@ -127,6 +127,7 @@ export function resolveSessionListQueryInvalidationForAccountChange(
  */
 export function subscribeSessionListQueryHomeInvalidation(
     readControllers: SessionListQueryInvalidationReader,
+    serverIds?: readonly string[],
 ): () => void {
     const unsubscribeReader = subscribeSessionListQueryReader(readControllers);
     const unsubscribeAccountChanges = subscribeHomeAccountChange((event) => {
@@ -148,7 +149,7 @@ export function subscribeSessionListQueryHomeInvalidation(
             : rowFacets ? target.invalidate('structural', rowFacets) : target.invalidate('structural'));
         // A primary reconnect reaches the controllers, whose `'recover'` re-reads only a corpus the outage left
         // without a current answer (the classifier above); ready corpora wait for the catch-up's exact wakes.
-    }, { reconnect: 'refresh' });
+    }, { reconnect: 'refresh', serverIds, sessionListRows: true });
     return () => {
         unsubscribeAccountChanges();
         unsubscribeReader();

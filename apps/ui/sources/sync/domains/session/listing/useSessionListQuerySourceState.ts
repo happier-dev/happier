@@ -656,9 +656,15 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
         };
     }, [accountScopesByServerId, disposeController, homes, managedOrdinaryHomes, parkOrDisposeController]);
 
+    // A readable filtered corpus can outlive that Home's focused connection and ordinary list selection.
+    const liveQueryHomeIds = React.useMemo(
+        () => readableHomes.filter(home => !managedOrdinaryHomes.has(home.serverId)
+            && accountScopesByServerId.has(home.serverId)).map(home => home.serverId),
+        [accountScopesByServerId, managedOrdinaryHomes, readableHomes],
+    );
     React.useEffect(() => (
-        subscribeSessionListQueryHomeInvalidation(() => controllersRef.current)
-    ), []);
+        subscribeSessionListQueryHomeInvalidation(() => controllersRef.current, input.enabled ? liveQueryHomeIds : undefined)
+    ), [input.enabled, liveQueryHomeIds]);
 
     React.useEffect(() => {
         for (const home of homes) {
