@@ -1185,6 +1185,82 @@ describe('editor workflow composer', () => {
         }
     });
 
+    it('loads another page to find a completed Run from this repository file and workspace', async () => {
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { storeRepositoryWorkflowTargetSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
+        const { WorkflowRepositoryEditorRoute } = await import('./WorkflowRepositoryEditor');
+        const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+        const { WorkflowRunListRequestV1Schema } = await import('@happier-dev/protocol/workflows/actionsV1');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the active Account');
+        const path = '.happier/workflows/history.yaml';
+        const workflow = `repo:${path}`;
+        const digest = 'a'.repeat(64);
+        const project = { machineId: 'machine-1', directory: '/repo', workspaceRefId: 'this-checkout' };
+        const definition = createWorkflowDefinitionFixture({ blocks: [
+            { kind: 'wait', id: 'check', document: { text: 'Check the release', references: [], attachments: [] } },
+        ] });
+        const document = { kind: 'happier.workflow', version: 1, title: 'Release history', definition } as const;
+        const read = await answerExternalActionAccountForHome(home, appliedHome.serverId, {
+            machineId: project.machineId, tokenEpoch: 0, actionId: 'workflow.definition.get',
+            execute: () => ({ workflow, path, digest, consent: 'trusted', document, yaml: 'kind: happier.workflow' }),
+        });
+        runBoundaries.set(new URL(appliedHome.serverUrl).origin, read);
+        const stored = async (id: string, workspaceRefId: string, runWorkflow: string) => {
+            const run = createWorkflowRunSummaryFixture({ id, state: 'succeeded', workflowCustodyState: 'settled' });
+            return await acceptedStorage({ run, definition, checkpoint: null, acceptedContext: {
+                startedBy: 'user', source: { kind: 'repo', workflow: runWorkflow, digest }, inputs: {},
+                machineId: project.machineId, executionTarget: { kind: 'session' }, origin: { kind: 'direct' },
+                materializedLeaves: [], frozenChildren: {}, workspaceTarget: { project: { ...project,
+                    workspaceRefId, checkoutRootPath: project.directory } },
+            } });
+        };
+        const matching = await stored('matching-history', project.workspaceRefId, workflow);
+        const otherProject = await stored('same-file-other-checkout', 'other-checkout', workflow);
+        const otherFile = await stored('other-file-same-checkout', project.workspaceRefId, 'repo:.happier/workflows/other.yaml');
+        const pages: ReturnType<typeof WorkflowRunListRequestV1Schema.parse>[] = [];
+        const detailIds: string[] = [];
+        const page = (rows: readonly (typeof matching)[], nextCursor?: string) => ({ body: {
+            runs: rows.map(row => row.run), ...(nextCursor === undefined ? {} : { nextCursor }),
+            acceptedEnvelopesByRunId: Object.fromEntries(rows.map(row => [row.run.id, row.acceptedEnvelope])),
+            keyCensusByRunId: Object.fromEntries(rows.map(row => [row.run.id, row.keyCensus])),
+        } });
+        home.answer(appliedHome.serverId, storageRoute, { select: input => {
+            if (!input || typeof input !== 'object' || !('operation' in input)) throw new Error('Expected Run storage request');
+            if (input.operation === 'list' && 'request' in input) {
+                const request = WorkflowRunListRequestV1Schema.parse(input.request);
+                pages.push(request);
+                return request.cursor === 'next-history-page' ? page([matching])
+                    : request.machineId === project.machineId ? page([otherProject, otherFile], 'next-history-page') : page([]);
+            }
+            if (input.operation === 'get' && 'runId' in input) {
+                detailIds.push(String(input.runId));
+                if (input.runId === matching.run.id) return { body: matching };
+            }
+            if (input.operation === 'invocations.list') return { body: { invocations: [], parentRevision: 1, keyCensus: matching.keyCensus } };
+            return { status: 404, body: { error: 'run_not_found' } };
+        } });
+        const screen = await renderScreen(<AppPaneProvider>
+            <WorkflowRepositoryEditorRoute seedId={storeRepositoryWorkflowTargetSeed({ workflow, project }, lifetime)} lifetime={lifetime} />
+        </AppPaneProvider>);
+        try {
+            await waitForHomeGovernance(() => expect(screen.root.findAllByType(WorkflowEditorBody)).toHaveLength(1));
+            await screen.pressByTestIdAsync('workflow-repository-editor-view:flow');
+            const loadMore = 'workflow-repository-editor-flow-load-more-runs';
+            await waitForHomeGovernance(() => expect(screen.findByTestId(loadMore)).not.toBeNull());
+            expect(pages).toMatchObject([{ machineId: project.machineId }]);
+            expect(pages[0]?.states).toBeUndefined();
+            expect(detailIds).toEqual([]);
+            await screen.pressByTestIdAsync(loadMore);
+            await waitForHomeGovernance(() => expect(detailIds).toContain(matching.run.id));
+            expect(pages).toMatchObject([{ machineId: project.machineId }, { machineId: project.machineId, cursor: 'next-history-page' }]);
+            expect(detailIds.every(id => id === matching.run.id)).toBe(true);
+            expect(screen.findByTestId(loadMore)).toBeNull();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('treats the original YAML as an edit after a visual save', async () => {
         const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { storeRepositoryWorkflowTargetSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');

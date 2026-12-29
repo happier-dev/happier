@@ -33,7 +33,7 @@ import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1
 import { parseWorkflowDocumentYamlIngressV1 } from '../../workflows/workflowDocumentV1.js';
 import { readActionErrorCodeV1 } from '../actionErrorClassV1.js';
 import { materializeWorkflowAcceptedSnapshotV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
-import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowRunGetRequestV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunStartRequestV1Schema, WorkflowRunWaitRequestV1Schema, WorkflowRunListRequestV1Schema, WorkflowRunSummariesRequestV1Schema } from '../../workflows/actionsV1.js';
+import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowRunGetRequestV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunStartRequestV1Schema, WorkflowRunWaitRequestV1Schema, WorkflowRunListRequestV1Schema, WorkflowRunListResultV1Schema, WorkflowRunSummariesRequestV1Schema, projectWorkflowRunMembershipV1 } from '../../workflows/actionsV1.js';
 import { sealWorkflowRunAcceptedEnvelopesV1, projectWorkflowRunDisplaySummaryV1, sealWorkflowRunDisplaySummaryStoredEnvelopeV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { WorkflowRunSummaryV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowProgressEnvelopeV1Schema, type WorkflowRunInvocationIndexV1 } from '../../workflows/workflowProgressV1.js';
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
@@ -3622,6 +3622,32 @@ definition:
       .toEqual({ ok: true, result: { runId, attentionSeenFailureAt: input.failedAt } });
     expect(operations).toEqual([{ operation: 'read_state.set', ...input }]);
   });
+  it('opens the repository file from the sealed Run display summary only for a full list row', async () => {
+    const snapshot = runSnapshot();
+    if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
+    const workflow = 'repo:.happier/workflows/release.yaml';
+    const accepted = WorkflowAcceptedSnapshotV1Schema.parse({ ...acceptedSnapshotResult.snapshot,
+      source: { kind: 'repo', workflow, digest: 'a'.repeat(64) },
+    });
+    const displayEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowRunDisplaySummaryStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'display_summary', accountId: 'account-1', runId },
+      displaySummary: projectWorkflowRunDisplaySummaryV1(accepted),
+    }));
+    const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async operation => {
+      if (operation.operation !== 'list') throw new Error('list_must_not_read_run_detail');
+      return { runs: [snapshot.run], acceptedEnvelopesByRunId: {}, displayEnvelopesByRunId: { [runId]: displayEnvelope },
+        keyCensusByRunId: { [runId]: snapshot.keyCensus } };
+    } }));
+    const full = WorkflowRunListResultV1Schema.parse(await owner.execute({ actionId: 'workflow.run.list', input: {}, context: {} }));
+    expect(full.runs).toMatchObject([{ id: runId, sourceWorkflow: workflow, where: { machineId: 'machine-a', directory: '/repo' } }]);
+    const contaminated = { projection: 'membership', metadataByRunId: {}, runs: full.runs.map(run => ({ ...run, where: undefined, startedBy: undefined,
+      stepProgress: undefined, stepProgressCurrentness: undefined, startWaitReason: undefined, heldStep: undefined })) };
+    expect(WorkflowRunListResultV1Schema.safeParse(contaminated).success).toBe(false);
+    const runs = full.runs.map(projectWorkflowRunMembershipV1);
+    expect(runs[0]).not.toHaveProperty('sourceWorkflow');
+    expect(WorkflowRunListResultV1Schema.parse({ projection: 'membership', metadataByRunId: {}, runs }).runs).toEqual(runs);
+  });
+
   it('keeps membership private facts unrequested and rejects mismatched storage projection modes', async () => {
     const snapshot = runSnapshot();
     let projection: unknown = 'membership';

@@ -196,6 +196,7 @@ export function WorkflowStepIoOutputPane(
     pins: readonly WorkflowPinnedOutput[];
     /** The overlay's Run and loop-item choice, drawn here beside the output it selects. */
     runSelectors?: React.ReactNode;
+    runSelectionIncomplete?: boolean;
     testIDPrefix: string;
   }>,
 ): React.ReactElement {
@@ -391,7 +392,7 @@ export function WorkflowStepIoOutputPane(
               title={formatWorkflowProblemMessage(run.failure)}
               action={{ label: t('common.retry'), onPress: run.retry }}
             />
-          ) : (
+          ) : props.runId === null && props.runSelectionIncomplete ? null : (
             <Text style={styles.note} testID={`${testIDPrefix}-output-empty`}>
               {t('workflows.run.stepIo.noOutput')}
             </Text>

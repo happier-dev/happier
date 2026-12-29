@@ -609,10 +609,13 @@ describe('workflow run body store', () => {
         const run = summary({ id: 'run-source', revision: 4 });
         const initial = mergeWorkflowRunBodies({}, [workflowRunRowFromSummary(run)]);
         const sourceSavedBy = { kind: 'person' as const, accountId: 'frozen-editor' };
-        const opened = mergeWorkflowRunBodies(initial, [workflowRunRowFromSummary({ ...run, sourceSavedBy })]);
+        const sourceWorkflow = 'repo:.happier/workflows/review.yaml';
+        const opened = mergeWorkflowRunBodies(initial, [workflowRunRowFromSummary({ ...run, sourceSavedBy, sourceWorkflow })]);
         expect(opened['run-source']?.summary?.sourceSavedBy).toEqual(sourceSavedBy);
+        expect(opened['run-source']?.summary?.sourceWorkflow).toBe(sourceWorkflow);
         const controlled = mergeWorkflowRunBodies(opened, [workflowRunRowFromSummary({ ...run, revision: 5 })]);
         expect(controlled['run-source']?.summary?.sourceSavedBy).toEqual(sourceSavedBy);
+        expect(controlled['run-source']?.summary?.sourceWorkflow).toBe(sourceWorkflow);
         expect(mergeWorkflowRunBodies(controlled, [workflowRunRowFromSummary({ ...run, revision: 5,
             sourceSavedBy: { ...sourceSavedBy } })])).toBe(controlled);
     });

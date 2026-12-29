@@ -134,6 +134,7 @@ type Props = Readonly<{
   /** The Run the canvas shows state for: the editor's one inspected-Run answer. */
   runId: string | null;
   runTitle?: string;
+  runContinuation?: React.ReactNode;
   runDefinition?: WorkflowDefinitionV1 | null;
   runFrozenChildren?: Readonly<Record<string, WorkflowDefinitionV1>> | undefined;
   runScope?: Parameters<typeof useWorkflowCanvasRunStates>[0]['scope'];
@@ -552,6 +553,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
     content: flowMap,
     style: [styles.canvas, dotGridWebStyle],
     testIDPrefix,
+    runContinuation: props.runContinuation,
     runTitle: editable && (runStates?.size ?? 0) > 0 ? props.runTitle : undefined,
   };
   return touchViewport ? (
@@ -567,10 +569,11 @@ type CanvasViewportProps = Readonly<{
   style: StyleProp<ViewStyle>;
   testIDPrefix: string;
   runTitle: string | undefined;
+  runContinuation?: React.ReactNode;
 }>;
 
 function WorkflowCanvasScrollViewport({
-  content, style, testIDPrefix, runTitle, dropDom,
+  content, style, testIDPrefix, runTitle, runContinuation, dropDom,
 }: CanvasViewportProps & Readonly<{ dropDom: React.Ref<View> }>): React.ReactElement {
   const [zoom, setZoom] = React.useState(1);
   // Zoom lays the map out at the width it will be drawn at, then scales it, so it always fits across
@@ -643,6 +646,7 @@ function WorkflowCanvasScrollViewport({
           zoomOut={() => setZoom(value => clampZoom(value - ZOOM_STEP))}
           zoomIn={() => setZoom(value => clampZoom(value + ZOOM_STEP))}
         />
+        {runContinuation}
       </View>
     </View>
   );
@@ -657,7 +661,7 @@ function useMeasuredSize(): readonly [ZoomSize, (event: LayoutChangeEvent) => vo
 }
 
 function WorkflowCanvasTouchViewport({
-  content, style, testIDPrefix, runTitle, carryingStore, clearMove, keptView,
+  content, style, testIDPrefix, runTitle, runContinuation, carryingStore, clearMove, keptView,
 }: CanvasViewportProps & Readonly<{
   carryingStore: WorkflowEditorReadable<string | null>;
   clearMove: () => void;
@@ -685,6 +689,7 @@ function WorkflowCanvasTouchViewport({
       <View style={styles.touchToolbar} testID={`${testIDPrefix}-toolbar`}>
         <WorkflowCanvasZoomControls testIDPrefix={testIDPrefix} fit={camera.fit} zoomIn={camera.zoomIn} zoomOut={camera.zoomOut} />
         <WorkflowCanvasMoveCancel carryingStore={carryingStore} onCancel={clearMove} testIDPrefix={testIDPrefix} />
+        {runContinuation}
       </View>
       {runTitle === undefined ? null : (
         <Text testID={`${testIDPrefix}-run-provenance`} numberOfLines={1} style={[styles.stepEngine, styles.touchProvenance]}>

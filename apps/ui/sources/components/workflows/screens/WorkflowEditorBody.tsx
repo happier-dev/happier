@@ -117,6 +117,7 @@ import { useWorkflowPlace, WorkflowStepPlaceContext, type WorkflowStepPlace } fr
 import { workflowEditorBlockIdForRunOccurrence } from '../editor/stepIo/workflowStepOccurrence';
 import { workflowBlockHasStepTab, workflowStepIoEditorTab } from '../editor/stepIo/WorkflowStepIoBlockTab';
 import { WorkflowStepIoOverlay, type WorkflowStepIoTab, type WorkflowTestStepRequest, type WorkflowTestStepSource } from '../editor/stepIo/WorkflowStepIoOverlay';
+import { useWorkflowRunWindow } from '../library/workflowLibraryReads';
 import { useWorkflowLibrarySummaries } from '../library/useWorkflowLibrarySummaries';
 import {
     WorkflowSaveStatus,
@@ -565,6 +566,7 @@ export type WorkflowEditorBodyProps = Readonly<{
     resolveActionFieldOptions?: ResolveSessionActionFieldOptions;
     /** This workflow's saved reference, which a Run a workflow step cannot call. */
     currentWorkflowRef?: string | null;
+    repositoryWorkflowRef?: string;
     testIDPrefix?: string;
 }>;
 
@@ -1588,7 +1590,10 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const layoutActive = useLayoutPresentationActive();
     const canvasShown = layoutActive && hasPageCommands && !phoneStepOpen && (canvasPage || (detailsPaneAvailable && flowOpen));
     const explicitRunId = props.testRunId ?? props.debugRun?.runId ?? null;
-    const latestRunDemanded = settingsPopoverShown || (explicitRunId === null && canvasShown);
+    const repositoryMachineId = props.repositoryWorkflowRef ? props.projectTarget?.machineId : undefined;
+    const repositoryWorkspaceId = props.projectTarget?.workspaceRefId;
+    const repositorySource = repositoryMachineId !== undefined && repositoryWorkspaceId !== undefined;
+    const latestRunDemanded = settingsPopoverShown || (canvasShown && (explicitRunId === null || repositorySource));
     const [pickedRun, setPickedRun] = React.useState<Readonly<{ runId: string; testRunId: string | null }> | null>(null);
     const testRunId = props.testRunId ?? null;
     const pickedRunId = pickedRun?.testRunId === testRunId ? pickedRun.runId : null;
@@ -1597,8 +1602,27 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         [props.currentWorkflowRef, latestRunObserved]);
     const latestRunSummary = useWorkflowLibrarySummaries(latestRunIds,
         { ...(props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime }), demanded: latestRunDemanded });
-    const sourceRuns = props.currentWorkflowRef ? latestRunSummary.summaries?.get(props.currentWorkflowRef) : undefined;
-    const latestRunId = sourceRuns?.lastRun?.runId ?? null;
+    const savedRuns = props.currentWorkflowRef ? latestRunSummary.summaries?.get(props.currentWorkflowRef) : undefined;
+    const repositoryWindow = useWorkflowRunWindow(repositoryMachineId === undefined ? 'all' : `machine-history:${repositoryMachineId}`, {
+        ...(props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime }),
+        enabled: repositorySource, demanded: latestRunObserved,
+    });
+    const repositoryRuns = React.useMemo(() => repositoryWindow.rows.flatMap(({ id, summary }) =>
+        summary?.where && summary.sourceWorkflow === props.repositoryWorkflowRef && summary.where.machineId === repositoryMachineId
+            && summary.where.workspaceRefId === repositoryWorkspaceId ? [{ ...summary, runId: id }] : []),
+        [props.repositoryWorkflowRef, repositoryMachineId, repositoryWindow.rows, repositoryWorkspaceId]);
+    const sourceRuns = repositorySource ? repositoryRuns : savedRuns?.recent;
+    const latestRunId = repositorySource ? repositoryRuns[0]?.runId ?? null : savedRuns?.lastRun?.runId ?? null;
+    const runContinuation = (prefix: string) => {
+        if (!repositorySource) return null;
+        const failed = repositoryWindow.status === 'failed';
+        if (!repositoryWindow.hasMore && !failed) return null;
+        const loading = repositoryWindow.loadingMore;
+        return <RoundButton size="small" display="secondary" disabled={loading}
+            testID={`${prefix}-load-more-runs`}
+            title={loading ? t('common.loading') : failed || repositoryWindow.loadMoreFailed ? t('workflows.retry') : t('automations.detail.loadMoreRuns')}
+            onPress={() => { void (failed ? repositoryWindow.retry() : repositoryWindow.loadMore()); }} />;
+    };
     const runChoices = React.useMemo(() => {
         const choices: Array<{ id: string; title: string; subtitle?: string }> = [];
         if (props.testRunId != null) choices.push({ id: props.testRunId, title: t('workflows.testRun.title') });
@@ -1606,7 +1630,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         if (debugRunId != null && debugRunId !== props.testRunId) {
             choices.push({ id: debugRunId, title: t('workflows.run.debugRun.title') });
         }
-        sourceRuns?.recent.forEach((run, index) => {
+        sourceRuns?.forEach((run, index) => {
             if (run.runId === debugRunId || run.runId === props.testRunId) return;
             choices.push({ id: run.runId,
                 title: run.runId === latestRunId ? t('workflows.run.stepIo.lastRun')
@@ -1615,7 +1639,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             });
         });
         return choices;
-    }, [latestRunId, props.debugRun?.runId, props.testRunId, sourceRuns?.recent]);
+    }, [latestRunId, props.debugRun?.runId, props.testRunId, sourceRuns]);
     const selectRun = React.useCallback((runId: string) => {
         setPickedRun({ runId, testRunId });
     }, [testRunId]);
@@ -1679,6 +1703,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             {...(stepIoValueContext === undefined ? {} : { valueContext: stepIoValueContext })}
             runId={stepIoRunId}
             runChoices={runChoices}
+            runContinuation={runContinuation(`${testIDPrefix}-step-io`)}
+            runSelectionIncomplete={repositorySource && (repositoryWindow.status !== 'loaded' || repositoryWindow.hasMore)}
             onSelectRun={selectRun}
             runDefinition={runDefinition}
             runDetail={inspectedRun.detail ?? null}
@@ -1826,6 +1852,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 ...(props.onBlockRemoved === undefined ? {} : { onBlockRemoved: props.onBlockRemoved }),
                 result: canvasResult,
                 runId: stepIoRunId,
+                runContinuation: runContinuation(`${testIDPrefix}-flow`),
                 ...(inspectedRunTitle === undefined ? {} : { runTitle: inspectedRunTitle }),
                 runDefinition,
                 runFrozenChildren: inspectedRun.detail?.acceptedContext?.frozenChildren,

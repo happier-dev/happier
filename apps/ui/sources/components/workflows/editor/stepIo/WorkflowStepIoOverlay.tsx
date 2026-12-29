@@ -164,6 +164,8 @@ export function WorkflowStepIoOverlay(
     /** The Run "Last run" reads: the debugged Run, the latest test run, or the workflow's most recent Run. */
     runId: string | null;
     runChoices: readonly Readonly<{ id: string; title: string; subtitle?: string }>[];
+    runContinuation?: React.ReactNode;
+    runSelectionIncomplete?: boolean;
     onSelectRun: (id: string) => void;
     runDefinition: WorkflowDefinitionV1 | null;
     runDetail?: WorkflowRunGetResultV1 | null;
@@ -301,7 +303,7 @@ export function WorkflowStepIoOverlay(
   );
   // Output's Run and loop-item choice (Lab 3 `2 › Step overlay`): which recorded occurrence Output, pin and Test step
   // read. The selection itself stays this overlay's one occurrence owner; Output only places the controls.
-  const runSelectors = props.runChoices.length > 1 || occurrences.length > 1 ? (
+  const runSelectors = props.runChoices.length > 1 || occurrences.length > 1 || props.runContinuation != null ? (
     <View style={styles.runSelectors}>
       {props.runChoices.length > 1 ? <DropdownMenu
         open={runPickerOpen}
@@ -315,6 +317,7 @@ export function WorkflowStepIoOverlay(
           testID={`${id}-select-run`}
         />}
       /> : null}
+      {props.runContinuation}
       {occurrences.length > 1 ? <WorkflowRunOccurrenceSelector
         invocations={occurrences.map(candidate => candidate.fact)}
         selectedInvocationId={invocationId ?? null}
@@ -350,6 +353,7 @@ export function WorkflowStepIoOverlay(
       pinScope={props.pinScope}
       pins={pins}
       runSelectors={runSelectors}
+      runSelectionIncomplete={props.runSelectionIncomplete}
       testIDPrefix={id}
     />
   );

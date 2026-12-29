@@ -296,6 +296,8 @@ export type WorkflowRunMachineEndCodeV1 = typeof WORKFLOW_RUN_MACHINE_ENDED_V1
 export const WorkflowRunSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   /** Display-only attribution from this occurrence's opened, frozen accepted source. */
   sourceSavedBy: z.optional(ArtifactSavedByV1Schema),
+  /** Repository reference from the authorized list host's opened accepted source. */
+  sourceWorkflow: z.optional(WorkflowRepositoryRefV1Schema),
   startedBy: zMini.optional(zMini.nullable(WorkflowRunStartedByV1Schema)),
   stepProgress: z.optional(z.nullable(WorkflowRunStepProgressV1Schema)),
   stepProgressCurrentness: z.optional(z.nullable(WorkflowRunStepProgressCurrentnessV1Schema)),

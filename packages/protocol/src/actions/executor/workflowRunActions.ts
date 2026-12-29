@@ -4296,7 +4296,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             pageSubjectServerIdPromise ??= Promise.resolve(deps.resolveSubjectServerId?.(args.context.signal)).then(id => id ?? undefined)
           );
           const projectedRows = await withWorkflowRunOwnerKeyOpenerV1(readEncryption, async (openOwnerKey) =>
-            await Promise.all(page.runs.map(async (run) => {
+            await Promise.all(page.runs.map(async ({ sourceWorkflow: _unopenedSourceWorkflow, ...run }) => {
             if (activity && !Object.hasOwn(keyCensusByRunId, run.id)) {
               return { kind: 'passthrough' as const, run };
             }
@@ -4318,6 +4318,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             let where: WorkflowRunSummaryV1['where'] = null;
             let startedBy: WorkflowRunSummaryV1['startedBy'] = null;
             let sourceSavedBy: WorkflowRunSummaryV1['sourceSavedBy'];
+            let sourceWorkflow: WorkflowRunSummaryV1['sourceWorkflow'];
             let stepProgress: WorkflowRunSummaryV1['stepProgress'] = null;
             let resultProvenance: WorkflowProgressEnvelopeV1['resultProvenance'];
             let startWaitReason: WorkflowRunSummaryV1['startWaitReason'] = null;
@@ -4446,6 +4447,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
                 if (underSessionIds !== null) matchesUnder ||= targetSessionIds.some(id => underSessionIds.has(id));
                 startedBy = accepted.startedBy;
                 sourceSavedBy = readWorkflowRunSourceSavedByV1(accepted) ?? undefined;
+                if (accepted.source.kind === 'repo') sourceWorkflow = accepted.source.workflow;
                 const workspaceTarget = accepted.workspaceTarget;
                 where = workspaceTarget ? { machineId: workspaceTarget.project.machineId, directory: workspaceTarget.project.directory,
                   ...(workspaceTarget.sessionPlacement === undefined ? {} : { sessionPlacement: workspaceTarget.sessionPlacement }),
@@ -4481,7 +4483,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
               row: activity ? activityRun : { ...publicRun, origin, where, startedBy, stepProgress, stepProgressCurrentness, startWaitReason, heldStep,
                 ...(run.state === 'skipped' && observedAgentTurns !== undefined ? { observedAgentTurns } : {}),
                 ...(skippedSummary === undefined ? {} : { skippedSummary }),
-                ...(sourceSavedBy ? { sourceSavedBy } : {}) },
+                ...(sourceSavedBy ? { sourceSavedBy } : {}),
+                ...(sourceWorkflow === undefined ? {} : { sourceWorkflow }) },
             };
           }))
           );
