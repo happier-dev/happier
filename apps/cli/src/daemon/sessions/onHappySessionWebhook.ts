@@ -361,7 +361,7 @@ export function createOnHappySessionWebhook(params: Readonly<{
   onTrackedSessionReady?: (tracked: TrackedSession) => Promise<void>;
   onTrackedSessionReported?: (tracked: TrackedSession) => Promise<void> | void;
   /** Private checkout persistence follows accepted canonical startup facts only. */
-  registerAcceptedWorkspace?: (metadata: Metadata, sessionId: string) => Promise<void>;
+  registerAcceptedWorkspace?: ReturnType<typeof import('./registerAcceptedSessionWorkspace').createAcceptedSessionWorkspaceRegistration>;
   onPidPromoted?: (input: Readonly<{
     fromPid: number;
     toPid: number;
@@ -986,8 +986,12 @@ export function createOnHappySessionWebhook(params: Readonly<{
 
     const registerAcceptedCanonicalWorkspace = (): void => {
       if (isPlaceholderSessionId || !registerAcceptedWorkspace) return;
+      const birth = trackedDaemonCanonicalSession?.registrationBirthRead;
+      if (trackedDaemonCanonicalSession && birth?.session.id === sessionId) {
+        delete trackedDaemonCanonicalSession.registrationBirthRead;
+      }
       // Workspace metadata cannot delay or overturn the accepted Session start.
-      void Promise.resolve().then(() => registerAcceptedWorkspace(normalizedMetadata, sessionId)).catch((error: unknown) => {
+      void Promise.resolve().then(() => registerAcceptedWorkspace(normalizedMetadata, sessionId, birth)).catch((error: unknown) => {
         logger.debug('[DAEMON RUN] Accepted Session workspace registration failed', serializeAxiosErrorForLog(error));
       });
     };

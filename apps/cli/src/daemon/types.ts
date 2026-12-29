@@ -152,6 +152,8 @@ export interface TrackedSession {
    * It stays in memory and is returned only to the matching spawn awaiter.
    */
   sessionCreationOutcome?: SessionCreationOutcome;
+  /** Initial Home row for the one workspace registration of a newly created Session. */
+  registrationBirthRead?: import('@/daemon/sessions/registerAcceptedSessionWorkspace').AcceptedSessionWorkspaceBirthRead;
   /** Fresh birth proof for initial requester custody. Kept in memory only. */
   committedLaunchOwnerRead?: import('@/daemon/agentIsolation/agentIsolationAccountCustody').AdmittedSessionOwnerRead;
   /** Selected at fresh Session birth; child requests cannot name a different Workspace. */

@@ -14,6 +14,7 @@ import type { ApiClient } from '@/api/api';
 import { readSessionCreationTerminalSpawnErrorDetail } from '@/api/session/sessionCreationTerminalSpawnErrorDetail';
 import type { SessionCreationOutcome } from '@/api/types';
 import type { SessionBirthProjectPlacement } from '@/workspaces/resolveSessionProjectKey';
+import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
 import { keepSessionStartLimits } from '@/api/session/keepSessionStartLimits';
 import { RestrictedSessionSocketProofSchema, buildRestrictedSessionRuntime, type SessionAttachFilePayload } from '@/agent/runtime/sessionAttachPayload';
@@ -74,6 +75,7 @@ export type CommittedDaemonLaunchSession = Readonly<{
   sessionCreationOutcome?: SessionCreationOutcome;
   machineAccessBindingCommittedFor?: string;
   openedBirthMetadata?: OpenedBirthOwnerMetadata;
+  registrationBirthRow?: RawSessionRecord;
   launchPlacement?: Extract<SessionBirthProjectPlacement, { workspaceId: string }>;
   attachPayload: SessionAttachFilePayload;
   /** The launch continues as an attach to this Session with these options. */
@@ -579,6 +581,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
         },
       } : attach.attachPayload,
       ...(openedBirthMetadata ? { openedBirthMetadata } : {}),
+      ...(committedLaunchTuple && rawSession ? { registrationBirthRow: rawSession } : {}),
       options: {
         ...optionsWithoutIdentity,
         existingSessionId: sessionId,

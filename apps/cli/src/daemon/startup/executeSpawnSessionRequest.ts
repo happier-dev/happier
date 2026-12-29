@@ -2577,6 +2577,12 @@ export async function executeSpawnSessionRequest(
                             { token: params.credentials.token, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
                                 sessionId: committedLaunchSession.sessionId },
                         );
+                        const registrationRow = committedLaunchSession.registrationBirthRow;
+                        if (!protectedRuntime && !scopedSession && !readRestrictedMachineCredentialScope(params.credentials.token)
+                            && registrationRow && registrationRow.projectKey == null && !registrationRow.projectKeyNone
+                            && trackedSession.committedLaunchOwnerRead) {
+                            trackedSession.registrationBirthRead = { ...trackedSession.committedLaunchOwnerRead, session: registrationRow };
+                        }
                     }
                     if (launchExistingSessionId && launchSessionAttachPayload && (scopedSessionRequester?.start
                         || protectedRuntime?.bootstrap.accountEncryptionMode === 'plain' || trackedSession.committedLaunchOwnerRead)) {
