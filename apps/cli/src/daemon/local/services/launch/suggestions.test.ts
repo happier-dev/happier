@@ -434,7 +434,7 @@ describe('buildLocalServiceLauncherSnapshot', () => {
         expect(ipv6.targets[0]?.actions).toEqual(['register_preview']);
     });
 
-    it('does not mint an open target for a non-loopback (LAN) listening entry', () => {
+    it('does not offer preview registration for a non-loopback (LAN) listening entry', () => {
         const snapshot = buildLocalServiceLauncherSnapshot({
             machineId: 'machine-a',
             updatedAt: 3_000,
@@ -446,9 +446,8 @@ describe('buildLocalServiceLauncherSnapshot', () => {
             })],
             previewResources: [],
         });
-        const target = snapshot.targets[0];
-        expect(target?.actions).toEqual(['register_preview']);
-        expect(target).not.toHaveProperty('browserTarget');
+        expect(snapshot.targets[0]).toMatchObject({ id: 'inventory:inventory-lan', state: 'available', actions: [] });
+        expect(snapshot.targets[0]).not.toHaveProperty('browserTarget');
     });
 
 

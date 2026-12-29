@@ -26,7 +26,7 @@ import {
 } from './registry';
 import type { LocalServiceInventoryRegistry } from '../inventory/registry';
 import type { NormalizedLocalServiceInventoryEntry } from '../inventory/scanner';
-import { buildLocalServiceEndpointUrl, type LocalServiceEndpointEnricher } from '../inventory/endpoint';
+import { buildLocalServiceEndpointUrl, resolveLocalServicePreviewDialHost, type LocalServiceEndpointEnricher } from '../inventory/endpoint';
 import { localServicePreviewDirectBindingV1 } from '@happier-dev/protocol/local/services/preview/v1';
 import type { LocalServicePreviewDirectBindingV1 } from '@happier-dev/protocol/local/services/preview/v1';
 import { startLocalServicePreviewNativeAdapter } from './nativeAdapter';
@@ -84,7 +84,6 @@ function buildInventoryPreviewInput(input: Readonly<{
     sessionId: string | undefined;
     initialPath: DaemonLocalServicePreviewOpenOrCreateRequestV1['initialPath'];
 }>): RegisterLocalServicePreviewInput | null {
-    if (input.entry.address.kind !== 'loopback' && input.entry.address.kind !== 'wildcard') return null;
     const endpoint = input.entry.endpoint;
     if (!endpoint || (endpoint.scheme !== 'http' && endpoint.scheme !== 'https')) return null;
     const host = endpoint.host;
@@ -387,10 +386,8 @@ export function createLocalServicePreviewRoutes(input: Readonly<{
                 const resolvedEntry = endpoint ? { ...latest, endpoint } : latest;
                 entry = resolvedEntry;
             }
-            if (
-                (entry.address.kind === 'loopback' || entry.address.kind === 'wildcard')
-                && (!entry.endpoint || !buildLocalServiceEndpointUrl(entry.endpoint))
-            ) {
+            if (!resolveLocalServicePreviewDialHost(entry)) return { ok: false, reasonCode: 'non_loopback_target' };
+            if (!entry.endpoint || !buildLocalServiceEndpointUrl(entry.endpoint)) {
                 return { ok: false, reasonCode: entry.endpoint?.reasonCode ?? 'endpoint_scheme_unknown' };
             }
             const existing = selectLocalServicePreviewForInventoryEntry(
@@ -408,9 +405,7 @@ export function createLocalServicePreviewRoutes(input: Readonly<{
                 sessionId: request.sessionId,
                 initialPath: request.initialPath,
             });
-            if (!previewInput) {
-                return { ok: false, reasonCode: 'non_loopback_target' };
-            }
+            if (!previewInput) return { ok: false, reasonCode: 'endpoint_scheme_unknown' };
             if (!admission.accountId) return { ok: false, reasonCode: 'preview_account_unavailable' };
             const status = input.registry.previewsById.has(previewInput.previewId) ? 'existing' : 'created';
             const registeredEntry = entry;

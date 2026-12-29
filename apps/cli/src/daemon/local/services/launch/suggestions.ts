@@ -10,6 +10,7 @@ import { isLocalServiceInventoryTargetV1 } from '@happier-dev/protocol/local/ser
 import { PACKAGE_RUN_TARGET_LAUNCHER_ID_PREFIX, type LocalServiceLauncherRunTarget } from './runTargets';
 import type { NormalizedLocalServiceInventoryEntry } from '../inventory/scanner';
 import { isWorkspacePathWithin } from '../inventory/provenance';
+import { resolveLocalServicePreviewDialHost } from '../inventory/endpoint';
 import { resolveLocalServiceActionEligibility } from '../actions/policy';
 import { buildLocalServicePreviewBrowserTarget, selectLocalServicePreviewForInventoryEntry } from '../preview/registry';
 
@@ -213,9 +214,9 @@ function targetFromInventoryEntry(
     // Every viewer resolves the resource through the same private-preview access owner.
     const browserTarget = preview ? preview.browserTarget ?? buildLocalServicePreviewBrowserTarget(preview) : undefined;
 
-    const actions: LocalServiceLaunchTargetActionV1[] = preview
-        ? ['open_preview', 'register_preview']
-        : ['register_preview'];
+    const actions: LocalServiceLaunchTargetActionV1[] = [];
+    if (preview) actions.push('open_preview');
+    if (resolveLocalServicePreviewDialHost(entry)) actions.push('register_preview');
     if (resolveLocalServiceActionEligibility({
         action: 'terminate_detected',
         target: { kind: 'inventory_entry', entry },

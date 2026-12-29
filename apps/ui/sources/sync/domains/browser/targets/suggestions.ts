@@ -276,7 +276,7 @@ export function selectRunningServiceForEndedPreview(
 
 /**
  * The running Service a typed localhost address names. Preview registration is an Open effect,
- * so a declared Service can be selected before it has a Browser target.
+ * so a Service can be selected before it has a Browser target.
  */
 export function selectLaunchpadServiceRowForAddress(
     rows: readonly BrowserLaunchpadRow[],
@@ -284,10 +284,15 @@ export function selectLaunchpadServiceRowForAddress(
 ): BrowserLaunchpadRow | null {
     const port = readBrowserLoopbackAddressPort(url);
     if (!port) return null;
-    return rows.find((row) => row.section === 'running' && row.disabledReason === null
-        && (row.serviceRow?.primaryAction?.kind === 'open' || row.target?.kind === 'localServicePreview')
-        && readBrowserLoopbackAddressPort(row.serviceRow?.target.endpointUrl
-            ?? (row.target?.kind === 'localServicePreview' ? row.target.display?.addressLabel : undefined)) === port) ?? null;
+    return rows.find((row) => {
+        if (row.section !== 'running' || row.disabledReason !== null) return false;
+        const service = row.serviceRow;
+        const preview = row.target?.kind === 'localServicePreview' ? row.target : undefined;
+        if (service?.primaryAction?.kind !== 'open' && !preview) return false;
+        const address = service?.target.endpointUrl ?? preview?.display?.addressLabel
+            ?? (service?.target.source === 'inventory_entry' ? service.target.subtitle : undefined);
+        return readBrowserLoopbackAddressPort(address) === port;
+    }) ?? null;
 }
 
 /** Same identity match for current Services facts, including a failed replacement occurrence. */
