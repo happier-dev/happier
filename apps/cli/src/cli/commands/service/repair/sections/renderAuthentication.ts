@@ -72,7 +72,7 @@ function renderProfileBlock(p: AuthProfileSnapshot, invoker: string): string[] {
   const g = glyphForStatus(status);
   const marker = p.isActive ? ' (active)' : '';
   const nameDisplay = p.isActive ? severity.action(p.serverName + marker) : p.serverName;
-  const statusWord = statusWordFor(status);
+  const statusWord = status === 'not-registered' ? 'machine not registered' : describeStoredSignIn(p.credentialState);
   const statusRendered = status === 'signed-in'
     ? severity.success(statusWord)
     : severity.info(statusWord);
@@ -102,14 +102,14 @@ function glyphForStatus(status: ProfileStatus): string {
   return glyph.info();
 }
 
-function statusWordFor(status: ProfileStatus): string {
-  switch (status) {
-    case 'signed-in': return 'signed in';
-    case 'expired': return 'session expired';
-    case 'not-registered': return 'machine not registered';
-    case 'not-signed-in': return 'no stored sign-in';
-    case 'unreachable': return 'stored sign-in · server unreachable';
+export function describeStoredSignIn(credentialState: AuthProfileSnapshot['credentialState'] | undefined): string {
+  switch (credentialState) {
+    case 'valid': return 'signed in';
+    case 'invalid': return 'session expired';
+    case 'missing': return 'no stored sign-in';
+    case 'unknown': return 'stored sign-in · server unreachable';
     case 'stored-unverified': return 'stored sign-in · not checked';
+    case undefined: return 'sign-in status unavailable';
   }
 }
 

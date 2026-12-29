@@ -8,7 +8,7 @@
 import chalk from 'chalk'
 import { banner, createStepPrinter, sectionTitle } from '@happier-dev/cli-common/output'
 import { configuration } from '@/configuration'
-import { readSettings, readStoredCredentials } from '@/persistence'
+import { readSettings } from '@/persistence'
 import { inspectDaemonRunningStateAndCleanupStaleState } from '@/daemon/controlClient'
 import { readDaemonProcessesForDoctor } from '@/daemon/doctor'
 import { readDaemonState } from '@/persistence'
@@ -37,6 +37,7 @@ import {
     redactSettingsForDisplay,
 } from '@/ui/doctorRedaction'
 import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
+import { describeStoredSignIn } from '@/cli/commands/service/repair/sections/renderAuthentication';
 
 export { redactDaemonStateForDisplay } from '@/ui/doctorRedaction'
 export { getEnvironmentInfo } from './getEnvironmentInfo'
@@ -101,8 +102,8 @@ export async function runDoctorCommand(filter?: 'all' | 'daemon'): Promise<void>
     console.log(`\n${banner(filter === 'daemon' ? 'Happier daemon' : 'Happier CLI doctor')}\n`);
 
     // For 'all' filter, show everything. For 'daemon', only show daemon-related info
+    let snapshot: DoctorSnapshot | null = null;
     if (filter === 'all') {
-        let snapshot: DoctorSnapshot | null = null;
         try {
             snapshot = await createStepPrinter().run('Inspecting this computer', buildDoctorSnapshot, () => 'Inspected this computer');
         } catch {
@@ -191,18 +192,11 @@ export async function runDoctorCommand(filter?: 'all' | 'daemon'): Promise<void>
 
         // Authentication status
         console.log(chalk.bold('\n🔐 Authentication'));
-        try {
-            const credentials = await readStoredCredentials();
-            if (credentials) {
-                console.log(chalk.green('✓ Authenticated (credentials found)'));
-                if (snapshot?.accountId) {
-                    console.log(`  Account: ${chalk.green(snapshot.accountId)}`);
-                }
-            } else {
-                console.log(chalk.yellow('⚠️  Not authenticated (no credentials)'));
-            }
-        } catch (error) {
-            console.log(chalk.red('❌ Error reading credentials'));
+        const auth = snapshot?.daemonStatus?.auth;
+        const signIn = describeStoredSignIn(auth?.credentialState);
+        console.log(auth?.authenticated ? chalk.green(signIn) : chalk.yellow(signIn));
+        if (snapshot?.accountId) {
+            console.log(`  Account: ${chalk.green(snapshot.accountId)}`);
         }
 
         if (snapshot) {
@@ -224,11 +218,12 @@ export async function runDoctorCommand(filter?: 'all' | 'daemon'): Promise<void>
             console.log(chalk.green('✓ Daemon is running'));
             // Name which relay and account this daemon serves, so a "connected but no machine"
             // state on another Home or account is explained by this one line.
-            const readiness = await resolveActiveServerAuthReadiness().catch(() => null)
+            const auth = snapshot?.daemonStatus?.auth;
+            const readiness = snapshot ? null : await resolveActiveServerAuthReadiness().catch(() => null);
             console.log(`  Configured Home: ${formatRelayAccountIdentity({
                 serverUrl: configuration.publicServerUrl || configuration.serverUrl,
-                accountLabel: readiness?.accountLabel ?? null,
-                accountId: readiness?.credentials?.token ? readAccountIdFromToken(readiness.credentials.token) : null,
+                accountLabel: auth?.accountLabel ?? readiness?.accountLabel ?? null,
+                accountId: auth?.accountId ?? (readiness?.credentials?.token ? readAccountIdFromToken(readiness.credentials.token) : null),
             })}`);
             console.log(`  PID: ${state.pid}`);
             console.log(`  Started: ${new Date(state.startedAt).toLocaleString()}`);
