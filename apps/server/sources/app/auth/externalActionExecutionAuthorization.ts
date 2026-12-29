@@ -87,7 +87,7 @@ import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PRIVATE_LABEL_SEAL_RECIPIENT_CENSU
 import { readAdmittedManagedCreationChildInTx, hasAdmittedManagedCreationRootInTx, readSelectedManagedCreationChildAdmission, readExternalActionManagedAcquireAdmission, type ManagedCreationChildAdmission } from './externalActionManagedAdmission';
 import { readTeamCredentialActionHttpPurposeV1 } from '@happier-dev/protocol/teams/credentials/actionHttpPurposeV1';
 import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1, ProviderBrokerQuotaOpenRequestV4Schema, type ProviderBrokerQuotaOpenRequestV4 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
-import { TeamCredentialDirectMaterialOpenRequestV1Schema, TeamCredentialDirectMaterialRouteParamsV1Schema } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
+import { teamCredentialDirectMaterialPathV1, TeamCredentialDirectMaterialOpenRequestV1Schema, TeamCredentialDirectMaterialRouteParamsV1Schema } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { isSessionStopChildEffectV1, isSessionStopPhaseRootV1 } from '@happier-dev/protocol/actions/sessionFolders';
 import { ExternalActionManagedControlAdmissionV1Schema, isExternalActionRequestVersionAllowedForAccountModeV1,
     projectExternalActionDeploymentMetadataPublicInputV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -192,7 +192,7 @@ import { ACTION_POLICY_GET_ACTION_ID } from '@happier-dev/protocol/actions/actio
 import { SETTINGS_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
 import { getActionSpec, resolveActionExecutionPlacementForInput, isPluginProvenanceOnlyActionId, isSessionTargetPreparationAction, isScmDiffSummaryRunAction, PublicActionIdSchema, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { ActionIdSchema, SESSION_OPEN_ACTION_ID_V1, SESSION_ORGANIZATION_PIN_SET_ACTION_ID_V1,
+import { ActionIdSchema, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_ORGANIZATION_PIN_SET_ACTION_ID_V1,
     isMachineDeploymentEnvironmentAccessActionIdV1, SESSION_MESSAGE_SEND_ACTION_ID_V1, isReviewApplySessionMessageEffectV1,
     SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1, getManagedBoundSetupReportActionIdsV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { MachineAccessActionIdSchema } from '@happier-dev/protocol/actions';
@@ -6793,13 +6793,9 @@ function isSessionStateFieldActionHttpPurpose(verified: VerifiedSignedChildReque
     const writer = ownWriter || verified.signedChildPurpose.sibling.memoryAttachment;
     const composerOptionsReader = isTargetRestrictedTokenBinding(verified.binding)
         && verified.binding.actionId === ACTION_OPTIONS_RESOLVE_ACTION_ID_V1 && verified.effectActionId === verified.binding.actionId;
-    if ((!writer && !composerOptionsReader) || verified.target.kind !== 'session') return false;
-    const sessionPath = `/v2/sessions/${encodeURIComponent(verified.target.sessionId)}`;
-    if (proof.method.toUpperCase() === 'GET' && proof.body === undefined) {
-        return isAccountEncryptionCurrentnessHttpRead(proof)
-            || proof.path === sessionPath || proof.path === `${sessionPath}?accessProjectionVersion=1`;
-    }
-    if (ownWriter && verified.binding.sessionDirectTeamModelNeedsGrant && proof.method.toUpperCase() === 'POST') {
+    if (verified.target.kind !== 'session') return false;
+    if (verified.binding.actionId === SESSION_MODEL_SET_ACTION_ID_V1 && verified.effectActionId === verified.binding.actionId
+        && verified.binding.sessionDirectTeamModelNeedsGrant && proof.method.toUpperCase() === 'POST') {
         const { sessionId } = verified.target;
         if (proof.path === `/v1/sessions/${encodeURIComponent(sessionId)}/machine-secret-grants`) {
             const grant = SessionSecretGrantRequestV1Schema.safeParse(proof.body);
@@ -6809,10 +6805,16 @@ function isSessionStateFieldActionHttpPurpose(verified: VerifiedSignedChildReque
                     || (grant.data.operation === 'set' && grant.data.modelChange !== undefined));
         }
         const model = verified.binding.sessionDirectTeamModel;
-        if (model && proof.path === `/v2/teams/${encodeURIComponent(model.teamId)}/credential-resources/${encodeURIComponent(model.resourceId)}/direct-material`) {
+        if (model && proof.path === teamCredentialDirectMaterialPathV1(model)) {
             const material = TeamCredentialDirectMaterialOpenRequestV1Schema.safeParse(proof.body);
             return material.success && material.data.consumer.kind === 'session' && material.data.consumer.sessionId === sessionId;
         }
+    }
+    if (!writer && !composerOptionsReader) return false;
+    const sessionPath = `/v2/sessions/${encodeURIComponent(verified.target.sessionId)}`;
+    if (proof.method.toUpperCase() === 'GET' && proof.body === undefined) {
+        return isAccountEncryptionCurrentnessHttpRead(proof)
+            || proof.path === sessionPath || proof.path === `${sessionPath}?accessProjectionVersion=1`;
     }
     return writer && proof.method.toUpperCase() === 'PATCH' && proof.path === sessionPath
         && SessionMetadataTuplePatchV1Schema.safeParse(proof.body).success;

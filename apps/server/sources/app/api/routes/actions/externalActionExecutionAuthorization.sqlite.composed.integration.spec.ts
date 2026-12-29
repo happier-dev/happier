@@ -6086,16 +6086,17 @@ describe("external Action execution authorization", () => {
         });
 
         it.each([
-            { scenario: 'move publishes the initial grant', switchModel: false },
-            { scenario: 'a signed model change prepares the new grant without moving the binding', switchModel: true },
-        ])('opens the member’s direct Team model key when $scenario', async ({ switchModel }) => {
+            { scenario: 'move publishes the initial grant', switchModel: false, accountOwnedNext: false },
+            { scenario: 'a signed model change prepares the new grant without moving the binding', switchModel: true, accountOwnedNext: false },
+            { scenario: 'a signed model change selects an Account-owned share', switchModel: true, accountOwnedNext: true },
+        ])('opens the member’s direct model key when $scenario', async ({ switchModel, accountOwnedNext }) => {
             const { registerTeamCredentialResourceRoutes } = await import('@/app/teams/credentials/registerTeamCredentialResourceRoutes');
             const { readTeamCredentialRecipientBindingsInTx } = await import('@/app/teams/credentials/recipientMaterialCurrentness');
             const { storedPlainPrivateLabel } = await import('@/testkit/privateLabelFixture');
             const { ProviderConnectionIdSchema } = await import('@happier-dev/protocol/providers/ids');
             const { loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
             const { computeTeamCredentialSourceMemberKeyV1, createTeamCredentialDirectMaterialOtherV1,
-                materializeTeamCredentialDirectMaterialV1, TeamCredentialDirectMaterialMineResponseV1Schema } = await import('@happier-dev/protocol/teams/credentials/directMaterialV1');
+                materializeTeamCredentialDirectMaterialV1, teamCredentialDirectMaterialPathV1, TeamCredentialDirectMaterialMineResponseV1Schema } = await import('@happier-dev/protocol/teams/credentials/directMaterialV1');
             const { publishRestrictedSpawnSessionV1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1');
             const { sealSessionDataKeyBundleV0 } = await import('@happier-dev/protocol');
             const { sealSessionOwnerMetadataEnvelopeV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
@@ -6113,12 +6114,15 @@ describe("external Action execution authorization", () => {
                     connectionId: ProviderConnectionIdSchema.parse('move-provider'), credentialSlotId: 'apiKey' };
                 const sourceMemberKey = computeTeamCredentialSourceMemberKeyV1(sourceMember);
                 const sourceVersion = 'move-provider-v1';
-                const shareProvider = (label: string) => db.teamCredentialResource.create({ data: { teamId: team.id, custodianAccountId: custodian.id,
+                const shareProvider = (label: string, teamId: string | null = team.id) => db.teamCredentialResource.create({ data: { teamId, custodianAccountId: custodian.id,
                     displayName: storedPlainPrivateLabel(label), disclosureCeiling: 'direct_allowed', sessionUsePolicy: 'personal_allowed',
                     sourceBindingJson: JSON.stringify({ ...sourceMember, v: 1, kind: 'provider_connection',
                         connectionSecurityFingerprint: `connection-security:v1:${'a'.repeat(43)}` }),
                     directSourceVersionsJson: JSON.stringify({ [sourceMemberKey]: sourceVersion }),
-                    memberGrants: { create: { teamMembershipId: team.memberships[0]!.id, deliveryMode: 'direct' } } } });
+                    ...(teamId === null
+                        ? { accountGrants: { create: { accountId: requester.accountId, deliveryMode: 'direct' } } }
+                        : { memberGrants: { create: { teamMembershipId: team.memberships[0]!.id, deliveryMode: 'direct' } } }),
+                } });
                 const resource = await shareProvider('Shared Provider A');
                 const member = await db.account.findUniqueOrThrow({ where: { id: requester.accountId } });
                 const recipient = (await inTx(tx => readTeamCredentialRecipientBindingsInTx(tx, [member]))).get(member.id)?.write;
@@ -6127,7 +6131,7 @@ describe("external Action execution authorization", () => {
                 const key = 'fixture-provider-key';
                 const publishMemberMaterial = async (resource: Awaited<ReturnType<typeof shareProvider>>, key: string) => {
                     const stored = createTeamCredentialDirectMaterialOtherV1({ recipientPublicKey: requester.currentRecipient.publicKey, kem, randomBytes,
-                        payload: { v: 1, domain: 'happier.team-credential-direct-material', homeServerIdentityId: homeId, teamId: team.id,
+                        payload: { v: 1, domain: 'happier.team-credential-direct-material', homeServerIdentityId: homeId, teamId: resource.teamId,
                             resourceId: resource.id, resourceRevision: resource.revision, recipientAccountId: member.id, sourceMember, sourceVersion,
                             material: { kind: 'provider_api_key', value: key, runtimeBinding: {
                                 provider: { identity: { pluginId: 'happier.provider.openai', localId: 'openai' }, definitionRevision: 1 },
@@ -6181,9 +6185,9 @@ describe("external Action execution authorization", () => {
                 expect(await db.machineSecretGrant.count({ where: { sessionId, ...there, teamCredentialResourceId: resource.id } })).toBe(1);
                 if (!switchModel) return;
 
-                const next = await shareProvider('Shared Provider B');
+                const next = await shareProvider('Shared Provider B', accountOwnedNext ? null : team.id);
                 await publishMemberMaterial(next, 'replacement-provider-fixture');
-                const selection = { kind: 'team_credential_provider_model' as const, teamId: team.id, resourceId: next.id, expectedResourceRevision: next.revision,
+                const selection = { kind: 'team_credential_provider_model' as const, teamId: next.teamId, resourceId: next.id, expectedResourceRevision: next.revision,
                     deliveryMode: 'direct' as const, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'fixture-model-b' };
                 const actionId = 'session.model.set';
                 const target = { kind: 'session' as const, sessionId };
@@ -6200,7 +6204,8 @@ describe("external Action execution authorization", () => {
                 // Keep authorization tokens and installation key material out of failed assertions.
                 expect(signed.statusCode).toBe(200);
                 const change = ExternalActionExecutionAuthorizationV1Schema.parse(signed.json());
-                expect(change.binding).toMatchObject({ actionId, target, ...there });
+                expect(change.binding).toMatchObject({ actionId, target, ...there, sessionDirectTeamModelNeedsGrant: true });
+                authorizationRequests.set(change.token, { target, installationId: there.installationId, requestId: change.binding.requestId });
 
                 const { RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER } = await import('@happier-dev/protocol/deployments/machineSessionSecretGrantV1');
                 const { kind: _kind, agentTargetKey, modelId, ...route } = selection;
@@ -6221,7 +6226,7 @@ describe("external Action execution authorization", () => {
                 expect(await readHome()).toEqual(before);
                 expect(prepared.statusCode, String(prepared.json().reason ?? prepared.json().error ?? '')).toBe(200);
 
-                const materialUrl = `/v2/teams/${team.id}/credential-resources/${next.id}/direct-material`;
+                const materialUrl = teamCredentialDirectMaterialPathV1(selection);
                 const materialBody = { resourceId: next.id, slot, sourceMemberKey, consumer: { kind: 'session' as const, sessionId } };
                 const ordinary = await app.inject({ method: 'POST', url: materialUrl, payload: materialBody,
                     headers: { authorization: `Bearer ${bearer}` } });
@@ -6233,8 +6238,11 @@ describe("external Action execution authorization", () => {
                         teamCredentialBindings: [{ v: 1, slot, ...route, providerModelSelection: { agentTargetKey, modelId } }] } });
                 expect(anotherInstallation.statusCode).toBe(400);
                 expect(anotherInstallation.json()).toMatchObject({ ok: false, error: 'grant_invalid' });
-                const prospective = await app.inject({ method: 'POST', url: materialUrl, payload: materialBody, headers: preparedHeaders });
-                expect(prospective.statusCode).toBe(200);
+                const prospective = await app.inject({ method: 'POST', url: materialUrl, payload: materialBody,
+                    headers: { [RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER]: change.token,
+                        ...machineHeaders({ authorizationToken: change.token, effectActionId: actionId, method: 'POST',
+                            path: materialUrl, body: materialBody, privateKey: move.fixture.keyPair.secretKey }) } });
+                expect(prospective.statusCode, prospective.statusCode === 200 ? undefined : JSON.stringify(prospective.json().authorizationRefusal)).toBe(200);
                 const opened = TeamCredentialDirectMaterialMineResponseV1Schema.parse(prospective.json());
                 expect(opened.status).toBe('ready');
                 if (opened.status !== 'ready') throw new Error('Expected the admitted B material');
@@ -6250,7 +6258,8 @@ describe("external Action execution authorization", () => {
                     teamCredentialBindings, randomBytes, assertCurrent: () => {},
                     request: async (url, body, headers) => {
                         const reply = await app.inject({ method: 'POST', url, payload: body,
-                            headers: { authorization: `Bearer ${bearer}`, ...currentAccountStoredContentCompatibilityHeaders, ...headers } });
+                            headers: { ...headers, ...machineHeaders({ authorizationToken: change.token, effectActionId: actionId,
+                                method: 'POST', path: url, body, privateKey: move.fixture.keyPair.secretKey }) } });
                         return { status: reply.statusCode, body: reply.json() };
                     },
                     open: async headers => {
@@ -6278,7 +6287,11 @@ describe("external Action execution authorization", () => {
                     bindings: [{ resourceId: next.id }],
                     grants: [{ teamCredentialResourceId: next.id }],
                 });
-                await db.teamCredentialMemberGrant.deleteMany({ where: { resourceId: next.id, teamMembershipId: team.memberships[0]!.id } });
+                if (accountOwnedNext) {
+                    await db.teamCredentialAccountGrant.deleteMany({ where: { resourceId: next.id, accountId: member.id } });
+                } else {
+                    await db.teamCredentialMemberGrant.deleteMany({ where: { resourceId: next.id, teamMembershipId: team.memberships[0]!.id } });
+                }
                 const afterWithdrawal = await move.readGrants(sessionId, authorization);
                 expect(afterWithdrawal.statusCode).toBe(200);
                 const { SessionSecretGrantResultV1Schema } = await import('@happier-dev/protocol/deployments/machineSessionSecretGrantV1');
@@ -6286,7 +6299,7 @@ describe("external Action execution authorization", () => {
                 if (!withdrawn.ok) throw new Error(withdrawn.error);
                 expect(withdrawn.grants.map(({ credential }) => credential.kind)).not.toContain('teamCredential');
                 expect(withdrawn.withheld).toEqual([expect.objectContaining({ reason: 'access_removed', subject: expect.objectContaining({
-                    credential: { kind: 'teamCredential', teamId: team.id, resourceId: next.id, resourceRevision: next.revision },
+                    credential: { kind: 'teamCredential', teamId: next.teamId, resourceId: next.id, resourceRevision: next.revision },
                 }) })]);
             } finally { await app.close(); }
         });
