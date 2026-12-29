@@ -14,6 +14,7 @@ import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readStoredCredentialsForServerId } from '@/persistence';
 import { getActiveServerProfile, getServerProfile, type ServerProfile } from '@/server/serverProfiles';
 import { runWithServerProfileSelection } from '@/server/serverSelection';
+import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
 import { createAccountServiceTransportFetch, fetchWithConfiguredHomeTransport, prepareConfiguredManagedCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
 
 import {
@@ -280,7 +281,7 @@ export async function linkCliHomeToAccountService(input: Readonly<{
   if (result.kind === 'linked') return result;
   if (result.kind === 'cancelled') return { kind: 'cancelled' };
   if (result.kind === 'unavailable') return { kind: 'unavailable', reason: result.reason };
-  if (result.error instanceof CredentialRequestRedirectError) throw result.error;
+  if (result.error instanceof CredentialRequestRedirectError || result.error instanceof HomeClientCertificateUnavailableError) throw result.error;
   if (result.error instanceof CliAccountModeDowngradeUnverifiedError) {
     return { kind: 'failed', refusal: result.error };
   }

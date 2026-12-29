@@ -30,7 +30,7 @@ import {
 } from '@happier-dev/cli-common/authentication/authMethodCatalog';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal, type HomeTargetInput } from '@happier-dev/cli-common/homeTarget';
 import { normalizeAccountServiceEndpoint } from '@happier-dev/protocol/auth/accountServiceEndpoint';
-import { readHomeHttpsOrigin } from '@/server/homeClientCertificateFiles';
+import { HomeClientCertificateUnavailableError, readHomeHttpsOrigin } from '@/server/homeClientCertificateFiles';
 import { createAccountServiceTransportFetch, fetchWithConfiguredHomeTransport, prepareConfiguredManagedCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { resolveHappyHomeDirFromEnvironment } from '@happier-dev/cli-common/agents';
 import { createStepPrinter } from '@happier-dev/cli-common/output';
@@ -213,7 +213,7 @@ async function validateStoredAccountServiceCredential(input: Readonly<{
     if (response.status === 401 || response.status === 403) return { kind: 'rejected' };
     return { kind: 'account_service_unavailable' };
   } catch (error) {
-    if (error instanceof CredentialRequestRedirectError) throw error;
+    if (error instanceof CredentialRequestRedirectError || error instanceof HomeClientCertificateUnavailableError) throw error;
     return input.signal?.aborted
       ? { kind: 'cancelled' }
       : { kind: 'account_service_unavailable' };
@@ -787,7 +787,8 @@ export async function runCliAccountServiceSetupEntry(
     if (auth.kind !== 'authenticated') {
       if (auth.kind === 'timed_out') return { kind: 'timed_out' };
       if (auth.kind === 'cancelled') return { kind: 'cancelled' };
-      if (auth.error instanceof CredentialRequestRedirectError || auth.error instanceof CliAccountModeDowngradeUnverifiedError) throw auth.error;
+      if (auth.error instanceof CredentialRequestRedirectError || auth.error instanceof HomeClientCertificateUnavailableError
+        || auth.error instanceof CliAccountModeDowngradeUnverifiedError) throw auth.error;
       const outcome = typeof auth.error === 'object' && auth.error !== null && 'outcome' in auth.error
         ? (auth.error as { outcome?: unknown }).outcome
         : null;
@@ -1356,7 +1357,8 @@ export async function runCliAccountServiceSetupEntry(
           enrollmentAdapters,
         }));
       } catch (error) {
-        if (error instanceof CredentialRequestRedirectError || error instanceof CliAccountModeDowngradeUnverifiedError) throw error;
+        if (error instanceof CredentialRequestRedirectError || error instanceof HomeClientCertificateUnavailableError
+          || error instanceof CliAccountModeDowngradeUnverifiedError) throw error;
         return { kind: 'account_service_unavailable' };
       }
     },

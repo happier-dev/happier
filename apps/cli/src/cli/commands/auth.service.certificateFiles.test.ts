@@ -1,0 +1,328 @@
+import { once } from 'node:events';
+import { copyFile, readFile, unlink } from 'node:fs/promises';
+import { createServer } from 'node:https';
+import type { AddressInfo } from 'node:net';
+import { join } from 'node:path';
+import { getCACertificates, setDefaultCACertificates, type TLSSocket } from 'node:tls';
+import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
+import {
+  AccountDirectoryHomePutRequestV1Schema,
+  AccountDirectoryLinkPutRequestV1Schema,
+  buildAccountDirectoryHomeHttpPathV1,
+  buildAccountDirectoryLinkHttpPathV1,
+} from '@happier-dev/protocol/auth/accountDirectory';
+import { ACCOUNT_DIRECTORY_PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import { ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1, ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
+import { resolveInstalledOrganizationPolicy } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { expect, it, vi } from 'vitest';
+
+import { createCliAccountServiceSessionOwner } from '@/auth/accountService/cliAccountServiceSession';
+import { linkCliHomeToAccountService } from '@/auth/accountService/linkCliHomeToAccountService';
+import { configuration, reloadConfiguration } from '@/configuration';
+import { writeStoredCredentialsForServerId } from '@/persistence';
+import { addServerProfile, adoptServerProfileHomeConnectionDescriptor } from '@/server/serverProfiles';
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { withTempDir } from '@/testkit/fs/tempDir';
+import { HOME_CARRIER_ADMISSION_HEADER, openHomeCarrierAdmission } from '@/utils/proxy/homeCarrierAdmission';
+import { createAccountServiceTransportFetch, fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { createEphemeralTlsServerFixture } from '../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
+import { handleAuthServiceCommand } from './auth/service';
+
+const serverIdentityId = 'srv_directory_certificate';
+const homeServerIdentityId = 'srv_linked_certificate_home';
+const advertisedMethods = { keyLoginAvailable: false, oauthProviderIds: [], preferredProvisionProviderId: null };
+const homeLinkPath = buildAccountDirectoryLinkHttpPathV1(serverIdentityId);
+const directoryHomePath = buildAccountDirectoryHomeHttpPathV1(homeServerIdentityId);
+const access = `fixture.${Buffer.from(JSON.stringify({ sub: 'account-fixture', exp: 1 })).toString('base64url')}.fixture`;
+
+async function withCertificateGateway(
+  options: { action?: 'login' | 'provision'; failure?: 'missing' | 'expired' | 'unreadable' | 'untrusted'; removeAfter?: string; resetBootstrap?: boolean; admitHomeRequest?: (header: string | string[] | undefined) => boolean },
+  run: (input: { origin: string; homeDir: string; otherOrigin: string; otherRequests: boolean[]; homeLinks: unknown[]; calls: { path: string; body: unknown }[]; tlsFailures: () => number }) => Promise<void>,
+) {
+  const [server, client, unrelatedClient] = await Promise.all([
+    createEphemeralTlsServerFixture(),
+    createEphemeralTlsServerFixture({ usage: 'client' }),
+    createEphemeralTlsServerFixture({ usage: 'client' }),
+  ]);
+  const [cert, key, serverCA, clientCA] = await Promise.all([
+    readFile(server.leafCertificatePath), readFile(server.privateKeyPath), readFile(server.caCertificatePath, 'utf8'),
+    readFile((options.failure === 'untrusted' ? unrelatedClient : client).caCertificatePath),
+  ]);
+  const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
+    'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL', 'NO_PROXY', 'no_proxy']);
+  const trust = getCACertificates('default');
+  const exitCode = process.exitCode;
+  const calls: { path: string; body: unknown }[] = [];
+  let failures = 0;
+  let origin = '';
+  let otherOrigin = '';
+  let savedKeyPath = '';
+  const otherRequests: boolean[] = [];
+  const homeLinks: unknown[] = [];
+  const other = createServer({ cert, key, ca: clientCA, requestCert: true, rejectUnauthorized: false }, async (request, response) => {
+    otherRequests.push(Object.keys((request.socket as TLSSocket).getPeerCertificate()).length > 0);
+    const json = (payload: unknown) => response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(payload));
+    if (request.url === '/to-service') return response.writeHead(302, { location: `${origin}/probe` }).end();
+    if (request.url === '/carrier') {
+      return response.writeHead(options.admitHomeRequest?.(request.headers[HOME_CARRIER_ADMISSION_HEADER]) ? 204 : 403).end();
+    }
+    if (request.url === '/v1/features') {
+      return json({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: homeServerIdentityId },
+        server: { canonicalServerUrl: otherOrigin } } });
+    }
+    if (request.url === homeLinkPath && request.method === 'PUT') {
+      if (request.headers.authorization !== 'Bearer fixture-home') return response.writeHead(403).end();
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const { relink: _relink, ...link } = AccountDirectoryLinkPutRequestV1Schema.parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      homeLinks.push(link);
+      if (options.removeAfter === homeLinkPath) await unlink(savedKeyPath);
+      return json(link);
+    }
+    response.writeHead(204).end();
+  });
+  const gateway = createServer({ cert, key, ca: clientCA, requestCert: true, rejectUnauthorized: true }, async (request, response) => {
+    const path = request.url ?? '';
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown : null;
+    calls.push({ path, body });
+    if (path === options.removeAfter) await unlink(savedKeyPath);
+    const json = (payload: unknown) => response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(payload));
+    if (!(request.socket as TLSSocket).authorized) return response.writeHead(403).end();
+    switch (path) {
+      case '/redirect': return response.writeHead(307, { location: otherOrigin }).end();
+      case '/same-origin-307': return response.writeHead(307, { location: '/same-origin-308' }).end();
+      case '/same-origin-308': return response.writeHead(308, { location: '/probe' }).end();
+      case '/probe': return response.writeHead(204).end();
+      case '/v1/features':
+        return json({ accountServicePresentation: { v: 1, displayName: 'Certificate Directory' }, features: {}, capabilities: {
+          ...CURRENT_HOME_CAPABILITIES,
+          serverIdentity: { serverIdentityId },
+          server: { canonicalServerUrl: origin },
+          accountDirectory: { version: 1, homeDirectory: true, homeEnrollment: true, deviceApproval: true,
+            homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(43) } },
+        } });
+      case '/v1/auth/entry': {
+        const tuple = { methodId: 'mtls', action: options.action ?? 'login', mode: 'keyless' };
+        return json({ v: 1, scope: { kind: 'home' }, state: 'ready', autoRedirect: tuple,
+          actions: [{ ...tuple, kind: 'authenticate', origin: 'home', presentation: { displayName: 'Certificate' } }] });
+      }
+      case '/v1/auth/mtls': return json({ success: true, token: access });
+      case ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1:
+        if (options.resetBootstrap) return request.socket.destroy();
+        return json({ token: access, refreshCredential: 'fixture-refresh' });
+      case ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1: return json({ token: access, refreshCredential: 'fixture-refresh' });
+      case '/v1/account-directory/me': return json({ v: 1, accountId: 'account-fixture', encryptionMode: 'plain',
+        displayName: null, avatar: null, linkedAuthenticationMethods: [] });
+      case ACCOUNT_DIRECTORY_PRIVATE_LABEL_RECIPIENT_CENSUS_PATH:
+        if (request.headers.authorization !== `Bearer ${access}`) return response.writeHead(403).end();
+        return json({ contentEncryptionMode: 'plain', recipients: [] });
+      case directoryHomePath: {
+        if (request.headers.authorization !== `Bearer ${access}`) return response.writeHead(403).end();
+        const { connectionDescriptor, label } = AccountDirectoryHomePutRequestV1Schema.parse(body);
+        return json({ v: 1, homeServerIdentityId, canonicalServerUrl: otherOrigin, connectionDescriptor,
+          label: { content: label.content, recipientEnvelope: null }, preferred: false, createdAtMs: 1, updatedAtMs: 1 });
+      }
+      default: return response.writeHead(404).end();
+    }
+  });
+  gateway.on('tlsClientError', () => { failures += 1; });
+  try {
+    gateway.listen(0, '127.0.0.1');
+    other.listen(0, '127.0.0.1');
+    await Promise.all([once(gateway, 'listening'), once(other, 'listening')]);
+    otherOrigin = `https://127.0.0.1:${(other.address() as AddressInfo).port}`;
+    origin = `https://127.0.0.1:${(gateway.address() as AddressInfo).port}`;
+    setDefaultCACertificates([...trust, serverCA]);
+    await withTempDir('happier-directory-certificate-files-', async homeDir => {
+      env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined,
+        HAPPIER_LOCAL_SERVER_URL: undefined, HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined,
+        NO_PROXY: '127.0.0.1', no_proxy: undefined });
+      reloadConfiguration();
+      const certificatePath = options.failure === 'missing' ? join(homeDir, 'missing.pem')
+        : options.failure === 'unreadable' ? homeDir : client.leafCertificatePath;
+      savedKeyPath = join(homeDir, 'client-key.pem');
+      await copyFile(client.privateKeyPath, savedKeyPath);
+      await addServerProfile({ name: 'Certificate Home', serverUrl: origin, webappUrl: origin, use: true,
+        clientCertificate: { origin, certificatePath, keyPath: savedKeyPath } });
+      reloadConfiguration();
+      if (options.failure === 'expired') vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2 * 24 * 60 * 60 * 1_000);
+      await run({ origin, homeDir, otherOrigin, otherRequests, homeLinks, calls, tlsFailures: () => failures });
+    });
+  } finally {
+    vi.restoreAllMocks();
+    process.exitCode = exitCode;
+    setDefaultCACertificates(trust);
+    env.restore();
+    reloadConfiguration();
+    await Promise.all([gateway, other].map(listener =>
+      new Promise<void>(resolve => { listener.close(() => resolve()); listener.closeAllConnections(); })));
+    await Promise.all([server, client, unrelatedClient].map(fixture => fixture.cleanup()));
+  }
+}
+
+it.each(['login', 'provision'] as const)('uses the saved certificate files for a separate service %s', async action => {
+  await withCertificateGateway({ action }, async ({ origin, homeDir, calls, tlsFailures }) => {
+    // The control uses the same server and files through the established Home transport.
+    expect((await fetchWithConfiguredHomeTransport(`${origin}/probe`)).status).toBe(204);
+    const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const prompt = vi.fn(async () => 'yes');
+    await handleAuthServiceCommand(['use', origin], undefined, { isInteractiveTerminal: () => true, promptInput: prompt });
+    expect(output.mock.calls.flat().join('\n')).toContain(`Signed in to ${origin}.`);
+    expect(tlsFailures()).toBe(0);
+    const session = createCliAccountServiceSessionOwner({ happyHomeDir: homeDir });
+    const selected = await session.readSelection();
+    expect(selected).toMatchObject({ endpoint: origin, serverIdentityId });
+    expect(Boolean(selected && (await session.readCredential(selected))?.refreshCredential)).toBe(true);
+    expect(calls).toContainEqual({ path: '/v1/auth/mtls', body: {
+      credentialKind: 'account_directory', ...(action === 'provision' ? { provisionPlain: true } : {}),
+    } });
+    expect(calls).toContainEqual({ path: ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1, body: {} });
+    expect(prompt).toHaveBeenCalledTimes(action === 'provision' ? 1 : 0);
+    await handleAuthServiceCommand(['status']);
+    expect(output.mock.calls.flat().join('\n')).toContain('Selected sign-in service: Certificate Directory');
+    output.mockClear();
+    await handleAuthServiceCommand(['use', origin], undefined, { isInteractiveTerminal: () => false });
+    expect(output.mock.calls.flat().join('\n')).toContain(`Signed in to ${origin}.`);
+    expect(calls.filter(call => call.path === ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1)).toHaveLength(1);
+  });
+}, 60_000);
+
+it.each([
+  ['missing', /certificate or private key file is missing/u],
+  ['expired', /certificate chain is outside its validity period/u],
+  ['unreadable', /certificate or private key cannot be read/u],
+  ['untrusted', /gateway (refused the configured client certificate|closed the connection)/u],
+] as const)('shows the certificate reason when the file is %s', async (failure, reason) => {
+  await withCertificateGateway({ failure }, async ({ origin, calls, tlsFailures }) => {
+    const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await handleAuthServiceCommand(['use', origin], undefined, { isInteractiveTerminal: () => true, promptInput: async () => 'x' });
+    expect(calls).toHaveLength(0);
+    if (failure !== 'untrusted') expect(tlsFailures()).toBe(0);
+    expect(output.mock.calls.flat().join('\n')).toMatch(reason);
+    expect(process.exitCode).toBe(1);
+  });
+}, 60_000);
+
+it('uses files for the exact port without using the Home grant or forwarding a client certificate on a redirect', async () => {
+  await withCertificateGateway({}, async ({ origin, otherOrigin, otherRequests, calls, tlsFailures }) => {
+    const originalPolicy = configuration.organizationPolicy;
+    Object.defineProperty(configuration, 'organizationPolicy', { value: resolveInstalledOrganizationPolicy({ file: { status: 'present', raw: JSON.stringify({
+      schemaVersion: 4, organization: 'Example',
+      home: { url: origin, locked: true, clientCertificate: { reference: 'home-only', locked: true } },
+    }) } }) });
+    try {
+      const atService = createAccountServiceTransportFetch({ recheck: true });
+      expect((await fetchWithCredentialRedirectRefusal(`${origin}/redirect`, undefined, atService)).status).toBe(204);
+      expect(otherRequests).toEqual([false]);
+      expect((await atService(otherOrigin)).status).toBe(204);
+      expect(otherRequests).toEqual([false, false]);
+      // The public origin can redirect a credential-free GET, but it cannot request the service's saved certificate.
+      await expect(fetchWithCredentialRedirectRefusal(`${otherOrigin}/to-service`, undefined, atService)).rejects.toThrow();
+      expect(otherRequests).toEqual([false, false, false]);
+      expect(calls.map(call => call.path)).toEqual(['/redirect']);
+      expect(tlsFailures()).toBe(1);
+    } finally {
+      Object.defineProperty(configuration, 'organizationPolicy', { value: originalPolicy });
+    }
+  });
+}, 60_000);
+
+it.each(['/v1/features', '/v1/auth/entry'] as const)('shows a missing certificate after %s succeeded', async removeAfter => {
+  await withCertificateGateway({ removeAfter }, async ({ origin, homeDir, calls, tlsFailures }) => {
+    const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await handleAuthServiceCommand(['use', origin], undefined, { isInteractiveTerminal: () => true, promptInput: async () => 'x' });
+    expect(calls.map(call => call.path).at(-1)).toBe(removeAfter);
+    expect(tlsFailures()).toBe(0);
+    expect(output.mock.calls.flat().join('\n')).toMatch(/certificate or private key file is missing/u);
+    expect(process.exitCode).toBe(1);
+    const session = createCliAccountServiceSessionOwner({ happyHomeDir: homeDir });
+    const selected = await session.readSelection();
+    expect(selected && await session.readCredential(selected)).toBeNull();
+  });
+}, 60_000);
+
+it('keeps transport protection on the verified Home even when Fetch omits credentials', async () => {
+  let admission: ReturnType<typeof openHomeCarrierAdmission> | undefined;
+  await withCertificateGateway({ admitHomeRequest: header => admission?.admits(header) === true }, async ({ origin, otherOrigin }) => {
+    const atHome = createAccountServiceTransportFetch({ useHomeTransport: true });
+    admission = openHomeCarrierAdmission(otherOrigin);
+    try {
+      expect((await atHome(`${otherOrigin}/carrier`, { credentials: 'omit' })).status).toBe(204);
+      expect((await atHome(`${origin}/probe`, { credentials: 'omit' })).status).toBe(204);
+    } finally {
+      admission.close();
+    }
+  });
+}, 60_000);
+
+it('follows same-origin 307 and 308 responses with the service certificate', async () => {
+  await withCertificateGateway({}, async ({ origin, calls }) => {
+    const result = await fetchWithCredentialRedirectRefusal(`${origin}/same-origin-307`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fixture: true }),
+    }, createAccountServiceTransportFetch());
+    expect(result.status).toBe(204);
+    expect(calls).toEqual(['/same-origin-307', '/same-origin-308', '/probe'].map(path => ({ path, body: { fixture: true } })));
+  });
+}, 60_000);
+
+it.each(['files disappear', 'gateway closes'] as const)('saves the completed sign-in when %s during refresh bootstrap', async failure => {
+  const removeFiles = failure === 'files disappear';
+  await withCertificateGateway(removeFiles ? { removeAfter: '/v1/auth/mtls' } : { resetBootstrap: true }, async ({ origin, homeDir, calls, tlsFailures }) => {
+    const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await handleAuthServiceCommand(['use', origin], undefined, { isInteractiveTerminal: () => true, promptInput: async () => 'x' });
+    const session = createCliAccountServiceSessionOwner({ happyHomeDir: homeDir });
+    const selected = await session.readSelection();
+    expect(selected && await session.readCredential(selected)).toMatchObject({ token: access });
+    expect(output.mock.calls.flat().join('\n')).toContain(`Signed in to ${origin}.`);
+    expect(calls.map(call => call.path).at(-1)).toBe(removeFiles ? '/v1/auth/mtls' : ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1);
+    expect(tlsFailures()).toBe(0);
+  });
+}, 60_000);
+
+it('prints the selected service address before the certificate reason in status', async () => {
+  await withCertificateGateway({ failure: 'missing' }, async ({ origin, homeDir, calls }) => {
+    const session = createCliAccountServiceSessionOwner({ happyHomeDir: homeDir });
+    await session.selectService({ endpoint: origin, canonicalServerUrl: origin, serverIdentityId, advertisedMethods });
+    const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await handleAuthServiceCommand(['status']);
+    expect(output.mock.calls.map(([line]) => line)).toEqual([
+      `Selected sign-in service: ${origin}`,
+      expect.stringMatching(/certificate or private key file is missing/u),
+    ]);
+    expect(process.exitCode).toBe(1);
+    expect(calls).toEqual([]);
+  });
+}, 60_000);
+
+it.each(['available', 'removed after the Home PUT'] as const)('links a Home with the service certificate files %s', async state => {
+  await withCertificateGateway({ removeAfter: state === 'available' ? undefined : homeLinkPath }, async ({ origin, homeDir, otherOrigin, calls, homeLinks }) => {
+    const session = createCliAccountServiceSessionOwner({ happyHomeDir: homeDir });
+    const selection = { endpoint: origin, canonicalServerUrl: origin, serverIdentityId, advertisedMethods };
+    await session.selectService(selection);
+    await session.replaceCredential({ service: selection, credential: { token: access } });
+    const descriptor = { v: 1 as const, homeServerIdentityId, canonicalServerUrl: otherOrigin, revision: 1,
+      endpoints: [{ kind: 'https' as const, url: otherOrigin }] };
+    const { profile } = await adoptServerProfileHomeConnectionDescriptor({
+      descriptor, createIfMissing: true, observation: 'exact', suggestedName: 'Linked Home',
+    });
+    await writeStoredCredentialsForServerId(profile.id, { token: 'fixture-home', encryption: null });
+    const result = await linkCliHomeToAccountService({ homeServerIdentityId, relink: false }).then(
+      value => ({ value }),
+      (error: unknown) => ({ error }),
+    );
+    expect(homeLinks).toEqual([expect.objectContaining({ issuerSubjectId: 'account-fixture' })]);
+    if (state === 'available') {
+      expect(result).toEqual({ value: { kind: 'linked', homeServerIdentityId } });
+      expect(calls.map(call => call.path)).toEqual(expect.arrayContaining([ACCOUNT_DIRECTORY_PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, directoryHomePath]));
+      expect(calls.find(call => call.path === directoryHomePath)?.body).toMatchObject({
+        label: { content: { t: 'plain', v: 'Linked Home' } }, connectionDescriptor: descriptor,
+      });
+    } else {
+      expect(result).toMatchObject({ error: { code: 'client_certificate_unavailable', reason: 'missing' } });
+      expect(calls.map(call => call.path)).not.toContain(ACCOUNT_DIRECTORY_PRIVATE_LABEL_RECIPIENT_CENSUS_PATH);
+    }
+  });
+}, 60_000);

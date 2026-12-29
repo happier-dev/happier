@@ -1,3 +1,4 @@
+import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
 import { RestrictedMachineRecoveryKeySignInError } from '@/auth/assertRecoveryKeySignInAllowed';
 import { USAGE } from './serviceHelp';
 import { resolveHappyHomeDirFromEnvironment } from '@happier-dev/cli-common/agents';
@@ -61,6 +62,20 @@ export async function handleAuthServiceCommand(
   signal?: AbortSignal,
   deps: AuthServiceCommandDeps = {},
 ): Promise<void> {
+  try {
+    await runAuthServiceCommand(args, signal, deps);
+  } catch (error) {
+    if (!(error instanceof HomeClientCertificateUnavailableError)) throw error;
+    console.log(error.message);
+    process.exitCode = 1;
+  }
+}
+
+async function runAuthServiceCommand(
+  args: readonly string[],
+  signal: AbortSignal | undefined,
+  deps: AuthServiceCommandDeps,
+): Promise<void> {
   const createSession = deps.createSession ?? createCliAccountServiceSessionOwner;
   const resolvePresentation = deps.resolvePresentation ?? resolveCliSelectedAccountServicePresentation;
   const runSetupEntry = deps.runSetupEntry ?? runCliAccountServiceSetupEntry;
@@ -74,7 +89,10 @@ export async function handleAuthServiceCommand(
       console.log(`No sign-in service is selected. Run \`${readCliToolName()} auth service use <endpoint>\` to choose one.`);
       return;
     }
-    const presentation = await resolvePresentation({ ...(signal ? { signal } : {}) });
+    const presentation = await resolvePresentation({ ...(signal ? { signal } : {}) }).catch((error: unknown) => {
+      if (error instanceof HomeClientCertificateUnavailableError) console.log(`Selected sign-in service: ${selection.endpoint}`);
+      throw error;
+    });
     if (!presentation) {
       // The pointer is stored, but the service did not verify as the same
       // Account-Service-capable identity it was selected as.

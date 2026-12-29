@@ -1,6 +1,7 @@
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import { resolveInstalledOrganizationPolicy } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { Server } from 'socket.io';
 import { ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, buildAccountDirectoryLinkHttpPathV1 } from '@happier-dev/protocol/auth/accountDirectory';
@@ -13,7 +14,7 @@ import { authenticateCliAccountService } from '@/auth/accountService/cliAccountS
 import { createCliAccountServiceSessionOwner } from '@/auth/accountService/cliAccountServiceSession';
 import { refreshCliDesignCloudPublication } from '@/session/actions/cliActionDeps/designCloudRefresh';
 import { withTempDir } from '@/testkit/fs/tempDir';
-import credentialAxios from '@/api/client/credentialAxios';
+import credentialAxios, { accountServiceCredentialAxios } from '@/api/client/credentialAxios';
 import { createMachineSocketTransport } from '@/api/machine/connection/createMachineSocketTransport';
 import { configuration } from '@/configuration';
 import { prepareDaemonHomeIrohTransport } from '@/daemon/peer/iroh/daemonHomeIrohTransport';
@@ -59,6 +60,10 @@ it('uses the locked native grant for prefixed HTTPS reads and a polling-to-WebSo
       response.writeHead(directorySignIn ? 200 : 403, { 'Content-Type': 'application/json' }).end(
         JSON.stringify(directorySignIn ? { success: true, token: 'fixture-directory' } : { error: 'not-eligible' }),
       );
+      return;
+    }
+    if (request.url === '/account/redirect') {
+      response.writeHead(502, { 'x-happier-home-client-certificate-status': '308', location: '/account/v1/features' }).end();
       return;
     }
     if (request.url === '/home/redirect') {
@@ -150,9 +155,21 @@ it('uses the locked native grant for prefixed HTTPS reads and a polling-to-WebSo
     await expect(fetchWithConfiguredHomeTransport(`${endpoint}/off-origin`, { redirect: 'error' })).rejects.toThrow();
     await expect(credentialAxios.get(`${endpoint}/expired`)).rejects.toMatchObject({ code: 'client_certificate_unavailable', reason: 'expired' });
     const { createAccountServiceTransportFetch } = await import('./resolveHomeTransportForUrl');
-    const accountFetch = createAccountServiceTransportFetch();
-    expect(await (await accountFetch(`${origin}/account/v1/features`)).json())
-      .toEqual({ path: '/account/v1/features', binding: 'account' });
+    const readCertificate = configuration.readHomeClientCertificateForUrl;
+    const accountFetch = createAccountServiceTransportFetch({ recheck: true });
+    Object.defineProperty(configuration, 'readHomeClientCertificateForUrl', {
+      value: () => ({ origin, certificatePath: '/missing-client.pem', keyPath: '/missing-key.pem' }),
+    });
+    try {
+      expect(await (await accountFetch(`${origin}/account/v1/features`)).json())
+        .toEqual({ path: '/account/v1/features', binding: 'account' });
+      expect((await accountServiceCredentialAxios.get(`${origin}/account/v1/features`)).data)
+        .toEqual({ path: '/account/v1/features', binding: 'account' });
+      expect(await (await fetchWithCredentialRedirectRefusal(`${origin}/account/redirect`, undefined, accountFetch)).json())
+        .toEqual({ path: '/account/v1/features', binding: 'account' });
+    } finally {
+      Object.defineProperty(configuration, 'readHomeClientCertificateForUrl', { value: readCertificate });
+    }
     await expect(authenticateCliAccountService({
       service: { endpoint: `${origin}/account`, canonicalServerUrl: origin, serverIdentityId: 'srv_managed_directory',
         advertisedMethods: { keyLoginAvailable: false, oauthProviderIds: [], preferredProvisionProviderId: null } },

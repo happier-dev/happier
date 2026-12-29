@@ -166,6 +166,21 @@ export async function resolveConfiguredHomeTransportForUrl(
   env = process.env,
   recheckManaged = false,
 ) {
+  const managed = prepareConfiguredManagedCertificateForUrl(targetUrl, 'home', { signal, env, recheck: recheckManaged });
+  if (managed) {
+    const origin = readHomeHttpsOrigin(targetUrl);
+    const entry = origin && activeCertificates.get(origin);
+    if (origin && entry) retireCertificate(origin, entry);
+    return managed;
+  }
+  return resolveConfiguredCertificateFilesTransportForUrl(targetUrl, signal, env);
+}
+
+async function resolveConfiguredCertificateFilesTransportForUrl(
+  targetUrl: string,
+  signal?: AbortSignal,
+  env = process.env,
+) {
   const readCertificate = configuration.readHomeClientCertificateForUrl;
   if (readCertificate !== readLastCertificate) {
     readLastCertificate = readCertificate;
@@ -174,13 +189,6 @@ export async function resolveConfiguredHomeTransportForUrl(
     }
   }
 
-  const managed = prepareConfiguredManagedCertificateForUrl(targetUrl, 'home', { signal, env, recheck: recheckManaged });
-  if (managed) {
-    const origin = readHomeHttpsOrigin(targetUrl);
-    const entry = origin && activeCertificates.get(origin);
-    if (origin && entry) retireCertificate(origin, entry);
-    return managed;
-  }
   const association = readCertificate(targetUrl);
   const files = parseHomeClientCertificateFiles(association);
   if (!files) return undefined;
@@ -192,7 +200,7 @@ export async function resolveConfiguredHomeTransportForUrl(
     revisions = readHomeClientCertificateFileRevisions(files);
     const [previous, current] = await Promise.all([held.revisions, revisions]);
     signal?.throwIfAborted();
-    if (activeCertificates.get(origin) !== held) return resolveConfiguredHomeTransportForUrl(targetUrl, signal, env, recheckManaged);
+    if (activeCertificates.get(origin) !== held) return resolveConfiguredCertificateFilesTransportForUrl(targetUrl, signal, env);
     if (previous.some((value, index) => {
       const observed = current[index];
       return !value || !observed || !sameFileRevision(value, observed);
@@ -214,7 +222,7 @@ export async function resolveConfiguredHomeTransportForUrl(
   try {
     const identity = await entry.identity;
     signal?.throwIfAborted();
-    if (activeCertificates.get(origin) !== entry) return resolveConfiguredHomeTransportForUrl(targetUrl, signal, env, recheckManaged);
+    if (activeCertificates.get(origin) !== entry) return resolveConfiguredCertificateFilesTransportForUrl(targetUrl, signal, env);
     assertHomeClientCertificateValidity(identity);
     const target = new URL(targetUrl);
     if (target.protocol === 'wss:') target.protocol = 'https:';
@@ -326,13 +334,31 @@ export function createHomeConnectionObservationFetch(recheckManaged: boolean): t
 
 export const fetchHomeConnectionObservation = createHomeConnectionObservationFetch(true);
 
+/** The separate Account Service uses only its scoped managed identity or the files saved for this exact HTTPS origin. */
+export async function resolveConfiguredAccountServiceTransportForUrl(
+  targetUrl: string,
+  options: Readonly<{ signal?: AbortSignal; recheck?: boolean }> = {},
+) {
+  const managed = prepareConfiguredManagedCertificateForUrl(targetUrl, 'accountService', options);
+  return managed ?? resolveConfiguredCertificateFilesTransportForUrl(targetUrl, options.signal);
+}
+
 export function createAccountServiceTransportFetch(options: Readonly<{ useHomeTransport?: boolean; recheck?: boolean }> = {}): typeof fetch {
   return async (input, init) => {
     const url = input instanceof Request ? input.url : String(input);
     const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
-    const transport = await prepareConfiguredManagedCertificateForUrl(url, 'accountService', { signal, recheck: options.recheck });
-    if (transport) return transport.fetch(input, init);
-    return options.useHomeTransport ? fetchWithSelectedHomeTransport(input, init, options.recheck ?? false) : fetch(input, init);
+    const certificateOptions = { signal, recheck: options.recheck };
+    if (options.useHomeTransport) {
+      const managed = await prepareConfiguredManagedCertificateForUrl(url, 'accountService', certificateOptions);
+      return managed ? managed.fetch(input, init) : fetchWithSelectedHomeTransport(input, init, options.recheck ?? false);
+    }
+
+    const credentials = init?.credentials ?? (input instanceof Request ? input.credentials : undefined);
+    // The shared redirect executor marks a cross-origin replay as omitting credentials.
+    if (credentials === 'omit') return fetch(input, init);
+
+    const transport = await resolveConfiguredAccountServiceTransportForUrl(url, certificateOptions);
+    return transport ? transport.fetch(input, init) : fetch(input, init);
   };
 }
 

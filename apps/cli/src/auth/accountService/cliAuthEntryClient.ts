@@ -1,6 +1,7 @@
 import { AUTH_ENTRY_RESPONSE_MAX_UTF8_BYTES_V1, AuthEntryProjectionV1Schema, AuthEntryRequestV1Schema } from '@happier-dev/protocol/auth/entry';
 import type { AuthEntryProjectionV1, AuthEntryRequestV1 } from '@happier-dev/protocol/auth/entry';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
+import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
 import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 
 import { normalizeBaseUrl, withAbortTimeout } from '@/diagnostics/httpClient';
@@ -84,7 +85,7 @@ export async function fetchCliAuthEntry(input: Readonly<{
         : { kind: 'incompatible' };
     }, input.signal);
   } catch (error) {
-    if (error instanceof CredentialRequestRedirectError) throw error;
+    if (error instanceof CredentialRequestRedirectError || error instanceof HomeClientCertificateUnavailableError) throw error;
     if (input.signal?.aborted) input.signal.throwIfAborted();
     return { kind: 'unavailable' };
   }

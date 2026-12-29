@@ -170,9 +170,16 @@ const DEFAULT_DEPS: HomeCommandDeps = {
   promptInput,
   sleep: async (ms) => await new Promise((resolve) => setTimeout(resolve, ms)),
   resolveDefaultChannel: () => 'stable',
-  resolveSelectedAccountServicePresentation: async (...args) => (
-    await import('@/auth/accountService/cliAccountServicePresentation')
-  ).resolveCliSelectedAccountServicePresentation(...args),
+  resolveSelectedAccountServicePresentation: async (...args) => {
+    const { resolveCliSelectedAccountServicePresentation } = await import('@/auth/accountService/cliAccountServicePresentation');
+    try {
+      return await resolveCliSelectedAccountServicePresentation(...args);
+    } catch (error) {
+      const { HomeClientCertificateUnavailableError } = await import('@/server/homeClientCertificateFiles');
+      if (!(error instanceof HomeClientCertificateUnavailableError)) throw error;
+      return null;
+    }
+  },
   readApprovalInput: async () => {
     process.stdin.setEncoding('utf8');
     let input = '';

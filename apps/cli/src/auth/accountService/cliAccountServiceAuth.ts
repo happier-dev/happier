@@ -14,7 +14,7 @@ import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDeri
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 
-import { readHomeHttpsOrigin } from '@/server/homeClientCertificateFiles';
+import { HomeClientCertificateUnavailableError, readHomeHttpsOrigin } from '@/server/homeClientCertificateFiles';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { captureLoopbackOauthRedirect } from '@/cloud/loopbackOauthPkce';
 import { describeBrowserHandoffFallback, openBrowser } from '@/ui/openBrowser';
@@ -90,7 +90,8 @@ function expectedBinding(service: CliAccountServiceSelection): Omit<CallbackBind
 }
 
 function mapError(error: unknown): CliAccountServiceAuthOutcome {
-  if (error instanceof CredentialRequestRedirectError || error instanceof CliAccountModeDowngradeUnverifiedError) throw error;
+  if (error instanceof CredentialRequestRedirectError || error instanceof HomeClientCertificateUnavailableError
+    || error instanceof CliAccountModeDowngradeUnverifiedError) throw error;
   if (error instanceof RestrictedMachineRecoveryKeySignInError) return { kind: error.code };
   if (error instanceof Error && error.name === 'AbortError') return { kind: 'cancelled' };
   if (error instanceof Error && /timeout/iu.test(error.message)) return { kind: 'timed_out' };
@@ -248,6 +249,7 @@ export async function authenticateCliAccountService(
   };
   /** The request that creates an Account for this new key was sent, and no readable answer came back. */
   const settleUnansweredSignUp = async (key: Uint8Array, failure: unknown): Promise<CliAccountServiceAuthOutcome> => {
+    if (failure instanceof HomeClientCertificateUnavailableError && failure.reason !== 'handshake_closed') throw failure;
     const { signedIn: credential, keyShown } = await signInWithUnansweredKey(key, {
       name: 'sign-in service', signal: input.signal, write: deps.write, prompt: deps.prompt,
       signIn: async () => {

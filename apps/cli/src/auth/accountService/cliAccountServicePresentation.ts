@@ -2,6 +2,7 @@ import { AccountDirectoryCapabilitiesSchema } from '@happier-dev/protocol/featur
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { resolveHappyHomeDirFromEnvironment } from '@happier-dev/cli-common/agents';
 
+import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { createAccountServiceTransportFetch } from '@/utils/proxy/resolveHomeTransportForUrl';
 
@@ -49,7 +50,8 @@ export async function resolveCliSelectedAccountServicePresentation(input: Readon
       return null;
     }
     return { displayName, endpoint: selection.endpoint, serverIdentityId: identity };
-  } catch {
+  } catch (error) {
+    if (error instanceof HomeClientCertificateUnavailableError) throw error;
     return null;
   }
 }

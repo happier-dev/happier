@@ -6,6 +6,7 @@ import {
 } from '@happier-dev/protocol/auth/refreshCredential';
 
 import { readAccountIdFromToken, tokenExpiresSoon } from '@/cloud/decodeJwtPayload';
+import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
 import { withAbortTimeout } from '@/diagnostics/httpClient';
 import type { CliAccountServiceRestrictedCredential } from './cliAccountServiceSession';
 
@@ -52,7 +53,8 @@ export async function renewAccountServiceCredential(input: Readonly<{
       ? { kind: 'unavailable' } : ready(credential);
     return ready({ ...credential, token: parsed.data.token, refreshCredential: parsed.data.refreshCredential });
   } catch (error) {
-    if (error instanceof CredentialRequestRedirectError) throw error;
+    if (error instanceof CredentialRequestRedirectError
+      || (credential.refreshCredential && error instanceof HomeClientCertificateUnavailableError)) throw error;
     if (input.signal?.aborted) return { kind: 'cancelled' };
     return credential.refreshCredential ? { kind: 'unavailable' } : ready(credential);
   }
