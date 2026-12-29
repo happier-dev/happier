@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import { mkdir } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
@@ -16,13 +16,22 @@ function resolveServerLightSqliteDbPath(params: { server: StartedServer }): stri
   return resolve(join(params.server.dataDir, 'happier-server-light.sqlite'));
 }
 
+function gitHubWay(page: Page) {
+  return page.getByTestId(/^welcome-(primary-start|provider-primary|login-provider-github)$/).filter({ visible: true }).first();
+}
+
+async function expectSignedIn(page: Page) {
+  await expect(page.getByTestId('home-hub').or(page.getByTestId('session-getting-started-kind-connect_machine'))
+    .filter({ visible: true }).first()).toBeVisible({ timeout: 120_000 });
+}
+
 function querySqliteJson(dbPath: string, sql: string): unknown {
   const raw = execFileSync('sqlite3', ['-json', dbPath, sql], { encoding: 'utf8' });
   return JSON.parse(raw) as unknown;
 }
 
 test.describe('ui e2e: OAuth provisioning choice (optional → plain) (GitHub)', () => {
-  test.describe.configure({ mode: 'serial' });
+  test.describe.configure({ mode: 'default' });
 
   const suiteDir = run.testDir('auth-oauth-provisioning-choice-optional-plain-github-suite');
 
@@ -31,6 +40,7 @@ test.describe('ui e2e: OAuth provisioning choice (optional → plain) (GitHub)',
   let uiBaseUrl: string | null = null;
   let oauthBaseUrl: string | null = null;
   let oauthStop: StopFn | null = null;
+  let gitHubAnswers: Awaited<ReturnType<typeof startFakeGitHubOAuthServer>>['answer'];
 
   test.beforeAll(async () => {
     test.setTimeout(600_000);
@@ -39,6 +49,7 @@ test.describe('ui e2e: OAuth provisioning choice (optional → plain) (GitHub)',
     const oauth = await startFakeGitHubOAuthServer();
     oauthBaseUrl = oauth.baseUrl;
     oauthStop = oauth.stop;
+    gitHubAnswers = oauth.answer;
 
     const uiPort = await reserveAvailablePort();
     const uiReturnBaseUrl = `http://127.0.0.1:${uiPort}`;
@@ -104,16 +115,14 @@ test.describe('ui e2e: OAuth provisioning choice (optional → plain) (GitHub)',
     if (!oauthBaseUrl) throw new Error('missing oauth base url');
 
     await gotoDomContentLoadedWithRetries(page, uiBaseUrl);
-    await page.getByTestId('welcome-signup-provider').click();
+    await gitHubWay(page).click({ timeout: 120_000 });
 
     await expect(page.getByTestId('oauth-provisioning-choice-plain')).toHaveCount(1, { timeout: 120_000 });
     await expect(page.getByTestId('oauth-provisioning-choice-e2ee')).toHaveCount(1, { timeout: 120_000 });
     await page.getByTestId('oauth-provisioning-choice-plain').click();
 
     await expect.poll(() => new URL(page.url()).pathname, { timeout: 120_000 }).toBe('/');
-    await expect
-      .poll(async () => await page.getByTestId('session-getting-started-kind-connect_machine').count(), { timeout: 120_000 })
-      .toBeGreaterThan(0);
+    await expectSignedIn(page);
 
     const dbPath = resolveServerLightSqliteDbPath({ server });
     const identityRows = querySqliteJson(
@@ -128,7 +137,7 @@ test.describe('ui e2e: OAuth provisioning choice (optional → plain) (GitHub)',
     ) as Array<{ n?: unknown }>;
     expect(keylessRows?.[0]?.n === 1 || keylessRows?.[0]?.n === '1').toBe(true);
 
-    await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/settings/account`);
+    await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/settings/account/security`);
     await expect(page.getByTestId('settings-account-encryption-mode-switch')).toHaveCount(1, {
       timeout: 120_000,
     });
@@ -139,7 +148,8 @@ test.describe('ui e2e: OAuth provisioning choice (optional → plain) (GitHub)',
         && response.status() === 200,
       { timeout: 180_000 },
     );
-    await page.getByTestId('settings-account-encryption-mode-switch').click();
+    await page.getByTestId('settings-account-encryption-mode').click();
+    await page.getByTestId('actions.confirmation-review.decision-approve').click();
     const migrationResponse = await migrationSucceeded;
     const migrationJson = (await migrationResponse.json()) as unknown;
     expect(migrationJson).toMatchObject({
@@ -157,5 +167,30 @@ test.describe('ui e2e: OAuth provisioning choice (optional → plain) (GitHub)',
       },
       { timeout: 30_000 },
     ).toBe(1);
+  });
+
+  test('firstOpen.03.F5 leaves a way on after cancelling at GitHub and after GitHub fails, then gets in', async ({ page }) => {
+    test.setTimeout(480_000);
+    if (!uiBaseUrl) throw new Error('missing ui base url');
+    await gotoDomContentLoadedWithRetries(page, uiBaseUrl);
+
+    gitHubAnswers('cancel', { id: 124, login: 'hubot' });
+    await gitHubWay(page).click({ timeout: 120_000 });
+    await expect(page.getByTestId('current-session-presentation-notice')).toBeVisible({ timeout: 120_000 });
+    await expect(gitHubWay(page)).toBeVisible();
+
+    gitHubAnswers('unavailable');
+    await gitHubWay(page).click();
+    await expect(page.getByTestId('oauth-external-failure')).toBeVisible({ timeout: 120_000 });
+    gitHubAnswers('approve');
+    await page.getByTestId('oauth-external-start-again').click();
+
+    // Starting again goes straight back to GitHub or offers the ways in once more.
+    const plain = page.getByTestId('oauth-provisioning-choice-plain').filter({ visible: true });
+    await expect(plain.or(gitHubWay(page)).first()).toBeVisible({ timeout: 120_000 });
+    if (!await plain.isVisible()) await gitHubWay(page).click();
+    await plain.click({ timeout: 120_000 });
+    await expectSignedIn(page);
+    await expect(page.getByTestId('welcome-decision-panel')).toBeHidden();
   });
 });

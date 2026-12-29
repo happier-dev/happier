@@ -1,14 +1,16 @@
 import { createServer, type Socket } from 'node:net';
 import { once } from 'node:events';
 
-import { NATIVE_AUTH_EMAIL_VERIFY_APP_PATH_V1 } from '@happier-dev/protocol/auth/nativeAuthEmailRoutes';
+import {
+    NATIVE_AUTH_EMAIL_VERIFY_APP_PATH_V1,
+    NATIVE_AUTH_PASSWORD_RESET_APP_PATH_V1,
+} from '@happier-dev/protocol/auth/nativeAuthEmailRoutes';
 
 const teamJoinLink = /^https?:\/\/[^\s]+\/join\/[A-Za-z0-9_-]+\?[^\s]+$/m;
 
-const verificationLink = new RegExp(
-    `^https?://[^\\s]+${NATIVE_AUTH_EMAIL_VERIFY_APP_PATH_V1}/[A-Za-z0-9_-]+(?:\\?[^\\s]*)?$`,
-    'm',
-);
+const appLink = (path: string) => new RegExp(`^https?://[^\\s]+${path}/[A-Za-z0-9_-]+(?:\\?[^\\s]*)?$`, 'm');
+const verificationLink = appLink(NATIVE_AUTH_EMAIL_VERIFY_APP_PATH_V1);
+const passwordResetLink = appLink(NATIVE_AUTH_PASSWORD_RESET_APP_PATH_V1);
 
 export async function startLoopbackAuthEmailSmtp() {
     const messages: string[] = [];
@@ -56,6 +58,7 @@ export async function startLoopbackAuthEmailSmtp() {
 
     return {
         findVerificationUrl: (email: string) => findLink(email, verificationLink),
+        findPasswordResetUrl: (email: string) => findLink(email, passwordResetLink),
         findTeamInvitationToken(email: string): string | undefined {
             const link = findLink(email, teamJoinLink);
             return link ? new URL(link).pathname.split('/').at(-1) : undefined;
