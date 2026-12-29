@@ -6414,6 +6414,7 @@ const ca: ConnectedServicesSettingsCopy = {
     detailRemoveKeyNote: 'Els agents que trien aquesta clau deixen d’usar-la a totes les màquines.',
     detailConnectionTitle: 'Connexió',
     detailConnectionHint: 'Comprova que aquest compte encara funciona',
+    detailNoConnectionTest: 'Aquest servei no té cap prova de connexió que no consumeixi quota.',
     detailConnectionTest: 'Prova',
     detailIncludesApiKey: "Inclou una clau d'API",
     detailIncludesApiKeyCreated: "Creada en connectar",

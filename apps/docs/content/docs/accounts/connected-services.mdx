@@ -198,7 +198,8 @@ Open a saved account and choose **Test connection**, either in its details or
 the **⋯** menu. Happier checks the selected account with a read-only service
 request that does not generate a response or spend inference usage. The result
 says whether the connection works, needs sign-in again, cannot reach the service,
-or has no supported test. An unsupported test stays visible with its reason.
+or has no supported test. When the service offers no test that avoids usage,
+the account details explain that where the test would appear.
 
 The CLI exposes the same operation through the
 `connectedServices.accounts.testConnection` Action. A successful test confirms

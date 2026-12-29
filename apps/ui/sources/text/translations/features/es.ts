@@ -6309,6 +6309,7 @@ const es: ConnectedServicesSettingsCopy = {
     detailRemoveKeyNote: 'Los agentes que eligen esta clave dejan de usarla en todas las máquinas.',
     detailConnectionTitle: 'Conexión',
     detailConnectionHint: 'Comprueba que esta cuenta sigue funcionando',
+    detailNoConnectionTest: 'Este servicio no tiene una prueba de conexión que no consuma cuota.',
     detailConnectionTest: 'Probar',
     detailIncludesApiKey: "Incluye una clave de API",
     detailIncludesApiKeyCreated: "Creada al conectar",

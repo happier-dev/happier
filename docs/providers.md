@@ -37,7 +37,8 @@ credential presence alone does not establish a successful remote test.
 
 The result distinguishes `ok`, `needsReauth`, `networkUnavailable` and
 `unsupported`, with secret-free reasons. A service or credential mode without a
-characterized no-usage probe returns `unsupported`. ProviderConnection catalog
+characterized no-usage probe returns `unsupported`. Connected account details
+explain when the service offers no such test. ProviderConnection catalog
 tests and Channel transport tests retain their distinct resource owners.
 
 In 0.3 development, Devin Cloud validates the saved service-user key with

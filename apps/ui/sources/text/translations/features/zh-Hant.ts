@@ -6334,6 +6334,7 @@ const zhHant: ConnectedServicesSettingsCopy = {
     detailRemoveKeyNote: '選擇此金鑰的代理將在所有機器上停止使用它。',
     detailConnectionTitle: '連線',
     detailConnectionHint: '檢查此帳戶是否仍可使用',
+    detailNoConnectionTest: '此服務無法在不消耗用量的情況下測試連線。',
     detailConnectionTest: '測試',
     detailIncludesApiKey: "包含 API 金鑰",
     detailIncludesApiKeyCreated: "連線時建立",

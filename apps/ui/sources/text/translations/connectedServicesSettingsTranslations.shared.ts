@@ -260,6 +260,7 @@ export const en = {
     detailRemoveKeyNote: 'Agents that pick this key stop using it on every machine.',
     detailConnectionTitle: 'Connection',
     detailConnectionHint: 'Checks that this account still works',
+    detailNoConnectionTest: 'This service has no connection test that avoids spending usage.',
     detailConnectionTest: 'Test',
     detailIncludesApiKey: "Includes an API key",
     detailIncludesApiKeyCreated: "Created when you connected",

@@ -6313,6 +6313,7 @@ const zhHans: ConnectedServicesSettingsCopy = {
     detailRemoveKeyNote: '选择此密钥的智能体将在所有机器上停止使用它。',
     detailConnectionTitle: '连接',
     detailConnectionHint: '检查此账户是否仍可使用',
+    detailNoConnectionTest: '此服务无法在不消耗用量的情况下测试连接。',
     detailConnectionTest: '测试',
     detailIncludesApiKey: "包含 API 密钥",
     detailIncludesApiKeyCreated: "连接时创建",

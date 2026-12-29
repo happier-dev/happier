@@ -6373,6 +6373,7 @@ const ja: ConnectedServicesSettingsCopy = {
     detailRemoveKeyNote: 'このキーを選ぶエージェントは、すべてのマシンでこのキーを使わなくなります。',
     detailConnectionTitle: '接続',
     detailConnectionHint: 'このアカウントがまだ使えるか確認します',
+    detailNoConnectionTest: 'このサービスには、利用枠を消費せずに接続をテストする方法がありません。',
     detailConnectionTest: 'テスト',
     detailIncludesApiKey: "API キーを含む",
     detailIncludesApiKeyCreated: "接続時に作成",

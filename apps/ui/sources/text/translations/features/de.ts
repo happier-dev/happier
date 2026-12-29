@@ -6426,6 +6426,7 @@ const de: ConnectedServicesSettingsCopy = {
     detailRemoveKeyNote: 'Agents, die diesen Schlüssel wählen, nutzen ihn auf keinem Gerät mehr.',
     detailConnectionTitle: 'Verbindung',
     detailConnectionHint: 'Prüft, ob dieses Konto noch funktioniert',
+    detailNoConnectionTest: 'Dieser Dienst bietet keinen Verbindungstest ohne Verbrauch.',
     detailConnectionTest: 'Testen',
     detailIncludesApiKey: "Enthält einen API-Schlüssel",
     detailIncludesApiKeyCreated: "Beim Verbinden erstellt",

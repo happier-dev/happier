@@ -6438,6 +6438,7 @@ const pl: ConnectedServicesSettingsCopy = {
     detailRemoveKeyNote: 'Agenci wybierający ten klucz przestaną go używać na każdej maszynie.',
     detailConnectionTitle: 'Połączenie',
     detailConnectionHint: 'Sprawdza, czy to konto nadal działa',
+    detailNoConnectionTest: 'Ta usługa nie oferuje testu połączenia, który nie zużywa limitu.',
     detailConnectionTest: 'Testuj',
     detailIncludesApiKey: "Zawiera klucz API",
     detailIncludesApiKeyCreated: "Utworzony podczas łączenia",

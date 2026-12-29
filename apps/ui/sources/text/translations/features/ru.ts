@@ -6448,6 +6448,7 @@ const ru: ConnectedServicesSettingsCopy = {
     detailRemoveKeyNote: 'Агенты, выбирающие этот ключ, перестанут использовать его на всех машинах.',
     detailConnectionTitle: 'Подключение',
     detailConnectionHint: 'Проверяет, что этот аккаунт ещё работает',
+    detailNoConnectionTest: 'У этого сервиса нет проверки подключения без расхода лимита.',
     detailConnectionTest: 'Проверить',
     detailIncludesApiKey: "Включает API-ключ",
     detailIncludesApiKeyCreated: "Создан при подключении",
