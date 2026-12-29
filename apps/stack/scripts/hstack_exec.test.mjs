@@ -1037,8 +1037,8 @@ test('runs that wait take all places that get free, not one after the other', { 
   t.after(() => { for (const child of children) child.kill(); });
   const holders = [...children];
   // An answer that another launcher takes away while this one reads them.
-  mkdirSync(join(repo, '.git/direct-tests/answers'), { recursive: true });
-  symlinkSync('taken', join(repo, '.git/direct-tests/answers/w.small.-.0.1'));
+  mkdirSync(join(repo, '.git/direct-tests/answers-12'), { recursive: true });
+  symlinkSync('taken', join(repo, '.git/direct-tests/answers-12/w.small.-.0.1'));
   const runs = await Promise.all(['a', 'b', 'c', 'd'].map(async name => {
     // Each keeps its place, so that all four are needed.
     const child = spawn(command, ['--worker', '--', 'sh', '-c', `echo ${name} >>${base}/ran; while [ $(wc -l <${base}/ran) -lt 4 ]; do sleep 0.1; done`, 'x.test.mjs'], { cwd: repo, env });
@@ -1074,7 +1074,7 @@ test('of the runs that wait for a worker, the one that has waited longest goes f
   await killed.ended;
   holder.kill();
   // The newcomer asks the worker itself and hears of the free place while the other one still sleeps.
-  const answers = join(repo, '.git/direct-tests/answers');
+  const answers = join(repo, '.git/direct-tests/answers-12');
   for (const file of readdirSync(answers, { withFileTypes: true })) if (file.isFile()) rmSync(join(answers, file.name));
   const late = wait('late');
   assert.deepEqual((await Promise.all([long.ended, late.ended])).map(([status]) => status), [0, 0]);
@@ -1144,7 +1144,7 @@ exec ${flock} "$@"
 
 test('a run goes on although one that already has its place keeps its lock', { skip, timeout: 60_000 }, async t => {
   const { base, repo, env, launcher: command } = checkout(t);
-  const marks = join(repo, '.git/direct-tests/answers/turn.large.-.0');
+  const marks = join(repo, '.git/direct-tests/answers-12/turn.large.-.0');
   mkdirSync(marks, { recursive: true });
   // The mark carries the number of the run it belongs to.
   const mark = join(marks, `1000000000000000000.${process.pid}`);
@@ -1170,7 +1170,7 @@ test('a run whose place another one took meanwhile asks again and starts', { ski
   // The launcher sorts the answers before it takes a place. Here another one asks the worker again at that moment.
   const sort = execFileSync('bash', ['-c', 'command -v sort'], { encoding: 'utf8' }).trim();
   writeFileSync(join(base, 'bin/sort'), `#!/bin/bash
-[ -e ${base}/late ] || { touch ${base}/late; for one in ${repo}/.git/direct-tests/answers/w.large.*; do
+[ -e ${base}/late ] || { touch ${base}/late; for one in ${repo}/.git/direct-tests/answers-12/w.large.*; do
   case $one in *.lock) ;; *) sed -i "1s/.*/$(($(date +%s) + 1))/" "$one" ;; esac; done; }
 exec ${sort} "$@"
 `, { mode: 0o755 });
@@ -1397,12 +1397,12 @@ exec ${real} "$@"\n`, { mode: 0o755 });
   assert.doesNotMatch(named.stdout, /ran/);
   // The same for a file Git knows; a run of a commit still has it.
   const git = (...args) => execFileSync('git', args, { cwd: repo });
-  for (const file of files) write(file, 'new text\n');
+  for (const file of files) write(file, 'committed\n');
   git('add', '.'); git('-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-qm', 'all');
   const tracked = second(files[1], ...all);
   assert.equal(tracked.stdout, 'new text\nnew text\n', tracked.stderr);
   const commit = run('--base=HEAD', ...all);
-  assert.equal(commit.stdout, 'new text\nnew text\nnew text\n', commit.stderr);
+  assert.equal(commit.stdout, 'committed\ncommitted\ncommitted\n', commit.stderr);
 });
 
 test('a folder whose files are gone here is gone in the next run too, whichever copy it is in', { skip }, t => {
@@ -1599,7 +1599,7 @@ test('runs do not wait while another one copies all its files', { skip, timeout:
   writeFileSync(join(base, 'worker-bin/tar'),
     `#!/bin/sh\ncase "$*" in *runs/large-1*) touch ${base}/held; while [ -e ${base}/hold ]; do sleep 0.1; done ;; esac\nexec ${tar} "$@"\n`, { mode: 0o755 });
   writeFileSync(join(base, 'hold'), '');
-  const waiting = () => readdirSync(join(repo, '.git/direct-tests/answers/turn.large.-.0')).length;
+  const waiting = () => readdirSync(join(repo, '.git/direct-tests/answers-12/turn.large.-.0')).length;
   const copying = start('--worker', '--', 'sh', '-c', 'echo copied');
   t.after(() => copying.kill());
   const ended = new Promise(resolve => copying.stdout.on('data', chunk => resolve(String(chunk))));

@@ -787,7 +787,8 @@ run_there() {
   insist=-; [ -z "$target" ] || insist=${docker:--}${arch:+,$arch}
   # All checkouts of one repository share their installations.
   id=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir) || exit 1
-  answers=$id/direct-tests/answers; mkdir -p "$answers" || exit 1; id=${id%/.git}
+  # Launchers that wait share what a worker answered. After a change of the number they would read an answer to the old one.
+  answers=$id/direct-tests/answers-$(needed_memory); mkdir -p "$answers" || exit 1; id=${id%/.git}
   id=${id##*/}-$(printf %s "$(hostname):$id" | cksum | cut -d' ' -f1)
   functions=$(declare -f say discard tidy end_programs after_me end_run link_modules lock writes_sources kept_files free_disk_mb trim_cache still_takes disk_left_mb memory_gb free_memory emergency_memory default_places needed_memory needed_disk free_here count_room gives_way lacks probe_worker name_tests run_scoped build_native serve)
   # Runs that wait for the same thing go in the order they came, the types of one package before all other small runs. Each holds a lock on its mark, so one that was killed counts no more.
