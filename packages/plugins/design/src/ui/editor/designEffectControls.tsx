@@ -1,4 +1,5 @@
 /** The small controls the Effects and Color grading sections share: choice, switch, slider, number and effect row. */
+import type { HappierValueFieldNumber } from '@happier-dev/plugin-ui/presentation';
 import type { KeyboardEvent, ReactNode } from 'react';
 import { DesignLiveRange } from './designEditorParts.js';
 import { Field } from './designField.js';
@@ -152,12 +153,14 @@ export const numberField = (
   value: number,
   onCommit: ((value: number) => void) | undefined,
   lead: ReactNode = name,
+  number: HappierValueFieldNumber = {},
 ) => (
   <Field
     lead={lead}
     label={name}
     value={String(value)}
     num
+    number={number}
     {...(onCommit
       ? {
           onCommit: (typed: string) => {

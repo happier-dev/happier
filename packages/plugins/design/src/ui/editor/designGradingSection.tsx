@@ -307,6 +307,7 @@ export function DesignGradingRow({
                         black: clamp(Math.round(black), 0, grading.white - 2),
                       }),
                 null,
+                { min: 0, max: grading.white - 2 },
               )}
             </label>
             <label className="dce-fx-cell">
@@ -318,6 +319,7 @@ export function DesignGradingRow({
                   ? undefined
                   : (mid) => set({ ...grading, mid: clamp(mid, 0.1, 9.99) }),
                 null,
+                { min: 0.1, max: 9.99 },
               )}
             </label>
             <label className="dce-fx-cell">
@@ -333,6 +335,7 @@ export function DesignGradingRow({
                         white: clamp(Math.round(white), grading.black + 2, 255),
                       }),
                 null,
+                { min: grading.black + 2, max: 255 },
               )}
             </label>
           </div>

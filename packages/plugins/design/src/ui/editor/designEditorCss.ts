@@ -391,10 +391,13 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 .dce-row2.wrap{flex-wrap:wrap;gap:6px}
 .dce-grid2{display:grid;grid-template-columns:1fr 1fr;gap:6px}
 .dce-f{display:flex;align-items:center;gap:var(--dce-field-gap);height:var(--dce-field-h);min-width:0;padding:0 var(--dce-field-pr) 0 var(--dce-field-pl);border-radius:var(--dce-seg-c-r);background:var(--dce-field);font-variant-numeric:tabular-nums;color:var(--dce-text);white-space:nowrap}
-.dce-f > i{font-style:normal;color:var(--dce-text3);display:grid;place-items:center;font-size:var(--dce-meta-size);min-width:12px}
-.dce-f > i svg{width:13px;height:13px}
+.dce-f > i,.dce-value-field i{font-style:normal;color:var(--dce-text3);display:grid;place-items:center;font-size:var(--dce-meta-size);min-width:12px}
+.dce-f > i svg,.dce-value-field i svg{width:13px;height:13px}
 .dce-f input{flex:1;min-width:0;border:0;outline:0;background:none;font:inherit;color:inherit;padding:0;user-select:text;text-overflow:ellipsis}
 .dce-f:focus-within{box-shadow:inset 0 0 0 1.5px var(--dce-sel);background:var(--dce-base)}
+/* a value field: this box keeps the width and height, the shared field in it draws the rest */
+.dce-value-field,.dce-value-field:focus-within{padding:0;background:none;box-shadow:none}
+.dce-value-field input{font-size:inherit!important}
 .dce-f > svg{width:12px;height:12px;color:var(--dce-text3);flex:none}
 .dce-param-row{width:100%;font-size:var(--dce-body-size);text-align:left}
 .dce-param-row > span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
@@ -408,7 +411,7 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 .dce-param-check input{margin:0;accent-color:var(--dce-sel)}
 .dce-param-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;padding-top:4px}
 .dce-param-actions .dce-btn{height:var(--dce-field-h);padding:0 10px;font-size:var(--dce-body-size)}
-.dce-f > i .sw{display:block;width:12px;height:12px;border-radius:3px;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dce-text) 20%,transparent)}
+.dce-f > i .sw,.dce-value-field i .sw{display:block;width:12px;height:12px;border-radius:3px;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dce-text) 20%,transparent)}
 .dce-size{position:relative}
 .dce-size .v{flex:none}
 .dce-size em{flex:1;min-width:0;font-style:normal;color:var(--dce-text3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

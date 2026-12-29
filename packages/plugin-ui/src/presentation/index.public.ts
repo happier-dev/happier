@@ -1440,6 +1440,7 @@ export {
   type HappierSwitchProps,
   type HappierSwitchSize,
 } from './form/Switch.js';
+export { HappierValueField, stepHappierValue, type HappierValueFieldColors, type HappierValueFieldNumber, type HappierValueFieldProps } from './form/ValueField.js';
 // The slider's geometry, drawn by Happier core's Slider and the hosted HTML kit's slider.
 export { HAPPIER_SLIDER_METRICS } from './form/sliderMetrics.js';
 // The raised edge (one side of a bordered control's or surface's own border, lit on dark and

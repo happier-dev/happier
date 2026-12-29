@@ -68,6 +68,8 @@ export function useHappierFieldValueDraft(input: HappierFieldValueDraftInput): R
   draft: string;
   change: (text: string) => void;
   commit: () => void;
+  /** Commits a value already validated by a discrete control, such as a stepper. */
+  commitValue: (text: string) => void;
   cancel: () => void;
   stepBy: (direction: -1 | 1) => void;
   canDecrement: boolean;
@@ -147,7 +149,7 @@ export function useHappierFieldValueDraft(input: HappierFieldValueDraftInput): R
     submit(text);
   }, [cancel, current, stepper, submit, value]);
   return {
-    draft, change, commit, cancel, stepBy,
+    draft, change, commit, commitValue: submit, cancel, stepBy,
     canDecrement: Number.isFinite(current) && current > (stepper?.min ?? -Infinity),
     canIncrement: Number.isFinite(current) && current < (stepper?.max ?? Infinity),
   };

@@ -187,12 +187,14 @@ export function DesignMultiSelectionStyle({
           <Field
             lead="W"
             label={say('plugins.design.ui.width', 'Width')}
+            number={{}}
             value={value('width')}
             {...(commit('width') ? { onCommit: commit('width')! } : {})}
           />
           <Field
             lead="H"
             label={say('plugins.design.ui.height', 'Height')}
+            number={{}}
             value={value('height')}
             {...(commit('height') ? { onCommit: commit('height')! } : {})}
           />

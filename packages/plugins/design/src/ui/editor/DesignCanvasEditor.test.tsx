@@ -1150,7 +1150,7 @@ describe('DesignCanvasEditor', () => {
     try {
       const body = () => editor.container.querySelector<HTMLElement>('.dce-ins .dce-ibody')!;
       const field = (lead: string) => [...body().querySelectorAll<HTMLElement>('.dce-f')]
-        .find((candidate) => (candidate.querySelector(':scope > i')?.textContent ?? '') === lead);
+        .find((candidate) => (candidate.querySelector('i')?.textContent ?? '') === lead);
       // At rest every value field carries a value: unset properties wait behind their section's +.
       expect([...body().querySelectorAll<HTMLInputElement>('.dce-f input')].filter((input) => input.value === '')).toEqual([]);
       for (const unset of ['Gradient', 'Blend', 'Rotate', 'Filter', 'Backdrop', 'Stroke']) expect(field(unset)).toBeUndefined();

@@ -279,6 +279,50 @@ describe('Fill editor', () => {
     ).toBeNull();
   });
 
+  it('steps a numeric stop by ten with Shift and clamps it to the existing stop range', async () => {
+    const f = await mount({ background: 'linear-gradient(90deg, #000000 0%, #ffffff 95%)' });
+    await f.open();
+    const position = f.dialog()!.querySelector<HTMLInputElement>('input[aria-label="Stop 2 position"]')!;
+    await act(async () => {
+      position.focus();
+      position.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowUp', shiftKey: true }));
+      position.blur();
+    });
+    expect(f.patches).toEqual([{ background: 'linear-gradient(90deg, #000000 0%, #ffffff 100%)' }]);
+  });
+
+  it('previews an angle-field pull on the canvas and clears that preview on cancel or commit', async () => {
+    const f = await mount({ background: 'linear-gradient(90deg, #000000 0%, #ffffff 100%)' });
+    await f.open();
+    const angle = f.dialog()!.querySelector<HTMLInputElement>('input[aria-label="Angle"]')!;
+    const lead = angle.closest('.dce-f')!.querySelector('i')!;
+    const mouse = (name: string, clientX: number) => lead.dispatchEvent(new MouseEvent(name, {
+      bubbles: true, clientX, button: 0, buttons: name === 'mouseup' ? 0 : 1,
+    }));
+    await act(async () => {
+      mouse('mousedown', 20);
+      mouse('mousemove', 28);
+    });
+    expect(f.previews.at(-1)).toEqual({ background: 'linear-gradient(92deg, #000000 0%, #ffffff 100%)' });
+    expect(f.patches).toEqual([]);
+    await act(async () => {
+      mouse('contextmenu', 28);
+      mouse('mouseup', 28);
+    });
+    expect(f.previews.at(-1)).toBeNull();
+    expect(f.patches).toEqual([]);
+    expect(angle.value).toBe('90');
+
+    await act(async () => {
+      mouse('mousedown', 20);
+      mouse('mousemove', 28);
+      mouse('mouseup', 28);
+    });
+    expect(f.previews.at(-1)).toBeNull();
+    expect(f.patches).toEqual([{ background: 'linear-gradient(92deg, #000000 0%, #ffffff 100%)' }]);
+    expect(angle.value).toBe('92');
+  });
+
   it('a stop drag and a dial drag preview with no React commit and write once on release; the angle field follows', async () => {
     const f = await mount({
       background: 'linear-gradient(90deg, #000000 0%, #ffffff 100%)',

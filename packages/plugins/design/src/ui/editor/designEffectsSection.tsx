@@ -173,6 +173,7 @@ function ColorAlpha({
                 )
             : undefined,
           '%',
+          { min: 0, max: 100 },
         )}
       </span>
     </div>
@@ -274,6 +275,7 @@ function ShadowEditor({
                     set({ [key]: key === 'blur' ? Math.max(0, next) : next })
                 : undefined,
               null,
+              key === 'blur' ? { min: 0 } : {},
             )}
           </label>
         ))}
@@ -1250,6 +1252,7 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
                               })
                             : undefined,
                           null,
+                          key === 'blur' ? { min: 0 } : {},
                         )}
                       </label>
                     ))}

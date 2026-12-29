@@ -480,9 +480,15 @@ function DesignGradientBody({
             lead={<DesignIcon name="refresh" size={12} />}
             label={say('plugins.design.ui.angle', 'Angle')}
             num
+            number={{}}
             value={`${angle}`}
             inputAttributes={follow('angle')}
+            onPreview={(value) => {
+              const next = Number(value.replace(/°$/u, ''));
+              if (Number.isFinite(next)) preview(next === angle ? null : setDesignGradientAngle(gradient, next, BOX));
+            }}
             onCommit={(value) => {
+              if (previewing.current) preview(null);
               const next = Number(value.replace(/°$/u, ''));
               if (Number.isFinite(next))
                 onGradient(setDesignGradientAngle(gradient, next, BOX));
@@ -571,6 +577,7 @@ function DesignGradientBody({
               lead=""
               label={say('plugins.design.ui.stopPosition', 'Stop {value} position', { value: index + 1 })}
               num
+              number={{ min: 0, max: 100 }}
               value={`${stop.at}`}
               onCommit={(value) => {
                 const at = Number(value.replace(/%$/u, ''));

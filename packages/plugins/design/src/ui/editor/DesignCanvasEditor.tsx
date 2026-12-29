@@ -4634,17 +4634,9 @@ function SizeField({ axis, value, grows, onPatch, requestPaint }: {
       else setTyping(true);
     }
   };
-  return (
-    <div className={`dce-f dce-size ${shown}`}>
-      <i>{axis === 'width' ? 'W' : 'H'}</i>
-      {shown === 'fixed' ? (
-        <SizeInput name={name} value={mode === 'fixed' ? px(value) : ''} onCommit={onPatch ? (typed) => {
-          if (typed.trim()) onPatch({ [axis]: asPx(typed), ...stopGrowing });
-          else setTyping(false);
-        } : undefined} />
-      ) : (
-        <span className="v">{shown === 'fill' ? say('plugins.design.ui.fill', 'Fill') : say('plugins.design.ui.hug', 'Hug')}</span>
-      )}
+  const lead = axis === 'width' ? 'W' : 'H';
+  const sizingMenu = (
+    <>
       <em ref={resolved} data-dce-resolved={axis} aria-hidden="true" />
       <DesignMenu label={say('plugins.design.ui.sizingOptions', '{name} sizing options', { name })} triggerLabel={say('plugins.design.ui.sizing', '{name} sizing', { name })} trigger={<DesignIcon name="chevD" size={12} />}
         triggerClassName="dce-sizepick" menuClassName="dce-sizemenu" align="end" disabled={!onPatch}>
@@ -4653,25 +4645,23 @@ function SizeField({ axis, value, grows, onPatch, requestPaint }: {
             onClick={() => { close(); choose(value); }}>{label}</button>
         ))}
       </DesignMenu>
-    </div>
+    </>
   );
-}
-
-function SizeInput({ name, value, onCommit }: { name: string; value: string; onCommit: ((value: string) => void) | undefined }) {
-  const [draft, setDraft] = useState(value);
-  useEffect(() => setDraft(value), [value]);
+  if (shown === 'fixed') {
+    return (
+      <Field className="dce-size fixed" lead={lead} label={name} number={{}}
+        value={mode === 'fixed' ? px(value) : ''} trailing={sizingMenu} onCommit={onPatch ? (typed) => {
+          if (typed.trim()) onPatch({ [axis]: asPx(typed), ...stopGrowing });
+          else setTyping(false);
+        } : undefined} />
+    );
+  }
   return (
-    <input
-      value={draft}
-      aria-label={name}
-      readOnly={!onCommit}
-      onChange={(event) => setDraft(event.target.value)}
-      onBlur={() => { if (draft !== value) onCommit?.(draft); }}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter') (event.target as HTMLInputElement).blur();
-        if (event.key === 'Escape') setDraft(value);
-      }}
-    />
+    <div className={`dce-f dce-size ${shown}`}>
+      <i>{lead}</i>
+      <span className="v">{shown === 'fill' ? say('plugins.design.ui.fill', 'Fill') : say('plugins.design.ui.hug', 'Hug')}</span>
+      {sizingMenu}
+    </div>
   );
 }
 
@@ -4791,12 +4781,12 @@ function StyleSections({
     return { shown, canAdd: list.some((row) => styles[row.property] === undefined) };
   };
   const colorTokens = Object.entries(tokens).filter(([, value]) => isColor(value));
-  const field = (property: string, lead: ReactNode, options: { normalize?: (value: string) => string; num?: boolean; label?: string; colorTokens?: boolean } = {}): Row => ({
+  const field = (property: string, lead: ReactNode, options: { normalize?: (value: string) => string; num?: boolean; numeric?: boolean; label?: string; colorTokens?: boolean } = {}): Row => ({
     property,
     node: (value) => {
       const input = (
         <Field key={property} lead={lead} value={options.normalize === asPx ? px(value) : value} tokens={tokens} num={options.num}
-          {...(options.label ? { label: options.label } : {})} onCommit={set(property, options.normalize)} />
+          {...(options.numeric ? { number: {} } : {})} {...(options.label ? { label: options.label } : {})} onCommit={set(property, options.normalize)} />
       );
       if (!options.colorTokens || !patch) return input;
       // A colour field always offers a raw colour well, and beside it a picker of the mode's colour tokens when the
@@ -4818,8 +4808,8 @@ function StyleSections({
   const render = (list: readonly Row[]) => list.map((row) => row.node(styles[row.property] ?? ''));
 
   const layout = rows('layout', [
-    field('gap', <DesignIcon name="gap" />, { normalize: asPx, label: say('plugins.design.ui.gap', 'Gap') }),
-    field('padding', <DesignIcon name="padding" />, { normalize: asPx, label: say('plugins.design.ui.padding', 'Padding') }),
+    field('gap', <DesignIcon name="gap" />, { numeric: true, normalize: asPx, label: say('plugins.design.ui.gap', 'Gap') }),
+    field('padding', <DesignIcon name="padding" />, { numeric: true, normalize: asPx, label: say('plugins.design.ui.padding', 'Padding') }),
     ...(flex ? [field('flex-wrap', say('plugins.design.ui.wrap', 'Wrap'))] : []),
     ...(styles.display === 'grid' ? [field('grid-template-columns', say('plugins.design.ui.columns', 'Columns')), field('grid-template-rows', say('plugins.design.ui.rows', 'Rows'))] : []),
     field('align-items', say('plugins.design.ui.align', 'Align')),
@@ -4827,7 +4817,7 @@ function StyleSections({
   ]);
   // Every layer offers its Fill, set or not, as one row opening the Fill editor (DesignFillRow).
   const fill = rows('fill', [
-    field('opacity', say('plugins.design.ui.opacity', 'Opacity'), { num: true }),
+    field('opacity', say('plugins.design.ui.opacity', 'Opacity'), { numeric: true }),
   ]);
   // An SVG layer's stroke belongs to its Stroke section; the Border section keeps the box border.
   const border = rows('border', [
@@ -4839,7 +4829,7 @@ function StyleSections({
       property: 'border-radius',
       node: () => (
         <div key="border-radius" className="dce-grid2">
-          <Field lead={<DesignIcon name="corner" />} label={say('plugins.design.ui.radius', 'Radius')} value={px(resolveToken(radius, tokens))} onCommit={set('border-radius', asPx)} />
+          <Field lead={<DesignIcon name="corner" />} label={say('plugins.design.ui.radius', 'Radius')} value={px(resolveToken(radius, tokens))} number={{}} onCommit={set('border-radius', asPx)} />
           {tokenOf(radius) ? <TokenChip value={radius!} tokens={tokens} /> : <span />}
         </div>
       ),
@@ -4852,10 +4842,10 @@ function StyleSections({
     // A text layer always names its font, inherited or set, as the first Typography row.
     { property: 'font-family', always: textTag, node: (value) => <DesignFontFamilyField key="font-family" value={value} {...(inheritedFont && !inheritedFont.startsWith('var(') ? { inherited: inheritedFont } : {})} {...(patch ? { onPick: (family: string) => patch({ 'font-family': family }) } : {})} /> },
     field('color', colorLead(say('plugins.design.ui.text', 'Text'), styles.color, tokens), { label: say('plugins.design.ui.text', 'Text'), colorTokens: true }),
-    field('font-size', say('plugins.design.ui.size', 'Size'), { normalize: asPx }),
-    field('font-weight', say('plugins.design.ui.weight', 'Weight')),
-    field('line-height', say('plugins.design.ui.leading', 'Leading')),
-    field('letter-spacing', say('plugins.design.ui.spacing', 'Spacing'), { normalize: asPx }),
+    field('font-size', say('plugins.design.ui.size', 'Size'), { numeric: true, normalize: asPx }),
+    field('font-weight', say('plugins.design.ui.weight', 'Weight'), { numeric: true }),
+    field('line-height', say('plugins.design.ui.leading', 'Leading'), { numeric: true }),
+    field('letter-spacing', say('plugins.design.ui.spacing', 'Spacing'), { numeric: true, normalize: asPx }),
     field('font-variation-settings', say('plugins.design.ui.variation', 'Variation')),
     field('font-feature-settings', say('plugins.design.ui.features', 'Features')),
   ];
