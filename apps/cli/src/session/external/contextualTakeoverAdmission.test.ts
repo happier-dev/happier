@@ -16,6 +16,9 @@ import {
   writeExternalSessionOperationRecord,
 } from '@/session/actions/externalSessions/operationRecordStore';
 
+import { createExternalSessionTakeoverStartActionExecutor } from '@/session/actions/externalSessions/takeoverStartAction';
+
+import { createExternalSessionOperationExclusion } from './operationExclusion';
 import {
   createContextualExternalSessionTakeoverAdapter,
   type ContextualExternalSessionTakeoverAuthorIntent,
@@ -352,6 +355,57 @@ describe('contextual External Sessions takeover durable admission', () => {
       expect(harness.ensureLink).toHaveBeenCalledOnce();
     },
   );
+
+  it('distinguishes an occupied Session from reusing a takeover key with changed intent', async () => {
+    const activeServerDir = await createRoot();
+    const executor = createExternalSessionTakeoverStartActionExecutor({
+      activeServerDir,
+      operationExclusion: createExternalSessionOperationExclusion({ activeServerDir, ownerId: 'plugin-takeover-test' }),
+      async describeSession(request) {
+        return {
+          request: {
+            ...request,
+            source: {
+              ...request.source,
+              sourceGeneration: 'source-generation-1',
+              sourceCustody: { kind: 'development', registeredRootId: 'contribution-generation-1' },
+            },
+          },
+          sourceSnapshotEvidenceRef: 'cursor-1',
+          linkedSessionRevision: 1,
+        };
+      },
+      async sendHistoricalCommand(command) {
+        if (command.kind !== 'inspect') throw new Error(`Unexpected command: ${command.kind}`);
+        return {
+          v: 1,
+          kind: 'authority',
+          claim: command.claim,
+          revision: command.expectedRevision,
+          priorStableStorage: { state: 'machine_only' },
+        };
+      },
+      validateProgressSelection: async () => undefined,
+      publishProgress: async () => undefined,
+    });
+    const adapter = createContextualExternalSessionTakeoverAdapter(dependencies({
+      activeServerDir,
+      startDurableTakeover: executor.startPluginTakeover,
+    }).value);
+
+    const request = { idempotencyKey: 'takeover-first', targetStorageMode: 'external-linked' } as const;
+    const first = await adapter.takeover(ref, request);
+    await expect(readExternalSessionOperationRecord(activeServerDir, first.operationId))
+      .resolves.toMatchObject({ status: 'awaiting_user_resume' });
+    await expect(adapter.takeover(ref, request)).resolves.toEqual(first);
+    await expect(adapter.takeover(ref, { ...request, targetStorageMode: 'persisted' }))
+      .rejects.toMatchObject({ code: 'plugin_external_takeover_idempotency_conflict' });
+    await expect(adapter.takeover(ref, { ...request, idempotencyKey: 'takeover-next' }))
+      .rejects.toMatchObject({
+        code: 'operation_conflict',
+        message: 'Another external-session operation is active.',
+      });
+  });
 
   it('finishes admitted takeover through configured-source retirement and refuses the next retired admission', async () => {
     const activeServerDir = await createRoot();

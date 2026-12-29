@@ -2898,6 +2898,9 @@ export function createExternalSessionMaterializeActionExecutor(
         }
         throw error;
       }
+      if (admission.kind === 'session_operation_active') {
+        return failure('operation_conflict', 'Another external-session operation is active.');
+      }
       if (admission.kind === 'conflict') {
         return failure(
           'operation_conflict',
@@ -3029,6 +3032,8 @@ export function createExternalSessionMaterializeActionExecutor(
               'invalid_state',
               'The settled materialization no longer has private recovery state.',
             );
+          } else if (durableAdmission.kind === 'session_operation_active') {
+            return failure('operation_conflict', 'Another external-session operation is active.');
           } else if (durableAdmission.kind === 'conflict') {
             return failure(
               'operation_conflict',
@@ -3159,6 +3164,10 @@ export function createExternalSessionMaterializeActionExecutor(
           );
         }
         if (!record) {
+          if (error instanceof ExternalSessionOperationRecordAdmissionError
+            && error.reason === 'session_operation_active') {
+            return failure('operation_conflict', 'Another external-session operation is active.');
+          }
           if (error instanceof ExternalSessionMaterializeSourceInterruptionError && error.code === 'JSONL_RECORD_TOO_LARGE') {
             return failure(error.code, error.message);
           }

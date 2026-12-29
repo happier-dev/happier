@@ -238,11 +238,8 @@ export function createContextualExternalSessionTakeoverAdapter(
           },
         );
         if (started.ok) return started.operation;
-        throw pluginFailure(
-          started.error.code === 'operation_conflict'
-            ? 'plugin_external_takeover_idempotency_conflict'
-            : 'plugin_external_takeover_failed',
-        );
+        if (started.error.code === 'operation_conflict') throw new PluginError(started.error);
+        throw pluginFailure('plugin_external_takeover_failed');
       } catch (error) {
         // Start is the commit boundary. If its response is lost, cancellation
         // wins late, or publication fails after the record write, return the

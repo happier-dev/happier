@@ -49,6 +49,7 @@ export class ExternalSessionOperationRecordReadError extends Error {
 
 export type ExternalSessionOperationRecordAdmissionFailureReason =
   | 'conflicting_operation'
+  | 'session_operation_active'
   | 'inventory_unreadable'
   | 'legacy_unavailable';
 
@@ -1034,7 +1035,7 @@ async function scanExternalSessionOperationRecordAdmission(
     ) continue;
     if (!isExternalSessionOperationTerminalStatusV1(record.status)) {
       throw new ExternalSessionOperationRecordAdmissionError(
-        'conflicting_operation',
+        'session_operation_active',
         incoming.operationId,
       );
     }
@@ -1428,6 +1429,7 @@ export type ExternalSessionPluginOperationPreflightAdmission = Readonly<
   }
   | { kind: 'miss' }
   | { kind: 'conflict' }
+  | { kind: 'session_operation_active' }
   | { kind: 'legacy_unavailable' }
 >;
 
@@ -1468,8 +1470,10 @@ async function resolveExternalSessionOperationAdmission(
           : input.intent ? { intentDigest: idempotencyIntentDigestForRequest(input.intent) } : {}),
       });
     } catch (error) {
-      if (error instanceof ExternalSessionOperationRecordAdmissionError
-        && error.reason === 'conflicting_operation') return { kind: 'conflict' };
+      if (error instanceof ExternalSessionOperationRecordAdmissionError) {
+        if (error.reason === 'conflicting_operation') return { kind: 'conflict' };
+        if (error.reason === 'session_operation_active') return { kind: error.reason };
+      }
       throw error;
     }
     if (scan.convergedRecord) return { kind: 'existing_record', record: scan.convergedRecord };
@@ -1495,6 +1499,7 @@ export type ExternalSessionOperationStartAdmission = Readonly<
   | { kind: 'terminal_receipt'; receipt: ExternalSessionOperationTerminalReceiptV1 }
   | { kind: 'new_operation'; operationId: string }
   | { kind: 'conflict' }
+  | { kind: 'session_operation_active' }
   | { kind: 'legacy_unavailable' }
 >;
 
