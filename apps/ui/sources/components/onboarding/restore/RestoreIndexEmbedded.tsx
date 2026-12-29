@@ -149,7 +149,7 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
     const renderPasteEntry = (submit: (link: string) => Promise<boolean>) => {
         // What to paste, in one line (lab CN_PASTE); the ways under the form name the other ways in themselves.
         const help = t('connect.signInPairingLinkHelp');
-        const subtitle = firstOpenEntry && !openQr
+        const subtitle = firstOpenEntry && !openQr && resolveRequestedQrTargetProfileId()
             ? `${help}\n\n${t(activeHomeNamesAnotherAddress() ? 'connect.requesterHomeAddressDiffersBody' : 'connect.signInPairingLinkNeedsHttps')}`
             : help;
         return (

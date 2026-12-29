@@ -182,6 +182,36 @@ describe('RestoreIndexEmbedded — the pairing-link step', () => {
     }
   });
 
+  it('names no Home when none is chosen yet', async () => {
+    camera.available = false;
+    viewport.current = DESKTOP;
+    const profiles = await import('@/sync/domains/server/serverProfiles');
+    const { StepMotionLayer, FIRST_RUN_WORKFLOW_LAYER } = await import('@/components/ui/motion/stepMotion/StepMotionLayer');
+    const { t } = await import('@/text');
+    process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = 'restore-ways-no-home';
+    // An alpha build names no Home of its own.
+    vi.stubEnv('EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL', 'alpha');
+    profiles.resetServerProfilesRuntimeForTests();
+    expect(profiles.getActiveServerSnapshot().serverUrl).toBe('');
+    let tree!: renderer.ReactTestRenderer;
+    try {
+      await act(async () => {
+        tree = renderer.create(
+          <StepMotionLayer layerKey={FIRST_RUN_WORKFLOW_LAYER}>
+            <RestoreIndexEmbedded entryIntent="enter_home" initialView="paste" onBack={vi.fn()} onOpenSecretKeyLogin={vi.fn()} />
+          </StepMotionLayer>,
+        );
+      });
+      const shown = JSON.stringify(tree.toJSON());
+      expect(shown).toContain(t('connect.signInPairingLinkHelp'));
+      expect(shown).not.toContain(t('connect.signInPairingLinkNeedsHttps'));
+    } finally {
+      act(() => tree?.unmount());
+      vi.unstubAllEnvs();
+      profiles.resetServerProfilesRuntimeForTests();
+    }
+  });
+
   it('keeps adding a Home free of an Account secret key', async () => {
     camera.available = false;
     const tree = await renderLogin({
