@@ -5,6 +5,7 @@ import { createSocketTransportAdapter, markRpcRequestDisposition } from '@happie
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpc/errorIdentity';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
@@ -124,6 +125,42 @@ describe('setSessionArchivedState', () => {
       await settleLazyImports();
       expect(settled).toMatchObject({ ok: false, errorCode: 'session_stop_unconfirmed', effectAttempted: false,
         failureCause: { phase: 'stop.owner_rpc', httpStatus: 404 } });
+    } finally {
+      controller.abort();
+      await pending.catch(() => {});
+    }
+  });
+
+  it('returns a typed answer when an Agent archives an active Session and loses the Stop reply', async () => {
+    vi.useFakeTimers();
+    active = true;
+    vi.spyOn(axios, 'post').mockResolvedValue({ status: 409, data: { error: 'session-active' } });
+    boundary.callMachineRpc.mockRejectedValue(markRpcRequestDisposition(
+      new RpcError('Disconnected before the Stop reply', RPC_ERROR_CODES.OUTCOME_UNKNOWN), 'outcomeUnknown',
+    ));
+    const controller = new AbortController();
+    const caller = { kind: 'session' as const, sessionId: 'c' + 'b'.repeat(24), starterDepth: 0, turnDepth: 1 };
+    const externalAction = {
+      context: {
+        surface: 'agent' as const, actionCaller: caller,
+        agentStartContext: { caller, baseline: { machineId: 'machine-1', directory: '/repo' },
+          ledSubtreeSessionIds: [sessionId], workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'default' as const },
+      },
+      effectActionId: 'session.archive',
+      installationId: 'installation',
+      privateKey: new Uint8Array(64),
+    };
+    let settled: unknown;
+    const pending = setSessionArchivedState({ credentials, sessionId, archived: true,
+      externalAction, signal: controller.signal }).then(value => { settled = value; return value; });
+    try {
+      await settleLazyImports();
+      expect(settled).toMatchObject({
+        ok: false,
+        errorCode: 'session_stop_unconfirmed',
+        error: expect.stringMatching(/session.*active.*try.*again/i),
+        failureCause: { phase: 'stop.owner_rpc', errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN },
+      });
     } finally {
       controller.abort();
       await pending.catch(() => {});
