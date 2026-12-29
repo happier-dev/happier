@@ -6,7 +6,7 @@ import cliDistBuildManifest from '@happier-dev/cli-common/cliDistBuildManifest';
 
 import { isEmbeddedBunBundlePath } from '@/packagedRuntime/js/isEmbeddedBunBundlePath';
 import { resolveRunnerSnapshotRuntimeRootFromPath } from '@/packagedRuntime/resolveRuntimeEntrypointArgv';
-import { resolveExecutingPackagedRuntimeTree } from '@/packagedRuntime/resolvePackagedRuntimeEntrypoint';
+import { resolveCliProjectTree } from '@/projectPath';
 
 export type RunningCliRuntimeIdentity = Readonly<{
   entrypoint: string | null;
@@ -68,23 +68,16 @@ export function resolveRunningCliRuntimeIdentity(
     return describeRuntimeEntrypoint(entrypoint, 'runner-snapshot');
   }
 
-  const packagedRuntime = resolveExecutingPackagedRuntimeTree(moduleUrl);
-  if (packagedRuntime) {
-    return describeRuntimeEntrypoint(
-      join(packagedRuntime.root, packagedRuntime.tree, 'index.mjs'),
-      packagedRuntime.tree,
-    );
+  const runtime = resolveCliProjectTree(modulePath);
+  if (runtime?.root && (runtime.tree === 'dist' || runtime.tree === 'package-dist')) {
+    return describeRuntimeEntrypoint(join(runtime.root, runtime.tree, 'index.mjs'), runtime.tree);
   }
-
-  const sourceMarker = `${'/'}src${'/'}`;
-  const normalizedModulePath = modulePath.replaceAll('\\', '/');
-  const sourceIndex = normalizedModulePath.lastIndexOf(sourceMarker);
-  if (sourceIndex >= 0) {
+  if (runtime?.tree === 'src') {
     // A source runtime is entered through `src/index.mjs` when one exists: a Stack source
     // bundle emits it, and a Stack source tree writes it as the launcher that registers the
     // source runtime and imports `src/index.ts`. Both select that path as the daemon entry.
     // Only a bare checkout run through tsx enters `src/index.ts` directly.
-    const sourceDir = join(normalizedModulePath.slice(0, sourceIndex), 'src');
+    const sourceDir = join(runtime.root, runtime.tree);
     const launcher = join(sourceDir, 'index.mjs');
     return {
       entrypoint: existsSync(launcher) ? launcher : join(sourceDir, 'index.ts'),

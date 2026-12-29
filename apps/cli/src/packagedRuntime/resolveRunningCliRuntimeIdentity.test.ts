@@ -24,7 +24,7 @@ describe('resolveRunningCliRuntimeIdentity', () => {
   });
 
   it('names the packaged tree and its build date so a stale bundle is visible', () => {
-    const root = createRoot();
+    const root = join(createRoot(), 'dist', 'checkout');
     const outputDir = join(root, 'package-dist');
     mkdirSync(outputDir, { recursive: true });
     const entrypoint = join(outputDir, 'index.mjs');
@@ -44,7 +44,7 @@ describe('resolveRunningCliRuntimeIdentity', () => {
   });
 
   it('reports no build date for a bundle that has none recorded', () => {
-    const root = createRoot();
+    const root = join(createRoot(), 'dist', 'checkout');
     const outputDir = join(root, 'dist');
     mkdirSync(outputDir, { recursive: true });
     writeFileSync(join(outputDir, 'index.mjs'), 'export const x = 1;\n', 'utf8');
@@ -59,7 +59,7 @@ describe('resolveRunningCliRuntimeIdentity', () => {
   });
 
   it('reports a source checkout as source rather than as a packaged bundle', () => {
-    const root = createRoot();
+    const root = join(createRoot(), 'dist', 'checkout');
     mkdirSync(join(root, 'src', 'packagedRuntime'), { recursive: true });
 
     expect(

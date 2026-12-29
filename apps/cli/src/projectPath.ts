@@ -1,8 +1,6 @@
 import { dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-
 function normalizePathLike(pathLike: string): string {
     return String(pathLike ?? '').trim().replaceAll('\\', '/');
 }
@@ -20,18 +18,23 @@ export function projectPathFromModuleUrl(moduleUrl: string): string {
         }
     }
 
-    let nearestTreeMarkerIndex = -1;
+    return resolveCliProjectTree(modulePath)?.root ?? resolve(dirname(modulePath), '..');
+}
+
+const CLI_PROJECT_TREES = ['src', 'dist', 'package-dist', '.dist.hstack-backup'] as const;
+type CliProjectTree = (typeof CLI_PROJECT_TREES)[number];
+
+export function resolveCliProjectTree(modulePath: string): Readonly<{ root: string; tree: CliProjectTree }> | null {
+    const normalized = normalizePathLike(modulePath);
+    let nearest: { index: number; tree: CliProjectTree } | undefined;
     // `/.dist.hstack-backup/` is the stack PM's supported rename-aside layout
     // for `dist` during a rebuild; modules booting from it still resolve to
     // the owning package root.
-    for (const marker of ['/src/', '/dist/', '/package-dist/', '/.dist.hstack-backup/']) {
-        nearestTreeMarkerIndex = Math.max(nearestTreeMarkerIndex, normalized.lastIndexOf(marker));
+    for (const tree of CLI_PROJECT_TREES) {
+        const index = normalized.lastIndexOf('/' + tree + '/');
+        if (index >= 0 && (!nearest || index > nearest.index)) nearest = { index, tree };
     }
-    if (nearestTreeMarkerIndex >= 0) {
-        return normalized.slice(0, nearestTreeMarkerIndex);
-    }
-
-    return resolve(dirname(modulePath), '..');
+    return nearest ? { root: normalized.slice(0, nearest.index), tree: nearest.tree } : null;
 }
 
 export function projectPath() {
