@@ -2,7 +2,7 @@ import { defineConfig, normalizePath, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
-import { resolveBuildAccountServiceUrl } from '../../packages/cli-common/src/happierCloud';
+import { resolveBuildCatalogServiceUrl } from '../../packages/cli-common/src/happierCloud';
 import { communityIndexCatalogUrlV1 } from '../../packages/protocol/src/registries/registrySourcesV1';
 import { isSvgAndroidTouchSoundImport } from '../../packages/plugin-sdk/src/ui/build/isSvgAndroidTouchSoundImport';
 import { publicViewerTextModule } from '../../scripts/workspaces/publicViewerAppAliases.mjs';
@@ -185,7 +185,7 @@ export default defineConfig(({ isSsrBuild, mode }) => ({
     },
     define: {
         'import.meta.env.HAPPIER_SITE_ORIGIN': JSON.stringify(deployment.siteOrigin),
-        'import.meta.env.HAPPIER_COMMUNITY_CATALOG_URL': JSON.stringify(communityIndexCatalogUrlV1(resolveBuildAccountServiceUrl())),
+        'import.meta.env.HAPPIER_COMMUNITY_CATALOG_URL': JSON.stringify(communityIndexCatalogUrlV1(resolveBuildCatalogServiceUrl())),
         __HAPPIER_PUBLIC_PLANS__: buildPlansSnapshot(mode),
         // The same Home /plans reads today's availability from, live and uncached (pages/plans.js).
         __HAPPIER_PUBLIC_PLANS_URL__: JSON.stringify(mode === 'production' ? process.env.HAPPIER_WEBSITE_PLANS_URL || null : null),

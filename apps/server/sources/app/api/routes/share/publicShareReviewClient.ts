@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 
-import { resolveBuildAccountServiceUrl } from '@happier-dev/cli-common/happierCloud';
+import { resolveBuildCatalogServiceUrl } from '@happier-dev/cli-common/happierCloud';
 
 import {
     decodeBase64, deriveMessageReactionEqualityTokenV1, encodeBase64, openPublicShareDataKeyV1, openSessionDataKeyBundleV0,
@@ -218,7 +218,7 @@ export function createPublicShareReviewClient(input: Readonly<{
             const { sourceId } = address;
             const sourceOrigin = sourceId === null || sourceId === input.homeCommunitySourceId
                 ? input.origin
-                : sourceId === HAPPIER_COMMUNITY_SOURCE_ID ? resolveBuildAccountServiceUrl() : null;
+                : sourceId === HAPPIER_COMMUNITY_SOURCE_ID ? resolveBuildCatalogServiceUrl() : null;
             if (!sourceOrigin) return [fallback];
             const url = new URL(address.path, sourceOrigin).href;
             return [{

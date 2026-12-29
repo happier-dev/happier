@@ -9,7 +9,7 @@ import { createPluginCompatibilityProjectionV1 } from '@happier-dev/protocol/plu
 import { createMarketplaceNpmDiscoveryProjectionV1 } from '@happier-dev/protocol/marketplace/marketplaceIndexV1';
 import { COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1 } from '@happier-dev/protocol/marketplace/internal';
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
-import { configuration } from '@/configuration';
+import { configuration, reloadConfiguration } from '@/configuration';
 import { parseOrganizationPolicyV1 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { HAPPIER_COMMUNITY_SOURCE_ID, createPluginRegistrySourceDescriptorV1, listRegistrySourcesV1 } from '@happier-dev/protocol/registries';
@@ -83,6 +83,21 @@ describe('Account marketplace sources and exact install seam', () => {
         sourceId: HAPPIER_COMMUNITY_SOURCE_ID, status: { state: 'unreachable' },
       }] });
     });
+  });
+  it('reads the Community catalog of the alpha channel, though the alpha names no sign-in service', async () => {
+    accountSources([]);
+    vi.stubEnv('HAPPIER_PUBLIC_RELEASE_CHANNEL', 'alpha');
+    try {
+      reloadConfiguration();
+      expect(configuration.buildDefaultProfile.accountService).toBeUndefined();
+      vi.mocked(undici.fetch).mockImplementation(async () => new undici.Response(null, { status: 503 }));
+      const sources = await runWithServerHttpBaseUrl('https://self-hosted.example.test', () => readCliRegistrySourcesV1());
+      expect(sources.find(({ id }) => id === HAPPIER_COMMUNITY_SOURCE_ID))
+        .toMatchObject({ url: 'https://api-alpha.happier.dev/v1/community-index/catalog.json' });
+    } finally {
+      vi.unstubAllEnvs();
+      reloadConfiguration();
+    }
   });
   it("lists this Home's own Community index beside the official one while the Home has it switched on", async () => {
     accountSources([]);

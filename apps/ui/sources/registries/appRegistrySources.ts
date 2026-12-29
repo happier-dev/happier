@@ -1,4 +1,4 @@
-import { resolveBuildAccountServiceUrl } from '@happier-dev/cli-common/happierCloud';
+import { resolveBuildCatalogServiceUrl } from '@happier-dev/cli-common/happierCloud';
 import { getOrganizationPolicyPluginCatalog } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { createHappierCommunitySourceV1, createPluginRegistrySourceDescriptorV1, listRegistrySourcesV1,
     type RegistryFetchContextV1, type RegistrySourceDescriptorV1 } from '@happier-dev/protocol/registries';
@@ -8,7 +8,7 @@ import starterCatalog from '../../../../packages/plugins/deployment-templates/re
 import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { readOrganizationPolicy } from '@/sync/domains/organizationPolicy/organizationPolicy';
 
-export const APP_HAPPIER_COMMUNITY_SOURCE = createHappierCommunitySourceV1(resolveBuildAccountServiceUrl());
+export const APP_HAPPIER_COMMUNITY_SOURCE = createHappierCommunitySourceV1(resolveBuildCatalogServiceUrl());
 
 const starterDeclaration = deploymentTemplates.contributes?.registrySources?.find(source => source.id === 'starters');
 if (!starterDeclaration) throw new Error('Missing bundled project starters declaration');

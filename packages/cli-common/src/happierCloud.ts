@@ -22,9 +22,13 @@ function readBuildDefaultProfileEnv(): string | undefined {
 const ALPHA_API_URL = 'https://api-alpha.happier.dev';
 const ALPHA_WEBAPP_URL = 'https://alpha.happier.dev';
 
+function readBuildReleaseChannel(): string | undefined {
+  return typeof process === 'undefined' ? undefined : process.env.EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL;
+}
+
 export function resolveBuildDefaultProfile(
   raw?: string,
-  releaseChannel = typeof process === 'undefined' ? undefined : process.env.EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL,
+  releaseChannel = readBuildReleaseChannel(),
 ): BuildDefaultProfile {
   if (raw === undefined && releaseChannel === 'alpha') {
     // Happier Cloud takes no new Accounts in the alpha yet: the App and the CLI start with a Home of one's own. When
@@ -46,9 +50,13 @@ export function resolveBuildDefaultProfile(
 
 export const HAPPIER_CLOUD_ORIGIN = 'https://api.happier.dev';
 
-/** The Account Service supplied by this distribution, independent of the selected Account or Home. */
-export function resolveBuildAccountServiceUrl(profile = resolveBuildDefaultProfile()): string {
-  return profile.accountService?.url ?? HAPPIER_CLOUD_ORIGIN;
+/**
+ * Where this distribution's public catalog is read, independent of the selected Account or Home. A channel's catalog
+ * is there even while its build offers no sign-in there.
+ */
+export function resolveBuildCatalogServiceUrl(profile?: BuildDefaultProfile, releaseChannel = readBuildReleaseChannel()): string {
+  return (profile ?? resolveBuildDefaultProfile(undefined, releaseChannel)).accountService?.url
+    ?? (releaseChannel === 'alpha' ? ALPHA_API_URL : HAPPIER_CLOUD_ORIGIN);
 }
 
 /** Hosted identity classification is independent of a distributor's selected defaults. */
