@@ -1238,7 +1238,9 @@ it('uses the normal empty scene and offers one continuation for a phone Active p
     const homes = await serveSessionActionHome({
         homes: [{ key: 'phone', serverUrl: 'https://sessions-phone-active.test', accountId, currentAccount: true }],
         route(request) {
-            if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(features());
+            if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse({
+                features: { sessions: { enabled: true, filteredListing: { enabled: true }, direct: { enabled: true } } },
+            }));
             const runPage = serveEmptyRunWindow(request, accountId);
             if (runPage) return runPage;
             if (request.path === '/v2/sessions/query') {
@@ -1278,6 +1280,12 @@ it('uses the normal empty scene and offers one continuation for a phone Active p
             expect(screen.findHostByTestId('sessions-library:show-all')).toBeNull();
             expect(screen.findHostByTestId('sessions-library:retry')).toBeNull();
 
+            const elsewhere = () => screen.getTextContent().lastIndexOf(t('externalSessions.browseHeaderTitle'));
+            // The phone's head carries no description; where Sessions started elsewhere live closes the page.
+            expect(screen.getTextContent()).not.toContain(t('sessionsList.library.pageDescription'));
+            expect(screen.findHostByTestId('sessions-library:external-link'), screen.getTextContent()).not.toBeNull();
+            expect(elsewhere()).toBeGreaterThan(screen.getTextContent().indexOf(t('sessionsList.querySearchOlder')));
+
             await screen.pressByTestIdAsync(continuation);
             const row = buildSessionListIndexNodeId({ type: 'session', serverId: homes.homes.phone!.id, sessionId: olderSession });
             await waitForHomeGovernance(async () => {
@@ -1285,6 +1293,7 @@ it('uses the normal empty scene and offers one continuation for a phone Active p
                 expect(screen.findHostByTestId('sessions-library-row:' + row)).not.toBeNull();
             });
             expect(screen.findHostByTestId('sessions-library:active-empty')).toBeNull();
+            expect(elsewhere()).toBeGreaterThan(screen.getTextContent().indexOf(olderSession));
             expect(homes.httpRequests.filter(request => request.path === '/v2/sessions/query')
                 .map(request => SessionListQueryV1Schema.parse(request.body).cursor ?? null)).toEqual([null, cursor]);
         } finally {

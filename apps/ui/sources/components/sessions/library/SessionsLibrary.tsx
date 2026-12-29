@@ -26,6 +26,7 @@ import { SessionListSurfaceDataActiveProvider, useSessionListSurfaceDataActiveSi
 import { ActionListSection } from '@/components/ui/lists/ActionListSection';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { CollectionColumnsMenuButton, collectionColumnsMenuColumns, useCollectionColumnsFit } from '@/components/ui/lists/collection/CollectionColumnsMenu';
 import { useSessionsCollectionDisplayOptions } from '@/components/ui/lists/collection/useCollectionDisplayOptions';
@@ -325,18 +326,16 @@ export function SessionsLibrary() {
     });
     const startSession = useTabBarNewSessionPress();
     const openBrowse = useOpenUnscopedExternalSessionsBrowse();
-    // The page's purpose, then where sessions started outside Happier live (lab row 33), when Browse is available.
-    const description = React.useMemo(() => (
-        <Text variant="reading" style={styles.description}>
-            {t('sessionsList.library.pageDescription')}
-            {openBrowse ? <>
-                {' '}{t('sessionsList.library.externalBefore')}
-                <Text variant="reading" accessibilityRole="link" onPress={openBrowse} style={styles.link}
-                    testID="sessions-library:external-link">{t('externalSessions.browseHeaderTitle')}</Text>
-                {t('sessionsList.library.externalAfter')}
-            </> : null}
+    // Where sessions started outside Happier live (lab row 33), when Browse is available: after the page's purpose
+    // on a wide page. A phone's head carries no description: there the sentence closes the list, and all of it is the link.
+    const externalLink = { accessibilityRole: 'link', onPress: openBrowse, testID: 'sessions-library:external-link' } as const;
+    const external = openBrowse ? <>
+        {t('sessionsList.library.externalBefore')}
+        <Text variant={phone ? 'meta' : 'reading'} style={styles.link} {...(phone ? {} : externalLink)}>
+            {t('externalSessions.browseHeaderTitle')}
         </Text>
-    ), [openBrowse]);
+        {t('sessionsList.library.externalAfter')}
+    </> : null;
     const presentation = pane.queryPresentation;
     const hasNext = commands.canContinue;
     const pending = pane.showLoading || presentation?.kind === 'initial_loading' || presentation?.kind === 'refreshing';
@@ -401,7 +400,9 @@ export function SessionsLibrary() {
         : scene === 'loading' ? <SurfaceStateCard kind="loading" title={t('common.loading')} /> : null;
     return (
         <ItemList pageColumn="wide" testID="sessions-library">
-            <MainScreenHeader title={title} alwaysShowTitle description={phone ? undefined : description}
+            <MainScreenHeader title={title} alwaysShowTitle description={phone ? undefined : <Text variant="reading" style={styles.description}>
+                {t('sessionsList.library.pageDescription')}{external ? <>{' '}{external}</> : null}
+            </Text>}
                 create={showCreate ? { label: t('commandPalette.commands.newSessionTitle'), onPress: startSession, testID: 'sessions-library:new' } : null}
                 search={{ value: filters.filters.searchQuery, onChangeText: filters.setSearchQuery, placeholder: t('sessionsList.searchSessionsPlaceholder'), testID: 'sessions-library:search' }}
                 actions={<>{chrome.filterMenu}<CollectionColumnsMenuButton testID="sessions-library:view" trigger="labelled" phoneSheet
@@ -441,6 +442,9 @@ export function SessionsLibrary() {
                                     ? { label: t('sessionsList.filtersClear'), onPress: filters.resetFilters, testID: 'sessions-library:clear-filters' }
                                     : continueAction}
                             secondaryAction={retry || recoveryAction === 'clear_filters' ? continueAction : undefined} /> : null}
+                    {/* The first-run scene offers them itself. */}
+                    {phone && external && scene !== 'firstRun' && scene !== 'loading'
+                        ? <Text variant="meta" style={[styles.description, styles.phoneExternal]} {...externalLink}>{external}</Text> : null}
                 </CoreCollectionScope>
             </PageContentColumn>
         </ItemList>
@@ -450,4 +454,5 @@ export function SessionsLibrary() {
 const styles = StyleSheet.create(theme => ({
     description: { color: theme.colors.text.secondary },
     link: { color: theme.colors.text.primary, textDecorationLine: 'underline' },
+    phoneExternal: { paddingHorizontal: PAGE_LIST_METRICS.pageTextInsetPx, paddingVertical: theme.space.s16 },
 }));
