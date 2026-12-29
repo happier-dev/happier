@@ -14,13 +14,14 @@ import { getWorkflowDefinition } from '@/sync/domains/workflows/workflowDefiniti
 import { getRepositoryWorkflow } from '@/sync/domains/workflows/workflowRepositoryActions';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
-import { t, tLoose } from '@/text';
+import { usePreferredLanguage } from '@/text';
 import { affectsSelectedWorkflowDefinition, useWorkflowPluginSource } from '../library/workflowLibraryReads';
 import { repositoryWorkflowTitle } from '../presentation/repositoryWorkflowPresentation';
 import { resolveWorkflowProblemPresentation, type WorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
 import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
 import { WorkflowRunComposer } from './WorkflowRunComposer';
 import { useWorkflowComposerStart } from './useWorkflowComposerStart';
+import { readWorkflowCatalogEntry } from './useWorkflowCatalogStart';
 import type { WorkflowStartSelection } from './WorkflowStartPicker';
 import { isWorkflowStartResource, type WorkflowStartSource } from './workflowStartDetailsModel';
 
@@ -34,6 +35,7 @@ function useSelectedDefinition(source: WorkflowStartSource, accountLifetime: Sta
     const plugin = useWorkflowPluginSource(source.kind === 'catalog' && !source.workflow.startsWith('builtin:') ? source.workflow : null,
         true, accountLifetime);
     const builtin = source.kind === 'catalog' ? BUILTIN_WORKFLOW_CATALOG_V1.find(entry => entry.id === source.workflow) : undefined;
+    const language = usePreferredLanguage(builtin !== undefined);
     const [attempt, retry] = React.useReducer((value: number) => value + 1, 0);
     const requestKey = JSON.stringify([source, attempt, source.kind === 'repo' ? project : null]);
     const [read, setRead] = React.useState<Readonly<{ key: string; selection: WorkflowStartSelection | null; problem?: WorkflowProblemPresentation }> | null>(null);
@@ -67,13 +69,15 @@ function useSelectedDefinition(source: WorkflowStartSource, accountLifetime: Sta
         return () => { controller.abort(); retirement.dispose(); };
     }, [accountLifetime, project, requestKey, source]);
     const selection = React.useMemo<WorkflowStartSelection | null>(() => {
-        if (builtin) return { id: builtin.id, name: tLoose(builtin.titleKey), description: tLoose(builtin.descriptionKey),
-            definition: builtin.definition, source };
+        if (builtin) {
+            const entry = readWorkflowCatalogEntry(builtin, language);
+            return { id: entry.workflow, name: entry.title, description: entry.description, definition: entry.definition, source };
+        }
         if (source.kind === 'catalog' && plugin.source) return { id: plugin.source.workflow, name: plugin.source.title,
             description: plugin.source.description ?? '', definition: plugin.source.definition,
             source: { kind: 'catalog', workflow: plugin.source.workflow, pluginVersion: plugin.source.version } };
         return read?.key === requestKey ? read.selection : null;
-    }, [builtin, plugin.source, read, requestKey, source]);
+    }, [builtin, language, plugin.source, read, requestKey, source]);
     const problem = source.kind === 'catalog'
         ? (!builtin && plugin.status === 'failed' ? resolveWorkflowProblemPresentation(plugin.failure) : undefined)
         : read?.key === requestKey ? read.problem : undefined;

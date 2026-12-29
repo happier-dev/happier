@@ -13,7 +13,6 @@ import { useWorkflowRunNowController, withWorkflowStartVisibility, type Workflow
 import type { WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { WorkflowRunStartResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { randomUUID } from '@/platform/randomUUID';
-import { tLoose } from '@/text';
 import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { toWorkflowRunDefinition } from '@/sync/domains/workflows/workflowAuthoring';
@@ -22,6 +21,7 @@ import type { WorkflowTestStepRequest, WorkflowTestStepSource } from '../editor/
 import { projectWorkflowTestStepCut } from '../editor/stepIo/workflowStepOccurrence';
 import { findWorkflowMainInput } from '../presentation/workflowBuiltinInputPresentation';
 import { readWorkflowReviewCompositionInputs } from './WorkflowReviewCompositionControl';
+import { readWorkflowCatalogEntry } from './useWorkflowCatalogStart';
 
 type InlineStartSelection = Pick<WorkflowStartSelection, 'name' | 'description' | 'definition'> & Readonly<{
     source: Extract<WorkflowRunStartRequestV1['source'], { kind: 'inline' }>;
@@ -142,8 +142,7 @@ export function useWorkflowComposerStart(params: Readonly<{
         if (typeof workflow === 'string') {
             const builtin = BUILTIN_WORKFLOW_CATALOG_V1.find((candidate) => candidate.id === workflow);
             if (!builtin) return false;
-            entry = { definition: builtin.definition, title: tLoose(builtin.titleKey), description: tLoose(builtin.descriptionKey),
-                source: { kind: 'catalog', workflow: builtin.id } };
+            entry = readWorkflowCatalogEntry(builtin);
         } else if ('source' in workflow) {
             // A Run… picker choice (built-in, saved or plugin) already names its exact start source.
             entry = { definition: workflow.definition, title: workflow.name, description: workflow.description, source: workflow.source };

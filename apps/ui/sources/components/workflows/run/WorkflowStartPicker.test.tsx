@@ -1415,6 +1415,31 @@ describe('WorkflowStartPicker plugin workflows', () => {
     });
     await screen.unmount();
   });
+  it('shows the German reviewer field when the Session opens a built-in Start reference', async () => {
+    const locale = await vi.importActual<typeof import('@/text')>('@/text');
+    await locale.preloadTranslations('de');
+    workflowPickerLocale.german = true;
+    try {
+      const { WorkflowStartDetailsBody } = await import('./WorkflowStartDetails');
+      const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+      const screen = await renderScreen(<WorkflowStartDetailsBody accountLifetime={captureActiveServerAccountScopeLifetime()}
+        source={{ kind: 'catalog', workflow: 'builtin:review-and-converge' }}
+        originSession={{ sessionId: 'session-review-a' }}
+        project={{ machineId: 'machine-1', directory: '/project' }} onStarted={vi.fn()} />, { wrapper: withPanes });
+      try {
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-inputs-chip')).not.toBeNull());
+        expect(screen.findByTestId('workflow-run-inputs-inputs-chip')?.props.accessibilityLabel)
+          .toContain('Prüfende Agenten');
+        await screen.pressByTestIdAsync('workflow-run-inputs-inputs-chip');
+        expect(screen.getTextContent()).toContain('Prüfende Agenten');
+        expect(screen.getTextContent()).not.toContain('Reviewers');
+      } finally {
+        await screen.unmount();
+      }
+    } finally {
+      workflowPickerLocale.german = false;
+    }
+  });
   it('keeps the selected saved Workflow inputs while consuming its relevant revision only', async () => {
     const { WorkflowStartDetailsBody } = await import('./WorkflowStartDetails');
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
