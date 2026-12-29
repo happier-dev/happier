@@ -2922,7 +2922,7 @@ describe('captured Account Action response decoding', () => {
             const { sealOwnResourceDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
             const dataKey = getRandomBytes(32);
             const codec = new ArtifactEncryption(dataKey);
-            const content = { kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, profile: chosenPolicy };
+            const content: Parameters<typeof buildApprovalProfileArtifactHeaderV1>[0] = { kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, profile: chosenPolicy };
             const artifact = { id: approvalProfileId, kind: 'other', ownerAccountId: captured.accountId, access: 'owner',
                 encryptionMode: 'e2ee', publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
                 header: await codec.encryptHeader(buildApprovalProfileArtifactHeaderV1(content)),

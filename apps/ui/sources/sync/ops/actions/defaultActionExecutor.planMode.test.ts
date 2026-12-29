@@ -1094,7 +1094,7 @@ describe('default Action executor mode and catalog contracts', () => {
         writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         catalog: { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
           connections: [{ v: 1, id: connectionId, role: 'named', source: { kind: 'contribution', contributionKey: 'plugin/gateway' },
-            displayName: 'Next', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
+            displayName: 'Next', displayNameMode: 'custom', deployment: { kind: 'external' }, revision: 1, createdAt: 1, updatedAt: 1 }],
           machineGrants: [{ v: 1, connectionId, machineId: placement.machineId, connectionSecurityFingerprint: 'connection',
             endpointSetFingerprint: 'endpoints', confirmedAt: 1 }],
           secretBindingsByConnectionId: { [connectionId]: { account: { key: formatSharedSavedSecretRefV1('new-key') } } },

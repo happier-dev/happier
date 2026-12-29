@@ -44,7 +44,7 @@ import { ComposerSnapshotV1Schema } from '@happier-dev/protocol/plugins/ui/compo
 import type { RoleOverrideRecordV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import type { NativeComposerInputHandle } from '@/components/ui/forms/nativeComposerInput';
 
-import { changeTextTestInstance, collectNodeText, createMachineFixture, createSessionFixture, flattenTestStyle, renderScreen, standardCleanup } from '@/dev/testkit';
+import { changeTextTestInstance, collectNodeText, createDeferred, createMachineFixture, createSessionFixture, flattenTestStyle, renderScreen, standardCleanup } from '@/dev/testkit';
 import { SheetDismissProvider } from '@/modal/components/card/sheetDragDismiss';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -1500,7 +1500,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
 
     it('explains why detached Review Start waits for the selected machine’s reviewer inventory', async () => {
         const requestInput = { sessionId: null, machineId: 'machine_1', includeDisabled: true, scope: 'worktree' };
-        const inventory = Promise.withResolvers<void>();
+        const inventory = createDeferred<void>();
         reviewInventoryBoundary = async request => {
             await inventory.promise;
             return Response.json(ExternalActionResponseEnvelopeV1Schema.parse({

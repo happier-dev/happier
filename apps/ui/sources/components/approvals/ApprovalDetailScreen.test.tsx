@@ -2642,7 +2642,7 @@ describe('ApprovalDetailScreen', () => {
       expect(readInboxArtifactEntry({ ...artifact, body: undefined })?.indexedOpenApproval).toBe(true);
       const readSaved = () => JSON.parse(homes.artifacts(account.serverId).readPlainBody('artifact-1') ?? 'null');
       if (decision === 'approve') {
-        const profile = Promise.withResolvers<void>();
+        const profile = createDeferred<void>();
         homes.answer(account.serverId, 'POST /v1/account/profile', {
           body: { name: 'Captain', firstName: 'Captain', lastName: null, timestamp: 10 },
           respondAfter: profile.promise,
@@ -4832,7 +4832,7 @@ describe('ApprovalDetailScreen', () => {
       defaultSessionId: sessionId, defaultSessionMachineId: target.machineId, callerPermissionMode: null,
       sessionInputSource: { sourceSessionId: sessionId, sourceTurnId: 'turn', via: 'action' },
       actionRequestAttributionV1: attribution,
-      requesterReviewRequired: actionId === 'session.spawn_new',
+      requesterReviewRequired: actionId === 'session.spawn_new' ? true : undefined,
       actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {},
         approvalWaivedSurfaces: actionId === 'session.spawn_new' ? {} : { [actionId]: ['agent'] } }),
       externalActionTarget: target,

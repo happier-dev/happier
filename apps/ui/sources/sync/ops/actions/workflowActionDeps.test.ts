@@ -3667,7 +3667,7 @@ describe('UI Workflow Action front door', () => {
         const { SESSION_MESSAGE_SEND_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
         const { sealOwnResourceDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
         const action = SESSION_MESSAGE_SEND_ACTION_ID_V1;
-        const policyFor = (choice: typeof approval) => ({ kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, profile: { name: `Guest ${choice}`, actions: {
+        const policyFor = (choice: typeof approval): Parameters<typeof buildApprovalProfileArtifactHeaderV1>[0] => ({ kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, profile: { name: `Guest ${choice}`, actions: {
             [action]: { approvalRequiredSurfaces: choice === 'Ask' ? ['agent' as const] : [] },
         }, ...(choice === 'Allow' ? { approvalWaivedSurfaces: { [action]: ['agent' as const] } } : {}) } });
         const dataKey = sealing.randomBytes(32);
@@ -3817,9 +3817,9 @@ describe('UI Workflow Action front door', () => {
                     resolveTargetAvailability: async () => true,
                     readLaunchProfile: async id => dueWithoutKey.launchProfiles?.find(profile => profile.id === id) ?? null,
                 },
-                context: { source: { kind: 'inline' }, inputs: {}, machineId: 'machine-a', executionTarget: 'session',
+                context: { source: { kind: 'inline' }, inputs: {}, machineId: 'machine-a', executionTarget: { kind: 'session' },
                     workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } },
-                    origin: { kind: 'automation', automationId }, authorization: { principal: { kind: 'host' } } },
+                    authorization: { principal: { kind: 'host' } } },
             });
             expect(missingPreset).toMatchObject({ ok: false, error: { code: 'target_unavailable', reason: 'profile_unavailable' } });
             revision = 4;

@@ -1581,7 +1581,10 @@ describe('createDefaultActionExecutor approvals', () => {
     const sendAgain = (artifactId: string) => executor.execute('approval.request.decide', { artifactId, decision: 'approve' },
         { ...context(), authority: 'present_user' as const });
 
-    it.each([SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1])(
+    const approvedStartActions: NonNullable<Parameters<typeof seedFinishedSessionAsk>[0]['appStart']>[] = [
+        SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1,
+    ];
+    it.each(approvedStartActions)(
         'delivers the finished result of an App-approved %s to the Full guest Session once', async actionId => {
             const artifactId = 'guest-app-start';
             await seedFinishedSessionAsk({ artifactId, online: true, withoutSignIn: true, role: 'use', appStart: actionId });
