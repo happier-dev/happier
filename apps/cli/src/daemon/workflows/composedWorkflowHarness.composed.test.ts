@@ -1,3 +1,10 @@
+import { BROWSER_REQUEST_RULES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { createBrowserDaemonRuntimeActionExecutor } from '@/daemon/browser/actions/runtimeActionExecutor';
+import { createBrowserDaemonControlBroker } from '@/daemon/browser/control/broker';
+import { createBrowserDaemonControlRoutes } from '@/daemon/browser/control/routes';
+import { createBrowserDaemonFeatureGate } from '@/daemon/browser/featureGate';
+import { createBrowserRequestRulesOwner } from '@/daemon/browser/sidecar/requestRulesOwner';
 import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -5637,6 +5644,200 @@ it.each([
   }
   expect(definition).toEqual(saved);
 });
+
+it.each(['mixed', 'setup only', 'loop', 'parallel', 'shared', 'thrown', 'standalone', 'reclaimed', 'cancelled', 'stopped'] as const)(
+  'settles prepared Browser misses at the owning test boundary (%s)', async scenario => {
+    const directory = await projectDirectory();
+    const runId = randomUUID();
+    const nextRunId = randomUUID();
+    const definitionId = randomUUID();
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' } });
+    const retry = createWorkflowRunStorageTestkit({ runId: nextRunId, machineId, origin: { kind: 'direct' } });
+    const origin = 'http://localhost:43719';
+    const address = origin + '/after';
+    const message = 'Outside · GET ' + address;
+    const browserIds = { missing: 'missing-browser', both: 'both-browser', shared: 'shared-browser' } as const;
+    const prepare = (id: keyof typeof browserIds) => ({
+      kind: 'action' as const, id: 'prepare-' + id, actionId: BROWSER_REQUEST_RULES_ACTION_IDS_V1.set,
+      input: {
+        browserSessionId: { kind: 'literal' as const, value: browserIds[id] },
+        rules: { kind: 'literal' as const, value: { v: 1, services: [{ id: 'outside', name: 'Outside',
+          mode: 'answers', origins: [origin], answers: [] }] } },
+      },
+    });
+    const test = (blocks: WorkflowDefinitionV1['blocks']): WorkflowDefinitionV1 => ({
+      version: 1, purpose: 'test', inputs: [], defaults: retainedConversationDefaults(), blocks,
+    });
+    const children = {
+      green: test([step('green-check')]),
+      red: test([step('red-check')]),
+      missing: test([prepare('missing'), step('missing-check')]),
+      both: test([prepare('both'), step('both-check')]),
+    };
+    const childRefs = { green: randomUUID(), red: randomUUID(), missing: randomUUID(), both: randomUUID() };
+    const member = (id: keyof typeof children) => ({
+      kind: 'workflow' as const, id, workflowRef: childRefs[id], input: {}, onFailure: { then: 'continue' as const },
+    });
+    const membersInOrder = [member('green'), member('red'), member('missing'), member('both')];
+    const blocks: WorkflowDefinitionV1['blocks'] = scenario === 'loop' ? [{
+      kind: 'loop', id: 'matrix', repetition: { kind: 'count', count: { kind: 'literal', value: 2 } }, body: [member('missing')],
+    }] : scenario === 'parallel' ? [{
+      kind: 'parallel', id: 'lanes', maxConcurrent: 2, failurePolicy: 'collect_outcomes',
+      branches: [{ id: 'left', blocks: [member('missing'), step('release')] }, { id: 'right', blocks: [member('both')] }],
+    }] : scenario === 'shared' || scenario === 'thrown' ? [
+      { kind: 'group', id: 'setup', purpose: 'setup', body: [prepare('shared'), step('shared-request')] },
+      scenario === 'shared' ? member('green') : step('red-check'),
+    ] : scenario === 'setup only' ? [member('green'), member('missing')]
+      : scenario === 'cancelled' ? [member('missing'), member('red'), {
+        kind: 'wait', id: 'held', document: { text: 'Stop here', references: [], attachments: [] },
+      }]
+      : scenario === 'stopped' ? [member('missing'), member('red'), prepare('shared'), step('shared-request')]
+      : scenario === 'reclaimed' ? [...membersInOrder.slice(0, -1), step('restart-check'), member('both')]
+      : membersInOrder;
+    const definition: WorkflowDefinitionV1 = scenario === 'standalone' ? children.missing
+      : { ...test(blocks), purpose: 'suite',
+        ...(scenario === 'cancelled' ? { alwaysAtEnd: [step('cleanup')] } : {}) };
+    const owner = createWorkflowRunActionOwner({
+      resolveAccountId: async () => accountId, storage: { execute: async (operation, options) =>
+        await (operation.runId === nextRunId ? retry : storage).execute(operation, options) },
+      definitions: { get: async () => ({ definitionId, revision, definition, metadata: { title: 'Prepared Browser suite' } }) },
+      resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+      resolveMaterializationContext: async () => ({ effects: {
+        resolveTargetAvailability: async () => true,
+        readActionContract: async actionId => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))),
+        readWorkflowDefinition: async ref => {
+          if (ref.kind !== 'artifact') return null;
+          const id = (Object.keys(children) as Array<keyof typeof children>).find(id => member(id).workflowRef === ref.artifactId);
+          return id ? { sourceKey: ref.artifactId, definitionId: ref.artifactId, revision, definition: children[id] } : null;
+        },
+      } }),
+      admitProjectWorkspace: async () => ({ ok: true, prepareWorkspace: async () => ({ ok: true,
+        workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }) }),
+    });
+    const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo',
+      externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } } } as const;
+    const source = { kind: 'saved', definitionId, revision } as const;
+    await owner.execute({ actionId: 'workflow.run.start', input: { runId, source }, context });
+
+    // The managed process and its network request are the only Browser boundary fixtures.
+    const open = new Set<string>();
+    const rules = createBrowserRequestRulesOwner({ isOpen: id => open.has(id), stop: async id => { open.delete(id); } });
+    const control = createBrowserDaemonControlRoutes({ broker: createBrowserDaemonControlBroker(), requestRules: rules });
+    const featureGate = createBrowserDaemonFeatureGate({
+      env: { NODE_ENV: 'test' },
+      resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+        features: { browser: { enabled: true, internal: { enabled: true }, sidecar: { enabled: true },
+          viewTargets: { enabled: true }, automation: { enabled: true } } },
+      }) }),
+    });
+    await featureGate.refresh();
+    const runtimeActionExecute = createBrowserDaemonRuntimeActionExecutor({ control, featureGate });
+    const action = {
+      executor: createActionExecutor({ ...createUnavailableActionTransportDeps(), runtimeActionExecute }),
+      buildContext: async (execution: Parameters<typeof buildWorkflowActionContext>[0]) =>
+        ({ ...buildWorkflowActionContext(execution), bypassApprovals: true }),
+      observeRun: async () => { throw new Error('Preparing a Browser does not launch a Run'); },
+    };
+    let iteration = 0;
+    const restart = new AbortController();
+    const stop = new AbortController();
+    const rightOpened = Promise.withResolvers<void>();
+    const rightMayRequest = Promise.withResolvers<void>();
+    const sessionInput = sessionInputBoundary({ 'red-check': 'failed', ...(scenario === 'parallel' ? {} : { 'both-check': 'failed' }) }, {
+      onObserve: async label => {
+        if (label === 'restart-check' && !restart.signal.aborted) {
+          restart.abort(new Error('simulated_daemon_restart'));
+          restart.signal.throwIfAborted();
+        }
+        if (label === 'release') {
+          expect.soft([...open]).toEqual([browserIds.both]);
+          rightMayRequest.resolve();
+          return;
+        }
+        const id = label === 'missing-check' ? browserIds.missing : label === 'both-check' ? browserIds.both
+          : label === 'shared-request' ? browserIds.shared : undefined;
+        if (!id) return;
+        const policy = rules.sealed(id);
+        expect(policy).toBeDefined();
+        open.add(id);
+        if (scenario === 'parallel') {
+          if (id === browserIds.both) {
+            rightOpened.resolve();
+            await rightMayRequest.promise;
+          } else await rightOpened.promise;
+        }
+        if (scenario === 'loop' && iteration++ === 1 || scenario === 'parallel' && id === browserIds.both) return;
+        expect(policy!.answerRequest({ method: 'GET', address: address + '?ignored=fixture' })).toEqual({ kind: 'block' });
+        if (scenario === 'stopped' && id === browserIds.shared && !stop.signal.aborted) {
+          storage.requestControl('cancel_requested');
+          stop.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+        }
+      },
+    });
+    const claim = { runId, attempt: 0, expectedRevision: storage.run().revision,
+      accountCurrentness: currentness, acceptedEnvelope: storage.acceptedEnvelope()! };
+    const run = (options?: { attempt?: number; signal?: AbortSignal }) =>
+      workflowDaemonProcess({ directory, storage, sessionInput, action })({
+        ...claim, expectedRevision: storage.run().revision, ...options,
+      });
+    if (scenario === 'reclaimed') {
+      await expect(run({ signal: restart.signal })).rejects.toThrow();
+      expect(restart.signal.aborted).toBe(true);
+      expect.soft(rowFor(storage, 'missing')).toMatchObject({ lifecycle: 'failed' });
+      expect(rowFor(storage, 'both')).toBeUndefined();
+    }
+    if (scenario === 'cancelled') {
+      await expect(run()).resolves.toMatchObject({ state: 'waiting_for_review' });
+      storage.requestControl('cancel_requested');
+      await storage.execute({ operation: 'transition', runId, parentAttempt: 1, expectedRevision: storage.run().revision,
+        state: 'claimed', checkpointEnvelope: storage.checkpointEnvelope()! });
+    }
+    const reason = scenario === 'shared' || scenario === 'standalone' ? 'browser_request_unanswered'
+      : scenario === 'setup only' || scenario === 'loop' || scenario === 'parallel' ? 'workflow_not_set_up' : 'workflow_tests_failed';
+    const state = scenario === 'cancelled' || scenario === 'stopped' ? 'cancelled' : 'failed';
+    const result = await run(scenario === 'cancelled' ? { attempt: 1 } : scenario === 'stopped' ? { signal: stop.signal } : undefined);
+    expect.soft(result).toMatchObject({ state, reason,
+      ...(['shared', 'standalone', 'thrown', 'stopped'].includes(scenario) ? { reasonMessage: message } : {}) });
+    expect.soft([...open]).toEqual([]);
+    await expect.soft(owner.execute({ actionId: 'workflow.run.get', input: { runId }, context }))
+      .resolves.toMatchObject({ run: { state, ...(state === 'failed' ? { errorCode: reason } : {}) } });
+    if (state === 'cancelled' || scenario === 'shared' || scenario === 'thrown' || scenario === 'standalone') {
+      const root = rowFor(storage, '$root')!;
+      await expect.soft(owner.execute({ actionId: 'workflow.run.invocations.get', input: { runId, invocationId: root.id }, context }))
+        .resolves.toMatchObject({ invocation: { index: { lifecycle: state }, progress: {
+          reason: { code: reason, ...(scenario === 'cancelled' ? {} : { message }) },
+        } } });
+    }
+    const members = scenario === 'loop' ? [
+      { blockId: 'missing', row: [{ blockId: 'matrix', index: 0 }], outcome: 'not_set_up' },
+      { blockId: 'missing', row: [{ blockId: 'matrix', index: 1 }], outcome: 'passed' },
+    ] : scenario === 'parallel' ? [{ blockId: 'missing', outcome: 'not_set_up' }, { blockId: 'both', outcome: 'passed' }]
+      : scenario === 'shared' ? [{ blockId: 'green', outcome: 'passed' }]
+      : scenario === 'setup only' ? [{ blockId: 'green', outcome: 'passed' }, { blockId: 'missing', outcome: 'not_set_up' }]
+      : scenario === 'mixed' || scenario === 'reclaimed' ? [
+        { blockId: 'green', outcome: 'passed' }, { blockId: 'red', outcome: 'failed' },
+        { blockId: 'missing', outcome: 'not_set_up' }, { blockId: 'both', outcome: 'failed' },
+      ] : undefined;
+    if (members) {
+      await expect.soft(owner.execute({ actionId: 'workflow.run.summaries', input: { runIds: [runId] },
+        context: { surface: 'rpc', authority: 'account_automation' } }))
+        .resolves.toMatchObject({ runSummaries: [{ memberResults: members }] });
+    }
+    for (const [id, code] of [['missing', 'browser_request_unanswered'], ['both', 'workflow_tests_failed']] as const) {
+      if (!members?.some(item => item.blockId === id && item.outcome !== 'passed')) continue;
+      const row = rowFor(storage, id)!;
+      await expect.soft(owner.execute({ actionId: 'workflow.run.invocations.get', input: { runId, invocationId: row.id }, context }))
+        .resolves.toMatchObject({ invocation: { index: { lifecycle: 'failed' }, progress: { reason: { code, message } } } });
+    }
+    if (scenario === 'setup only') {
+      await expect(owner.execute({ actionId: 'workflow.run.start', input: { runId: nextRunId, source,
+        testSelection: { kind: 'failed_in_run', runId } }, context })).resolves.toMatchObject({
+        testSelection: { tests: [{ blockId: 'missing', scope: [] }] },
+      });
+    }
+  },
+);
 
 it.each([
   ['test', false, 'failed'],

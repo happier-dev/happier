@@ -498,6 +498,7 @@ class WorkflowLeafFailure extends Error {
     readonly code: string,
     readonly collectable = false,
     readonly resultFailureReason?: Extract<ExecutionRunResultDecodeResult, { ok: false }>['reason'],
+    readonly reasonMessage?: string,
   ) {
     super(code);
   }
@@ -1363,25 +1364,8 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
       const turnObservation = { fromStart: observesRunFromStart === true, unresolvedLeaves: 0, ids: new Set<string>() };
       const observedTurns = () => turnObservation.fromStart && turnObservation.unresolvedLeaves === 0
         ? { observedAgentTurns: turnObservation.ids.size } : {};
-      let settlePurposeFailure: ((code: string) => ReturnType<typeof readWorkflowPurposeFailure>) | undefined;
+      let settlePurposeFailure: ((facts: WorkflowPurposeFailureFacts) => ReturnType<typeof readWorkflowPurposeFailure>) | undefined;
       const browserRequestRulesFinishes: ExecutionContext['browserRequestRulesFinishes'] = new Set();
-      const settlePreparedBrowsers = async () => {
-        const finishes = [...browserRequestRulesFinishes];
-        browserRequestRulesFinishes.clear();
-        const misses = await Promise.all(finishes.map(async finish => {
-          try { return await finish(); }
-          catch {
-            logger.warn('[workflows] Prepared Browser cleanup failed.');
-            return undefined;
-          }
-        }));
-        const miss = misses.find(entry => entry !== undefined);
-        return miss ? {
-          state: 'failed',
-          reason: 'browser_request_unanswered',
-          reasonMessage: miss.serviceName + ' · ' + miss.method + ' ' + miss.address,
-        } satisfies WorkflowCoordinatorResult : undefined;
-      };
       try {
         const seed = executionSeed ? await prepareWorkflowExecutionSeed({ executionSeed, runId, definition: authoredDefinition,
           frozenChildren, inputs, triggerEventValues, store: trackedStore, invocationKey: workflowInvocationKey }) : undefined;
@@ -1453,9 +1437,12 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
             lifecycles: WORKFLOW_PAID_WORK_RETAINED_LIFECYCLES });
           await Promise.all(retained.map((invocation) => settleRetainedActionObservation(context, invocation)));
         }
+        if (definition.purpose) settlePurposeFailure = facts => readWorkflowPurposeFailure(context, root, facts);
         if (cancelCleanup) {
           const reason = await unwindCancelledWorkflow(root, context);
-          return { state: 'cancelled', ...(reason === undefined ? {} : { reason }) };
+          const browserFailure = await settlePreparedBrowsers(browserRequestRulesFinishes);
+          const failure = settlePurposeFailure ? await settlePurposeFailure({ browserFailure }) : undefined;
+          return { state: 'cancelled', ...(failure ?? (reason === undefined ? {} : { reason })) };
         }
         if (testSelection?.tests.length === 0) {
           assertWorkflowAbortSignal(context);
@@ -1473,7 +1460,6 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
             return withAbortSignal(context, initialCancel.signal);
           })()
           : context;
-        if (definition.purpose) settlePurposeFailure = code => readWorkflowPurposeFailure(context, root, code);
         const frontier = await runContext.deps.store.readFrontier();
         let resolvedObservationFingerprint: WorkflowJsonValue | undefined;
         const observationFingerprintRef = seed?.kind === 'test_step' ? undefined : definition.observationFingerprint;
@@ -1529,11 +1515,10 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
         // even when that input was the last leaf in the definition.
         assertWorkflowAbortSignal(runContext);
         if (seed && !await seed.readSelected()) throw new WorkflowExecutionSeedError('workflow_seed_cut_invalid');
-        const browserFailure = await settlePreparedBrowsers();
-        if (browserFailure) return browserFailure;
+        const browserFailure = await settlePreparedBrowsers(browserRequestRulesFinishes);
+        const failure = settlePurposeFailure ? await settlePurposeFailure({ browserFailure }) : browserFailure;
+        if (failure) return { state: 'failed', ...failure };
         if (definition.purpose) {
-          const failure = await readWorkflowPurposeFailure(context, root);
-          if (failure) return { state: 'failed', ...failure };
           const reason = await readWorkflowPurposeNoWork(context, root);
           if (reason) return { state: 'skipped', reason, skippedReason: reason, ...observedTurns() };
         }
@@ -1559,9 +1544,20 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           ...(resolvedObservationFingerprint !== undefined ? { observationFingerprint: resolvedObservationFingerprint } : {}),
         };
       } catch (error) {
-        if (!signal?.aborted && (error instanceof WorkflowLeafFailure || error instanceof WorkflowFinishNoWorkTermination)) {
-          const browserFailure = await settlePreparedBrowsers();
-          if (browserFailure) return browserFailure;
+        if (settlePurposeFailure && isWorkflowCancellationBoundary(error)) {
+          const browserFailure = await settlePreparedBrowsers(browserRequestRulesFinishes);
+          const failure = await settlePurposeFailure({ browserFailure });
+          if (failure) return { state: 'cancelled', ...failure };
+        } else if (!signal?.aborted) {
+          const thrown = settlePurposeFailure ? workflowHandlerFailure(error) : undefined;
+          if (thrown || error instanceof WorkflowFinishNoWorkTermination
+            || (!settlePurposeFailure && error instanceof WorkflowLeafFailure)) {
+            const browserFailure = await settlePreparedBrowsers(browserRequestRulesFinishes);
+            const failure = settlePurposeFailure
+              ? await settlePurposeFailure({ browserFailure, thrownCode: thrown?.code })
+              : browserFailure;
+            if (failure) return { state: 'failed', ...failure };
+          }
         }
         if (error instanceof WorkflowFinishNoWorkTermination) {
           return {
@@ -1575,11 +1571,6 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
         if (error instanceof WorkflowControlBoundary) return { state: error.state,
           ...(error.code ? { reason: error.code } : {}),
           ...(error.state === 'waiting_for_review' ? { parkRevision: holds.parkRevision } : {}) };
-        if (settlePurposeFailure && !signal?.aborted) {
-          const failure = workflowHandlerFailure(error);
-          if (failure) return { state: 'failed', ...(await settlePurposeFailure(failure.code)
-            ?? { reason: WORKFLOW_TESTS_FAILED }) };
-        }
         if (error instanceof WorkflowLeafFailure) return { state: error.state, reason: error.code };
         if (error instanceof WorkflowInvocationSettlementFailure && error.terminal) return { state: 'failed', reason: error.code };
         if (error instanceof WorkflowInputResolutionError || error instanceof WorkflowExecutionSeedError) return { state: 'failed', reason: error.code };
@@ -1600,7 +1591,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
         }
         throw error;
       } finally {
-        await settlePreparedBrowsers();
+        await settlePreparedBrowsers(browserRequestRulesFinishes);
         holds.close();
         if (activeHolds === holds) activeHolds = undefined;
       }
@@ -1643,6 +1634,29 @@ type ExecutionContext = Readonly<{
   deps: WorkflowCoordinatorDependencies & Readonly<{
     allocateInvocationRecordId: () => string;
   }>;
+}>;
+
+async function settlePreparedBrowsers(retained: ExecutionContext['browserRequestRulesFinishes']) {
+  const finishes = [...retained];
+  retained.clear();
+  const misses = await Promise.all(finishes.map(async finish => {
+    try { return await finish(); }
+    catch {
+      logger.warn('[workflows] Prepared Browser cleanup failed.');
+      return undefined;
+    }
+  }));
+  const miss = misses.find(entry => entry !== undefined);
+  return miss ? {
+    reason: 'browser_request_unanswered',
+    reasonMessage: miss.serviceName + ' · ' + miss.method + ' ' + miss.address,
+  } : undefined;
+}
+
+type WorkflowPurposeFailureFacts = Readonly<{
+  thrownCode?: string;
+  browserFailure?: Awaited<ReturnType<typeof settlePreparedBrowsers>>;
+  ownerKey?: string;
 }>;
 
 /**
@@ -1703,10 +1717,12 @@ async function hasCurrentWorkflowFailure(context: ExecutionContext): Promise<boo
   return false;
 }
 
-async function readWorkflowPurposeFailure(context: ExecutionContext, frame: Frame, thrownCode?: string, ownerKey = frame.structuralKey) {
-  if (thrownCode && !isWorkflowNotSetUpCodeV1(thrownCode)) return { reason: WORKFLOW_TESTS_FAILED };
-  let setupFailed = thrownCode !== undefined;
-  let reasonMessage: string | undefined;
+async function readWorkflowPurposeFailure(context: ExecutionContext, frame: Frame, facts: WorkflowPurposeFailureFacts = {}) {
+  const { thrownCode, browserFailure, ownerKey = frame.structuralKey } = facts;
+  const failed = { ...browserFailure, reason: WORKFLOW_TESTS_FAILED };
+  if (thrownCode && !isWorkflowNotSetUpCodeV1(thrownCode)) return failed;
+  let setupFailed = thrownCode !== undefined || browserFailure !== undefined;
+  let reasonMessage = browserFailure?.reasonMessage;
   const locate = createWorkflowAuthoredOccurrenceLocatorV1(frame.resultContext.definition, context.frozenChildren);
   for await (const { occurrence, insideFailedSetup } of currentWorkflowRows(context, 'failed', ownerKey)) {
     if (occurrence.blockId === '$root' || locate(occurrence.path)?.inCleanup) continue;
@@ -1714,9 +1730,12 @@ async function readWorkflowPurposeFailure(context: ExecutionContext, frame: Fram
       setupFailed = true;
       if (occurrence.reasonMessage !== occurrence.reason) reasonMessage ??= occurrence.reasonMessage;
     } else if (insideFailedSetup) setupFailed = true;
-    else return { reason: WORKFLOW_TESTS_FAILED };
+    else return failed;
   }
-  return setupFailed ? { reason: WORKFLOW_NOT_SET_UP, ...(reasonMessage === undefined ? {} : { reasonMessage }) } : undefined;
+  return setupFailed ? {
+    reason: browserFailure?.reason ?? WORKFLOW_NOT_SET_UP,
+    ...(reasonMessage === undefined ? {} : { reasonMessage }),
+  } : undefined;
 }
 
 async function hasCompletedWorkflowTest(context: ExecutionContext, frame: Frame): Promise<boolean> {
@@ -2107,6 +2126,7 @@ async function ensureAndCommitContainer(
         lifecycle: structuralFailureLifecycle(error, context.settlesCaughtFailures, abort),
         ...(abort === 'fail_stop' ? { reason: failStopCausalReason(context.signal) }
           : error instanceof WorkflowLeafFailure || error instanceof WorkflowInvocationSettlementFailure ? { reason: error.code } : {}),
+        ...(error instanceof WorkflowLeafFailure && error.reasonMessage !== undefined ? { reasonMessage: error.reasonMessage } : {}),
       });
     }
     throw error;
@@ -2146,7 +2166,7 @@ function isWorkflowBlockUnstarted(current: WorkflowCoordinatorInvocation | undef
 
 function workflowHandlerFailure(error: unknown): WorkflowLeafFailure | undefined {
   if (error instanceof WorkflowLeafFailure && (error.state === 'failed' || error.collectable)) {
-    return new WorkflowLeafFailure('failed', error.code, true, error.resultFailureReason);
+    return new WorkflowLeafFailure('failed', error.code, true, error.resultFailureReason, error.reasonMessage);
   }
   if (error instanceof WorkflowInputResolutionError
     || (error instanceof WorkflowInvocationSettlementFailure && error.terminal)) {
@@ -2762,7 +2782,7 @@ async function executeBlockBody(
           for (let index = 0; index < block.body.length; index++) {
             await executeSequenceBlock(block.body, index, scope, groupFrame, context, key);
           }
-          if (isSetup && groupFrame.collectedFailures && await readWorkflowPurposeFailure(context, groupFrame, undefined, key)) {
+          if (isSetup && groupFrame.collectedFailures && await readWorkflowPurposeFailure(context, groupFrame, { ownerKey: key })) {
             throw new WorkflowLeafFailure('failed', WORKFLOW_NOT_SET_UP, true);
           }
         } catch (error) {
@@ -4599,10 +4619,12 @@ async function executeWorkflowBlock(
       blocks: workflowDefinitionInvocationBlocksV1(child), scope: childScope, collectedFailures: false };
     const childContext: ExecutionContext = { ...context, definition: childPurpose === child.purpose ? child : { ...child, purpose: childPurpose }, authoredDefinition: child,
       inputs: childInputs, sourceKey: selected.childRef!, rootOwnerKey: row.recordId,
+      ...(childPurpose ? { browserRequestRulesFinishes: new Set() } : {}),
       projectWorkspace: { descriptor: workspace,
         ...(frameProjectWorkspace.creationIntent ? { creationIntent: frameProjectWorkspace.creationIntent } : {}) } };
     const nextBlockOrdinal = row.container?.kind === 'body' ? Number(row.container.nextBlockOrdinal) : 0;
     let finalContainer: WorkflowContainerProgressV1 | undefined;
+    let browserFailure: Awaited<ReturnType<typeof settlePreparedBrowsers>>;
     try {
       await executeWorkflowBody(childFrame, childContext, async () => {
         for (let index = nextBlockOrdinal; index < child.blocks.length; index++) {
@@ -4616,18 +4638,22 @@ async function executeWorkflowBlock(
             await context.deps.store.commitFact({ key, lifecycle: 'running', container });
           }
         }
+      }).finally(async () => {
+        if (childPurpose) browserFailure = await settlePreparedBrowsers(childContext.browserRequestRulesFinishes);
       });
     } catch (error) {
-      const failure = childPurpose && !childContext.signal?.aborted ? workflowHandlerFailure(error) : undefined;
-      if (failure) {
-        const summary = await readWorkflowPurposeFailure(childContext, childFrame, failure.code);
-        throw new WorkflowLeafFailure('failed', summary?.reason ?? WORKFLOW_TESTS_FAILED, true);
+      if (childPurpose && !childContext.signal?.aborted) {
+        const thrown = workflowHandlerFailure(error);
+        if (thrown || error instanceof WorkflowFinishNoWorkTermination) {
+          const failure = await readWorkflowPurposeFailure(childContext, childFrame, { browserFailure, thrownCode: thrown?.code });
+          if (failure) throw new WorkflowLeafFailure('failed', failure.reason, true, undefined, failure.reasonMessage);
+        }
       }
       throw error;
     }
-    if (childPurpose && (childFrame.collectedFailures || nextBlockOrdinal > 0)) {
-      const failure = await readWorkflowPurposeFailure(childContext, childFrame);
-      if (failure) throw new WorkflowLeafFailure('failed', failure.reason, true);
+    if (childPurpose && (browserFailure || childFrame.collectedFailures || nextBlockOrdinal > 0)) {
+      const failure = await readWorkflowPurposeFailure(childContext, childFrame, { browserFailure });
+      if (failure) throw new WorkflowLeafFailure('failed', failure.reason, true, undefined, failure.reasonMessage);
     }
     if (childPurpose) {
       const reason = await readWorkflowPurposeNoWork(childContext, childFrame);

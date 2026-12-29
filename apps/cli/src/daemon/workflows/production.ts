@@ -2348,7 +2348,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
   const cannotBeContinued = params.execution.enrolledRunAdmission?.pressed !== undefined
     || readRestrictedMachineCredentialScope(params.token) !== undefined;
   const coordinate = async (claim: WorkflowClaimForCoordination, cancellation?: Readonly<{
-    snapshot: RunStorageSnapshot; originalReason?: string;
+    snapshot: RunStorageSnapshot;
+    originalFailure?: Pick<WorkflowCoordinatorResult, 'reason' | 'reasonMessage'>;
   }>): Promise<WorkflowClaimCoordinationResult> => {
     // Stop cancels leaf execution; the worker lifetime keeps storage available
     // until the coordinator has recorded the Run's terminal outcome.
@@ -4503,9 +4504,14 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       result: WorkflowCoordinatorResult,
       conflictSnapshot?: RunStorageSnapshot,
     ): Promise<WorkflowClaimCoordinationResult> {
-      const reason = cancellation?.originalReason ?? recoveryFailure ?? (runCancelCleanup ? result.reason : undefined);
+      const purposeResult = accepted.definition.purpose && (result.state === 'failed' || result.state === 'cancelled')
+        ? result : undefined;
+      const originalFailure = cancellation?.originalFailure;
+      const reason = originalFailure?.reason ?? recoveryFailure ?? (runCancelCleanup ? result.reason : purposeResult?.reason);
+      const reasonMessage = (originalFailure ?? purposeResult)?.reasonMessage;
       const cancelledResult: WorkflowCoordinatorResult = { state: 'cancelled',
-        ...(reason === undefined ? {} : { reason }) };
+        ...(reason === undefined ? {} : { reason }),
+        ...(reasonMessage === undefined ? {} : { reasonMessage }) };
       // Cancellation is the terminal authority even when it races the last
       // admitted leaf. A pause that arrives after all authored work completed is
       // intentionally allowed to settle that completed work normally.
@@ -4521,9 +4527,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         // the same admitted claim with the worker's lifetime, without the
         // cancellation signal that just stopped ordinary work.
         if (durableStore.rootIndex?.lifecycle === 'cancel_requested') {
+          const original = result.state === 'failed' ? result : purposeResult;
           return await coordinate({ ...claim, signal: claim.storageSignal }, {
             snapshot,
-            ...(result.state === 'failed' && result.reason ? { originalReason: result.reason } : {}),
+            ...(original?.reason ? { originalFailure: { reason: original.reason, reasonMessage: original.reasonMessage } } : {}),
           });
         }
       }
@@ -4562,8 +4569,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       let terminalState = result.state === 'succeeded' ? 'succeeded' : result.state;
       const skippedErrorCode = terminalState === 'skipped' ? (result.skippedReason ?? result.reason) : undefined;
       const terminalReasonMessage = terminalState === 'skipped' ? result.skippedSummary : result.reasonMessage;
-      if ((terminalState === 'skipped' || terminalState === 'failed')
-        && (skippedErrorCode !== undefined || terminalReasonMessage !== undefined)) {
+      if (((terminalState === 'skipped' || terminalState === 'failed')
+        && (skippedErrorCode !== undefined || terminalReasonMessage !== undefined))
+        || (terminalState === 'cancelled' && accepted.definition.purpose && result.reason !== undefined)) {
         const terminalReason = skippedErrorCode ?? result.reason;
         const rootRow = await durableStore.readByLogicalInvocation(rootRecordId);
         if (rootRow && rootRow.lifecycle !== terminalState) {
