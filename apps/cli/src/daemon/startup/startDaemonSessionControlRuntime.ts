@@ -17148,10 +17148,10 @@ export async function startDaemonSessionControlRuntime(
                   },
                 )
               : null;
-            let readMemberLaunch: Awaited<ReturnType<typeof runnerDaemonPluginServicesHost.authorizeManagedAgentServiceSupervision>>;
+            let launchAuthority: Awaited<ReturnType<typeof runnerDaemonPluginServicesHost.authorizeManagedAgentServiceSupervision>> | undefined;
             if (!managedProviderAuthority) {
               try {
-                readMemberLaunch = await runnerDaemonPluginServicesHost.authorizeManagedAgentServiceSupervision({
+                launchAuthority = await runnerDaemonPluginServicesHost.authorizeManagedAgentServiceSupervision({
                   sessionId, runner, retainedAgent, invocationId: operation.operationClaimId ?? '',
                   ...(executionRunSnapshotId ? { executionRunSnapshotId, runnerRetainedAgent: context.retainedAgent } : {}),
                   ...(context.signal ? { signal: context.signal } : {}),
@@ -17200,7 +17200,7 @@ export async function startDaemonSessionControlRuntime(
                       sourceCustody: retainedAgent.sourceCustody,
                     },
                     ...(context.signal ? { signal: context.signal } : {}),
-                    readMemberLaunch,
+                    ...launchAuthority,
                   }),
                 );
               return AgentRuntimeDaemonServiceResponseV1Schema.parse({
@@ -17214,7 +17214,8 @@ export async function startDaemonSessionControlRuntime(
             } catch (error) {
               // Preserve native placement and tool availability refusals from managed startup.
               if (!isPluginError(error) || (error.code !== 'plugin_exec_system_tool_unavailable'
-                && error.code !== 'agent_cli_not_runnable' && error.code !== 'agent_isolation_unavailable')) throw error;
+                && error.code !== 'agent_cli_not_runnable' && error.code !== 'agent_isolation_unavailable'
+                && error.code !== SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING)) throw error;
               return { ok: false as const, error: projectRunnerDaemonPluginServicesFailure(error, 'dispatch') };
             }
           }

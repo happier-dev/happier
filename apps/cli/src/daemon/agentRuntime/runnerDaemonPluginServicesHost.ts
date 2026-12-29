@@ -1,3 +1,4 @@
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import { createManagedProviderAuthorityError, readManagedProviderAuthorityRefusalSite } from './managedProviderAuthorityError';
 import { readFiniteCommandFailureDetailsV1 } from '@happier-dev/protocol/actions/operations/finiteCommandFailureV1';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -87,6 +88,7 @@ import {
 } from '@/plugins/runtime/invocation/services/exec';
 import { assertHostRequesterExecutionAdmissionForHost, resolveHostRequesterExecutionIdentityForLaunch,
     isHostAgentIsolationPolicyUnread, type HostAgentIsolationLaunchContext, type HostAgentIsolationLaunchKind } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import type { PresetAgentCliLaunchInput } from '@/plugins/runtime/exec/system/tools/agentCliBinding';
 import { readInvocationMemberAgentCliLaunch, type MemberAgentCliLaunchContext } from '@/plugins/runtime/exec/system/tools/memberAgentCliLaunch';
 import { readSettledMachineIsolationPolicy } from '@/daemon/agentIsolation/sessionPreparation';
 import type {
@@ -154,7 +156,9 @@ export function projectRunnerDaemonPluginServicesFailure(
     const teamRefusal = readTeamCredentialRefusal(error);
     return {
         code,
-        message: `Runner PluginServices ${preparationStage ? 'preparation' : 'operation'} failed (${cause.stage}: ${cause.code})`,
+        message: code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING && pluginError
+            ? pluginError.message
+            : `Runner PluginServices ${preparationStage ? 'preparation' : 'operation'} failed (${cause.stage}: ${cause.code})`,
         cause,
         failureCause: teamRefusal && !('kind' in actionCause) ? { ...actionCause, nativeErrorReason: teamRefusal.reason } : actionCause,
         ...(retryable === undefined ? {} : { retryable }),
@@ -208,6 +212,7 @@ type Invocation = {
     readonly retainedAgent: AgentExecutionRunRunnerBindingV1;
     readonly executionRunSnapshotId?: string;
     readonly runnerRetainedAgent?: AgentSessionRunnerBindingV1;
+    readonly preset?: PresetAgentCliLaunchInput;
     readonly services: PluginServices;
     readonly bindDiscussionHostEvents?: (witness: AgentInvocationTurnAdmissionWitness | undefined) => PluginServices['events']['host'];
     readonly prepareAgentNativeLaunch?: HostAgentNativeLaunchPreparation;
@@ -492,7 +497,10 @@ type ManagedAgentServiceSupervisionAuthority = Readonly<{
 
 export type RunnerDaemonPluginServicesHost = Readonly<{
     authorizeManagedAgentServiceSupervision(input: ManagedAgentServiceSupervisionAuthority):
-        Promise<(() => Promise<MemberAgentCliLaunchContext | undefined>) | undefined>;
+        Promise<Readonly<{
+            preset?: PresetAgentCliLaunchInput;
+            readMemberLaunch?: () => Promise<MemberAgentCliLaunchContext | undefined>;
+        }>>;
     readManagedProviderSupervisionAuthority(input: Readonly<{
         sessionId: string;
         runner: AgentRuntimeDaemonServiceAuthorityRunnerIdentity;
@@ -553,6 +561,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
         invocationId: string;
         correlationId: string;
         executionRunCwd?: string;
+        presetAgentCliEnvironment?: Readonly<Record<string, string>>;
         witness: AgentInvocationTurnAdmissionWitness | undefined;
         managedProviderRetention?:
             RunnerDaemonProviderRetentionV1;
@@ -1087,6 +1096,8 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                 pendingCreations.delete(controller);
                 settlePendingCreation();
             };
+            const preset = dispatchInput.executionRunSnapshotId && operation.executionRunCwd && operation.presetAgentCliEnvironment
+                ? { environment: operation.presetAgentCliEnvironment, cwd: operation.executionRunCwd } : undefined;
             let created: Awaited<ReturnType<typeof input.createInvocation>>;
             try {
                 signal?.throwIfAborted();
@@ -1103,6 +1114,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                     // Surviving runners sent the Run ID in the invocation field.
                     correlationId: operation.executionRunId ?? operation.invocationId,
                     ...(operation.executionRunCwd ? { executionRunCwd: operation.executionRunCwd } : {}),
+                    ...(preset ? { presetAgentCliEnvironment: preset.environment } : {}),
                     witness: operation.witness,
                     ...(operation.managedProviderRetention
                         ? {
@@ -1190,6 +1202,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                     executionRunSnapshotId: dispatchInput.executionRunSnapshotId,
                     runnerRetainedAgent: dispatchInput.runnerRetainedAgent,
                 } : {}),
+                ...(preset ? { preset } : {}),
                 services: created.services,
                 ...(created.bindDiscussionHostEvents ? { bindDiscussionHostEvents: created.bindDiscussionHostEvents } : {}),
                 ...(created.prepareAgentNativeLaunch ? { prepareAgentNativeLaunch: created.prepareAgentNativeLaunch } : {}),
@@ -3339,10 +3352,12 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                 () => { requireInvocation(authorityInput.sessionId, authorityInput.runner, authorityInput.retainedAgent,
                     { kind: 'plugin_exec.resolved_agent_launch.authorize_v1', invocationId: authorityInput.invocationId }, authorityInput); });
             const agentIsolation = invocation.agentIsolation;
-            if (!agentIsolation || identity?.kind !== 'isolated') return;
-            return () => readInvocationMemberAgentCliLaunch({
-                agentIsolation, prepareNativeOperation: invocation.prepareNativeOperation,
-            }, admissionSignal, 'managed_server_supervision', { identity, snapshot });
+            return {
+                ...(invocation.preset ? { preset: invocation.preset } : {}),
+                ...(agentIsolation && identity?.kind === 'isolated' ? { readMemberLaunch: () => readInvocationMemberAgentCliLaunch({
+                    agentIsolation, prepareNativeOperation: invocation.prepareNativeOperation,
+                }, admissionSignal, 'managed_server_supervision', { identity, snapshot }) } : {}),
+            };
         },
         dispatch(input: Parameters<typeof dispatchOperation>[0]) {
             const operation = input.operation;

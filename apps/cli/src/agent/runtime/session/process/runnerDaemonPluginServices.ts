@@ -514,6 +514,7 @@ export async function prepareRunnerDaemonPluginServices(
         readLaunchEnvironment?(): Readonly<Record<string, string>>;
         /** Host-authored child cwd; only snapshot-backed Run invocations use it. */
         executionRunCwd?: string;
+        presetAgentCliEnvironment?: Readonly<Record<string, string>>;
         processOwner?: import('@/processes/ownerTag').ProcessOwnerRef;
         /** Told while this Run's launch waits for a person's answer about the Project's setup steps. */
         onProjectSetupQuestion?(open: boolean): void;
@@ -622,6 +623,7 @@ export async function prepareRunnerDaemonPluginServices(
                 invocationId: input.invocationId,
                 ...(input.processOwner?.kind === 'run' ? { executionRunId: input.processOwner.runId } : {}),
                 ...(input.executionRunCwd ? { executionRunCwd: input.executionRunCwd } : {}),
+                ...(input.presetAgentCliEnvironment ? { presetAgentCliEnvironment: input.presetAgentCliEnvironment } : {}),
                 ...(managedProviderRetention
                     ? { managedProviderRetention }
                     : {}),

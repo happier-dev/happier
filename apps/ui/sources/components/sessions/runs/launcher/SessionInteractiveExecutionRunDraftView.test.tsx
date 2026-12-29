@@ -80,7 +80,7 @@ import { settingsDefaults, type Settings } from '@/sync/domains/settings/setting
 import { configureSessionDraftRepository, createSessionDraftRepository, ensureSessionDraftAddressesHydrated, ensureSessionDraftRepositoryHydrated, executionRunLauncherDraftFieldPath, getSessionDraftSnapshot, resetSessionDraftRepositoryForTests, writeExistingSessionDraft, type SessionDraftRepositoryCipher, type SessionDraftRepositoryTransport } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { getSessionDraftDocumentField } from '@/sync/ops/sessionDrafts/sessionDraftDocumentFields';
 import { createSessionDraftPrivatePayloadV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
-import { PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileRowsListResponseV1Schema, ProfileReferenceGuardReadResponseV1Schema, sealProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { PROFILE_ROWS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileRowsListResponseV1Schema, ProfileRowReadWithTransferV1Schema, ProfileReferenceGuardReadResponseV1Schema, sealProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferRowReadResponseV1Schema } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -852,16 +852,23 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                     return creationAudienceBoundary(projectSourceId);
                 }
                 if (request.path === ACP_CATALOG_ROWS_ROUTE_V1) return Response.json(AcpCatalogRowReadResponseV1Schema.parse({ status: 'absent' }));
-                if (request.path === PROFILE_ROWS_ROUTE_V1 || request.path === PROFILE_TRANSFER_ROUTE_V1 || request.path === PROFILE_REFERENCE_GUARD_ROUTE_V1) {
+                if (request.path === PROFILE_ROWS_ROUTE_V1 || request.path === PROFILE_RECORD_READ_ROUTE_V1
+                    || request.path === PROFILE_TRANSFER_ROUTE_V1 || request.path === PROFILE_REFERENCE_GUARD_ROUTE_V1) {
                     const transferControl = ProfileTransferRowReadResponseV1Schema.parse({ status: 'present', revision: 1,
                         content: { t: 'plain', v: { v: 1, phase: 'active', sourceSettingsVersion: 0, migratedLogicalRevision: 1,
                             inventory: publishedProfiles.map(profile => ({ kind: 'account_row', id: profile.id, revision: 1 })) } } });
                     if (request.path === PROFILE_TRANSFER_ROUTE_V1) return Response.json(transferControl);
                     if (request.path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Response.json(ProfileReferenceGuardReadResponseV1Schema.parse({ status: 'ready', revision: 1 }));
+                    const rows = publishedProfiles.map(profile => ({ id: profile.id, revision: 1,
+                        content: sealProfileRecordContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, mode: 'plain', material: null, record: { v: 1, id: profile.id,
+                            definition: { kind: 'legacy', profile }, enabled: true, secretBindings: {}, promptStack: [], skillSeeds: [] } }) }));
+                    if (request.path === PROFILE_RECORD_READ_ROUTE_V1) {
+                        const selected = rows.find(row => row.id === record(request.body).id);
+                        const row = selected ? { status: 'present', revision: selected.revision, content: selected.content } : { status: 'absent' };
+                        return Response.json(ProfileRowReadWithTransferV1Schema.parse({ row, transferControl }));
+                    }
                     return Response.json(ProfileRowsListResponseV1Schema.parse({ status: 'listed', complete: true, nextCursor: null,
-                        referenceGuardRevision: 1, transferControl, diagnostics: [], rows: publishedProfiles.map(profile => ({ id: profile.id, revision: 1,
-                            content: sealProfileRecordContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, mode: 'plain', material: null, record: { v: 1, id: profile.id,
-                                definition: { kind: 'legacy', profile }, enabled: true, secretBindings: {}, promptStack: [], skillSeeds: [] } }) })) }));
+                        referenceGuardRevision: 1, transferControl, diagnostics: [], rows }));
                 }
                 const roleOverridesPath = `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/role-overrides`;
                 if (request.path === roleOverridesPath || request.path === PROMPT_LIBRARY_ROWS_ROUTE_V1) {
@@ -3880,6 +3887,39 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await send();
         expect(emittedStarts[1]).toMatchObject({ launchOrigin: { kind: 'discussion', discussionId: 'discussion_1', messageIds: ['message_1'] } });
         expect(record(emittedStarts[1]?.launchOrigin).draftCorrelationId).not.toBe('selection_1');
+    });
+    it.each([
+        { agentId: 'codex', report: true },
+        { agentId: 'claude', report: false },
+    ])('includes the Advanced Preset in the $agentId Session handoff with Report $report', async ({ agentId, report }) => {
+        const presetId = '0a131fe9-995f-4c61-98f6-d410e49645e9';
+        publishProfile(AIBackendProfileSchema.parse({ id: presetId, name: 'Selected program' }));
+        await mount({ intent: 'delegate' });
+        await showAgentChoices();
+        const agent = agentRows().find(option => option.testID === `contextual-start-agent:${agentId}`)!;
+        if (!selectedAgentIds().includes(agent.id)) await selectEngine(agent.id);
+        const advanced = await renderChipContent('execution-run-start-advanced');
+        const presetField = advanced.root.findAll(node => node.props.field?.path === 'launchProfileId'
+            && typeof node.props.onChange === 'function').at(0)!;
+        await act(async () => presetField.props.onChange(presetId));
+        await waitFor(() => {
+            const stored = getSessionDraftDocumentField(getSessionDraftSnapshot(
+                { serverId, accountId: 'account_1' }, { kind: 'session', sessionId: 'session_1' })?.document ?? null,
+                executionRunLauncherDraftFieldPath(composer().launcherDraftKey!, 'selection'))?.value;
+            expect(record(record(stored).actionInput).launchProfileId).toBe(presetId);
+        });
+        const reportChip = await renderChip('execution-run-start-report');
+        const toggle = reportChip.root.findAll(node => node.props.testID === 'execution-run-start-report-switch'
+            && typeof node.props.onValueChange === 'function').at(-1)!;
+        await act(async () => toggle.props.onValueChange(report));
+        await send('Reply with a marker');
+        const start = transport.call.mock.calls.find(([request]) =>
+            request.method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1)?.[0];
+        expect(start).toMatchObject({ sessionId: 'session_1', serverId, payload: { start: {
+            intent: 'delegate', instructions: 'Reply with a marker', launchProfileId: presetId,
+        } } });
+        expect(startedTargetKey(emittedStarts[0]!)).toBe(canonicalTargetKey(agentId));
+        expect(emittedStarts[0]?.notifyParentOnCompletion ?? false).toBe(report);
     });
     it('forwards the Report chip selection on a plain conversation', async () => {
         await mount();

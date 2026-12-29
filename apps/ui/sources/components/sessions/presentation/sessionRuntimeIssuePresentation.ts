@@ -559,6 +559,10 @@ export function presentExecutionRunFailure(error: ExecutionRunFailureInput | nul
     }
     const keyRefusal = presentProviderKeyRefusal(error.code);
     if (keyRefusal) return { message: keyRefusal.message, providerKeyError: keyRefusal.error, reset: null, recovery: null };
+    if (error.code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING) {
+        const reason = error.message?.trim();
+        if (reason && reason !== error.code) return { message: reason, reset: null, recovery: null };
+    }
     const unreadableAnswer = readUnreadableRunAnswer(error);
     if (unreadableAnswer) return { message: unreadableAnswer, reset: null, recovery: null };
     return {

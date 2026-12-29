@@ -548,6 +548,7 @@ export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{
             cwd: string;
             environment: Readonly<Record<string, string>>;
             agentCliLaunch?: BoundAgentCliLaunchSpec;
+            presetAgentCliEnvironment?: Readonly<Record<string, string>>;
             agentIsolation?: import('../exec/system/tools/memberAgentCliLaunch').AgentCliInvocationNativeContext['agentIsolation'];
             prepareNativeOperation?: import('../exec/system/tools/memberAgentCliLaunch').AgentCliInvocationNativeContext['prepareNativeOperation'];
             providerBindingActive: boolean;

@@ -80,6 +80,17 @@ it('shows how to repair a missing terminal Agent in every supported language', a
     }
 });
 
+it('shows the chosen program refusal in a failed Run and its list row', async () => {
+    await useLanguage('en');
+    const message = 'The program chosen for Codex is missing or cannot be run on this computer: [REDACTED_PATH]';
+    const error = { code: 'agent_cli_missing', message };
+    expect(presentExecutionRunFailure(error)?.message).toBe(message);
+    expect(presentExecutionRunFailureSummary(error).summary).toBe(message);
+    expect(presentExecutionRunFailureSummary({ code: error.code }).summary).toBe(
+        t('session.collaboration.readiness.cause.agentNotInstalled', { agent: undefined }),
+    );
+});
+
 it('says that the Agent is missing without a word in the place of an unknown name', async () => {
     for (const language of SUPPORTED_LANGUAGE_CODES) {
         await useLanguage(language);

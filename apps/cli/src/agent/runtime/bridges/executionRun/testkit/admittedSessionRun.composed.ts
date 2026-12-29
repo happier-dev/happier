@@ -790,18 +790,20 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       || !isDeepStrictEqual(retained.projection.agent?.binding, input.retainedAgent)) {
       throw new Error('Missing retained Run service custody');
     }
-    const authorizeOperation = (witness: Parameters<typeof authorizeTrackedRunnerAgentDaemonServiceOperation>[0]['witness']) =>
+    // The Run snapshot owns its turns. Only its parent generation is relevant here.
+    const authorizeOperation = () =>
       snapshots.read(input.executionRunSnapshotId!, { sessionId: input.sessionId, runner: input.runner,
         retainedAgent: input.runnerRetainedAgent! }) === retained
       && authorizeTrackedRunnerAgentDaemonServiceOperation({ tracked: parent, sessionId: input.sessionId,
-        runner: input.runner, retainedAgent: input.runnerRetainedAgent!, witness, allowIdleCurrentGeneration: true });
+        runner: input.runner, retainedAgent: input.runnerRetainedAgent!, witness: undefined, allowIdleCurrentGeneration: true });
     const registry = retained.snapshot.runtimeRegistry;
     const createServices = registry.createRetainedRunnerAgentInvocationServices;
-    if (!createServices || !authorizeOperation(undefined)) throw new Error('Missing exact Run invocation authority');
+    if (!createServices || !authorizeOperation()) throw new Error('Missing exact Run invocation authority');
     const projection = await createServices({ binding: input.retainedAgent, runnerSnapshotIdentity: input.runner.snapshotIdentity,
       sessionId: input.sessionId, correlationId: input.invocationId, cwd: input.executionRunCwd,
       environment: {}, providerBindingActive: false, signal: input.signal,
-      isOccurrenceCurrent: () => authorizeOperation(undefined) });
+      presetAgentCliEnvironment: input.presetAgentCliEnvironment,
+      isOccurrenceCurrent: authorizeOperation });
     // The real Actions service validates action-specific input at this wire boundary.
     const executeAction = projection.services.actions.execute as (
       action: Parameters<RunnerDaemonCurrentGlobalActionExecutor>[0], value: unknown,
@@ -814,7 +816,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
         const prepared = await prepareProjectAgentLaunch({ cwd: input.executionRunCwd!,
           machineId: attribution.machineId, serverId: attribution.serverId, serverHttpBaseUrl: origin,
           account: { credentials, sessionCustody: { serverId: attribution.serverId, accountId,
-            serverHttpBaseUrl: origin, isCurrent: async () => authorizeOperation(undefined) } }, signal,
+            serverHttpBaseUrl: origin, isCurrent: async () => authorizeOperation() } }, signal,
           ...(environment ? { configEnvironment: environment } : {}) });
         expect(prepared).toEqual({ kind: 'notAssociated' });
         return undefined;

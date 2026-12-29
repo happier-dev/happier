@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { afterEach, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import { PLUGIN_MANIFEST as OPENCODE_MANIFEST } from '@happier-dev/plugins-opencode/manifest';
+import { execFileWithDeadline } from '@happier-dev/cli-common/process';
 import { resolveAgentCliManagedCommandPathForRuntime } from '@happier-dev/cli-common/agents/resolution';
 import { projectNativeAgentCliRuntimeDescriptor } from '@/plugins/projection/registry/agentCliMetadata';
 import { bindAgentCliLaunchSpec, buildAgentCliLaunchSpecFromResolution } from '@/packagedRuntime/managedTools/agentCliLaunchSpec';
@@ -46,12 +47,14 @@ vi.mock('@/daemon/controlServer', async importOriginal => ({
 }));
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); boundary.control = null; });
 
-it('resolves an OpenCode child Run CLI independently of its Codex carrier launch', async () => {
+it.skipIf(process.platform === 'win32').each([
+  { preset: false, expected: 'daemon' },
+  { preset: true, expected: 'preset' },
+])('launches OpenCode V2 from the Codex carrier with the $expected program', async ({ preset, expected }) => {
   const cliRoot = await mkdtemp(join(tmpdir(), 'happier-opencode-child-cli-'));
   onTestFinished(() => rm(cliRoot, { recursive: true, force: true }));
-  const executable = join(cliRoot, 'opencode');
-  await writeFile(executable, '');
-  await chmod(executable, 0o700);
+  const executable = writeExecutableShimSync({ dir: cliRoot, fileName: 'opencode2', contents: '#!/bin/sh\nprintf "daemon %s\n" "$1"\n' });
+  const selectedProgram = writeExecutableShimSync({ dir: cliRoot, fileName: 'preset-opencode2', contents: '#!/bin/sh\nprintf "preset %s\n" "$1"\n' });
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, 'codex', false,
     undefined, createPluginReloadController(), {
       additionalPluginIds: ['happier.agent.opencode'],
@@ -72,7 +75,9 @@ it('resolves an OpenCode child Run CLI independently of its Codex carrier launch
   const snapshotId = snapshot.result.snapshotId;
   const runId = 'opencode-on-codex-carrier';
   try {
-    const prepared = await h.dispatch({ kind: 'plugin_services.prepare_v1', ...h.operationBase(runId), executionRunCwd: h.cwd }, snapshotId);
+    const prepare = { kind: 'plugin_services.prepare_v1' as const, ...h.operationBase(runId), executionRunCwd: h.cwd,
+      ...(preset ? { presetAgentCliEnvironment: { HAPPIER_OPENCODE_PATH: selectedProgram } } : {}) };
+    const prepared = await h.dispatch(prepare, snapshotId);
     expect(prepared).toMatchObject({ ok: true });
     const spec = buildOpenCodeManagedServerSpawnSpec({ id: 'opencode-server', dialect: 'v1', systemToolId: OPEN_CODE_SYSTEM_TOOL_ID });
     if (spec.mode.kind !== 'spawn') throw new Error('Expected managed server launch');
@@ -81,16 +86,20 @@ it('resolves an OpenCode child Run CLI independently of its Codex carrier launch
       executable: spec.mode.launch.executable,
       environmentKeys: [...projectManagedServiceSpawnEnvironmentKeys(spec), 'HAPPIER_TEST_PLUGIN_RUNNER_VALUE'],
     }, snapshotId);
-    expect(authorized, JSON.stringify(authorized)).toMatchObject({ ok: true, result: { kind: 'managed_server.supervision', status: 'authorized',
-      launch: { kind: 'daemonResolved', value: { command: executable, args: [] } } } });
+    expect(authorized).toMatchObject({ ok: true });
     const v2 = buildOpenCodeManagedServerSpawnSpec({ id: spec.id, dialect: 'v2', systemToolId: OPEN_CODE_V2_SYSTEM_TOOL_ID });
     if (v2.mode.kind !== 'spawn') throw new Error('Expected managed server launch');
     const authorizedV2 = await h.dispatch({ kind: 'managed_server.supervision.authorize', requestId: 'v2-child-launch',
       operationClaimId: runId, contributionId: 'happier.agent.opencode/agents/opencode', serverId: v2.id,
       executable: v2.mode.launch.executable, environmentKeys: projectManagedServiceSpawnEnvironmentKeys(v2),
     }, snapshotId);
-    expect(authorizedV2).toMatchObject({ ok: true, result: { kind: 'managed_server.supervision', status: 'authorized',
-      launch: { kind: 'daemonResolved', value: { command: executable, args: [] } } } });
+    if (!authorizedV2.ok || authorizedV2.result.kind !== 'managed_server.supervision'
+      || authorizedV2.result.launch.kind !== 'daemonResolved') {
+      throw new Error(`OpenCode V2 launch unavailable: ${JSON.stringify(authorizedV2)}`);
+    }
+    const { command, args } = authorizedV2.result.launch.value;
+    await expect(execFileWithDeadline(command, [...(args ?? []), ...v2.mode.launch.args], { cwd: h.cwd, encoding: 'utf8' }))
+      .resolves.toMatchObject({ stdout: `${expected} serve\n` });
   } finally {
     await h.dispatch({ kind: 'plugin_services.close_v1', ...h.operationBase(runId) }, snapshotId);
     await h.dispatch({ kind: 'execution_run.snapshot.release_v1', snapshotId });

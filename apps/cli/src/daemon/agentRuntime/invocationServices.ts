@@ -153,6 +153,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
       runnerRetainedAgent,
       correlationId,
       executionRunCwd,
+      presetAgentCliEnvironment,
       witness,
       managedProviderRetention,
       providerTransition,
@@ -1328,6 +1329,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                   agentCliLaunch: invocationContext.agentCliLaunch,
                 }
               : {}),
+            ...(runSnapshot && presetAgentCliEnvironment ? { presetAgentCliEnvironment } : {}),
             agentIsolation,
             prepareNativeOperation,
             providerBindingActive: invocationContext.providerBindingActive,

@@ -299,6 +299,8 @@ export type CreateAgentInvocationServices = (
         }>;
         /** Captured Run-native placement; Account/result ownership remains on the invocation seed. */
         nativeOperation?: import('@/daemon/agentRuntime/executionRunNativeOperation').ExecutionRunNativeOperation;
+        /** Native isolation context already admitted for a stopped Session control. */
+        sessionControlAgentIsolation?: import('@/daemon/agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext;
         /** Captured host preparation; generic Exec stays nonactivating. */
         prepareAgentNativeLaunch?: import('./exec').HostAgentNativeLaunchPreparation;
         /** Captured host authority, rechecked by the physical Exec owner before launch. */

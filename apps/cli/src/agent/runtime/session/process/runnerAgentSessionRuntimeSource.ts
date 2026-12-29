@@ -1,3 +1,4 @@
+import { projectPresetAgentCliEnvironment } from '@/plugins/runtime/exec/system/tools/agentCliBinding';
 import { resolveCurrentSessionCapabilityBinding } from '@/session/presentation/currentSessionUiBindings';
 import { randomUUID } from 'node:crypto';
 import { CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -1999,7 +2000,10 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                     ? () => params.environment ?? Object.freeze({})
                     : () => sessionLaunchEnvironment,
                 ...(input.executionRunSnapshot && params.processOwner?.kind === 'run'
-                    ? { executionRunCwd: params.cwd } : {}),
+                    ? {
+                        executionRunCwd: params.cwd,
+                        presetAgentCliEnvironment: projectPresetAgentCliEnvironment(binding.agentId, params.presetAgentCliEnvironment),
+                    } : {}),
                 signal: params.signal,
                 dispatch: async (operation, options) =>
                     await dispatchCurrentRunnerDaemonPluginService({

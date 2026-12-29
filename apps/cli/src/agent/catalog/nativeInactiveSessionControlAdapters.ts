@@ -199,6 +199,7 @@ async function buildControlContext(params: Readonly<{
       launchSignal.throwIfAborted();
     },
     ...(params.launchScope.agentCliLaunch ? { agentCliLaunch: params.launchScope.agentCliLaunch } : {}),
+    ...(params.launchScope.nativeOperation ? { sessionControlAgentIsolation: params.launchScope.nativeOperation } : {}),
     providerBindingActive: params.launchScope.providerBindingActive === true,
     ...(params.launchScope.connectedAccountsOwner ? { connectedAccountsOwner: params.launchScope.connectedAccountsOwner } : {}),
     ...(params.launchScope.exactPurposeBindingSubjectId

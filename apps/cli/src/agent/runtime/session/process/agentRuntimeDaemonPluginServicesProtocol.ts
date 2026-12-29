@@ -621,6 +621,7 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
         ...OptionalWitnessSchema,
         executionRunId: z.optional(BoundedIdSchema),
         executionRunCwd: z.optional(z.string().check(z.minLength(1))),
+        presetAgentCliEnvironment: z.optional(z.record(z.string(), z.string())),
         managedProviderRetention:
             z.optional(RunnerDaemonProviderRetentionV1Schema),
         providerTransition: z.optional(RunnerDaemonProviderTransitionSelectionSchema),
