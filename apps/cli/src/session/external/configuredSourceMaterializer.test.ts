@@ -653,7 +653,7 @@ describe('configured external-session source materializer', () => {
         readAfterTranscript: async () => ({ outcome: 'already_current' }),
       } satisfies ExternalSessionProviderOps),
       agents: [agent(), agent(readManifestAgentContribution(PI_PLUGIN_MANIFEST, 'pi'))],
-      account: {},
+      account: { connectedServicesV2: [] },
     });
     try {
       const complete = await composition.authorService.list({ limit: 2 });
