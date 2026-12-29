@@ -6683,8 +6683,6 @@ const detailsFileTranslations = { pt: {
         areaLabel: 'Alterações',
         notShownUnstaged: ({ count }) => (count === 1 ? 'Alterações não preparadas em 1 ficheiro não mostradas' : `Alterações não preparadas em ${count} ficheiros não mostradas`),
         notShownStaged: ({ count }) => (count === 1 ? 'Alterações preparadas em 1 ficheiro não mostradas' : `Alterações preparadas em ${count} ficheiros não mostradas`),
-        notShownPending: ({ count }) => (count === 1 ? 'Alterações pendentes em 1 ficheiro não mostradas' : `Alterações pendentes em ${count} ficheiros não mostradas`),
-        notShownIncluded: ({ count }) => (count === 1 ? 'Alterações incluídas em 1 ficheiro não mostradas' : `Alterações incluídas em ${count} ficheiros não mostradas`),
         showAllAreas: 'Mostrar tudo',
         preview: 'Pré-visualizar',
         viewLabel: 'Exibição',

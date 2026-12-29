@@ -6586,8 +6586,6 @@ const detailsFileTranslations = { 'zh-Hans': {
         areaLabel: '更改',
         notShownUnstaged: ({ count }) => `未显示 ${count} 个文件中的未暂存更改`,
         notShownStaged: ({ count }) => `未显示 ${count} 个文件中的已暂存更改`,
-        notShownPending: ({ count }) => `未显示 ${count} 个文件中的待处理更改`,
-        notShownIncluded: ({ count }) => `未显示 ${count} 个文件中的已包含的更改`,
         showAllAreas: '全部显示',
         preview: '预览',
         viewLabel: '视图',

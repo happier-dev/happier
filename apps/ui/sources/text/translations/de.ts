@@ -13345,7 +13345,6 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             markdown: 'Markdown',
             diffModes: {
                 pending: 'Offen',
-                included: 'Einbezogen',
                 combined: 'Kombiniert',
             },
             fileActions: {

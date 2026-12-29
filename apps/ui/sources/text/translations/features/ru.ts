@@ -6721,8 +6721,6 @@ const detailsFileTranslations = { ru: {
         areaLabel: 'Изменения',
         notShownUnstaged: ({ count }) => `Не показаны неиндексированные изменения (файлов: ${count})`,
         notShownStaged: ({ count }) => `Не показаны индексированные изменения (файлов: ${count})`,
-        notShownPending: ({ count }) => `Не показаны ожидающие изменения (файлов: ${count})`,
-        notShownIncluded: ({ count }) => `Не показаны включённые изменения (файлов: ${count})`,
         showAllAreas: 'Показать все',
         preview: 'Просмотр',
         viewLabel: 'Вид',

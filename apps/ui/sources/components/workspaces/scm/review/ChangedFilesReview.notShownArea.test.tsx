@@ -75,11 +75,16 @@ describe('what the shown diff area leaves out', () => {
         expect(screen.findAllByTestId(LINE)).toHaveLength(0);
     });
 
-    it('names the pending part in the commit selection words when the included part is shown', async () => {
+    it('calls the index staged beside a "+" that adds to the commit selection', async () => {
+        const { screen } = await render({}, 'rail', { scmCommitStrategy: 'atomic' });
+        expect(screen.getTextContent()).toContain('Staged changes in 3 files not shown');
+    });
+
+    it('names the unstaged part when the staged part is shown', async () => {
         const { screen, fileCount } = await render(changes({ unstaged: ['a.txt'], staged: ['c.txt', 'd.txt'] }), 'rail',
             { scmCommitStrategy: 'atomic', scmDefaultDiffModeByBackend: { git: 'included' } });
         expect(fileCount()).toBe(2);
-        expect(screen.getTextContent()).toContain('Pending changes in 1 file not shown');
+        expect(screen.getTextContent()).toContain('Unstaged changes in 1 file not shown');
     });
 
     it('is said over the empty list when a person picks the part with nothing in it', async () => {

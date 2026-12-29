@@ -13402,7 +13402,6 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       markdown: "Rebaja",
     diffModes: {
       pending: "Pendiente",
-      included: "Incluido",
       combined: "Combinado",
     },
     fileActions: {

@@ -6713,8 +6713,6 @@ const detailsFileTranslations = { pl: {
         areaLabel: 'Zmiany',
         notShownUnstaged: ({ count }) => `Nie pokazano niezatwierdzonych zmian (pliki: ${count})`,
         notShownStaged: ({ count }) => `Nie pokazano przygotowanych zmian (pliki: ${count})`,
-        notShownPending: ({ count }) => `Nie pokazano oczekujących zmian (pliki: ${count})`,
-        notShownIncluded: ({ count }) => `Nie pokazano uwzględnionych zmian (pliki: ${count})`,
         showAllAreas: 'Pokaż wszystko',
         preview: 'Podgląd',
         viewLabel: 'Widok',

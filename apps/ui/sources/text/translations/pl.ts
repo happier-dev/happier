@@ -13234,7 +13234,6 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       markdown: "Przecena",
     diffModes: {
       pending: "Oczekujące",
-      included: "Uwzględnione",
       combined: "Połączone",
     },
     fileActions: {

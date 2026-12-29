@@ -13050,7 +13050,6 @@ export const zhHans: TranslationStructure = {
       markdown: "降价",
     diffModes: {
       pending: "待处理",
-      included: "已包含",
       combined: "合并",
     },
     fileActions: {

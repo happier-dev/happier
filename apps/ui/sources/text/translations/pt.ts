@@ -13513,7 +13513,6 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       markdown: "Remarcação",
     diffModes: {
       pending: "Pendente",
-      included: "Incluído",
       combined: "Combinado",
     },
     fileActions: {

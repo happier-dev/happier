@@ -13239,7 +13239,6 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       markdown: "Démarquage",
     diffModes: {
       pending: "En attente",
-      included: "Inclus",
       combined: "Combiné",
     },
     fileActions: {

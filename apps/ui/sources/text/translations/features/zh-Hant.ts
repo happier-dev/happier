@@ -6607,8 +6607,6 @@ const detailsFileTranslations = { 'zh-Hant': {
         areaLabel: '變更',
         notShownUnstaged: ({ count }) => `未顯示 ${count} 個檔案中的未暫存變更`,
         notShownStaged: ({ count }) => `未顯示 ${count} 個檔案中的已暫存變更`,
-        notShownPending: ({ count }) => `未顯示 ${count} 個檔案中的待處理變更`,
-        notShownIncluded: ({ count }) => `未顯示 ${count} 個檔案中的已包含的變更`,
         showAllAreas: '全部顯示',
         preview: '預覽',
         viewLabel: '檢視',

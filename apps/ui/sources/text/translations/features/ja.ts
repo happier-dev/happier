@@ -6646,8 +6646,6 @@ const detailsFileTranslations = { ja: {
         areaLabel: '変更',
         notShownUnstaged: ({ count }) => `未ステージの変更（${count} ファイル）は表示されていません`,
         notShownStaged: ({ count }) => `ステージ済みの変更（${count} ファイル）は表示されていません`,
-        notShownPending: ({ count }) => `保留中の変更（${count} ファイル）は表示されていません`,
-        notShownIncluded: ({ count }) => `含めた変更（${count} ファイル）は表示されていません`,
         showAllAreas: 'すべて表示',
         preview: 'プレビュー',
         viewLabel: '表示',

@@ -6697,8 +6697,6 @@ const detailsFileTranslations = { it: {
         areaLabel: 'Modifiche',
         notShownUnstaged: ({ count }) => (count === 1 ? 'Modifiche non in stage in 1 file non mostrate' : `Modifiche non in stage in ${count} file non mostrate`),
         notShownStaged: ({ count }) => (count === 1 ? 'Modifiche in stage in 1 file non mostrate' : `Modifiche in stage in ${count} file non mostrate`),
-        notShownPending: ({ count }) => (count === 1 ? 'Modifiche in sospeso in 1 file non mostrate' : `Modifiche in sospeso in ${count} file non mostrate`),
-        notShownIncluded: ({ count }) => (count === 1 ? 'Modifiche incluse in 1 file non mostrate' : `Modifiche incluse in ${count} file non mostrate`),
         showAllAreas: 'Mostra tutto',
         preview: 'Anteprima',
         viewLabel: 'Vista',

@@ -11118,7 +11118,6 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         markdown: '降價',
         diffModes: {
             pending: '待處理',
-            included: '已包含',
             combined: '合併',
         },
         fileActions: {

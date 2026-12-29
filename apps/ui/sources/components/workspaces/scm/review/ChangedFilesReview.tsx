@@ -91,7 +91,7 @@ import { DetailsTabHeader, type DetailsTabHeaderMetaFact } from '@/components/ap
 import { DiffPresentationStyleToggleButton } from '@/components/ui/code/diff/DiffPresentationStyleToggleButton';
 import { SelectionListFilterChip } from '@/components/ui/selectionList';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
-import { resolveScmDiffAreaLabels, resolveScmDiffAreaNotShownLabel, resolveScmDiffAreaVocabulary } from '@/scm/diff/diffAreaLabels';
+import { resolveScmDiffAreaLabels, resolveScmDiffAreaNotShownLabel } from '@/scm/diff/diffAreaLabels';
 import { useChangedFilesReviewFind, type ReviewFindTarget } from './useChangedFilesReviewFind';
 import { resolveReviewDiffDemandPaths } from './resolveReviewPrefetchWindow';
 import { useIntraLineWordDiffConfig } from '@/components/ui/code/diff/useIntraLineWordDiffConfig';
@@ -364,9 +364,8 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
 
     const plugin = React.useMemo(() => scmUiBackendRegistry.getPluginForSnapshot(snapshot), [snapshot]);
     const diffConfig = React.useMemo(() => plugin.diffModeConfig(snapshot), [plugin, snapshot]);
-    const commitStrategySetting = useSetting('scmCommitStrategy');
-    const diffAreaVocabulary = resolveScmDiffAreaVocabulary(commitStrategySetting === 'git_staging' ? 'git_staging' : 'atomic');
-    const diffAreaLabels = React.useMemo(() => resolveScmDiffAreaLabels(diffAreaVocabulary), [diffAreaVocabulary]);
+    const offersIncludedArea = diffConfig.availableModes.includes('included');
+    const diffAreaLabels = React.useMemo(() => resolveScmDiffAreaLabels(offersIncludedArea), [offersIncludedArea]);
     const scmDefaultDiffModeByBackend = useSetting('scmDefaultDiffModeByBackend');
     const wrapLinesInDiffs = useSetting('wrapLinesInDiffs');
     const showLineNumbers = useSetting('showLineNumbers');
@@ -426,8 +425,8 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
     const notShownCount = Number((notShownArea === 'included' ? snapshot?.totals?.includedFiles : snapshot?.totals?.pendingFiles) ?? 0);
     const canShowBothAreas = diffConfig.availableModes.includes('both');
     const notShownLine = React.useMemo(() => notShownArea && notShownCount > 0 ? <ScmComparisonNotShownFact
-        sentence={resolveScmDiffAreaNotShownLabel(notShownArea, diffAreaVocabulary, notShownCount)} count={notShownCount}
-        action={canShowBothAreas ? { label: t('detailsSurface.file.showAllAreas'), onPress: () => setDiffArea('both') } : null} /> : null, [notShownArea, notShownCount, diffAreaVocabulary, canShowBothAreas, setDiffArea]);
+        sentence={resolveScmDiffAreaNotShownLabel(notShownArea, notShownCount)} count={notShownCount}
+        action={canShowBothAreas ? { label: t('detailsSurface.file.showAllAreas'), onPress: () => setDiffArea('both') } : null} /> : null, [notShownArea, notShownCount, canShowBothAreas, setDiffArea]);
 
     const entryDeltaByPath = React.useMemo(() => indexScmEntriesByPath(snapshot?.entries ?? []), [snapshot?.entries]);
 

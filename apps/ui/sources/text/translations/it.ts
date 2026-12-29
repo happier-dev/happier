@@ -13633,7 +13633,6 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       markdown: "Ribasso",
     diffModes: {
       pending: "In sospeso",
-      included: "Incluso",
       combined: "Combinato",
     },
     fileActions: {

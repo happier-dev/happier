@@ -14368,7 +14368,6 @@ const enFiles = {
   markdown: 'Markdown',
   diffModes: {
     pending: 'Pending',
-    included: 'Included',
     combined: 'Combined',
   },
   fileActions: {

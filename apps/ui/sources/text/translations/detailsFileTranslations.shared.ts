@@ -7,8 +7,6 @@ export type DetailsFileTranslations = Readonly<{
     areaLabel: string;
     notShownUnstaged: (params: Readonly<{ count: number }>) => string;
     notShownStaged: (params: Readonly<{ count: number }>) => string;
-    notShownPending: (params: Readonly<{ count: number }>) => string;
-    notShownIncluded: (params: Readonly<{ count: number }>) => string;
     showAllAreas: string;
     preview: string;
     viewLabel: string;
@@ -38,8 +36,6 @@ export const detailsFileTranslationsEnglish = { en: {
         areaLabel: 'Changes',
         notShownUnstaged: ({ count }) => (count === 1 ? 'Unstaged changes in 1 file not shown' : `Unstaged changes in ${count} files not shown`),
         notShownStaged: ({ count }) => (count === 1 ? 'Staged changes in 1 file not shown' : `Staged changes in ${count} files not shown`),
-        notShownPending: ({ count }) => (count === 1 ? 'Pending changes in 1 file not shown' : `Pending changes in ${count} files not shown`),
-        notShownIncluded: ({ count }) => (count === 1 ? 'Included changes in 1 file not shown' : `Included changes in ${count} files not shown`),
         showAllAreas: 'Show all',
         preview: 'Preview',
         viewLabel: 'View',

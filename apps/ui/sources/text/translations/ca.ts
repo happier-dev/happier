@@ -12656,7 +12656,6 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
           markdown: 'Reducció',
         diffModes: {
             pending: 'Pendent',
-            included: 'Inclòs',
             combined: 'Combinat',
         },
         fileActions: {

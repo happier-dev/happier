@@ -18,7 +18,7 @@ import { Text } from '@/components/ui/text/Text';
 import type { WorkspaceFileEditorHeaderModel } from '@/components/workspaces/files/details/workspaceFileDetails/workspaceFileEditorHeaderModel';
 import type { FilePageDetailsModel } from './useFilePageDetailsActions';
 import { Typography } from '@/constants/Typography';
-import { resolveScmDiffAreaLabel } from '@/scm/diff/diffAreaLabels';
+import { resolveScmDiffAreaLabels } from '@/scm/diff/diffAreaLabels';
 import type { ScmProjectInFlightOperation } from '@/sync/runtime/orchestration/projectManager';
 import { t } from '@/text';
 import { useFloatingChromeClearance } from '@/components/ui/layout/useFloatingChromeClearance';
@@ -357,13 +357,13 @@ export const FilePageHeader = React.memo(function FilePageHeader(props: FilePage
     }
 
     const areaItems = React.useMemo(() => {
-        const areaVocabulary = indexStaging ? 'index' : 'selection';
         const ids: FileDiffMode[] = [];
         if (hasPendingDelta) ids.push('pending');
         if (hasIncludedDelta) ids.push('included');
         if (hasIncludedDelta && hasPendingDelta) ids.push('both');
-        return ids.map((id) => ({ id, label: resolveScmDiffAreaLabel(id, areaVocabulary) }));
-    }, [hasIncludedDelta, hasPendingDelta, indexStaging]);
+        const labels = resolveScmDiffAreaLabels(ids.includes('included'));
+        return ids.map((id) => ({ id, label: labels[id] }));
+    }, [hasIncludedDelta, hasPendingDelta]);
     // Which layer of the change to show is a choice only when there are two (a one-option field is noise).
     const controls = isDiffDisplay && areaItems.length > 1 && !editing ? (
         <View testID="file-details-view-controls" style={styles.controls}>

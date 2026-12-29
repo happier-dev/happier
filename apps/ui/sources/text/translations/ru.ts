@@ -13257,7 +13257,6 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       markdown: "Уценка",
     diffModes: {
       pending: "Ожидает",
-      included: "Включено",
       combined: "Объединено",
     },
     fileActions: {

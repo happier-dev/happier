@@ -1075,7 +1075,7 @@ describe('FilePageHeader', () => {
     ]);
   });
 
-  it('names the diff areas after the index when staging is real, and keeps the selection names for a virtual selection', async () => {
+  it('names the diff areas after the index, also where the commit is picked by a virtual selection', async () => {
     const { FilePageHeader } = await import('./FilePageHeader');
     const baseProps = {
       theme,
@@ -1123,11 +1123,7 @@ describe('FilePageHeader', () => {
         virtualSelectionEnabled: true,
       }),
     );
-    expect(areaTitles(virtualScreen)).toEqual([
-      'files.diffModes.pending',
-      'files.diffModes.included',
-      'files.diffModes.combined',
-    ]);
+    expect(areaTitles(virtualScreen)).toEqual(areaTitles(indexScreen));
   });
 
   it('names the file and leads its facts with the folders it lives in', async () => {

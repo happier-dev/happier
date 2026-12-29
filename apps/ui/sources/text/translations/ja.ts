@@ -13707,7 +13707,6 @@ localTailscale: {
       markdown: "マークダウン",
     diffModes: {
       pending: "保留中",
-      included: "含めた",
       combined: "統合",
     },
     fileActions: {

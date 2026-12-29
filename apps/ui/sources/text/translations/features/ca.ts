@@ -6689,8 +6689,6 @@ const detailsFileTranslations = { ca: {
         areaLabel: 'Canvis',
         notShownUnstaged: ({ count }) => (count === 1 ? 'Canvis sense preparar en 1 fitxer que no es mostren' : `Canvis sense preparar en ${count} fitxers que no es mostren`),
         notShownStaged: ({ count }) => (count === 1 ? 'Canvis preparats en 1 fitxer que no es mostren' : `Canvis preparats en ${count} fitxers que no es mostren`),
-        notShownPending: ({ count }) => (count === 1 ? 'Canvis pendents en 1 fitxer que no es mostren' : `Canvis pendents en ${count} fitxers que no es mostren`),
-        notShownIncluded: ({ count }) => (count === 1 ? 'Canvis inclosos en 1 fitxer que no es mostren' : `Canvis inclosos en ${count} fitxers que no es mostren`),
         showAllAreas: 'Mostra-ho tot',
         preview: 'Previsualització',
         viewLabel: 'Vista',
