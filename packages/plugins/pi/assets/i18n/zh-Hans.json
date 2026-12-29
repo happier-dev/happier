@@ -4,5 +4,8 @@
   "settingsAgents.plugins.pi.fields.piAgentDir.subtitle": "可选的 Pi 数据根目录。留空则使用 ~/.pi/agent。",
   "settingsAgents.plugins.pi.sections.storage.title": "存储",
   "settingsAgents.plugins.pi.sections.storage.footer": "此目录仅用于 Happier 启动或发现的 Pi 会话。",
+  "settingsAgents.plugins.pi.fields.piNativeTerminalEnabled.title": "使用 Pi 的原生终端",
+  "settingsAgents.plugins.pi.fields.piNativeTerminalEnabled.subtitle": "从终端启动会话时打开 Pi 自己的界面。",
+  "settingsAgents.plugins.pi.sections.terminal.title": "终端",
   "plugins.pi.text.piCodingAgentCli": "Pi coding-agent CLI"
 }

@@ -16,6 +16,16 @@ export const PI_AGENT_SETTINGS_CONTRIBUTION = {
     schema: { type: 'string', maxLength: 10_000 },
     default: '',
     presentation: { control: 'text' },
+  }, {
+    id: 'piNativeTerminalEnabled',
+    title: { key: 'settingsAgents.plugins.pi.fields.piNativeTerminalEnabled.title', fallback: "Use Pi's native terminal" },
+    description: {
+      key: 'settingsAgents.plugins.pi.fields.piNativeTerminalEnabled.subtitle',
+      fallback: "Open Pi's own interface when starting a session in a terminal.",
+    },
+    schema: { type: 'boolean' },
+    default: false,
+    presentation: { control: 'switch' },
   }],
   presentation: {
     icon: { ionName: 'code', color: { kind: 'theme', token: 'green' } },
@@ -28,6 +38,10 @@ export const PI_AGENT_SETTINGS_CONTRIBUTION = {
         fallback: 'This directory is used only for Pi sessions started or discovered by Happier.',
       },
       fields: ['piAgentDir'],
+    }, {
+      id: 'pi-terminal',
+      title: { key: 'settingsAgents.plugins.pi.sections.terminal.title', fallback: 'Terminal' },
+      fields: ['piNativeTerminalEnabled'],
     }],
   },
 } satisfies PluginSettingsContribution;

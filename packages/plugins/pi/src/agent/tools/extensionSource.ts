@@ -7,6 +7,7 @@ export const PI_MCP_APPROVAL_CALL_PREFIX = 'happier:mcp-approval:';
 export const PI_MCP_DELIVERY_RECORD_TYPE = 'happier-pi-mcp-delivery';
 export const PI_MCP_CAPABILITY_NOTICE_RECORD_TYPE = 'happier-pi-mcp-capability-notice';
 export const PI_ASSISTANT_USAGE_RECORD_TYPE = 'happier-pi-assistant-usage';
+export const PI_TERMINAL_RECORD_WRITER = 'happier.pi.terminalRecordWriter';
 export const PI_USER_INPUT_NOTIFICATION_TYPE = 'happy-pi-user-input';
 
 export function buildPiHappierToolsExtensionSource(): string {
@@ -15,6 +16,13 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs, { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+
+const terminalRecordWriter = Symbol.for(${JSON.stringify(PI_TERMINAL_RECORD_WRITER)});
+function writeRuntimeRecord(record) {
+  const write = globalThis[terminalRecordWriter];
+  if (write) write(record);
+  else fs.writeSync(1, JSON.stringify(record) + "\\n");
+}
 
 const CONFIG_FLAG = ${JSON.stringify(PI_HAPPIER_TOOLS_CONFIG_FLAG)};
 const MCP_APPROVAL_CALL_PREFIX = ${JSON.stringify(PI_MCP_APPROVAL_CALL_PREFIX)};
@@ -281,7 +289,7 @@ export default function happierPiToolsExtension(pi) {
     // Explicit CLI extensions load before discovered user extensions. Observe submission
     // before another input handler can transform or handle it; RPC input is already host-owned.
     pi.on("input", (event, ctx) => {
-      if (event.source === "extension" && typeof event.text === "string" && event.text.length > 0) {
+      if (!globalThis[terminalRecordWriter] && event.source === "extension" && typeof event.text === "string" && event.text.length > 0) {
         ctx.ui.notify(JSON.stringify({ type: USER_INPUT_NOTIFICATION_TYPE, text: event.text }));
       }
     });
@@ -308,10 +316,10 @@ export default function happierPiToolsExtension(pi) {
       }
       if (terminalEntry && manager.getSessionFile()
         && (terminalEntry.message.stopReason === "stop" || terminalEntry.message.stopReason === "length")) {
-        fs.writeSync(1, JSON.stringify({ type: TURN_CHECKPOINT_RECORD_TYPE,
-          nativeSessionId: manager.getSessionId(), entryId: terminalEntry.id, userEntryId }) + "\\n");
+        writeRuntimeRecord({ type: TURN_CHECKPOINT_RECORD_TYPE,
+          nativeSessionId: manager.getSessionId(), entryId: terminalEntry.id, userEntryId });
       }
-      for (const record of records.reverse()) fs.writeSync(1, JSON.stringify(record) + "\\n");
+      for (const record of records.reverse()) writeRuntimeRecord(record);
     });
     pi.on("before_agent_start", (event, ctx) => {
       const restricted = Array.isArray(config.nativeTools);
@@ -333,9 +341,9 @@ export default function happierPiToolsExtension(pi) {
         const definitions = payload.tools.flatMap((tool) => Array.isArray(tool.functionDeclarations)
           ? tool.functionDeclarations : [tool.function || tool]);
         if (definitions.every((tool) => typeof tool?.name === "string")) {
-          fs.writeSync(1, JSON.stringify({ type: MCP_DELIVERY_RECORD_TYPE,
+          writeRuntimeRecord({ type: MCP_DELIVERY_RECORD_TYPE,
             tools: definitions.map((tool) => tool.name).filter((name) => name.startsWith("mcp__")),
-            ...(Object.keys(mcpToolAliases).length ? { aliases: mcpToolAliases } : {}) }) + "\\n");
+            ...(Object.keys(mcpToolAliases).length ? { aliases: mcpToolAliases } : {}) });
         }
       }
       if (!Array.isArray(payload?.tools) || !payload.tools.some((tool) => tool.input_schema && tool.strict !== true)) return;

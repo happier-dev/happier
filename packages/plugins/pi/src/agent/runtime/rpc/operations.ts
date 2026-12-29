@@ -5,6 +5,9 @@ import { createMcpCatalogPermissionChoiceV1, type InteractionTransientApprovalAu
 import { PI_PROVIDER_ID } from '../../providerBinding.js';
 import { randomUUID } from 'node:crypto';
 import { basename, isAbsolute, join } from 'node:path';
+import { stat } from 'node:fs/promises';
+import { createPiTerminalBridge, PiTerminalWriterOpenError } from '../terminal/bridge.js';
+import { piTerminalPresentation } from '../terminal/attachDescriptor.js';
 import { isPluginError, PluginError, redactBugReportSensitiveText } from '@happier-dev/plugin-sdk';
 import { PI_PROVIDER_SECRET_ENV_KEY } from '../../launchEnvironment.js';
 import { createSecureTempDirectorySync, writeAtomicTextFile } from '@happier-dev/plugin-sdk/fs';
@@ -235,6 +238,9 @@ type PiRuntimeOperationsParams = Readonly<{
   nativeTurnFork?: PiNativeTurnFork;
   sessionId: string;
   eagerStart?: boolean;
+  nativeTerminal?: boolean;
+  terminalWriterNotice?: string;
+  publishTerminalWriterNotice?(message: string): Promise<void>;
   sessionOpenLifecycle?: PiSessionOpenLifecycle;
   happierToolsExtension?: Readonly<{ extensionPath: string; configPath: string; nativeToolSelection?: readonly string[] | null }>;
   mcpServersStrictMode?: boolean;
@@ -329,6 +335,8 @@ type PiRuntimeFailureEvent = Extract<PiRuntimeEvent, { kind: 'runtime-ended' }> 
 
 type RuntimeOperationsWithRecordHandler = PiRuntimeTurnOperations & Readonly<{
   recordToolRefusal(turnId: string | undefined): void;
+  adoptTerminalIdentity(identity: PiOpenedSessionIdentity): boolean;
+  verifyTerminalHandoffIdle(): void;
   handleRuntimeRecord(record: Readonly<Record<string, unknown>>): void;
   handleProcessExit(result: Parameters<Parameters<PiJsonStreamRpcClient['onExit']>[0]>[0]): void;
   handleRuntimeFailure(event: PiRuntimeFailureEvent, failure?: Error): void;
@@ -1446,6 +1454,18 @@ function createRuntimeOperations(params: Readonly<{
     readSessionIdentity() {
       return { sessionId, sessionFile };
     },
+    adoptTerminalIdentity(identity) {
+      if (publishedProviderSessionId && (identity.sessionId !== publishedProviderSessionId
+        || identity.sessionFile !== sessionFile)) return false;
+      sessionId = identity.sessionId;
+      sessionFile = identity.sessionFile;
+      return true;
+    },
+    verifyTerminalHandoffIdle() {
+      if (activeTurn || pendingPromptAdmission || piCompactionInProgress) {
+        throw new PluginError({ code: 'provider_temporarily_unavailable', message: 'Pi is still working. Try again when it finishes.', retryable: true });
+      }
+    },
     async updateSessionRuntimeConfig(update): Promise<readonly string[]> {
       const changed: string[] = [];
       const modelId = readString(update.model.value);
@@ -1531,7 +1551,7 @@ export type PiExecutionRunConversationParams = Omit<PiRuntimeOperationsParams, '
 
 export type PiConversationRuntime<TEvent extends PiRuntimeEvent = PiRuntimeEvent> = Pick<
   AgentSessionRuntime,
-  'cancel' | 'updateConfiguration' | 'compact' | 'dispose' | 'runtimeDescriptorV1' | 'conversationRollback' | 'describeExternalTranscriptSource'
+  'cancel' | 'updateConfiguration' | 'compact' | 'dispose' | 'runtimeDescriptorV1' | 'conversationRollback' | 'describeExternalTranscriptSource' | 'prepareTerminalPresentation'
 > & Readonly<{
   send(request: AgentSessionSendRequest, options?: AgentExecutionRunConversationSendOptionsV1): ReturnType<AgentSessionRuntime['send']>;
   watch(listener: (event: TEvent) => void): Readonly<{ dispose(): void }>;
@@ -1541,6 +1561,8 @@ function createPiConversationRuntime(params: Readonly<{
   operations: PiRuntimeTurnOperations;
   inputFiles?: AgentSessionInputFilesService;
   readModelImageInput(): Promise<AgentModelImageInput>;
+  prepareRemoteInput?(): Promise<void>;
+  publishTerminalWriterNotice?: PiRuntimeOperationsParams['publishTerminalWriterNotice'];
   permissionMode?: PiPermissionMode;
   workspaceWrites?: PiRuntimeOperationsParams['workspaceWrites'];
   logger: PluginLoggerService;
@@ -1610,6 +1632,8 @@ function createPiConversationRuntime(params: Readonly<{
       let accepted = false;
       try {
         options?.signal?.throwIfAborted();
+        await params.prepareRemoteInput?.();
+        options?.signal?.throwIfAborted();
         const modelImageInput = references?.length && params.inputFiles ? await params.readModelImageInput() : undefined;
         const verified = await resolveVerifiedAgentInputImages(references, params.inputFiles, {
           signal: options?.signal,
@@ -1642,6 +1666,14 @@ function createPiConversationRuntime(params: Readonly<{
         }
         return { status: 'admitted' };
       } catch (error) {
+        if (error instanceof PiTerminalWriterOpenError) {
+          const reason = diagnostic(error.code, error.message, error);
+          publishAgentSessionInputCustody(request, { kind: 'rejected', diagnostic: reason, retryable: true }, publishCustody);
+          await params.publishTerminalWriterNotice?.(error.message).catch(() => {
+            params.logger.warn('[PiRuntime] Could not publish terminal writer notice');
+          });
+          return { status: 'rejected', diagnostic: reason, retryable: true };
+        }
         if (error instanceof AgentInputImageUnavailableError) {
           const refusal = error.toSendResult();
           publishAgentSessionInputCustody(request, {
@@ -1874,19 +1906,22 @@ async function createPiConversationRuntimeOperations(
     unsetEnvKeys: params.unsetEnvKeys,
     readEnvironment: params.services.exec.readEnvironment,
   });
-  const spec = createPiExecSpec({
+  const launchOptions = { modelDiscoveryExtensionPath, nativeVersion: managedVersion, sessionDirectory };
+  const createSpec = (selector: string | null | undefined) => createPiExecSpec({
     ...params,
     happierToolsExtension,
     env: normalizedEnv,
-  }, executable, { modelDiscoveryExtensionPath, nativeVersion: managedVersion, sessionDirectory, resumeSessionId });
+  }, executable, { ...launchOptions, resumeSessionId: selector });
+  const spec = createSpec(resumeSessionId);
   // The Session opener supplies Pi's admitted launch overlay. The broker
   // substitutes the credential in that same environment slot.
   const environmentVariablePresent = Object.hasOwn(spec.launch.env, PI_PROVIDER_SECRET_ENV_KEY);
-  const processSpawn = params.services.exec.clients.spawn(spec, sessionOpenLifecycle || params.nativeLaunch ? {
-    ...(sessionOpenLifecycle ? { signal: sessionOpenLifecycle.signal } : {}),
+  const spawnRpc = (request: typeof spec, opening?: PiSessionOpenLifecycle) => params.services.exec.clients.spawn(request, opening || params.nativeLaunch ? {
+    ...(opening ? { signal: opening.signal } : {}),
     ...(params.nativeLaunch ? { nativeLaunch: params.nativeLaunch } : {}),
   } : undefined);
-  const handle = sessionOpenLifecycle
+  const processSpawn = spawnRpc(spec, sessionOpenLifecycle ?? undefined);
+  let handle = sessionOpenLifecycle
     ? await sessionOpenLifecycle.waitFor(
       processSpawn,
       'process startup',
@@ -2002,7 +2037,12 @@ async function createPiConversationRuntimeOperations(
     controller: AbortController;
     task: Promise<void>;
   }>>();
+  let terminalBridge: Awaited<ReturnType<typeof createPiTerminalBridge>> | null = null;
   let rpc: PiJsonStreamRpcClient;
+  let activeRpc: PiJsonStreamRpcClient | null;
+  let unsubscribeProcessExit = () => {};
+  let transition: Promise<unknown> | null = null;
+  let disposing = false;
   const cancelBlockingExtensionUiRequests = async (): Promise<void> => {
     const active = [...blockingExtensionUiRequests.values()];
     for (const request of active) request.controller.abort();
@@ -2103,10 +2143,7 @@ async function createPiConversationRuntimeOperations(
   let capabilityNoticePublication = Promise.resolve();
   let nativeTurnForkResult: ReturnType<typeof readPiTurnForkResult> = null;
   let nativeTurnRollbackResult: ReturnType<typeof readPiTurnRollbackResult> = null;
-  rpc = createPiJsonStreamRpcClient({
-    handle,
-    ...(sessionOpenLifecycle ? { isOpeningSession: sessionOpenLifecycle.isOpening } : {}),
-    onEvent(record) {
+  function onRecord(record: Readonly<Record<string, unknown>>) {
       if (record.type === PI_TURN_FORK_RESULT_TYPE) {
         if (params.nativeTurnFork) nativeTurnForkResult = readPiTurnForkResult(record);
         return;
@@ -2168,8 +2205,26 @@ async function createPiConversationRuntimeOperations(
         return;
       }
       operations?.handleRuntimeRecord(record);
-    },
+  }
+  activeRpc = createPiJsonStreamRpcClient({
+    handle, onEvent: onRecord,
+    ...(sessionOpenLifecycle ? { isOpeningSession: sessionOpenLifecycle.isOpening } : {}),
   });
+  const requireRpc = () => {
+    if (!activeRpc) throw new PiTerminalWriterOpenError(params.terminalWriterNotice);
+    return activeRpc;
+  };
+  rpc = params.nativeTerminal ? {
+    async send(...args) { return await requireRpc().send(...args); },
+    async write(record) { await requireRpc().write(record); },
+    onExit(listener) { return requireRpc().onExit(listener); },
+    async dispose() {
+      disposing = true;
+      await transition?.catch(() => undefined);
+      try { await activeRpc?.dispose(); }
+      finally { terminalBridge?.dispose(); }
+    },
+  } : activeRpc;
   let availableCommandsKnown = false;
   let availableCommandsRefresh: Promise<void> | null = null;
   let availableExtensionCommandNames: ReadonlySet<string> = new Set();
@@ -2282,15 +2337,105 @@ async function createPiConversationRuntimeOperations(
     await rpc.dispose();
     throw error;
   }
-  const unsubscribeProcessExit = rpc.onExit((result) => {
+  const bindRpcExit = (client: PiJsonStreamRpcClient) => client.onExit(result => {
     operations?.handleProcessExit(result);
   });
+  unsubscribeProcessExit = bindRpcExit(activeRpc);
+
+  async function persistedSessionFile(identity: PiOpenedSessionIdentity): Promise<string | null> {
+    if (!identity.sessionFile) return null;
+    try {
+      return (await stat(identity.sessionFile)).isFile() ? identity.sessionFile : null;
+    } catch (error) {
+      if (isRecord(error) && error.code === 'ENOENT') return null;
+      throw error;
+    }
+  }
+
+  async function prepareRemoteInput(): Promise<void> {
+    if (transition) await transition;
+    if (activeRpc || disposing) return;
+    const reopen = async () => {
+      const identity = operations!.readSessionIdentity();
+      const sessionFile = await persistedSessionFile(identity);
+
+      // A transport close is not writer retirement. This is the only re-spawn boundary.
+      terminalBridge?.assertWriterRetired(params.terminalWriterNotice);
+      terminalBridge?.dispose();
+      terminalBridge = null;
+      const nextHandle = await spawnRpc(createSpec(sessionFile));
+      const nextRpc = createPiJsonStreamRpcClient({ handle: nextHandle, onEvent: onRecord });
+      try {
+        const state = readSessionIdentityFromState((await nextRpc.send({ type: 'get_state' })).data);
+        if (!state.sessionId || (sessionFile && (state.sessionId !== identity.sessionId || state.sessionFile !== sessionFile))
+          || !operations!.adoptTerminalIdentity(state)) {
+          throw new Error('Pi did not reopen the same session.');
+        }
+      } catch (error) {
+        await nextRpc.dispose();
+        await nextHandle.wait();
+        throw error;
+      }
+      activeRpc = nextRpc;
+      handle = nextHandle;
+      unsubscribeProcessExit = bindRpcExit(nextRpc);
+      availableCommandsKnown = false;
+    };
+    const pending = reopen();
+    transition = pending;
+    try { await pending; }
+    finally { transition = null; }
+  }
+
+  async function prepareTerminalPresentation() {
+    await prepareRemoteInput();
+    const prepare = async () => {
+      const previous = requireRpc();
+      const state = (await previous.send({ type: 'get_state' })).data;
+      const identity = operations!.readSessionIdentity();
+      const sessionFile = await persistedSessionFile(identity);
+      const model = isRecord(state) && isRecord(state.model)
+        && typeof state.model.provider === 'string' && typeof state.model.id === 'string'
+        ? { provider: state.model.provider, id: state.model.id } : undefined;
+      const bridge = await createPiTerminalBridge({
+        onRecord,
+        onHello: next => operations!.adoptTerminalIdentity(next),
+      });
+      try {
+        operations!.verifyTerminalHandoffIdle();
+        unsubscribeProcessExit();
+        activeRpc = null;
+        terminalBridge = bridge;
+        await previous.dispose();
+        await handle.wait();
+      } catch (error) {
+        bridge.dispose();
+        throw error;
+      }
+      const { args } = buildPiRpcLaunch({
+        terminal: { extensionPath: bridge.extensionPath, model },
+        nativeVersion: managedVersion,
+        sessionDirectory,
+        resumeSessionId: sessionFile,
+        thinkingLevel: isRecord(state) && typeof state.thinkingLevel === 'string' ? state.thinkingLevel : undefined,
+        skillsRoot: params.skills?.skillsRoot,
+        permissionMode: params.permissionMode,
+        happierToolsExtension,
+      });
+      return piTerminalPresentation(params.cwd, args);
+    };
+    const pending = prepare();
+    transition = pending;
+    try { return await pending; }
+    finally { transition = null; }
+  }
   async function readNativeModel() {
     const state = await rpc.send({ type: 'get_state' }).then(response => response.data, () => undefined);
     return isRecord(state) && isRecord(state.model) ? state.model : undefined;
   }
   const runtime = createPiConversationRuntime({
     operations,
+    ...(params.nativeTerminal ? { prepareRemoteInput, publishTerminalWriterNotice: params.publishTerminalWriterNotice } : {}),
     inputFiles: params.inputFiles,
     async readModelImageInput() {
       if (params.providerModelId !== undefined) return params.providerModelImageInput;
@@ -2349,6 +2494,7 @@ async function createPiConversationRuntimeOperations(
   });
   return {
     ...runtime,
+    ...(params.nativeTerminal ? { prepareTerminalPresentation } : {}),
     ...(happierSessionId ? {
       describeExternalTranscriptSource({ providerSessionId, nativeSessionLogPath }) {
         const opened = operations.readSessionIdentity();
@@ -2404,6 +2550,9 @@ export async function createPiRuntimeOperations(params: PiRuntimeOperationsParam
     inFlightSteerSupported: true,
     runtimeCapabilities: {
       sessionCapabilities: AGENT_DEFINITION.core.sessionCapabilities,
+      ...(conversation.prepareTerminalPresentation ? {
+        localControl: { supported: true, topology: 'exclusive', attachStrategy: 'provider_attach', remoteWritable: false },
+      } : {}),
       backend: { session: { media: { acceptsImageInput: {
         supported: params.inputFiles !== undefined && params.providerModelImageInput !== 'unsupported',
       } } } },

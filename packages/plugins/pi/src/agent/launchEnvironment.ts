@@ -8,6 +8,8 @@ import {
 import { resolveSessionFileStoreLaunchEnvironment } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { PI_SESSION_FILE_STORE_DESCRIPTOR_V1 } from './sessionFileStoreDescriptor.js';
 
+export const PI_NATIVE_TERMINAL_ENV = 'HAPPIER_PI_NATIVE_TERMINAL';
+export const PI_NATIVE_TERMINAL_LANGUAGE_ENV = 'HAPPIER_PI_NATIVE_TERMINAL_LANGUAGE';
 export const PI_PROVIDER_SECRET_ENV_KEY = 'HAPPIER_PI_PROVIDER_API_KEY';
 export const PI_CONNECTED_ACCOUNT_MODEL_ENV = 'HAPPIER_PI_CONNECTED_ACCOUNT_MODEL';
 

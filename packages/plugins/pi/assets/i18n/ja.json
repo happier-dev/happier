@@ -4,5 +4,8 @@
   "settingsAgents.plugins.pi.fields.piAgentDir.subtitle": "任意の Pi データルートです。空欄の場合は ~/.pi/agent を使用します。",
   "settingsAgents.plugins.pi.sections.storage.title": "ストレージ",
   "settingsAgents.plugins.pi.sections.storage.footer": "このディレクトリは、Happier が開始または検出した Pi セッションにのみ使用されます。",
+  "settingsAgents.plugins.pi.fields.piNativeTerminalEnabled.title": "Pi のネイティブターミナルを使う",
+  "settingsAgents.plugins.pi.fields.piNativeTerminalEnabled.subtitle": "ターミナルでセッションを開始するときに Pi のインターフェースを開きます。",
+  "settingsAgents.plugins.pi.sections.terminal.title": "ターミナル",
   "plugins.pi.text.piCodingAgentCli": "Pi coding-agent CLI"
 }

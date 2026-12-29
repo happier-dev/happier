@@ -124,6 +124,7 @@ function resolvePiRequestAuthExtensionArgs(env: Readonly<Record<string, string |
 
 type PiRpcArgsOptions = Readonly<{
   nativeVersion?: string;
+  terminal?: Readonly<{ extensionPath: string; model?: { provider: string; id: string } }>;
   skillsRoot?: string;
   modelDiscoveryExtensionPath?: string;
   permissionMode?: PiPermissionMode;
@@ -155,6 +156,7 @@ export function buildPiRpcLaunch(opts?: PiRpcArgsOptions): Readonly<{ args: read
     ? [...new Set([...restrictedTools, ...(opts?.happierToolsExtension?.toolNames ?? [])])]
     : null;
   const args: string[] = [
+    ...(opts?.terminal ? ['--extension', opts.terminal.extensionPath] : []),
     ...requestAuthArgs,
     ...(opts?.modelDiscoveryExtensionPath ? ['--extension', opts.modelDiscoveryExtensionPath] : []),
     ...(opts?.happierToolsExtension
@@ -174,8 +176,9 @@ export function buildPiRpcLaunch(opts?: PiRpcArgsOptions): Readonly<{ args: read
         launchSelection.modelScope,
       ]
       : []),
-    '--mode',
-    'rpc',
+    ...(opts?.terminal
+      ? (opts.terminal.model ? ['--provider', opts.terminal.model.provider, '--model', opts.terminal.model.id] : [])
+      : ['--mode', 'rpc']),
     '--approve',
   ];
   if (opts?.skillsRoot) args.push('--skill', opts.skillsRoot);
