@@ -33,7 +33,7 @@ import { formatMoment } from '@/utils/datetime/formatMoment';
 import { formatAutomationSourceStatusCode, formatAutomationTriggerObservationWarning } from '@/components/automations/list/automationListFormatting';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { MCP_EVENT_SOURCE_UNAVAILABLE, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
-import { readMcpEventTriggerSourceV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
+import { readMcpTriggerDeclaration } from './mcpTriggerDeclaration';
 import { MCP_COLLECTION_ROUTE, mcpServerRoute } from '@/components/settings/mcpServers/collection/mcpServerCollectionModel';
 import { useSkillsDestination } from '@/components/settings/skills/skillsCollectionModel';
 import { useMcpServerCatalogForServer, useOtherMcpHomeId } from '@/components/settings/mcpServers/useMcpServersSettings';
@@ -669,12 +669,8 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
     const isMcpEvent = eventTrigger?.eventRef.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1;
     const observingMachine = useMachinePresenceSummary(sourceHomeId,
         isMcpEvent && eventTrigger.enabled && automation?.enabled ? observingMachineId : null, read.accountLifetime ?? props.accountLifetime);
-    const mcpCatalog = useMcpServerCatalogForServer(sourceHomeId, isMcpEvent);
-    const mcpMachineId = observation?.kind === 'durablePush' ? observation.endpointMaterializationRef?.machineId : observingMachineId;
-    // Undefined until the catalog has been read; null if no server offers the saved event identity.
-    const mcpSource = isMcpEvent && mcpCatalog.status === 'ready' && mcpCatalog.value
-        ? readMcpEventTriggerSourceV1(mcpCatalog.value, eventTrigger.eventRef.localId, mcpMachineId ?? '') : undefined;
-    const mcpEventUnavailable = mcpSource === null || Boolean(mcpMachineId && mcpSource?.offered === false);
+    const mcpCatalog = useMcpServerCatalogForServer(sourceHomeId, isMcpEvent, sourceScope);
+    const { source: mcpSource, unavailable: mcpEventUnavailable } = readMcpTriggerDeclaration(mcpCatalog, isMcpEvent ? eventTrigger : undefined);
     // A computer that may no longer watch the event has nothing left to report it with, so the server's own row says it.
     const webhookWarning = eventTrigger?.webhookRenewalWarning || eventTrigger?.webhookDeliveryAttention;
     const watchingPaused = observingMachine.presenceOnline === false && !mcpEventUnavailable;

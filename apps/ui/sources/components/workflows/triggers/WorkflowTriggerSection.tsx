@@ -11,7 +11,10 @@ import { isFolderFileArrivedEventRefV1 } from '@happier-dev/protocol/plugins/eve
 import type { WorkflowRunsOnTargetV1, WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowInputDefinition } from '@happier-dev/protocol/workflows/workflowV1';
 
-import { formatAutomationSourceRemoval } from '@/components/automations/list/automationListFormatting';
+import { formatAutomationSourceRemoval, formatAutomationSourceStatusCode } from '@/components/automations/list/automationListFormatting';
+import { MCP_EVENT_SOURCE_UNAVAILABLE, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { useMcpServerCatalogForServer } from '@/components/settings/mcpServers/useMcpServersSettings';
+import { readMcpTriggerDeclaration } from './mcpTriggerDeclaration';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Text } from '@/components/ui/text/Text';
@@ -276,9 +279,7 @@ function hasNoBrowsableEventPayload(when: TriggerWhenValue | null): boolean {
 }
 
 /** The opened folder source is private to this editor and bound to the saved trigger revision. */
-function useSavedFolderEditSeeds(set: WorkflowTriggerSetV1 | null, accountLifetime: ServerAccountScopeLifetime | null | undefined) {
-    const activeLifetime = useActiveServerAccountScopeLifetime();
-    const lifetime = accountLifetime === undefined ? activeLifetime : accountLifetime;
+function useSavedFolderEditSeeds(set: WorkflowTriggerSetV1 | null, lifetime: ServerAccountScopeLifetime | null) {
     const automationId = set?.automationId;
     const savedTriggers = set?.triggers;
     const candidates = React.useMemo(() => automationId === undefined ? [] : (savedTriggers ?? []).flatMap(trigger =>
@@ -315,7 +316,9 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     const router = useRouter();
     const readPreviewDefinition = useEventCallback(() => props.definitionSource?.get() ?? props.definition);
     const rows = React.useMemo(() => projectWorkflowTriggerRows(props.set, props.draft), [props.draft, props.set]);
-    const folderSeeds = useSavedFolderEditSeeds(props.set, props.accountLifetime);
+    const activeLifetime = useActiveServerAccountScopeLifetime();
+    const lifetime = props.accountLifetime === undefined ? activeLifetime : props.accountLifetime;
+    const folderSeeds = useSavedFolderEditSeeds(props.set, lifetime);
     const folderSeedForRow = (row: WorkflowTriggerRowModel) => {
         if (row.kind !== 'saved' || row.changed || row.trigger.kind !== 'pluginEvent' || !('revision' in row.trigger)) return undefined;
         const seed = folderSeeds?.get(row.triggerId);
@@ -616,14 +619,20 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             hold={set.enabled ? readTriggerScheduleHold(set, row.triggerId) : undefined}
             triggerName={formatTriggerSummary(row.trigger)} trigger={row.trigger} />;
     };
+    const readsMcpDeclaration = rows.some(row => row.kind === 'saved' && edits[row.key] === undefined
+        && row.trigger.kind === 'pluginEvent' && row.trigger.eventRef.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1);
+    const mcpCatalog = useMcpServerCatalogForServer(lifetime?.scope.serverId, readsMcpDeclaration, lifetime?.scope);
     const eventSourceIssues = rows.map((row, index) => {
         const when = rowWhens[index];
         const removal = when?.kind === 'pluginEvent' ? formatAutomationSourceRemoval(when.sourceStatus) : null;
         if (removal) return removal.hint;
         const trigger = row.trigger;
         if (row.kind !== 'saved' || edits[row.key] !== undefined || trigger.kind !== 'pluginEvent'
-            || !('observation' in trigger) || trigger.observation.kind === 'durablePush'
-            || eventMachineId === null || trigger.observation.watcher?.machineId !== eventMachineId
+            || !('observation' in trigger)) return undefined;
+        if (trigger.eventRef.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1 && readMcpTriggerDeclaration(mcpCatalog, trigger).unavailable) {
+            return formatAutomationSourceStatusCode(MCP_EVENT_SOURCE_UNAVAILABLE) ?? t('automations.form.trigger.sourceUnavailable');
+        }
+        if (trigger.observation.kind === 'durablePush' || eventMachineId === null || trigger.observation.watcher?.machineId !== eventMachineId
             || catalog.status !== 'ready') return undefined;
         const { failure, missingInstallation } = catalog.readSelectedEvent(trigger.eventRef, trigger.observation.watcher);
         if (!failure) return undefined;

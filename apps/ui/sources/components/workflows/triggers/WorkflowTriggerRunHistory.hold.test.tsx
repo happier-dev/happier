@@ -442,6 +442,60 @@ it('links a paused Folder Watch warning to the observing Machine on its Home', a
   expect(routerPush).toHaveBeenLastCalledWith(machinePageHref({ door: 'rail', target: { machineId: watcher.machineId, serverId } }));
 });
 
+
+it('uses the saved webhook Home declaration for both the trigger sentence and History', async () => {
+  const { createWorkflowAutomationDetailFixture, createWorkflowAutomationTriggerDetailFixture, selectWorkflowAutomationListFixture } =
+    await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+  const { createAutomationDefinitionSummary } = await import('@/sync/domains/automations/automationDefinitionProjection');
+  const { buildMcpEventContributionLocalId, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } = await import('@happier-dev/protocol/mcp/protocol2026V1');
+  const { WorkflowTriggerSetV1Schema } = await import('@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1');
+  const { WorkflowTriggerSection } = await import('./WorkflowTriggerSection');
+  const otherHomeId = await home.addHome({ name: 'Settings Home', serverUrl: 'https://settings-home.test', accountId: 'account-b', active: false });
+  const settingsScope = { serverId: otherHomeId, accountId: 'account-b' };
+  storage.setState({ settingsScope });
+  const mcpServerId = 'account_reports_east';
+  const eventRef = { pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1, localId: buildMcpEventContributionLocalId(mcpServerId, 'orders.created') };
+  const trigger = createWorkflowAutomationTriggerDetailFixture('hourly', { triggerId, trigger: {
+    kind: 'pluginEvent', enabled: true, eventRef, sourceInstanceId: 'orders', sourceContractVersion: 1, displayLabel: 'Orders',
+    sourceConfig: { serverId: mcpServerId, eventName: 'orders.created' }, filter: null, maximumObservationAgeMs: null,
+    observationTransport: { kind: 'durablePush', webhookEndpointId: 'wh_ep_AAECAwQFBgcICQoLDA0ODw', webhookRoutingSourceInstanceId: 'orders',
+      endpointMaterializationRef: { pluginId: eventRef.pluginId, machineId: 'shop-machine', materializationId: 'mcp-watcher' } },
+  } }, 1);
+  const fixture = { ...createWorkflowAutomationDetailFixture({ id: 'hourly', revision: 1 }), triggers: [trigger] };
+  const page = selectWorkflowAutomationListFixture([fixture], {});
+  home.answer(serverId, '/v3/automations', { body: page });
+  storage.getState().applyAutomations(page.automations.map(createAutomationDefinitionSummary), null);
+  const catalogRead = Promise.withResolvers<{ body: unknown }>();
+  home.answer(serverId, '/v1/account/entity-rows/mcp', { select: () => catalogRead.promise });
+  const { McpServerCatalogV1Schema } = await import('@happier-dev/protocol/mcp/servers/serverRowsV1');
+  const { applyAcknowledgedMcpServerCatalog } = await import('@/sync/store/settings/mcpServerCatalogSnapshot');
+  // Settings has already loaded a similarly named server on another Home.
+  applyAcknowledgedMcpServerCatalog(settingsScope, McpServerCatalogV1Schema.parse({ v: 1, servers: [{
+    id: mcpServerId, name: 'reports', transport: 'http', remote: { url: 'https://shop.example.test/mcp', headers: {} },
+    env: {}, createdAt: 1, updatedAt: 1, toolsSnapshot: { checkedAt: 1, machineId: 'shop-machine', tools: [],
+      events: { v: 1, configUpdatedAt: 1, descriptors: [{ name: 'orders.created', delivery: ['push', 'webhook'] }] } },
+  }], bindings: [{ id: 'reports-on', serverId: mcpServerId, target: { t: 'allMachines' }, enabled: true, createdAt: 1, updatedAt: 1 }] }), 1, true);
+  const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+  const accountLifetime = captureActiveServerAccountScopeLifetime();
+  expect(accountLifetime?.scope).toEqual({ serverId, accountId: 'account-a' });
+  const set = WorkflowTriggerSetV1Schema.parse({ automationId: 'hourly', revision: 1, enabled: true, health: 'available',
+    target: { kind: 'workflow', ref: '00000000-0000-4000-8000-000000000002' }, triggers: [trigger] });
+  const screen = await renderScreen(<>
+    <WorkflowTriggerSection testIDPrefix="saved-event" accountLifetime={accountLifetime} set={set} presentation="sentence" status="ready"
+      draft={{ adds: [], updates: {}, removes: [] }} onChangeDraft={() => {}} onRetry={() => {}}
+      whereTarget={null} whereSummary={null} inputs={[]} />
+    <WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} accountLifetime={accountLifetime} />
+  </>);
+  const rowWarning = t('workflows.triggers.activity.history.sourceUnavailable');
+  const historyWarningId = 'session-work-trigger-history:hourly-observation';
+  await waitForHomeGovernance(() => expect(home.requestsFor('/v1/account/entity-rows/mcp')).toHaveLength(1));
+  expect(screen.getTextContent()).not.toContain(rowWarning);
+  expect(screen.findByTestId(historyWarningId)).toBeNull();
+  catalogRead.resolve({ body: { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, servers: [], bindings: [] } } } });
+  await waitForHomeGovernance(() => expect(screen.findByTestId(historyWarningId)).not.toBeNull());
+  expect(screen.getTextContent()).toContain(rowWarning);
+});
+
 it.each([
   { state: 'turned off there', otherSettingsHome: false },
   { state: 'removed the event', otherSettingsHome: false },
