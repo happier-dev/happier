@@ -668,7 +668,7 @@ describe('discoverInstalledDaemonServiceEntries', () => {
     });
   });
 
-  it.each(['conflict', 'repair'] as const)('discovers Windows scheduled tasks even when the wrapper file is missing (%s)', async (consumer) => {
+  it.each(['conflict', 'repair', 'doctor'] as const)('discovers Windows scheduled tasks even when the wrapper file is missing (%s)', async (consumer) => {
     await withTempDir('happier-discover-service-entry-windows-orphaned-task-', async (homeDir) => {
       const happierHomeDir = join(homeDir, '.happier');
       mkdirSync(join(happierHomeDir, 'services'), { recursive: true });
@@ -725,6 +725,18 @@ describe('discoverInstalledDaemonServiceEntries', () => {
         expect(conflict.exactTargetIsConverged).toBe(false);
         expect(conflict.servicesToRemove).toEqual([]);
         expect(describeDaemonServiceInstallConflict({ exactTargetExists: conflict.exactTargetExists, strategy: 'replace-all', conflictPlan: conflict })).toMatchObject({ blocking: true });
+      } else if (consumer === 'doctor') {
+        vi.stubEnv('HAPPIER_DAEMON_SERVICE_PLATFORM', 'win32');
+        vi.stubEnv('HAPPIER_DAEMON_SERVICE_USER_HOME_DIR', homeDir);
+        vi.stubEnv('HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR', happierHomeDir);
+        try {
+          const { readDoctorServices } = await import('@/doctor/inv/services');
+          expect((await readDoctorServices()).services).toEqual([
+            expect.objectContaining({ label: 'Happier\\happier-daemon.default', installed: true, verification: 'candidate' }),
+          ]);
+        } finally {
+          vi.unstubAllEnvs();
+        }
       } else {
         const repair = buildBackgroundServiceRepairPlan({ currentReleaseChannel: 'stable', currentServerId: 'cloud', preferredMode: 'user', currentHappierHomeDir: 'C:\\Users\\tester\\.happier', services: entries });
         expect(repair.existingServices).toEqual(entries);

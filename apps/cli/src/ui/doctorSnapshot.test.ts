@@ -6,6 +6,7 @@ import { AuthTokenProvenanceSchema, DoctorSnapshotSchema } from '@happier-dev/pr
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import type { DoctorRuntimeInventory } from '@/doctor/inv/runtime';
+import { renderDoctorHappierRuntimeInventory } from './doctorRuntimeInventory';
 
 describe('doctor snapshot projection', () => {
   const envScope = createEnvKeyScope([
@@ -24,8 +25,8 @@ describe('doctor snapshot projection', () => {
       envScope.patch({
         HAPPIER_HOME_DIR: homeDir,
         HAPPIER_ACTIVE_SERVER_ID: 'stack_main__id_default',
-        HAPPIER_SERVER_URL: 'http://127.0.0.1:3005',
-        HAPPIER_LOCAL_SERVER_URL: undefined,
+        HAPPIER_SERVER_URL: 'https://relay.happier.dev?token=abc',
+        HAPPIER_LOCAL_SERVER_URL: 'http://[::1]:3015',
         HAPPIER_PUBLIC_SERVER_URL: 'https://relay.happier.dev?token=abc',
         HAPPIER_WEBAPP_URL: 'https://app.happier.dev?token=abc',
         HAPPIER_API_TOKEN: undefined,
@@ -79,8 +80,8 @@ describe('doctor snapshot projection', () => {
         credentials: await readStoredCredentials(),
         daemonStatus: {
           server: {
-            activeServerId: 'stack_main__id_default', serverUrl: 'http://127.0.0.1:3005',
-            localServerUrl: 'http://127.0.0.1:3005', publicServerUrl: 'https://relay.happier.dev?token=abc',
+            activeServerId: 'stack_main__id_default', serverUrl: 'https://relay.happier.dev?token=abc',
+            localServerUrl: 'http://[::1]:3005', publicServerUrl: 'https://relay.happier.dev?token=abc',
             webappUrl: 'https://app.happier.dev?token=abc', comparableKey: 'https://relay.happier.dev',
           },
           daemon: {
@@ -139,6 +140,10 @@ describe('doctor snapshot projection', () => {
           releaseChannel: 'preview', ringId: 'preview', mode: 'user', version: '0.2.1-preview.1',
           serviceActive: false, serviceEnabled: true, healthy: false,
           relayUrl: 'http://127.0.0.1:3025?token=abc', port: 3025, installRoot: join(homeDir, 'relay-preview'),
+        }, {
+          releaseChannel: 'stable', ringId: 'stable', mode: 'user', version: '0.2.1',
+          serviceActive: null, serviceEnabled: true, healthy: null,
+          relayUrl: 'http://127.0.0.1:3026', port: 3026, installRoot: join(homeDir, 'relay'),
         }],
         plan: { currentReleaseChannel: 'preview', actions: [], existingServices: [], manualWarnings: [] },
         currentServerId: 'stack_main__id_default', preferredMode: 'user',
@@ -160,7 +165,7 @@ describe('doctor snapshot projection', () => {
       expect(snapshot.settings.knownAccountIds).toEqual(['acct_123', 'acct_old']);
       expect(snapshot.accountId).toBe('acct_123');
       expect(snapshot.daemonStatus?.auth.needsAuth).toBe(true);
-      expect(snapshot.daemonStatus?.server.serverUrl).toBe('http://127.0.0.1:3005');
+      expect(snapshot.daemonStatus?.server.serverUrl).toBe('https://relay.happier.dev');
       expect(snapshot.daemonStatus?.server.publicServerUrl).toBe('https://relay.happier.dev');
       expect(snapshot.daemonStatus?.daemon).toMatchObject({
         startedWithCliVersion: '1.2.3', startedWithPublicReleaseChannel: 'preview',
@@ -174,16 +179,24 @@ describe('doctor snapshot projection', () => {
         findingCounts: { total: report.findings.length, warning: 1, actionable: 0 },
         findingKinds: expect.arrayContaining(['machine_not_registered_for_profile', 'running_daemon_cli_mismatch']),
       });
-      expect(snapshot.localRelays?.relays).toEqual([expect.objectContaining({
+      expect.soft(snapshot.localRelays?.relays).toEqual([expect.objectContaining({
         releaseChannel: 'preview', relayUrl: 'http://127.0.0.1:3025', installed: true,
         running: false, healthy: false, version: '0.2.1-preview.1', serviceEnabled: true,
-      })]);
+      }), expect.objectContaining({ releaseChannel: 'stable', healthy: null })]);
+      const terminal = renderDoctorHappierRuntimeInventory(snapshot);
+      expect.soft(terminal.split('\n').find((line) => line.includes(':3025'))).toContain('needs attention');
+      expect.soft(terminal.split('\n').find((line) => line.includes(':3026'))).not.toContain('needs attention');
       expect(snapshot.automaticStartup?.entries).toEqual([expect.objectContaining({
         id: 'com.happier.cli.daemon.default', targetMode: 'default-following',
       })]);
-      expect(snapshot.activeStack).toMatchObject({
-        activeServerId: 'stack_main__id_default', relayUrl: 'http://127.0.0.1:3005', publicRelayUrl: 'https://relay.happier.dev',
+      expect.soft(snapshot.activeStack).toMatchObject({
+        activeServerId: 'stack_main__id_default', relayUrl: 'https://relay.happier.dev',
+        publicRelayUrl: 'https://relay.happier.dev', localRelayUrl: 'http://[::1]:3005',
       });
+      expect.soft(terminal).toContain('http://[::1]:3005');
+      const withoutDaemon = buildDoctorSnapshotFromInventory({ inventory: { ...inventory, daemonStatus: undefined } });
+      expect.soft(withoutDaemon.activeStack).toMatchObject({ relayUrl: 'https://relay.happier.dev', localRelayUrl: 'http://[::1]:3015' });
+      expect.soft(renderDoctorHappierRuntimeInventory(withoutDaemon)).toContain('http://[::1]:3015');
       expect(snapshot.serviceHealth?.backgroundService).toMatchObject({
         installed: true, running: true, healthy: true,
         serviceLabel: 'com.happier.cli.daemon.default', releaseChannel: 'preview',

@@ -40,7 +40,7 @@ export async function readDoctorServices(): Promise<HappierServices> {
           scope,
         }),
         label: service.label,
-        verification: service.installed ? 'verified' : 'candidate',
+        verification: service.verification,
         targetMode: service.targetMode,
         ring: service.ring === 'alpha' ? null : getReleaseRingPublicLabel(service.ring),
         instanceId: String(service.serverId ?? '').trim() || null,

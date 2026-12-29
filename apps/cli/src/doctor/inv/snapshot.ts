@@ -1,4 +1,5 @@
 import { configuration } from '@/configuration';
+import { isLoopbackServerHost } from '@/server/serverUrlClassification';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { DoctorRepairReport } from '@/diagnostics/doctorRepair/types';
 
@@ -108,7 +109,7 @@ function buildLocalRelayInventoryFromReport(report: DoctorRepairReport): NonNull
         version: relay.version ?? null,
         installed: true,
         running: relay.serviceActive,
-        healthy: relay.healthy === true,
+        healthy: relay.healthy,
         serviceEnabled: relay.serviceEnabled,
         port: relay.port,
         installRoot: relay.installRoot,
@@ -120,6 +121,7 @@ function buildLocalRelayInventoryFromReport(report: DoctorRepairReport): NonNull
 function buildActiveStackSummary(params: Readonly<{
   activeServerId: string;
   serverUrl: string;
+  localServerUrl: string | null;
   publicServerUrl: string;
   daemonStatus: DoctorSnapshot['daemonStatus'] | undefined;
   installations: HappierInstallations;
@@ -127,6 +129,7 @@ function buildActiveStackSummary(params: Readonly<{
 }>): NonNullable<DoctorSnapshot['activeStack']> {
   const daemonServer = params.daemonStatus?.server;
   const resolvedServerUrl = daemonServer?.serverUrl ?? params.serverUrl;
+  const localServerUrl = daemonServer ? daemonServer.localServerUrl : params.localServerUrl;
   const resolvedPublicServerUrl = daemonServer?.publicServerUrl ?? params.publicServerUrl;
   const resolvedActiveServerId = daemonServer?.activeServerId ?? params.activeServerId;
   return {
@@ -134,10 +137,7 @@ function buildActiveStackSummary(params: Readonly<{
     releaseChannel: normalizePublicReleaseChannel(params.report?.currentCli.releaseChannel ?? params.installations.activeInvocation?.ring),
     relayUrl: resolvedServerUrl,
     publicRelayUrl: resolvedPublicServerUrl,
-    localRelayUrl: resolvedServerUrl.startsWith('http://127.0.0.1')
-      || resolvedServerUrl.startsWith('http://localhost')
-      ? resolvedServerUrl
-      : null,
+    localRelayUrl: localServerUrl ?? (isLoopbackServerHost(resolvedServerUrl) ? resolvedServerUrl : null),
     source: params.report ? 'doctor-repair-report' : daemonServer ? 'daemon-status' : 'configuration',
   };
 }
@@ -250,6 +250,7 @@ export function buildDoctorSnapshotFromInventory(params: Readonly<{
     activeStack: buildActiveStackSummary({
       activeServerId: configuration.activeServerId,
       serverUrl: configuration.serverUrl,
+      localServerUrl: configuration.apiServerUrl !== configuration.serverUrl ? configuration.apiServerUrl : null,
       publicServerUrl: configuration.publicServerUrl,
       daemonStatus,
       installations,
