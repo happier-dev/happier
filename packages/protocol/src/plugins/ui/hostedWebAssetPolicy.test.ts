@@ -30,6 +30,19 @@ function baseInput(
 }
 
 describe('hosted web asset policy', () => {
+  it('serves declared WebAssembly and keeps a missing module out of the HTML fallback', () => {
+    const requestPath = '/assets/engine.wasm';
+    const files = [...baseInput().files, 'hosted-web/preview-web/assets/engine.wasm'];
+    expect(resolveHostedWebAssetPolicy(baseInput({ files, requestPath }))).toMatchObject({
+      ok: true,
+      relativePath: 'hosted-web/preview-web/assets/engine.wasm',
+      contentType: 'application/wasm',
+    });
+    expect(resolveHostedWebAssetPolicy(baseInput({ requestPath }))).toEqual({
+      ok: false, code: 'asset_not_declared', status: 404,
+    });
+  });
+
   it('derives the sole generated-V2 profile from the verified Artifact graph', () => {
     const graph = {
       artifactId: 'panel',

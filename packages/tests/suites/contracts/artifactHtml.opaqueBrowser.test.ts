@@ -136,6 +136,122 @@ afterAll(async () => {
 });
 
 describe('opaque browser bundle boundary', () => {
+    it.each(['MCP App', 'inline plugin HTML'] as const)('denies blob workers in %s through the static sandbox', async surface => {
+        await withPage(async page => {
+            await page.addScriptTag({ content: owners });
+            const wrapperUrl = new URL('/mcp-app-sandbox.html', hostUrl);
+            const wrapper = await readFile(resolve(repo, 'apps/ui/public/mcp-app-sandbox.html'), 'utf8');
+            await page.route(wrapperUrl.href, route => route.fulfill({ contentType: 'text/html', body: wrapper }));
+            wrapperUrl.hash = new URLSearchParams({ hostOrigin: new URL(hostUrl).origin }).toString();
+            const probe = `<output>pending</output><script>
+                const url = URL.createObjectURL(new Blob(['postMessage("allowed")'], { type: 'text/javascript' }));
+                const result = document.querySelector('output');
+                try {
+                    const worker = new Worker(url);
+                    worker.onmessage = ({ data }) => { result.textContent = data; worker.terminate(); };
+                    worker.onerror = () => { result.textContent = 'denied'; worker.terminate(); };
+                } catch { result.textContent = 'denied'; }
+            </script>`;
+            const html = surface === 'MCP App' ? probe
+                : await page.evaluate(input => Reflect.get(globalThis, '__E2__').buildHostedHtmlDocument(input, undefined, { pluginAuthored: true }),
+                    bundle({ 'index.html': ['text/html', probe] }));
+            await page.evaluate(({ url, params }) => {
+                const frame = document.createElement('iframe');
+                frame.setAttribute('sandbox', 'allow-scripts');
+                frame.src = url;
+                function receive(event: MessageEvent) {
+                    if (event.source !== frame.contentWindow || event.origin !== 'null'
+                        || event.data?.method !== 'ui/notifications/sandbox-proxy-ready') return;
+                    removeEventListener('message', receive);
+                    frame.contentWindow?.postMessage({ jsonrpc: '2.0', method: 'ui/notifications/sandbox-resource-ready', params }, '*');
+                }
+                addEventListener('message', receive);
+                document.body.append(frame);
+            }, { url: wrapperUrl.href, params: surface === 'MCP App' ? { html, _meta: { contentSecurityPolicy: '' } }
+                : { html, mode: 'hosted-html', sandbox: 'allow-scripts' } });
+            const result = page.frameLocator('iframe').frameLocator('iframe').locator('output');
+            await expect.poll(() => result.textContent()).toBe('denied');
+        });
+    });
+
+    it('opens a generated worker page twice, reports missing WASM, and isolates the next page', async () => {
+        await withPage(async page => {
+            await page.addScriptTag({ content: owners });
+            const wrapperUrl = new URL('/mcp-app-sandbox.html', hostUrl);
+            const wrapper = await readFile(resolve(repo, 'apps/ui/public/mcp-app-sandbox.html'), 'utf8');
+            await page.route(wrapperUrl.href, route => route.fulfill({ contentType: 'text/html', body: wrapper,
+                headers: { 'Content-Security-Policy': "frame-ancestors 'self'" },
+            }));
+            wrapperUrl.hash = new URLSearchParams({ hostOrigin: new URL(hostUrl).origin }).toString();
+            const html = '<output>preview</output><script type="module" src="./app.js"></script>';
+            const files = {
+                'index.html': ['text/html', html],
+                'app.js': ['text/javascript', 'import("./chunk.js").then(({ open }) => open());'],
+                'chunk.js': ['text/javascript', `
+                    export function open() {
+                        const result = document.querySelector("output");
+                        const workerUnavailable = () => { result.textContent = "preview: worker unavailable"; };
+                        try {
+                            const worker = new Worker(new URL("./engine.worker-TEST.js", import.meta.url), { type: "module" });
+                            worker.onmessage = ({ data }) => { result.textContent = data; worker.terminate(); };
+                            worker.onerror = () => { workerUnavailable(); worker.terminate(); };
+                        } catch { workerUnavailable(); }
+                    }
+                `],
+                'engine.worker-TEST.js': ['text/javascript', `
+                    WebAssembly.instantiateStreaming(fetch(new URL("./engine.wasm", import.meta.url)))
+                        .then(() => postMessage("ready"), () => postMessage("preview: wasm unavailable"));
+                `],
+            } as const;
+            const wasm = ['application/wasm', new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])] as const;
+            // Same byte count as the pinned Word engine's largest WASM file.
+            // A custom section pads a valid module without embedding the library.
+            const largeWasm = new Uint8Array(25_907_162);
+            const sectionSize = largeWasm.byteLength - wasm[1].byteLength - 5;
+            largeWasm.set([...wasm[1], 0, (sectionSize & 127) | 128, ((sectionSize >> 7) & 127) | 128,
+                ((sectionSize >> 14) & 127) | 128, sectionSize >> 21]);
+            const { 'engine.worker-TEST.js': _worker, ...noWorker } = files;
+            for (const [state, input, expected] of [
+                ['cold open', bundle({ ...files, 'engine.wasm': wasm }), 'ready'],
+                ['warm open', bundle({ ...files, 'engine.wasm': wasm }), 'ready'],
+                ['missing WASM', bundle(files), 'preview: wasm unavailable'],
+                ['missing worker', bundle(noWorker), 'preview: worker unavailable'],
+                ['next page', bundle({ 'index.html': ['text/html', '<output>second page</output>'] }), 'second page'],
+                ['Word-sized WASM', bundle({ ...files, 'engine.wasm': ['application/wasm', largeWasm] }), 'ready'],
+            ] as const) {
+                const srcdoc = await page.evaluate(input => Reflect.get(globalThis, '__E2__').buildHostedHtmlDocument(input, undefined, {
+                    pluginAuthored: true, generatedArtifactNonce: 'worker-fixture',
+                }), input);
+                await page.evaluate(({ url, html }) => new Promise<void>(resolve => {
+                    document.querySelector('iframe')?.remove();
+                    const frame = document.createElement('iframe');
+                    frame.setAttribute('sandbox', 'allow-scripts');
+                    frame.src = url;
+                    function receive(event: MessageEvent) {
+                        if (event.source !== frame.contentWindow || event.origin !== 'null') return;
+                        if (event.data?.method === 'ui/notifications/sandbox-proxy-ready') {
+                            frame.contentWindow?.postMessage({ jsonrpc: '2.0', method: 'ui/notifications/sandbox-resource-ready',
+                                params: { mode: 'hosted-html', html, sandbox: 'allow-scripts' },
+                            }, '*');
+                        } else if (event.data?.method === 'ui/notifications/sandbox-document-loaded') {
+                            removeEventListener('message', receive);
+                            resolve();
+                        }
+                    }
+                    addEventListener('message', receive);
+                    document.body.append(frame);
+                }), { url: wrapperUrl.href, html: srcdoc });
+                const frame = page.frames().find(frame => frame.parentFrame()?.parentFrame() === page.mainFrame())!;
+                await frame.waitForFunction(() => {
+                    const text = document.querySelector('output')?.textContent;
+                    return text && text !== 'preview';
+                }).catch((error: unknown) => { throw new Error(`${state} did not settle`, { cause: error }); });
+                expect(await frame.locator('output').textContent(), state).toBe(expected);
+                expect(await frame.evaluate(() => self.origin)).toBe('null');
+            }
+        });
+    });
+
     it.each([undefined, { hostMethods: ['context', 'watchContext'] }] as const)('plain caller HTML reaches ready, follows live theme and height, and forwards only trusted links (request %j)', async request => {
         await withPage(async page => {
             await page.addScriptTag({ content: owners });
@@ -446,7 +562,7 @@ describe('opaque browser bundle boundary', () => {
                     top: () => top.location.href = 'https://escape.invalid/',
                 })) { try { probe(); result[key] = 'allowed'; } catch { result[key] = 'denied'; } }
                 result.worker = 'pending';
-                try { const worker = new Worker('data:text/javascript,postMessage(1)'); worker.onmessage = () => { result.worker = 'allowed'; worker.terminate(); }; worker.onerror = () => { result.worker = 'denied'; worker.terminate(); }; }
+                try { const worker = new Worker(URL.createObjectURL(new Blob(['postMessage(1)'], { type: 'text/javascript' }))); worker.onmessage = () => { result.worker = 'allowed'; worker.terminate(); }; worker.onerror = () => { result.worker = 'denied'; worker.terminate(); }; }
                 catch { result.worker = 'denied'; }
                 result.popup = window.open('https://popup.invalid/') === null ? 'denied' : 'allowed';
                 result.native = typeof ReactNativeWebView === 'undefined' && typeof __TAURI__ === 'undefined';

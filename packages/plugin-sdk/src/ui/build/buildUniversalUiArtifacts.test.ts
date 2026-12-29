@@ -296,6 +296,32 @@ describe('buildUniversalPluginUiArtifacts hosted static staging', () => {
             .resolves.not.toContain('.player-frame');
     });
 
+    it('stages the split module, module worker and its WebAssembly beside the hosted entry', async () => {
+        const root = await hostedFixture();
+        const source = join(root, '.happier-plugin/ui/hosted-web/panel');
+        // Keep the relative URLs in dependency sources, as published by browser engines.
+        await mkdir(join(root, 'vendor'), { recursive: true });
+        await writeFile(join(source, 'entry.ts'), 'void import("../../../../vendor/viewer.mjs").then(({ open }) => open());');
+        await writeFile(join(root, 'vendor/viewer.mjs'), 'export const open = () => new Worker(new URL("./engine.mjs", import.meta.url), { type: "module" });');
+        await writeFile(join(root, 'vendor/engine.mjs'), 'const url = new URL("./engine.wasm", import.meta.url); void WebAssembly.instantiateStreaming(fetch(url)).then(() => self.postMessage("ready"));');
+        const wasm = Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]);
+        await writeFile(join(root, 'vendor/engine.wasm'), wasm);
+
+        const result = await buildUniversalPluginUiArtifacts(root);
+        const files = result.manifest.entries[0]!.files;
+        const app = await readFile(join(result.artifactsRoot, 'hosted-web/panel/assets/app.js'), 'utf8');
+        const chunk = files.find(({ relativePath }) => /\/assets\/chunk-[^/]+\.js$/u.test(relativePath));
+        expect(chunk).toBeDefined();
+        expect(app).toContain(chunk!.relativePath.split('/').at(-1));
+        const worker = files.find(({ relativePath }) => /\.worker-[^/]+\.js$/u.test(relativePath));
+        expect(worker).toBeDefined();
+        const wasmFile = files.find(({ relativePath }) => relativePath.endsWith('.wasm'));
+        expect(wasmFile).toBeDefined();
+        const workerCode = await readFile(join(result.artifactsRoot, worker!.relativePath), 'utf8');
+        expect(workerCode).toContain(wasmFile!.relativePath.split('/').at(-1));
+        await expect(readFile(join(result.artifactsRoot, wasmFile!.relativePath))).resolves.toEqual(wasm);
+    });
+
     it('rejects symlinks anywhere in a hosted static artifact', async () => {
         const root = await hostedFixture();
         await symlink(

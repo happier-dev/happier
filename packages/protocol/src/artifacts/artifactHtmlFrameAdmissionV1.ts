@@ -338,7 +338,12 @@ export function installArtifactHtmlFrameAdmissionV1(): void {
 }
 
 /** Installed before authored code; resolves bytes locally, never via a host service. */
-export function installArtifactHtmlGuestResourcesV1(urls: Readonly<Record<string, string>>, entrypoint: string): void {
+export function installArtifactHtmlGuestResourcesV1(
+  urls: Readonly<Record<string, string>>,
+  entrypoint: string,
+  workerPaths?: readonly string[],
+  resourceInstaller?: string,
+): void {
   const resolve = (value: string, from = entrypoint): string => {
     const url = new URL(value, from);
     if (url.origin !== new URL(entrypoint).origin) return url.href;
@@ -359,4 +364,34 @@ export function installArtifactHtmlGuestResourcesV1(urls: Readonly<Record<string
   XMLHttpRequest.prototype.open = function(method: string, url: string | URL, async = true, username?: string | null, password?: string | null) {
     return Reflect.apply(openResource, this, [method, resolve(String(url)), async, username, password]);
   };
+  if (!workerPaths?.length || !resourceInstaller) return;
+
+  const allowedWorkers = new Set(workerPaths);
+  const workerUrls = new Map<string, string>();
+  const blobUrlForWorker = (source: string): string | undefined => {
+    const url = new URL(source, entrypoint);
+    if (url.origin !== new URL(entrypoint).origin) return undefined;
+    const path = url.origin + url.pathname;
+    if (!allowedWorkers.has(path)) throw new TypeError('HTML bundle worker is missing: ' + url.pathname);
+    const existing = workerUrls.get(path);
+    if (existing) return existing;
+    // The worker shares the frame's opaque origin and gets the same admitted
+    // resources, but does not inherit the frame's import map or fetch wrapper.
+    const comma = urls[path]!.indexOf(',');
+    const code = Uint8Array.from(atob(urls[path]!.slice(comma + 1)), char => char.charCodeAt(0));
+    const resources = Object.fromEntries(Object.entries(urls).filter(([url, data]) =>
+      url !== path && !/^data:(?:text|application)\/(?:javascript|ecmascript)[;,]/iu.test(data)));
+    const init = `${resourceInstaller}(${JSON.stringify(resources)},${JSON.stringify(path)});\n`;
+    const workerUrl = URL.createObjectURL(new Blob([init, code], { type: 'text/javascript' }));
+    workerUrls.set(path, workerUrl);
+    return workerUrl;
+  };
+  globalThis.Worker = new Proxy(globalThis.Worker, {
+    construct(target, [source, options], newTarget) {
+      const local = blobUrlForWorker(String(source));
+      // The opaque frame can open a classic blob worker. The UI builder bundles
+      // its declared module worker into a standalone script for this launch.
+      return Reflect.construct(target, local ? [local, { ...options, type: 'classic' }] : [source, options], newTarget);
+    },
+  });
 }

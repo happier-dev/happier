@@ -86,18 +86,24 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
     throw new Error('Invalid generated Artifact nonce');
   }
   const bundle = (generatedNonce === undefined ? ArtifactHtmlBundleV1Schema : GeneratedArtifactHtmlBundleV1Schema).parse(bundleInput);
+  // The trusted generated document gets blob-worker capability when it ships
+  // a worker entry. The list resolves local URLs to the verified graph.
+  const workerPaths = generatedNonce === undefined || egressCeiling ? [] : Object.keys(bundle.files).filter((path) =>
+    /\.worker-[A-Z0-9]+\.js$/u.test(path) && JAVASCRIPT_MIMES.has(bundle.files[path]!.mime.toLowerCase()));
+  const workerSource = workerPaths.length ? 'blob:' : "'none'";
+  const styleSources = egressCeiling ? 'data:' : "'unsafe-inline' data:";
   const generatedImageOrigins = generatedNonce !== undefined && !egressCeiling && options.networkOff !== true
     ? normalizeUiSurfaceCapabilityRequestV1(options.requestedCapabilities)?.networkOrigins ?? []
     : [];
   const generatedImageSources = ['data:', ...generatedImageOrigins].join(' ');
   // Local resource data URLs represent the verified archive. Script permission
   // is narrower: only the host bootstrap/import map and resolved archive srcs.
-  const contentCsp = !egressCeiling && generatedNonce === undefined ? null : generatedNonce === undefined
+  const contentCsp = !egressCeiling && generatedNonce === undefined ? "worker-src 'none'" : generatedNonce === undefined
     ? buildArtifactHtmlContentCspV1(options.networkOff === true ? { network: 'none' }
       : options.requestedCapabilities ?? bundle.requestedCapabilities)
     // Trusted plugin UI may compile WebAssembly (e.g. terminal players); script
     // execution stays bound to the verified archive nonce, and eval stays off.
-    : `default-src 'none'; script-src 'nonce-${generatedNonce}'${egressCeiling ? '' : " 'wasm-unsafe-eval'"}; style-src data:; img-src ${generatedImageSources}; font-src data:; media-src 'none'; connect-src data:; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`;
+    : `default-src 'none'; script-src 'nonce-${generatedNonce}'${egressCeiling ? '' : " 'wasm-unsafe-eval'"}; style-src ${styleSources}; img-src ${generatedImageSources}; font-src data:; media-src 'none'; connect-src data:; frame-src 'none'; worker-src ${workerSource}; object-src 'none'; base-uri 'none'; form-action 'none'`;
   const textDecoder = new TextDecoder('utf-8', { fatal: true });
   const textEncoder = new TextEncoder();
   const text = (path: string): string => textDecoder.decode(decodeBase64(bundle.files[path].contentBase64));
@@ -389,13 +395,14 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
     : `<meta http-equiv="Content-Security-Policy" content="${egressCeiling ? ARTIFACT_HTML_CONTENT_CSP_V1
       : ARTIFACT_HTML_CONTENT_CSP_V1
         .replace("script-src 'unsafe-inline' data:", "script-src 'unsafe-inline' 'wasm-unsafe-eval' data:")
+        .replace("worker-src 'none'", `worker-src ${workerSource}`)
         .replace('img-src data:', `img-src ${generatedImageSources}`)}">`;
   // The page may follow the viewer's light or dark theme: one that styles `prefers-color-scheme` does, one that sets its
   // own colours keeps them, and the browser's default ink and controls match the theme. An author's own choice stands.
   const authoredColorScheme = head.childNodes.some(node => 'tagName' in node && node.tagName === 'meta'
     && attr(node, 'name')?.toLowerCase() === 'color-scheme');
   const colorScheme = authoredColorScheme ? '' : '<meta name="color-scheme" content="light dark">';
-  const contentPolicy = contentCsp === null ? '' : `<meta http-equiv="Content-Security-Policy" content="${contentCsp}">`;
+  const contentPolicy = `<meta http-equiv="Content-Security-Policy" content="${contentCsp}">`;
   const prefix = parseHtml(`${contentPolicy}${generatedUrlCeiling}${colorScheme}<script type="importmap"></script><script></script>`);
   const prefixHtml = prefix.childNodes.find((node): node is Element => 'tagName' in node && node.tagName === 'html')!;
   const prefixHead = prefixHtml.childNodes.find((node): node is Element => 'tagName' in node && node.tagName === 'head')!;
@@ -416,7 +423,9 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
   // Compile these browser helpers at build time so Hermes-hosted documents
   // receive executable source, just as server- and browser-hosted documents do.
   const admission = egressCeiling ? `${artifactHtmlGuest.admission}();` : '';
-  const resources = `${artifactHtmlGuest.resources}(JSON.parse(document.currentScript.previousElementSibling.textContent).imports,${scriptJson(virtualUrl(bundle.entrypoint))});`;
+  const workerBootstrap = workerPaths.length
+    ? `,${scriptJson(workerPaths.map(virtualUrl))},${scriptJson(artifactHtmlGuest.resources)}` : '';
+  const resources = `${artifactHtmlGuest.resources}(JSON.parse(document.currentScript.previousElementSibling.textContent).imports,${scriptJson(virtualUrl(bundle.entrypoint))}${workerBootstrap});`;
   setContent(bootstrap, `${config}${links}${admission}${resources}${guest}`);
   for (const node of [...prefixHead.childNodes].reverse()) {
     defaultTreeAdapter.detachNode(node);

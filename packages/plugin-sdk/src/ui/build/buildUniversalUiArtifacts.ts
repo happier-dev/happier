@@ -1,5 +1,6 @@
 import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
+import type { BuildOptions, BuildResult, OutputFile } from 'esbuild';
 
 import { PLUGIN_UI_ARTIFACT_GRAMMAR_VERSION_V2, PluginUiArtifactsManifestV2Schema } from '@happier-dev/protocol/plugins/ui/uiArtifactsManifest';
 import { PLUGIN_UI_HOST_API_VERSION_V1 } from '@happier-dev/protocol/plugins/ui/hostApiDefinition';
@@ -9,6 +10,7 @@ import type { PluginUiArtifactsManifestV2 } from '../hostedWebRuntime.js';
 
 import { PluginUiBuildError } from './errors.js';
 import { isSvgAndroidTouchSoundImport } from './isSvgAndroidTouchSoundImport.js';
+import { hostedWebModuleAssets, hostedWebModuleOutputNames } from './hostedWebModuleAssets.js';
 import {
     discoverAllPluginUiArtifacts,
     type DiscoveredHostedStaticPluginUiArtifact,
@@ -140,12 +142,12 @@ async function collectHostedStaticFiles(
     await visit(declaration.sourceRoot, '');
     if (hasConventionalSourceEntry) {
         const { build } = await import('esbuild');
-        let compiled;
+        const outputDirectory = join(declaration.sourceRoot, 'assets');
+        const workerAssets = new Map<string, OutputFile>();
+        let compiledFiles: readonly OutputFile[];
         try {
-            compiled = await build({
+            const options: BuildOptions = {
                 absWorkingDir: declaration.sourceRoot,
-                entryPoints: [conventionalSourceEntry],
-                outfile: join(declaration.sourceRoot, 'assets/app.js'),
                 bundle: true,
                 platform: 'browser',
                 alias: {
@@ -187,7 +189,33 @@ async function collectHostedStaticFiles(
                 target: 'es2020',
                 write: false,
                 logLevel: 'silent',
+                ...hostedWebModuleOutputNames,
+            };
+            const buildModules = (entry: string, worker: boolean): Promise<BuildResult<{ write: false }>> => build({
+                ...options,
+                write: false,
+                entryPoints: { [worker ? 'worker' : 'app']: entry },
+                outdir: outputDirectory,
+                splitting: !worker,
+                ...(worker ? {
+                    // The resource server serves a module. The opaque browser
+                    // host rewrites the banner URL and runs the same standalone
+                    // body as a classic worker, which can load an opaque blob.
+                    format: 'iife',
+                    define: { 'import.meta.url': '__happierHostedWorkerModuleUrl' },
+                    banner: { js: 'const __happierHostedWorkerModuleUrl = import.meta.url;' },
+                } satisfies BuildOptions : {}),
+                plugins: [
+                    ...options.plugins ?? [],
+                    hostedWebModuleAssets(
+                        async (source) => (await buildModules(source, true)).outputFiles!,
+                        outputDirectory,
+                        workerAssets,
+                    ),
+                ],
             });
+            const compiled = await buildModules(conventionalSourceEntry, false);
+            compiledFiles = [...workerAssets.values(), ...compiled.outputFiles!];
         } catch (cause) {
             const diagnostic = (cause as Readonly<{
                 errors?: readonly Readonly<{ text?: string }>[];
@@ -199,25 +227,23 @@ async function collectHostedStaticFiles(
                 declaration.artifactId,
             );
         }
-        // esbuild emits imported library stylesheets as one sibling `app.css`;
-        // the author's index.html links it. Any other output shape is refused.
-        const scripts = compiled.outputFiles.filter((file) => file.path.endsWith('.js'));
-        const styles = compiled.outputFiles.filter((file) => file.path.endsWith('.css'));
-        if (scripts.length !== 1 || styles.length > 1 || scripts.length + styles.length !== compiled.outputFiles.length) {
-            throw new PluginUiBuildError(
-                'hosted_static_output_graph_invalid',
-                `Hosted-static artifact "${declaration.artifactId}" source entry must emit one JavaScript file and at most one stylesheet`,
-                declaration.artifactId,
-            );
-        }
-        files.push(Object.freeze({
-            bytes: new Uint8Array(scripts[0]!.contents),
-            relativePath: `hosted-web/${declaration.artifactId}/assets/app.js`,
-        }));
-        if (styles[0]) {
+        const stagedPaths = new Map(files.map((file) => [file.relativePath, file.bytes]));
+        for (const file of compiledFiles) {
+            const outputPath = relative(outputDirectory, file.path).split(sep).join('/');
+            const relativePath = `hosted-web/${declaration.artifactId}/assets/${outputPath}`;
+            const staged = stagedPaths.get(relativePath);
+            if (staged) {
+                if (Buffer.from(staged).equals(file.contents)) continue;
+                throw new PluginUiBuildError(
+                    'hosted_static_output_graph_invalid',
+                    `Hosted-static artifact "${declaration.artifactId}" emits conflicting bytes at "${relativePath}"`,
+                    declaration.artifactId,
+                );
+            }
+            stagedPaths.set(relativePath, file.contents);
             files.push(Object.freeze({
-                bytes: new Uint8Array(styles[0].contents),
-                relativePath: `hosted-web/${declaration.artifactId}/assets/app.css`,
+                bytes: file.contents,
+                relativePath,
             }));
         }
         files.sort((left, right) => left.relativePath.localeCompare(right.relativePath));

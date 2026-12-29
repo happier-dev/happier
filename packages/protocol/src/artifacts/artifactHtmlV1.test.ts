@@ -10,6 +10,20 @@ const bundle = { v: 1 as const, entrypoint: 'index.html', files: { 'index.html':
   mime: 'text/html', contentBase64: encodeBase64(new TextEncoder().encode('<h1>Hello</h1>')),
 } } };
 describe('Artifact HTML bundle V1', () => {
+  it('admits blob workers only in a verified plugin document that ships a worker', () => {
+    const input = artifactHtmlBundleFromBodyV1('<main id="viewer"></main>');
+    input.files['assets/engine.worker-TEST.js'] = {
+      mime: 'text/javascript',
+      contentBase64: encodeBase64(new TextEncoder().encode('postMessage("ready")')),
+    };
+    const mount = { generatedArtifactNonce: 'mount-nonce' };
+    const hosted = buildArtifactHtmlDocumentV1(input, { ...mount, pluginAuthored: true });
+    expect(hosted.match(/worker-src blob:/gu)).toHaveLength(2);
+    expect(buildArtifactHtmlDocumentV1(input, mount)).not.toContain('worker-src blob:');
+    expect(buildArtifactHtmlDocumentV1(artifactHtmlBundleFromBodyV1('<p>Text</p>'), {
+      ...mount, pluginAuthored: true,
+    })).not.toContain('worker-src blob:');
+  });
   it('builds the same guest document when the host only exposes bytecode function bodies', () => {
     const options = { guestBootstrapScript: 'globalThis.guestStarted = true;' };
     const expected = buildArtifactHtmlDocumentV1(bundle, options);
@@ -35,7 +49,7 @@ describe('Artifact HTML bundle V1', () => {
     expect(artifact).not.toContain('<iframe');
     expect(plugin).toContain('<iframe src="about:blank"></iframe>');
     expect(plugin).not.toContain('Nested browsing contexts are unavailable');
-    expect(plugin).not.toContain('Content-Security-Policy');
+    expect(plugin).toContain('content="worker-src \'none\'"');
     expect(artifact).toContain('Content-Security-Policy');
   });
 
@@ -180,10 +194,12 @@ describe('Artifact HTML bundle V1', () => {
     const policies = (html: string) => [...html.matchAll(/http-equiv="Content-Security-Policy" content="([^"]*)"/gu)].map(match => match[1]);
     const pluginPolicies = policies(plugin);
     expect(pluginPolicies[0]).toContain("script-src 'nonce-mount-nonce' 'wasm-unsafe-eval';");
-    expect(pluginPolicies[0]).not.toMatch(/'unsafe-eval'|unsafe-inline/u);
+    expect(pluginPolicies[0]).not.toMatch(/script-src [^;]*'unsafe-inline'/u);
     expect(pluginPolicies.length).toBeGreaterThan(1);
-    for (const policy of pluginPolicies) expect(policy).toMatch(/script-src [^;]*'wasm-unsafe-eval'/u);
-    for (const policy of pluginPolicies) expect(policy).not.toContain("'unsafe-eval'");
+    for (const policy of pluginPolicies) {
+      expect(policy).toMatch(/script-src [^;]*'wasm-unsafe-eval'/u);
+      expect(policy).not.toContain("'unsafe-eval'");
+    }
     const other = buildArtifactHtmlDocumentV1(bundle, { generatedArtifactNonce: 'mount-nonce' });
     expect(policies(other)[0]).toContain("script-src 'nonce-mount-nonce';");
     for (const policy of policies(other)) expect(policy).not.toContain('wasm-unsafe-eval');
