@@ -565,7 +565,7 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
                             treeItemProps={rowState.treeKeyboard.getRowProps(node, active)}
                             title={node.isLoadingChildren ? t('common.loading') : node.errorMessage ? t('common.retry') : t('common.loadMore')}
                             subtitle={node.errorMessage ? t('files.repositoryFolderLoadFailed') : undefined}
-                            icon={<Icon name="chevron-down" size={16} color={rowState.theme.colors.text.secondary} />}
+                            icon={<Icon name="caret-down" size={16} color={rowState.theme.colors.text.secondary} />}
                             onPress={onPress}
                             showDivider={showDivider}
                         />
