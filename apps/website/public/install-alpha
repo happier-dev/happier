@@ -2522,6 +2522,24 @@ should_hand_off_to_guided_setup() {
   installed_cli_supports_command_surface "${cli_bin}" "setup"
 }
 
+# Guided setup chooses the Home and then installs the background service for it. Until then the service has no Home
+# to serve and the CLI refuses it. A service that is already here keeps its own update path.
+guided_setup_installs_background_service() {
+  local cli_bin="$1"
+  local services_json="$2"
+
+  if background_service_inventory_is_supported "${services_json}" && ! background_service_inventory_is_empty "${services_json}"; then
+    return 1
+  fi
+  read_post_install_machine_configuration_state "${cli_bin}"
+  [[ "${POST_INSTALL_MACHINE_IS_CONFIGURED}" != "1" ]] || return 1
+  if [[ -n "${RUN_ACTION}" ]]; then
+    [[ "${RUN_ACTION}" == "setup" ]]
+    return
+  fi
+  should_hand_off_to_guided_setup "${cli_bin}"
+}
+
 # The one-liner must never end on a version string. Name the commands that take
 # the user forward from wherever this install actually left them -- and never
 # point an already-configured machine back at setup.
@@ -2992,7 +3010,8 @@ run_installer_step "Verifying release signature" verify_release_signature
 # loader's own error.
 ensure_linux_libatomic() {
   [[ "${OS}" == "linux" ]] || return 0
-  LC_ALL=C ldd "$1" 2>/dev/null | grep -Fq 'libatomic.so.1 => not found' || return 0
+  # Read whole: with pipefail, a grep that stops at its match can end ldd early and hide the missing library.
+  [[ "$(LC_ALL=C ldd "$1" 2>/dev/null || true)" == *'libatomic.so.1 => not found'* ]] || return 0
   local command=""
   if command -v apt-get >/dev/null 2>&1; then
     command="apt-get update && apt-get install -y libatomic1"
@@ -3183,6 +3202,9 @@ if should_read_background_service_preflight; then
 fi
 
 WITH_DAEMON="$(resolve_with_daemon_choice "${services_json}")"
+if [[ "${WITH_DAEMON}" == "1" ]] && guided_setup_installs_background_service "${DISPLAY_SHIM_PATH}" "${services_json}"; then
+  WITH_DAEMON="0"
+fi
 
 if [[ "${PRODUCT}" == "cli" && "${WITH_DAEMON}" == "1" ]]; then
   if [[ "${CHANNEL}" == "alpha" ]]; then

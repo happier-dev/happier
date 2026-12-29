@@ -1623,6 +1623,22 @@ function Test-ShouldHandOffToGuidedSetup {
   return (Test-InstalledCliSupportsCommandSurface -CliPath $CliPath -requiredSubcommand "setup")
 }
 
+# Guided setup chooses the Home and then installs the background service for it. Until then the service has no Home
+# to serve and the CLI refuses it. A service that is already here keeps its own update path.
+function Test-GuidedSetupInstallsBackgroundService {
+  param (
+    [Parameter(Mandatory = $true)] [string] $CliPath,
+    [Parameter(Mandatory = $false)] [object[]] $Entries = @()
+  )
+
+  if ($Entries.Count -gt 0) { return $false }
+  $script:PostInstallMachineIsConfigured = Test-InstalledCliReportsConfiguredMachine -CliPath $CliPath
+  if ($script:PostInstallMachineIsConfigured) { return $false }
+  if ($Run) { return (([string]$Run).Trim().ToLowerInvariant() -eq "setup") }
+  if ($SetupRelay) { return $false }
+  return (Test-ShouldHandOffToGuidedSetup -CliPath $CliPath)
+}
+
 # The one-liner must never end on a version string. Name the commands that take
 # the user forward from wherever this install actually left them -- and never
 # point an already-configured machine back at setup.
@@ -3204,6 +3220,9 @@ try {
   }
 
   $resolvedWithDaemon = Resolve-WithDaemonPreference -Entries $backgroundServiceInventory.Entries -DefaultFollowingMatchesSelectedReleaseChannel $backgroundServiceInventory.DefaultFollowingMatchesSelectedReleaseChannel
+  if ($resolvedWithDaemon -ne "0" -and (Test-GuidedSetupInstallsBackgroundService -CliPath $invoker -Entries $backgroundServiceInventory.Entries)) {
+    $resolvedWithDaemon = "0"
+  }
   if ($resolvedWithDaemon -ne "0") {
     if ($Channel -eq "alpha") {
       Write-Host "Setting up automatic startup (user-mode)..."
