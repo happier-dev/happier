@@ -163,8 +163,10 @@ describe('Session work admission after Machine grant withdrawal', () => {
             registerSocketRpcHandlers({ userId: editor.id, socket: editorSocket as unknown as Socket, io,
                 sessionPublisherPresence: presence });
             expect(await call(SESSION_RPC_METHODS.SESSION_GOAL_SET, editorSocket)).toMatchObject({ ok: true, result: { delivered: true } });
-            // A share editor's ordinary input carries no owner proof.
+            // A share editor's ordinary input and Resume carry no owner proof.
             expect(emitWithAck.mock.calls[0]?.[1]).not.toHaveProperty('authorization.authority');
+            expect(await call(SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE, editorSocket)).toMatchObject({ ok: true, result: { delivered: true } });
+            expect(emitWithAck.mock.calls[0]?.[1]).toHaveProperty('authorization', { kind: 'session.write', sessionId: session.id });
             expect.soft(await call(SESSION_RPC_METHODS.EXECUTION_RUN_START, editorSocket)).toMatchObject({
                 ok: true, result: { delivered: true },
             });
@@ -278,10 +280,11 @@ describe('Session work admission after Machine grant withdrawal', () => {
             expect(await call(childControl, editorSocket)).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
             expect(emitWithAck).not.toHaveBeenCalled();
             await db.sessionGrant.delete({ where: { id: editorGrant.id } });
-            expect(await call(SESSION_RPC_METHODS.EXECUTION_RUN_START, editorSocket)).toMatchObject({
-                ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN,
-            });
-            expect(emitWithAck).not.toHaveBeenCalled();
+            for (const method of [SESSION_RPC_METHODS.EXECUTION_RUN_START, SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE,
+                SESSION_RPC_METHODS.EXECUTION_RUN_SEND]) {
+                expect(await call(method, editorSocket), method).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+                expect(emitWithAck).not.toHaveBeenCalled();
+            }
             for (const method of runControls) {
                 expect(await call(method, editorSocket), method).toMatchObject({ ok: false });
                 expect(emitWithAck).not.toHaveBeenCalled();

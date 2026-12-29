@@ -13,7 +13,7 @@ import { readSessionActionConsentOnce } from './approvals/sessionActionConsentRe
 import { createCliPrivateLabelActionOpener } from '@/api/privateLabels';
 import { createActionExecuteFailureError, createActionRefusalDetailsV1, isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { apiTokenEncryptionAccessRequired } from '@/auth/apiTokenDeploymentCustody';
-import { PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_ENSURE_ACTION_ID_V1, PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readControllerDeploymentWorkflowCaller } from './controllerDeploymentDispatch';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -1876,9 +1876,11 @@ export function createCliActionDeps(params: CliActionDepsParams,
           const transport = await resolveTransportForSession(target.sessionId, context.signal,
             { actionId: request.actionId, context }, context.expectedSessionAddress);
           if (!transport.ok) return executionRunActionFailure(transport.code);
-          // Home places this guest input through Account Pending.
-          if (isOwnHomeMcpSessionSendV1(context.externalActionExecutionAuthorization?.binding)
-            && readSessionAccessProjectionRoleV1(transport.rawSession) === 'recipient') return null;
+          // The Session's Home handles a recipient's wake through Account Pending.
+          if (readSessionAccessProjectionRoleV1(transport.rawSession) === 'recipient'
+            && (isOwnHomeMcpSessionSendV1(context.externalActionExecutionAuthorization?.binding)
+              || (request.actionId === EXECUTION_RUN_ENSURE_ACTION_ID_V1 && readRecord(request.input).resume === true
+                && context.surface === 'cli' && !context.externalActionExecutionAuthorization))) return null;
           return resolveSessionInputTargetMachineId({ rawSession: transport.rawSession,
             decryptedMetadata: readTransportSessionOwnerMetadata(transport) });
         },

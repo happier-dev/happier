@@ -792,6 +792,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
 
   const resumeForeignRun = async (transport: ResolvedSessionTransport, runId: string,
     operation: 'input' | 'resume', opts?: ExecutionRunActionTransportOptions) => {
+    // Recipients reopen through the Session, including when its computer is shared.
+    if (readSessionAccessProjectionRoleV1(transport.rawSession) === 'recipient') return null;
     const context = opts?.runtimeAccountContext;
     const machineId = readExecutionRunTransportMachineId(transport);
     if (!machineId || !context || context.surface !== 'cli' || !isPresentUserHostInvocation(context)
