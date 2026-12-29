@@ -4,6 +4,9 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { collectWorkspacePackageJsonPaths } from '../../apps/stack/scripts/utils/proc/workspace_package_manifests.mjs';
+import { API_GOVERNANCE_PROFILES } from '../api-governance/apiGovernance.mjs';
+
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -49,6 +52,21 @@ test('root typecheck packages expose cacheable finite implementations without re
     assert.doesNotMatch(manifest.scripts['typecheck:finite'], /hstack-exec/u, manifest.name);
   }
 
+});
+
+test('a clean public SDK build builds every workspace package it needs first', async () => {
+  // Turbo skips a dependency without the task, so the SDK would compile before that package exists.
+  const manifests = await Promise.all((await collectWorkspacePackageJsonPaths(repoRoot)).map(async file => JSON.parse(await readFile(file, 'utf8'))));
+  const byName = new Map(manifests.map(manifest => [manifest.name, manifest]));
+  const reached = new Set();
+  const visit = name => {
+    if (reached.has(name) || !byName.has(name)) return;
+    reached.add(name);
+    const { dependencies, devDependencies } = byName.get(name);
+    for (const dependency of Object.keys({ ...dependencies, ...devDependencies })) visit(dependency);
+  };
+  for (const { packageName } of Object.values(API_GOVERNANCE_PROFILES)) visit(packageName);
+  assert.deepEqual([...reached].filter(name => byName.get(name).scripts?.build && !byName.get(name).scripts['build:finite']), []);
 });
 
 test('finite typecheck cache and strict child environments preserve the public dispatch permission', async () => {
