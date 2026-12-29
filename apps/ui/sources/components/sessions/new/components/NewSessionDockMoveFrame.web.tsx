@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { resolveFloatingWindowRect, useFloatingWindowPointerGesture, type FrameRect } from '@happier-dev/plugin-ui/presentation';
+import { useFloatingWindowPointerGesture, type FrameRect } from '@happier-dev/plugin-ui/presentation';
 
 import type { NewSessionDockMove, NewSessionDockMoveFrameProps } from './newSessionDockMove';
 
@@ -16,14 +16,9 @@ const translate = (x: number, y: number) => `translate3d(${x}px, ${y}px, 0)`;
  * and still grows upward from its own bottom edge. A double click on that space returns it to its seat.
  */
 export function NewSessionDockMoveFrame(props: NewSessionDockMoveFrameProps): React.ReactNode {
-    const { enabled, seat, available, onMove, onLifted } = props;
+    const { enabled, seat, geometry, onMove, onLifted } = props;
     const frame = React.useRef<HTMLDivElement>(null);
-    const geometry = {
-        availableRect: available,
-        // The whole dock stays in the window: its card has the field and its name line the way out.
-        minWidth: seat.width, minHeight: seat.height, headerHeight: seat.height,
-    };
-    const rect = resolveFloatingWindowRect({ ...geometry, rect: { ...seat, x: seat.x + (props.offset?.x ?? 0), y: seat.y + (props.offset?.y ?? 0) } });
+    const { rect } = geometry;
     const paint = (next: FrameRect) => {
         if (frame.current) frame.current.style.transform = translate(next.x - seat.x, next.y - seat.y);
     };
@@ -55,7 +50,7 @@ export function NewSessionDockMoveFrame(props: NewSessionDockMoveFrameProps): Re
     return (
         <div
             ref={frame}
-            onPointerDown={(event) => { if (isHandle(event.target)) gesture.start(event, 'move', () => ({ ...geometry, rect })); }}
+            onPointerDown={(event) => { if (isHandle(event.target)) gesture.start(event, 'move', () => geometry); }}
             onPointerMove={(event) => {
                 gesture.move(event);
                 event.currentTarget.style.cursor = isHandle(event.target) ? 'grab' : '';

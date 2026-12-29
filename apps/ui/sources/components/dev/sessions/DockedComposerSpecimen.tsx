@@ -17,7 +17,7 @@ import {
   useDockedCardTop,
 } from '@/components/sessions/new/components/NewSessionDockedHost';
 import { NewSessionDockMoveFrame } from '@/components/sessions/new/components/NewSessionDockMoveFrame';
-import type { NewSessionDockMove } from '@/components/sessions/new/components/newSessionDockMove';
+import { resolveNewSessionDockMoveGeometry, type NewSessionDockMove } from '@/components/sessions/new/components/newSessionDockMove';
 import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
 import { TurnView } from '@/components/sessions/transcript/turns/TurnView';
 import { buildTranscriptTurnsCached } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurns';
@@ -113,6 +113,7 @@ function Dock(props: Readonly<{ kind: 'bot' | 'session' }>) {
     </>
   );
   const bot = props.kind === 'bot';
+  const seat = { x: (width - dockWidth) / 2, y: height - DOCK_BOTTOM_GAP - dockHeight, width: dockWidth, height: dockHeight };
   return (
     <>
       <View pointerEvents="box-none" style={[styles.seat, folded ? styles.folded : null]}>
@@ -124,8 +125,8 @@ function Dock(props: Readonly<{ kind: 'bot' | 'session' }>) {
               onMove={setMove}
               onLifted={setLifted}
               cardRef={panelRef}
-              seat={{ x: (width - dockWidth) / 2, y: height - DOCK_BOTTOM_GAP - dockHeight, width: dockWidth, height: dockHeight }}
-              available={{ x: 0, y: 0, width, height }}
+              seat={seat}
+              geometry={resolveNewSessionDockMoveGeometry(seat, { x: 0, y: 0, width, height }, phone ? null : move)}
             >
               <View
                 ref={dockRef}

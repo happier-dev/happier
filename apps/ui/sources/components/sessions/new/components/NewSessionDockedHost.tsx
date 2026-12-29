@@ -16,7 +16,7 @@ import { ModalRoutePresentationContext } from '@/modal/context/ModalRoutePresent
 import { leavesNewSession, NewSessionEmbeddedHostProvider, type NewSessionEmbeddedHost } from '../navigation/newSessionHost';
 import { useNewSessionDockPillShown, useNewSessionShellHost } from '../navigation/newSessionEntry';
 import { isDockPaneShown, readNewSessionDockContentArea, resolveNewSessionDockPaneElement } from './newSessionDockPane';
-import type { NewSessionDockMove } from './newSessionDockMove';
+import { resolveNewSessionDockMoveGeometry, type NewSessionDockMove } from './newSessionDockMove';
 import { NewSessionDockMoveFrame } from './NewSessionDockMoveFrame';
 import { dockedBandRampHeight, dockedBandRise } from './dockedBandGeometry';
 import { usePageBarShown } from '@/components/navigation/mobile/chrome/pageBarChromeFold';
@@ -430,11 +430,13 @@ const DockedComposer = React.memo(function DockedComposer({ shown, reportPageCov
     const dockWidth = storedWidth === null ? composerWidth : Math.min(columnWidth, Math.max(minWidth, storedWidth));
     // The dock's seat in the window: where a move starts from, and with that move, where a companion rests clear of it.
     const seat = { x: pane.left + (pane.width - dockWidth) / 2, y: windowHeight - reach.bottom - dockHeight, width: dockWidth, height: dockHeight };
-    const dockX = seat.x + (moved ? move?.x ?? 0 : 0);
-    const dockY = seat.y + (moved ? move?.y ?? 0 : 0);
+    const geometry = resolveNewSessionDockMoveGeometry(
+        seat, { x: 0, y: 0, width: windowWidth, height: windowHeight }, movable ? move : null,
+    );
+    const { x, y, width, height } = geometry.rect;
     React.useEffect(() => {
-        if (dockHeight > 0) reportComposer(0, 0, 0, { x: dockX, y: dockY, width: dockWidth, height: dockHeight, centred: false });
-    }, [dockHeight, dockWidth, dockX, dockY, reportComposer]);
+        if (height > 0) reportComposer(0, 0, 0, { x, y, width, height, centred: false });
+    }, [height, reportComposer, width, x, y]);
     // The frost clears within the page column: it never spills over the navigation column or a side panel.
     const sideRoom = Math.max(0, (pane.width - dockWidth) / 2);
     // The seat follows the route, the window and the bar under it; the card's content does not. One element per
@@ -478,7 +480,7 @@ const DockedComposer = React.memo(function DockedComposer({ shown, reportPageCov
         style={phone ? [pointer.webStyle, { width: '100%' }] : [styles.desktopSeat, pointer.webStyle, { marginLeft: pane.left, width: pane.width, marginBottom: reach.bottom }]}>
         <NewSessionDockMoveFrame enabled={movable} offset={move} onMove={setMove} onLifted={setLifted} cardRef={panelRef}
             seat={seat}
-            available={{ x: 0, y: 0, width: windowWidth, height: windowHeight }}>
+            geometry={geometry}>
             {dock}
         </NewSessionDockMoveFrame>
     </View>;
