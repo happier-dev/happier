@@ -3047,6 +3047,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1': () => import('../../sessions/creation/sessionCreationCorrespondenceV1.js'),
     '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1': () => import('../../sessions/creation/sessionCreationIdentityV1.js'),
     '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1': () => import('../../sessions/creation/sessionCreationTargetPreparationV1.js'),
+    '@happier-dev/protocol/sessions/creation/sessionDirectTeamModelGrantV1': () => import('../../sessions/creation/sessionDirectTeamModelGrantV1.js'),
     '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1': () => import('../../sessions/creation/sessionDirectoryIntentV1.js'),
     '@happier-dev/protocol/sessions/creation/sessionDiscussionParticipantV1': () => import('../../sessions/creation/sessionDiscussionParticipantV1.js'),
     '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1': () => import('../../sessions/creation/sessionExecutionTargetV1.js'),

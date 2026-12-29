@@ -9746,9 +9746,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.evergreen.title'
     | 'plugins.social.filter.account'
     | 'plugins.social.filter.done'
-    | 'plugins.social.filter.replies'
-    | 'plugins.social.filter.replies.answered'
-    | 'plugins.social.filter.replies.unanswered'
     | 'plugins.social.filter.state'
     | 'plugins.social.filter.state.scheduled'
     | 'plugins.social.loading'
@@ -21739,9 +21736,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.evergreen.title",
   "plugins.social.filter.account",
   "plugins.social.filter.done",
-  "plugins.social.filter.replies",
-  "plugins.social.filter.replies.answered",
-  "plugins.social.filter.replies.unanswered",
   "plugins.social.filter.state",
   "plugins.social.filter.state.scheduled",
   "plugins.social.loading",
