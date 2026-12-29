@@ -314,7 +314,7 @@ export const SelectableRow = React.forwardRef<React.ElementRef<typeof Pressable>
         ? (explicitWebRole ?? 'button')
         : undefined;
     const role = Platform.OS === 'web' ? webRole : props.accessibilityRole;
-    const isCheckable = role === 'radio' || role === 'checkbox';
+    const isCheckable = role === 'radio' || role === 'checkbox' || role === 'menuitemradio' || role === 'menuitemcheckbox';
     const accessibilityLabel = props.accessibilityLabel ?? (
         webRole ? buildActionRowAccessibilityLabel([props.title, props.value, props.subtitle]) : undefined
     );
