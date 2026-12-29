@@ -2,6 +2,8 @@ import * as React from 'react';
 import { storeColumnAdapter, storeRowFacts } from '@/components/store/catalog/storeColumnAdapter';
 import { storeKinds } from '@/components/store/catalog/storeKinds';
 import { useStoreFilterFieldsForSources } from '@/components/store/catalog/useStoreFilterFields';
+import { StoreIncludedPluginsSection } from '@/components/store/StoreFromHappierSection';
+import { useIncludedPluginRows } from '@/components/store/storeFromHappierRows';
 import { StoreProjectScopeChip } from '@/components/store/StoreProjectScopeChip';
 import { useIsFocused, useIsPresented } from '@/components/appShell/workspace/destinationRoute';
 import { View } from 'react-native';
@@ -327,6 +329,9 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
     const visibleDiscoverEntries = React.useMemo(() => !storePluginsKind || !discoverFilter.active ? state.discoverEntries
         : discoverRows.filter(row => discoverFilter.matches(row.key)).map(row => row.summary.ref),
     [storePluginsKind, discoverFilter.active, discoverFilter.matches, discoverRows, state.discoverEntries]);
+    // What is already part of the App leads the Store's Plugins page; naming a source or a condition asks for listings.
+    const includedPlugins = useIncludedPluginRows(state.discoverSearchText,
+        storePluginsKind && state.selectedDiscoverSourceId === null && Object.keys(discoverFilter.filters).length === 0, openPlugin);
     const discoverResultQuery = state.discoverResultsSearchText === null ? null
         : [state.discoverResultsSearchText, discoverFilter.conditionWords].filter(Boolean).join(', ');
     const clearDiscoverFilters = React.useCallback(() => {
@@ -346,7 +351,7 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
                 {host === 'app' ? <StoreProjectScopeChip /> : null}
                 {needsMachine ? (
                     <RoundButton testID="settings.plugins.addMachine" title={t('settings.addMachine')} display="secondary"
-                        leading={<AddGlyph />} onPress={() => router.push(MACHINES_ADD_ROUTE)} />
+                        leading={<AddGlyph button="secondary" />} onPress={() => router.push(MACHINES_ADD_ROUTE)} />
                 ) : (
                     <MachineAdministrationTargetSelector
                         presentation="chip"
@@ -536,6 +541,8 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
                         header={(
                             <>
                                 {pageHeader}
+                                <StoreIncludedPluginsSection rows={includedPlugins} query={state.discoverSearchText}
+                                    description={t('capabilities.store.startHere.fromHappier.plugin')} />
                                 {/*
                                   * One status region for the whole pane. Results, source
                                   * health, index diagnostics and listings this machine
@@ -548,7 +555,7 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
                                     failureStatus={state.discoverFailureStatus}
                                     sources={state.discoverSources}
                                     stale={state.discoverStale}
-                                    entryCount={visibleDiscoverEntries.length}
+                                    entryCount={visibleDiscoverEntries.length + includedPlugins.length}
                                     sourceStatuses={state.discoverSourceStatuses}
                                     diagnostics={state.discoverDiagnostics}
                                     nonInstallable={state.discoverNonInstallable}
@@ -759,10 +766,10 @@ function PluginsToolbar(props: Readonly<{
     );
 }
 
-/** The header Add's plus, in the primary button's tint. */
-function AddGlyph() {
+/** A header button's plus, in the tint of the button it sits in. */
+function AddGlyph(props: Readonly<{ button?: 'primary' | 'secondary' }>) {
     const { theme } = useUnistyles();
-    return <Icon name="plus" size={16} color={theme.colors.button.primary.tint} />;
+    return <Icon name="plus" size={16} color={theme.colors.button[props.button ?? 'primary'].tint} />;
 }
 
 /**

@@ -67,6 +67,9 @@ import type { SettingsCollectionFilter } from '@/components/settings/shell/setti
 import { StoreDiscover } from './StoreDiscover';
 import { StoreDiscoverItemMark } from './discover/StoreDirectorySection';
 import { StoreDirectoryUnavailable } from './StoreDirectoryUnavailable';
+import { StoreFromHappierSection } from './StoreFromHappierSection';
+import { useBundledCrewRows, useBundledWorkflowRows } from './storeFromHappierRows';
+import { isInvitedStoreKind, StoreKindInvitation } from './StoreKindInvitation';
 import { kindCopy } from './catalog/storeKindCopy';
 export { kindCopy } from './catalog/storeKindCopy';
 import { projectStoreThemeCard, storeThemeSummary, themeSummaryMatchesMode, type StoreThemeItem } from './catalog/storeThemes';
@@ -204,7 +207,12 @@ function KindResults(props: Readonly<{ kind: StoreDirectoryKind; presented: bool
   const provider = useVisibleKindList(state.lists.provider, visible, null);
   const library = useVisibleKindList(isStoreLibraryKind(props.kind) ? state.lists[props.kind] : undefined, visible, null);
   const { sourceTitle } = state.catalog;
-  const browsing = !state.query.trim() && Object.keys(filter.filters).length === 0;
+  const unfiltered = Object.keys(filter.filters).length === 0;
+  const browsing = !state.query.trim() && unfiltered;
+  // What ships with the App leads its kind's page whatever any catalog answers; a condition asks for catalog rows.
+  const bundledWorkflows = useBundledWorkflowRows(state.query, props.kind === 'workflow' && unfiltered);
+  const bundledCrews = useBundledCrewRows(state.query, props.kind === 'crew' && unfiltered);
+  const catalogsSpeakForEmpty = bundledWorkflows.length + bundledCrews.length === 0;
   // Which modes a theme covers narrows the Themes page from its filter row, beside the catalog (lab C1).
   const [themeMode, setThemeMode] = React.useState<ThemeProfileMode | null>(null);
   // Only a Community Index counts uses, and it answers whole, so ranking the loaded rows ranks all of them.
@@ -227,6 +235,10 @@ function KindResults(props: Readonly<{ kind: StoreDirectoryKind; presented: bool
       filter={filter}
       {...(condition ? { condition } : {})}
     >
+      {props.kind === 'workflow' ? <StoreFromHappierSection kind="workflow" rows={bundledWorkflows} query={state.query}
+        description={t('capabilities.store.startHere.fromHappier.workflow')} /> : null}
+      {props.kind === 'crew' ? <StoreFromHappierSection kind="crew" rows={bundledCrews} query={state.query}
+        description={t('crews.startersDescription')} /> : null}
       {body}
     </StoreKindFrame>
     </StoreRegistryIdentityProvider>
@@ -251,7 +263,7 @@ function KindResults(props: Readonly<{ kind: StoreDirectoryKind; presented: bool
     case 'designSystem':
     case 'workflow': {
       const list = { designTemplate, designSystem, workflow }[props.kind];
-      if (list) return frame(<CopyDirectory kind={props.kind} mostUsed={mostUsed} list={list} catalog={state.catalog} query={state.query} presented={props.presented} browsing={browsing} onSeeSource={setSourceId} />);
+      if (list) return frame(<CopyDirectory kind={props.kind} mostUsed={mostUsed} list={list} catalog={state.catalog} query={state.query} presented={props.presented} browsing={browsing} onSeeSource={setSourceId} showEmptyState={catalogsSpeakForEmpty} />);
       break;
     }
     case 'asset':
@@ -285,9 +297,10 @@ function KindResults(props: Readonly<{ kind: StoreDirectoryKind; presented: bool
       if (provider) return frame(<ProviderDirectory list={provider} query={state.query} presented={props.presented} />);
       break;
     default:
-      if (library) return frame(<CopyDirectory kind={props.kind} mostUsed={mostUsed} list={library} catalog={state.catalog} query={state.query} presented={props.presented} browsing={browsing} onSeeSource={setSourceId} />);
+      if (library) return frame(<CopyDirectory kind={props.kind} mostUsed={mostUsed} list={library} catalog={state.catalog} query={state.query} presented={props.presented} browsing={browsing} onSeeSource={setSourceId} showEmptyState={catalogsSpeakForEmpty} />);
   }
-  return frame(<Directory kind={props.kind} rows={[]} groups={[]} list={{ loading: false, hasNextPage: false }} query={state.query} sourceTitle={sourceTitle} />);
+  return frame(<Directory kind={props.kind} rows={[]} groups={[]} list={{ loading: false, hasNextPage: false }} query={state.query} sourceTitle={sourceTitle}
+    showEmptyState={catalogsSpeakForEmpty} />);
 }
 
 type KindListEditorial = Readonly<{ curation: readonly unknown[]; sourceFailures: readonly unknown[] }>;
@@ -1151,7 +1164,7 @@ const directorySelection = { isItemActivatable: (row: DirectoryRow) => !row.disa
 export function Directory<Row extends DirectoryRow = DirectoryRow>(
   props: Readonly<{
     /** The kind page it belongs to, or `search` for the all-kind results. */
-    kind: StoreDirectoryKind | 'search' | 'software' | 'bot';
+    kind: StoreDirectoryKind | 'search' | 'software' | 'bot' | 'plugin';
     /** The row + verb when it is not Add (Software: Install on…). */
     addLabel?: string;
     /** The open row, for a page that holds its own listing (Software); otherwise the route's selection. */
@@ -1317,7 +1330,9 @@ export function Directory<Row extends DirectoryRow = DirectoryRow>(
           title={t('capabilities.store.noMatch', { query: props.query })}
           primaryAction={{ label: t('capabilities.store.clear'), onPress: onClear }}
         />
-      ) : empty && section ? props.emptyState : empty ? (
+      ) : empty && section ? props.emptyState : empty && isInvitedStoreKind(props.kind) && Object.keys(directoryState.state?.filters ?? {}).length === 0 ? (
+        <StoreKindInvitation kind={props.kind} />
+      ) : empty ? (
         // Nothing around it: the page's own state, not a line waiting for rows that aren't there. Under an outage line
         // the line says why it is empty, so the state does not also say no catalog has been added.
         <EmptyState

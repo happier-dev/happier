@@ -122,6 +122,9 @@ async function open(
   if (!tryWriteServerEnabledBitInPlace(features, 'communityIndex', !remote)
     || !tryWriteServerEnabledBitInPlace(features, 'happierCloud.publishToCommunity', remote))
     throw new Error('Unable to enable the Community Index');
+  // The Account Service lists community items; the Home without its own Index does not.
+  const communityFeatures = createRootLayoutFeaturesResponse();
+  if (!tryWriteServerEnabledBitInPlace(communityFeatures, 'communityIndex', true)) throw new Error('Unable to open the community');
   const endpoint = 'https://community.example.test';
   const serverIdentityId = 'srv_community_publisher';
   served = await serveActionHomes({
@@ -138,7 +141,7 @@ async function open(
         });
         if (response) return response;
       }
-      if (request.path === '/v1/features') return Response.json(features);
+      if (request.path === '/v1/features') return Response.json(request.home === 'community' ? communityFeatures : features);
       if (request.home === 'community' && request.path === '/v1/account-directory/community-index/publisher-credential') {
         return Response.json({ token: 'community-publisher-credential' });
       }

@@ -279,7 +279,7 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
     }, [router]);
     const publishSavedTheme = React.useCallback(() => {
         if (reference?.kind !== 'artifact') return;
-        publishToStore(reference, profileDisplayName?.trim() || t('settingsAppearance.themeProfiles.newTheme'));
+        publishToStore?.open(reference, profileDisplayName?.trim() || t('settingsAppearance.themeProfiles.newTheme'));
     }, [profileDisplayName, publishToStore, reference]);
 
     const updateColor = React.useCallback((tokenId: string, value: string) => {
@@ -393,11 +393,11 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
             },
             { id: 'export', title: t('settingsAppearance.themeProfiles.exportFile'), onSelect: exportProfile },
         ] : []),
-        ...(persisted && !readonly && reference?.kind === 'artifact'
-            ? [{ id: 'publish-store', title: t('capabilities.store.community.publish.entry'), onSelect: publishSavedTheme }] : []),
+        ...(persisted && !readonly && reference?.kind === 'artifact' && publishToStore
+            ? [{ id: 'publish-store', title: publishToStore.title, onSelect: publishSavedTheme }] : []),
         ...(inUse && !readonly ? [{ id: 'deactivate', title: t('settingsAppearance.themeProfiles.deactivateProfile'), onSelect: deactivate }] : []),
         ...(persisted && !readonly ? [{ id: 'delete', title: t('settingsAppearance.themeProfiles.deleteTheme'), onSelect: deleteProfile }] : []),
-    ], [cloneProfile, deactivate, deleteProfile, exportProfile, inUse, isNewProfile, persisted, publishSavedTheme, readonly, reference?.kind, resetMode]);
+    ], [cloneProfile, deactivate, deleteProfile, exportProfile, inUse, isNewProfile, persisted, publishSavedTheme, publishToStore, readonly, reference?.kind, resetMode]);
     const resolvedDraft = React.useMemo(() => draft ? resolveThemeProfileEditorDraft(draft, mode) : null, [draft, mode]);
     const markPalette = resolvedDraft?.theme;
 

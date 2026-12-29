@@ -22,16 +22,11 @@ import { StoreDirectoryUnavailable } from './StoreDirectoryUnavailable';
 import { useStoreDirectorySources } from './StoreSearch';
 import { BundledBotTemplateSection } from './BundledBotTemplateSection';
 import { storeKinds } from './catalog/storeKinds';
-import { useStoreBotCardAnatomy } from './storeBotCardAnatomy';
+import { STORE_TEMPLATE_CARD_MIN_WIDTH, useStoreTemplateCardAnatomy } from './storeBotCardAnatomy';
 
 const NO_FILTERS = {};
 /** Each source is its own titled section, so neither section's rows wait on, or are hidden by, the other's read. */
 const NO_GROUPS: readonly [] = [];
-/**
- * Bots read as cards (lab session-orchestration G1): the face beside the name, the job on two lines, the facts and
- * Make my own under them. Two across on a page, one on a phone: a card narrower than this cuts the job mid-thought.
- */
-const BOT_CARD_MIN_WIDTH = 300;
 const BOT_CARD_MARK_PX = 32;
 
 /** Bots come from bundled, shared, and Store templates. */
@@ -50,7 +45,7 @@ export default function StoreBotsKindSurface(props: Readonly<{ kind: string; inp
     const sourceTitle = useSourceTitle();
     const openRegistry = useOpenRegistryItem();
     const standaloneRows = useRegistryRows(standalone, openRegistry, sourceTitle);
-    const anatomy = useStoreBotCardAnatomy();
+    const anatomy = useStoreTemplateCardAnatomy('bot');
     const router = useRouter();
     const scope = useAccountSettingsScope();
     const { read, payload, templates, sourceOf, onlySource } = useStoreBotTemplateItem(selected, presented);
@@ -102,7 +97,7 @@ export default function StoreBotsKindSurface(props: Readonly<{ kind: string; inp
                     list={{ loading: read.loading, hasNextPage: false }} query="" sourceTitle={null} />}
         </> : <>
             {!source ? <BundledBotTemplateSection query={query} presented={presented} open={open}
-                minCardWidth={BOT_CARD_MIN_WIDTH} markSize={BOT_CARD_MARK_PX} /> : null}
+                markSize={BOT_CARD_MARK_PX} /> : null}
             {showShared ? <ItemGroup surface="none" title={t('botTemplates.sharedWithYou')} description={t('botTemplates.sharedWithYouDescription')}
                 // A healthy section asks its reader again; a failed read already offers Try again on its own line.
                 action={received.error ? undefined : <SectionActionButton testID="store.kind.bot.shared.refresh"
@@ -110,19 +105,19 @@ export default function StoreBotsKindSurface(props: Readonly<{ kind: string; inp
                     onPress={() => { void received.refresh(); }} />}>{null}</ItemGroup> : null}
             {/* The section header alone: its rows stand on the page's directory inset, as every other kind page's do. */}
             {showShared ? <Directory kind="bot" label={t('botTemplates.sharedWithYou')} rows={receivedRows} groups={NO_GROUPS}
-                presentation="grid" minCardWidth={BOT_CARD_MIN_WIDTH} anatomy={anatomy}
+                presentation="grid" minCardWidth={STORE_TEMPLATE_CARD_MIN_WIDTH} anatomy={anatomy}
                 list={received} query={query} sourceTitle={null}
                 emptyState={<EmptyState testID="store.kind.bot.shared.empty" layout="inline" iconName={BOTS_GLYPH}
                     title={t('botTemplates.sharedEmptyTitle')} subtitle={t('botTemplates.sharedEmptyBody')} />} /> : null}
             <ItemGroup surface="none" title={t('botTemplates.fromStore')} description={t('botTemplates.fromStoreDescription')}>{null}</ItemGroup>
             <Directory kind="bot" label={t('botTemplates.fromStore')} rows={storeRows} groups={NO_GROUPS}
-                presentation="grid" minCardWidth={BOT_CARD_MIN_WIDTH} anatomy={anatomy}
+                presentation="grid" minCardWidth={STORE_TEMPLATE_CARD_MIN_WIDTH} anatomy={anatomy}
                 list={list} query={query} sourceTitle={sourceTitle}
                 showEmptyState={!standalone.loading && standaloneRows.rows.length === 0 && !standalone.error}
                 emptyState={<EmptyState testID="store.kind.bot.store.empty" layout="line" title={t('capabilities.store.emptyBody')} />} />
             {standalone.loading || standaloneRows.rows.length > 0 || standalone.error ? <Directory kind="botTemplate"
                 label={t('botTemplates.fromStore')} rows={standaloneRows.rows} groups={NO_GROUPS}
-                presentation="grid" minCardWidth={BOT_CARD_MIN_WIDTH} anatomy={anatomy}
+                presentation="grid" minCardWidth={STORE_TEMPLATE_CARD_MIN_WIDTH} anatomy={anatomy}
                 list={standalone} query={query} sourceTitle={sourceTitle} showEmptyState={false} /> : null}
         </>}
     </StoreKindFrame>;

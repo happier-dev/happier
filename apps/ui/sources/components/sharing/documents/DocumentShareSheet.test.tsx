@@ -14,6 +14,7 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getStorage } from '@/sync/domains/state/storage';
@@ -162,6 +163,8 @@ const host = vi.hoisted(() => ({
     secondCloudPublication: null as CloudDesignPreviewPublicationV1 | null,
     cloudRequests: [] as Array<Readonly<{ path: string; method: string; accountId: string | null }>>,
     cloudUnreachable: false,
+    /** What the community's own server says it offers; null while it does not answer. */
+    cloudFeatures: null as object | null,
     cloudCreateResponse: null as (() => Response) | null,
     previewAssociationRows: [] as PluginCollectionRowV1[],
     previewAssociationReads: null as number | null,
@@ -291,6 +294,7 @@ async function serveHome(): Promise<void> {
                     ? Response.json({ v: 1, issuerSubjectId: CLOUD_ACCOUNT })
                     : Response.json({ error: 'directory_link_not_found' }, { status: 404 });
             }
+            if (request.home === 'focused' && request.path === '/v1/features' && host.cloudFeatures) return Response.json(host.cloudFeatures);
             if (request.home === 'focused' && request.path.startsWith(CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1)) {
                 host.cloudRequests.push({ path: request.path + request.url.search, method: request.method, accountId: request.accountId });
                 if (host.cloudUnreachable) throw new TypeError('Cloud test transport unreachable');
@@ -2370,6 +2374,34 @@ describe('DocumentShareSheet', () => {
         }
     });
 
+    it.each([
+        { server: 'lists no community items yet', serves: false, answers: true },
+        { server: 'does not answer', serves: true, answers: false },
+        { server: 'is open', serves: true, answers: true },
+    ])('offers the community to a signed-in person only from what its own server says: it $server', async ({ serves, answers }) => {
+        const disconnect = await connectCloudAccount();
+        const home = createRootLayoutFeaturesResponse();
+        expect(tryWriteServerEnabledBitInPlace(home, 'communityIndex', false)).toBe(true);
+        expect(tryWriteServerEnabledBitInPlace(home, 'happierCloud.publishToCommunity', true)).toBe(true);
+        const cloudFeatures = createRootLayoutFeaturesResponse();
+        expect(tryWriteServerEnabledBitInPlace(cloudFeatures, 'communityIndex', serves)).toBe(true);
+        host.cloudFeatures = answers ? cloudFeatures : null;
+        await act(async () => primeServerFeaturesSnapshot({ serverId: host.serverId, snapshot: { status: 'ready', features: home } }));
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('document-share-publish-to-store')).not.toBeNull());
+            const open = serves && answers;
+            const text = screen.getTextContent();
+            expect(text.includes(t('capabilities.store.community.publish.entry'))).toBe(open);
+            // Saving a catalog file needs no server, so it is what remains.
+            expect(text.includes(t('capabilities.store.community.publish.destinationFile'))).toBe(!open);
+        } finally {
+            host.cloudFeatures = null;
+            await screen.unmount();
+            await disconnect();
+        }
+    });
+
     it('offers to connect Happier Cloud where it would let a person publish or host a link, until the Home or the Account turns suggestions off', async () => {
         const previous = resolveSelectedAccountServiceEndpoint();
         await setAccountServiceEndpoint({ url: HAPPIER_CLOUD_ORIGIN, source: 'user' });
@@ -2385,6 +2417,11 @@ describe('DocumentShareSheet', () => {
         const onRequestClose = vi.fn();
         const push = vi.mocked(useRouter().push);
         push.mockClear();
+        const community = createRootLayoutFeaturesResponse();
+        expect(tryWriteServerEnabledBitInPlace(community, 'communityIndex', true)).toBe(true);
+        const homes = servedHome!.fetch;
+        setRuntimeFetch((url, init) => new URL(String(url)).origin === HAPPIER_CLOUD_ORIGIN
+            ? Promise.resolve(Response.json(community)) : homes(url, init));
         await serve(true);
         const publish = 'document-share-publish-to-store';
         const connect = 'document-share-publish-connect-cloud';
@@ -2426,6 +2463,7 @@ describe('DocumentShareSheet', () => {
         } finally {
             await act(async () => storage.getState().applySettingsLocal({ featureToggles: {} }));
             await screen.unmount();
+            setRuntimeFetch(homes);
             await setAccountServiceEndpoint(previous);
         }
     });
