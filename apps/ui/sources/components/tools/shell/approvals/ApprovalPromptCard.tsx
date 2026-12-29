@@ -603,9 +603,11 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
 
     const onViewTool = React.useCallback(() => {
         navigateWithBlurOnWeb(() => {
-            transcriptSource.navigate?.(buildPermissionToolCallRoute({ sessionId: props.sessionId, location: props.location ?? null }));
+            transcriptSource.navigate?.(buildPermissionToolCallRoute({
+                sessionId: props.sessionId, serverId: transcriptSource.serverId ?? approvalHome.serverId, location: props.location ?? null,
+            }));
         });
-    }, [props.location, props.sessionId, transcriptSource]);
+    }, [approvalHome.serverId, props.location, props.sessionId, transcriptSource]);
 
     const onOpenReason = React.useCallback((href: WorkflowApprovalReasonHref) => {
         navigateWithBlurOnWeb(() => transcriptSource.navigate?.(resolveHref(href)));

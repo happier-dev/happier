@@ -447,7 +447,7 @@ describe('ApprovalPromptCard', () => {
         await screen.pressByTestIdAsync('permission-prompt-view-tool');
 
         expect(routerPushSpy).toHaveBeenCalledWith(
-            `/session/session-1?jumpSeq=7&serverId=${encodeURIComponent(headerHomeId)}`,
+            `/session/session-1?serverId=${encodeURIComponent(headerHomeId)}&jumpSeq=7`,
         );
     });
 
@@ -2170,7 +2170,7 @@ describe('ApprovalPromptCard', () => {
             expect(screen.getTextContent()).not.toContain('approvals.staleFailure');
             expect(screen.findByTestId('approval-prompt-dismiss')).toBeTruthy();
             await screen.pressByTestIdAsync('approval-prompt-view-tool');
-            expect(routerPushSpy).toHaveBeenCalledWith('/session/session-1?jumpSeq=10');
+            expect(routerPushSpy).toHaveBeenCalledWith(`/session/session-1?serverId=${encodeURIComponent(homeId)}&jumpSeq=10`);
         } finally { await screen.unmount(); }
         // With nowhere to open, a line would hide the cause: the failure reads in full.
         const unplaced = await renderCard(approval, { chrome: 'inline', settledPresentation: 'line' });
@@ -2428,7 +2428,7 @@ describe('ApprovalPromptCard', () => {
             location: { kind: 'top', messageId: 'tool:tool-1', seq: 10 },
         });
         await screen.pressByTestIdAsync('approval-prompt-view-tool');
-        expect(routerPushSpy).toHaveBeenCalledWith('/session/session-1?jumpSeq=10');
+        expect(routerPushSpy).toHaveBeenCalledWith(`/session/session-1?serverId=${encodeURIComponent(homeId)}&jumpSeq=10`);
     });
 
     it('places the primary approve action last, after the reject action', async () => {

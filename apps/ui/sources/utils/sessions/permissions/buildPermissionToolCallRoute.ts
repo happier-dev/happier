@@ -1,35 +1,23 @@
 import type { PermissionToolCallMessageLocation } from './permissionToolCallLocationTypes';
 import { isStableSessionMessageRouteId } from "@happier-dev/session-core/messages";
 
-function encodeRouteSegment(value: string): string {
-    return encodeURIComponent(value);
-}
+import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 
 export function buildPermissionToolCallRoute(params: Readonly<{
     sessionId: string;
-    serverId?: string;
+    serverId?: string | null;
     location: PermissionToolCallMessageLocation | null;
 }>): string {
-    const sessionId = params.sessionId.trim();
-    const location = params.location;
-    const withServerScope = (route: string): string => {
-        if (params.serverId === undefined) return route;
-        return `${route}${route.includes('?') ? '&' : '?'}serverId=${encodeURIComponent(params.serverId)}`;
-    };
-
-    if (!location) {
-        return withServerScope(`/session/${encodeRouteSegment(sessionId)}`);
-    }
-
+    const { sessionId, serverId, location } = params;
+    if (!location) return buildScopedSessionRouteHref({ sessionId, serverId });
     if (location.kind === 'top' && typeof location.seq === 'number') {
-        return withServerScope(`/session/${encodeRouteSegment(sessionId)}?jumpSeq=${location.seq}`);
+        return buildScopedSessionRouteHref({ sessionId, serverId, query: { jumpSeq: location.seq } });
     }
-
-    if (location.kind === 'top') {
-        return withServerScope(`/session/${encodeRouteSegment(sessionId)}/message/${encodeRouteSegment(location.messageId)}`);
-    }
-
-    return withServerScope(`/session/${encodeRouteSegment(sessionId)}/message/${encodeRouteSegment(location.parentMessageId)}?jumpChildId=${encodeRouteSegment(location.messageId)}`);
+    const messageId = location.kind === 'nested' ? location.parentMessageId : location.messageId;
+    return buildScopedSessionRouteHref({ sessionId, serverId,
+        suffix: `/message/${encodeURIComponent(messageId)}`,
+        query: location.kind === 'nested' ? { jumpChildId: location.messageId } : undefined,
+    });
 }
 
 export function canOpenPermissionToolCallRoute(location: PermissionToolCallMessageLocation | null): boolean {

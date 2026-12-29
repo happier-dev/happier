@@ -7,7 +7,7 @@ describe('buildPermissionToolCallRoute', () => {
         expect(buildPermissionToolCallRoute({
             sessionId: 'same-session', serverId: 'home-b',
             location: { kind: 'top', messageId: 'tool:call:1', seq: 42 },
-        })).toBe('/session/same-session?jumpSeq=42&serverId=home-b');
+        })).toBe('/session/same-session?serverId=home-b&jumpSeq=42');
     });
     it('builds an encoded nested tool route with a stable child jump id', () => {
         expect(
