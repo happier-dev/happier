@@ -175,7 +175,7 @@ describe('SherpaStreamingSttController (native shared capture)', () => {
     const controller = createSherpaStreamingSttController({ getSettings: () => getSettings(language) });
     await controller.start({ capturePurpose, micSession, sink });
 
-    expect(sink.onError).toHaveBeenCalledWith(expect.objectContaining({ reason: 'runtime_unavailable' }));
+    expect(sink.onError).toHaveBeenCalledWith(expect.objectContaining({ reason: 'model_incompatible' }));
     expect(micSession.ensureActive).not.toHaveBeenCalled();
     expect(sherpaStreamingCreate).not.toHaveBeenCalled();
     expect(captureHarness.nativeModule.start).not.toHaveBeenCalled();

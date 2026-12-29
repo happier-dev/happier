@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createDeferred, waitForTestEvent } from '@/dev/testkit';
+import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunTurnStreamReadResponseSchema } from '@happier-dev/protocol/execution/runs/streaming';
 import { runtimeFailureDiagnosticLocalId, SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
@@ -297,7 +298,12 @@ describe('local voice engine stop', () => {
           || request.method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1
           || request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START_V2) {
           refusedRequests.push(request.method);
-          return { ok: false, errorCode: 'target_unavailable', error: 'Target unavailable' };
+          const refusal = { ok: false, errorCode: 'target_unavailable', error: 'Target unavailable' };
+          if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START) {
+            // This also backs the signed Action fixture, which refused before creating a Run.
+            return { ...refusal, details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
+          }
+          return refusal;
         }
         return responder(request);
       });

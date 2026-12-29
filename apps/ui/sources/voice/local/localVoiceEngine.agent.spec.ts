@@ -1446,7 +1446,13 @@ describe('local voice engine agent behavior', () => {
         const noProcess = { ok: false, error: 'RPC target unavailable', errorCode: 'target_unavailable', effectAttempted: false };
         sessionRpcWithServerScope.mockImplementation(async request => {
             if (homeAway) return { ok: false, error: 'Socket not connected', errorCode: 'RPC_TRANSPORT_UNAVAILABLE' };
-            if (!hasProcess && !request.fromRecords) return noProcess;
+            if (!hasProcess && !request.fromRecords) {
+                if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START) {
+                    // The receiving Action knows it refused before any Run was created.
+                    return { ...noProcess, details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
+                }
+                return noProcess;
+            }
             const { runs } = ExecutionRunListResponseSchema.parse(await computer({ ...request, method: SESSION_RPC_METHODS.EXECUTION_RUN_LIST, payload: {} }));
             if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_LIST) return { runs: [...runs, ...(endedRun ? [endedRun] : [])] };
             const input = request.payload as { runId?: string; message?: string; start?: unknown };
@@ -1501,6 +1507,7 @@ describe('local voice engine agent behavior', () => {
             computer.setHomeAway(false);
 
             const retry = toggleLocalVoiceTurn(VOICE_AGENT_GLOBAL_SESSION_ID);
+            void retry.catch(() => undefined);
             await vi.waitFor(() => expect(computer.resumes).toHaveLength(1));
             expect(getLocalVoiceState().status).not.toBe('recording');
             computer.resumed.resolve();

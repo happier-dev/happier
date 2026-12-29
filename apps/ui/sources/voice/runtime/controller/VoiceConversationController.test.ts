@@ -1949,14 +1949,18 @@ describe('VoiceConversationController', () => {
     }
   });
 
-  it('settles a typed preparation decline during reconnect without retrying it', async () => {
+  it('settles a typed credential renewal decline during reconnect without retrying it', async () => {
     const environment = await createOpenAiVoiceRuntimeEnvironment();
     const respond = environment.providerFetch.getMockImplementation();
     if (!respond) throw new Error('OpenAI HTTP boundary is absent');
     let admittedExpiresAtMs: number | null = null;
     environment.providerFetch.mockImplementation(async (...args) => {
+      const isMint = String(args[0]).endsWith('/client_secrets');
+      if (isMint && admittedExpiresAtMs !== null) {
+        return Response.json({ error: 'credential_unavailable' }, { status: 401 });
+      }
       const response = await respond(...args);
-      if (String(args[0]).endsWith('/client_secrets')) {
+      if (isMint) {
         const artifact: unknown = await response.clone().json();
         if (!artifact || typeof artifact !== 'object' || !('expires_at' in artifact)
           || typeof artifact.expires_at !== 'number') throw new Error('Native OpenAI auth artifact has no expiry');
@@ -1966,6 +1970,7 @@ describe('VoiceConversationController', () => {
     });
     const browser = installVoiceWebRtcBrowserBoundary();
     const composed = await environment.createRuntime(browser);
+    const clock = vi.spyOn(Date, 'now');
     try {
       const starting = composed.runtime.adapter.start({ sessionId: '', requestedTargetSessionAddress: null });
       await Promise.race([browser.peerCreated().then(peer => peer.remoteDescriptionSet), starting]);
@@ -1973,20 +1978,21 @@ describe('VoiceConversationController', () => {
       browser.peer.channel.open();
       await starting;
       if (admittedExpiresAtMs === null) throw new Error('Actual OpenAI preparation did not admit client authority');
-      vi.spyOn(Date, 'now').mockReturnValue(admittedExpiresAtMs);
+      clock.mockReturnValue(admittedExpiresAtMs);
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       const reconnecting = composed.requestReconnect();
       await waitForTestEvent(useVoiceConversationRuntimeStore.subscribe, () => createVoiceConversationRuntimeMachine().getSnapshot().reconnecting, value => value === true);
       expect(createVoiceConversationRuntimeMachine().getSnapshot().reconnecting).toBe(true);
       await vi.advanceTimersByTimeAsync(VOICE_RUNTIME_CONFIG_DEFAULTS.realtime.reconnect.baseBackoffMs);
-      await expect(reconnecting).resolves.toBe(false);
-      expect(composed.runtime.adapter.getSnapshot()).toMatchObject({ status: 'error', errorCode: 'voice_auth_expired' });
+      await expect(Promise.race([reconnecting, browser.peerCreated(1)])).resolves.toBe(false);
+      expect(composed.runtime.adapter.getSnapshot()).toMatchObject({ status: 'error', errorCode: 'provider_auth_invalid' });
       expect(composed.controller?.getOwnedControlSessionId()).toBeNull();
       expect(browser.peers).toHaveLength(1);
-      expect(environment.providerFetch.mock.calls.filter(([url]) => String(url).endsWith('/client_secrets'))).toHaveLength(1);
+      expect(environment.providerFetch.mock.calls.filter(([url]) => String(url).endsWith('/client_secrets'))).toHaveLength(2);
       expect(browser.peer.close).toHaveBeenCalledTimes(1);
       expect(browser.micSession.teardown).toHaveBeenCalledTimes(1);
     } finally {
+      clock.mockRestore();
       vi.useRealTimers();
       await composed.runtime.dispose();
       composed.hostLease.revoke();
@@ -1995,16 +2001,33 @@ describe('VoiceConversationController', () => {
     }
   });
 
-  it('reconnects after a terminal WebRTC event-queue loss with the voice admitted for the call', async () => {
+  it('renews expired WebRTC auth after event-queue loss with the voice admitted for the call', async () => {
     const environment = await createOpenAiVoiceRuntimeEnvironment();
-    const voice = environment.persistedAccountSettings.voiceSettingsV1;
+    const respond = environment.providerFetch.getMockImplementation();
+    if (!respond) throw new Error('OpenAI HTTP boundary is absent');
+    let latestExpiryMs: number | null = null;
+    environment.providerFetch.mockImplementation(async (...args) => {
+      const response = await respond(...args);
+      if (String(args[0]).endsWith('/client_secrets')) {
+        const artifact: unknown = await response.clone().json();
+        if (!artifact || typeof artifact !== 'object' || !('expires_at' in artifact)
+          || typeof artifact.expires_at !== 'number') throw new Error('Native OpenAI auth artifact has no expiry');
+        latestExpiryMs = artifact.expires_at * 1_000;
+      }
+      return response;
+    });
+    await environment.installSavedSecretSettings();
     const providerId = environment.entry.providerId;
-    const chooseVoice = (value: string) => environment.configureVoice({ ...voice, providers: { ...voice.providers,
-      [providerId]: { schemaVersion: 1, config: { ...readVoiceProviderSettingsConfig(voice, providerId), voice: value } },
-    } });
+    const chooseVoice = (value: string) => {
+      const voice = environment.persistedAccountSettings.voiceSettingsV1;
+      return environment.configureVoice({ ...voice, providers: { ...voice.providers,
+        [providerId]: { schemaVersion: 1, config: { ...readVoiceProviderSettingsConfig(voice, providerId), voice: value } },
+      } });
+    };
     await chooseVoice('coral');
     const browser = installVoiceWebRtcBrowserBoundary();
-    const composed = await environment.createRuntime(browser);
+    const composed = await environment.createRuntime(browser, { useProductionAccountOperations: true });
+    const clock = vi.spyOn(Date, 'now');
     try {
       const starting = composed.runtime.adapter.start({ sessionId: '', requestedTargetSessionAddress: null });
       await Promise.race([browser.peerCreated().then(peer => peer.remoteDescriptionSet), starting]);
@@ -2014,6 +2037,8 @@ describe('VoiceConversationController', () => {
       const mint = environment.providerFetch.mock.calls.find(([url]) => String(url).endsWith('/client_secrets'));
       expect(await new Response(mint?.[1]?.body).json()).toMatchObject({ session: { audio: { output: { voice: 'coral' } } } });
       await chooseVoice('sage');
+      if (latestExpiryMs === null) throw new Error('Actual OpenAI preparation did not admit client authority');
+      clock.mockReturnValue(latestExpiryMs);
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       const firstPeer = browser.peer;
       const attemptId = composed.controller?.getOwnedAttemptId();
@@ -2021,8 +2046,11 @@ describe('VoiceConversationController', () => {
       await waitForTestEvent(useVoiceConversationRuntimeStore.subscribe, () => createVoiceConversationRuntimeMachine().getSnapshot().reconnecting, value => value === true);
       expect(createVoiceConversationRuntimeMachine().getSnapshot().reconnecting).toBe(true);
       expect(browser.peers).toHaveLength(1);
+      const controller = composed.controller;
+      if (!controller) throw new Error('OpenAI attempt has no controller');
+      const reconnecting = controller.waitForCurrentReconnect(composed.controlSessionId);
       await vi.advanceTimersByTimeAsync(VOICE_RUNTIME_CONFIG_DEFAULTS.realtime.reconnect.baseBackoffMs);
-      await browser.peerCreated(1).then(peer => peer.remoteDescriptionSet);
+      await Promise.race([browser.peerCreated(1).then(peer => peer.remoteDescriptionSet), reconnecting]);
       expect(browser.peers).toHaveLength(2);
       expect(browser.peer.setRemoteDescription).toHaveBeenCalled();
       expect(browser.peer).not.toBe(firstPeer);
@@ -2032,9 +2060,30 @@ describe('VoiceConversationController', () => {
       expect(composed.controller?.getOwnedAttemptId()).toBe(attemptId);
       expect(composed.controller?.getActiveControlSessionId()).toBe(composed.controlSessionId);
       expect(composed.runtime.adapter.getSnapshot()).toMatchObject({ status: 'connected', inUseVoice: { value: 'coral' } });
+      await reconnecting;
       expect(firstPeer.close).toHaveBeenCalledTimes(1);
-      expect(environment.providerFetch.mock.calls.filter(([url]) => String(url).endsWith('/client_secrets'))).toHaveLength(1);
+      const mints = environment.providerFetch.mock.calls.filter(([url]) => String(url).endsWith('/client_secrets'));
+      expect(mints).toHaveLength(2);
+      expect(await new Response(mints[1]?.[1]?.body).json())
+        .toMatchObject({ session: { audio: { output: { voice: 'coral' } } } });
+
+      // The preference change was harmless. Replacing the actual key must
+      // retire the admitted source before it contacts the provider again.
+      await environment.replaceSavedSecretMaterial('sk_replaced_during_call');
+      clock.mockReturnValue(latestExpiryMs);
+      const reconnectingAfterReplacement = composed.requestReconnect();
+      await waitForTestEvent(useVoiceConversationRuntimeStore.subscribe, () => createVoiceConversationRuntimeMachine().getSnapshot().reconnecting, value => value === true);
+      await vi.advanceTimersByTimeAsync(VOICE_RUNTIME_CONFIG_DEFAULTS.realtime.reconnect.baseBackoffMs);
+      await expect(Promise.race([reconnectingAfterReplacement, browser.peerCreated(2)])).resolves.toBe(false);
+      expect(createVoiceConversationRuntimeMachine().getSnapshot()).toMatchObject({
+        state: 'error',
+        error: { reason: 'voice_account_operation_cancelled' },
+      });
+      expect(controller.getOwnedControlSessionId()).toBeNull();
+      expect(browser.peers).toHaveLength(2);
+      expect(environment.providerFetch.mock.calls.filter(([url]) => String(url).endsWith('/client_secrets'))).toHaveLength(2);
     } finally {
+      clock.mockRestore();
       vi.useRealTimers();
       await composed.runtime.dispose();
       composed.hostLease.revoke();

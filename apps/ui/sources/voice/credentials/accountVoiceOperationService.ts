@@ -235,7 +235,7 @@ export async function awaitAccountVoiceCredentialResolution(input: Readonly<{
 
 function captureAccountCredentialAuthority(
   contribution: PluginContributionIdentityV1,
-  providerId: string,
+  providerSettingsId: string | null,
   credentialSlotId: string,
   purpose: QualifiedConnectedAccountPurposeV1,
   machineId: string | null,
@@ -247,9 +247,9 @@ function captureAccountCredentialAuthority(
     credentialSlotId,
     machineId,
   );
-  const providerEnvelope = (state.settings.voiceSettingsV1 as Readonly<{
-    providers?: Readonly<Record<string, unknown>>;
-  }> | undefined)?.providers?.[providerId] ?? null;
+  const providerEnvelope = providerSettingsId === null
+    ? null
+    : state.settings.voiceSettingsV1.providers[providerSettingsId] ?? null;
   const purposes = state.settingsScope
     ? getConnectedAccountCatalogValue(state.settingsScope, 'purposes')
     : null;
@@ -279,7 +279,7 @@ function captureAccountCredentialAuthority(
 
 function resolveAccountCredentialAuthority(
   contribution: PluginContributionIdentityV1,
-  providerId: string,
+  providerSettingsId: string | null,
   credentialSlotId: string,
   purpose: QualifiedConnectedAccountPurposeV1,
   machineId: string | null,
@@ -289,7 +289,7 @@ function resolveAccountCredentialAuthority(
       state: 'resolved' as const,
       authority: captureAccountCredentialAuthority(
         contribution,
-        providerId,
+        providerSettingsId,
         credentialSlotId,
         purpose,
         machineId,
@@ -314,7 +314,7 @@ function isSameAccountCredentialAuthority(
 
 function createAccountCredentialAuthorityLease(input: Readonly<{
   contribution: PluginContributionIdentityV1;
-  providerId: string;
+  providerSettingsId: string | null;
   credentialSlotId: string;
   purpose: QualifiedConnectedAccountPurposeV1;
   machineId: string | null;
@@ -327,7 +327,7 @@ function createAccountCredentialAuthorityLease(input: Readonly<{
   const accountScopeLifetime = captureActiveServerAccountScopeLifetime();
   const resolution = resolveAccountCredentialAuthority(
     input.contribution,
-    input.providerId,
+    input.providerSettingsId,
     input.credentialSlotId,
     input.purpose,
     input.machineId,
@@ -344,7 +344,7 @@ function createAccountCredentialAuthorityLease(input: Readonly<{
       ) return false;
       const current = resolveAccountCredentialAuthority(
         input.contribution,
-        input.providerId,
+        input.providerSettingsId,
         input.credentialSlotId,
         input.purpose,
         input.machineId,
@@ -371,6 +371,7 @@ export function createAccountVoiceCredentialAuthorityLease(input: Readonly<{
 }>): Readonly<{ isCurrent(): boolean }> {
   const lease = createAccountCredentialAuthorityLease({
     ...input,
+    providerSettingsId: input.providerId,
     machineId: input.machineId ?? null,
   });
   return Object.freeze({ isCurrent: lease.isCurrent });
@@ -425,7 +426,7 @@ export function captureAccountVoiceSpeechCredential(input: Readonly<{
 }>) {
   const slot = input.declaration.credentials?.slot;
   const captureLease = () => slot ? createAccountCredentialAuthorityLease({
-    providerId: input.providerId,
+    providerSettingsId: input.providerId,
     contribution: input.contribution,
     credentialSlotId: slot.id,
     purpose: { consumer: input.contribution, purpose: slot.purpose },
@@ -545,13 +546,16 @@ export function createAccountVoiceOperationService(input: Readonly<{
     consumer: input.contribution,
     purpose: input.declaration.credentials!.slot.purpose,
   });
+  // The host binds mediated preparation to the attempt's admitted provider
+  // settings and recipient. Renewal still checks its live credential source.
+  const providerSettingsId = input.phase === 'prepare' ? null : input.providerId;
   const operationAuthorities = new Map<string, AccountOperationCredentialAuthority>(
     recipientContract.operations.map((operation) => [
       operation.id,
       (() => {
         const lease = createAccountCredentialAuthorityLease({
           contribution: input.contribution,
-          providerId: input.providerId,
+          providerSettingsId,
           credentialSlotId,
           // Source selection belongs to the credential slot. The operation's
           // distinct purpose is consumed only by the recipient materializer.
@@ -578,7 +582,7 @@ export function createAccountVoiceOperationService(input: Readonly<{
     }).then(() => {
       for (const operation of recipientContract.operations) {
         const lease = createAccountCredentialAuthorityLease({
-          contribution: input.contribution, providerId: input.providerId, credentialSlotId,
+          contribution: input.contribution, providerSettingsId, credentialSlotId,
           purpose: credentialBindingPurpose, machineId: null, isCurrent: input.isCurrent,
         });
         operationAuthorities.set(operation.id, { resolution: lease.resolution, lease });

@@ -882,7 +882,7 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
     expect(pendingRecords()).toHaveLength(1);
   });
 
-  it('says one send receipt and answers the question in the same Local turn', async () => {
+  it('says one queue receipt and answers the question in the same Local turn', async () => {
     const { sendVoiceTextTurn } = await loadSendVoiceTextTurnWithProductionBinding();
     const settings = buildAccountSettings();
     const config = readLocalConversationVoiceSettings(settings.voice);
@@ -910,7 +910,7 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
     });
 
     expect(sessionSends).toMatchObject([{ sessionId: 's1', message: 'check ticket 966' }]);
-    expect(speech.speak.mock.calls.map(call => call[0])).toEqual([expect.stringMatching(/^Sent\b/), 'Two plus two is four.']);
+    expect(speech.speak.mock.calls.map(call => call[0])).toEqual([expect.stringMatching(/^Message queued\b/), 'Two plus two is four.']);
     expectNoSyntheticTranscript();
   });
 
