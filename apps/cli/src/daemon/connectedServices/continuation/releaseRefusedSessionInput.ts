@@ -15,9 +15,10 @@ export async function releaseRefusedSessionInput(input: Readonly<{
   isCurrent: () => boolean | Promise<boolean>;
   signal?: AbortSignal;
   recordLocalId?: RuntimeAuthRecoveryContinuationAdmission['recordLocalId'];
-}>): Promise<boolean> {
+}>): Promise<Readonly<{ status: 'released' | 'superseded' }>
+  | Readonly<{ status: 'not_ready'; error: unknown }>> {
   const { token, sessionId, refused, signal, recordLocalId } = input;
-  if (!(await input.isCurrent()) || signal?.aborted) return false;
+  if (!(await input.isCurrent()) || signal?.aborted) return { status: 'superseded' };
   const recordContinuation = async (reason?: string) => {
     if (!recordLocalId) return;
     const { recordContinuationBestEffort } = await import('./createConnectedServiceContinuationMessageDispatcher');
@@ -26,12 +27,12 @@ export async function releaseRefusedSessionInput(input: Readonly<{
   await recordContinuation();
 
   const release = async (resolveAuthorizationHeaders: Parameters<typeof updatePendingQueueV2RequestedAction>[0]['resolveAuthorizationHeaders']) => {
-    if (!(await input.isCurrent()) || signal?.aborted) return false;
+    if (!(await input.isCurrent()) || signal?.aborted) return { status: 'superseded' } as const;
     const result = await updatePendingQueueV2RequestedAction({
       token, sessionId, localId: refused.localId, requestedAction: { v: 1, kind: 'enqueue' },
       expectedQuotaRefusalAtMs: refused.occurredAt, signal, resolveAuthorizationHeaders,
     });
-    return result.didUpdate && result.requestedAction.kind === 'enqueue';
+    return result.requestedAction.kind === 'enqueue' ? { status: 'released' } as const : null;
   };
   let refusalReason = 'provider_rejected_before_acceptance';
   try {
@@ -43,12 +44,17 @@ export async function releaseRefusedSessionInput(input: Readonly<{
           return await runWithServerHttpBaseUrl(signed.authority.projection.serverHttpBaseUrl,
             () => release(request => signed.authority.authorizeRequest(request, signal)));
         })());
-    if (released) return true;
+    if (released) return released;
   } catch (error) {
-    const response = axios.isAxiosError<{ error?: unknown }>(error) ? error.response?.data : undefined;
-    if (typeof response?.error === 'string') refusalReason = response.error;
+    if (signal?.aborted || axios.isCancel(error)) return { status: 'superseded' };
+    if (axios.isAxiosError<{ error?: unknown }>(error)) {
+      if (!error.response) return { status: 'not_ready', error };
+      const reason = error.response.data?.error;
+      if (reason === 'already-sent' && error.response.status === 409) return { status: 'released' };
+      if (typeof reason === 'string') refusalReason = reason;
+    }
     logger.debug('[connected-services] Could not release the refused Pending input', { sessionId, reason: refusalReason });
   }
   await recordContinuation(refusalReason);
-  return false;
+  return { status: 'superseded' };
 }

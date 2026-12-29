@@ -1359,7 +1359,46 @@ describe('a guest Workflow step on a restricted computer', () => {
         await scheduler.wake({ sessionId, reason: 'timer' });
       };
       const resume = async (inputLocalId: string, failure: typeof issue, resetsAtMs: number) => {
-        await wakeAfter(resetsAtMs);
+        if (refusedBeforeAcceptance) {
+          const patch = axios.patch.bind(axios);
+          const queuedResponses: object[] = [];
+          let disconnected = false;
+          const loseReleaseResponse = vi.spyOn(axios, 'patch').mockImplementation(async (url, body, config) => {
+            if (!url.endsWith(releasePath)) return patch(url, body, config);
+            expect(body).toMatchObject({ expectedQuotaRefusalAtMs: failure.occurredAt });
+            const loseResponse = !disconnected;
+            disconnected = true;
+            if (loseResponse && mode === 'plain') throw new axios.AxiosError('Home disconnected', 'ECONNRESET');
+            const response = await patch(url, body, config);
+            queuedResponses.push(response.data);
+            if (loseResponse) throw new axios.AxiosError('Home disconnected', 'ECONNRESET');
+            return response;
+          });
+          try {
+            await wakeAfter(resetsAtMs);
+            expect(resetOutcomes.at(-1)).toEqual({ status: 'not_ready' });
+            const waiting = scheduler.readForSession(sessionId).find(intent =>
+              intent.inputContinuations?.some(entry => entry.localId === inputLocalId));
+            expect(waiting?.status).toBe('waiting');
+            expect(waiting?.inputContinuations?.at(-1)?.endedReason).toBeUndefined();
+            const retryAt = waiting?.nextRetryAtMs;
+            if (retryAt == null) throw new Error('Expected the scheduler to retry the release');
+            await wakeAfter(retryAt);
+            expect(queuedResponses).toEqual(mode === 'plain' ? [
+              expect.objectContaining({ didUpdate: true }),
+            ] : [
+              expect.objectContaining({ didUpdate: true }),
+              expect.objectContaining({ didUpdate: false }),
+            ]);
+            if (mode === 'e2ee') {
+              expect(queuedResponses[1]).toEqual({ ...queuedResponses[0], didUpdate: false });
+            }
+          } finally {
+            loseReleaseResponse.mockRestore();
+          }
+        } else {
+          await wakeAfter(resetsAtMs);
+        }
         const expected = refusedBeforeAcceptance ? inputLocalId
           : deriveRestrictedSessionContinuationLocalId(sessionId, originalId, failure.agentTurnId!);
         expect(resetOutcomes.at(-1), JSON.stringify(machineEnqueues.map(({ request }) => request.localId)))

@@ -3901,15 +3901,24 @@ export async function updatePendingRequestedAction(params: Readonly<{
                 deliveryState: existing.deliveryState,
                 deliveryBlockedReason: existing.deliveryBlockedReason,
             }));
-        if (!canReplaceQueued && !canReplaceBlocked) {
-            return { ok: false, error: "action-conflict" } as const;
-        }
         let matchedQuotaRefusal: SessionRuntimeIssueV1 | undefined;
         if (params.expectedQuotaRefusalAtMs !== undefined) {
             const issue = SessionRuntimeIssueV1Schema.safeParse(existing.deliveryFailure).data;
             if (existing.authorAccountId !== actorUserId
                 && (accessDecision?.access.level !== "owner" || asksWithLimitedAccess(params.authentication))) {
                 return { ok: false, error: "forbidden" } as const;
+            }
+            // The original input can already be queued or delivering when the
+            // daemon retries after losing the release response. Acknowledge it
+            // without resetting its delivery or reopening its reply again.
+            if (currentAction.kind === "enqueue" && (canReplaceQueued
+                || (existing.status === "queued" && existing.deliveryState === "delivering"))) {
+                const session = await db.session.findUnique({
+                    where: { id: sessionId },
+                    select: { pendingCount: true, pendingBlockedCount: true, pendingVersion: true },
+                });
+                if (!session) return { ok: false, error: "not-found" } as const;
+                return { ok: true, didUpdate: false, requestedAction: currentAction, ...session, recipientCursors: [] } as const;
             }
             if (!canReplaceBlocked || currentAction.kind !== "enqueue"
                 || existing.deliveryBlockedReason !== "provider_rejected_before_acceptance"
@@ -3918,6 +3927,9 @@ export async function updatePendingRequestedAction(params: Readonly<{
                 return { ok: false, error: "action-conflict" } as const;
             }
             matchedQuotaRefusal = issue;
+        }
+        if (!canReplaceQueued && !canReplaceBlocked) {
+            return { ok: false, error: "action-conflict" } as const;
         }
         const frozenWhere = {
             sessionId,

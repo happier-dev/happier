@@ -249,7 +249,7 @@ export async function continueSessionAfterUsageLimitReset(input: Readonly<{
       signal: input.signal,
       recordLocalId: input.runtimeAuthRecovery?.recordLocalId,
     });
-    return { status: released ? 'continued' : 'superseded' };
+    return { status: released.status === 'released' ? 'continued' : released.status };
   }
 
   const issue = input.rawSession.latestTurnStatus === 'failed'

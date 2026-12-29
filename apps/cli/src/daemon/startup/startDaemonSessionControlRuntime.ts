@@ -9644,6 +9644,7 @@ export async function startDaemonSessionControlRuntime(
             input.classification.serviceId,
           );
         let releasedInputLocalId: string | undefined;
+        let pendingReleaseError: Error | undefined;
         const releaseRefusedInput = async (target: Readonly<{ activeProfileId?: string | null }>, signal?: AbortSignal): Promise<boolean> => {
           if (!rejectedInput || !target.activeProfileId || target.activeProfileId === input.classification.profileId) return false;
           await assertSessionAccountCurrent(input.sessionId, accountContext);
@@ -9659,7 +9660,12 @@ export async function startDaemonSessionControlRuntime(
               ...(endedReason === undefined ? {} : { endedReason }),
             }) : undefined,
           }));
-          if (released) releasedInputLocalId = rejectedInput.localId;
+          if (released.status === 'not_ready') {
+            pendingReleaseError = Object.assign(new Error('session_endpoint_unavailable', { cause: released.error }), { retryable: true });
+            return false;
+          }
+          pendingReleaseError = undefined;
+          if (released.status === 'released') releasedInputLocalId = rejectedInput.localId;
           return isCurrent();
         };
         let replacementContinuationAttemptId: string | undefined;
@@ -10099,6 +10105,7 @@ export async function startDaemonSessionControlRuntime(
             return adopted;
           },
         });
+        if (pendingReleaseError) throw pendingReleaseError;
         const result = releasedInputLocalId ? { ...outcome, continuationLocalId: releasedInputLocalId } : outcome;
         if (
           isSupersededRuntimeAuthFailure({
