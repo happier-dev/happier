@@ -1,5 +1,6 @@
 import type { HappierInstallationInventory, HappierRuntimeWarning, HappierService, HappierServiceInventory } from '../types.js';
-import { isHappierRuntimePathWithinRoot, normalizeHappierRuntimePath } from '../runtimePathMatching.js';
+import { normalizeHappierRuntimePath } from '../runtimePathMatching.js';
+import { resolveHappierServiceRuntimeTarget } from '../resolveServiceRuntimeTarget.js';
 import { isDesktopManagedDaemonPin } from '../services/isDesktopManagedDaemonPin.js';
 import { buildRepairCommandsForHappierRuntimeWarning } from './buildRepairCommandsForHappierRuntimeWarning.js';
 import { createServerAddressComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
@@ -138,13 +139,11 @@ function buildOrphanServiceWarnings(params: Readonly<{
     installations: HappierInstallationInventory;
     services: HappierServiceInventory;
 }>): RuntimeWarningWithoutCommands[] {
-    const installationRoots = params.installations.installations
-        .filter((entry) => entry.components.includes('happier-cli') || entry.components.includes('happier-daemon'))
-        .flatMap((entry) => [entry.path, entry.realPath].map(normalizeHappierRuntimePath).filter(Boolean));
+    const installations = params.installations.installations
+        .filter((entry) => entry.components.includes('happier-cli') || entry.components.includes('happier-daemon'));
     const hasOrphan = getVerifiedDaemonServices(params.services).some((service) => {
-        const executablePath = normalizeHappierRuntimePath(service.executablePath);
-        if (!executablePath) return false;
-        return !installationRoots.some((root) => isHappierRuntimePathWithinRoot(executablePath, root));
+        if (!normalizeHappierRuntimePath(service.executablePath)) return false;
+        return resolveHappierServiceRuntimeTarget({ service, installations })?.kind !== 'installation';
     });
     if (!hasOrphan) {
         return [];
