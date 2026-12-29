@@ -26,7 +26,7 @@ import { basename } from 'node:path';
 import { prepareEnrolledSessionProjectFiles, resolveSessionProjectFiles } from './prepareEnrolledSessionProjectFiles';
 import { needsEnrolledSessionProjectFilesOpenV1, sessionProjectFilesOpenChildrenV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { openSandboxCopySource } from './prepareEnrolledSessionProjectFiles';
-import { incompatibleSessionSpawnTarget, projectMachineReachSpawnRefusal, projectSessionInitialAccessEnvelopeHostErrorResult } from '../actions/cliActionDeps/sessionSpawnErrors';
+import { incompatibleSessionSpawnTarget, projectMachineReachSpawnRefusal, projectRequesterSessionSpawnDispatchFailure, projectSessionInitialAccessEnvelopeHostErrorResult } from '../actions/cliActionDeps/sessionSpawnErrors';
 import { SessionSpawnNewIncompatibleTargetV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { createPrepareSessionCreationAuthorization, createReviewedSecondOpinionSessionCreationAuthorization } from '@/api/externalActionExecutionAuthorization';
 import type { resolveCliPromptStackSystemAppendBlocks } from '@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks';
@@ -502,9 +502,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
             });
             if (dispatched) return dispatched.ok ? dispatched.result : dispatched;
           } catch (error) {
-            const errorCode = input.signal?.aborted ? 'cancelled' : 'target_unavailable';
-            return { ok: false, errorCode, error: errorCode,
-              failureCause: projectActionFailureCauseV1(error, 'session.requester_dispatch') };
+            return projectRequesterSessionSpawnDispatchFailure(error, input.signal);
           }
         }
       }
@@ -1022,8 +1020,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           if (dispatched) return dispatched.ok ? dispatched.result : dispatched;
         } catch (error) {
           signal?.throwIfAborted();
-          return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
-            failureCause: projectActionFailureCauseV1(error, 'session.requester_dispatch') };
+          return projectRequesterSessionSpawnDispatchFailure(error);
         }
         return poolRefusal('multi_provider_pool_launch_admission_unavailable');
       }

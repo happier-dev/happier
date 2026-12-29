@@ -75,7 +75,7 @@ import { doesWorkspaceSyncSourceRootMatchRouting, doesWorkspaceSyncSourceWriterT
     doesWorkspaceSyncTargetPrepareMatchAdmittedAction, isOwnAccountProjectSourceRequest, markTrustedMachineRpcStruct } from '@/api/machine/machineRpcAuthorization';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
-import { resolveExternalActionRootInvocationAuthority, isReviewedMachineRpcChild, readReviewedExternalActionInput, requiresDeploymentChildSourceProof } from '@/api/externalActionExecutionAuthorization';
+import { resolveExternalActionRootInvocationAuthority, isReviewedMachineRpcChild, readReviewedExternalActionInput, readReviewedSessionActionCreation, requiresDeploymentChildSourceProof } from '@/api/externalActionExecutionAuthorization';
 import { doesWorkspaceSyncCopyRetirementRootMatchV1, WorkspaceSyncCommittedCopyTargetV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncCommittedCopyV1';
 import { openInstalledRequesterAccountContext, withInstallationXWing } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { isRestrictedDeploymentCarrierCodecV1, isWorkspaceSyncPreparationRoot, openRetainedCheckoutTeardownV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -86,7 +86,7 @@ import { DeploymentReadAdmissionV1Schema, isSelectedDeploymentDatabaseReadV1, is
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { projectDeploymentChildRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRoutingV1';
 import { readDeploymentArchiveRpcEffectV1 } from '@happier-dev/protocol/deployments/deploymentArchiveRpcV1';
-import { invokeHostAdmittedSignedReviewedChildV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
+import { invokeHostAdmittedSignedReviewedChildV1, invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isRoleActionIdV1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
 import { isWorkspaceSyncTargetInstalledContent, openWorkspaceSyncTargetContent } from './workspaceSyncTargetContent';
@@ -1457,6 +1457,7 @@ export class RpcHandlerManager {
             }
 
             let homeVerifiedDeploymentChild: RpcHandlerContext['homeVerifiedDeploymentChild'];
+            let reviewedChildActionContext: RpcHandlerContext['reviewedChildActionContext'];
             if (serviceMoveChild && childFamily !== null && childFamily !== 'service_move') {
                 if (!callerInputAuthorization || !originalActionEnvelope?.success || !workspaceSyncSourceExecution?.success) {
                     return await deny('caller_input_authorization');
@@ -1496,12 +1497,32 @@ export class RpcHandlerManager {
                         if (!derived) return await deny('caller_input_authorization');
                     }
                     homeVerifiedDeploymentChild = deploymentChild;
-                } else if (!await isReviewedMachineRpcChild(childFamily, { authorization: callerInputAuthorization,
-                    envelope: originalActionEnvelope.data, signal: controller.signal,
-                    actionId: childFamily === 'deployment' && deploymentChild ? deploymentChild.actionId : execution.effectActionId,
-                    machineId: this.scopePrefix, params: decryptedParams, method: targetMethod,
-                    target: execution.target, reviewedChild: execution.reviewedChild })) {
-                    return await deny('caller_input_authorization');
+                } else {
+                    const review = { authorization: callerInputAuthorization,
+                        envelope: originalActionEnvelope.data, signal: controller.signal,
+                        actionId: childFamily === 'deployment' && deploymentChild ? deploymentChild.actionId : execution.effectActionId,
+                        machineId: this.scopePrefix, params: decryptedParams, method: targetMethod,
+                        target: execution.target, reviewedChild: execution.reviewedChild };
+                    if (childFamily === 'creation' && targetMethod === RPC_METHODS.SESSION_SPAWN_NEW) {
+                        const admitted = await readReviewedSessionActionCreation(review);
+                        if (!admitted) return await deny('caller_input_authorization');
+                        const binding = callerInputAuthorization.binding;
+                        // Carry the receiver's exact admission through Session Start to its readiness children.
+                        const issued = await invokeHostReviewedChildV1({
+                            parent: admitted.parent,
+                            child: { action: 'session.spawn_new', role: execution.reviewedChild?.role ?? execution.effectActionId,
+                                input: admitted.child },
+                            context: { signal: controller.signal, runtimeAccountId: binding.accountId,
+                                externalActionTarget: binding.target, externalActionExecutionAuthorization: callerInputAuthorization },
+                            ...(machineAdmission?.success ? { receivingAdmission: machineAdmission.data } : {}),
+                            reviewAdmitted: true,
+                            execute: async (_input, context) => ({ ok: true as const, context }),
+                        });
+                        if (!issued.ok) return await deny('caller_input_authorization');
+                        reviewedChildActionContext = issued.context;
+                    } else if (!await isReviewedMachineRpcChild(childFamily, review)) {
+                        return await deny('caller_input_authorization');
+                    }
                 }
             }
 
@@ -1647,6 +1668,7 @@ export class RpcHandlerManager {
                 ...(workspaceSyncSourceRouting?.success ? { workspaceSyncSourceRouting: workspaceSyncSourceRouting.data } : {}),
                 ...(workspaceSyncSourceExecution?.success ? { workspaceSyncSourceExecution: workspaceSyncSourceExecution.data } : {}),
                 ...(homeVerifiedDeploymentChild ? { homeVerifiedDeploymentChild } : {}),
+                ...(reviewedChildActionContext ? { reviewedChildActionContext } : {}),
                 ...(originalActionEnvelope?.success && (serviceMoveChild || machineInputAuthorizationMatchesRequest)
                     ? { originalActionEnvelope: originalActionEnvelope.data } : {}),
                 ...(admittedTargetRouting ? { workspaceSyncTargetRouting: admittedTargetRouting } : {}),

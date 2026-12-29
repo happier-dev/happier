@@ -574,17 +574,23 @@ export async function readReviewedServiceMoveInput(input: Readonly<{
 }
 
 /** A source signature alone never authorizes arbitrary Session creation at another installation. */
-export async function isReviewedSessionActionCreationChild(input: Readonly<{
+export async function readReviewedSessionActionCreation(input: Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1; envelope: unknown; actionId: string;
   machineId: string; params: unknown; method?: string; signal?: AbortSignal; reviewedChild?: ReviewedActionChildHttpProofV1;
   onRefused?: (reason: DeploymentChildDerivationRefusal) => void;
-}>): Promise<boolean> {
-  const refuse = (reason: DeploymentChildDerivationRefusal) => { input.onRefused?.(reason); return false; };
+}>) {
+  const refuse = (reason: DeploymentChildDerivationRefusal) => { input.onRefused?.(reason); return null; };
   const method = input.method ?? RPC_METHODS.SESSION_SPAWN_NEW;
   const binding = input.authorization.binding;
   if (input.actionId !== readSessionActionChildCreationRpcEffectV1(method, binding,
     { machineId: input.machineId, installationId: binding.installationId }, input.reviewedChild)) return refuse('child_invalid');
   const wrapper = TargetedActionRpcRequestV1Schema.safeParse(input.params);
+  const params = wrapper.success ? wrapper.data.input : input.params;
+  const admitted = (root: unknown, child: unknown) => {
+    const parentInput = projectNativeJsonValueForTransport(root);
+    if (!parentInput || typeof parentInput !== 'object' || Array.isArray(parentInput)) return null;
+    return { parent: { actionId: binding.actionId, input: parentInput }, child: projectNativeJsonValueForTransport(child) };
+  };
   if (binding.actionId !== 'discussion.second_opinion.start') {
     const root = DeploymentPrepareInputV1Schema.safeParse(await readReviewedExternalActionInput(input));
     const identity = deriveDeploymentPrepareSessionCreationIdentityV1(binding);
@@ -595,21 +601,20 @@ export async function isReviewedSessionActionCreationChild(input: Readonly<{
     const spawn = method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT ? recipe
       : materializeSessionCreationActionInput('session.spawn_new', recipe, { actionRequestId: identity.requestId });
     if (computeActionInputApprovalDigestV1('session.spawn_new', spawn) !== input.reviewedChild?.inputDigest) return refuse('child_input_mismatch');
-    const params = wrapper.success ? wrapper.data.input : input.params;
     if (method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) {
       const preflight = SessionCreationTargetPreparationRequestV1Schema.safeParse(params);
       return preflight.success && needsSessionCreationDirectoryApprovalPreflightV1(recipe)
         && sameStrictJsonValue(preflight.data, buildSessionCreationDirectoryPreflightRequestV1(recipe.directory))
-        || refuse('child_input_mismatch');
+        ? admitted(root.data, preflight.data) : refuse('child_input_mismatch');
     }
-    return sameStrictJsonValue(spawn, params);
+    return sameStrictJsonValue(spawn, params) ? admitted(root.data, spawn) : null;
   }
   const derived = readDiscussionSecondOpinionModelChildV1(await readReviewedExternalActionInput(input),
-    input.machineId, wrapper.success ? wrapper.data.input : input.params, input.method);
+    input.machineId, params, input.method);
   const requester = readRequesterAccountActionContext(input.authorization);
   const serverId = input.authorization.requesterAccountProjection?.serverId;
   if (!derived || !requester || !serverId || derived.spawn && !await isServerProfileHomeIdentity(serverId, derived.spawn.executionTarget.serverId)
-    || !await isServerProfileHomeIdentity(serverId, derived.executionTarget.serverId)) return false;
+    || !await isServerProfileHomeIdentity(serverId, derived.executionTarget.serverId)) return null;
   const headers = { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
     Authorization: `Bearer ${requester.credentials.token}`, [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' };
   const read = async (path: string) => {
@@ -624,21 +629,25 @@ export async function isReviewedSessionActionCreationChild(input: Readonly<{
       `/v1/discussions?creationLocalId=${encodeURIComponent(derived.root.retry.creationLocalId)}`));
     const discussionId = derived.spawn?.discussionParticipant?.discussionId
       ?? (restored?.success && restored.data.discussions.length === 1 ? restored.data.discussions[0]?.id : undefined);
-    if (!discussionId) return false;
+    if (!discussionId) return null;
     const resource = DiscussionDetailsResponseV1Schema.safeParse(await read(`/v1/discussions/${encodeURIComponent(discussionId)}`));
     if (!resource.success || resource.data.discussion.id !== discussionId || resource.data.discussion.archivedAt !== null
       || resource.data.discussion.ownerAccountId !== input.authorization.binding.accountId
-      || resource.data.discussion.creationLocalId !== derived.root.retry.creationLocalId) return false;
+      || resource.data.discussion.creationLocalId !== derived.root.retry.creationLocalId) return null;
     const roster = DiscussionParticipantsListResponseV1Schema.safeParse(await read(`/v1/discussions/${encodeURIComponent(discussionId)}/participants`));
-    if (!roster.success || roster.data.discussionId !== discussionId || roster.data.ownerAccountId !== input.authorization.binding.accountId) return false;
+    if (!roster.success || roster.data.discussionId !== discussionId || roster.data.ownerAccountId !== input.authorization.binding.accountId) return null;
     const slot = roster.data.participants.find(participant => participant.participant.kind === 'model'
       && participant.participant.participantSlotId === derived.reviewer.participantSlotId);
-    if (!slot || !('launch' in slot) || slot.answerPolicy !== 'when_addressed') return false;
+    if (!slot || !('launch' in slot) || slot.answerPolicy !== 'when_addressed') return null;
     return derived.matchesLaunch({ ...slot.launch, executionTarget: { ...slot.launch.executionTarget,
       serverId: derived.executionTarget.serverId } })
-      && !input.signal?.aborted;
-  } catch (error) { rethrowRequesterHomeReadFailure(error); return false; }
+      && !input.signal?.aborted ? admitted(derived.root, derived.spawn ?? params) : null;
+  } catch (error) { rethrowRequesterHomeReadFailure(error); return null; }
 }
+export async function isReviewedSessionActionCreationChild(input: Parameters<typeof readReviewedSessionActionCreation>[0]): Promise<boolean> {
+  return await readReviewedSessionActionCreation(input) !== null;
+}
+
 type PrepareSessionCreationRefusalReason =
   | 'root_unavailable'
   | 'operands_invalid'
