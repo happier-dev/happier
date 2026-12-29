@@ -30,6 +30,7 @@ export type StorageReviewRow = Readonly<{
   reason: StorageReasonV1;
   /** What a confirmation names for a Keep item ("3 files with changes"). */
   loses: readonly StorageReasonV1[];
+  holdingSessionIds: readonly string[];
   /** What the item takes on its disk (the page's "in the pile"); `freesBytes` is what comes back. */
   allocatedBytes: number;
   freesBytes: number;
@@ -77,13 +78,11 @@ export type StorageReviewApply = Readonly<{
   holders: readonly string[];
 }>;
 
-function holdingSessions(rows: readonly StorageReviewRow[]): string[] {
+function readHoldingSessionIds(reasons: readonly StorageReasonV1[]): string[] {
   const ids = new Set<string>();
-  for (const row of rows) {
-    for (const reason of [row.reason, ...row.loses]) {
-      const sessionId = reason.code === 'in_use' ? reason.detail?.sessionId : undefined;
-      if (typeof sessionId === 'string' && sessionId.length > 0) ids.add(sessionId);
-    }
+  for (const reason of reasons) {
+    const sessionId = reason.code === 'in_use' ? reason.detail?.sessionId : undefined;
+    if (typeof sessionId === 'string' && sessionId.length > 0) ids.add(sessionId);
   }
   return [...ids];
 }
@@ -124,6 +123,7 @@ export function buildStorageReview(
         verdict: check.verdict,
         reason: check.reason,
         loses: check.loses ?? [],
+        holdingSessionIds: readHoldingSessionIds([check.reason, ...(check.loses ?? [])]),
         allocatedBytes: check.size.allocatedBytes,
         freesBytes: check.size.freesBytes,
         volumeId,
@@ -199,7 +199,7 @@ export function selectStorageReviewApply(
     count: items.length,
     ...sumOf(acting),
     onVolume: (volumeId) => sumOf(acting.filter((row) => row.volumeId === volumeId)),
-    holders: holdingSessions(acting),
+    holders: [...new Set(acting.flatMap((row) => row.holdingSessionIds))],
   };
 }
 

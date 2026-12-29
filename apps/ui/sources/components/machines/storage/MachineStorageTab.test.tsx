@@ -216,7 +216,7 @@ async function holdingSession(serverId: string) {
     const metadata = createSessionFixture().metadata;
     if (!metadata) throw new Error('The canonical Session fixture must have readable metadata');
     const session = installSessionActionFixture({ homes: home, storage, serverId, session: { id: 'sess-1',
-        metadata: { ...metadata, path: '/Users/leeroy/dev/happier/.dev/worktree/live', host: 'leeroy-mbp', homeDir: '/Users/leeroy', machineId: 'machine', flavor: 'codex' } } });
+        metadata: { ...metadata, summary: { text: 'Keep my release session', updatedAt: 1 }, path: '/Users/leeroy/dev/happier/.dev/worktree/live', host: 'leeroy-mbp', homeDir: '/Users/leeroy', machineId: 'machine', flavor: 'codex' } } });
     const http = createSessionMetadataHttpBoundary(() => ({ [session.id]: session }));
     // Keep the real owner metadata writer available: resource Stop must leave it untouched.
     const answer = { select: async (_input: unknown, request: Readonly<{ url: string; init: RequestInit | undefined }>) => {
@@ -2902,6 +2902,7 @@ describe('MachineStorageTab', () => {
         const Sheet = shown.component;
         const sheet = await renderScreen(<Sheet {...shown.props} onClose={close} />);
         await act(async () => { await vi.waitFor(() => expect(sheet.findByTestId('machine-storage-review-row-wt-live')).not.toBeNull()); });
+        expect(sheet.findByTestId('machine-storage-review-row-wt-live')?.props.accessibilityLabel).toContain('Keep my release session');
         // Keep starts unticked (AGW-6); the person ticks it and unticks the Safe neighbour.
         expect(sheet.getTextContent()).not.toContain('Stop the session and remove');
         await act(async () => { sheet.pressByTestId('machine-storage-review-row-wt-live'); });
