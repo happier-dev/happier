@@ -2,6 +2,7 @@ import * as React from 'react';
 import { useWindowDimensions, type View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
+import { MACHINE_SERVICE_EXEC_ACTION_ID } from '@happier-dev/protocol/local/services/actionIdsV1';
 import type { TriggerTargetV1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
 
@@ -39,7 +40,7 @@ export function ScheduledServiceJobSetup(props: ScheduledServiceJobSetupProps): 
     if (actionTargets) return <ServerCredentialAccountScopeBindingProvider serverId={props.serverId} state={home}>
         <NewAccountTriggerPopover anchorRef={props.anchorRef} onRequestClose={props.onRequestClose}
             accountLifetime={home.displayBinding} initialProject={props.project} initialActionTargets={actionTargets}
-            scheduleEnvironment={props.scheduleEnvironment ?? null} />
+            scheduleEnvironment={props.scheduleEnvironment ?? null} askByDefault />
     </ServerCredentialAccountScopeBindingProvider>;
     return <ServicePicker {...props} onSelect={target => setActionTargets([target])} />;
 }
@@ -73,7 +74,7 @@ function ServicePicker(props: ScheduledServiceJobSetupProps & Readonly<{ onSelec
                     title={machineServiceDisplayName(service)} subtitle={t(`machineServices.state.${service.state}`)}
                     icon={<Icon name={machineServiceIcon(service)} color={theme.colors.text.secondary} />}
                     onPress={() => {
-                        const target = buildTriggerTarget({ kind: 'doAction', actionId: 'machines.services.exec', input: {
+                        const target = buildTriggerTarget({ kind: 'doAction', actionId: MACHINE_SERVICE_EXEC_ACTION_ID, input: {
                             serverId: props.serverId, machineId: props.machineId,
                             target: { kind: 'current', serviceId: service.serviceId, expectedGeneration: service.generation },
                             mode: 'exec', argv: [],

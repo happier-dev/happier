@@ -12,7 +12,8 @@ export const MACHINE_SERVICE_FRONTDOOR_ACTION_IDS = [
 ] as const;
 export const MACHINE_SERVICE_LOGS_READ_ACTION_ID = 'machines.services.logs.read' as const;
 export const MACHINE_SERVICE_CONTROL_ACTION_ID = 'machines.services.control' as const;
-export const MACHINE_SERVICE_ACTION_IDS = [...MACHINE_SERVICE_FRONTDOOR_ACTION_IDS, MACHINE_SERVICE_LOGS_READ_ACTION_ID, MACHINE_SERVICE_CONTROL_ACTION_ID, 'machines.services.exec'] as const;
+export const MACHINE_SERVICE_EXEC_ACTION_ID = 'machines.services.exec' as const;
+export const MACHINE_SERVICE_ACTION_IDS = [...MACHINE_SERVICE_FRONTDOOR_ACTION_IDS, MACHINE_SERVICE_LOGS_READ_ACTION_ID, MACHINE_SERVICE_CONTROL_ACTION_ID, MACHINE_SERVICE_EXEC_ACTION_ID] as const;
 export const LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1 = 'localServices.launcher.start' as const;
 export const LOCAL_SERVICE_RESTART_MANAGED_ACTION_ID_V1 = 'localServices.actions.restartManaged' as const;
 

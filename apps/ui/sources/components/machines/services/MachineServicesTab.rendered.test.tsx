@@ -467,6 +467,7 @@ it('opens a scheduled Environment service job through the subject starter', () =
     answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [executable] }));
     const { SubjectTriggersSection } = await import('@/components/workflows/triggers/SubjectTriggersSection');
     const { ActionInputFields } = await import('@/components/sessions/actions/ActionInputFields');
+    const { SegmentedChoiceItem } = await import('@/components/ui/lists/SegmentedChoiceItem');
     const screen = await renderScreen(<SubjectTriggersSection
         subject={{ kind: 'environment', machineId, environmentId }} subjectName="Production"
         deploymentEnvironment={{ serverId, projectSourceId: 'application', environmentId }} />);
@@ -488,6 +489,8 @@ it('opens a scheduled Environment service job through the subject starter', () =
             target: { kind: 'current', serviceId: executable.serviceId, expectedGeneration: executable.generation },
             mode: 'exec', argv: [],
         });
+        const approval = screen.findAllByType(SegmentedChoiceItem).find(field => field.props.testIDPrefix === 'scheduled-action-approval');
+        expect(approval?.props.value).toBe('ask');
         expect(homes.requests.some(request => request.method === 'POST' && request.path === '/v3/automations')).toBe(false);
     } finally { await screen.unmount(); }
 }));

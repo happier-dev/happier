@@ -2444,7 +2444,13 @@ describe('Account Workflow Library and settings', () => {
         });
     });
 
-    it.each(['ordinary', 'shared', 'personal'] as const)('saves a %s scheduled service command through the Account trigger owner without starting an Agent', async visibility => {
+    it.each(['ordinary', 'shared', 'personal', 'other'] as const)('saves a %s scheduled Action through the Account trigger owner without starting an Agent', async visibility => {
+        Object.assign(viewport, { width: 390, height: 844 });
+        onTestFinished(() => { Object.assign(viewport, { width: 1440, height: 900 }); });
+        const serviceJob = visibility !== 'other';
+        const { SegmentedChoiceItem } = await import('@/components/ui/lists/SegmentedChoiceItem');
+        const approval = (editor: Awaited<ReturnType<typeof renderAccountScreen>>) => editor
+            .findAllByType(SegmentedChoiceItem).find(field => field.props.testIDPrefix === 'scheduled-action-approval')?.props.value;
         const { installSessionActionRpcBoundary } = await import('@/dev/testkit/harness/sessionActionRpcBoundary');
         const { buildDeferredDaemonProjectionSections, DaemonContributionRegistryProjectionDescribeResponseSchema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
         const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
@@ -2466,23 +2472,26 @@ describe('Account Workflow Library and settings', () => {
                 ? selectWorkflowAutomationDetailsFixture(rows, input) : selectWorkflowAutomationListFixture(rows, input),
         }) });
         const { buildTriggerTarget } = await import('./sessionTriggerForm');
-        const target = buildTriggerTarget({ kind: 'doAction', actionId: 'machines.services.exec', input: {
+        const target = buildTriggerTarget(serviceJob ? { kind: 'doAction', actionId: 'machines.services.exec', input: {
             serverId, machineId: project.machineId,
             target: { kind: 'current', serviceId: 'app/web', expectedGeneration: 'release-a' },
             mode: 'exec', argv: ['task', 'daily'],
+        } } : { kind: 'doAction', actionId: 'machines.reboot', input: {
+            serverId, machineId: project.machineId, expectedInstallationId: 'installation-a',
         } }, 'account');
         if (!target) throw new Error('Expected command target');
         const environment = { serverId: `srv_${'e'.repeat(32)}`, projectSourceId: 'source', environmentId: 'production' };
-        const scheduleEnvironment = visibility === 'ordinary' ? undefined : visibility === 'shared' ? environment : null;
+        const scheduleEnvironment = visibility === 'shared' ? environment : visibility === 'personal' ? null : undefined;
         const screen = await renderAccountScreen(<NewAccountTriggerPopover anchorRef={React.createRef()}
-            initialProject={project} initialActionTargets={[target]} scheduleEnvironment={scheduleEnvironment}
+            initialProject={project} initialActionTargets={[target]} scheduleEnvironment={scheduleEnvironment} askByDefault={serviceJob}
             onRequestClose={() => undefined} />);
         const { ActionInputFields } = await import('@/components/sessions/actions/ActionInputFields');
         await waitForHomeGovernance(() => expect(screen.findAllByType(ActionInputFields)).toHaveLength(1));
         expect(screen.findByType(ActionInputFields).props.input).toMatchObject({
-            machineId: project.machineId, mode: 'exec', argv: ['task', 'daily'],
+            machineId: project.machineId, ...(serviceJob ? { mode: 'exec', argv: ['task', 'daily'] } : { expectedInstallationId: 'installation-a' }),
         });
         expect(screen.getTextContent().includes(t('workflows.triggers.editor.privateEnvironmentSchedule'))).toBe(visibility === 'personal');
+        expect(approval(screen)).toBe(serviceJob ? 'ask' : 'automatic');
         expect(rows).toHaveLength(0);
         await screen.pressByTestIdAsync('workflows-column-new-trigger-popover-submit');
         await waitForHomeGovernance(() => expect(rows, screen.getTextContent()).toHaveLength(1));
@@ -2493,7 +2502,72 @@ describe('Account Workflow Library and settings', () => {
         const stored = AutomationStoredWorkflowDefinitionV2Schema.parse(recipe.workflow.v);
         expect(stored.executionTarget).toEqual({ kind: 'detached_run' });
         expect(stored.inlineDefinition?.blocks).toEqual(target.kind === 'inline' ? target.definition.blocks : []);
+        const saved = rows[0]!;
+        const triggerId = saved.triggers[0]!.id;
+        expect(stored.actionAsks).toEqual(serviceJob ? [triggerId] : undefined);
+        expect(stored.actionApprovals).toBeUndefined();
         expect(home.requests.some(request => request.path.includes('/sessions') && request.method === 'POST')).toBe(false);
+        await screen.unmount();
+        resetTriggerSets();
+        const reopened = await renderAccountScreen(<AccountTriggersSection />);
+        const row = `workflows-column:trigger:${saved.id}`;
+        const submit = 'workflows-column-trigger-popover-submit';
+        await waitForHomeGovernance(() => expect(reopened.findByTestId(row)).not.toBeNull());
+        await reopened.pressByTestIdAsync(row);
+        await waitForHomeGovernance(() => expect(approval(reopened)).toBe(serviceJob ? 'ask' : 'automatic'));
+        if (visibility === 'other') {
+            const initialWriteCount = writes().length;
+            await reopened.pressByTestIdAsync('scheduled-action-approval:ask');
+            await reopened.pressByTestIdAsync(submit);
+            await waitForHomeGovernance(() => expect(writes()).toHaveLength(initialWriteCount + 1));
+            expect(writtenContext(writes()[initialWriteCount]!).actionAsks).toEqual([triggerId]);
+            await waitForHomeGovernance(() => expect(storage.getState().workflowTriggerSetsById[saved.id]?.revision).toBe(saved.templateVersion + 1));
+            await reopened.pressByTestIdAsync(row);
+            expect(approval(reopened)).toBe('ask');
+        }
+        if (visibility === 'ordinary') {
+            await reopened.pressByTestIdAsync('scheduled-action-approval:automatic');
+            await reopened.pressByTestIdAsync(submit);
+            await waitForHomeGovernance(() => expect(storage.getState().workflowTriggerSetsById[saved.id]?.revision).toBe(saved.templateVersion + 1));
+            const approved = writtenContext(writes()[0]!).actionApprovals;
+            expect(approved).toMatchObject([{ triggerId, operation: { steps: [{
+                actionId: 'machines.services.exec', input: {
+                    serverId, machineId: project.machineId, mode: 'exec', argv: ['task', 'daily'],
+                    target: { kind: 'current', serviceId: 'app/web', expectedGeneration: 'release-a' },
+                },
+            }] } }]);
+            await reopened.pressByTestIdAsync(row);
+            expect(approval(reopened)).toBe('automatic');
+            const time = (value: string) => reopened.findByProps({ accessibilityLabel: 'workflows.triggers.popover.at', value });
+            await act(async () => time('09:00').props.onChangeText('10:30'));
+            await act(async () => time('10:30').props.onBlur());
+            await reopened.pressByTestIdAsync(submit);
+            await waitForHomeGovernance(() => expect(storage.getState().workflowTriggerSetsById[saved.id]?.revision).toBe(saved.templateVersion + 2));
+            expect(writes()[1]?.triggers).toMatchObject([{ trigger: { schedule: { scheduleExpr: expect.stringMatching(/^30 10 /) } } }]);
+            const current = rows[0]?.executionRecipe;
+            if (current?.v !== 2 || current.workflow.t !== 'plain') throw new Error('Expected a canonical plain recipe');
+            expect(current.workflow.v.actionApprovals).toEqual(approved);
+            await reopened.pressByTestIdAsync(row);
+            expect(approval(reopened)).toBe('automatic');
+            await act(async () => reopened.findByType(ActionInputFields).props.onPatch({ argv: ['task', 'weekly'] }));
+            expect(approval(reopened)).toBe('ask');
+            await reopened.pressByTestIdAsync(submit);
+            await waitForHomeGovernance(() => expect(storage.getState().workflowTriggerSetsById[saved.id]?.revision).toBe(saved.templateVersion + 3));
+            expect(writtenContext(writes()[2]!)).toMatchObject({
+                actionAsks: [triggerId],
+                inlineDefinition: { blocks: [{ input: { argv: { kind: 'literal', value: ['task', 'weekly'] } } }] },
+            });
+            expect(writtenContext(writes()[2]!).actionApprovals).toBeUndefined();
+            await reopened.pressByTestIdAsync(row);
+            expect(approval(reopened)).toBe('ask');
+            await reopened.pressByTestIdAsync('scheduled-action-approval:automatic');
+            await reopened.pressByTestIdAsync(submit);
+            await waitForHomeGovernance(() => expect(writes()).toHaveLength(4));
+            expect(writtenContext(writes()[3]!)).toMatchObject({ actionApprovals: [{ triggerId, operation: {
+                steps: [{ actionId: 'machines.services.exec', input: { argv: ['task', 'weekly'] } }],
+            } }] });
+        }
+        await reopened.unmount();
     });
 
     it('keeps the readable triggers and names a stored Automation it cannot read', async () => {

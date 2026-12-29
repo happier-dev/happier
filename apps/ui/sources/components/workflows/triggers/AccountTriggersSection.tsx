@@ -13,6 +13,7 @@ import { isHealthCheckEventSourceV1 } from '@happier-dev/protocol/deployments/he
 import type { PluginUiOpenAutomationEventRequestV1 } from '@happier-dev/protocol/plugins/ui';
 import type { PluginEventAutomationSetupSeed } from '@/components/automations/editor/pluginEventAutomationSetup';
 import type { PluginEventAutomationEditSeed } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
+import { MACHINE_SERVICE_EXEC_ACTION_ID } from '@happier-dev/protocol/local/services/actionIdsV1';
 import { readManagedMachineTriggerAction } from '@happier-dev/protocol/actions/executor/workflowTriggerActions';
 import { supportedMachineRetentionEffectsV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { buildManagedCreationScopeTriggerTarget } from '@/sync/domains/machines/managedCreationScopeTrigger';
@@ -552,6 +553,14 @@ function AccountTriggerPopover(props: Readonly<{
             </>;
             }}
             showThen={deploymentTrigger ? false : undefined}
+            scheduledActionApproval={deploymentTrigger || set.scopeSessionId ? undefined : {
+                project,
+                saved: savedTrigger?.kind === 'schedule' && form?.kind === 'execution' && form.then.kind === 'doAction'
+                    ? { then: form.then, project: set.project ?? null,
+                        approval: set.context?.actionAsks?.some(id => id === triggerId) ? 'ask' : 'automatic',
+                        askOnEdit: form.then.actionId === MACHINE_SERVICE_EXEC_ACTION_ID }
+                    : undefined,
+            }}
             afterRows={deploymentTrigger ? when => <DeploymentPushTriggerFields branch={branch} onBranchChange={setBranch}
                 approval={actionApproval ?? savedActionApproval} onApprovalChange={setActionApproval}
                 environment={deploymentEnvironment}
@@ -573,6 +582,7 @@ function AccountTriggerPopover(props: Readonly<{
                     receipt.finish(saved);
                     return;
                 }
+                const nextApproval = deploymentTrigger ? actionApproval ?? savedActionApproval : write.actionApproval;
                 const target = write.target ?? (deploymentTrigger ? set.target : null);
                 if (target === null || project === null) return;
                 const definition = write.trigger === null ? null : (({ enabled: _enabled, ...definition }) => definition)(write.trigger);
@@ -594,7 +604,7 @@ function AccountTriggerPopover(props: Readonly<{
                             approvalProfileId: _approvalProfileId, approvalProfileChosen: _approvalProfileChosen,
                             workflowTarget: _workflowTarget, presetTarget: _presetTarget,
                             ...context }) => context)(base.context) : {}),
-                        ...(deploymentTrigger ? { actionApproval: actionApproval ?? savedActionApproval } : {}),
+                        ...(nextApproval === undefined ? {} : { actionApproval: nextApproval }),
                         ...(managedGithubRepositoryId === undefined ? {} : { managedGithubRepositoryId }),
                         ...(deploymentTrigger && branch !== (deploymentTrigger.branch ?? '')
                             ? { deployment: buildDeploymentPushFilter(branch, deploymentTrigger) } : {}),
@@ -630,6 +640,7 @@ type NewAccountTriggerPopoverProps = Readonly<{
     /** Opened from a Machine's own Triggers section: Runs on starts at that Machine. */
     initialProject?: WorkflowRunsOnTargetV1;
     initialActionTargets?: readonly TriggerTargetV1[];
+    askByDefault?: boolean;
     /** The Library's New schedule entry starts at the schedule picker. */
     scheduleOnly?: true;
     /** A Machine schedule opened inside a Workflow is added to that Workflow's unsaved draft. */
@@ -771,6 +782,7 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
             sessionPlacement={project?.sessionPlacement}
             directory={project?.directory ?? null}
             showThen={!cloud && props.onAddWorkflowSchedule === undefined}
+            scheduledActionApproval={{ project, askByDefault: props.askByDefault }}
             recurringScheduleTimezone={cloud ? 'UTC' : undefined}
             hostComplete={cloud ? view !== null && (delivery.outcome === 'read'
                 || (delivery.destination !== null && delivery.credential !== null
@@ -857,6 +869,7 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                     executionTarget: buildTriggerExecutionTarget(value.then, receipt.refused?.set.context?.executionTarget
                         ?? (props.initialActionTargets ? { kind: 'detached_run' } : undefined)),
                     inputs: write.inputs,
+                    ...(write.actionApproval === undefined ? {} : { actionApproval: write.actionApproval }),
                     ...(deploymentEnvironment === undefined ? {} : { deploymentEnvironment }),
                     ...(useFundedProvisioning ? { armingCustody: 'hosted', armingIssuer: 'private_provision_broker' } : {}),
                 });

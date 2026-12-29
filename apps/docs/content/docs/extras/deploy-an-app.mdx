@@ -904,6 +904,12 @@ place. If the restore or the query fails, the drill ends as failed and says why.
 Either way it stops the isolated Environment's services after the run and keeps
 the Environment for the next drill.
 
+In 0.3 development builds, **Run a job on a schedule** opens the service
+command editor with **Ask me each time** selected. Choose **Automatic** to approve the saved command, mode,
+service, and place where it runs. Changing just the time keeps that choice.
+Changing the command, mode, service, or place returns it to **Ask me each time**.
+A stricter Action approval setting still applies.
+
 When you manage an Environment, its **Nightly backups** and scheduled service jobs
 appear there for people who can view it. Opening the Workflow itself still
 requires access to the Workflow. A Workflow with personal triggers keeps its

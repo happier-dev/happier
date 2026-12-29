@@ -3,7 +3,9 @@ import * as React from 'react';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import type { JsonValue} from '@happier-dev/protocol/json/strictJsonValue';
+import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { isAgentInitiatedApprovalRequiredByDefault } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { HappierFieldRow } from '@happier-dev/plugin-ui/presentation';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
@@ -111,6 +113,12 @@ export type TriggerKindAvailability = Readonly<Partial<Record<SessionTriggerWhen
 
 export type TriggerWorkflowOption = WorkflowReferenceOption;
 
+type ActionApproval = 'ask' | 'automatic';
+type ScheduledActionOperands = Readonly<{
+    then: Extract<TriggerThenValue, { kind: 'doAction' }>;
+    project: WorkflowRunsOnTargetV1 | null;
+}>;
+
 type TriggerPopoverBaseProps = Readonly<{
     /** Lends this editor's controls to the currently mounted page. */
     currentUiContextCommandScope?: string;
@@ -142,6 +150,11 @@ type TriggerPopoverBaseProps = Readonly<{
      * has none (07 S4) and its write carries no target.
      */
     showThen?: boolean;
+    scheduledActionApproval?: Readonly<{
+        project: WorkflowRunsOnTargetV1 | null;
+        askByDefault?: boolean;
+        saved?: ScheduledActionOperands & Readonly<{ approval: ActionApproval; askOnEdit: boolean }>;
+    }>;
     /** A placement with a fixed zone for recurring schedules shows the same zone it submits. */
     recurringScheduleTimezone?: string;
     /** The title of a new trigger's popover; defaults to "New trigger". */
@@ -267,6 +280,7 @@ type TriggerPopoverWrite<Trigger> = Readonly<{
     target: ReturnType<typeof buildTriggerTarget>;
     inputs: Readonly<Record<string, JsonValue>>;
     observationOnly?: Readonly<{ kind: 'observationOnly' }>;
+    actionApproval?: ActionApproval;
 }>;
 
 export type TriggerPopoverProps = TriggerPopoverBaseProps & (
@@ -548,6 +562,24 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
         }
         : null;
     const target = needsTarget ? buildTriggerTarget(then, triggerScope) : null;
+    const [approvalDraft, setApprovalDraft] = React.useState<'ask' | ScheduledActionOperands>();
+    const scheduledApproval = props.scheduledActionApproval;
+    const actionId = scheduledApproval && !props.manual && needsTarget && when.kind === 'schedule' && then.kind === 'doAction'
+        ? ActionIdSchema.safeParse(then.actionId) : null;
+    const approvalOperands = scheduledApproval && then.kind === 'doAction' && actionId?.success
+        && isAgentInitiatedApprovalRequiredByDefault(actionId.data)
+        ? { then, project: scheduledApproval.project } : null;
+    const matchesOperands = (basis: ScheduledActionOperands) => approvalOperands !== null
+        && sameStrictJsonValue(approvalOperands.then, basis.then) && sameStrictJsonValue(approvalOperands.project, basis.project);
+    const savedApproval = scheduledApproval?.saved;
+    const editedServiceJob = savedApproval?.askOnEdit === true && !matchesOperands(savedApproval);
+    const requiresExactApproval = scheduledApproval?.askByDefault === true || savedApproval?.askOnEdit === true;
+    const defaultApproval = scheduledApproval?.askByDefault || editedServiceJob ? 'ask' : savedApproval?.approval ?? 'automatic';
+    const approval = approvalDraft === undefined ? defaultApproval
+        : approvalDraft === 'ask' || requiresExactApproval && !matchesOperands(approvalDraft) ? 'ask' : 'automatic';
+    // Leave the owner's implicit consent alone unless the person chooses a different mode.
+    const actionApproval = approvalOperands !== null && (scheduledApproval?.askByDefault || editedServiceJob
+        || approval !== (savedApproval?.approval ?? 'automatic')) ? approval : undefined;
     const runDefinition = target?.kind === 'inline' ? target.definition : workflow.definition;
     const approvalHost = React.useMemo(() => ({ definition: runDefinition, triggerSet: props.triggerSet }),
         [runDefinition, props.triggerSet]);
@@ -606,7 +638,10 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
         const value = { when: submittedWhen, then: submittedThen, enabled };
         return run(() => props.creatingSession
             ? props.onSubmit(value, { trigger: submittedInitialTrigger, target, inputs }, context)
-            : props.onSubmit(value, { trigger: submittedTrigger, target, inputs, ...(observationOnly ? { observationOnly } : {}) }, context));
+            : props.onSubmit(value, { trigger: submittedTrigger, target, inputs,
+                ...(observationOnly ? { observationOnly } : {}),
+                ...(actionApproval === undefined ? {} : { actionApproval }),
+            }, context));
     };
     const scheduleUnchanged = when.kind === 'schedule' && savedWhen?.kind === 'schedule'
         && when.expression === savedWhen.expression && when.timezone === savedWhen.timezone && when.everyMs === savedWhen.everyMs
@@ -905,8 +940,14 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                                     ) : null}
                                 </>
                             ) : null}
-                            {/* Outside events name their own approval profile above; every other start is the person's yes for the steps. */}
-                            {props.manual || observationOnly || then.kind === 'sendPrompt'
+                            {approvalOperands !== null ? <SegmentedChoiceItem<ActionApproval>
+                                title={t('inbox.approvals')} testIDPrefix="scheduled-action-approval" value={approval}
+                                onChange={choice => setApprovalDraft(choice === 'ask' ? 'ask' : approvalOperands)}
+                                options={[
+                                    { id: 'ask', label: t('settingsApiTokens.grant.deployApproval.ask') },
+                                    { id: 'automatic', label: t('settingsApiTokens.grant.deployApproval.automatic') },
+                                ]} />
+                                : props.manual || observationOnly || then.kind === 'sendPrompt'
                                 || when.kind === 'pluginEvent' || when.kind === 'prComment' || when.kind === 'ciFailed' ? null
                                 : <Item testID={`${props.testID}-steps-dont-ask`} mode="info" title={t('workflows.triggers.popover.stepsDontAsk')}
                                     titleLines={0} showChevron={false} />}
