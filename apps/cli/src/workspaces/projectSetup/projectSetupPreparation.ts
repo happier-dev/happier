@@ -339,7 +339,7 @@ async function reviewProjectEffect(input: ProjectSetupReviewInput,
             ? [{ file: selectedToolchain.file, content: selectedToolchain.content }] : [];
         const files = new Map<string, string>();
         const normalizeFile = (file: string) => relative(root, resolve(root, file.replaceAll('\\', '/'))).replaceAll('\\', '/');
-        function admittedInputFile(file: string): LiteralCommandFileFactV1 {
+        function admittedInputFile(file: string): Readonly<{ file: string; digest: string }> {
             const normalized = normalizeFile(file);
             return { file: normalized, digest: files.get(normalized)! };
         }
