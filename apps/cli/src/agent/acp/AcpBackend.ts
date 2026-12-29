@@ -3340,8 +3340,7 @@ export class AcpBackend implements CatalogAcpBackend {
     options: AcpPromptOptions = {},
   ): Promise<AcpPromptSubmissionResult> {
     if (this.sessionCancellation) {
-      // Journal-backed sessions retain their own close and reopen admission boundary.
-      if (!this.providerTurns) await this.sessionCancellation;
+      await this.sessionCancellation;
     } else if (
       this.rawPromptRequest !== null
       && this.isCurrentTurnGenerationClosed()

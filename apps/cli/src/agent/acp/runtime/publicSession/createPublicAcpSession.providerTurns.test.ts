@@ -784,6 +784,31 @@ it.each(['hold', 'reject'] as const)('keeps the public runtime usable after a na
   });
 }, 10_000);
 
+it('delivers the next input after stopping a prompt that must reload its native session', async () => {
+  await withPublicContinuation(async ({ runtime, events }) => {
+    await runtime.send({ inputIds: ['held-input'], input: { text: 'HOLD_TURN' },
+      delivery: { kind: 'newTurn', turnId: 'held' } });
+    await expect.poll(() => events.some(event => event.kind === 'input-accepted' && event.inputIds.includes('held-input'))).toBe(true);
+    await runtime.requestExtension('test/hold-load', {});
+    const stopping = runtime.cancel({ turnId: 'held', reason: 'user' });
+    let successor: ReturnType<typeof runtime.send> | undefined;
+    try {
+      await expect.poll(() => events.some(event => event.kind === 'turn-cancelled' && event.turnId === 'held')).toBe(true);
+      await expect.poll(() => runtime.requestExtension('test/status', {})).toMatchObject({ loads: 1 });
+      successor = runtime.send({ inputIds: ['waiting-input'], input: { text: 'Successor.' },
+        delivery: { kind: 'newTurn', turnId: 'successor' } });
+      await runtime.requestExtension('test/status', {});
+    } finally {
+      await runtime.requestExtension('test/release-load', {});
+      await stopping;
+    }
+    await expect(successor).resolves.toEqual({ status: 'admitted' });
+    await expect.poll(() => events.find(event => 'inputIds' in event && event.inputIds.includes('waiting-input')))
+      .toMatchObject({ kind: 'input-accepted', delivery: { kind: 'newTurn', turnId: 'successor' } });
+    await expect.poll(() => events.some(event => event.kind === 'turn-complete' && event.turnId === 'successor')).toBe(true);
+  });
+});
+
 it('retires the public runtime when native cancellation recovery fails', async () => {
   await withPublicContinuation(async ({ runtime, host, events }) => {
     expect(host.beginContinuation({ id: 'task', turnId: '1' })).not.toBeNull();
