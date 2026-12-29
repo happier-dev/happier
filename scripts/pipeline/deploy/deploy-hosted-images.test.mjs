@@ -15,8 +15,12 @@ async function scenario(t, { sourceType = 'docker', failure = '', images, app = 
   let slowReads = 0;
   const requested = new Map();
   const configured = (id) => parseEnv(envs[id] ?? env);
-  const replicasOf = (id) => id === 'worker-id' ? (rollout.secondWorkerFor > observations ? 2 : 1) : Object.keys(envs).length ? 1 : 2;
+  const replicasOf = (id) => id === 'worker-id' ? (rollout.secondWorkerFor > observations ? 2 : 1)
+    : id === 'api-two' && rollout.secondApiFor > observations ? 2 : Object.keys(envs).length ? 1 : 2;
   const asList = (values) => Object.entries(values).map(([name, value]) => `${name}=${value}`);
+  // The settings a deployment asked for, with the socket paths the service or its replica had before.
+  const runs = (id, part) => ({ ...requested.get(id), ...(id === rollout.oldSockets?.id && (part === 'task' ? rollout.oldSockets.task : rollout.oldSockets.serviceFor > observations)
+    ? { HAPPIER_AUTOMATION_WORKER_API_SOCKETS: '/run/old/api.sock' } : {}) });
   // Swarm runs what the last applied deployment asked for; a held update leaves the old service in place.
   const applied = (id) => deployed.has(id) && !(rollout.heldFor > observations);
   const server = http.createServer(async (req, res) => {
@@ -40,11 +44,11 @@ async function scenario(t, { sourceType = 'docker', failure = '', images, app = 
       else if (rollout.missingService && (!deployed.has(id) || rollout.slowCreate && slowReads++ === 0) && !/-(task|container)$/.test(id)) res.end();
       else if (id?.endsWith('-container')) res.end(JSON.stringify({ Config: { Image: image }, State: { Running: true, Health: rollout.noHealth || rollout.noServiceHealthcheck ? undefined : { Status: rollout.unhealthy && id.endsWith('-2-container') ? 'unhealthy' : rollout.starting && observations === 1 ? 'starting' : 'healthy' } } }));
       else if (id?.endsWith('-task')) res.end(JSON.stringify({ Spec: { ContainerSpec: { Image: rollout.mixed && id.endsWith('-2-task') ? 'ghcr.io/happier-dev/relay-server:old' : image,
-        Env: asList(applied(id.replace(/-[12]-task$/, '')) && !((rollout.staleTask || rollout.settling && observations === 1) && id.endsWith('-2-task')) ? requested.get(id.replace(/-[12]-task$/, '')) : configured(id.replace(/-[12]-task$/, ''))) } }, Status: { State: 'running', ContainerStatus: { ContainerID: id.replace('-task', '-container') } } }));
+        Env: asList(applied(id.replace(/-[12]-task$/, '')) && !((rollout.staleTask || rollout.settling && observations === 1) && id.endsWith('-2-task')) ? runs(id.replace(/-[12]-task$/, ''), 'task') : configured(id.replace(/-[12]-task$/, ''))) } }, Status: { State: 'running', ContainerStatus: { ContainerID: id.replace('-task', '-container') } } }));
       else {
         if (deployed.has(id)) observations++;
         const deployedImage = rollout.sameImage || applied(id) && (!rollout.pending || observations > 1) ? image : 'ghcr.io/happier-dev/relay-server:previous';
-        res.end(JSON.stringify({ Version: { Index: applied(id) && !rollout.unchanged ? 2 : 1 }, Spec: { TaskTemplate: { ContainerSpec: { Image: deployedImage, Env: asList(applied(id) ? requested.get(id) : configured(id)), ...(rollout.noServiceHealthcheck ? {} : { Healthcheck: { Interval: 1000000 } }) } }, ...(rollout.noServiceHealthcheck ? { UpdateConfig: { Monitor: 1000000 } } : {}), Mode: { Replicated: { Replicas: rollout.scaledZero ? 0 : replicasOf(id) } } }, UpdateStatus: rollout.settling && observations === 1 ? undefined : { State: deployed.has(id) && rollout.rollback ? 'rollback_completed' : observations === 1 && rollout.pending ? 'updating' : 'completed' } }));
+        res.end(JSON.stringify({ Version: { Index: applied(id) && !rollout.unchanged ? 2 : 1 }, Spec: { TaskTemplate: { ContainerSpec: { Image: deployedImage, Env: asList(applied(id) ? runs(id, 'service') : configured(id)), ...(rollout.noServiceHealthcheck ? {} : { Healthcheck: { Interval: 1000000 } }) } }, ...(rollout.noServiceHealthcheck ? { UpdateConfig: { Monitor: 1000000 } } : {}), Mode: { Replicated: { Replicas: rollout.scaledZero ? 0 : replicasOf(id) } } }, UpdateStatus: rollout.settling && observations === 1 ? undefined : { State: deployed.has(id) && rollout.rollback ? 'rollback_completed' : observations === 1 && rollout.pending ? 'updating' : 'completed' } }));
       }
     } else if (url.pathname.endsWith('docker.getServiceContainersByAppName')) {
       const id = url.searchParams.get('appName');
@@ -290,6 +294,7 @@ test('a second worker that still runs keeps the rollout pending', async (t) => {
 });
 
 const socket = (paths) => `HAPPIER_AUTOMATION_WORKER_API_SOCKETS=${paths}`;
+const splitEnvs = { 'api-id': socket('/run/one/api.sock'), 'api-two': socket('/run/two/api.sock'), 'worker-id': socket('/run/one/api.sock,/run/two/api.sock') };
 const twoApis = { DOKPLOY_API_APPLICATION_ID: 'api-id, api-two' };
 
 test('two API applications are rolled out one after the other, before the worker', async (t) => {
@@ -317,6 +322,38 @@ test('two API applications without their own socket paths are refused before any
     assert.equal(code, 1, JSON.stringify(envs));
     assert.match(output, /own absolute HAPPIER_AUTOMATION_WORKER_API_SOCKETS path/);
     assert.ok(calls.every((call) => call.body === null));
+  }
+});
+
+test('a split API with a second replica stays pending until one is left', async (t) => {
+  const result = await scenario(t, { envs: splitEnvs, overrides: twoApis, app: { replicas: 1 }, rollout: { secondApiFor: 4 } });
+  assert.equal(result.code, 0, result.output);
+  assert.match(result.output, /pending: api 2/);
+});
+
+test('split applications are confirmed only on their own socket paths', async (t) => {
+  for (const [id, name] of [['api-two', 'api 2'], ['worker-id', 'worker']]) {
+    const late = await scenario(t, { envs: splitEnvs, overrides: twoApis, rollout: { oldSockets: { id, serviceFor: 5 } } });
+    assert.equal(late.code, 0, late.output);
+    assert.match(late.output, new RegExp(`pending: ${name}`));
+    const stale = await scenario(t, { envs: splitEnvs, overrides: twoApis, rollout: { oldSockets: { id, task: true } } });
+    assert.equal(stale.code, 1, stale.output);
+    assert.match(stale.output, new RegExp(`replica settings mismatch: ${name}`));
+  }
+});
+
+test('one application cannot serve two roles', async (t) => {
+  const image = 'ghcr.io/happier-dev/relay-server:0.2.0-preview-abc';
+  const app = { replicas: 1, updateConfigSwarm: stopFirst, rollbackConfigSwarm: stopFirst };
+  for (const [images, overrides] of [
+    [{ api: image, worker: image }, { DOKPLOY_WORKER_APPLICATION_ID: 'api-id' }],
+    [{ api: image, worker: image }, { DOKPLOY_API_APPLICATION_ID: 'api-id,worker-id' }],
+    [{ api: image, ui: 'ghcr.io/happier-dev/webapp:0.2.0-preview-abc' }, { DOKPLOY_UI_APPLICATION_ID: 'api-id' }],
+  ]) {
+    const { calls, code, output } = await scenario(t, { app, images, overrides });
+    assert.equal(code, 1, output);
+    assert.match(output, /application of its own/);
+    assert.deepEqual(calls, []);
   }
 });
 

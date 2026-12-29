@@ -78,8 +78,8 @@ try {
         if (!Array.isArray(tasks)) throw new Error(`Invalid Dokploy rollout task response: ${target.name}`);
         const running = tasks.filter(task => task.state === 'running');
         const replicas = service.Spec.Mode?.Replicated?.Replicas;
-        // An old second worker still runs the timers, however healthy it is.
-        if (running.length === replicas && (target.service !== 'worker' || replicas === 1)) {
+        // A second worker still runs the timers, a second replica of a split API shares its socket path, however healthy they are.
+        if (running.length === replicas && (!target.single || replicas === 1)) {
           let ready = true;
           for (const task of running) {
             const current = await inspect(task.containerId, target.serverId);
@@ -130,10 +130,12 @@ try {
     // The API can be several applications, comma-separated: a Swarm replica can't have a socket path of its own.
     const ids = String(process.env[`DOKPLOY_${service.toUpperCase()}_APPLICATION_ID`] ?? '').split(',').map((id) => id.trim()).filter(Boolean);
     if (!ids.length) throw new Error(`Missing Dokploy application ID for ${service}`);
-    if (new Set(ids).size !== ids.length || (service !== 'api' && ids.length > 1)) throw new Error(`Invalid Dokploy application IDs for ${service}`);
-    return ids.map((applicationId, index) => ({ service, name: index ? `${service} ${index + 1}` : service, applicationId, dockerImage }));
+    if (service !== 'api' && ids.length > 1) throw new Error(`Invalid Dokploy application IDs for ${service}`);
+    return ids.map((applicationId, index) => ({ service, name: index ? `${service} ${index + 1}` : service, applicationId, dockerImage,
+      single: service === 'worker' || ids.length > 1 }));
   });
   if (!targets.length) throw new Error('No hosted images selected');
+  if (new Set(targets.map(({ applicationId }) => applicationId)).size !== targets.length) throw new Error('Each hosted service needs a Dokploy application of its own');
   // JSON key order is caller-controlled during manual redeploys and rollbacks.
   targets.sort((left, right) => Number(right.service === 'api') - Number(left.service === 'api'));
   // Verify the operator switched every selected app before changing any image.
@@ -155,7 +157,7 @@ try {
       if (!(interval > 0)) throw new Error(`Dokploy rollout requires a configured health interval or update monitor: ${target.service}`);
       // The worker owns the timers. Dokploy applies its own mode and update order, start-first by default.
       const configured = app.modeSwarm ? app.modeSwarm.Replicated?.Replicas : app.replicas;
-      if (targets.filter(({ service }) => service === target.service).length > 1 && configured !== 1) {
+      if (target.service === 'api' && target.single && configured !== 1) {
         throw new Error('Several API applications need one replica each');
       }
       if (target.service === 'worker' && (configured !== 1
@@ -182,7 +184,8 @@ try {
   }
   const apis = targets.filter(({ service }) => service === 'api');
   if (apis.length > 1) {
-    const sockets = ({ env }) => String(parseEnv(env).HAPPIER_AUTOMATION_WORKER_API_SOCKETS ?? '').split(',').map((path) => path.trim()).filter(Boolean);
+    const socketsOf = ({ env }) => String(parseEnv(env).HAPPIER_AUTOMATION_WORKER_API_SOCKETS ?? '');
+    const sockets = (target) => socketsOf(target).split(',').map((path) => path.trim()).filter(Boolean);
     const own = apis.map(sockets);
     const paths = own.flat();
     const worker = targets.find(({ service }) => service === 'worker');
@@ -190,6 +193,8 @@ try {
       || (worker && [...sockets(worker)].sort().join() !== [...paths].sort().join())) {
       throw new Error('Each API application needs its own absolute HAPPIER_AUTOMATION_WORKER_API_SOCKETS path, and the worker needs all of them');
     }
+    // The operator's own paths decide the routing, so the rollout must show them running too.
+    for (const target of worker ? [...apis, worker] : apis) target.options = { ...target.options, HAPPIER_AUTOMATION_WORKER_API_SOCKETS: socketsOf(target) };
   }
   for (const target of targets) {
     const { service, name, applicationId, dockerImage, env } = target;

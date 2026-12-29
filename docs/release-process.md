@@ -1416,7 +1416,9 @@ requested image and Happier's own settings. The worker must have one replica and
 `DOKPLOY_<ENVIRONMENT>_API_APPLICATION_ID` can name several applications, separated by
 commas, for [API replicas on one host](../apps/docs/content/docs/self-hosting/scaling.mdx):
 each has one replica and its own `HAPPIER_AUTOMATION_WORKER_API_SOCKETS` path, the
-worker has all of them. They are updated in the listed order, the worker last.
+worker has all of them. They are updated in the listed order, the worker last, and
+confirmed only with one replica running on its own paths. No two services can share an
+application.
 The first deployment of an application may create its Swarm service: Dokploy's own
 replica and health check settings then stand in for the missing service. The hosted
 alpha server runs with the community catalogue on and Account creation off, and the
