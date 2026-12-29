@@ -935,7 +935,7 @@ async function applyReadCursorOperationInTx(
     const { session, tracked } = admission;
     const visibleSessionSeq = resolveVisibleSessionSeq(session);
     let { current } = admission;
-    const seeded = current === null && params.explicitActorAction === true && (operation.kind !== "advance" || operation.startTracking);
+    const seeded = current === null && params.explicitActorAction === true && (operation.kind !== "advance" || operation.startTracking === true);
     if (seeded) {
         const lastViewedSessionSeq = operation.kind === "advance"
             ? resolveSessionReadCursorOperation({ sessionSeq: visibleSessionSeq, currentLastViewedSessionSeq: 0, operation }).nextLastViewedSessionSeq ?? 0
