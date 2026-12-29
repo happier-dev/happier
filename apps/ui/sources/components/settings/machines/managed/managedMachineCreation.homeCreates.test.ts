@@ -53,7 +53,7 @@ async function encryptedPairing(funded = false) {
     const { projection } = await makeSignedAccountResourceRecipient({ homeId, accountId: 'person', recoverySecret: secret,
         incumbentSigningSeed: secret, pqSigningSeed: deriveAccountSigningSeedV2(secret) });
     const currentness = { ...ordinaryCurrentness, ...projection };
-    const sealed = await sealManagedPresetForFixtureAccount({ homeId, accountId: 'person', encryption, provesAccount: funded, preset: {
+    const sealed = await sealManagedPresetForFixtureAccount({ homeId, accountId: 'person', encryption, ...(funded ? { provesAccount: true } : {}), preset: {
         presetId: preset.id, content: funded ? { v: 1, name: 'Box', funding: { kind: 'home', size: 'small' } } : presetContent.content.v,
         randomBytes: nacl.randomBytes,
         recipientCensus: [createManagedPresetRecipientCensusFixture({

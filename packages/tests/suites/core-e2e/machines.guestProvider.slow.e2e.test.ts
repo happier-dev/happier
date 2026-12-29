@@ -172,9 +172,10 @@ async function exerciseGuestProvider(mode: 'plain' | 'encrypted', exerciseSwitch
         initialInput: { text: prompt } },
     });
     if (!action.ok) throw new Error(`Manual Z.AI start refused: ${action.errorCode}`);
-    if (action.result.type !== 'success') throw new Error(`Manual Z.AI start returned ${action.result.type}`);
-    const { sessionId } = action.result;
-    expect(action.result.initialInput.status).toMatch(/^(accepted|alreadyAccepted)$/);
+    const started = SessionSpawnNewActionResultV1Schema.parse(action.result);
+    if (started.type !== 'success') throw new Error(`Manual Z.AI start returned ${started.type}`);
+    const { sessionId } = started;
+    expect(started.initialInput?.status).toMatch(/^(accepted|alreadyAccepted)$/);
     const invocation = await waitForFakeClaudeInvocation(vendor.logPath,
       candidate => candidate.mode === 'sdk' && candidate.argv.includes(glm.ref.modelId));
     if (!invocation.invocationId) throw new Error('Missing Claude invocation for GLM-4.7');

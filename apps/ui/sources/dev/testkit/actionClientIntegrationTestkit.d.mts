@@ -396,7 +396,7 @@ export function submitUiSessionSpawnNew(params: Readonly<{
     input: import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2').SessionSpawnNewInputV2;
     machineHomeDir: string;
     userAttemptId: string;
-}>): Promise<unknown>;
+}>): Promise<ActionExecuteResult>;
 
 export function createAccountOutputFixture(params: Readonly<{
     serverId: string; homeId: string; baseUrl: string; ownerToken: string; ownerAccountId: string;
