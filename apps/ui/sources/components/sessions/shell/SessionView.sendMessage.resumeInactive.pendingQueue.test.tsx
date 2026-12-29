@@ -2083,6 +2083,54 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         }
     });
 
+    it('hands quick Run replies to Home in the order they left the composer', async () => {
+        const { SessionParticipantComposer } = await import('@/components/sessions/participants/composer/SessionParticipantComposer');
+        updateSession({ active: true, activeAt: Date.now(), presence: 'online', agentStateVersion: 1 });
+        setMachineOnline(true);
+        const firstReply = deferred<void>();
+        const accepted: string[] = [];
+        homeSendResult = async localId => {
+            const message = homeSends.find(send => send.localId === localId)?.input.message;
+            if (message === 'First Run reply') await firstReply.promise;
+            if (message) accepted.push(message);
+            return { status: 'accepted', localId };
+        };
+        mountedAgentInput = (await import('@/components/sessions/agentInput/AgentInput')).AgentInput;
+        const recipient = { kind: 'execution_run', runId: 'run-test' } as const;
+        const screen = await renderScreen(
+            <DestinationInstanceHost tabId="queue-run" ref={{ kind: 'session', params: {
+                id: 's1', serverId: runtime.serverId,
+            } }} pathname="/session/s1" focused visible navigation={{
+                push: routerPushSpy, pushRetainingCurrent: routerPushSpy, replace: vi.fn(), back: vi.fn(),
+            }}>
+                <SessionParticipantComposer sessionId="s1" serverId={runtime.serverId} canSendMessages
+                    recipient={recipient} requestsOfRunId={recipient.runId} />
+            </DestinationInstanceHost>, { wrapper: runtime.Wrapper },
+        );
+        try {
+            await changeText(screen, 'First Run reply');
+            await screen.pressByTestIdAsync('session-composer-send');
+            const first = await expectHomeSend({ message: 'First Run reply', recipient });
+
+            await changeText(screen, 'Second Run reply');
+            await screen.pressByTestIdAsync('session-composer-send');
+            expect(readComposerText(findAgentInput(screen))).toBe('');
+            await flushHookEffects({ cycles: 8, frames: 1 });
+            expect(accepted).toEqual([]);
+
+            await act(async () => { firstReply.resolve(); });
+            const second = await expectHomeSend({ message: 'Second Run reply', recipient });
+            await vi.waitFor(() => expect(accepted).toEqual(['First Run reply', 'Second Run reply']));
+            expect(homeSends.map(send => send.localId)).toEqual([first, second]);
+            expect(second).not.toBe(first);
+            expect(readComposerText(findAgentInput(screen))).toBe('');
+        } finally {
+            firstReply.resolve();
+            mountedAgentInput = undefined;
+            await screen.unmount();
+        }
+    });
+
     it('continues ordered Sends once Home shows the queued text even while the Send reply is outstanding', async () => {
         updateSession({ active: true, activeAt: Date.now(), presence: 'online', agentStateVersion: 1 });
         const firstReply = deferred<void>();

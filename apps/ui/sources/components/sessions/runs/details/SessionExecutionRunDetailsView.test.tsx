@@ -30,7 +30,7 @@ import { RawRecordSchema, type NormalizedMessage } from '@happier-dev/session-co
 import type { Message } from '@happier-dev/session-core/messages';
 
 import { createDeferred, createPendingMessageFixture, createSessionFixture, flattenTestStyle,
-    renderScreen, standardCleanup } from '@/dev/testkit';
+    flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createSessionMessagesFixture, createToolCallMessageFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { serveActionHomes, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -200,6 +200,7 @@ const sentMessages: unknown[] = [];
 let pendingActionApproval: Readonly<{ artifactId: string; read: ReturnType<typeof createDeferred<Response>> }> | undefined;
 let sendReply: (input: ReturnType<typeof ExecutionRunSendRequestSchema.parse>) => Promise<unknown>;
 let loseRunSendReply: boolean;
+let loseNextSessionSendReply: boolean;
 let waitReply: (() => Promise<unknown>) | undefined;
 let pendingVersion = 1;
 /** Holds the App's next read of the Run's queue: Home has answered, the answer is still on its way. */
@@ -405,6 +406,7 @@ beforeEach(async ({ task }) => {
     resumeReply = async () => ({ ok: true });
     sendReply = async () => ({ ok: true });
     loseRunSendReply = false;
+    loseNextSessionSendReply = false;
     waitReply = undefined;
     boundary.call.mockReset();
     boundary.requests.length = 0;
@@ -550,6 +552,10 @@ beforeEach(async ({ task }) => {
             const response = await accountActions.handle(request.url, { method: request.method,
                 ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}) });
             if (response && loseRunSendReply && request.path === '/v1/actions/execution.run.send') {
+                return new Response('', { status: 502 });
+            }
+            if (response && loseNextSessionSendReply && request.path === '/v1/actions/session.message.send') {
+                loseNextSessionSendReply = false;
                 return new Response('', { status: 502 });
             }
             if (response && pendingActionApproval && request.path === '/v1/actions/execution.run.send') {
@@ -2906,7 +2912,8 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         await vi.waitFor(() => expect(waiting()).toEqual([]));
     });
 
-    it('queues two new messages for a kept Run in order while the first Send reply is in flight', async () => {
+    it.each(['accepted', 'refused', 'lost reply'] as const)('queues two new messages for a kept Run in order while the first Send reply is in flight (%s)', async firstOutcome => {
+        recyclerBoundary.measured = true;
         const { createLightSqliteHarness } = await import('../../../../../../server/sources/testkit/lightSqliteHarness');
         const { db } = await import('../../../../../../server/sources/storage/db');
         const { getOrCreateServerIdentityId } = await import('../../../../../../server/sources/app/serverIdentity/serverIdentity');
@@ -2936,13 +2943,19 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
             if (typeof sessionId !== 'string' || !localId || !message || recipient?.kind !== 'execution_run' || !requestedAction) {
                 throw new Error('Expected an exact Run input from the App');
             }
+            const isFirst = message === 'Check the links';
+            if (isFirst && firstOutcome !== 'accepted') {
+                await firstReply.promise;
+                loseNextSessionSendReply = firstOutcome === 'lost reply';
+                return { status: 'rejected', code: 'session_input_target_unavailable' };
+            }
             const result = await enqueuePendingMessageByAuthenticatedMachine({
                 accountId: 'account-1', sourceMachineId: 'm1', targetMachineId: 'm1', sessionId,
                 targetExecutionRunId: recipient.runId, localId, requestedAction,
                 content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: message }, meta: messageMeta ?? {} } },
             });
             receipts.push(result);
-            if (receipts.length === 1) await firstReply.promise;
+            if (isFirst) await firstReply.promise;
             return result;
         };
 
@@ -2956,25 +2969,47 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         };
         await selectRunDelivery('steer_now');
         await typeAndSend('Check the links');
-        await vi.waitFor(() => expect(receipts).toEqual([{ status: 'accepted', localId: expect.any(String) }]));
-        await vi.waitFor(() => expect(readComposerText(screen.findByType(AgentInput))).toBe(''));
+        expect(readComposerText(screen.findByType(AgentInput))).toBe('');
+        await vi.waitFor(() => expect(sentMessages).toHaveLength(1));
+        const firstId = (sentMessages[0] as { localId: string }).localId;
+        if (firstOutcome === 'accepted') {
+            await vi.waitFor(() => expect(receipts).toEqual([{ status: 'accepted', localId: firstId }]));
+        }
 
         runState = liveRun({ intent: 'agent', turnInFlight: false });
         await act(async () => notifyExecutionRunActivity({ sessionId: 's1', serverId }, { runId: 'run_1' }));
         await vi.waitFor(() => expect(info().run.turnInFlight).toBe(false));
         await selectRunDelivery('enqueue');
         await typeAndSend('Update the index');
-        await vi.waitFor(() => expect(receipts).toHaveLength(2));
+        expect(readComposerText(screen.findByType(AgentInput))).toBe('');
+        const pending = screen.findAllByType(PendingMessagesTranscriptBlock).flatMap(
+            node => node.props.pendingMessages as React.ComponentProps<typeof PendingMessagesTranscriptBlock>['pendingMessages'],
+        );
+        const second = pending.find(message => message.text === 'Update the index')!;
+        expect(second).toMatchObject({ localId: expect.any(String), source: 'local_outbound', deliveryStatus: 'queued' });
+        expect(screen.findByTestId(`pendingMessages.row:${second.id}`)).not.toBeNull();
+        await flushHookEffects({ cycles: 8, turns: 4 });
+        expect(sentMessages).toHaveLength(1);
+
         await act(async () => firstReply.resolve());
-        expect(receipts[1]).toEqual({ status: 'accepted', localId: expect.any(String) });
+        const firstMessage = { localId: firstId, message: 'Check the links', requestedAction: { v: 1, kind: 'steer_now' } };
+        const secondMessage = { localId: second.localId, message: 'Update the index', requestedAction: { v: 1, kind: 'enqueue' } };
+        await vi.waitFor(() => expect(sentMessages).toEqual([
+            expect.objectContaining(firstMessage), expect.objectContaining(secondMessage),
+        ]));
+        expect(second.localId).not.toBe(firstId);
+        const acceptedMessages = firstOutcome === 'accepted' ? [firstMessage, secondMessage] : [secondMessage];
+        await vi.waitFor(() => expect(receipts).toEqual(
+            acceptedMessages.map(({ localId }) => ({ status: 'accepted', localId })),
+        ));
         const rows = await db.sessionPendingMessage.findMany({ where: { sessionId: 's1' }, orderBy: { position: 'asc' } });
-        expect(rows).toEqual([
-            expect.objectContaining({ targetExecutionRunId: 'run_1', requestedAction: { v: 1, kind: 'steer_now' },
-                content: { t: 'plain', v: expect.objectContaining({ content: { type: 'text', text: 'Check the links' } }) } }),
-            expect.objectContaining({ targetExecutionRunId: 'run_1', requestedAction: { v: 1, kind: 'enqueue' },
-                content: { t: 'plain', v: expect.objectContaining({ content: { type: 'text', text: 'Update the index' } }) } }),
-        ]);
-        expect(Modal.alert).not.toHaveBeenCalled();
+        expect(rows).toEqual(acceptedMessages.map(({ localId, requestedAction, message }) => expect.objectContaining({
+            localId, targetExecutionRunId: 'run_1', requestedAction,
+            content: { t: 'plain', v: expect.objectContaining({ content: { type: 'text', text: message } }) },
+        })));
+        await vi.waitFor(() => expect(readComposerText(screen.findByType(AgentInput)))
+            .toBe(firstOutcome === 'accepted' ? '' : 'Check the links'));
+        if (firstOutcome === 'accepted') expect(Modal.alert).not.toHaveBeenCalled();
     });
 
     it('keeps a "Steer now" message in view when the Run cannot take it', async () => {

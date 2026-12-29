@@ -342,6 +342,10 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         isCurrent: isParticipantComposerCurrent,
         onDocumentChange: () => notifyComposerPresentationTargetChanged(composerRef),
     });
+    const lastHeldRunReply = React.useRef<Readonly<{
+        owner: typeof participantComposerDocumentOwner;
+        settled: Promise<void>;
+    }> | null>(null);
     const detachedRunComposer = props.sessionId === null && props.requestsOfRunId !== undefined && props.submitPreparedMessage !== undefined;
     const runRecipientId = detachedRunComposer ? props.requestsOfRunId : runDraftAddress?.kind === 'run' ? runDraftAddress.runId : undefined;
     const [commandRefusal, setCommandRefusal] = React.useState<{
@@ -820,6 +824,8 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
             lifetime: composerAccountLifetime, sessionId: props.sessionId, localId: submissionLocalId,
             ...(props.recipient?.kind === 'execution_run' ? { recipient: { kind: 'execution_run', runId: props.recipient.runId } } : {}),
         } : null;
+        let priorRunReply: Promise<void> | undefined;
+        let finishRunReply: (() => void) | undefined;
         let submissionFailure: Readonly<{ errorCode?: string }> | null = null;
         fireAndForget(submitComposerSnapshot({
             snapshot,
@@ -850,6 +856,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                             }
                         }
                         handoff.accept();
+                        finishRunReply?.();
                         transferDraftManager.removeSubmittedDrafts(submittedTransferDrafts);
                         return readParticipantDocument();
                     };
@@ -890,6 +897,12 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                     };
 
                     try {
+                        if (priorRunReply) {
+                            await priorRunReply;
+                            if (participantComposerPresentation.scopeSignal.aborted || composerAccountLifetime?.isCurrent() === false) {
+                                return { status: 'rejected' };
+                            }
+                        }
                         // Marked pictures send their numbered comments after the person's words (one projection owner).
                         const outboundText = submittedTransferDrafts.length > 0 ? appendPictureStepNotes(text, submittedTransferDrafts) : text;
                         let transferMetaOverrides: Record<string, unknown> | undefined;
@@ -1044,7 +1057,21 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                 hold: () => {
                     // The submitted message keeps its id while the box takes a new draft.
                     releaseDraftIdentity();
-                    participantComposerDocumentOwner.holdSubmitted(submittedCurrentness, submissionLocalId);
+                    const held = participantComposerDocumentOwner.holdSubmitted(submittedCurrentness, submissionLocalId);
+                    if (held && runDraft) {
+                        // A second reply leaves the box immediately, then waits for the previous reply's Home handoff.
+                        const previous = lastHeldRunReply.current;
+                        priorRunReply = previous?.owner === participantComposerDocumentOwner ? previous.settled : undefined;
+                        const settled = new Promise<void>(resolve => { finishRunReply = resolve; });
+                        const reply = {
+                            owner: participantComposerDocumentOwner,
+                            settled: priorRunReply ? priorRunReply.then(() => settled) : settled,
+                        };
+                        lastHeldRunReply.current = reply;
+                        void reply.settled.then(() => {
+                            if (lastHeldRunReply.current === reply) lastHeldRunReply.current = null;
+                        });
+                    }
                     if (detachedRunComposer && props.executionRunRequestedAction) {
                         props.onExecutionRunRequestedActionSent?.(props.executionRunRequestedAction);
                     }
@@ -1080,7 +1107,10 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
             ) {
                 Modal.alert(t('common.error'), t('common.unavailable'));
             }
-        }).finally(releaseAttachmentDrafts), { tag: 'SessionParticipantComposer.sendMessage' });
+        }).finally(() => {
+            finishRunReply?.();
+            releaseAttachmentDrafts?.();
+        }), { tag: 'SessionParticipantComposer.sendMessage' });
     }, [
         props.browserContextState,
         props.canSendMessages,
