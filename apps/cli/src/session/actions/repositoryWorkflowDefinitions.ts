@@ -145,7 +145,12 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
     async update(input: WorkflowRepositoryDefinitionUpdateRequestV1) {
       const identity = repositoryIdentity(input.workflow);
       const current = 'definition' in input && (input.title === undefined || input.description === undefined)
-        ? await read(input.workflow) : undefined;
+        ? await read(input.workflow).catch((error: unknown) => {
+          if (readActionErrorCodeV1(error) === 'ENOENT') {
+            return refuse('currentness_conflict', { errorCode: 'expected_file_missing' });
+          }
+          throw error;
+        }) : undefined;
       const currentDetails = current === undefined ? undefined : 'document' in current ? current.document : current.failure;
       const parsed = 'yaml' in input ? await parseWorkflowDocumentYamlIngressV1(input.yaml, params.ingress)
         : parseWorkflowDocumentIngressV1({ kind: 'happier.workflow', version: 1,

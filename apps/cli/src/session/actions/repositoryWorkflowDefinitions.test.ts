@@ -218,6 +218,21 @@ describe('repository Workflow save', () => {
       .rejects.toMatchObject({ code: 'currentness_conflict', details: { errorCode: 'expected_file_missing' } });
   });
 
+  it('returns a save conflict when a descriptionless Workflow is deleted after opening', async () => {
+    const { action, rootPath } = await fixture();
+    const execute = action('author', person);
+    const opened = WorkflowRepositoryDefinitionGetResultV1Schema.parse(await execute({
+      actionId: 'workflow.definition.get', input: { workflow }, context: person,
+    }));
+    expect(opened.document.description).toBeUndefined();
+    await rm(join(rootPath, path));
+
+    await expect(execute({ actionId: 'workflow.definition.update', context: person,
+      input: { workflow, expectedHash: opened.digest, definition: opened.document.definition } }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'currentness_conflict', details: { errorCode: 'expected_file_missing' } });
+    await expect(stat(join(rootPath, path))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('reads repository workflow files concurrently during list while preserving order and per-file refusal', async () => {
     const { rootPath } = await fixture();
     const names = Array.from({ length: 12 }, (_, idx) => `wf-${String(idx).padStart(2, '0')}.yaml`);
