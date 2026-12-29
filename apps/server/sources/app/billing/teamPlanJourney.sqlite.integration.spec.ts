@@ -2489,6 +2489,10 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
             const { billingActions } = await readSeats(teamId, owner);
             expect(billingActions).toMatchObject({ cancellationScheduled: true, cancellationAvailable: false, periodEndsAt: expect.any(String) });
             polar.state.teamListDown = true;
+            expect((await readSeats(teamId, owner)).billingActions).toEqual({
+                ...billingActions, cancellationAvailable: true,
+            });
+            polar.state.teamListDown = false;
             expect((await readSeats(teamId, owner)).billingActions).toEqual(billingActions);
         });
 
