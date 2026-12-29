@@ -81,7 +81,8 @@ replacement. Redis wakes prompt the worker to read durable due work. An API
 holds pending wake kinds during disconnects and retries rejected publishes on
 a ready connection using the Redis client's backoff. During a graceful stop, the
 API keeps publishing while HTTP requests finish and flushes pending wakes if
-Redis is ready. The worker scans on startup and after its own subscription recovers.
+Redis is ready. The worker scans on startup, also while Redis is away, and after its own
+subscription recovers. A starting API asks the workers once to look for waiting work.
 Keep optional Home Iroh and Home search disabled for the initial full Cloud
 deployment.
 

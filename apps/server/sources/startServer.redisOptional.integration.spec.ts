@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
     createStartServerDbMocks,
@@ -7,7 +8,11 @@ import { createStartServerHarness } from "@/testkit/startServerHarness";
 
 const ping = vi.fn(async () => "PONG");
 vi.mock("@/storage/redis/redis", () => ({
-    getRedisClient: () => ({ ping }),
+    getRedisClient: () => Object.assign(new EventEmitter(), {
+        status: "ready",
+        ping,
+        publish: async () => 1,
+    }),
 }));
 
 const startServerDbMocks = createStartServerDbMocks();
@@ -57,5 +62,14 @@ describe("startServer Redis dependency (full flavor)", () => {
             HAPPIER_SOCKET_ADAPTER: "redis-streams",
         });
         expect(ping).toHaveBeenCalledTimes(1);
+    });
+
+    it("refuses to start an API when Redis does not answer", async () => {
+        ping.mockRejectedValueOnce(new Error("Redis is unavailable"));
+        await expect(startServerHarness.start("full", {
+            SERVER_ROLE: "api",
+            REDIS_URL: "redis://localhost:6379",
+            HAPPIER_SOCKET_ADAPTER: "redis-streams",
+        })).rejects.toThrow("Redis is unavailable");
     });
 });

@@ -497,19 +497,28 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
             presenceTimeouts = preparePresenceTimeouts();
             onShutdown('keepAlive:presence-timeouts', () => presenceTimeouts!.stop());
         }
-        const startPresenceConsumer = async (): Promise<void> => {
+        const startPresenceConsumer = async () => {
             if (!shouldConsumePresenceFromRedis(process.env)) return;
             const { startPresenceRedisWorker } = await import('@/app/presence/presenceRedisQueue');
             const presenceWorker = startPresenceRedisWorker(readPresenceRedisWorkerConfigFromEnv(process.env));
             onShutdown('presence-redis-worker', () => presenceWorker.stop());
-            await presenceWorker.ready;
+            return presenceWorker;
         };
         await initializeServerIdentityCache(process.env);
 
-        // Redis should not be a hard dependency unless explicitly enabled for scale features.
+        // Redis is optional unless a scale feature needs it. A worker reads its stored work without it and its
+        // wakes reconnect by themselves; an API can't own a computer's connection without Redis.
         if (shouldEnableRedisAdapter) {
             const { getRedisClient } = await import('@/storage/redis/redis');
-            await getRedisClient().ping();
+            const answered = getRedisClient().ping();
+            if (role === 'worker') {
+                void answered.catch(error => {
+                    log({ module: 'redis', level: 'warn', errorName: error instanceof Error ? error.name : 'unknown' },
+                        'Redis did not answer the startup PING');
+                });
+            } else {
+                await answered;
+            }
         }
         if (shouldEnableRedisAdapter && role === 'api') {
             log(
@@ -541,6 +550,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
         // Start
         //
 
+        let presenceConsumer: Awaited<ReturnType<typeof startPresenceConsumer>>;
         if (role === 'worker') {
             if (!shouldEnableRedisAdapter) {
                 throw new Error(
@@ -573,7 +583,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
                 }
             }
 
-            if (workerRoles.has('connection_worker')) await startPresenceConsumer();
+            if (workerRoles.has('connection_worker')) presenceConsumer = await startPresenceConsumer();
         }
 
         // Expose health + metrics in all roles (metrics server can be disabled via METRICS_ENABLED=false).
@@ -617,7 +627,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
                 homeConnectionDescriptorContinuityStore,
             });
             apiListenerOwner = api;
-            if (role === 'api' || workerRoles.has('connection_worker')) await startPresenceConsumer();
+            if (role === 'api' || workerRoles.has('connection_worker')) presenceConsumer = await startPresenceConsumer();
             await composeHomeIroh({
                 listener: resolveBoundServerListener(api),
                 ingressPort: api.getDecorator<number | null>('homeIrohIngressPort'),
@@ -631,9 +641,18 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
             onShutdown('keepAlive:server-role-work', stopRoleWork);
         }
 
-        // Realtime delivery is ready. The presence owner drains bootstrap on shutdown
-        // and recovers failed enrollment on its normal deadline wake.
-        if (presenceTimeouts) void presenceTimeouts.start(await roleWork?.machinePresenceReader(apiListenerOwner ?? undefined));
+        if (presenceTimeouts) {
+            const timeouts = presenceTimeouts;
+            const readPresence = await roleWork?.machinePresenceReader(apiListenerOwner ?? undefined);
+            // Capture the Redis enrollment cursor before the presence census so neither path misses an activation.
+            if (presenceConsumer?.ready) {
+                void presenceConsumer.ready.then(() => {
+                    if (!shutdownSignal.aborted) return timeouts.start(readPresence);
+                });
+            } else {
+                void timeouts.start(readPresence);
+            }
+        }
 
         if (workerRoles.has('connection_worker')) {
             const { startHomeDiscordGateway } = await import('@/app/plugins/webhooks/homeDiscordGateway');

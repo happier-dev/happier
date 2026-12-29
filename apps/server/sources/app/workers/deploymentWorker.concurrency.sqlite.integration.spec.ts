@@ -23,7 +23,7 @@ import { startDeploymentWorker } from '@/app/workers/deploymentWorker';
 import { publishHomeWorkerWake } from '@/app/workers/homeWorkerWake';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
-import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
+import { observeSqliteRequests, pauseSqliteRequest } from '@/testkit/observeSqliteRequests';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
 const duplicateWakeConnection = vi.hoisted(() => vi.fn());
@@ -105,12 +105,14 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
 
 describe('deploymentWorker concurrent Environments and keyed wake coalescing', () => {
     let harness: LightSqliteHarness;
+    let startupStatements: string[] | undefined;
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: 'happier-deployment-worker-concurrency-',
             initEncrypt: true,
             initAuth: true,
+            onSqliteStatementAttempt: sql => startupStatements?.push(sql),
             env: { HAPPIER_SERVER_IDENTITY_ID: serverId, AUTH_REQUIRED_LOGIN_PROVIDERS: '' },
         });
     });
@@ -313,6 +315,73 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
             } finally {
                 await worker.stop();
                 vi.useRealTimers();
+            }
+        });
+    });
+
+    it.each([0, 1000])('uses one SQL statement for initial queue discovery with %i waiting starts', async waiting => {
+        await withHostedEnvironments(async ({ createHostedEnv }) => {
+            if (waiting > 0) {
+                const environment = await createHostedEnv('startup-backlog');
+                const id = await environment.deploy();
+                const row = await db.deployment.findUniqueOrThrow({ where: { id } });
+                if (!row.acceptedHostedOperation) throw new Error('Expected a hosted receipt');
+                const { environmentId, targetLinkId, operation, acceptedHostedOperation,
+                    contentHeaderVersion, contentBodyVersion } = row;
+                await db.deployment.createMany({ data: Array.from({ length: waiting - 1 }, () => ({
+                    environmentId, targetLinkId, operation, acceptedHostedOperation, contentHeaderVersion,
+                    contentBodyVersion, state: 'queued', requestKey: randomUUID(), actionOperationId: randomUUID(),
+                })) });
+            }
+
+            const discovery = pauseSqliteRequest(request => request.model === 'Deployment'
+                && request.action === 'findMany'
+                && (request.args as { where?: { state?: string } }).where?.state === 'queued', 'after');
+            startupStatements = [];
+            const worker = startDeploymentWorker({ concurrency: 1 });
+            try {
+                await withTimeout(discovery.reached, 10_000, 'initial queue discovery');
+                expect(startupStatements).toHaveLength(1);
+                expect(startupStatements[0]).toMatch(/SELECT[\s\S]*Deployment/i);
+            } finally {
+                const stopped = worker.stop();
+                discovery.restore();
+                await stopped;
+                startupStatements = undefined;
+            }
+        });
+    });
+
+    it('starts a waiting deployment once when two startup scans compete', async () => {
+        await withHostedEnvironments(async ({ createHostedEnv }) => {
+            const environment = await createHostedEnv('startup-race');
+            const id = await environment.deploy();
+            const broker = vi.fn<typeof fetch>(async () => Response.json({
+                ok: true, environmentId: environment.environmentId,
+                result: { v: 1, state: 'succeeded', providerDeploymentId: 'dpl_startup_race', observedAtMs: Date.now() },
+            }));
+            vi.stubGlobal('fetch', broker);
+            const arrived = deferred();
+            const release = deferred();
+            let arrivals = 0;
+            const stopObserving = observeSqliteRequests({ after: async (request, result) => {
+                if (request.model !== 'Deployment' || request.action !== 'findMany' || !Array.isArray(result)
+                    || !result.some(candidate => candidate.id === id)) return;
+                arrivals += 1;
+                if (arrivals === 2) arrived.resolve();
+                await release.promise;
+            } });
+            const workers = [startDeploymentWorker(), startDeploymentWorker()];
+            try {
+                await withTimeout(arrived.promise, 10_000, 'both workers discover the waiting deployment');
+                release.resolve();
+                await Promise.all(workers.map(worker => worker.settled()));
+                expect(broker).toHaveBeenCalledTimes(1);
+                await expect(db.deployment.findUniqueOrThrow({ where: { id } })).resolves.toMatchObject({ state: 'succeeded' });
+            } finally {
+                release.resolve();
+                stopObserving();
+                await Promise.all(workers.map(worker => worker.stop()));
             }
         });
     });

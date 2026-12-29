@@ -13,6 +13,7 @@ import { registerMachinePresetRoutes } from '@/app/api/routes/machines/managed/r
 import { registerMachinePoolRoutes } from '@/app/api/routes/machines/pools/registerMachinePoolRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { startHostedPresetWorker, type HostedPresetSandboxProvisioner } from '@/app/workers/hostedPresetWorker';
+import { readHomeStartWakeTargetsInTx } from '@/app/machines/managed/managedWake';
 import { revokeMachineInTx } from '@/app/machines/machineMutations';
 import { admitVerifiedSep3415WebhookEndpointV1 } from '@/app/plugins/webhooks/sep3415WebhookIngress';
 import { expireSessionPublisherCandidates } from '@/app/presence/sessionPublisherPresence';
@@ -117,6 +118,27 @@ describe('a schedule that runs on a Machine Pool', () => {
         return { run, movedOn: after.nextRunAt!.getTime() > nextRunAt!.getTime() };
     };
 
+    it('prefers the idle computer for App placement, scheduled starts, and Run now', async () => {
+        const left = await computer();
+        const right = await computer();
+        const poolId = await savePool([left, right].map(machineId => ({ machineId, priorityTier: 0, enabled: true })));
+        const resolve = () => post('/v1/machines/pools/resolve', { poolId, requestKey: 'same-request', purpose: 'session' });
+        const { machineId: busy } = await resolve() as { machineId: string };
+        expect([left, right]).toContain(busy);
+        const idle = busy === left ? right : left;
+        const { installationId } = await db.machine.findUniqueOrThrow({ where: { id: busy } });
+        const id = randomUUID();
+        await db.session.create({ data: { id, tag: id, accountId: owner, metadata: '{}', active: true,
+            runtimeMachineTarget: { homeId, accountId: owner, sessionId: id, machineId: busy, installationId } } });
+
+        expect(await resolve()).toMatchObject({ kind: 'resolved', machineId: idle });
+        const automationId = await schedule(poolId);
+        expect((await fire(automationId)).run).toMatchObject({ state: 'queued', assignments: [{ machineId: idle }] });
+        const manual = await runAutomationNow({ accountId: owner, automationId, io, idempotencyKey: randomUUID() });
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: manual?.id }, include: { assignments: true } }))
+            .toMatchObject({ state: 'queued', assignments: [{ machineId: idle }] });
+    });
+
     it('passes over a restricted computer the Pool already made and runs on the next one', async () => {
         const presetId = await savePreset();
         const poolId = await savePool([presetMember(presetId, 2)]);
@@ -202,6 +224,39 @@ describe('a schedule that runs on a Machine Pool', () => {
         await db.machinePool.update({ where: { id: foreign }, data: { teamId: team.id } });
         expect((await fire(await schedule(foreign))).run).toMatchObject({ state: 'failed', errorCode: 'pool_not_found', assignments: [] });
         expect(await db.managedMachine.count()).toBe(0);
+    });
+
+    it('takes the stopped Pool computer for a schedule and Run now', async () => {
+        const presetId = await savePreset();
+        const poolId = await savePool([presetMember(presetId)]);
+        const machineId = await poolComputer(poolId, presetId, 'full');
+        const { id } = await db.managedMachine.findFirstOrThrow({ where: { enrolledMachineId: machineId } });
+        const preset = await db.managedMachinePreset.findUniqueOrThrow({ where: { id: presetId } });
+        online.delete(machineId);
+        await db.machine.update({ where: { id: machineId }, data: { active: false } });
+        await db.managedMachine.update({ where: { id }, data: { desired: 'stop',
+            launch: preset.launch as NonNullable<typeof preset.launch>,
+            bootstrapCredentialRef: { kind: 'shared_resource', resourceId: randomUUID(), resourceRevision: 1 },
+            observation: { observedAt: 2, availability: 'present', power: 'stopped', storage: 'retained' } } });
+
+        const wakeTargets = async () => (await inTx(tx => readHomeStartWakeTargetsInTx(tx, { homeId, machineIds: [machineId] })))
+            .flatMap(entry => entry.targets);
+        expect(await wakeTargets()).toEqual([]);
+        const automationId = await schedule(poolId);
+        const { run } = await fire(automationId);
+        expect(run).toMatchObject({ state: 'queued', assignments: [{ machineId }] });
+        expect(await wakeTargets()).toEqual(expect.arrayContaining([
+            expect.objectContaining({ enrolledMachineId: machineId,
+                origin: expect.objectContaining({ kind: 'workflow-assignment', runId: run.id }) }),
+        ]));
+
+        const manual = await runAutomationNow({ accountId: owner, automationId, io, idempotencyKey: randomUUID() });
+        expect(manual?.state).toBe('queued');
+        await expect(db.automationRunAssignment.findFirstOrThrow({ where: { runId: manual?.id } })).resolves.toMatchObject({ machineId });
+        expect(await wakeTargets()).toEqual(expect.arrayContaining([
+            expect.objectContaining({ enrolledMachineId: machineId,
+                origin: expect.objectContaining({ kind: 'workflow-assignment', runId: manual?.id }) }),
+        ]));
     });
 
     it('makes no computer for an encrypted Account and uses one that is there', async () => {

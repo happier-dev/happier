@@ -3,7 +3,9 @@ import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import type { Fastify } from '@/app/api/types';
 import type { startVoiceBridgeInternalApi } from '@/app/api/voiceBridgeInternalApi';
-import { emitHostedVoiceMintWake, startSplitRoleWakes } from '@/app/automations/automationScheduleWake';
+import { emitAutomationReplyHandoffWake, emitAutomationScheduleWake, emitHostedPresetWake, emitHostedVoiceMintWake,
+    startSplitRoleWakes } from '@/app/automations/automationScheduleWake';
+import { publishHomeWorkerWake } from '@/app/workers/homeWorkerWake';
 import type { startHostedVoiceLeaseSweeper } from '@/app/voice/hostedVoiceLeaseSweeper';
 import type { ReadMachineDaemonPresence } from '@/app/machines/machineDaemonPresence';
 import type { HostedWorkerRole, ServerRole } from '@/config/backends';
@@ -170,6 +172,19 @@ export function prepareServerRoleWork({ env, role, roles, redisChannelPrefix }: 
                     const replies = startAutomationReplyHandoffWorker({ dispatch: automation.dispatchReplyHandoff });
                     stops.push(schedules.stop, replies.stop);
                 }
+            }
+            if (role === 'api' && wakes) {
+                // A previous API may have committed work without delivering its wake.
+                // The worker still owns the durable reads and claims.
+                emitAutomationScheduleWake();
+                emitAutomationReplyHandoffWake();
+                emitHostedVoiceMintWake();
+                emitHostedPresetWake();
+                publishHomeWorkerWake('deployment');
+                publishHomeWorkerWake('growth');
+                publishHomeWorkerWake('monitor');
+                publishHomeWorkerWake('billing-grants');
+                publishHomeWorkerWake('discord');
             }
             return async () => {
                 const results = await Promise.allSettled(stops.map(stop => stop()));
