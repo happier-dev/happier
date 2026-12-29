@@ -4,6 +4,8 @@ import {
 } from './compiledCommands';
 import { actionCliCommandPattern, resolveActionCliCommandPathCompletionCandidates } from './commandPatterns';
 import type { ActionCliField } from './fieldCompiler';
+import { buildFlagIndex } from './fieldFlags';
+import { ACTION_CLI_YES_FLAG, takesYesFlag } from './flags';
 import type { CompiledActionCliCommand } from './compileSingleCommand';
 import {
   ACTION_CLI_HELP_FLAGS,
@@ -11,7 +13,7 @@ import {
   ACTION_CLI_SERVER_ID_FLAG,
   ACTION_CLI_WHOLE_INPUT_FLAG,
   actionCliCommandInputArgv,
-  parseActionCliInput,
+  readActionCliInputDraft,
   resolveActionCliFieldState,
   stripCliOwnedFlags,
   type ActionCliParseTarget,
@@ -95,84 +97,23 @@ function fieldValueCompletion(
   });
 }
 
-function acceptedSpellings(field: ActionCliField): readonly string[] {
-  const flag = field.flag;
-  if (field.kind === 'boolean') {
-    return [flag, ...field.aliases, `--no-${flag.slice(2)}`];
-  }
-  return field.kind === 'json'
-    ? [`${flag}-json`, ...field.aliases]
-    : [flag, ...field.aliases, `${flag}-json`];
-}
-
-function buildFieldSpellingIndex(fields: readonly ActionCliField[]): Readonly<{
-  spellingsByField: ReadonlyMap<ActionCliField, readonly string[]>;
-  fieldBySpelling: ReadonlyMap<string, ActionCliField>;
-}> {
-  const spellingsByField = new Map<ActionCliField, readonly string[]>();
-  const fieldBySpelling = new Map<string, ActionCliField>();
-  for (const field of fields) {
-    const spellings = acceptedSpellings(field);
-    spellingsByField.set(field, spellings);
-    for (const spelling of spellings) {
-      if (!fieldBySpelling.has(spelling)) fieldBySpelling.set(spelling, field);
-    }
-  }
-  return { spellingsByField, fieldBySpelling };
-}
-
-function collectUsedFlagsAndFieldStates(
-  command: ActionCliParseTarget,
-  committed: readonly string[],
-  draftInput: Readonly<Record<string, unknown>>,
-): Readonly<{
-  used: ReadonlySet<string>;
-  spellingsByField: ReadonlyMap<ActionCliField, readonly string[]>;
-  fieldStates: ReadonlyMap<ActionCliField, ReturnType<typeof resolveActionCliFieldState>>;
-}> {
-  const { spellingsByField, fieldBySpelling } = buildFieldSpellingIndex(command.fields);
-  const used = new Set<string>();
-  const committedFlagNames = new Set<string>();
-  for (const token of committed) {
-    if (!token.startsWith('--')) continue;
-    const equalsAt = token.indexOf('=');
-    const name = equalsAt >= 0 ? token.slice(0, equalsAt) : token;
-    committedFlagNames.add(name);
-    const field = fieldBySpelling.get(name);
-    // A repeated list flag stays available only when the list came from its
-    // repeatable scalar spelling. The field-JSON spelling is a complete source
-    // and cannot be combined with another spelling at execution.
-    if (field && (field.kind !== 'string_list' || name === `${field.flag}-json`)) {
-      for (const spelling of spellingsByField.get(field)!) used.add(spelling);
-    }
-  }
-  // A field already supplied positionally or by whole-input JSON is a source
-  // the parser will refuse to combine with its flag, so its flag is not offered.
-  // Only a list collected through its own repeatable spelling stays open.
-  const fieldStates = new Map<ActionCliField, ReturnType<typeof resolveActionCliFieldState>>();
-  for (const field of command.fields) {
-    const state = resolveActionCliFieldState(field, draftInput);
-    fieldStates.set(field, state);
-    const hitMaxSelections = field.maxSelections !== null && state.selectionCount >= field.maxSelections;
-    const blockedByPresent = state.present && !(
-      field.kind === 'string_list'
-      && (committedFlagNames.has(field.flag) || field.aliases.some((spelling) => committedFlagNames.has(spelling)))
-    );
-    if (blockedByPresent || hitMaxSelections) {
-      for (const spelling of spellingsByField.get(field)!) used.add(spelling);
-    }
-  }
-  return { used, spellingsByField, fieldStates };
-}
-
 function readDraftInput(
   target: ActionCliParseTarget,
   committed: readonly string[],
-): Readonly<Record<string, unknown>> {
-  const parsed = parseActionCliInput(target, committed, { validateHints: false });
-  return parsed.ok
-    ? Object.freeze({ ...(parsed.canonicalBase ?? {}), ...parsed.callerOverlay })
-    : Object.freeze({});
+  cliOwnedFlags: ActionCliOwnedFlagPolicy = {},
+) {
+  return readActionCliInputDraft(target, stripCliOwnedFlags(committed, cliOwnedFlags));
+}
+
+function friendlyCliOwnedFlags(command: CompiledActionCliCommand): ActionCliOwnedFlagPolicy {
+  return {
+    booleanFlags: takesYesFlag(command) ? [ACTION_CLI_YES_FLAG] : [],
+    valueFlags: [
+      ...command.transportMachineIdFlags,
+      ...command.transportProjectTargetFlags,
+      ...(command.acceptsServerId ? [ACTION_CLI_SERVER_ID_FLAG] : []),
+    ],
+  };
 }
 
 /**
@@ -185,15 +126,17 @@ export function resolveActionCliInputCompletionCandidates(params: Readonly<{
   target: ActionCliParseTarget;
   committed: readonly string[];
   prefix: string;
+  cliOwnedFlags?: ActionCliOwnedFlagPolicy;
 }>): readonly string[] {
   if (params.committed.includes('--')) return Object.freeze([]);
 
   const candidates = new Set<string>();
   const inline = inlineValueCompletion(params.target, params.prefix);
   const valueField = inline?.field ?? fieldForValuePosition(params.target, params.committed);
-  const draftInput = readDraftInput(
+  const { input: draftInput, sources } = readDraftInput(
     params.target,
     inline || !valueField ? params.committed : params.committed.slice(0, -1),
+    params.cliOwnedFlags,
   );
   if (valueField) {
     const state = resolveActionCliFieldState(valueField, draftInput);
@@ -212,20 +155,21 @@ export function resolveActionCliInputCompletionCandidates(params: Readonly<{
   }
 
   if (params.prefix === '' || params.prefix.startsWith('-')) {
-    const { used, spellingsByField, fieldStates } = collectUsedFlagsAndFieldStates(
-      params.target,
-      params.committed,
-      draftInput,
-    );
-    for (const field of params.target.fields) {
+    const flagIndex = buildFlagIndex(params.target);
+    const fieldStates = new Map(params.target.fields.map(field => [field, resolveActionCliFieldState(field, draftInput)]));
+    for (const [flag, { field, form }] of flagIndex) {
+      if (!flag.startsWith(params.prefix)) continue;
       const state = fieldStates.get(field)!;
       if (!state.visible || state.disabled) continue;
-      for (const flag of spellingsByField.get(field)!) {
-        if (!used.has(flag) && flag.startsWith(params.prefix)) candidates.add(flag);
-      }
+      if (field.maxSelections !== null && state.selectionCount >= field.maxSelections) continue;
+      const source = sources.get(field.path);
+      const canRepeat = field.kind === 'string_list' && form === 'value'
+        && source !== undefined && flagIndex.get(source)?.form === 'value';
+      if ((source !== undefined || state.present) && !canRepeat) continue;
+      candidates.add(flag);
     }
     for (const flag of [ACTION_CLI_WHOLE_INPUT_FLAG, ACTION_CLI_JSON_OUTPUT_FLAG, ACTION_CLI_HELP_FLAGS[0]]) {
-      if (!used.has(flag) && flag.startsWith(params.prefix)) candidates.add(flag);
+      if (flag.startsWith(params.prefix)) candidates.add(flag);
     }
   }
   return Object.freeze([...candidates].sort());
@@ -251,14 +195,11 @@ export async function resolveActionCliInputCompletionCandidatesWithDynamicOption
   const inline = inlineValueCompletion(params.target, params.prefix);
   const field = inline?.field ?? fieldForValuePosition(params.target, params.committed);
   if (!field?.optionsSourceId) return Object.freeze([...candidates].sort());
-  const draftTokens = stripCliOwnedFlags(
+  const { input: draftInput } = readDraftInput(
+    params.target,
     inline ? params.committed : params.committed.slice(0, -1),
-    params.cliOwnedFlags ?? {},
+    params.cliOwnedFlags,
   );
-  const draft = parseActionCliInput(params.target, draftTokens, { validateHints: false });
-  const draftInput = draft.ok
-    ? Object.freeze({ ...(draft.canonicalBase ?? {}), ...draft.callerOverlay })
-    : Object.freeze({});
   const fieldState = resolveActionCliFieldState(field, draftInput);
   if (!fieldState.visible || fieldState.disabled || (
     field.maxSelections !== null && fieldState.selectionCount >= field.maxSelections
@@ -305,6 +246,7 @@ export function resolveCompiledActionCliCompletionCandidates(
       target: exact,
       committed: inputWords,
       prefix: context.prefix,
+      cliOwnedFlags: friendlyCliOwnedFlags(exact),
     })) {
       candidates.add(candidate);
     }
@@ -348,13 +290,7 @@ export async function resolveCompiledActionCliCompletionCandidatesWithDynamicOpt
     committed: inputWords,
     prefix: context.prefix,
     resolveDynamicOptions: context.resolveDynamicOptions,
-    cliOwnedFlags: {
-      valueFlags: [
-        ...command.transportMachineIdFlags,
-        ...command.transportProjectTargetFlags,
-        ...(command.acceptsServerId ? [ACTION_CLI_SERVER_ID_FLAG] : []),
-      ],
-    },
+    cliOwnedFlags: friendlyCliOwnedFlags(command),
   })) {
     candidates.add(value);
   }

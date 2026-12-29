@@ -271,12 +271,14 @@ export function createSshTunnelSupervisor(deps: SshTunnelSupervisorDeps = {}): S
     const existing = active.get(tunnelKey);
     if (existing) {
       const health = await (deps.probeUrl ?? probeSshTunnelUrl)(existing.httpBaseUrl);
-      existing.lastProbeAt = health.checkedAt;
-      existing.status = healthToStatus(health);
-      if (isReusableTunnelHealth(health)) {
-        return existing;
+      if (active.get(tunnelKey) === existing) {
+        existing.lastProbeAt = health.checkedAt;
+        existing.status = healthToStatus(health);
+        if (isReusableTunnelHealth(health)) {
+          return existing;
+        }
+        await stopTunnel(tunnelKey);
       }
-      await stopTunnel(tunnelKey);
     }
 
     const localPort = await allocateLocalPortForRequest(request, deps);

@@ -197,6 +197,29 @@ describe('registerWorkspaceFaviconHandlers', () => {
     });
   });
 
+  it.each([
+    { href: './icons/app.png', picked: 'src/icons/app.png' },
+    { href: '/icons/app.png', picked: 'public/icons/app.png' },
+  ])('resolves $href from a nested HTML index', async ({ href, picked }) => {
+    const root = mkdtempSync(join(tmpdir(), 'happier-workspace-favicon-'));
+    tempDirs.push(root);
+    for (const prefix of ['', 'src', 'public']) {
+      mkdirSync(join(root, prefix, 'icons'), { recursive: true });
+      writeFileSync(join(root, prefix, 'icons', 'app.png'), 'png');
+    }
+    writeFileSync(join(root, 'src', 'index.html'), `<link rel="icon" href="${href}">`);
+
+    const { handlers, registrar } = createRegistrar();
+    registerWorkspaceFaviconHandlers(registrar, {
+      defaultDirectory: root,
+      accessPolicy: { kind: 'restrictedRoots', roots: [root] },
+    });
+
+    const response = await handlers.get(RPC_METHODS.WORKSPACE_FAVICON_RESOLVE)?.({ workspacePath: root });
+    expect(WorkspaceFaviconResolveResponseV1Schema.parse(response))
+      .toMatchObject({ success: true, found: true, relativePath: picked });
+  });
+
   it('finds icons declared by nested package roots in monorepo workspaces', async () => {
     const root = mkdtempSync(join(tmpdir(), 'happier-workspace-favicon-'));
     tempDirs.push(root);

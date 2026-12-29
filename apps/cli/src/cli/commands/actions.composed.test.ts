@@ -20,6 +20,8 @@ vi.mock('@/persistence', async (importOriginal) => ({
   readStoredCredentials: credentialBoundary.readStoredCredentials,
 }));
 import { handleActionsCommand, resolveActionDefinitionForCliCompletion } from './actions';
+import { resolveCommandCompletionCandidates } from '@/cli/commandRegistry';
+import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import { FeaturesResponseSchema, createBlockingApprovalCoordinator, createDeploymentApprovalScopeResolverV1, DeploymentEnvironmentGetResultV1Schema, type ApprovalRequest, type ActionExecutorDeps } from '@happier-dev/protocol';
 import { withCliApiToken } from '@/auth/cliApiToken';
@@ -881,7 +883,16 @@ describe('actions root command', () => {
     });
     const workspace = { serverId: 'home', workspaceId: 'workspace', machineId: 'checkout-host', rootPath: '/repo' };
     const scope = { accountId: 'account', machineId: 'project-worker' };
-    const actionId = 'projects.script.run';
+    const actionId = PROJECT_SCRIPT_RUN_ACTION_ID_V1;
+    const completionOptions = { resolveDynamicActionDefinition: resolveActionDefinitionForCliCompletion };
+    const nameFlag = (await resolveCommandCompletionCandidates(
+      ['actions', 'invoke', actionId, '--name'], completionOptions,
+    )).find(flag => flag === '--name');
+    expect(nameFlag).toBe('--name');
+    const onFlag = (await resolveCommandCompletionCandidates(
+      ['actions', 'invoke', actionId, nameFlag!, 'test', '--on'], completionOptions,
+    )).find(flag => flag === '--on');
+    expect(onFlag).toBe('--on');
     const operationId = 'project-command';
     const store = createActionOperationStore();
     store.create({ operationId, actionId, scope, title: 'Run script', cancellation: 'supported',
@@ -901,9 +912,10 @@ describe('actions root command', () => {
       }
       return { ok: true as const, result: { kind: 'found', operation: store.get(scope, operationId) } };
     });
-    await handleActionsCommand(['invoke', actionId, '--input-json', JSON.stringify({
-      workspace, selection: { kind: 'named', name: 'test' },
-    }), '--wait', '--json'], {
+    await handleActionsCommand([
+      'invoke', actionId, nameFlag!, 'test', onFlag!, scope.machineId,
+      '--workspace-json', JSON.stringify(workspace), '--wait', '--json',
+    ], {
       readCredentialsFn: async () => credentials('stored_session'),
       createExecutorFn: () => ({ execute, resolveSessionTarget: async () => { throw new Error('No Session'); } }),
     });
@@ -911,7 +923,10 @@ describe('actions root command', () => {
     expect(JSON.parse(output)).toMatchObject({ ok: false,
       error: { code: outcome === 'setup' ? 'approval_waiting' : 'command_failed' } });
     expect(execute.mock.calls).toEqual([
-      [actionId, expect.anything(), expect.anything()],
+      [actionId, {
+        workspace, selection: { kind: 'named', name: 'test' },
+        choice: { kind: 'workers', destination: { kind: 'machine', machineId: scope.machineId } },
+      }, expect.anything()],
       ['action.operations.get', { serverId: workspace.serverId, machineId: scope.machineId, operationId,
         waitForTerminal: true, includeSetupReview: true }, expect.anything()],
     ]);

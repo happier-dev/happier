@@ -406,8 +406,7 @@ export async function resolveCommandCompletionCandidates(
 
   // `actions invoke` is intentionally a dynamic generic workflow, not a
   // friendly command path. Once its exact Action id is known, completion uses
-  // the same published definition and field compiler as execution rather than
-  // introducing a second command registry or a plugin-only flag grammar.
+  // the same caller fields and transport syntax as execution.
   if (
     completion && options.resolveDynamicActionDefinition
     && committed[0] === 'actions'
@@ -415,37 +414,25 @@ export async function resolveCommandCompletionCandidates(
     && typeof committed[2] === 'string'
   ) {
     try {
-      const definition = await options.resolveDynamicActionDefinition(committed[2], committed);
-      if (definition) {
-        const { compileActionCliFieldsFromJsonSchema } = await import('@/cli/actions/fieldCompiler');
-        const target = {
-          fields: compileActionCliFieldsFromJsonSchema({
-            jsonSchema: definition.inputSchema,
-            hints: definition.inputHints ?? undefined,
-            reservedFlags: ['--machine-id', '--request-id', '--server-id'],
-          }),
-          positionals: Object.freeze([]),
+      const { resolveInvokeCompletionTarget } = await import('@/cli/commands/actions');
+      const resolved = await resolveInvokeCompletionTarget(committed[2], committed, options.resolveDynamicActionDefinition);
+      if (resolved) {
+        const input = {
+          target: resolved.target,
+          committed: committed.slice(3),
+          prefix,
+          cliOwnedFlags: resolved.cliOwnedFlags,
         };
-        const inputWords = committed.slice(3);
         const invokeCandidates = options.resolveDynamicOptions
           ? await completion.resolveActionCliInputCompletionCandidatesWithDynamicOptions({
-              target,
-              actionId: definition.id,
-              committed: inputWords,
-              prefix,
+              ...input,
+              actionId: resolved.actionId,
               resolveDynamicOptions: options.resolveDynamicOptions,
-              cliOwnedFlags: {
-                valueFlags: ['--server-id', '--machine-id', '--request-id'],
-              },
             })
-          : completion.resolveActionCliInputCompletionCandidates({
-              target,
-              committed: inputWords,
-              prefix,
-            });
+          : completion.resolveActionCliInputCompletionCandidates(input);
         for (const candidate of invokeCandidates) candidates.add(candidate);
-        if (!inputWords.includes('--')) {
-          for (const flag of ['--server-id', '--machine-id', '--request-id']) {
+        if (!input.committed.includes('--')) {
+          for (const flag of resolved.transportFlags) {
             if (prefix === '' || flag.startsWith(prefix)) candidates.add(flag);
           }
         }

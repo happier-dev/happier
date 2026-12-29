@@ -135,6 +135,23 @@ it('advertises current folder levels and still sends an explicit legacy folder g
   }
 });
 
+it('documents --yes in the Workflow start command help', async () => {
+  const path = ['workflow', 'run', 'start'];
+  const command = findCompiledActionCliCommand(path);
+  if (!command) throw new Error('Missing compiled Workflow start command');
+  expect(buildActionCliHelpModel(command).cliOptions).toContainEqual(
+    expect.objectContaining({ label: '--yes' }),
+  );
+  const { printPublishedActionCliHelp } = await import('./publishedHelp');
+  const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+  try {
+    expect(await printPublishedActionCliHelp([...path, '--help'], { exactOnly: true })).toBe(true);
+    expect(output).toHaveBeenCalledWith(expect.stringContaining('--yes'));
+  } finally {
+    output.mockRestore();
+  }
+});
+
 it('admits explicit managed Delete flags with the required dependency confirmation', () => {
   const command = findCompiledActionCliCommand(['machines', 'managed', 'delete'])!;
   const spec = getActionSpec('machines.managed.delete');
@@ -987,13 +1004,18 @@ describe('one descriptor feeds parsing, help and completion', () => {
     expect(flags).toContain('--recipient-json');
   });
 
-  it('stops suggesting a scalar flag once supplied but keeps a repeatable one', () => {
+  it('offers a second list value without offering an incompatible JSON source', () => {
     const commands = compileFixture();
     const candidates = resolveCompiledActionCliCompletionCandidates({
       committed: ['session', 'send', '--run', 'run-1', '--tags', 'a'], prefix: '--', commands,
     });
     expect(candidates).not.toContain('--run');
-    expect(candidates).toContain('--tags');
+    const repeatedFlag = candidates.find(flag => flag === '--tags');
+    expect(repeatedFlag).toBe('--tags');
+    expect(candidates).not.toContain('--tags-json');
+    expect(parseActionCliCommandInput(commands[0]!, [
+      'session', 'send', '--run', 'run-1', '--tags', 'a', repeatedFlag!, 'b',
+    ])).toMatchObject({ ok: true, callerOverlay: { tags: ['a', 'b'] } });
 
     const afterListJson = resolveCompiledActionCliCompletionCandidates({
       committed: ['session', 'send', '--tags-json', '["a"]'], prefix: '--', commands,

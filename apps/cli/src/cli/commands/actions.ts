@@ -39,7 +39,7 @@ import {
   requiresTopLevelStringField,
   stripCliOwnedFlags,
 } from '@/cli/actions/parseCommandInput';
-import { sessionPlacementRefusal } from '@/cli/actions/flags';
+import { ACTION_CLI_YES_FLAG, sessionPlacementRefusal } from '@/cli/actions/flags';
 import type { CommandContext } from '@/cli/commandRegistry';
 import { assertCommandArguments, argvBeforeOptionTerminator, readFlagValue, readRawFlagValue } from '@/cli/commands/shared/argvFlags';
 import { printJsonEnvelope, wantsJson, writeJsonStdout } from '@/cli/output/jsonEnvelope';
@@ -59,7 +59,6 @@ function invokeUsage(supportsWait = false): string {
   return `Usage: happier actions invoke <action-id> [--<field> <value>...] [--input-json <json>] [--request-id <id>] [--server-id <id>] [--machine-id <id>] [--session-id <id>] [--project-directory <path>] [--workspace-ref-id <id>] [--yes]${wait} [--json]`;
 }
 const INVOKE_WAIT_FLAG = '--wait' as const;
-const INVOKE_YES_FLAG = '--yes' as const;
 const ACTION_CLI_SESSION_TARGET_FLAG = '--session-id' as const;
 
 function usesSeparateSessionTarget(spec: ActionSpec): boolean {
@@ -73,11 +72,15 @@ function readsSessionTargetFlag(compiled: InvokeCompiledFields): boolean {
     || !describeActionCliCommandFlags({ fields: compiled.fields, positionals: [] }).valueFlags.includes(ACTION_CLI_SESSION_TARGET_FLAG);
 }
 
-/** CLI-owned transport flags; they never become Action input. */
-const INVOKE_TRANSPORT_VALUE_FLAGS = [
+const INVOKE_COMMON_TRANSPORT_VALUE_FLAGS = [
   ACTION_CLI_MACHINE_ID_FLAG,
   ACTION_CLI_REQUEST_ID_FLAG,
   ACTION_CLI_SERVER_ID_FLAG,
+] as const;
+
+/** CLI-owned transport flags; they never become Action input. */
+const INVOKE_TRANSPORT_VALUE_FLAGS = [
+  ...INVOKE_COMMON_TRANSPORT_VALUE_FLAGS,
   ...ACTION_CLI_PROJECT_TARGET_VALUE_FLAGS,
   ACTION_CLI_SOURCE_PATH_FLAG,
   ACTION_CLI_DESTINATION_PATH_FLAG,
@@ -133,6 +136,21 @@ type InvokeCompiledFields =
       fields: ReturnType<typeof compileActionCliFieldsFromJsonSchema>;
     }>;
 
+function readInvokeArgumentPolicy(compiled: InvokeCompiledFields) {
+  const supportsWait = compiled.kind === 'local' && supportsFiniteActionOutcome(compiled.spec);
+  const privateInput = compiled.kind === 'local' ? readPrivateCliInput(compiled.spec) : null;
+  const privateFlags = privateInput?.optionalReadFlag ? [privateInput.optionalReadFlag] : [];
+  return {
+    supportsWait,
+    privateFlags,
+    booleanFlags: [ACTION_CLI_YES_FLAG, ...(supportsWait ? [INVOKE_WAIT_FLAG] : [])],
+    valueFlags: [
+      ...INVOKE_TRANSPORT_VALUE_FLAGS,
+      ...(readsSessionTargetFlag(compiled) ? [ACTION_CLI_SESSION_TARGET_FLAG] : []),
+    ],
+  };
+}
+
 /**
  * The generic invocation reads ordinary fields of the selected Action through
  * the same compiled descriptor a friendly command uses, so an Action's flags,
@@ -148,13 +166,8 @@ export function resolveInvokeActionInput(
 ): unknown {
   const target = { fields: compiled.fields, positionals: [] as const };
   const flags = describeActionCliCommandFlags(target);
-  const supportsWait = compiled.kind === 'local' && supportsFiniteActionOutcome(compiled.spec);
-  const finiteFlags = supportsWait ? [INVOKE_WAIT_FLAG] : [];
-  const privateInput = compiled.kind === 'local' ? readPrivateCliInput(compiled.spec) : null;
-  const privateFlags = privateInput?.optionalReadFlag ? [privateInput.optionalReadFlag] : [];
-  const sessionTargetFlags = readsSessionTargetFlag(compiled) ? [ACTION_CLI_SESSION_TARGET_FLAG] : [];
-  const valueFlags = [...INVOKE_TRANSPORT_VALUE_FLAGS, ...sessionTargetFlags];
-  const stripped = stripCliOwnedFlags(args.slice(1), { booleanFlags: [INVOKE_YES_FLAG, ...finiteFlags], valueFlags });
+  const { supportsWait, privateFlags, booleanFlags, valueFlags } = readInvokeArgumentPolicy(compiled);
+  const stripped = stripCliOwnedFlags(args.slice(1), { booleanFlags, valueFlags });
   const secretTokens = stripped.slice(1);
   const secretError = compiled.kind === 'local' ? secretCliArgumentError(compiled.spec, target, secretTokens) : null;
   if (secretError) invalidInvokeArguments(secretError, supportsWait);
@@ -164,7 +177,7 @@ export function resolveInvokeActionInput(
   assertCommandArguments(args, {
     usage: invokeUsage(supportsWait),
     startIndex: 1,
-    booleanFlags: [ACTION_CLI_JSON_OUTPUT_FLAG, INVOKE_YES_FLAG, ...finiteFlags, ...privateFlags, ...flags.booleanFlags],
+    booleanFlags: [ACTION_CLI_JSON_OUTPUT_FLAG, ...booleanFlags, ...privateFlags, ...flags.booleanFlags],
     valueFlags: [...valueFlags, ACTION_CLI_WHOLE_INPUT_FLAG, ...flags.valueFlags],
     literalValueFlags: [ACTION_CLI_SOURCE_PATH_FLAG, ACTION_CLI_DESTINATION_PATH_FLAG],
     maxPositionals: 1,
@@ -210,6 +223,20 @@ export function resolveInvokeActionInput(
   return Object.freeze({ ...(parsed.canonicalBase ?? {}), ...parsed.callerOverlay });
 }
 
+async function compileLocalInvokeFields(
+  spec: ActionSpec & { id: SignedRootActionId },
+): Promise<InvokeCompiledFields> {
+  const { compileActionCliFields } = await import('@/cli/actions/compileSingleCommand');
+  const compiled = compileActionCliFields(spec, {
+    reservedFlags: [
+      ...INVOKE_TRANSPORT_VALUE_FLAGS,
+      ACTION_CLI_YES_FLAG,
+      ...(supportsFiniteActionOutcome(spec) ? [INVOKE_WAIT_FLAG] : []),
+    ],
+  });
+  return { kind: 'local', ...compiled, actionId: spec.id, spec };
+}
+
 async function compileDiscoveredActionFields(definition: ActionDefinitionV1): Promise<InvokeCompiledFields> {
   const { compileActionCliFieldsFromJsonSchema } = await import('@/cli/actions/fieldCompiler');
   return Object.freeze({
@@ -217,12 +244,12 @@ async function compileDiscoveredActionFields(definition: ActionDefinitionV1): Pr
     fields: compileActionCliFieldsFromJsonSchema({
       jsonSchema: definition.inputSchema,
       hints: definition.inputHints ?? undefined,
-      reservedFlags: [...INVOKE_TRANSPORT_VALUE_FLAGS, INVOKE_YES_FLAG],
+      reservedFlags: [...INVOKE_TRANSPORT_VALUE_FLAGS, ACTION_CLI_YES_FLAG],
     }),
   });
 }
 
-/** Best-effort discovery for shell completion; invocation retains typed errors. */
+/** Best-effort discovery for a contributed Action; invocation retains typed errors. */
 export async function resolveActionDefinitionForCliCompletion(
   actionId: string,
   argv: readonly string[],
@@ -230,11 +257,6 @@ export async function resolveActionDefinitionForCliCompletion(
 ): Promise<ActionDefinitionV1 | null> {
   try {
     const deps = { ...DEFAULT_DEPS, ...overrides };
-    const builtIn = await loadSignedRootActionSpecAsync(actionId);
-    if (builtIn) {
-      const { actionSpecToActionDefinitionV1 } = await import('@happier-dev/protocol/actions/actionCatalog');
-      return actionSpecToActionDefinitionV1(builtIn, { surface: 'cli' });
-    }
     if (!parseQualifiedPluginActionId(actionId)) return null;
     const requestedServerId = readActionCliServerId(argv, true);
     const { credentials, fixedServer, serverIdentityId } = await resolveActionCliCredentialTarget({ requestedServerId, deps });
@@ -256,6 +278,24 @@ export async function resolveActionDefinitionForCliCompletion(
   } catch {
     return null;
   }
+}
+
+export async function resolveInvokeCompletionTarget(
+  actionId: string,
+  argv: readonly string[],
+  resolveDefinition: (actionId: string, argv: readonly string[]) => Promise<ActionDefinitionV1 | null>,
+) {
+  const spec = await loadSignedRootActionSpecAsync(actionId);
+  const definition = spec ? null : await resolveDefinition(actionId, argv);
+  const compiled = spec ? await compileLocalInvokeFields(spec) : definition ? await compileDiscoveredActionFields(definition) : null;
+  if (!compiled) return null;
+  const { privateFlags, booleanFlags, valueFlags } = readInvokeArgumentPolicy(compiled);
+  return {
+    actionId: definition?.id ?? actionId,
+    target: { fields: compiled.fields, positionals: [] as const },
+    cliOwnedFlags: { booleanFlags: [...booleanFlags, ...privateFlags], valueFlags },
+    transportFlags: INVOKE_COMMON_TRANSPORT_VALUE_FLAGS,
+  };
 }
 
 async function renderInvokeDefinitionHelp(definition: ActionDefinitionV1, compiled: InvokeCompiledFields): Promise<void> {
@@ -374,27 +414,12 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
   if (!contributed && !spec) throw Object.assign(new Error(`Unknown Action id: ${requested}`), { code: 'invalid_arguments' });
   const supportsWait = supportsFiniteActionOutcome(spec);
   const wait = supportsWait && hasInvokeOption(args, INVOKE_WAIT_FLAG);
-  const localInvocation = !spec ? null : await (async () => {
-    const { compileActionCliFields } = await import('@/cli/actions/compileSingleCommand');
-    const compiled = compileActionCliFields(spec, {
-      reservedFlags: [...INVOKE_TRANSPORT_VALUE_FLAGS, INVOKE_YES_FLAG, ...(supportsWait ? [INVOKE_WAIT_FLAG] : [])],
-    });
-    const invokeFields: InvokeCompiledFields = {
-      kind: 'local',
-      fields: compiled.fields,
-      actionId: spec.id,
-      spec,
-      callerSchema: compiled.callerSchema,
-      wholeInputSchema: compiled.wholeInputSchema,
-      bindInput: compiled.bindInput,
-    };
-    return {
-      spec,
-      invokeFields,
-      actionId: spec.id,
-      requiresServerId: spec.cli?.requiresServerId === true,
-    };
-  })();
+  const localInvocation = spec ? {
+    spec,
+    invokeFields: await compileLocalInvokeFields(spec),
+    actionId: spec.id,
+    requiresServerId: spec.cli?.requiresServerId === true,
+  } : null;
   if (localInvocation && hasInvokeOption(args, ...ACTION_CLI_HELP_FLAGS)) {
     const { actionSpecToActionDefinitionV1 } = await import('@happier-dev/protocol/actions/actionCatalog');
     await renderInvokeDefinitionHelp(actionSpecToActionDefinitionV1(localInvocation.spec, { surface: 'cli' }), localInvocation.invokeFields);
@@ -496,7 +521,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
   const irreversible = localInvocation?.spec.irreversible === true;
   const answersHere = irreversible && credentials
     && (await import('@/cli/actions/ownTerminalAnswer')).answersOwnTerminalQuestion(localInvocation.spec, credentials.token);
-  const approve = hasInvokeOption(args, INVOKE_YES_FLAG) && (!irreversible || Boolean(answersHere));
+  const approve = hasInvokeOption(args, ACTION_CLI_YES_FLAG) && (!irreversible || Boolean(answersHere));
   const onApprovalRequested = credentials && !isSecretRequest
     ? (await import('@/cli/actions/createCliActionApprovalPresenter')).createCliActionApprovalPresenter({
         actionId: requested, json, envelopeKind: 'actions_invoke', approve,
