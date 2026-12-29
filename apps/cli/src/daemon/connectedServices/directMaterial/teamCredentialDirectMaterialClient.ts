@@ -27,7 +27,8 @@ export function createHttpTeamCredentialDirectMaterialClient(params: Readonly<{
   token: string;
   teamId?: string | null;
   serverUrl?: string;
-  resolvePlatformOperationRequestHeaders?: Parameters<typeof fetchTeamCredentialDirectMaterial>[0]['resolvePlatformOperationRequestHeaders'];
+  resolvePlatformOperationRequestHeaders?: TeamCredentialOperationRequestHeaders;
+  resolveSessionRequestHeaders?: TeamCredentialOperationRequestHeaders;
   readRecipientEncryptionMaterial(signal?: AbortSignal, format?: TeamCredentialDirectMaterialStoredV1['t']): Promise<TeamCredentialDirectMaterialRecipientEncryption>;
 }>): TeamCredentialDirectMaterialClient {
   return createTeamCredentialDirectMaterialClient<DaemonOpenOptions>({
@@ -38,6 +39,7 @@ export function createHttpTeamCredentialDirectMaterialClient(params: Readonly<{
       try {
         const result = await fetchTeamCredentialDirectMaterial({
           token: params.token,
+          resolveSessionRequestHeaders: params.resolveSessionRequestHeaders,
           resolvePlatformOperationRequestHeaders: input.resolvePlatformOperationRequestHeaders ?? params.resolvePlatformOperationRequestHeaders,
           teamId,
           resourceId: input.resourceId,
@@ -80,12 +82,14 @@ export function createHttpTeamCredentialDirectMaterialClient(params: Readonly<{
 export function createRequesterTeamCredentialDirectMaterialClient(input: Readonly<{
   credentials: StoredCredentials;
   serverHttpBaseUrl: string;
-  resolvePlatformOperationRequestHeaders?: Parameters<typeof fetchTeamCredentialDirectMaterial>[0]['resolvePlatformOperationRequestHeaders'];
+  resolvePlatformOperationRequestHeaders?: TeamCredentialOperationRequestHeaders;
+  resolveSessionRequestHeaders?: TeamCredentialOperationRequestHeaders;
   readAccountEncryptionMode(signal?: AbortSignal): Promise<ConnectedServiceAccountEncryptionMode>;
 }>): TeamCredentialDirectMaterialClient {
   return createHttpTeamCredentialDirectMaterialClient({ token: input.credentials.token,
     get serverUrl() { return input.serverHttpBaseUrl; },
     resolvePlatformOperationRequestHeaders: input.resolvePlatformOperationRequestHeaders,
+    resolveSessionRequestHeaders: input.resolveSessionRequestHeaders,
     readRecipientEncryptionMaterial: async (signal, format) => {
       const mode = await input.readAccountEncryptionMode(signal);
       if (mode === 'plain') return { mode: 'plain' };

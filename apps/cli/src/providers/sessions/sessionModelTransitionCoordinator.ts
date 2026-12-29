@@ -395,6 +395,8 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   conversation?: Readonly<{ agentId: AgentId; hasMessages: boolean }>;
   /** Current durable source, distinct from the route still opened until restart. */
   readModelSelectionIntent: () => SessionModelSelection | null;
+  /** Exact Team selection in the signed runtime snapshot. That projection omits owner metadata timestamps. */
+  readAcceptedTeamModelSelection?: () => SessionModelRef | null;
   /** Whether this start left out an account or a key of the person's own because the Provider replaces it. */
   startLeftAccountOut?: () => boolean;
   /** A foreground runner still holds the environment from the person's terminal. */
@@ -1406,6 +1408,8 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       }
       carriesActiveTeamSelection = sameTeamResourceBinding(desiredModel, activeTeam);
     }
+    const carriesAcceptedTeamIntent = explicitModel?.ref.source === 'team_resource'
+      && isDeepStrictEqual(explicitModel.ref, params.readAcceptedTeamModelSelection?.());
     const carriesRetainedTeamIntent = carriesActiveTeamSelection
       && desiredModel?.source === 'team_resource'
       && retainedV2Ref?.source === 'team_resource'
@@ -1421,8 +1425,10 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       && isActivePromptModelSelection(retainedIntent.ref)
       && sameSelection(projectSessionModelTransitionRequestedSelectionV1(retainedIntent.ref), proposal.selection);
     const promptCarriesDurableIntent = proposal.source === 'prompt'
-      && (armedSelection === null || isDeepStrictEqual(armedSelection.ref, proposal.modelRef))
-      && (carriesRetainedTeamIntent || carriesRetainedConnectedAccountIntent || carriesRetainedPersonalIntent);
+      && (carriesAcceptedTeamIntent || (
+        (armedSelection === null || isDeepStrictEqual(armedSelection.ref, proposal.modelRef))
+        && (carriesRetainedTeamIntent || carriesRetainedConnectedAccountIntent || carriesRetainedPersonalIntent)
+      ));
     // The composer can echo the selection already admitted for this runtime on
     // every turn. Prompt custody still owns the effect on that runtime.
     const promptEchoesActiveTarget = proposal.source === 'prompt'
@@ -1732,7 +1738,11 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         : await safelyApply(target);
       if (applied.status === 'requires_restart' && restart) {
         runtimeReplacement = { target };
-        if (reopensConnectedAccount && connectedAccountSelection) {
+        if (carriesAcceptedTeamIntent && explicitModel) {
+          // Reopen with the admitted model as well as its grant. Retained
+          // startup preferences can still name the previous model.
+          runtimeReplacement.personalSelection = explicitModel;
+        } else if (reopensConnectedAccount && connectedAccountSelection) {
           runtimeReplacement.personalSelection = {
             v: 2, ref: connectedAccountSelection,
             updatedAt: proposal.committedIntentUpdatedAt ?? retainedIntent?.updatedAt ?? 0,
@@ -1859,7 +1869,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       }
       // A choice picked before this message was saved then; this message only carries it.
       const refusedIntentUpdatedAt = proposal.committedIntentUpdatedAt
-        ?? (promptCarriesDurableIntent ? retainedIntent?.updatedAt : undefined);
+        ?? (promptCarriesDurableIntent && !carriesAcceptedTeamIntent ? retainedIntent?.updatedAt : undefined);
       const refusedAnotherChoice = !carriesActiveTeamSelection && !carriesActiveConnectedAccountSelection
         && !isDeepStrictEqual(workingModelRef, proposal.modelRef);
       // A command may instead leave its choice armed for the next message, which then decides.
@@ -2647,6 +2657,8 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   };
 
   const readArmedSelection = (): SessionModelRef | null => {
+    const accepted = params.readAcceptedTeamModelSelection?.();
+    if (accepted && !isActivePromptModelSelection(accepted)) return accepted;
     if (armedSelection) return armedSelection.ref;
     const intent = params.readModelSelectionIntent();
     if (intent?.v !== 2) return null;

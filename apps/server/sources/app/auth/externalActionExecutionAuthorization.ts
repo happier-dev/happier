@@ -364,6 +364,7 @@ import { SessionOrganizationPinSetInputSchema } from '@happier-dev/protocol/acti
 import { decidesSessionSectionProjectV1, isSessionSectionActionIdV1, isSessionSectionArchiveEffectV1, isSessionStopChildV1,
     readSessionSectionActionHttpPurposeV1 } from '@happier-dev/protocol/actions/sessionFolders';
 import { SessionArchiveHttpBodyV1Schema } from '@happier-dev/protocol/sessions/control/contract';
+import { SessionSecretGrantRequestV1Schema } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { isSessionStateFieldActionId } from '@happier-dev/protocol/actions/sessionStateFieldActions';
 import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
@@ -6776,6 +6777,21 @@ function isSessionStateFieldActionHttpPurpose(verified: VerifiedSignedChildReque
     if (proof.method.toUpperCase() === 'GET' && proof.body === undefined) {
         return isAccountEncryptionCurrentnessHttpRead(proof)
             || proof.path === sessionPath || proof.path === `${sessionPath}?accessProjectionVersion=1`;
+    }
+    if (ownWriter && verified.binding.sessionDirectTeamModelNeedsGrant && proof.method.toUpperCase() === 'POST') {
+        const { sessionId } = verified.target;
+        if (proof.path === `/v1/sessions/${encodeURIComponent(sessionId)}/machine-secret-grants`) {
+            const grant = SessionSecretGrantRequestV1Schema.safeParse(proof.body);
+            return grant.success && grant.data.sessionId === sessionId
+                && grant.data.machineId === verified.binding.machineId && grant.data.installationId === verified.binding.installationId
+                && ((grant.data.operation === 'pick' && grant.data.modelChange === true)
+                    || (grant.data.operation === 'set' && grant.data.modelChange !== undefined));
+        }
+        const model = verified.binding.sessionDirectTeamModel;
+        if (model && proof.path === `/v2/teams/${encodeURIComponent(model.teamId)}/credential-resources/${encodeURIComponent(model.resourceId)}/direct-material`) {
+            const material = TeamCredentialDirectMaterialOpenRequestV1Schema.safeParse(proof.body);
+            return material.success && material.data.consumer.kind === 'session' && material.data.consumer.sessionId === sessionId;
+        }
     }
     return writer && proof.method.toUpperCase() === 'PATCH' && proof.path === sessionPath
         && SessionMetadataTuplePatchV1Schema.safeParse(proof.body).success;

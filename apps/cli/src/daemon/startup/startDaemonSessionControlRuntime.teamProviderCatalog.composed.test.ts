@@ -635,13 +635,14 @@ it.each([['guest', 'direct'], ['guest', 'brokered'], ['owner', 'direct']] as con
       ...(recorded ? { acceptedTeamCredentialBinding: recorded } : {}) }, accessKey: { machineEnvelope: machineEnvelope && encodeBase64(machineEnvelope) }, restrictedRuntimeAdmission: { v: 1 } } };
   });
   let storedGrants: NonNullable<typeof grant>[] = [];
+  let withheld: { subject: Omit<NonNullable<typeof grant>, 'sealedContent'>; reason: 'access_removed' }[] = [];
   const post = vi.mocked(axios.post).getMockImplementation()!;
   vi.mocked(axios.post).mockImplementation(async (url, body, options) => {
     if (String(url).endsWith('/v1/sessions/' + h.sessionId + '/machine-secret-grants')) {
       expect(deliveryMode).toBe('direct');
       expect(signedAs(options?.headers)).toEqual(signedByThisComputer);
       expect(body).toMatchObject({ operation: 'read', sessionId: h.sessionId, machineId: 'machine', installationId });
-      return { status: 200, data: { ok: true, grants: storedGrants } };
+      return { status: 200, data: { ok: true, grants: storedGrants, withheld } };
     }
     if (String(url).endsWith(PROVIDER_BROKER_OPEN_HTTP_PATH_V1)) {
       expect(deliveryMode).toBe('brokered');
@@ -686,9 +687,23 @@ it.each([['guest', 'direct'], ['guest', 'brokered'], ['owner', 'direct']] as con
     storedGrants = [grant];
     await expect(open(replacement.resourceId, 'replacement-model')).resolves.toMatchObject({ ok: true });
     expect(opened.at(-1)?.lent).toBeNull();
-    storedGrants = [grant, replacementGrant];
+    const { sealedContent: _replacementSecret, ...subject } = replacementGrant;
+    withheld = [{ subject, reason: 'access_removed' }];
+    const opensBeforeWithdrawal = opened.length;
+    await expect(open(replacement.resourceId, 'replacement-model')).rejects.toMatchObject({ code: 'access_removed' });
+    expect(opened).toHaveLength(opensBeforeWithdrawal);
+    await expect(open()).rejects.toMatchObject({ code: 'team_credential_provider_selection_not_current' });
+    expect(opened).toHaveLength(opensBeforeWithdrawal);
+
+    withheld = [];
+    storedGrants = [replacementGrant];
     await expect(open(replacement.resourceId, 'replacement-model')).resolves.toMatchObject({ ok: true });
     expect(opened.at(-1)?.lent).toEqual(replacement);
+
+    recorded = binding;
+    storedGrants = [grant];
+    await expect(open()).resolves.toMatchObject({ ok: true, result: { providerBinding: { model: { id: 'team-model' } } } });
+    expect(opened.at(-1)?.lent).toEqual(rotated);
   }
   const lastOpenCount = opened.length;
   recorded = null;

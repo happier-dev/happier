@@ -404,6 +404,9 @@ import { isRecoveredHistoryTranscriptObservation, type TranscriptMessageMetadata
 import { EncryptionCache } from './encryption/encryptionCache';
 import type { SessionEncryption } from './encryption/sessionEncryption';
 import { createSessionEncryptionUnavailableError } from './encryption/sessionEncryptionUnavailableError';
+import { openOwnSessionOwnerMetadata } from './encryption/openOwnSessionOwnerMetadata';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { sessionKeyAgreesWithOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { createScopedSessionEncryptionSource } from './runtime/orchestration/serverScopedRpc/resolveScopedSessionDataKey';
 import { nowServerMs } from './runtime/time';
 import {
@@ -440,6 +443,8 @@ import {
 import { readBuiltInExternalSessionTranscriptInitialDirection } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { SessionViewerProjectionV1Schema } from '@happier-dev/protocol/sessions/personal/viewer';
 import { isSessionPersonallyTrackedForViewer } from './domains/session/readState/sessionViewer';
+import type { UiDirectTeamModelCommit } from '@/sync/api/externalActionAccountTransport';
+import { createSessionDataKeyCipher } from '@/sync/encryption/sessionDataKeyCipher';
 import { updateSessionMetadataWithRetry as updateSessionMetadataWithRetryRpc, type SessionMetadataUpdateRequest, type SessionMetadataTeamCredentialBinding, type UpdateMetadataAck } from './domains/session/metadata/updateSessionMetadataWithRetry';
 import type { ArtifactBodyInput, ArtifactHeader, DecryptedArtifact } from './domains/artifacts/artifactTypes';
 import type {
@@ -6626,6 +6631,7 @@ class Sync {
             sessionExpectation?:
                 SessionMetadataInactiveModelIntentExpectationV1;
             teamCredentialBinding?: SessionMetadataTeamCredentialBinding;
+            prepareDirectTeamModelCommit?: UiDirectTeamModelCommit;
             mutationIntent?: 'rename_session';
             expectedMetadataRevision?: number;
             botPausedAt?: number | null;
@@ -6866,6 +6872,7 @@ class Sync {
             return result.metadataTupleMutationSnapshot;
         };
 
+        let directTeamModelCommit: Awaited<ReturnType<UiDirectTeamModelCommit>> | undefined;
         const readPatchSession = (): Session | null => {
             assertCurrent();
             return exactAuthority ? mutationSession : storage.getState().sessions[sessionId] ?? mutationSession;
@@ -6962,6 +6969,27 @@ class Sync {
                 const scope = resolvedServerIdOverride
                     ? { serverId: resolvedServerIdOverride }
                     : {};
+                if (!('sid' in payload) && payload.mode === 'owner_team_credential_binding' && options?.prepareDirectTeamModelCommit
+                    && !directTeamModelCommit) {
+                    const dataKey = patchContext.sessionEncryptionMode === 'e2ee' ? exactSessionDataKeys.get(sessionId) : undefined;
+                    if (patchContext.sessionEncryptionMode !== 'plain' && !dataKey) throw createSessionEncryptionUnavailableError(sessionId);
+                    if (dataKey) {
+                        // Anyone who knows the Account's public key can make a Session key; only the sealed owner record names this Session's own.
+                        const owner = await openOwnSessionOwnerMetadata({
+                            envelope: patchContext.session?.[SESSION_OWNER_METADATA_PROJECTION]?.ownerMetadataEnvelope,
+                            credentials: exactAuthority?.context.credentials, encryption: exactAuthority?.context.encryption ?? null,
+                        });
+                        assertCurrent();
+                        if (owner?.sessionId !== sessionId || !owner.sessionKeyDigest
+                            || !sessionKeyAgreesWithOwnerMetadataV1(owner, sessionId, dataKey)) {
+                            throw createActionExecuteFailureError({ ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' });
+                        }
+                    }
+                    directTeamModelCommit = await options.prepareDirectTeamModelCommit({
+                        sessionCipher: dataKey ? createSessionDataKeyCipher(dataKey) : null,
+                        teamCredentialBindings: payload.teamCredentialBindings, assertCurrent,
+                    });
+                }
                 const result = 'sid' in payload
                     ? await emitSessionMetadataUpdateWithServerScope({
                         sessionId,
@@ -6981,6 +7009,7 @@ class Sync {
                     : await emitSessionMetadataUpdateWithServerScope({
                         sessionId,
                         patch: payload,
+                        ...(directTeamModelCommit ? { commitTeamModel: directTeamModelCommit } : {}),
                         ...scope,
                         ...(exactAuthority ? { authority: exactAuthority } : {}),
                         isCurrent,
@@ -10588,6 +10617,7 @@ class Sync {
             sessionExpectation?:
                 SessionMetadataInactiveModelIntentExpectationV1;
             teamCredentialBinding?: SessionMetadataTeamCredentialBinding;
+            prepareDirectTeamModelCommit?: UiDirectTeamModelCommit;
             mutationIntent?: 'rename_session';
             expectedMetadataRevision?: number;
             botPausedAt?: number | null;

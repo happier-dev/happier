@@ -4114,6 +4114,19 @@ async function runHostedSessionRuntime(
     initialActiveTargetConfirmed: false,
     conversation: { agentId: policyAgentId, hasMessages: sessionIsNew === false
       && (currentLifecycleSession.getLastObservedMessageSeq?.() ?? 0) > 0 },
+    readAcceptedTeamModelSelection: () => {
+      if (runtimeAuthority.scope !== 'session') return null;
+      const binding = currentLifecycleSession.getAcceptedTeamCredentialBinding?.();
+      if (binding?.slot.kind !== 'provider_model' || binding.resourceId === null || !binding.teamId
+        || !binding.providerModelSelection
+        || (binding.deliveryMode !== 'direct' && binding.deliveryMode !== 'brokered')) return null;
+      const { agentTargetKey, modelId } = binding.providerModelSelection;
+      return {
+        source: 'team_resource', teamId: binding.teamId, resourceId: binding.resourceId,
+        expectedResourceRevision: binding.expectedResourceRevision, deliveryMode: binding.deliveryMode,
+        agentTargetKey, modelId,
+      };
+    },
     readModelSelectionIntent: () => {
       const metadata = heldModelIntent ?? currentLifecycleSession.getMetadataSnapshot();
       const typedIntent = readSessionModelSelectionV2FromMetadata(metadata);

@@ -44,6 +44,9 @@ import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/e
 import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { readAccountResourceSealRecipient } from './account/readAccountResourceSealRecipient';
 import { createResourceDataKey } from '@/sync/encryption/resourceDataKey';
+import { prepareSessionDirectTeamModelAuthorizationV1, prepareSessionDirectTeamModelCommitV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectTeamModelGrantV1';
+import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams/credentials/providerModelSelectionV1';
+import { SESSION_MODEL_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createSessionDataKeyCipher } from '@/sync/encryption/sessionDataKeyCipher';
 import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -249,6 +252,75 @@ export function readOriginalAccountActionAuthentication(token: string) {
     return provenance?.provenance.kind === 'account' && provenance.provenance.authority === 'present_user' && authentication.success
         ? authentication.data : null;
 }
+
+export async function admitDirectTeamModelChange(input: Readonly<{
+    account: LazyActionAccountContext;
+    sessionId: string;
+    machineId: string;
+    requestId: string;
+    selection: TeamCredentialProviderModelSelectionV1;
+    context?: ActionExecutorContext;
+}>) {
+    const { account, context, selection, sessionId } = input;
+    const signal = context?.signal;
+    const authentication = readOriginalAccountActionAuthentication(account.credentials.token);
+    if (!account.serverIdentityId || !authentication) return failure('admission_unavailable');
+    const { accountMode } = await account.resolveAccountEncryption(signal);
+    const crypto = accountMode === 'e2ee'
+        ? await resolveActionAccountOwnerCrypto(account, signal, 'fresh-authority', undefined, { includeContentRoot: true }).catch(error => {
+            if (error instanceof AccountScopedContentRootRequiredError) return null;
+            throw error;
+        }) : null;
+    if (accountMode === 'e2ee' && !crypto) return failure('content_unavailable');
+    const prepared = prepareSessionDirectTeamModelAuthorizationV1({ ...input,
+        serverIdentityId: account.serverIdentityId, accountId: account.accountId, authentication,
+        crypto: crypto ? { ...crypto, randomBytes: getRandomBytes } : null,
+    });
+    const headers = { 'Content-Type': 'application/json',
+        ...(context?.authority === 'account_automation' ? { [AUTHORITY_CEILING_HEADER_V1]: context.authority } : {}) };
+    account.assertCurrent();
+    const response = await account.request(bindExternalActionExecutionAuthorizationHttpPathV1(SESSION_MODEL_SET_ACTION_ID_V1), {
+        method: 'POST', headers, body: JSON.stringify(prepared.request), signal,
+    }, { includeAuth: true, retry: 'none', requestOrigin: ACTION_MINT_ORIGIN, requestTraceId: input.requestId });
+    const body: unknown = await response.json().catch(() => null);
+    account.assertCurrent();
+    signal?.throwIfAborted();
+    if (!response.ok) {
+        const refusal = ExternalActionHttpErrorSchema.safeParse(body);
+        return refusal.success && (!('requestId' in refusal.data)
+            || refusal.data.requestId === undefined || refusal.data.requestId === input.requestId)
+            ? projectExternalActionHttpFailureV1(refusal.data) : failure('admission_unavailable');
+    }
+    const signed = ExternalActionExecutionAuthorizationV1Schema.safeParse(body);
+    if (!signed.success || !prepared.matches(signed.data) || signed.data.binding.accountEncryptionMode !== accountMode) {
+        return failure('admission_unavailable');
+    }
+    if (!signed.data.binding.sessionDirectTeamModelNeedsGrant) return { ok: true as const };
+    const prepareCommit: UiDirectTeamModelCommit = ({ sessionCipher, teamCredentialBindings, assertCurrent }) =>
+        prepareSessionDirectTeamModelCommitV1({
+            authorization: signed.data, sessionId, sessionCipher, teamCredentialBindings, randomBytes: getRandomBytes,
+            assertCurrent: () => { assertCurrent(); account.assertCurrent(); signal?.throwIfAborted(); },
+            async request(path, data, proofHeaders) {
+                const result = await account.request(path, { method: 'POST', headers: { ...headers, ...proofHeaders },
+                    body: JSON.stringify(data), signal }, { includeAuth: true, retry: 'none' });
+                return { status: result.status, body: await result.json().catch(() => null) };
+            },
+            async open(proofHeaders) {
+                const material = createUiTeamDirectMaterialClient({ request: account.request, accountMode, headers: { ...headers, ...proofHeaders },
+                    readOwnerMaterial: async () => {
+                        if (!crypto) throw new AccountScopedContentRootRequiredError();
+                        return crypto.material;
+                    },
+                });
+                return await material.open({ teamId: selection.teamId, resourceId: selection.resourceId,
+                    consumer: { kind: 'session', sessionId }, slot: { kind: 'provider_model' }, signal });
+            },
+        });
+    return { ok: true as const, prepareCommit };
+}
+
+export type UiDirectTeamModelCommit = (input: Pick<Parameters<typeof prepareSessionDirectTeamModelCommitV1>[0],
+    'sessionCipher' | 'teamCredentialBindings' | 'assertCurrent'>) => ReturnType<typeof prepareSessionDirectTeamModelCommitV1>;
 
 export async function executeOriginalAccountRequesterOperation(params: Readonly<{
     account: LazyActionAccountContext;

@@ -21,7 +21,10 @@ import * as z from 'zod/mini';
 import { buildSessionInputAdmissionReceipt, isSameSessionInputAdmissionIssuer, readRetainedSessionMachineBinding, readStoredSessionInputAdmissionReceipt, SessionInputPermissionModesDisjointError } from "./messages/sessionInputAdmission";
 import type { MachineReachDenialDetailsV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import type { MachineDriveCaller, VerifiedMachineDriveReach } from '@/app/machines/machineDriveReach';
-import { isPostQuantumAccount, postQuantumAccountSelect, readSessionStartOnMachine, resolveEffectiveMachineAccessClassInTx } from '@/app/machines/machineAccess';
+import { SESSION_MODEL_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { MachineSessionSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { matchesAdmittedDirectModelChange, readAdmittedDirectModelChangeInTx, requiresDirectModelInstallationGrantInTx,
+    writeDirectModelInstallationGrantInTx } from './secretGrants/directModelChange';
 import { readDatabaseErrorCode } from '@/storage/transactionErrors';
 import { assertSessionCapabilityInTx, assertSessionOwnerInTx, buildSessionDeliveryAccessSelect, isSessionCollaborationEnabled, readSessionAccessProjectionContextInTx, readSessionDeliveryAccessInTx, readSessionMachineDriveRefusalInTx, resolveSessionAccessForOperation, type SessionCapabilityAssertion, type EffectiveSessionAccess, type SessionCapability, type SessionDeliveryAccess, type SessionDeliveryAccessRow } from "@/app/session/access/sessionAccess";
 import { TEAM_PRINCIPAL_ROLES_V1 } from "@happier-dev/protocol/teams";
@@ -4797,6 +4800,8 @@ export type PatchSessionResult =
  * client body into the tuple owner, and no client may select this precondition.
  */
 export type SessionMetadataWritePreconditionsV1 = Readonly<{
+    /** Candidate sealed publication carried by the grant route. */
+    directModelPublication?: Readonly<{ proof: string; grant: MachineSessionSecretGrantV1 }>;
     requireUnarchivedSession?: boolean;
     /** Internal authority from Home's active publisher, distinct from a Machine wire precondition. */
     homePublisher?: HomeSessionPublisherAuthority;
@@ -5850,30 +5855,41 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
     ) {
         return toMetadataEnvelopeTupleVersionMismatch(current, params);
     }
-    if (params.mode === 'owner_team_credential_binding' && params.operation === 'session.model.set') {
-        const [intent] = params.teamCredentialBindings;
-        if (intent?.slot.kind === 'provider_model' && intent.resourceId !== null && intent.deliveryMode === 'direct') {
-            const placement = readRetainedSessionMachineBinding({
-                id: params.sessionId, accountId: access.sessionOwnerId,
-                runtimeMachineTarget: access.sessionState.runtimeMachineTarget,
-            });
-            const machine = placement && await tx.machine.findUnique({
-                where: { id: placement.machineId }, select: { accountId: true, accessClass: true },
-            });
-            // Without the person's sign-in there, also on their own Restricted Machine, Direct material arrives only with the signed start.
-            // The credential it started with stays usable, also after its share was edited.
-            if (machine && readSessionStartOnMachine({ requesterAccountId: access.sessionOwnerId, custodianAccountId: machine.accountId,
-                    effectiveAccessClass: await resolveEffectiveMachineAccessClassInTx(tx,
-                        { machineId: placement.machineId, actorAccountId: access.sessionOwnerId }),
-                    installationAccessClass: machine.accessClass, madeForOneRun: false,
-                    postQuantumRequester: isPostQuantumAccount(await tx.account.findUniqueOrThrow({
-                        where: { id: access.sessionOwnerId }, select: postQuantumAccountSelect })) }) === 'scoped'
-                && (await readSessionTeamCredentialBindingInTx(tx, { sessionId: params.sessionId, slot: intent.slot,
-                    deliveryMode: 'direct' }))?.resourceId !== intent.resourceId) {
-                return { ok: false, error: 'session_team_credential_binding_rejected',
-                    reason: 'restricted_direct_new_session_required' };
-            }
+    const modelPublication = preconditions?.directModelPublication;
+    let previousDirectModel: Awaited<ReturnType<typeof readSessionTeamCredentialBindingInTx>> = null;
+    const modelIntent = params.mode === 'owner_team_credential_binding' && params.operation === SESSION_MODEL_SET_ACTION_ID_V1
+        ? params.teamCredentialBindings[0] : undefined;
+    if (modelPublication && (!modelIntent || params.mode !== 'owner_team_credential_binding')) {
+        return { ok: false, error: 'invalid-params' };
+    }
+    const modelPlacement = modelIntent && readRetainedSessionMachineBinding({
+        id: params.sessionId, accountId: access.sessionOwnerId,
+        runtimeMachineTarget: access.sessionState.runtimeMachineTarget,
+    });
+    if (modelIntent && modelPlacement) {
+        previousDirectModel = await readSessionTeamCredentialBindingInTx(tx, {
+            sessionId: params.sessionId, slot: modelIntent.slot, deliveryMode: 'direct',
+        });
+    }
+    if (modelPublication && params.mode === 'owner_team_credential_binding') {
+        const admitted = await readAdmittedDirectModelChangeInTx(tx, {
+            proof: modelPublication.proof, sessionId: params.sessionId, accountId: params.actorUserId, lockAuthority: true,
+        });
+        const { grant } = modelPublication;
+        const credential = grant.credential;
+        if (!admitted || !matchesAdmittedDirectModelChange(admitted.selection, params.teamCredentialBindings)
+            || grant.sessionId !== admitted.placement.sessionId || grant.machineId !== admitted.placement.machineId
+            || grant.installationId !== admitted.placement.installationId || credential.kind !== 'teamCredential'
+            || credential.resourceId !== admitted.selection.resourceId || credential.teamId !== admitted.selection.teamId
+            || credential.resourceRevision !== admitted.selection.expectedResourceRevision) {
+            return { ok: false, error: 'session_team_credential_binding_rejected', reason: 'access_removed' };
         }
+    } else if (modelIntent?.resourceId != null && modelIntent.deliveryMode === 'direct' && modelPlacement
+        && (previousDirectModel?.resourceId !== modelIntent.resourceId
+            || previousDirectModel.resourceRevision !== modelIntent.expectedResourceRevision)
+        && await requiresDirectModelInstallationGrantInTx(tx, modelPlacement)) {
+        // An older device has no installation seal for this change.
+        return { ok: false, error: 'session_team_credential_binding_rejected', reason: 'authentication_unavailable' };
     }
     const nextMetadataVersion =
         params.sharedMetadata.expectedVersion + 1;
@@ -6043,9 +6059,24 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
             intents: params.teamCredentialBindings,
             authentication: params.authentication,
             teamVisibilityGrantConsent: params.teamVisibilityGrantConsent,
+            sealedDirectModelGrant: modelPublication?.grant.sealedContent,
         });
         if (!bindingWrite.ok) {
             throw new SessionTeamCredentialBindingMutationError(bindingWrite.reason);
+        }
+        if (modelPublication) await writeDirectModelInstallationGrantInTx(tx, modelPublication.grant);
+        if (previousDirectModel && modelPlacement && (modelIntent?.resourceId == null || modelIntent.deliveryMode !== 'direct'
+            || modelIntent.resourceId !== previousDirectModel.resourceId
+            || modelIntent.expectedResourceRevision !== previousDirectModel.resourceRevision)) {
+            const oldResource = { resourceId: previousDirectModel.resourceId, resourceRevision: previousDirectModel.resourceRevision };
+            const retained = await tx.sessionTeamCredentialBinding.findFirst({
+                where: { sessionId: params.sessionId, ...oldResource, slotKind: { endsWith: ':direct' } },
+                select: { sessionId: true },
+            });
+            if (!retained) await tx.machineSecretGrant.deleteMany({ where: {
+                kind: 'session', sessionId: params.sessionId, machineId: modelPlacement.machineId, installationId: modelPlacement.installationId,
+                teamCredentialResourceId: oldResource.resourceId, resourceRevision: oldResource.resourceRevision,
+            } });
         }
     }
 

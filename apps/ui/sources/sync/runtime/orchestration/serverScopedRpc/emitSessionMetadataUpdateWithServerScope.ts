@@ -1,3 +1,4 @@
+import type { SessionDirectTeamModelCommitV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectTeamModelGrantV1';
 import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import {
     SessionMetadataActiveConflictV1Schema,
@@ -43,6 +44,7 @@ type SessionMetadataUpdateScope = Readonly<{
 type SessionMetadataUpdateParams =
     SessionMetadataUpdateScope & (
         | Readonly<{
+            commitTeamModel?: SessionDirectTeamModelCommitV1;
             patch:
                 | SessionMetadataTuplePatchV1
                 | SessionMetadataInactiveModelIntentOwnerPatchV1
@@ -120,6 +122,7 @@ export async function emitSessionMetadataTuplePatch(params: Readonly<{
         | SessionMetadataInactiveModelIntentOwnerPatchV1
         | SessionTeamCredentialBindingMetadataPatchV1;
     request: (path: string, init?: RequestInit) => Promise<Response>;
+    commitTeamModel?: SessionDirectTeamModelCommitV1;
     assertCurrent: () => void;
 }>): Promise<UpdateMetadataAck> {
     const patch = parseSessionMetadataTuplePatch(params.patch);
@@ -127,7 +130,10 @@ export async function emitSessionMetadataTuplePatch(params: Readonly<{
         return INVALID_TUPLE_RESPONSE;
     }
     params.assertCurrent();
-    const response = await params.request(
+    const response = params.commitTeamModel && patch.mode === 'owner_team_credential_binding'
+        ? await params.commitTeamModel(patch).then(({ status, body }) =>
+            new Response(JSON.stringify(body), { status }))
+        : await params.request(
         `/v2/sessions/${encodeURIComponent(params.sessionId)}`,
         {
             method: 'PATCH',
@@ -419,6 +425,7 @@ export async function emitSessionMetadataUpdateWithServerScope(
         return await emitSessionMetadataTuplePatch({
             sessionId: params.sessionId,
             patch: params.patch,
+            commitTeamModel: params.commitTeamModel,
             request,
             assertCurrent,
         });

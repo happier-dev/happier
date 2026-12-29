@@ -1246,6 +1246,11 @@ export async function runPermissionModePromptLoop(opts: {
     // An Agent may refuse to go on in this message's mode or settings. The turn below reports that as the
     // message's own failure, so the message waits with the reason and the Session stays usable.
     let refusedPreparation: Readonly<{ error: unknown; localCommand?: true }> | null = null;
+    try {
+      if (await opts.session.refreshScopedModelBindingBeforeInput?.()) snapshotFreshForNextPromptBoundary = true;
+    } catch (error) {
+      refusedPreparation = { error };
+    }
     // A native process may already exist before its first prompt, opened in another
     // permission than this message's. It, and a causal ceiling, must reach that process
     // through the same configuration/replacement owner. The recovery below reopens an
@@ -1253,7 +1258,7 @@ export async function runPermissionModePromptLoop(opts: {
     const isInitialPrompt = currentRuntimeRestartModeHash === null;
     const openedInAnotherPermission = isInitialPrompt && openedPermissionMode !== undefined
       && openedPermissionMode !== message.mode.permissionMode;
-    if ((wasStarted || (causalAuthority && isInitialPrompt) || openedInAnotherPermission) && !restartSettingsChanged && !reopensRuntimeForRecovery()
+    if (!refusedPreparation && (wasStarted || (causalAuthority && isInitialPrompt) || openedInAnotherPermission) && !restartSettingsChanged && !reopensRuntimeForRecovery()
       && runtimePermissionModeApplied !== message.mode.permissionMode) {
       try {
         const outcome = await opts.runtime.updateSessionRuntimeConfig({ permissionMode: message.mode.permissionMode });
@@ -1310,7 +1315,7 @@ export async function runPermissionModePromptLoop(opts: {
 
     // A refused restart leaves the Agent with its earlier settings, so the next message has to ask again.
     if (!refusedPreparation) currentRuntimeRestartModeHash = runtimeRestartModeHash;
-    await ensureFreshSessionSnapshotBeforeTurnBestEffort();
+    if (!refusedPreparation) await ensureFreshSessionSnapshotBeforeTurnBestEffort();
     syncOverridesFromMetadata();
     await overrideSync.flushPendingAfterStart();
     if (inputAbortSignal.aborted) {

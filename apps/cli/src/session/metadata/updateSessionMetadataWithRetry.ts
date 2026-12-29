@@ -31,6 +31,7 @@ import type {
   SessionTeamCredentialBindingMutationOperationV1,
 } from '@happier-dev/protocol/teams';
 import type { SessionTeamCredentialBindingMetadataPatchV1 } from '@happier-dev/protocol/teams';
+import type { SessionDirectTeamModelCommitV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectTeamModelGrantV1';
 
 import type { AgentState, Metadata } from '@/api/types';
 import { deriveActivitySummaryFromAgentState } from '@/api/session/deriveActivitySummaryFromAgentState';
@@ -907,6 +908,7 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
       rawSession?: NonNullable<Awaited<ReturnType<typeof fetchSessionByIdCompat>>>;
     }>) => void;
     teamCredentialBindingOperation?: SessionTeamCredentialBindingMutationOperationV1;
+    commitDirectTeamModel?: SessionDirectTeamModelCommitV1;
     teamVisibilityGrantConsent?: Readonly<{ teamId: string }>;
     currentness?: SessionMetadataMutationCurrentness;
   }> & SessionStoredContentCryptoContext,
@@ -1092,6 +1094,7 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
               : {}),
             sessionId: params.sessionId,
             patch: committedPatch,
+            commitDirectTeamModel: params.commitDirectTeamModel,
           });
         if (result.success) {
           if (teamCredentialBindings && accountEncryptionCurrentness) {
@@ -1357,6 +1360,7 @@ export async function updateSessionMetadataWithRetry(params: Readonly<{
     SessionMetadataInactiveModelIntentExpectationV1;
   teamCredentialBindings?: SessionTeamCredentialBindingIntentListV1;
   teamCredentialBindingOperation?: SessionTeamCredentialBindingMutationOperationV1;
+  commitDirectTeamModel?: SessionDirectTeamModelCommitV1;
   teamVisibilityGrantConsent?: Readonly<{ teamId: string }>;
   currentness?: SessionMetadataMutationCurrentness;
 }>): Promise<{ version: number; metadata: Record<string, unknown> }> {
@@ -1426,6 +1430,7 @@ export async function updateSessionMetadataWithRetry(params: Readonly<{
     teamCredentialBindings: params.teamCredentialBindings,
     acceptedTeamCredentialBinding: params.rawSession.acceptedTeamCredentialBinding,
     teamCredentialBindingOperation: params.teamCredentialBindingOperation,
+    commitDirectTeamModel: params.commitDirectTeamModel,
     teamVisibilityGrantConsent: params.teamVisibilityGrantConsent,
     mutation: {
       kind: 'metadata',

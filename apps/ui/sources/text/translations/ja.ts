@@ -10705,7 +10705,6 @@ localTailscale: {
         runTeamVisibilityRequired: "このモデルを使うには、チームが作業を閲覧できる必要があります。別のモデルを選んでください。",
         team_context_required: "この Team モデルは、その Team に属するセッションでのみ使えます。その Team でセッションを開始してください。",
         team_visibility_required: "このモデルを使うには、そのチームをセッションの公開範囲に含める必要があります。公開範囲を選び直すか、別のモデルを選んでください。",
-        restricted_direct_new_session_required: "このコンピューターでこのモデルを使うには、新しいセッションを開始してください。",
         authentication_required: "この Team のモデルを使うにはサインインが必要です。Team にサインインしてから、もう一度お試しください。",
         authentication_unavailable: "この Team のサインインポリシーを確認できませんでした。しばらくしてからもう一度お試しください。",
         team_seat_required: "このチームモデルにはチームのシートが必要です。チーム管理者にシートを依頼するか、別のモデルを選んでください。",

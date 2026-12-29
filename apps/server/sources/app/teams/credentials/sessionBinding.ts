@@ -1,4 +1,4 @@
-import { SessionTeamCredentialBindingIntentsV1Schema, SessionTeamCredentialProviderModelSelectionV1Schema, encodeSessionTeamCredentialSlotKeyV1, readTeamDirectModelReasoningV1, type SessionTeamCredentialBindingIntentListV1, type SessionTeamCredentialSlotV1, type SessionTeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import { SessionTeamCredentialBindingIntentsV1Schema, SessionTeamCredentialProviderModelSelectionV1Schema, encodeSessionTeamCredentialSlotKeyV1, readTeamDirectModelReasoningV1, type AssignedProviderModelCredentialBinding, type SessionTeamCredentialBindingIntentListV1, type SessionTeamCredentialSlotV1, type SessionTeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import {
@@ -238,6 +238,7 @@ export async function writeSessionTeamCredentialBindingsInTx(
         /** Verified ordinary Session birth context, never copied from Session input. */
         creationAuthorization?: ExternalActionExecutionAuthorizationBindingV1;
         teamVisibilityGrantConsent?: Readonly<{ teamId: string }>;
+        sealedDirectModelGrant?: string;
         /** Agent cutover owns the complete target witness set, including an empty set. */
         replaceExisting?: boolean;
     }>,
@@ -251,6 +252,7 @@ export async function writeSessionTeamCredentialBindingsInTx(
         authentication: input.authentication,
         creationAuthorization: input.creationAuthorization,
         teamVisibilityGrantConsent: input.teamVisibilityGrantConsent,
+        sealedDirectModelGrant: input.sealedDirectModelGrant,
         replaceExisting: input.replaceExisting,
     });
 }
@@ -264,6 +266,7 @@ export async function writeParsedSessionTeamCredentialBindingsInTx(
         authentication: SessionAccessAuthentication | undefined;
         creationAuthorization?: ExternalActionExecutionAuthorizationBindingV1;
         teamVisibilityGrantConsent?: Readonly<{ teamId: string }>;
+        sealedDirectModelGrant?: string;
         replaceExisting?: boolean;
     }>,
 ): Promise<SessionTeamCredentialBindingWriteResult> {
@@ -375,6 +378,10 @@ export async function writeParsedSessionTeamCredentialBindingsInTx(
             ? { ...intent, providerModelSelection: { ...nextModel, application: retainedApplication,
                 executionMachineId: previous?.executionMachineId } } : intent);
         if (!admitted.ok) return admitted;
+        if (input.sealedDirectModelGrant !== undefined && resolved.ok
+            && !matchesAdmittedDirectGrantSource(resolved, input.sealedDirectModelGrant)) {
+            return { ok: false, reason: 'source_replaced_or_missing' };
+        }
         if (admitted.directSelection !== undefined) directSelection = admitted.directSelection;
         if (intent.deliveryMode === 'vendor-native') {
             if (!resolved.ok || intent.slot.kind !== 'provider_model') return { ok: false, reason: 'invalid_input' };
@@ -2221,18 +2228,23 @@ export async function validateSessionDirectTeamCredentialGrantInTx(
     });
     if (!admitted.ok) return admitted;
     if (admitted.binding.teamId !== input.teamId) return { ok: false, reason: "binding_missing" };
-    if (admitted.sourceBinding.kind === "connected_pool") {
-        const envelope = readTeamConnectedAccountSessionGrantEnvelopeV1(input.sealedContent);
-        const source = admitted.source.requestPolicyCurrentness;
-        // A pool can outlive a member's source. Renewal keeps the same member eligible.
-        const current = envelope && source.kind === "connected_pool"
-            && filterTeamCredentialDirectPoolMembers(source.snapshot.members).some(({ account }) =>
-                computeTeamCredentialSourceMemberKeyV1({
-                    kind: "connected_account", service: account.service, connectedAccountId: account.accountId,
-                }) === envelope.sourceMemberKey);
-        if (!current) return { ok: false, reason: "source_replaced_or_missing" };
-    }
-    return admitted;
+    return matchesAdmittedDirectGrantSource(admitted, input.sealedContent) ? admitted
+        : { ok: false, reason: "source_replaced_or_missing" };
+}
+
+function matchesAdmittedDirectGrantSource(
+    admitted: Extract<SessionTeamCredentialResourceValidationResult, { ok: true }>,
+    sealedContent: string,
+): boolean {
+    if (admitted.sourceBinding.kind !== "connected_pool") return true;
+    const envelope = readTeamConnectedAccountSessionGrantEnvelopeV1(sealedContent);
+    const source = admitted.source.requestPolicyCurrentness;
+    // A pool can outlive a member's source. Renewal keeps the same member eligible.
+    return Boolean(envelope && source.kind === "connected_pool"
+        && filterTeamCredentialDirectPoolMembers(source.snapshot.members).some(({ account }) =>
+            computeTeamCredentialSourceMemberKeyV1({
+                kind: "connected_account", service: account.service, connectedAccountId: account.accountId,
+            }) === envelope.sourceMemberKey));
 }
 
 export type SessionTeamCredentialBindingConsequence = SessionTeamCredentialBindingConsequenceV1;
@@ -2390,6 +2402,8 @@ export async function admitTeamCredentialOperationBindingInTx(
         authentication: SessionAccessAuthentication;
         /** Only Home's verified pool-member admission supplies this override. */
         poolMemberResourceId?: string;
+        /** An exact prospective Direct model choice proved by the Session grant owner. */
+        admittedDirectModelChange?: AssignedProviderModelCredentialBinding;
         /** A fresh open's accepted revision; every other use adopts the current one. */
         expectedResourceRevision?: number;
         expectedBrokerMachineId?: string;
@@ -2414,6 +2428,20 @@ export async function admitTeamCredentialOperationBindingInTx(
         ...(input.acceptedDeployment ? { acceptedDeployment: input.acceptedDeployment } : {}),
     };
     if (input.consumer.kind === "session") {
+        const prospective = input.admittedDirectModelChange;
+        if (prospective) {
+            const admitted = await validateExistingSessionTeamCredentialResourceInTx(tx, {
+                sessionId: input.consumer.sessionId,
+                accountId: input.accountId,
+                authentication: input.authentication,
+                resourceId: prospective.resourceId,
+                deliveryMode: prospective.deliveryMode,
+                ...placement,
+                expectedResourceRevision: prospective.expectedResourceRevision,
+            }, observedSession);
+            const exact = validateResolvedSessionTeamCredentialBindingIntent(admitted, prospective);
+            return exact.ok ? admitted : exact;
+        }
         if (input.poolMemberResourceId !== undefined) {
             return await validateExistingSessionTeamCredentialResourceInTx(tx, {
                 sessionId: input.consumer.sessionId,

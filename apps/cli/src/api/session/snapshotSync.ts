@@ -168,6 +168,7 @@ export async function fetchSessionSnapshotUpdateFromServer(opts: {
     reason: SessionSnapshotRefreshReason;
 } & SessionStoredContentCryptoContext): Promise<{
     archivedAt?: number | null;
+    acceptedTeamCredentialBinding?: { binding: NonNullable<RawSessionSnapshot>['acceptedTeamCredentialBinding']; metadataVersion: number };
     projectKey?: V2SessionByIdResponse['session']['projectKey'];
     organization?: Pick<V2SessionByIdResponse['session'], 'manager' | 'origin'>;
     metadataLayoutVersion?: number;
@@ -189,6 +190,7 @@ export async function fetchSessionSnapshotUpdateFromServer(opts: {
 
     const out: {
         archivedAt?: number | null;
+        acceptedTeamCredentialBinding?: { binding: NonNullable<RawSessionSnapshot>['acceptedTeamCredentialBinding']; metadataVersion: number };
         projectKey?: V2SessionByIdResponse['session']['projectKey'];
         organization?: Pick<V2SessionByIdResponse['session'], 'manager' | 'origin'>;
         metadataLayoutVersion?: number;
@@ -204,6 +206,9 @@ export async function fetchSessionSnapshotUpdateFromServer(opts: {
     } = {};
     if (raw.archivedAt !== undefined) out.archivedAt = raw.archivedAt;
     out.projectKey = readSessionProjectKeyProjection(raw);
+    if (opts.sessionDetailProof && raw.acceptedTeamCredentialBinding !== undefined) {
+        out.acceptedTeamCredentialBinding = { binding: raw.acceptedTeamCredentialBinding, metadataVersion: raw.metadataVersion };
+    }
     out.organization = {
         ...(raw.manager ? { manager: raw.manager } : {}),
         ...(raw.origin ? { origin: raw.origin } : {}),

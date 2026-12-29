@@ -159,8 +159,7 @@ export function buildTeamCredentialModelPickerSections(
     input: Pick<Parameters<typeof buildSessionModelPickerSections>[0],
         'agentTargetKey' | 'declarationContext' | 'providerProtocols' | 'teamCredentialResources'
         | 'teamCredentialDisplayNames' | 'teamNameById' | 'homeNameByTeamId'
-        | 'teamCredentialResourceStatusByKey' | 'onRecoverTeamCredentialResource' | 'teamCredentialUsePrimaryTeamId'
-        | 'scopedGuestDirectResourceId' | 'forWorkflowStep'>,
+        | 'teamCredentialResourceStatusByKey' | 'onRecoverTeamCredentialResource' | 'teamCredentialUsePrimaryTeamId' | 'forWorkflowStep'>,
     modelEligible = createTeamCredentialModelEligibility(input),
 ): SessionModelPickerSection[] {
     if (!input.teamCredentialResources?.length) return [];
@@ -178,10 +177,7 @@ export function buildTeamCredentialModelPickerSections(
         const resourcePolicyReason = current && requirement ? presentRunTeamCredentialRejection(requirement) : null;
         const readPolicyReason = (row: (typeof eligibleModels)[number]) => resourcePolicyReason
             ?? (current && input.forWorkflowStep && needsOwnStartTeamKeyV1(row.selection)
-                ? t('session.startFailure.teamCredentialBinding.ownStartRequired') : null)
-            ?? (current && input.scopedGuestDirectResourceId !== undefined
-                && row.selection.deliveryMode === 'direct' && row.selection.resourceId !== input.scopedGuestDirectResourceId
-                ? presentRunTeamCredentialRejection('restricted_direct_new_session_required') : null);
+                ? t('session.startFailure.teamCredentialBinding.ownStartRequired') : null);
         const teamName = resource.teamId === null ? null : input.teamNameById?.[resource.teamId] ?? t('teams.title');
         const homeName = resource.teamId === null ? undefined : input.homeNameByTeamId?.[resource.teamId];
         const sharer = resourceSharerLabel(resource);

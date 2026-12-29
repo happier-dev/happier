@@ -6,6 +6,8 @@ import type { SetSessionModelResult } from '@/session/services/setSessionModel';
 import { SessionModelTransitionResultV1Schema } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { describeTeamCredentialRefusal } from '@/cli/commands/session/shared/teamCredentialRefusalText';
 import { projectPluginFailureMessage } from '@/plugins/runtime/lifecycle/utils';
 import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
@@ -64,7 +66,13 @@ export function createCliSessionModelActionDeps(
     sessionModelSet: async ({ context, callerInputConstraints, sessionId, modelId, providerConnectionId, modelSelection, connectedAccountBinding, teamCredentialModel, teamVisibilityGrantConsent, captureBefore, expected, applyTiming }) => {
       const authorization = context?.externalActionExecutionAuthorization;
       const embedCredentials = readOwnEmbedComposerCredentials(authorization, SESSION_MODEL_SET_ACTION_ID_V1, sessionId, params.credentials);
-      const credentials = embedCredentials ?? params.credentials;
+      const directModelBinding = authorization?.binding.sessionDirectTeamModelNeedsGrant ? authorization.binding : undefined;
+      const requester = directModelBinding ? readRequesterAccountActionTransportContext(authorization) : null;
+      if (directModelBinding && !requester && params.credentials
+        && readAccountIdFromToken(params.credentials.token) !== directModelBinding.accountId) {
+        return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' };
+      }
+      const credentials = embedCredentials ?? requester?.credentials ?? params.credentials;
       if (!credentials) {
         return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       }
@@ -76,8 +84,10 @@ export function createCliSessionModelActionDeps(
         return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
       }
       const externalRequest = Boolean(context?.externalActionCredential || context?.externalActionExecutionAuthorization);
+      const signingContext = directModelBinding && !context?.externalActionTarget
+        ? { ...context, externalActionTarget: directModelBinding.target } : context;
       const resolveAuthorizationHeaders = (request: Readonly<{ method: 'GET' | 'POST' | 'PATCH'; path: string; body?: unknown }>) =>
-        resolveServerRequestHeaders(context, 'session.model.set', request);
+        resolveServerRequestHeaders(signingContext, SESSION_MODEL_SET_ACTION_ID_V1, request);
       if (externalRequest && (!params.externalActionMachineInstallationId || !params.externalActionMachineRequestPrivateKey
         || !resolveAuthorizationHeaders({ method: 'GET', path: '/v1/account/encryption/currentness' }))) {
         return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
@@ -88,6 +98,7 @@ export function createCliSessionModelActionDeps(
         serverFeaturesSnapshot: await params.resolveServerFeaturesSnapshot?.(),
         idOrPrefix: sessionId,
         serverId: projectHomeId,
+        context,
         ...(applyTiming ? { applyTiming } : {}),
         ...(captureBefore !== undefined ? { captureBefore } : {}),
         ...(expected ? { expected } : {}),
@@ -101,7 +112,7 @@ export function createCliSessionModelActionDeps(
         ...(callerInputConstraints ? { callerInputConstraints } : {}),
         ...(externalRequest ? { resolveAuthorizationHeaders } : {}),
         ...(externalRequest && context && params.externalActionMachineInstallationId && params.externalActionMachineRequestPrivateKey ? {
-          externalAction: { context, effectActionId: 'session.model.set',
+          externalAction: { context, effectActionId: SESSION_MODEL_SET_ACTION_ID_V1,
             installationId: params.externalActionMachineInstallationId, privateKey: params.externalActionMachineRequestPrivateKey },
         } : {}),
       });

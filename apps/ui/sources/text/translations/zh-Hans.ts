@@ -10085,7 +10085,6 @@ export const zhHans: TranslationStructure = {
         runTeamVisibilityRequired: "使用此模型时，工作必须对其团队可见。请选择其他模型。",
         team_context_required: "此 Team 模型只能用于属于其 Team 的会话。请在该 Team 中开始会话。",
         team_visibility_required: "此模型要求会话的访问范围包含其所属团队。请选择相应的访问范围，或选择其他模型。",
-        restricted_direct_new_session_required: "要在这台电脑上使用此模型，请开始新的会话。",
         authentication_required: "此 Team 要求先登录才能使用其模型。请登录 Team，然后重试。",
         authentication_unavailable: "无法检查此 Team 的登录策略。请稍后重试。",
         team_seat_required: "此团队模型需要团队席位。请向团队管理员申请席位，或选择其他模型。",

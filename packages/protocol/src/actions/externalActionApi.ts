@@ -13,6 +13,7 @@ import { isExternalSessionCloudReadActionIdV1 } from './actionIds.js';
 import { requestsExternalSessionCloudAccountV1 } from '../sessions/external/sourceCatalog.js';
 import { AdmittedSessionBrowserPolicyV1Schema } from '../sessions/access/sessionBrowserAccessV1.js';
 import { CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1 } from '../connect/configurationActionIdsV1.js';
+import { TeamCredentialProviderModelSelectionV1Schema } from '../teams/credentials/providerModelSelectionV1.js';
 import { TeamCredentialResourceRefV1Schema } from '../teams/credentials/resourceRefV1.js';
 import { TeamCredentialConnectedServiceDirectMaterialUseV1Schema } from '../teams/credentials/directMaterialUseV1.js';
 import { TELEMETRY_COSTS_READ_ACTION_ID_V1 } from './actionIdsDatabaseV1.js';
@@ -31,7 +32,7 @@ import { ExternalActionRequestIdV1Schema, ExternalActionPreOpenFailureCodeSchema
 import { ExternalActionWorkflowSessionLeafV1Schema } from './workflowSessionChildV1.js';
 export { ExternalActionWorkflowSessionLeafV1Schema, projectExternalActionWorkflowSessionLeafContextV1, type ExternalActionWorkflowSessionLeafV1,
   type InstalledWorkflowSessionLeafAdmission } from './workflowSessionChildV1.js';
-import { ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WorkflowActionIdV1Schema, isProjectSessionDefaultsPreparationReadActionIdV1, isSessionSpawnHomeDefaultsReadEffectV1, readSessionActionOriginalTargetFramingV1 } from './actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WorkflowActionIdV1Schema, isProjectSessionDefaultsPreparationReadActionIdV1, isSessionSpawnHomeDefaultsReadEffectV1, readSessionActionOriginalTargetFramingV1 } from './actionIds.js';
 import { isRequesterOperationActionIdV1 } from './operations/actionIdsV1.js';
 import { ProjectSessionDefaultsAdmissionV1Schema, ProjectSessionDefaultsContextSelectionV1Schema, ProjectSessionDefaultsGetInputV1Schema, type ProjectSessionDefaultsAdmissionV1 } from '../projects/projectSessionDefaultsSelectionV1.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../bots/templates/botTemplateActionIdsV1.js';
@@ -1161,6 +1162,8 @@ export const ExternalActionRequestEnvelopeV2Schema = lazyZodSchema(() => z.stric
   /** Declaration-derived pre-effect runtime demand; private operands remain sealed. */
   machineRuntimeDemand: z.optional(z.literal('required')),
   idempotencyKey: z.optional(AutomationManualIdempotencyKeyV1Schema),
+  /** Direct Team routing operand for the owner's Session grant publication. */
+  sessionDirectTeamModel: z.optional(TeamCredentialProviderModelSelectionV1Schema),
   /** Exact share named in a quota Action; Home uses it to scope the delegated read. */
   teamCredentialResourceId: z.optional(TeamCredentialResourceRefV1Schema.shape.resourceId),
   /** Exact non-content Discussion root needed by Home-owned recipient repair. */
@@ -1342,6 +1345,18 @@ export function projectExternalActionTeamQuotaEnvelopeResourceIdV1(input: Readon
     throw new TypeError('Unexpected share selector');
   }
   return resourceId;
+}
+
+export function projectExternalActionSessionDirectTeamModelV1(actionId: string, input: unknown) {
+  if (actionId !== SESSION_MODEL_SET_ACTION_ID_V1 || input === null || typeof input !== 'object') return undefined;
+  const selection = TeamCredentialProviderModelSelectionV1Schema.safeParse(Reflect.get(input, 'teamCredentialModel'));
+  return selection.success && selection.data.deliveryMode === 'direct' ? selection.data : undefined;
+}
+
+export function readExternalActionSessionDirectTeamModelV1(actionId: string, envelope: ExternalActionRequestEnvelope) {
+  if (envelope.v === 1) return projectExternalActionSessionDirectTeamModelV1(actionId, envelope.input);
+  const model = envelope.sessionDirectTeamModel;
+  return actionId === SESSION_MODEL_SET_ACTION_ID_V1 && model?.deliveryMode === 'direct' ? model : undefined;
 }
 
 /** Only routing identities are visible to Home. Authored content stays sealed. */
@@ -1966,6 +1981,8 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     scheduledSocialPostId: z.optional(AutomationRunNowSocialTargetSchema.shape.scheduledSocialPostId),
     scheduledSocialDraftRevision: AutomationRunNowSocialTargetSchema.shape.scheduledSocialDraftRevision,
     teamCredentialResourceId: z.optional(TeamCredentialResourceRefV1Schema.shape.resourceId),
+    sessionDirectTeamModel: z.optional(TeamCredentialProviderModelSelectionV1Schema),
+    sessionDirectTeamModelNeedsGrant: z.optional(z.literal(true)),
     /** Exact non-content Discussion root admitted by the encrypted or plaintext request. */
     discussionId: z.optional(DiscussionIdSchema),
     /** Exact sorted Session set admitted by a Session-list Action request; its one HTTP effect must name exactly this set. */

@@ -288,8 +288,6 @@ export function buildSessionModelPickerSections(input: Readonly<{
     currentSelectionRecovery?: DaemonProviderCurrentSelectionRecoveryV1 | null;
     teamCredentialResources?: readonly TeamCredentialResourceCatalogEntryV1[];
     teamCredentialUsePrimaryTeamId?: string | null;
-    /** The saved Direct resource on a scoped guest start. Null means no Direct binding. */
-    scopedGuestDirectResourceId?: string | null;
     forWorkflowStep?: boolean;
     teamCredentialDisplayNames?: Readonly<Record<string, string | null>>;
     teamNameById?: Readonly<Record<string, string>>;

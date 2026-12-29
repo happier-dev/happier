@@ -1,3 +1,4 @@
+import { readDirectModelGrantRequirementInTx } from '@/app/session/secretGrants/directModelChange';
 import { isSessionShellTargetV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
 import { readExternalActionHandoffControllerV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readSessionTargetForInstalledControllerCodecV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
@@ -77,7 +78,7 @@ import { projectExternalActionPendingResetStartEnvelopeAdmissionV1, projectExter
     readExternalActionProjectSourceSetupEnvelopeV1,
     projectExternalActionGitHubAppCloneEnvelopeSelectionV1,
     projectExternalActionDiscussionEnvelopeOperandsV1, projectExternalActionSessionBatchEnvelopeOperandsV1, isExternalActionWorkflowActionIdV1,
-    projectExternalActionContributedActionEnvelopeV1, projectExternalActionTeamQuotaEnvelopeResourceIdV1,
+    projectExternalActionContributedActionEnvelopeV1, projectExternalActionTeamQuotaEnvelopeResourceIdV1, readExternalActionSessionDirectTeamModelV1,
     projectExternalActionTerminalSessionBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 
 import {
@@ -1483,7 +1484,13 @@ export function registerExternalActionRoutes(
                         ...(enrolledWorkflowRunStep || restrictedWorkflowStart
                             ? readStoredEnrolledInstallationBinding(installed.installationBinding) : {}),
                     } : undefined;
-                const custodianRecipient = sealsStartKey
+                const sessionDirectTeamModel = readExternalActionSessionDirectTeamModelV1(actionId.data, body.data.envelope);
+                const sessionDirectTeamModelNeedsGrant = sessionDirectTeamModel && target.kind === 'session'
+                    && installationRecipient && await inReadSnapshot(tx => readDirectModelGrantRequirementInTx(tx, {
+                        sessionId: target.sessionId, accountId: principal.accountId,
+                        machineId: receivingMachineId, installationId: installationRecipient.installationId,
+                    }));
+                const custodianRecipient = sealsStartKey || sessionDirectTeamModelNeedsGrant
                     ? (await inReadSnapshot(tx => readCurrentAccountResourceRecipientsInTx(tx, [admission.custodianAccountId])))
                         .get(admission.custodianAccountId)
                     : undefined;
@@ -1582,6 +1589,8 @@ export function registerExternalActionRoutes(
                     ...discussionOperands,
                     ...sessionBatchOperands,
                     ...(teamCredentialResourceId === undefined ? {} : { teamCredentialResourceId }),
+                    ...(sessionDirectTeamModel ? { sessionDirectTeamModel } : {}),
+                    ...(sessionDirectTeamModelNeedsGrant ? { sessionDirectTeamModelNeedsGrant: true as const } : {}),
                     target,
                     ...(pendingResetStartAdmission ? { pendingResetStartAdmission } : {}),
                     ...(approvalDecisionAdmission ? { approvalDecisionAdmission } : {}),

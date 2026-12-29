@@ -748,7 +748,7 @@ describe('commitDaemonLaunchSession', () => {
           if (`${request.pathname}${request.search}` !== `/v2/sessions/${sessionId}`
             || !signedBy(config, 'session-read-signature')) return { status: 404, data: { error: 'Session not found' } };
           order.push('placed attach');
-          if (recordedBindingReadUnavailable && config?.headers?.['X-Happier-Request-Purpose'] === 'session-detail:session-control') {
+          if (recordedBindingReadUnavailable && config?.headers?.['X-Happier-Request-Purpose'] === 'session-detail:manual-recovery') {
             return { status: 503, data: { error: 'unavailable' } };
           }
           if (detailFailure) {

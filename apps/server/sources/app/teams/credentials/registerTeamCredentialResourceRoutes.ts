@@ -19,6 +19,8 @@ import { logger } from "@/utils/logging/log";
 import type { Fastify } from "@/app/api/types";
 import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
 import { AccountRouteAuthenticationForbiddenResponseSchema } from "@/app/api/utils/enableAuthentication";
+import { RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
+import { readAdmittedDirectModelChangeInTx } from '@/app/session/secretGrants/directModelChange';
 import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
@@ -638,7 +640,21 @@ export function registerTeamCredentialResourceRoutes(
             }
             const parentSessionId = signedStart?.target.kind === "session" ? signedStart.target.sessionId
                 : signedChoice?.selection.parentSessionId ?? run?.parentSessionId ?? null;
+            const modelProof = consumer.kind === 'session' ? request.headers[RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER] : undefined;
+            const modelChange = typeof modelProof === 'string' && consumer.kind === 'session'
+                ? await readAdmittedDirectModelChangeInTx(tx, {
+                    proof: modelProof, sessionId: consumer.sessionId, accountId: request.userId,
+                }) : null;
+            if (modelProof !== undefined && (!modelChange || body.data.slot.kind !== 'provider_model'
+                || modelChange.selection.resourceId !== params.data.resourceId || modelChange.selection.teamId !== params.data.teamId)) {
+                return { ok: false, outcome: "unavailable", reason: "access_removed" } as const;
+            }
+            const selection = modelChange?.selection;
             return readCurrentTeamCredentialRecipientMaterialInTx(tx, {
+                ...(selection ? { admittedDirectModelChange: { v: 1 as const, slot: { kind: 'provider_model' as const },
+                    resourceId: selection.resourceId, teamId: selection.teamId, deliveryMode: selection.deliveryMode,
+                    expectedResourceRevision: selection.expectedResourceRevision,
+                    providerModelSelection: { agentTargetKey: selection.agentTargetKey, modelId: selection.modelId } } } : {}),
                 ...params.data,
                 recipientAccountId: request.userId,
                 ...(actionAdmission ? { actionAdmission: { ...actionAdmission, preparedDeclaration } } : {}),

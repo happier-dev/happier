@@ -1,0 +1,121 @@
+import nacl from 'tweetnacl';
+import { afterEach, expect, it, vi } from 'vitest';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectSessionSharedMetadataV1 } from '@happier-dev/protocol';
+import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { openMachineSessionSecretGrantV1, SessionSecretGrantRequestV1Schema, SessionSecretGrantResultV1Schema, type SessionSecretGrantRequestV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
+import { computeTeamCredentialSourceMemberKeyV1, createTeamCredentialDirectMaterialStoredV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
+import { installationRecipientAnswerFixture, installationXWingSeedFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+
+const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
+// The Home is the boundary: key opening, owner metadata, admission and sealing stay real.
+vi.mock('axios', async importOriginal => {
+  const actual = await importOriginal<typeof import('axios')>();
+  return { ...actual, default: { ...actual.default, ...http } };
+});
+
+import { createSessionDataKeyCipher, encodeBase64, encrypt, getRandomBytes } from '@/api/encryption';
+import type { Credentials } from '@/persistence';
+import { createAccountEncryptionCurrentnessRequestFixture, createEncryptedSessionContentFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { setSessionModel } from './setSessionModel';
+
+afterEach(() => { http.get.mockReset(); http.post.mockReset(); });
+
+const homeId = 'srv_model_key_home';
+const accountId = 'member';
+const sessionId = 'c123456789012345678901234';
+const machineId = 'machine-1';
+const installationId = 'installation-1';
+const machineKey = new Uint8Array(32).fill(41);
+const contentRoot = new Uint8Array(32).fill(42);
+const publicKey = nacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+const credentials: Credentials = {
+  token: `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0,
+    provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`,
+  encryption: { type: 'dataKey', publicKey, machineKey, contentRoot },
+};
+const selection = { kind: 'team_credential_provider_model' as const, teamId: 'team', resourceId: 'shared-model',
+  expectedResourceRevision: 3, deliveryMode: 'direct' as const, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'team-model' };
+
+/** The Home's answers. Its Session key is either the one the owner record names, or another one made with the Account's public key. */
+function answerAsHome(servedKey: 'named by the owner' | 'another key') {
+  const metadata = { machineId, path: '/project', host: 'host', flavor: 'codex' };
+  const content = createEncryptedSessionContentFixture({ sessionId, metadata, machineKey, contentRoot, keyMadeByAccount: true });
+  const otherKey = new Uint8Array(32).fill(66);
+  const record = createSessionRecordFixture({ id: sessionId, active: true, ...content,
+    ...(servedKey === 'another key' ? {
+      metadata: encodeBase64(encrypt(otherKey, 'dataKey', projectSessionSharedMetadataV1({ metadata }))),
+      dataEncryptionKey: encodeBase64(sealOwnResourceDataKeyEnvelopeV1({ purpose: 'session', dataKey: otherKey,
+        predecessorPublicKey: publicKey, randomBytes: getRandomBytes })),
+    } : {}) });
+  const readCurrentness = createAccountEncryptionCurrentnessRequestFixture(credentials);
+  const grants: SessionSecretGrantRequestV1[] = [];
+  const opened: string[] = [];
+  http.get.mockImplementation(async (url: string) => {
+    const { pathname } = new URL(url);
+    if (pathname === '/v1/account/encryption/currentness') return await readCurrentness();
+    if (pathname === `/v2/sessions/${sessionId}`) return { status: 200, data: { session: record } };
+    throw new Error(`Unexpected GET ${pathname}`);
+  });
+  http.post.mockImplementation(async (url: string, body: unknown) => {
+    const { pathname } = new URL(url);
+    if (pathname === '/v1/actions/session.model.set/execution-authorization') {
+      const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+      return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({
+        v: 1, token: 'home-authorization', installationRecipient: installationRecipientAnswerFixture(installation, installationId),
+        binding: { accountId, authentication: { kind: 'terminal', tokenEpoch: 0 }, serverIdentityId: homeId, machineId,
+          custodianAccountId: 'computer-owner', installationId, accountEncryptionMode: 'e2ee', actionId: 'session.model.set',
+          requestId: envelope.requestId, target: envelope.target, sessionDirectTeamModel: selection, sessionDirectTeamModelNeedsGrant: true,
+          requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
+      }) };
+    }
+    if (pathname === `/v1/sessions/${sessionId}/machine-secret-grants`) {
+      const request = SessionSecretGrantRequestV1Schema.parse(body);
+      grants.push(request);
+      return { status: 200, data: SessionSecretGrantResultV1Schema.parse({ ok: true, grants: [], ...(request.operation === 'set' ? {
+        metadataWrite: { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: record.metadataVersion + 1 },
+          agentState: { version: record.agentStateVersion } },
+      } : {}) }) };
+    }
+    if (pathname === '/v2/teams/team/credential-resources/shared-model/direct-material') {
+      opened.push(pathname);
+      const payload = { v: 1 as const, domain: 'happier.team-credential-direct-material' as const, homeServerIdentityId: homeId,
+        teamId: selection.teamId, resourceId: selection.resourceId, resourceRevision: 3, recipientAccountId: accountId,
+        sourceMember: { kind: 'connected_account' as const, service: { pluginId: 'acme.gateway', localId: 'service' }, connectedAccountId: 'team-account' },
+        sourceVersion: 'source-version', material: { kind: 'qualified_connected_account' as const,
+          credential: { v: 1 as const, values: { accessToken: 'team-value' } }, configuration: null, authenticationModeId: 'token' } };
+      const { homeServerIdentityId, teamId, resourceId, resourceRevision, recipientAccountId, sourceVersion } = payload;
+      return { status: 200, data: { status: 'ready', recipientMode: 'e2ee',
+        stored: createTeamCredentialDirectMaterialStoredV1({ payload, recipientMode: 'e2ee', recipientContentPublicKey: publicKey, randomBytes: getRandomBytes }),
+        expected: { homeServerIdentityId, teamId, resourceId, resourceRevision, recipientAccountId, sourceVersion,
+          sourceMemberKey: computeTeamCredentialSourceMemberKeyV1(payload.sourceMember) } } };
+    }
+    throw new Error(`Unexpected POST ${pathname}`);
+  });
+  return { grants, opened };
+}
+
+const change = () => setSessionModel({ credentials, idOrPrefix: sessionId, modelId: selection.modelId, teamCredentialModel: selection,
+  applyTiming: 'next_prompt', context: { serverIdentityId: homeId } });
+
+it('seals the shared value with the Session key its owner record names', async () => {
+  const home = answerAsHome('named by the owner');
+  await expect(change()).resolves.toMatchObject({ ok: true, status: 'intent_updated' });
+  expect(home.opened).toHaveLength(1);
+  expect(home.grants.map(request => request.operation)).toEqual(['pick', 'set']);
+  const written = home.grants[1];
+  if (written?.operation !== 'set') throw new Error('Expected the sealed value');
+  await expect(openMachineSessionSecretGrantV1({ issuer: { homeId, accountId }, grant: written.grants[0]!, machineId, installationId, sessionId,
+    installationXWingSeed: installationXWingSeedFixture(installation.publicKey), sessionCipher: createSessionDataKeyCipher(new Uint8Array(32).fill(44)),
+  })).resolves.toMatchObject({ kind: 'teamCredential', payload: { material: { credential: { values: { accessToken: 'team-value' } } } } });
+});
+
+it('opens and sends nothing when the served key is not the one the owner record names', async () => {
+  const home = answerAsHome('another key');
+  const outcome = await change().catch((error: unknown) => error);
+  expect(home.opened).toEqual([]);
+  expect(home.grants).toEqual([]);
+  expect(outcome).toMatchObject({ code: 'content_unavailable' });
+});

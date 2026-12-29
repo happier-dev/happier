@@ -24,7 +24,6 @@ export const SessionTeamCredentialBindingRejectionV1Schema = lazyZodSchema(() =>
   'update_required',
   'authentication_required',
   'authentication_unavailable',
-  'restricted_direct_new_session_required',
 ]));
 export type SessionTeamCredentialBindingRejectionV1 = z.infer<
   typeof SessionTeamCredentialBindingRejectionV1Schema

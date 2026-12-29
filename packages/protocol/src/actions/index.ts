@@ -272,6 +272,7 @@ export {
   prepareExternalActionResponseEnvelopeV1,
   parseExternalActionDaemonDispatchResultV1,
   projectExternalActionExecutionResultV1,
+  readExternalActionSessionDirectTeamModelV1,
   projectExternalActionResponseEnvelopeV1,
   projectExternalActionHttpErrorV1,
   serializeExternalActionResponseEnvelopeV1,

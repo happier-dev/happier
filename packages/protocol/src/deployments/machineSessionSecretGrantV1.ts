@@ -31,6 +31,12 @@ import {
     type MachineSessionSecretGrantV1,
 } from './machineSecretGrantV1.js';
 
+import { SessionTeamCredentialBindingMetadataPatchV1Schema } from '../teams/credentials/sessionBindingV1.js';
+import {
+    SessionMetadataTuplePatchSuccessV1Schema,
+    SessionMetadataVersionConflictV1Schema,
+} from '../sessions/metadata/sessionMetadataSchemasV1.js';
+
 export const RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER = 'x-happier-restricted-spawn-publication-proof';
 
 export const RestrictedSessionBirthPublishedSchema = z.strictObject({
@@ -222,11 +228,13 @@ export type SessionSecretGrantMachineBodyV1 = z.infer<typeof SessionSecretGrantM
  */
 export const SessionSecretGrantRequestV1Schema = lazyZodSchema(() => z.discriminatedUnion('operation', [
     z.strictObject({ operation: z.literal('set'), ...sessionTarget, grants: z.array(MachineSessionSecretGrantV1Schema), requesterSignInId: z.optional(id),
+        modelChange: z.optional(SessionTeamCredentialBindingMetadataPatchV1Schema),
         project: z.optional(z.nullable(ProjectAccountWorkspaceRefKeyV1Schema)) }),
     /** The member's direct Team picks for a start on another person's Machine, which creates the Session without them.
      *  Sent before `set`, because the member's device can open Team material for a Session only after its pick exists. */
     z.strictObject({ operation: z.literal('pick'), ...sessionTarget,
-        teamCredentialBindings: SessionTeamCredentialBindingIntentsV1Schema.check(z.minLength(1)) }),
+        teamCredentialBindings: SessionTeamCredentialBindingIntentsV1Schema.check(z.minLength(1)),
+        modelChange: z.optional(z.literal(true)) }),
     z.strictObject({ ...SessionSecretGrantMachineBodyV1Schema.shape, proof: MachineInstallationProofV1Schema }),
 ]));
 export type SessionSecretGrantRequestV1 = z.infer<typeof SessionSecretGrantRequestV1Schema>;
@@ -245,7 +253,8 @@ export const SessionSecretGrantWithheldV1Schema = lazyZodSchema(() => z.strictOb
 export type SessionSecretGrantWithheldV1 = z.infer<typeof SessionSecretGrantWithheldV1Schema>;
 export const SessionSecretGrantResultV1Schema = lazyZodSchema(() => z.union([
     z.strictObject({ ok: z.literal(true), grants: z.array(MachineSessionSecretGrantV1Schema),
-        withheld: z.optional(z.array(SessionSecretGrantWithheldV1Schema)) }),
+        withheld: z.optional(z.array(SessionSecretGrantWithheldV1Schema)),
+        metadataWrite: z.optional(z.union([SessionMetadataTuplePatchSuccessV1Schema, SessionMetadataVersionConflictV1Schema])) }),
     z.strictObject({ ok: z.literal(false), error: SessionSecretGrantErrorV1Schema, reason: z.optional(teamCredentialGrantRefusal) }),
 ]));
 export type SessionSecretGrantResultV1 = z.infer<typeof SessionSecretGrantResultV1Schema>;

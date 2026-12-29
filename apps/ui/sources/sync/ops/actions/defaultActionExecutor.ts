@@ -131,7 +131,7 @@ import { StoredApprovalRequestSchema, isRequesterAppSessionStartV1, readApproval
 import { buildApprovalOriginFailure } from '@happier-dev/protocol/approvals/approvalStaleReason';
 import { verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { bindSessionStateFieldBasisToApprovalInputV1 } from '@happier-dev/protocol/actions/sessionStateFieldActions';
-import { readCurrentOwnActionMachine, readOriginalAccountActionMachine, executeOriginalAccountRequesterOperation, type CopiedSessionStart, type MovedSessionStart } from '@/sync/api/externalActionAccountTransport';
+import { admitDirectTeamModelChange, readCurrentOwnActionMachine, readOriginalAccountActionMachine, executeOriginalAccountRequesterOperation, type CopiedSessionStart, type MovedSessionStart } from '@/sync/api/externalActionAccountTransport';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, isRequesterOperationActionIdV1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readSessionModelSelectionFromMetadata } from '@/sync/domains/models/readSessionModelSelectionIntent';
@@ -626,7 +626,7 @@ import { installPromptRegistryItemInLibrary, type PromptLibraryArtifactStore } f
 import { recordStoreCommunityUseV1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registries';
 import type { CurrentProjectedAgentCapabilities } from '@/agents/backendCatalog/currentAgentCapabilities';
 import { completeSessionForkNavigation } from '@/sync/domains/sessionFork/completeSessionForkNavigation';
-import { readMachineControlTargetForSession, readMachineControlTargetForSessionAuthority } from '@/sync/ops/sessionMachineTarget';
+import { readMachineControlTargetForSession, readMachineControlTargetForSessionAuthority, readSharedSessionMachineId, resolveSessionMessageMachineId } from '@/sync/ops/sessionMachineTarget';
 import { createUiTriggerSessionResolver, createUiWorkflowAction, deferUiWorkflowActionAutomationChecks, readUiWorkflowRoleSelection } from './workflowActionDeps';
 import type { WorkflowTriggerArmingPreset } from '@/sync/domains/workflows/triggerArmingCustody';
 import { normalizeWorkflowActionThrownError } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
@@ -6297,7 +6297,20 @@ function deferActionPort<T>(create: () => T): () => T {
           details: { status: 'team_resource_active_transition_unsupported', reason: 'session_activated_before_team_resource_commit' },
         });
         try {
+          const machineId = requested.deliveryMode === 'direct' && accountContext && session.runtimePlacement?.kind !== 'home'
+            ? resolveSessionMachineId(normalizedSessionId, serverId ?? accountContext.serverId)
+              || readSharedSessionMachineId(session)
+              || await readAccountSessionControlTarget(accountContext, normalizedSessionId, args.context?.signal)
+                .then(({ session: exactSession, target: machineTarget }) => resolveSessionMessageMachineId(exactSession, machineTarget))
+            : undefined;
+          const directChange = machineId && accountContext ? await admitDirectTeamModelChange({
+            account: accountContext, sessionId: normalizedSessionId, machineId,
+            requestId: args.context?.actionRequestId ?? randomUUID(), selection: requested, context: args.context,
+          }) : null;
+          if (directChange && !directChange.ok) return directChange;
+          const prepareDirectTeamModelCommit = directChange && 'prepareCommit' in directChange ? directChange.prepareCommit : undefined;
           await sync.patchSessionMetadataWithRetry(normalizedSessionId, candidate.update, {
+            ...(prepareDirectTeamModelCommit ? { prepareDirectTeamModelCommit } : {}),
             serverId, ...(accountContext ? { accountLifetime: accountContext.accountLifetime } : {}),
             ...(observedActive ? {} : { sessionExpectation: { kind: 'inactive_model_intent' } }),
             teamCredentialBinding: {
@@ -6314,7 +6327,8 @@ function deferActionPort<T>(create: () => T): () => T {
           if (!state.accepted || state.updatedAt === null) return uncommitted();
           const isAmbientBrokeredNextPrompt = args.teamCredentialModel === undefined
             && requested.deliveryMode === 'brokered' && args.applyTiming === 'next_prompt';
-          if (observedActive && !isAmbientBrokeredNextPrompt) {
+          const isDirectNextPrompt = prepareDirectTeamModelCommit !== undefined && args.applyTiming !== 'immediate';
+          if (observedActive && !isAmbientBrokeredNextPrompt && !isDirectNextPrompt) {
             return { ok: false, errorCode: 'restart_required', error: 'restart_required', details: {
               status: 'restart_required', reason: 'team_resource_binding_changed', requestedTeamSelection: requested,
             } };

@@ -50,6 +50,7 @@ export async function fetchTeamCredentialDirectMaterial(params: Readonly<{
   resourceId: string;
   request: TeamCredentialDirectMaterialOpenRequestV1;
   resolvePlatformOperationRequestHeaders?: TeamCredentialOperationRequestHeaders;
+  resolveSessionRequestHeaders?: TeamCredentialOperationRequestHeaders;
   signal?: AbortSignal;
 }>): Promise<TeamCredentialDirectMaterialMineResponseV1 | {
   status: 'operation_error';
@@ -60,10 +61,11 @@ export async function fetchTeamCredentialDirectMaterial(params: Readonly<{
   const url = route(params);
   const consumer = request.data.consumer;
   const requiresSignedOperation = consumer.kind === 'platform_operation' || consumer.kind === 'action_operation';
-  const operationHeaders = requiresSignedOperation
-    ? await params.resolvePlatformOperationRequestHeaders?.({ method: 'POST', path: new URL(url).pathname,
-      body: request.data, ...(params.signal ? { signal: params.signal } : {}) }) : undefined;
-  if (requiresSignedOperation && !operationHeaders)
+  const sessionHeaders = consumer.kind === 'session' ? params.resolveSessionRequestHeaders : undefined;
+  const resolveHeaders = requiresSignedOperation ? params.resolvePlatformOperationRequestHeaders : sessionHeaders;
+  const operationHeaders = await resolveHeaders?.({ method: 'POST', path: new URL(url).pathname,
+    body: request.data, ...(params.signal ? { signal: params.signal } : {}) });
+  if ((requiresSignedOperation || sessionHeaders) && !operationHeaders)
     return { status: 'unavailable' as const, reason: 'access_removed' as const };
   let response: AxiosResponse<unknown>;
   try {

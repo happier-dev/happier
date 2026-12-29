@@ -3517,6 +3517,9 @@ export class ApiSessionClient extends EventEmitter {
                         this.rolePromptOrganization = organization;
                     },
                     setProjectKeySnapshot: projectKey => { this.projectKey = projectKey; },
+                    setAcceptedTeamCredentialBindingSnapshot: (binding, version) => {
+                        if (version >= this.metadataVersion) this.acceptedTeamCredentialBindingSnapshot = binding;
+                    },
                     setArchivedAtSnapshot: async archivedAt => {
                         this.applyArchivedAtSnapshot(archivedAt);
                         await this.agentStateRequestStore?.reconcileSessionArchive();
@@ -3734,6 +3737,20 @@ export class ApiSessionClient extends EventEmitter {
         // sync either starts a read or joins one started after this invocation.
         if (opts?.afterCurrentRead && this.snapshotSyncInFlight) await this.snapshotSyncInFlight;
         await this.interactionApi.refreshSessionSnapshotFromServerRequired(opts);
+    }
+
+    async refreshScopedModelBindingBeforeInput(): Promise<boolean> {
+        if (!this.isSessionKeyRuntime()) return false;
+        // Socket snapshots carry the shared tuple. Only the signed runtime read
+        // carries the Home's accepted Team binding, including a change during the previous turn.
+        try {
+            await this.refreshSessionSnapshotFromServerRequired({ reason: 'primaryTurnRuntimeState', afterCurrentRead: true });
+        } catch (error) {
+            throw Object.assign(new Error('The saved model could not be read before sending', { cause: error }), {
+                code: 'session_model_transition_owner_unavailable', retryable: true,
+            });
+        }
+        return true;
     }
 
     publishUsageObservation(

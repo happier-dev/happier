@@ -52,6 +52,7 @@ import {
   projectExternalActionDiscussionEnvelopeOperandsV1,
   projectExternalActionTeamQuotaEnvelopeResourceIdV1,
   projectExternalActionTeamQuotaResourceIdV1,
+  projectExternalActionSessionDirectTeamModelV1,
   projectExternalActionDiscussionOperandsV1,
   projectExternalActionRunNowAutomationIdV1,
   projectExternalActionSessionBatchEnvelopeOperandsV1,
@@ -306,6 +307,7 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
     ? projectExternalActionInPlaceWorkspaceIdV1(payload.actionId, payload.input) : undefined;
   const gitHubAppCloneSelection = projectExternalActionGitHubAppCloneSelectionV1(payload.actionId, payload.input);
   const teamCredentialResourceId = projectExternalActionTeamQuotaResourceIdV1(payload.actionId, payload.input);
+  const sessionDirectTeamModel = projectExternalActionSessionDirectTeamModelV1(payload.actionId, payload.input);
   const discussionOperands = projectExternalActionDiscussionOperandsV1(payload.actionId, payload.input);
   const sessionBatchOperands = projectExternalActionSessionBatchOperandsV1(payload.actionId, payload.input);
   const contributedAction = projectExternalActionContributedActionV1(payload.actionId, payload.input);
@@ -329,6 +331,7 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
     ...discussionOperands,
     ...sessionBatchOperands,
     ...(teamCredentialResourceId === undefined ? {} : { teamCredentialResourceId }),
+    ...(sessionDirectTeamModel === undefined ? {} : { sessionDirectTeamModel }),
     payload: { t: 'encrypted', c: sealExternalActionTransportCiphertext({ material: params.material, randomBytes: params.randomBytes,
       framing: params.writePolicy, payload }) },
     ...(managedAdmission ? { managedAdmission } : {}),
@@ -438,6 +441,9 @@ export function openExternalActionRequestV2(params: Readonly<{
     phase = 'machine_runtime_demand';
     if (params.projectMachineRuntimeDemand(decoded.data.actionId, decoded.data.input, decoded.data.target)
       !== envelope.machineRuntimeDemand) return refused();
+    // Predecessor envelopes had no Home grant publication operand.
+    if (envelope.sessionDirectTeamModel && !sameStrictJsonValue(envelope.sessionDirectTeamModel,
+      projectExternalActionSessionDirectTeamModelV1(decoded.data.actionId, decoded.data.input))) return refused();
     if (projectExternalActionTeamQuotaResourceIdV1(decoded.data.actionId, decoded.data.input)
       !== projectExternalActionTeamQuotaEnvelopeResourceIdV1({ actionId: decoded.data.actionId, envelope })) return refused();
     phase = 'discussion_admission';

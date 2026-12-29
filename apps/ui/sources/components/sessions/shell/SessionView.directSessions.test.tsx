@@ -6605,8 +6605,11 @@ describe('SessionView (direct sessions)', () => {
       expect(input.props.engineControls).toBe('none');
       expect(input.props.onModelModeChange).toBeUndefined();
       expect(input.props.modelContentOverride).toBeUndefined();
-      expect(shared).toEqual({ v: 1, agentPresentation: { agentId: 'claude' },
-        ...(route === 'gateway' ? { modelChoiceByOwner: true } : {}) });
+      expect(shared).toEqual({
+        v: 1,
+        agentPresentation: { agentId: 'claude', ...(route === 'gateway' && active ? { modelId } : {}) },
+        ...(route === 'gateway' ? { modelChoiceByOwner: true } : {}),
+      });
     });
 
     it('keeps the loading surface while a shared Session has no metadata yet', async () => {
@@ -6881,6 +6884,12 @@ describe('SessionView (direct sessions)', () => {
   });
 
   it.each([true, false])('keeps only a different Direct Team model pending without runner readback (borrowed=%s)', async borrowed => {
+    await seatPresentUserHome();
+    const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+    await answerExternalActionAccountForHome(homes, canonicalDraftScope.serverId, {
+      machineId: 'machine-1', actionId: 'session.model.set', sessionId: 's1', tokenEpoch: 0,
+      execute: () => { throw new Error('The tuple writer owns the model mutation'); },
+    });
     const { buildSessionCreationCorrespondence } = await import(
       '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1'
     );
@@ -6957,48 +6966,35 @@ describe('SessionView (direct sessions)', () => {
   });
 
   it.each([
-    { name: 'borrowed Full, plain requester', active: true, accessClass: 'full', start: undefined, disabled: false },
-    { name: 'borrowed Full, encrypted requester', active: true, accessClass: 'full', start: 'scoped', disabled: true },
-    { name: 'borrowed Restricted, stopped Session', active: false, accessClass: 'restricted', start: 'scoped', disabled: true },
-    { name: 'unknown start mode', active: true, accessClass: undefined, start: undefined, disabled: false },
-    { name: 'own Restricted computer', active: true, own: true, accessClass: 'restricted', start: 'scoped', disabled: true },
-    { name: 'scoped start, native binding', active: true, accessClass: 'full', start: 'scoped', binding: 'native', disabled: true },
-    { name: 'scoped start, unknown binding', active: true, accessClass: 'restricted', start: 'scoped', binding: 'unknown', disabled: false },
-  ] as const)('shows which Direct Team models can be picked on $name', async scenario => {
+    { name: 'own Restricted computer', borrowed: false, active: true },
+    { name: 'borrowed Restricted computer', borrowed: true, active: true },
+    { name: 'borrowed Restricted computer with a stopped Session', borrowed: true, active: false },
+  ])('offers a different Direct Team credential on $name', async ({ borrowed, active }) => {
     const { sessionModelSelectionKey } = await import('@/components/sessions/modelPicker/sessionModelSelectionKey');
-    const { active, accessClass, start, disabled } = scenario;
-    const own = 'own' in scenario;
-    const bindingKind = 'binding' in scenario ? scenario.binding : 'team';
     const current: TeamCredentialProviderModelSelectionV1 = {
       kind: 'team_credential_provider_model', teamId: 'team-1', resourceId: 'resource-1',
       expectedResourceRevision: 7, deliveryMode: 'direct', agentTargetKey: 'agent:happier.agent.codex/codex',
       modelId: 'team-model',
     };
-    const sameCredential = { ...current, modelId: 'same-credential' };
     const differentCredential = { ...current, resourceId: 'resource-2', modelId: 'different-credential' };
     const brokered = { ...differentCredential, deliveryMode: 'brokered' as const, modelId: 'brokered-model' };
-    await installTeamModelSelectionHome(current, 'personal_allowed', [sameCredential, differentCredential, brokered]);
+    await installTeamModelSelectionHome(current, 'personal_allowed', [differentCredential, brokered]);
 
-    const machine = own
-      ? createPlainMachineRowFixture({ id: 'machine-1', accountId: canonicalDraftScope.accountId })
-      : createPlainSharedMachineRowFixture({ id: 'machine-1', custodianAccountId: 'other-machine-custodian', role: 'use' });
-    // These are the Home's Machine-access facts for the signed-in requester. The storage mode of the Machine
-    // is independent of the requester's Account encryption, so use the same Machine content in all cases.
+    const machine = borrowed
+      ? createPlainSharedMachineRowFixture({ id: 'machine-1', custodianAccountId: 'other-machine-custodian', role: 'use' })
+      : createPlainMachineRowFixture({ id: 'machine-1', accountId: canonicalDraftScope.accountId });
     storageState.machines[machine.id] = createMachineFixture({
-      id: machine.id, activeAt: Date.now(), installationId: machine.installationId, isShared: !own,
-      ...(machine.access ? { access: { ...machine.access, effectiveAccessClass: accessClass, sessionStart: start } } : {}),
+      id: machine.id, activeAt: Date.now(), installationId: machine.installationId, isShared: borrowed,
+      ...(machine.access ? { access: { ...machine.access, effectiveAccessClass: 'restricted', sessionStart: 'scoped' } } : {}),
     });
     const { directSessionV1: _direct, ...metadata } = storageState.sessions.s1.metadata;
     const { kind: _kind, ...binding } = current;
-    const ref = bindingKind === 'native'
-      ? { source: 'native' as const, agentTargetKey: current.agentTargetKey, modelId: 'default' }
-      : { source: 'team_resource' as const, ...binding };
     storageState.sessions.s1 = {
       ...storageState.sessions.s1, active, accessLevel: 'owner', access: createSessionAccessFixture('owner'),
       ownerAccountId: canonicalDraftScope.accountId,
       metadata: {
         ...metadata,
-        ...(bindingKind !== 'unknown' ? { modelSelectionIntentV2: { v: 2, updatedAt: 10, ref } } : {}),
+        modelSelectionIntentV2: { v: 2, updatedAt: 10, ref: { source: 'team_resource', ...binding } },
       },
     };
 
@@ -7011,34 +7007,31 @@ describe('SessionView (direct sessions)', () => {
       await settleDirectSessionView();
       await picker.update(findAgentInput(screen).props.modelContentOverride);
       expect(row(brokered)).not.toBeNull();
+      expect(row(brokered)?.props.disabled).not.toBe(true);
     });
-    const reason = 'session.startFailure.teamCredentialBinding.restricted_direct_new_session_required';
-    const sharedReason = `selection-list-section-disclosure:unavailable:${reason}`;
-    const unavailable = 'selection-list-section-disclosure:unavailable';
-    if (picker.findByTestId(sharedReason)) await picker.pressByTestIdAsync(sharedReason);
-    else if (picker.findByTestId(unavailable)) await picker.pressByTestIdAsync(unavailable);
-    const selectableModels = bindingKind === 'native' ? [brokered] : [current, sameCredential, brokered];
-    for (const selectable of selectableModels) {
-      expect(row(selectable)).not.toBeNull();
-      expect(row(selectable)?.props.disabled).not.toBe(true);
-    }
+    expect(row(current)).not.toBeNull();
+    expect(row(current)?.props.disabled).not.toBe(true);
     expect(row(differentCredential)).not.toBeNull();
-    expect(Boolean(row(differentCredential)?.props.disabled)).toBe(disabled);
-    if (disabled) {
-      expect(row(differentCredential)?.props.accessibilityLabel)
-        .toContain('session.startFailure.teamCredentialBinding.restricted_direct_new_session_required');
-    }
+    expect(row(differentCredential)?.props.disabled).not.toBe(true);
   });
 
-  it.each(['activation race', 'borrowed Direct resource'] as const)(
+  it.each(['activation race', 'changed Direct resource'] as const)(
     'preserves the draft when the Home refuses a new Team resource (%s)', async (scenario) => {
-      const borrowed = scenario === 'borrowed Direct resource';
+      const changed = scenario === 'changed Direct resource';
+      if (changed) {
+        await seatPresentUserHome();
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        await answerExternalActionAccountForHome(homes, canonicalDraftScope.serverId, {
+          machineId: 'machine-1', actionId: 'session.model.set', sessionId: 's1', tokenEpoch: 0,
+          execute: () => { throw new Error('The tuple writer owns the model mutation'); },
+        });
+      }
       const teamCredentialModel = {
         kind: 'team_credential_provider_model' as const,
         teamId: 'team-1',
         resourceId: 'resource-1',
         expectedResourceRevision: 7,
-        deliveryMode: borrowed ? 'direct' as const : 'brokered' as const,
+        deliveryMode: changed ? 'direct' as const : 'brokered' as const,
         agentTargetKey: 'agent:happier.agent.codex/codex',
         modelId: 'team-model',
       };
@@ -7055,8 +7048,8 @@ describe('SessionView (direct sessions)', () => {
       homes.answer(canonicalDraftScope.serverId, 'PATCH /v2/sessions/s1', { select: (input) => {
         const patch = SessionTeamCredentialBindingMetadataPatchV1Schema.parse(input);
         expect(patch.sessionExpectation).toEqual({ kind: 'inactive_model_intent' });
-        return { status: 409, body: borrowed
-          ? { code: 'session_team_credential_binding_rejected', reason: 'restricted_direct_new_session_required' }
+        return { status: 409, body: changed
+          ? { code: 'session_team_credential_binding_rejected', reason: 'resource_changed' }
           : { code: 'session_active' } };
       } });
       const modelContentOverride = await mountTeamModelPicker(screen, teamCredentialModel);
@@ -7077,7 +7070,7 @@ describe('SessionView (direct sessions)', () => {
       expect(homes.requestsFor('/v1/actions/session.message.send')).toHaveLength(0);
       await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalledWith(
         'common.error',
-        borrowed ? 'session.startFailure.teamCredentialBinding.restricted_direct_new_session_required'
+        changed ? 'session.startFailure.teamCredentialBinding.resource_changed'
           : 'teams.credentials.selection.activeTransitionUnsupported',
       ));
     });

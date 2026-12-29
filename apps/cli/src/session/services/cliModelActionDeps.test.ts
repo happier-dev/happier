@@ -79,7 +79,7 @@ describe('CLI model transition recovery', () => {
       agentState: null, agentStateVersion: 0,
     });
     patchSessionMetadataEnvelopeTuple.mockResolvedValue({ success: false,
-      error: 'session_team_credential_binding_rejected', reason: 'restricted_direct_new_session_required' });
+      error: 'session_team_credential_binding_rejected', reason: 'authentication_unavailable' });
     const deps = createCliSessionModelActionDeps({
       token: 'fixture-token', credentials: { token: 'fixture-token', encryption: null }, sessionId: '', mode: 'plain', ctx: null,
     }, { projectHomeId: 'fixture-home', resolveServerRequestHeaders: () => null });
@@ -89,8 +89,8 @@ describe('CLI model transition recovery', () => {
       deliveryMode: 'direct', agentTargetKey: activeSelection.agentTargetKey, modelId: 'shared-model' } });
 
     expect(result).toEqual({ ok: false, errorCode: 'session_team_credential_binding_rejected',
-      error: 'Start a new Session to use this model on this computer.',
-      details: { reason: 'restricted_direct_new_session_required' } });
+      error: 'This Team’s sign-in policy couldn’t be checked. Try again in a moment.',
+      details: { reason: 'authentication_unavailable' } });
   });
 
   it('forwards a Connected Account selection to the active runner without applying the ambient connection', async () => {

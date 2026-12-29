@@ -175,7 +175,7 @@ describe('Session Team credential binding refuses unknown and foreign resources 
       await expect(db.machineSecretGrant.count({ where: { sessionId: session.id, teamCredentialResourceId: b.id } }))
         .resolves.toBe(0);
       expect({ status: refused.statusCode, body: refused.json() }, refused.body).toEqual({
-        status: 409, body: { code: 'session_team_credential_binding_rejected', reason: 'restricted_direct_new_session_required' },
+        status: 409, body: { code: 'session_team_credential_binding_rejected', reason: 'authentication_unavailable' },
       });
       const privateRefusal = await patch(ungranted, 1);
       expect({ status: privateRefusal.statusCode, body: privateRefusal.json() }).toEqual({
@@ -190,10 +190,12 @@ describe('Session Team credential binding refuses unknown and foreign resources 
       expect(JSON.parse(retained.ownerMetadata!)).toEqual(modelMetadata(a));
       const keep = await patch(a, 1);
       expect(keep.statusCode, keep.body).toBe(200);
-      // An edited share is still the credential this Session was started with.
+      // A new revision also needs material sealed for that revision.
       const edited = await db.teamCredentialResource.update({ where: { id: a.id }, data: { revision: { increment: 1 } } });
       const afterEdit = await patch(edited, 2);
-      expect(afterEdit.statusCode, afterEdit.body).toBe(200);
+      expect({ status: afterEdit.statusCode, body: afterEdit.json() }).toEqual({
+        status: 409, body: { code: 'session_team_credential_binding_rejected', reason: 'authentication_unavailable' },
+      });
     });
   });
 

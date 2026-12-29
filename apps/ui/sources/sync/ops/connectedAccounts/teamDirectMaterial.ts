@@ -13,6 +13,7 @@ import type { ServerFetch } from '@/sync/http/client';
 export function createUiTeamDirectMaterialClient(input: Readonly<{
     request: ServerFetch;
     accountMode?: 'plain' | 'e2ee';
+    headers?: Readonly<Record<string, string>>;
     readOwnerMaterial(): Promise<AccountScopedContentCryptoMaterial>;
 }>) {
     return createTeamCredentialDirectMaterialClient({
@@ -20,7 +21,7 @@ export function createUiTeamDirectMaterialClient(input: Readonly<{
             if (!teamId) return { ok: false, reason: 'access_removed' };
             const response = await input.request(
                 `/v2/teams/${encodeURIComponent(teamId)}/credential-resources/${encodeURIComponent(request.resourceId)}/direct-material`,
-                { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request), signal },
+                { method: 'POST', headers: { 'Content-Type': 'application/json', ...input.headers }, body: JSON.stringify(request), signal },
                 { includeAuth: true, retry: 'none' });
             const body: unknown = await response.json();
             if (!response.ok) {

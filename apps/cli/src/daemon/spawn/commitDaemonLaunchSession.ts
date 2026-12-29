@@ -19,6 +19,7 @@ import { keepSessionStartLimits } from '@/api/session/keepSessionStartLimits';
 import { RestrictedSessionSocketProofSchema, buildRestrictedSessionRuntime, type SessionAttachFilePayload } from '@/agent/runtime/sessionAttachPayload';
 import type { StoredCredentials } from '@/persistence';
 import { findAssignedProviderModelCredentialBinding, readTeamCredentialProviderModelSelection, replaceProviderModelCredentialBinding,
+  resolveRetainedTeamProviderBindingRevisionV1,
   type SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { resolveAvailableAccountSettings } from '@/settings/accountSettings/resolveAvailableAccountSettings';
 import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
@@ -184,28 +185,58 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     const { scopedSessionReopen } = options;
     const readRecordedTeamModel = input.readRecordedTeamModel
       ?? ((id, readSignal) => createScopedSessionTeamModelReads({ authority, token, sessionId: id }).readRecorded(readSignal));
+    const requester = readScopedSessionRequester({ token, options });
+    const { movesSession } = authorization.binding;
+    const unreadRecap = (error: unknown) => {
+      if (error instanceof SessionMoveRecapUnavailableError) return { unread: error };
+      throw error;
+    };
+    const sessionRead = (sessionId: string) => ({ sessionId, binding: authorization.binding, authority, token, signal,
+      sessionKeyDigest: requester?.sessionKeyDigest, reportHomeReadFailure: true as const, onRefusal: noteRefusal });
+    const attachSession = async (sessionId: string) => {
+      const attach = await resolveRestrictedDaemonSessionAttach({ ...sessionRead(sessionId),
+        ...(scopedSessionReopen ? { waitingMessageId: scopedSessionReopen.waitingMessageId, requestedAt: scopedSessionReopen.requestedAt,
+          localPersonStopAt: scopedSessionReopen.localPersonStopAt } : {}),
+        // Once the Agent has answered here it resumes its own conversation instead.
+        ...(movesSession && !options.resume ? { goesOnFromRecap: { directory: input.directory, recap: requester?.startValues?.recap } } : {}),
+      }).catch(unreadRecap);
+      if (attach && 'unread' in attach) return { ok: false as const, result: projectSpawnValidationFailure(attach.unread.code, attach.unread.message) };
+      if (attach && 'transportUnavailable' in attach) return { ok: false as const, result: {
+        ...projectSpawnValidationFailure('server_unreachable', REQUESTER_HOME_READ_UNAVAILABLE_MESSAGE), runtimeFailureReason: 'transport_unavailable' as const } };
+      if (attach && 'unopenedMessage' in attach) return { ok: false as const, result: {
+        ...projectSpawnValidationFailure('encryption_material_unavailable'), runtimeFailureReason: 'encryption_material_unavailable' as const } };
+      if (attach && 'resumeRefusal' in attach && attach.resumeRefusal) {
+        return { ok: false as const, result: projectSpawnValidationFailure(attach.resumeRefusal) };
+      }
+      if (!attach?.ok || !attach.attachPayload.snapshot) return refuse('attach.snapshot');
+      return { ok: true as const, attach, snapshot: attach.attachPayload.snapshot };
+    };
+    const reopened = scopedSessionReopen ? await attachSession(scopedSessionReopen.sessionId) : undefined;
+    if (reopened?.ok === false) return reopened;
+
     let admittedOptions = options;
-    const retainedTeamModel = scopedSessionReopen && readTeamCredentialProviderModelSelection(options);
     let readAcceptedTeamModel = readRecordedTeamModel;
-    const accepted = scopedSessionReopen && await readRecordedTeamModel(scopedSessionReopen.sessionId, signal);
-    if (scopedSessionReopen && ((accepted?.resourceId && accepted.deliveryMode === 'brokered') || (retainedTeamModel && retainedTeamModel.deliveryMode !== 'vendor-native'))) {
-      // The Home's record names the model to resume on. The kept start describes the Agent and may name its old model.
-      if (accepted?.slot.kind !== 'provider_model' || accepted.resourceId === null || accepted.deliveryMode === 'vendor-native' || !accepted.teamId) {
-        return { ok: false, result: projectSpawnValidationFailure('team_credential_provider_binding_unavailable') };
+    if (reopened) {
+      // Read the model and its binding from the same signed Home snapshot. The stopped marker can still name the prior model.
+      const accepted = reopened.snapshot.acceptedTeamCredentialBinding;
+      const retainedTeamModel = readTeamCredentialProviderModelSelection(options);
+      const retainedTarget = options.modelSelection?.ref.agentTargetKey ?? retainedTeamModel?.agentTargetKey;
+      const unavailable = () => ({ ok: false as const, result: projectSpawnValidationFailure('team_credential_provider_binding_unavailable') });
+      if (accepted?.slot.kind === 'provider_model' && accepted.resourceId !== null && accepted.deliveryMode !== 'vendor-native') {
+        const { slot, ...binding } = accepted;
+        const oldRecordOfSameResource = accepted.resourceId === retainedTeamModel?.resourceId && accepted.teamId === retainedTeamModel.teamId;
+        const selection = accepted.providerModelSelection ?? (oldRecordOfSameResource ? retainedTeamModel : undefined);
+        if (!accepted.teamId || !selection || (retainedTarget && selection.agentTargetKey !== retainedTarget)) return unavailable();
+        admittedOptions = { ...options,
+          teamCredentialBindings: replaceProviderModelCredentialBinding(options.teamCredentialBindings, { ...binding, slot }),
+          modelSelection: { v: 2, updatedAt: options.modelSelection?.updatedAt ?? 0,
+            ref: { source: 'team_resource', teamId: accepted.teamId, resourceId: accepted.resourceId,
+              expectedResourceRevision: accepted.expectedResourceRevision, deliveryMode: accepted.deliveryMode,
+              agentTargetKey: selection.agentTargetKey, modelId: selection.modelId } },
+        };
+      } else if (retainedTeamModel && retainedTeamModel.deliveryMode !== 'vendor-native') {
+        return unavailable();
       }
-      const { slot, ...binding } = accepted;
-      const oldRecordOfSameResource = accepted.resourceId === retainedTeamModel?.resourceId && accepted.teamId === retainedTeamModel.teamId;
-      const selection = accepted.providerModelSelection ?? (oldRecordOfSameResource ? retainedTeamModel : undefined);
-      if (!selection || (retainedTeamModel && selection.agentTargetKey !== retainedTeamModel.agentTargetKey)) {
-        return { ok: false, result: projectSpawnValidationFailure('team_credential_provider_binding_unavailable') };
-      }
-      admittedOptions = { ...options,
-        teamCredentialBindings: replaceProviderModelCredentialBinding(options.teamCredentialBindings, { ...binding, slot }),
-        modelSelection: { v: 2, updatedAt: options.modelSelection?.updatedAt ?? 0,
-          ref: { source: 'team_resource', teamId: accepted.teamId, resourceId: accepted.resourceId,
-            expectedResourceRevision: accepted.expectedResourceRevision, deliveryMode: accepted.deliveryMode,
-            agentTargetKey: selection.agentTargetKey, modelId: selection.modelId } },
-      };
       readAcceptedTeamModel = async () => accepted;
     }
     const teamSelection = readRestrictedSpawnTeamSelectionV1({ connectedServices: connectedServices.data,
@@ -219,15 +250,9 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       ...(mintedIdentity ? { materializationIdentity: mintedIdentity } : {}) });
     // A reopening attaches to the Session its first start created. A move uses the Home's signed Session ID
     // and brings its key when encrypted. The Home puts the Session here when the person's device publishes its grants.
-    const { movesSession } = authorization.binding;
     const existingSessionId = scopedSessionReopen?.sessionId ?? movesSession?.sessionId;
     if (!scopedSessionReopen && movesSession && authorization.binding.accountEncryptionMode === 'e2ee'
       && readRestrictedSessionBirthCarrier(authorization)?.birth.sessionId !== movesSession.sessionId) return refuse('move_birth_carrier');
-    const requester = readScopedSessionRequester({ token, options });
-    const unreadRecap = (error: unknown) => {
-      if (error instanceof SessionMoveRecapUnavailableError) return { unread: error };
-      throw error;
-    };
     // Read before the birth, so a conversation that can't be read leaves no empty copy.
     const copied = requester && !options.resume
       ? await readCopiedSessionRecap({ requester, directory: input.directory, token, authority, signal }).catch(unreadRecap) : undefined;
@@ -256,8 +281,6 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       if (direct && 'currentStorageState' in birth && birth.currentStorageState !== 'machine_only') return { ok: false, result: keptByHome() };
     }
     // The grants and the Session open with one key: the one the person's sealed start brought.
-    const sessionRead = { sessionId: birth.sessionId, binding: authorization.binding, authority, token, signal,
-      sessionKeyDigest: requester?.sessionKeyDigest, reportHomeReadFailure: true as const, onRefusal: noteRefusal };
     const grants = await readRestrictedDaemonSessionEnvironment({
       sessionId: birth.sessionId, binding: authorization.binding, authority, token, selection, connectedSelection, teamSelection, signal,
       suppliedSecretNames: requester?.startValues?.secretEnvironmentNames ?? [], chosenSkills: requester?.startValues?.skills ?? [],
@@ -265,7 +288,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       projectRead: scopedSessionReopen ? 'reopen' : 'birth',
       ...(scopedSessionReopen && requester?.startValues?.mcp
         ? { optionalSecretNames: listStartToolKeysV1(requester.startValues.mcp).map(({ name }) => name) } : {}),
-      openSession: () => openRestrictedDaemonSession(sessionRead),
+      openSession: () => openRestrictedDaemonSession(sessionRead(birth.sessionId)),
       onRefusal: noteRefusal,
       readRecordedTeamModel: readAcceptedTeamModel,
       onReadiness: input.onRestrictedBirthReadiness, remainingStartupMs: options.projectSetupOperation?.remainingStartupMs,
@@ -285,21 +308,9 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       }
     }
     refusal = undefined;
-    const attach = await resolveRestrictedDaemonSessionAttach({ ...sessionRead,
-      ...(scopedSessionReopen ? { waitingMessageId: scopedSessionReopen.waitingMessageId, requestedAt: scopedSessionReopen.requestedAt,
-        localPersonStopAt: scopedSessionReopen.localPersonStopAt } : {}),
-      // Once the Agent has answered here it resumes its own conversation instead.
-      ...(movesSession && !options.resume ? { goesOnFromRecap: { directory: input.directory, recap: requester?.startValues?.recap } } : {}),
-    }).catch(unreadRecap);
-    if (attach && 'unread' in attach) return { ok: false as const, result: projectSpawnValidationFailure(attach.unread.code, attach.unread.message) };
-    if (attach && 'transportUnavailable' in attach) return { ok: false as const, result: {
-      ...projectSpawnValidationFailure('server_unreachable', REQUESTER_HOME_READ_UNAVAILABLE_MESSAGE), runtimeFailureReason: 'transport_unavailable' as const } };
-    if (attach && 'unopenedMessage' in attach) return { ok: false as const, result: {
-      ...projectSpawnValidationFailure('encryption_material_unavailable'), runtimeFailureReason: 'encryption_material_unavailable' as const } };
-    if (attach && 'resumeRefusal' in attach && attach.resumeRefusal) {
-      return { ok: false as const, result: projectSpawnValidationFailure(attach.resumeRefusal) };
-    }
-    if (!attach?.ok || !attach.attachPayload.snapshot) return refuse('attach.snapshot');
+    const attached = reopened ?? await attachSession(birth.sessionId);
+    if (!attached.ok) return attached;
+    const { attach, snapshot } = attached;
     const sign = async (path: string) => RestrictedSessionSocketProofSchema.safeParse(
       await authority.authorizeRequest({ method: 'GET', path }, signal));
     const proof = await sign(bindRestrictedSessionSocketSigningPathV1(birth.sessionId));
@@ -325,9 +336,9 @@ export async function commitDaemonLaunchSession(input: Readonly<{
         restrictedSessionRuntime: buildRestrictedSessionRuntime({ sessionId: birth.sessionId, binding: authorization.binding,
           projection: authority.projection, machineBearer: token, proof: proof.data, detailProof: detailProof.data }),
         // The person's sealed settings don't open here, so the runner gets what limits the start with it.
-        snapshot: { ...attach.attachPayload.snapshot, sessionCreationOutcome: creationOutcome,
+        snapshot: { ...snapshot, sessionCreationOutcome: creationOutcome,
           ...(grants.teamModel ? { acceptedTeamCredentialBinding: grants.teamModel.binding } : {}),
-          metadata: { ...keepSessionStartLimits(launchMetadata, attach.attachPayload.snapshot.metadata),
+          metadata: { ...keepSessionStartLimits(launchMetadata, snapshot.metadata),
             ...('replaySeedV1' in attach ? { replaySeedV1: attach.replaySeedV1 } : copied ? { replaySeedV1: copied } : {}) } },
       },
       options: { ...launchOptions, existingSessionId: birth.sessionId,

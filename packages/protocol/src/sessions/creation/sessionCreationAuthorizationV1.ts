@@ -8,6 +8,7 @@ import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
 import { decodeBase64, decodeCanonicalPaddedBase64, encodeBase64 } from '../../crypto/base64.js';
 import type { ExternalActionExecutionAuthorizationBindingV1, ExternalActionExecutionAuthorizationV1, RequesterRunTeamCredentialSelectionV1 } from '../../actions/externalActionApi.js';
+import { SESSION_MODEL_SET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../../actions/actionIds.js';
 import { isSessionActionChildCreationRootV1 } from './sessionCreationActionIdsV1.js';
 import { deriveActionChildRequestIdV1, requiresWorkflowRunBirthV1 } from '../../workflows/workflowInvocationIdentityV1.js';
 import { deriveSessionCreationTagV1, deriveWorkflowSessionCreationTag } from './sessionCreationIdentityV1.js';
@@ -443,8 +444,14 @@ export async function sealRestrictedSpawnSelectedGrantsV1(input: Readonly<{
 }>): Promise<Extract<SessionSecretGrantRequestV1, { operation: 'set' }> | null> {
   const { binding, installation, sessionId, sessionCipher } = input;
   if ((binding.accountEncryptionMode === 'e2ee') !== (sessionCipher !== null)) return null;
-  if (binding.actionId !== 'session.spawn_new' || !startsWithoutRequesterAccountKeyV1(binding)
-    || binding.installationId !== installation.installationId) return null;
+  const selection = binding.sessionDirectTeamModel;
+  const isStart = binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && startsWithoutRequesterAccountKeyV1(binding);
+  const isModelChange = binding.actionId === SESSION_MODEL_SET_ACTION_ID_V1 && binding.sessionDirectTeamModelNeedsGrant === true
+    && binding.target.kind === 'session'
+    && binding.target.sessionId === sessionId && selection?.deliveryMode === 'direct' && input.selected.length === 1
+    && input.selected.every(({ credential }) => credential.kind === 'teamCredential' && credential.teamId === selection.teamId
+      && credential.resourceId === selection.resourceId && credential.resourceRevision === selection.expectedResourceRevision);
+  if ((!isStart && !isModelChange) || binding.installationId !== installation.installationId) return null;
   const installationXWingPublicKey = decodeCanonicalBase64UrlFixedLength(installation.installationXWingPublicKey,
     XWING_DRAFT11_PUBLIC_KEY_BYTES);
   if (!installationXWingPublicKey) return null;

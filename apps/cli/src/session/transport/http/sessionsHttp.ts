@@ -61,6 +61,7 @@ import {
   type SessionSnapshotRefreshReason,
 } from '@/api/session/sessionSnapshotRefreshReason';
 import { configuration } from '@/configuration';
+import type { SessionDirectTeamModelCommitV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectTeamModelGrantV1';
 import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl } from './serverHttpBaseUrl';
 import { SessionDetailInvalidResponseError } from './sessionDetailInvalidResponse';
 
@@ -1011,6 +1012,7 @@ export async function patchSessionMetadataEnvelopeTuple(params: Readonly<{
     method: 'PATCH'; path: string; body: unknown;
   }>) => Readonly<Record<string, string>> | null;
   sessionId: string;
+  commitDirectTeamModel?: SessionDirectTeamModelCommitV1;
   patch:
     | SessionMetadataTuplePatchV1
     | SessionMetadataInactiveModelIntentOwnerPatchV1
@@ -1019,7 +1021,11 @@ export async function patchSessionMetadataEnvelopeTuple(params: Readonly<{
   const serverUrl = resolveServerHttpBaseUrl();
   const encodedSessionId = encodeSessionIdPathSegment(params.sessionId);
   const path = `/v2/sessions/${encodedSessionId}`;
-  const send = async (patch: typeof params.patch) => {
+  const send = async (patch: typeof params.patch): Promise<Readonly<{ status: number; data: unknown }>> => {
+    if (patch.mode === 'owner_team_credential_binding' && params.commitDirectTeamModel) {
+      const result = await params.commitDirectTeamModel(patch);
+      return { status: result.status, data: result.body };
+    }
     const authorizationHeaders = params.resolveAuthorizationHeaders?.({
       method: 'PATCH', path, body: patch,
     }) ?? (params.resolveAuthorizationHeaders ? null : { Authorization: `Bearer ${params.token}` });
@@ -1036,7 +1042,8 @@ export async function patchSessionMetadataEnvelopeTuple(params: Readonly<{
     });
   };
   let response = await send(params.patch);
-  if (response.status === 400 && response.data?.error === 'Invalid parameters'
+  if (response.status === 400 && response.data && typeof response.data === 'object'
+    && 'error' in response.data && response.data.error === 'Invalid parameters'
     && params.patch.mode === 'owner' && params.patch.usageLimitWaitV1) {
     // Older layout-1 Homes reject the additional closed-schema field before
     // touching the tuple. Preserve their existing owner-metadata write.

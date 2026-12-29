@@ -188,7 +188,6 @@ export type SessionModelPickerProps = Readonly<{
     providerGroups: readonly SessionModelProjectionGroup[];
     teamCredentialResources?: readonly TeamCredentialResourceCatalogEntryV1[];
     teamCredentialUsePrimaryTeamId?: string | null;
-    scopedGuestDirectResourceId?: string | null;
     forWorkflowStep?: boolean;
     teamCredentialDisplayNames?: Readonly<Record<string, string | null>>;
     teamNameById?: Readonly<Record<string, string>>;
@@ -773,7 +772,6 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         currentSelectionRecovery: props.currentSelectionRecovery,
         teamCredentialResources: props.teamCredentialResources,
         teamCredentialUsePrimaryTeamId: props.teamCredentialUsePrimaryTeamId,
-        scopedGuestDirectResourceId: props.scopedGuestDirectResourceId,
         forWorkflowStep: props.forWorkflowStep,
         teamCredentialDisplayNames: props.teamCredentialDisplayNames,
         teamNameById: props.teamNameById,
@@ -807,7 +805,6 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         props.selectedTeamCredentialModel,
         props.teamCredentialResources,
         props.teamCredentialUsePrimaryTeamId,
-        props.scopedGuestDirectResourceId,
         props.forWorkflowStep,
         props.teamCredentialDisplayNames,
         props.teamNameById,

@@ -564,6 +564,7 @@ export async function readCurrentTeamCredentialRecipientMaterialInTx(
             /** From `readTeamCredentialActionDeclaration`, read before this transaction's Account lock. */
             preparedDeclaration: CurrentPluginDeclarationV1 | null }>;
         expectedResourceRevision?: number;
+        admittedDirectModelChange?: Parameters<typeof admitTeamCredentialOperationBindingInTx>[1]['admittedDirectModelChange'];
         sessionAuthentication: SessionAccessAuthentication;
         authentication: TeamOperationAuthenticationContext;
     }>,
@@ -610,6 +611,7 @@ export async function readCurrentTeamCredentialRecipientMaterialInTx(
             : { ...consumer, resourceId: input.resourceId },
         accountId: input.recipientAccountId,
         expectedResourceRevision: input.expectedResourceRevision,
+        admittedDirectModelChange: input.admittedDirectModelChange,
         slot: input.slot,
         deliveryMode: "direct",
         authentication: input.sessionAuthentication,
