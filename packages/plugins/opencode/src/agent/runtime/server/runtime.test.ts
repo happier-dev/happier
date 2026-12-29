@@ -7742,19 +7742,23 @@ describe('createOpenCodeServerRuntime', () => {
       await lifecycle.drainAcceptedLifecycle();
 
       expect(statusIssues).toEqual([expect.objectContaining({ code, source, agentId: 'opencode' })]);
+      // The transcript keeps the provider's sentence; the status sent to the Home leaves it out.
+      const historyIssue = label === 'long retry'
+        ? { ...statusIssues[0], failureCause: { ...statusIssues[0]?.failureCause, providerErrorMessage: message } }
+        : statusIssues[0];
       expect(historyRows).toEqual([
         expect.objectContaining({ body: { type: 'message', message: label === 'long retry'
           ? `OpenCode turn failed: ${message}` : expect.any(String) },
-          meta: expect.objectContaining({ runtimeIssueV1: statusIssues[0] }) }),
+          meta: expect.objectContaining({ runtimeIssueV1: historyIssue }) }),
         expect.objectContaining({ body: { type: 'turn_failed', id: expect.any(String) },
-          meta: expect.objectContaining({ runtimeIssueV1: statusIssues[0], runtimeEventKind: 'turn-failed', runtimeTurnId: turnId }) }),
+          meta: expect.objectContaining({ runtimeIssueV1: historyIssue, runtimeEventKind: 'turn-failed', runtimeTurnId: turnId }) }),
       ]);
       for (const row of historyRows) {
         const outcome = readAssistantTurnFailure({ role: 'agent', content: { type: 'acp', provider: 'opencode', data: row.body }, meta: row.meta });
-        expect(outcome).toMatchObject({ kind: 'failed', runtimeIssueV1: statusIssues[0] });
+        expect(outcome).toMatchObject({ kind: 'failed', runtimeIssueV1: historyIssue });
         if (!outcome) throw new Error('The real History writer must produce a readable input failure');
         expect(resultFromAssistantTurnOutcome(outcome, { serverId: 'server-1', sessionId }))
-          .toMatchObject({ kind: 'failed', runtimeIssueV1: statusIssues[0] });
+          .toMatchObject({ kind: 'failed', runtimeIssueV1: historyIssue });
       }
       const issue = SessionRuntimeIssueV1Schema.parse(statusIssues[0]);
       if (label === 'endpoint refusal') {

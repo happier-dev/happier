@@ -124,7 +124,7 @@ it.each([false, true, 'recorded' as const, 'invalid-key' as const, 'invalid-argu
       expect(writes).toContainEqual(expect.objectContaining({ meta: expect.objectContaining({ runtimeIssueRequestErrorCode: requestErrorCode, runtimeIssueV1:
         expect.objectContaining({ source,
           failureCause: expect.objectContaining(expectedCause) }) }) }));
-      expect(JSON.stringify(writes)).not.toMatch(/providerErrorMessage|synthetic-private-token|PRIVATE_BODY/);
+      expect(JSON.stringify(writes)).not.toMatch(/synthetic-private-token|PRIVATE_BODY/);
       await session.send({ inputIds: ['retry'], input: { text: 'Try again' }, delivery: { kind: 'newTurn', turnId: 'retry' } });
       await expect.poll(() => events.some(event => event.kind === 'turn-complete' && event.turnId === 'retry')).toBe(true);
       expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', text: 'RECOVERED_OK' }));
@@ -285,8 +285,9 @@ it.each([
   } });
   await project({ sessionId: 'session', kind: 'turn-failed', turnId: 'turn', emittedAtMs: 1, sequence: 1, diagnostic });
   expect(rows).toEqual([{ message: `Kilo turn failed: ${reason}`, meta: expect.anything() }]);
-  // Home reads the facts beside the row, so the Agent's words stay out of them.
-  expect(JSON.stringify(rows[0]!.meta)).not.toContain(reason);
+  // The row's facts are sealed with its text, so an unclassified failure repeats the same redacted sentence there.
+  expect(rows[0]!.meta).toMatchObject({ runtimeIssueV1: { failureCause: {
+    providerErrorMessage: reason.replace('Usage limit reached: ', '') } } });
   expect(projectExecutionRunError(createExecutionRunDiagnosticError(diagnostic, 1, 'kilo'))).toMatchObject({
     message: reason, runtimeIssueV1: { failureCause: { phase: 'turn', providerErrorMessage: reason.replace('Usage limit reached: ', '') } } });
 });
