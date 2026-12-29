@@ -105,8 +105,8 @@ export async function publishThread(acquire: () => Promise<Adapter>, parts: read
             }
             posts.push(asPost(result));
         } catch (error) {
-            signal?.throwIfAborted();
-            if (isPluginError(error) && error.code === 'outcome_unknown') {
+            if (!posts.length) signal?.throwIfAborted();
+            if (signal?.aborted || (isPluginError(error) && error.code === 'outcome_unknown')) {
                 return { status: 'outcome_unknown', posts, failedIndex: previous.length + index, profileUrl: adapter.info.profileUrl,
                     ...(container ? { container } : {}) };
             }

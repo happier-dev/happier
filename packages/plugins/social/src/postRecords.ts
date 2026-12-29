@@ -73,6 +73,14 @@ export const brokerTextPublicationOutcome = defineProtocolUnion([
         status: defineProtocolLiteral('partial'), posts: postRefs, failedIndex: timestamp,
         cause: defineProtocolObject({ code: text, details: jsonValue.optional() }, closed),
     }, closed),
+    defineProtocolObject({
+        status: defineProtocolLiteral('outcome_unknown'), posts: postRefs, failedIndex: timestamp,
+        profileUrl: defineProtocolString(), code: defineProtocolLiteral('reconnect_required').optional(),
+        container: defineProtocolObject({
+            id: text, createdAt: timestamp, expiresAt: timestamp.optional(),
+            finalizing: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]).optional(),
+        }, closed).optional(),
+    }, closed),
 ]);
 export const scheduledPublicationClaim = { status: 'outcome_unknown', code: 'publish_in_progress' } as const;
 const approvedScheduledDraft = defineProtocolObject({

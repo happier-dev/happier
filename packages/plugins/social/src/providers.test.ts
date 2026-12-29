@@ -104,6 +104,22 @@ describe('social provider publication', () => {
         expect(calls).toHaveLength(2);
     });
 
+    it('returns the confirmed prefix when the caller disconnects during a thread', async () => {
+        const caller = new AbortController();
+        let post = 0;
+        const { calls, http } = fixture(() => ({ body: { data: { id: String(++post) } } }));
+        await expect(social.publishThread(async () => social.xAdapter({ http, signal: caller.signal }, grant),
+            [...textParts, { text: 'Third' }], [], {
+                signal: caller.signal,
+                onPost: async posts => { if (posts.length === 2) caller.abort(); },
+            })).resolves.toMatchObject({
+                status: 'outcome_unknown', failedIndex: 2, posts: [{ id: '1' }, { id: '2' }],
+            });
+        await expect(social.publishThread(async () => social.xAdapter({ http, signal: caller.signal }, grant),
+            textParts, [], { signal: caller.signal })).rejects.toBe(caller.signal.reason);
+        expect(calls).toHaveLength(2);
+    });
+
     it('preserves a typed refusal from the HTTP boundary', async () => {
         const refusal = new PluginError({ code: 'permission_revoked' });
         const { calls, http } = fixture(() => { throw refusal; });

@@ -267,8 +267,7 @@ async function publishText(request: Immediate, account: QualifiedConnectedAccoun
         input: { parts: parts.map(({ text }) => ({ text })) } }, { signal });
     if (broker.kind !== 'broker') throw refusal('broker_signer_unavailable');
     const outcome = brokerTextPublicationOutcome.parse(broker.result);
-    const recorded = outcome.status === 'published' || outcome.status === 'partial'
-        ? { ...outcome, posts: [...outcome.posts] } : outcome;
+    const recorded = { ...outcome, posts: [...outcome.posts] };
     return recordPublication(recorded, invokedAtMs, receipt => collection(context).put({
         id: operationId, account, parts: draftInput(parts), scheduledAt: invokedAtMs, automationId: null, outcome: receipt,
         ...(campaign === undefined ? {} : { campaign }), ...(keywordListIds === undefined ? {} : { keywordListIds }),

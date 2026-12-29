@@ -9,6 +9,7 @@ import {
     createBrokerPermissionWithdrawalReceiptSigningInputV1,
     BrokerPermissionWithdrawalReceiptV1Schema,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS } from '@happier-dev/protocol/auth/accountDirectory';
 import { readBrokerOAuthAppReturnV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
 import { deriveAccountMlDsa65PublicKey, verifyAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
@@ -20,6 +21,8 @@ import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/act
 import { registerHomeBrokerRoutes } from '@/app/api/routes/deployments/registerHomeBrokerRoutes';
 import { registerGrowthMediaDeliveryRoute } from '@/app/api/routes/growthMediaDelivery';
 import { createGrowthMediaDelivery, type AdmittedGrowthMedia } from '@/app/growth/growthMediaDelivery';
+import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
+import { startGrowthWorker } from '@/app/workers/growthWorker';
 import { createHostedGrowthStore } from '@/app/growth/growthStore';
 import { executeBrokerScheduledSocialIfPinned } from '@/app/workers/hostedScheduledSocialExecution';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -43,6 +46,7 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
     const home = await createLightSqliteHarness({
         initAuth: true, initEncrypt: true, tempDirPrefix: 'broker-permission-',
         env: {
+            HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1),
             HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: origin,
             HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN: submitToken,
         },
@@ -62,7 +66,7 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
         const secret = randomBytes(32);
         const pqSigningPublicKey = encryptionMode === 'e2ee'
             ? Buffer.from(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(secret))) : undefined;
-        const { id: accountId } = await db.account.create({ data: { encryptionMode, pqSigningPublicKey } });
+        const { id: accountId } = await db.account.create({ data: { encryptionMode, pqSigningPublicKey, plan: 'pro' } });
         const token = await createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user' });
         const authority = { homeId, accountId, encryptionMode, isCurrent: () => true,
             credentials: { token, ...(encryptionMode === 'e2ee' ? { secret: encode(secret) } : {}) } };
@@ -219,9 +223,9 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                 };
                 type PublishInput = { parts: { text: string }[] } | { targets: { entryDigest: string; destination: { accountId: string; service: { pluginId: string; localId: string } }; parts: { text: string; media?: { sha256: string; size: number; type: string; name: string }[] }[] }[] };
                 async function enrollment({
-                    replaces, signedAt = issuedAt, triggerId = subject.triggerId, draft = input, entryDigests = [firstEntry],
+                    replaces, signedAt = issuedAt, automationId = subject.automationId, triggerId = subject.triggerId, draft = input, entryDigests = [firstEntry],
                     slot = scheduledFor, schedule = { kind: 'once', scheduledAt: slot },
-                }: { replaces?: { permissionId: string; permissionDigest: string }; signedAt?: number; triggerId?: string;
+                }: { replaces?: { permissionId: string; permissionDigest: string }; signedAt?: number; automationId?: string; triggerId?: string;
                     draft?: PublishInput; entryDigests?: string[]; slot?: number;
                     schedule?: Parameters<typeof prepareInstalledBrokerPermission>[1]['subject']['schedule'] } = {}) {
                     const clock = vi.spyOn(Date, 'now').mockReturnValue(signedAt);
@@ -233,7 +237,7 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                                 if (!entry) throw new Error('Expected the App to have selected an activated entry');
                                 return entry;
                             }),
-                            subject: { ...subject, kind: 'schedule', triggerId, schedule },
+                            subject: { ...subject, kind: 'schedule', automationId, triggerId, schedule },
                             actionId, input: draft, replaces, endsAt: issuedAt + proofLifetimeMs * 3,
                         });
                         if (!signed) throw new Error('Expected the installed owner to sign the permission');
@@ -770,6 +774,79 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                 expect(await runHome()).toMatchObject([{ status: 'published' }]);
                 expect((await store.readScheduledSocialPost(postId))?.value.outcome).toMatchObject({ status: 'published' });
                 expect(sends.slice(beforeInterruptedEdit)).toEqual([expect.objectContaining({ text: 'Recovered schedule edit' })]);
+
+                if (encryptionMode === 'plain') {
+                    const firstSend = sends.length;
+                    const threadPostId = randomUUID();
+                    const beforeDue = Date.now();
+                    const slot = beforeDue + 10_000;
+                    const parts = [{ text: 'Thread opener' }, { text: 'Unsent reply' }];
+                    const draft = { targets: [{ ...visibleTarget, parts }] };
+                    const rule = await db.automation.create({ data: {
+                        accountId, name: 'Cloud Social', templateCiphertext: 'opaque-social-definition', templateVersion: 1,
+                        cloudSiteId: siteId, cloudJobKind: 'social_publish', cloudScheduledPostId: threadPostId,
+                        triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
+                            scheduledAt: new Date(slot), nextRunAt: new Date(slot) } },
+                    }, include: { triggers: true } });
+                    const signed = await enrollment({ draft, slot, signedAt: beforeDue,
+                        automationId: rule.id, triggerId: rule.triggers[0]!.id });
+                    const enrolled = await fromHome(HOME_BROKER_PERMISSIONS_PATH_V1, signed.body);
+                    expect(enrolled.statusCode, enrolled.body).toBe(201);
+                    expect(await store.createScheduledSocialPost({
+                        ...row, id: threadPostId, automationId: rule.id, parts, scheduledAt: slot,
+                        brokerPublication: { ...row.brokerPublication, permission: signed.ref },
+                    })).toMatchObject({ ok: true });
+                    const press = await prepareInstalledBrokerPress(authority, {
+                        actionId, brokerId, entries: [first], proofLifetimeMs, input: draft,
+                    });
+                    if (!press) throw new Error('Expected the App to sign Post now');
+
+                    // Establish the earlier receipt through Home and Broker execution.
+                    rejectContinuationPart = true;
+                    try {
+                        expect(await executeBrokerScheduledSocialIfPinned({
+                            claim: { runId: randomUUID(), attempt: 1, leaseExpiresAt: new Date(slot),
+                                requesterAccountId: accountId, automationId: rule.id, jobKind: 'social_publish',
+                                siteId, scheduledPostId: threadPostId, teamId: null, mediaHandoffs: [], occurrenceKey: randomUUID(),
+                                causeScheduledFor: slot, manual: true, socialBrokerPress: press.press },
+                            postIds: [threadPostId], posts: await store.readScheduledSocialPosts([threadPostId], { siteId, teamId: null }),
+                            env: process.env, signal, occurrenceSignal: signal,
+                            issueGrowthMediaDeliveryGrant: async () => null, acquireMediaBody: async () => null,
+                            retainReceipt: async () => { throw new Error('Expected normal Home History settlement'); },
+                        })).toMatchObject([{ status: 'partial', posts: [{ id: 'published-post' }] }]);
+                    } finally {
+                        rejectContinuationPart = false;
+                    }
+                    const partialHistory = await store.readScheduledSocialPost(threadPostId);
+                    expect(partialHistory?.value.outcome).toMatchObject({ status: 'partial', posts: [{ id: 'published-post' }] });
+                    const usage = () => db.hostedUsageBucket.findMany({ where: { ownerId: accountId, metric: 'growth_social_jobs' },
+                        select: { reserved: true, settled: true } });
+                    const usageBeforeDue = await usage();
+
+                    vi.useFakeTimers({ toFake: ['Date'] });
+                    vi.setSystemTime(new Date(slot + 1));
+                    const worker = startGrowthWorker();
+                    try {
+                        expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({
+                            failed: false, progressed: true,
+                        });
+                        const dueRun = await db.automationRun.findFirstOrThrow({
+                            where: { automationId: rule.id, causeKind: 'trigger' },
+                        });
+                        await vi.waitFor(async () => {
+                            const settled = await db.automationRun.findUniqueOrThrow({ where: { id: dueRun.id } });
+                            expect(settled.finishedAt, settled.errorCode ?? settled.state).not.toBeNull();
+                        }, { timeout: 15_000 });
+                        expect.soft(sends.slice(firstSend)).toEqual(parts.map(({ text }) => expect.objectContaining({ text })));
+                        expect.soft(await store.readScheduledSocialPost(threadPostId)).toEqual(partialHistory);
+                        expect.soft(await usage()).toEqual(usageBeforeDue);
+                        expect(await db.automationRun.findUniqueOrThrow({ where: { id: dueRun.id } }))
+                            .toMatchObject({ state: 'outcome_uncertain', errorCode: 'social_partial' });
+                    } finally {
+                        await worker.stop();
+                        vi.useRealTimers();
+                    }
+                }
 
                 const reconnectInput = { targets: [{ ...groupedInput.targets[0]!, parts: [{ text: 'Waiting through reconnect' }] }] };
                 const waiting = await enrollment({ draft: reconnectInput, entryDigests: [secondEntry] });

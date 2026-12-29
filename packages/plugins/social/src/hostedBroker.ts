@@ -65,7 +65,7 @@ const socialHostedOperations = [{
             async () => openHostedSocialProvider(provider, credential.grant, { http, signal }),
             input.parts, [], { signal },
         );
-        if (outcome.status === 'outcome_unknown') throw refusal('outcome_unknown');
+        if (outcome.status === 'outcome_unknown' && outcome.posts.length === 0) throw refusal('outcome_unknown');
         return outcome;
     },
 }] as const;

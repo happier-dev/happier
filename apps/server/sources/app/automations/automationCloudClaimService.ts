@@ -445,8 +445,10 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
             let replayingBroker = false;
             if (run.state !== 'queued' && groupedSocial
                 && !await repairCloudSocialGroupReceiptsInTx(tx, run.id, run, socialPostIds)) return { kind: 'skip' as const };
-            if (run.state !== 'queued' && run.cloudJobKind === 'social_publish' && !groupedSocial) {
-                const retainedReceipt = await readCloudSocialPublicationReceiptInTx(tx, run.accountId, run.id);
+            const recoveringSocial = run.state !== 'queued';
+            if (run.cloudJobKind === 'social_publish' && !groupedSocial && (recoveringSocial || scheduledCause)) {
+                const retainedReceipt = recoveringSocial
+                    ? await readCloudSocialPublicationReceiptInTx(tx, run.accountId, run.id) : null;
                 if (retainedReceipt) {
                     if (!run.cloudScheduledPostId || !run.cloudSiteId || !await repairScheduledSocialPostReceiptInTx(
                         tx, run.accountId, { id: run.cloudScheduledPostId, automationId: run.automationId,
@@ -477,13 +479,16 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
                     && 'status' in outcome ? outcome.status : null;
                 const errorCode = status === 'failed' && outcome && typeof outcome === 'object'
                     && 'code' in outcome && typeof outcome.code === 'string' ? outcome.code : null;
-                replayingBroker = matching && selected?.brokerPublication !== undefined
+                // A due permission can't continue a prefix already published by a separate press.
+                const priorPartial = selected?.brokerPublication !== undefined && status === 'partial';
+                replayingBroker = recoveringSocial && matching && selected?.brokerPublication !== undefined
                     && outcome == null && (!manualSocial || !!socialBrokerPress);
-                recoveryOnly = retainedScheduledPublication(outcome) !== undefined || replayingBroker;
-                const settledState = status === 'published' ? 'succeeded'
-                    : status === 'failed' && errorCode ? 'failed'
-                        : (status === 'partial' || (run.state === 'running' && !recoveryOnly))
-                            ? 'outcome_uncertain' : null;
+                recoveryOnly = recoveringSocial && (retainedScheduledPublication(outcome) !== undefined || replayingBroker);
+                const settledState = !recoveringSocial && !priorPartial ? null
+                    : status === 'published' ? 'succeeded'
+                        : status === 'failed' && errorCode ? 'failed'
+                            : (status === 'partial' || (run.state === 'running' && !recoveryOnly))
+                                ? 'outcome_uncertain' : null;
                 if (settledState !== null) {
                     await settleCloudRunInTx({ tx, runId: run.id, accountId: run.accountId,
                         previousState, state: settledState,

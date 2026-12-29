@@ -1,6 +1,9 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 
 import { SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
+import { scheduledPosts, SOCIAL_BROKER_PUBLISH_ACTION_ID } from '@happier-dev/plugins-social/scheduled-posts';
 import {
     BROKER_ENTRIES_PATH_V1, BrokerEntrySubmissionV1Schema, HOME_BROKER_ENTRIES_PATH_V1,
     HOME_BROKER_JOBS_PATH_V1, HOME_BROKER_WITHDRAW_ENTRY_PATH_V1, readBrokerEntryHeaderV1,
@@ -18,6 +21,7 @@ import { db } from '@/storage/db';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createAccountTokenForTests, createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
+import { publishFromAccount } from '../../../../../../packages/plugins/social/src/accountPublications';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '../../../../../ui/sources/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '../../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '../../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness';
@@ -39,8 +43,11 @@ it('removes the App account on confirmed Disconnect after losing its signing dev
 it('reconnects from the retained Home credential after an activated reconnect loses its write', () =>
     exerciseBrokerAccount('e2ee', { reconnect: true }));
 
+it('returns the confirmed links when a thread response is lost', () =>
+    exerciseBrokerAccount('e2ee', { loseThreadResponse: true }));
+
 async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
-    takeFirstEntry?: boolean; loseSigningDevice?: boolean; reconnect?: boolean;
+    takeFirstEntry?: boolean; loseSigningDevice?: boolean; reconnect?: boolean; loseThreadResponse?: boolean;
 }) {
     const brokerOrigin = 'https://broker.internal.test';
     const submitToken = randomBytes(32).toString('base64url');
@@ -74,6 +81,7 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
             callbackUrl: `${brokerOrigin}/v1/broker/oauth/callback`,
             appCallbackUrl: 'https://app.test/oauth/connected-account/callback', proofLifetimeMs: 55_000 };
         const providerCalls: string[] = [];
+        const publishedThreadParts: string[] = [];
         const foreignDisplayName = 'Foreign Broker Name';
         let authorizingForeignEntry = false;
         broker = await createPrivateDeploymentBroker({ databaseUrl: storage.url, brokerId: pin.brokerId,
@@ -93,7 +101,13 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                 if (path.endsWith('/users/me')) return Response.json({ data: { id: 'vendor-user', username: 'broker-user', name: authorizingForeignEntry ? foreignDisplayName : 'Broker User' } });
                 expect(path).toBe('/2/tweets');
                 expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fresh-access');
-                expect(await new Response(init?.body).json()).toEqual({ text: 'Compose through the Broker' });
+                const body = await new Response(init?.body).json();
+                if (options?.loseThreadResponse) {
+                    const number = publishedThreadParts.push(body.text);
+                    if (number === 3) throw new Error('Provider response lost');
+                    return Response.json({ data: { id: `vendor-post-${number}` } }, { status: 201 });
+                }
+                expect(body).toEqual({ text: 'Compose through the Broker' });
                 return Response.json({ data: { id: 'vendor-post' } }, { status: 201 });
             },
         });
@@ -277,6 +291,43 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
             expect(await owner.content.open('configuration', undefined, configuration.configurationContent)).toEqual({
                 values: { clientId: 'fixture-client' }, secretRefs: {},
             });
+            if (options?.loseThreadResponse) {
+                const entry = await owner.readBrokerCredential(ref);
+                if (!entry) throw new Error('Expected the retained connected account');
+                const texts = ['First post', 'Second post', 'Third post'];
+                const history = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: SOCIAL_PLUGIN_ID }).collection;
+                const invocationId = randomUUID();
+                let historyId: string | undefined;
+                const context = {
+                    invocationId, invokedAtMs: Date.now(), signal: new AbortController().signal,
+                    services: {
+                        connectedAccounts: {
+                            getBinding: async () => ({ account: ref, secretLocation: 'broker' }),
+                            async runBrokerOperation({ operationId, input }: { operationId: string; input: JsonValue }) {
+                                historyId = operationId;
+                                const result = await app.press(entry, { actionId: SOCIAL_BROKER_PUBLISH_ACTION_ID, operationId, input });
+                                return { kind: 'broker', result };
+                            },
+                        },
+                        actions: { cloudSocialSchedule: socialSchedule },
+                        storage: { account: { collection: () => history } },
+                    },
+                } as unknown as Parameters<typeof publishFromAccount>[1];
+                const outcome = await publishFromAccount({ parts: texts.map(text => ({ text })) }, context);
+                expect(outcome).toMatchObject({
+                    status: 'outcome_unknown', failedIndex: 2,
+                    posts: [
+                        { id: 'vendor-post-1', url: expect.stringContaining('/status/vendor-post-1') },
+                        { id: 'vendor-post-2', url: expect.stringContaining('/status/vendor-post-2') },
+                    ],
+                });
+                if (!historyId) throw new Error('Expected the publication history ID');
+                await expect(history.get(historyId, { signal: context.signal }))
+                    .resolves.toMatchObject({ revision: 1, value: { account: ref, outcome } });
+                expect(publishedThreadParts).toEqual(texts);
+                expect(replayedPress).toBe(true);
+                return;
+            }
             const lifetime = scope.captureActiveServerAccountScopeLifetime();
             if (!lifetime) throw new Error('Expected an active Account');
             const publish = socialSchedule.createUiCloudSocialScheduleBroker(lifetime.scope, new AbortController().signal);
