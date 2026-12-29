@@ -21,6 +21,7 @@ export type TranscriptComposerAttachment = Readonly<{
 export type TranscriptComposerExpression = Readonly<{
     instanceId: string;
     expression: ExpressionRefV1;
+    expressionItemType?: ComposerAttachmentInputV1['presentation']['expressionItemType'];
 }>;
 
 const NO_COMPOSER_ATTACHMENTS: readonly TranscriptComposerAttachment[] = Object.freeze([]);
@@ -64,7 +65,10 @@ export function resolveMessageComposerAttachments(meta: unknown, inline?: Messag
 export function resolveMessageComposerExpressions(meta: unknown, inline?: MessageStructuredReferences['inline']): readonly TranscriptComposerExpression[] {
     const expressions = readUnplacedComposerAttachments(meta, inline).flatMap((attachment) => {
         const expression = readComposerExpressionV1(attachment);
-        return expression ? [Object.freeze({ instanceId: attachment.instanceId, expression })] : [];
+        const { expressionItemType } = attachment.presentation;
+        return expression ? [Object.freeze({ instanceId: attachment.instanceId, expression,
+            ...(expressionItemType ? { expressionItemType } : {}),
+        })] : [];
     });
     return expressions.length === 0 ? NO_COMPOSER_EXPRESSIONS : Object.freeze(expressions);
 }

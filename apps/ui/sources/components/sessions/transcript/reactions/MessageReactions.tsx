@@ -20,7 +20,7 @@ import { discussionFailureLabel } from '@/components/discussions/discussionFailu
 import { packAssetKey } from '@/components/store/catalog/resolveAssetPackPickerData';
 import { findUnicodeEmoji } from '@/components/expressions/unicodeEmojiCatalog';
 import { useExactPackAssetUris } from '@/components/expressions/useExactPackAssetUris';
-import { MediaPicture } from '@/components/ui/media/MediaPicture';
+import { PackEmojiGlyph } from '@/components/expressions/PackEmojiGlyph';
 import { Text } from '@/components/ui/text/Text';
 import { EMOJI_TYPOGRAPHY } from '@/constants/Typography';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
@@ -180,8 +180,6 @@ export function formatMessageReactionLabel(reaction: MessageReactionV1): string 
     : formatExpressionFallbackV1(reaction);
 }
 
-const packGlyphSize = { width: 18, height: 18 };
-
 /** A reaction's face: Unicode as itself; an authorized pack emoji as its image, falling back to `:label:` (Owner Q1). */
 export function MessageReactionGlyph(
   props: Readonly<{ reaction: MessageReactionV1; assetUri?: string | null }>,
@@ -193,21 +191,7 @@ export function MessageReactionGlyph(
       </Text>
     );
   }
-  if (props.assetUri) {
-    return (
-      <MediaPicture
-        kind="image"
-        uri={props.assetUri}
-        size={packGlyphSize}
-        accessibilityLabel={formatExpressionFallbackV1(props.reaction)}
-      />
-    );
-  }
-  return (
-    <Text variant="meta" style={styles.packLabel} numberOfLines={1}>
-      {formatExpressionFallbackV1(props.reaction)}
-    </Text>
-  );
+  return <PackEmojiGlyph expression={props.reaction} assetUri={props.assetUri} />;
 }
 
 /** One reaction pill: the transcript's shared chip, the small control's height, pressed while it is yours. */
@@ -355,6 +339,5 @@ const styles = StyleSheet.create((theme) => ({
     borderWidth: StyleSheet.hairlineWidth,
   },
   emoji: { color: theme.colors.text.primary, ...EMOJI_TYPOGRAPHY },
-  packLabel: { color: theme.colors.text.secondary, flexShrink: 1 },
   count: { fontVariant: ['tabular-nums'] },
 }));

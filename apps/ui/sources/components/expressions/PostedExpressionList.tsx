@@ -3,6 +3,7 @@ import { View, type StyleProp, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { formatExpressionFallbackV1, type ExpressionRefV1 } from '@happier-dev/protocol/expressions/expressionRefV1';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import type { ComposerAttachmentPresentationV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 
 import { packAssetKey } from '@/components/store/catalog/resolveAssetPackPickerData';
 import { resolvePublicPackAssetStoreReference, type PublicPackListing } from '@/components/store/catalog/resolvePublicPackAssetStoreReference';
@@ -12,16 +13,18 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 
 import { LinkedGifView } from './LinkedGifView';
 import { PackListingCallout } from './PackListingCallout';
+import { PackEmojiGlyph } from './PackEmojiGlyph';
 import { useExactPackAssetUris } from './useExactPackAssetUris';
 
 export type PostedExpression = Readonly<{
   key: string;
   testID: string;
   expression: ExpressionRefV1;
+  expressionItemType?: ComposerAttachmentPresentationV1['expressionItemType'];
 }>;
 
 /**
- * Posted stickers and GIFs as their own pictures, the same in a Session transcript and a Discussion thread. A
+ * Posted pack emoji use the existing glyph. Stickers and GIFs are their own pictures in Sessions and Discussions. A
  * sticker opens its exact pack member under the reader's Account and keeps its authored `:label:` until then or when
  * it cannot be opened; a linked GIF is resolved by the media-source owner (`LinkedGifView`).
  */
@@ -50,7 +53,7 @@ export function PostedExpressionList(props: Readonly<{
 
   return (
     <View style={[styles.row, props.style]}>
-      {props.expressions.map(({ key, testID, expression }) => {
+      {props.expressions.map(({ key, testID, expression, expressionItemType }) => {
         if (expression.kind === 'linked_gif') {
           return (
             <View key={key} style={styles.gif}>
@@ -59,6 +62,9 @@ export function PostedExpressionList(props: Readonly<{
           );
         }
         const uri = uris.get(packAssetKey(expression));
+        if (expressionItemType === 'emoji') {
+          return <PackEmojiGlyph key={key} testID={testID} expression={expression} assetUri={uri} />;
+        }
         const listing = resolvePublicPackAssetStoreReference(expression);
         const content = uri ? (
           <MediaPicture

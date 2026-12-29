@@ -32,6 +32,7 @@ import { DESIGN_MIX_ATTACHMENT_ID } from '../../../../../../packages/plugins/des
 import { designExploreBadge, DesignExploreAttachmentValueSchema } from '../../../../../../packages/plugins/design/src/artifacts/designExplore';
 import { getSessionComposerDraftSnapshot } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { writeSessionDraftValue } from '@/dev/testkit/sessionDraftRepositoryTestkit';
+import { resolveMessageComposerExpressions } from '../transcript/composerAttachments/messageComposerAttachments';
 import { buildExpressionAttachment } from '@/components/expressions/expressionChoice';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -227,7 +228,7 @@ describe('Main Session composer send', () => {
                 assetId: 'wave',
                 version: '1',
                 label: 'wave',
-            }, 'Custom emoji');
+            }, 'Custom emoji', 'emoji');
             await act(async () => {
                 (readInput().props.onExpressionAttachment as ExpressionAttachmentHandler)(customEmoji, 'draft');
             });
@@ -270,22 +271,24 @@ describe('Main Session composer send', () => {
             const { localId, message, structuredInput } = submitted[0]!;
             expect(message).toBe('');
             expect(structuredInput?.composerAttachments?.map(attachment => attachment.instanceId)).toEqual([sticker.instanceId]);
-            const content = { t: 'plain', v: { role: 'user', content: { type: 'text', text: message },
-                meta: { happierStructuredInputV1: structuredInput } } };
+            const echo = async (id: string, seq: number, sent: (typeof submitted)[number]) => {
+                const content = { t: 'plain', v: { role: 'user', content: { type: 'text', text: sent.message },
+                    meta: { happierStructuredInputV1: sent.structuredInput } } };
+                await act(async () => {
+                    const socket = [...sockets].find(candidate => candidate.connected
+                        && typeof candidate.auth === 'object' && candidate.auth.clientPurpose === 'sync');
+                    if (!socket) throw new Error('Expected the active Home socket');
+                    deliverServerSocketUpdate(socket, { id: `${id}-echo`, seq: seq - 1, createdAt: seq,
+                        body: { t: 'new-message', sid: 's1', delivery: 'full', message: {
+                            id, seq, localId: sent.localId, sidechainId: null,
+                            createdAt: seq, updatedAt: seq, content,
+                        } },
+                    });
+                });
+            };
 
             expect(readText()).toBe('Keep my draft');
-
-            await act(async () => {
-                const socket = [...sockets].find(candidate => candidate.connected
-                    && typeof candidate.auth === 'object' && candidate.auth.clientPurpose === 'sync');
-                if (!socket) throw new Error('Expected the active Home socket');
-                deliverServerSocketUpdate(socket, { id: 'sticker-echo', seq: 1, createdAt: 2,
-                    body: { t: 'new-message', sid: 's1', delivery: 'full', message: {
-                        id: 'sticker-message', seq: 2, localId, sidechainId: null,
-                        createdAt: 2, updatedAt: 2, content,
-                    } },
-                });
-            });
+            await echo('sticker-message', 2, submitted[0]!);
             await vi.waitFor(() => expect(Object.values(storage.getState().sessionMessages.s1?.messagesById ?? {}))
                 .toContainEqual(expect.objectContaining({ kind: 'user-text', localId, realID: 'sticker-message' })));
             expect(readText()).toBe('Keep my draft');
@@ -319,7 +322,9 @@ describe('Main Session composer send', () => {
             await vi.waitFor(() => expect(readText()).toBe(''));
             await vi.waitFor(() => expect(submitted, [...actionPaths].join(', ')).toHaveLength(3));
             expect(submitted[2]).toMatchObject({ message: 'Keep my draft',
-                structuredInput: { composerAttachments: [expect.objectContaining({ instanceId: customEmoji.instanceId })] } });
+                structuredInput: { composerAttachments: [expect.objectContaining({
+                    instanceId: customEmoji.instanceId, presentation: expect.objectContaining({ expressionItemType: 'emoji' }),
+                })] } });
             expect(readInput().props.hasSendableAttachments).toBe(false);
 
             const chooseTalk = (kind: 'send' | 'ask' | 'post_update') => {
@@ -358,6 +363,19 @@ describe('Main Session composer send', () => {
             }
             expect(submitted).toHaveLength(6);
             expect(sourceInvocationWrites).toHaveLength(3);
+
+            await echo('emoji-message', 3, submitted[2]!);
+            await screen.unmount();
+            screen = await openSession();
+            const posted = await vi.waitFor(() => {
+                const message = Object.values(storage.getState().sessionMessages.s1?.messagesById ?? {})
+                    .find(row => row.realID === 'emoji-message');
+                if (message?.kind !== 'user-text') throw new Error('Expected the reopened custom emoji message');
+                return message;
+            });
+            expect(resolveMessageComposerExpressions(posted.meta)).toContainEqual(expect.objectContaining({
+                instanceId: customEmoji.instanceId, expressionItemType: 'emoji',
+            }));
         } finally {
             refuseSend = false;
             pendingReply?.resolve();
