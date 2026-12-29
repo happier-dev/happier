@@ -18,7 +18,7 @@ type UseConnectedServiceQuotaBadgesOptions = Readonly<{
 }>;
 
 const DEFAULT_QUOTA_BADGE_LIMIT = 3;
-const EMPTY_QUOTA_SNAPSHOTS = Object.freeze({});
+const EMPTY_QUOTA_SNAPSHOTS: Readonly<Record<string, never>> = Object.freeze({});
 
 export function useConnectedServiceQuotaBadges(
   profiles: ReadonlyArray<ConnectedServiceQuotaProfileRefInput>,
