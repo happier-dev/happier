@@ -3,6 +3,8 @@ import type { View } from 'react-native';
 import { AgentInputContentPopover } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import renderer, { act } from 'react-test-renderer';
+import { createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { WorkflowWaitSummary } from '@happier-dev/plugin-ui/presentation';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions';
 
@@ -159,6 +161,41 @@ describe('SessionWorkStatePopover', () => {
         await act(async () => running.findByProps({ testID: 'session-work-row:session:shots' }).props.onPress());
         expect(openWork).toHaveBeenCalledOnce();
         await act(async () => tree?.unmount());
+    });
+
+    it('shows the managed Run awaiting review once and opens the exact wait', async () => {
+        const run = createWorkflowRunSummaryFixture({
+            id: 'awaiting-review', state: 'waiting_for_review', attentionRequired: true, invocationAttentionRequired: true,
+        });
+        const index = createWorkflowInvocationIndexFixture({ id: 'approval', runId: run.id, lifecycle: 'waiting_for_review' });
+        const groups = groupWorkByState(projectWork({
+            sessionId: 'lead', reportSessions: [], agentEntries: [], workflowHeadlineRuns: [],
+            managedRuns: [{ run, title: 'Release Run', word: 'Waiting for review' }], ownTriggerRunIds: new Set(),
+            describeAgentStatus: () => 'Running', describeProgress: () => '',
+        }));
+        expect(groups.needsYou.map(item => item.key)).toEqual([`run:${run.id}`]);
+        const openRun = vi.fn();
+        let tree!: renderer.ReactTestRenderer;
+        await act(async () => {
+            tree = renderer.create(<SessionWorkStatePopover open anchorRef={{ current: null }}
+                snapshot={null} onRequestClose={() => {}}
+                work={{ needsYou: groups.needsYou, running: groups.working, onOpenWork: vi.fn() }}
+                managedWorkflowRuns={{ phase: 'loaded', runs: [run], attentionRunIds: new Set([run.id]), refreshFailed: false,
+                    retry: () => {}, activeWaits: [{ index, progress: {
+                        kind: 'happier.workflow-progress.v1', blockKind: 'wait', attempt: index.attempt,
+                        invocationPath: { blockId: 'wait', scope: [] }, logicalInvocationRecordId: index.id,
+                        wait: { waitKind: 'Release approval' },
+                    } }] }}
+                onOpenManagedWorkflowRun={openRun} />);
+        });
+        try {
+            expect(tree.root.findAllByProps({ testID: `session-work-row:run:${run.id}` })).toHaveLength(0);
+            const review = tree.root.findByType(WorkflowWaitSummary);
+            await act(async () => review.props.onOpen());
+            expect(openRun).toHaveBeenCalledExactlyOnceWith(run.id, index.id);
+        } finally {
+            await act(async () => tree.unmount());
+        }
     });
 
     it('leads to a running setup and its output', async () => {

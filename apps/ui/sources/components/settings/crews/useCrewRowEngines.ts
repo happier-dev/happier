@@ -61,7 +61,7 @@ export function useCrewRowEngines({ scope, roleEntries, unsavedPresets = NO_PRES
         setupProblemForRow: React.useCallback((
             row: CrewRowV1,
             starters: readonly CrewRowV1[] = [],
-            startedBySession = false,
+            sessionAgentTargetKey?: string | null,
             crewReferences?: CrewReferences,
         ): CrewRowSetupProblem | null => {
             if (row.setup?.kind === 'crew') {
@@ -70,8 +70,9 @@ export function useCrewRowEngines({ scope, roleEntries, unsavedPresets = NO_PRES
             if (hasCompleteData && row.setup?.kind === 'preset' && !findCrewRowPreset(row, presets)) return { kind: 'gone', name: row.setup.presetName };
             if (!row.roleId || roles.get(row.roleId)?.workspaceWrites !== 'deny') return null;
             const engine = startEngineForRow(row, starters);
-            const targetKey = engine ? resolveRoleEngineTargetKey(engine.agentTargetKey) : null;
-            const entry = engine === undefined ? startedBySession ? undefined : defaultEntry : entries.find(entry => entry.backendTargetKey === targetKey);
+            const targetKey = engine === undefined ? sessionAgentTargetKey
+                : engine === null ? null : resolveRoleEngineTargetKey(engine.agentTargetKey);
+            const entry = targetKey === undefined ? defaultEntry : entries.find(entry => entry.backendTargetKey === targetKey);
             const capabilities = entry?.agentCatalogEntry.capabilities;
             return capabilities && !supportsAgentWorkspaceWriteDenial(capabilities.sessions) ? { kind: 'agentChangesFiles' } : null;
         }, [defaultEntry, entries, hasCompleteData, presets, roles, startEngineForRow]),

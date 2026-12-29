@@ -9,6 +9,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
 import type { AccountTriggerRow } from '@/components/workflows/triggers/accountTriggerRows';
+import { isSpentOnceSchedule } from '@/components/workflows/triggers/triggerSchedule';
 import { useResourceAutomationPreview } from '@/components/workflows/triggers/useResourceAutomationsSection';
 import { buildSessionAutomationsRouteHref } from '@/components/workspaceCockpit/session/sessionCockpitNavigation';
 import { useMobileWorkspaceExperienceState } from '@/components/workspaceCockpit/useMobileWorkspaceExperienceState';
@@ -138,9 +139,9 @@ export function projectComingUp(
   let enabledCount = 0;
   let nextRun: ComingUpNextRun | null = null;
   for (const row of candidates) {
+    const summary = row.attachment?.summary;
     if (!row.off) {
       enabledCount += 1;
-      const summary = row.attachment?.summary;
       const nextAt = summary?.kind === 'schedule' ? summary.nextRunAt : null;
       if (!row.sourceGone && nextAt != null && (nextRun === null || nextAt < nextRun.atMs)) {
         nextRun = { atMs: nextAt, title: row.subtitle };
@@ -155,7 +156,9 @@ export function projectComingUp(
       : null;
     if (lastRun && status?.state === 'failed')
       failed.push({ row, failedRunId: lastRun.id, statusWord: status.word });
-    else if (!row.off && !row.sourceGone && !row.subtitlePending) healthy.push({ row, failedRunId: null, statusWord: null });
+    else if (!row.off && !row.sourceGone && !row.subtitlePending && (!summary || !isSpentOnceSchedule(summary))) {
+      healthy.push({ row, failedRunId: null, statusWord: null });
+    }
   }
   const shown = healthy.slice(0, COMING_UP_HEALTHY_ROWS);
   return {

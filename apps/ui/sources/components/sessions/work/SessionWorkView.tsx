@@ -275,13 +275,6 @@ export const SessionWorkView = React.memo((props: Readonly<{
         for (const row of agentRows) map.set(row.entry.id, row);
         return map;
     }, [agentRows]);
-    // What each agent row is doing now ("reading RetryBanner.tsx"), hydrated in draw order.
-    const activityPreviewById = useSessionAgentActivityPreviews({
-        sessionId: props.sessionId,
-        serverId: sessionServerId,
-        session,
-        rows: agentRows,
-    });
     // A Claude team group offers "Launch teammate" through the Agent's own launcher (native only).
     const openLauncherDetails = launcher.openDetails;
     const launchTeammate = React.useCallback((teamId: string) => {
@@ -395,7 +388,8 @@ export const SessionWorkView = React.memo((props: Readonly<{
     });
 
     // The invitation is for a Session that never started anything: an archived child is something it did.
-    const nothingStarted = nothingYet && archivedCount === 0 && archivedReports.identityConflictServerId === null && !hasCrew;
+    const nothingStarted = nothingYet && archivedCount === 0 && archivedReports.identityConflictServerId === null
+        && archivedReports.failure === null && !hasCrew;
     const controlsAvailable = presented && stepRunId === null && !nothingYet;
     const closeDetailsTab = pane.closeDetailsTab;
     const openDetailsTab = pane.openDetailsTab;
@@ -486,6 +480,21 @@ export const SessionWorkView = React.memo((props: Readonly<{
         previousStateGroups.current = { sessionId: props.sessionId, serverId: sessionServerId, groups };
         return groups;
     }, [projection, props.sessionId, sessionServerId]);
+    const workingItems = fullStateGroups?.working;
+    const workingAgentRows = React.useMemo(() => {
+        if (!workingItems?.length) return EMPTY_ROWS;
+        return workingItems.flatMap(item => {
+            if (item.status.bucket !== 'working' || item.open.kind !== 'agent_activity') return [];
+            const row = agentRowByEntryId.get(item.open.entryId);
+            return row ? [row] : [];
+        });
+    }, [workingItems, agentRowByEntryId]);
+    const activityPreviewById = useSessionAgentActivityPreviews({
+        sessionId: props.sessionId,
+        serverId: sessionServerId,
+        session,
+        rows: workingAgentRows,
+    });
     // Use the report bodies the Work pane already demands. Never match a row by its title or Role.
     const crewReportItems = React.useMemo(() => !hasCrew || !projection ? EMPTY_ITEMS
         : [...projection.sessions, ...projection.archivedSessions], [hasCrew, projection?.sessions, projection?.archivedSessions]);
@@ -612,11 +621,19 @@ export const SessionWorkView = React.memo((props: Readonly<{
     const listedQuietSessionIds = React.useMemo(() => {
         const ids = new Set<string>();
         if (!stateGroups || (view === 'map' && workMap)) return ids;
-        for (const item of [...(fullStateGroups?.working ?? []), ...(fullStateGroups?.recent ?? [])]) {
+        const bareRecentKeys = fullStateGroups && stateGroups !== fullStateGroups
+            ? new Set(stateGroups.recent.map(item => item.key)) : null;
+        const crewRecent = bareRecentKeys && fullStateGroups
+            ? fullStateGroups.recent.filter(item => !bareRecentKeys.has(item.key)) : EMPTY_ITEMS;
+        for (const item of [
+            ...(fullStateGroups?.working ?? []),
+            ...crewRecent,
+            ...readVisibleWorkItems(stateGroups.recent, RECENT_COLLAPSED_ROWS, recentExpanded),
+        ]) {
             if (item.open.kind === 'session') ids.add(item.open.sessionId);
         }
         return ids;
-    }, [fullStateGroups, stateGroups, view, workMap]);
+    }, [fullStateGroups, recentExpanded, stateGroups, view, workMap]);
     const showAllRecent = React.useCallback((): CurrentSessionPresentationIntentResultV1 => {
         if (!presented || view !== 'list' || recentCount === 0) return { status: 'unavailable' };
         if (recentExpanded || recentCount <= RECENT_COLLAPSED_ROWS) return { status: 'unchanged' };
@@ -732,6 +749,16 @@ export const SessionWorkView = React.memo((props: Readonly<{
             ) : null}
             {archivedReports.identityConflictServerId ? (
                 <SessionListQueryHomeIdentityRefusal serverId={archivedReports.identityConflictServerId} testID="session-work-archive-home-identity" />
+            ) : archivedReports.failure ? (
+                <SurfaceFreshnessLine
+                    testID="session-work-archive-failed"
+                    tone="warning"
+                    reason={t('sessionsList.queryRefreshFailedEmptyDescription')}
+                    action={{
+                        label: t('common.retry'),
+                        onPress: () => fireAndForget(archivedReports.retry(), { tag: 'SessionWorkView.retryArchivedReports' }),
+                    }}
+                />
             ) : null}
             <WorkViewportContext.Provider value={workViewport.viewport}>
                 <ScrollView
@@ -1046,6 +1073,10 @@ function ArchivedWorkRowDemand({ items, serverId }: Readonly<{ items: readonly W
     return null;
 }
 
+function readVisibleWorkItems(items: readonly WorkItem[], collapsedRows: number | null, expanded: boolean): readonly WorkItem[] {
+    return collapsedRows !== null && !expanded && items.length > collapsedRows ? items.slice(0, collapsedRows) : items;
+}
+
 /** Exported for the dev specimen, which mounts a state section with fixture rows. */
 export const WorkStateSection = React.memo(function WorkStateSection(props: Readonly<{
     section: WorkStateSectionSpec;
@@ -1060,9 +1091,11 @@ export const WorkStateSection = React.memo(function WorkStateSection(props: Read
     const { section, items, roster } = props;
     const [localExpanded, setExpanded] = React.useState(false);
     const expanded = props.disclosure?.expanded ?? localExpanded;
-    const limit = section.collapsedRows;
-    const hiddenCount = limit !== null && !expanded ? Math.max(0, items.length - limit) : 0;
-    const visibleItems = hiddenCount > 0 && limit !== null ? items.slice(0, limit) : items;
+    const visibleItems = React.useMemo(
+        () => readVisibleWorkItems(items, section.collapsedRows, expanded),
+        [items, section.collapsedRows, expanded],
+    );
+    const hiddenCount = items.length - visibleItems.length;
     const groupedQuestions = section.key === 'needsYou';
     const { rowByEntryId, serverId, sessionId } = roster;
     const segments = React.useMemo(

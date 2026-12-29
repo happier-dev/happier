@@ -16,6 +16,7 @@ export function useSessionCrewRowStart(
     row: SessionCrewRowV1,
     starters: readonly SessionCrewRowV1[],
     serverId: string,
+    sessionAgentTargetKey: string | null,
     crewReferences: CrewReferences,
 ): Readonly<{ problem: Readonly<{ text: string; fix: string }> | null; automationCount: number }> {
     const roles = useRoleCatalog(serverId);
@@ -25,6 +26,6 @@ export function useSessionCrewRowStart(
     const roleProblem = crewRoleProblem(row, role, roles.status);
     const automationCount = row.as === 'session' ? automationsForRow(row)?.length ?? 0 : 0;
     if (roleProblem) return { automationCount, problem: { text: crewRoleProblemText(roleProblem, role, false), fix: t('crews.chooseRole') } };
-    const setupProblem = setupProblemForRow(row, starters, false, crewReferences);
+    const setupProblem = setupProblemForRow(row, starters, sessionAgentTargetKey, crewReferences);
     return { automationCount, problem: setupProblem ? { text: crewSetupProblemText(setupProblem, row, false), fix: t('crews.chooseSetup') } : null };
 }

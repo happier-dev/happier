@@ -8,7 +8,8 @@ import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing
 
 import { createDeferred, createMachineFixture, createRenderCommitCounter, createSessionFixture, pressTestInstanceAsync, renderScreen, standardCleanup, useRenderCommitCounter } from '@/dev/testkit';
 import { createSessionMessagesFixture, createToolCallMessageFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
-import { createPlainSessionByIdResponseFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionWithDisplayRecordFixture } from '@/dev/testkit/fixtures/sessionDisplayFixtures';
+import { createPlainSessionByIdResponseFixture, createSessionListRenderableSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSocketIoBoundaryStub } from '@/dev/testkit/mocks/socketIo';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -307,6 +308,74 @@ describe('phone Work List → Map', () => {
             await screen.unmount();
             storage.setState(initial, true);
             resetSessionDraftRepositoryForTests();
+            await connection.dispose();
+        }
+    });
+
+    it('opens the eligible phone Goal from Work in the exact Chat composer', async () => {
+        deviceDimensions.width = 390;
+        const { registerSessionComposerPresentationTarget } = await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
+        const { createGoalActionChip } = await import('@/components/sessions/agentInput/definitions/createGoalActionChip');
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+        const features = createRootLayoutFeaturesResponse({
+            features: { agents: { enabled: true, goals: { enabled: true } }, encryption: { plaintextStorage: { enabled: true } } },
+            capabilities: { serverIdentity: { serverIdentityId: 'srv_work_goal' } },
+        });
+        const connection = await restoreServerAccountForTest({
+            serverUrl: 'https://work-goal.test', serverIdentityId: 'srv_work_goal', accountId: 'account',
+            request: async url => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+                return Response.json({}, { status: 404 });
+            },
+        });
+        const initial = storage.getState();
+        const serverId = resolveServerProfileScopeIdForIdentifier(connection.home.id);
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        const draftScope = getActiveServerAccountScope();
+        if (!draftScope) throw new Error('Expected the restored Account draft scope');
+        await ensureSessionDraftRepositoryHydrated(draftScope);
+        const lead = createSessionFixture({ id: 'lead', serverId });
+        const machine = createMachineFixture();
+        storage.setState({
+            sessions: { lead: { ...lead, metadata: { ...lead.metadata!, flavor: 'codex' } } },
+            machines: { [machine.id]: { ...machine, metadata: { ...machine.metadata!, daemonSessionGoalControlsSupported: true } } },
+        });
+        const screen = await renderScreen(<WorkHost serverId={serverId} />, {
+            wrapper: ({ children }) => <InjectedAuthProvider credentials={connection.credentials}>{children}</InjectedAuthProvider>,
+        });
+        try {
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId('session-work-goal')).not.toBeNull());
+            routerPush.mockClear();
+            await screen.pressByTestIdAsync('session-work-goal');
+            expect(routerPush).toHaveBeenCalledWith(expect.stringContaining('mobileSurface=chat'));
+            const chip = createGoalActionChip({ snapshot: null, editableGoal: true, currentObjective: null });
+            let editor: React.ReactNode = null;
+            let unregister: (() => void) | undefined;
+            try {
+                await act(async () => {
+                    unregister = registerSessionComposerPresentationTarget({ serverId, sessionId: 'lead' }, {
+                        readRevision: () => 0, replace: () => 0,
+                        hasActionChip: key => key === chip.key,
+                        openActionChip: key => {
+                            if (key !== chip.key || !chip.collapsedContentPopover) return false;
+                            editor = chip.collapsedContentPopover.renderContent({ requestClose: () => {}, maxHeight: 420 });
+                            return true;
+                        },
+                    });
+                });
+                await screen.update(<WorkHost serverId={serverId} showWork={false}>{editor}</WorkHost>);
+                expect(screen.findHostByTestId('session-goal-objective-input')).not.toBeNull();
+            } finally {
+                await act(async () => unregister?.());
+            }
+        } finally {
+            await screen.unmount();
+            storage.setState(initial, true);
             await connection.dispose();
         }
     });
@@ -663,6 +732,74 @@ describe('phone Work List → Map', () => {
             await connection.dispose();
         }
     });
+    it('loads the working helper preview when a finished Run comes first', async () => {
+        const requested: string[] = [];
+        const now = Date.now();
+        const session = createSessionFixture({ id: 'lead', encryptionMode: 'plain', ...workingTurn() });
+        const lead = { ...session, metadata: { ...session.metadata!, flavor: 'codex' } };
+        const connection = await restoreServerAccountForTest({
+            serverUrl: 'https://work-preview.test', serverIdentityId: 'srv_work_preview', accountId: 'account',
+            request: async url => {
+                const route = new URL(String(url));
+                if (route.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+                if (route.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (route.pathname === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+                if (route.pathname === '/v2/sessions/lead') return Response.json(createPlainSessionByIdResponseFixture(lead));
+                if (route.searchParams.get('scope') === 'sidechain') {
+                    const sidechainId = route.searchParams.get('sidechainId')!;
+                    requested.push(sidechainId);
+                    const messages = sidechainId === 'helper' ? [{
+                        id: 'helper-step', seq: 2, localId: null, sidechainId, createdAt: now, updatedAt: now,
+                        content: { t: 'plain', v: { role: 'agent', content: {
+                            type: 'acp', agentId: 'codex', data: { type: 'message', message: 'Reading the fixtures', sidechainId },
+                        } } },
+                    }] : [];
+                    return Response.json({ messages, hasMore: false, nextBeforeSeq: null, nextAfterSeq: null });
+                }
+                return Response.json({}, { status: 404 });
+            },
+        });
+        const initial = storage.getState();
+        const { serverId } = connection;
+        const draftScope = getActiveServerAccountScope();
+        if (!draftScope) throw new Error('Expected the restored Account draft scope');
+        await ensureSessionDraftRepositoryHydrated(draftScope);
+        const launches = [
+            createToolCallMessageFixture({ id: 'finished-launch', createdAt: now, tool: {
+                id: 'finished-launch', name: 'SubAgentRun', state: 'completed',
+                input: { runId: 'finished', backendId: 'codex' }, result: { status: 'succeeded', sidechainId: 'finished' },
+                createdAt: now, startedAt: now, completedAt: now, description: null,
+            } }),
+            createToolCallMessageFixture({ id: 'helper-launch', createdAt: now, tool: {
+                id: JSON.stringify(['helper', 'helper-turn']), name: 'SubAgent', state: 'running',
+                input: { sidechainId: 'helper', threadId: 'helper', providerTurnId: 'helper-turn' },
+                createdAt: now, startedAt: now, completedAt: null, description: null,
+            } }),
+        ];
+        storage.setState({
+            sessions: { lead: { ...lead, serverId } },
+            sessionMessages: { lead: createSessionMessagesFixture({
+                messageIdsOldestFirst: launches.map(message => message.id),
+                messagesById: Object.fromEntries(launches.map(message => [message.id, message])),
+                messagesVersion: 1,
+            }) },
+        });
+        storage.getState().applySettingsLocal({ transcriptToolCallsCollapsedPreviewCount: 1 });
+        const screen = await renderScreen(<WorkHost serverId={serverId} />, {
+            wrapper: ({ children }) => <InjectedAuthProvider credentials={connection.credentials}>{children}</InjectedAuthProvider>,
+        });
+        try {
+            expect(screen.findHostByTestId('session-work-state-working')).not.toBeNull();
+            expect(screen.findHostByTestId('session-work-state-recent')).not.toBeNull();
+            await waitForHomeGovernance(() => expect([...new Set(requested)]).toEqual(['helper']));
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Reading the fixtures'));
+        } finally {
+            await screen.unmount();
+            storage.setState(initial, true);
+            await connection.dispose();
+        }
+    });
+
     it('moves a Side Conversation with a pending Run question from Working into a Needs you card', async () => {
         const connection = await restoreServerAccountForTest({
             serverUrl: 'https://work-run-question.test', serverIdentityId: 'srv_work_run_question', accountId: 'account',
@@ -823,9 +960,8 @@ describe('phone Work List → Map', () => {
         };
         try {
             const scroll = screen.findHostByTestId('session-work-scroll');
-            // The Goal row stands under the header on a phone too, where no composer is mounted beside the page
-            // to offer it; beside the composer on desktop it follows what that composer offers (this session's has none).
-                        expect(screen.getTextContent().includes('session.workState.goal.title')).toBe(device === 'phone');
+            // This Session has no Goal editor, including when Work is opened directly on a phone.
+            expect(screen.getTextContent()).not.toContain('session.workState.goal.title');
             expect(screen.findByTestId('session-work-state-recent-more')).not.toBeNull();
             expect(await apply(workIntents.recent)).toEqual({ status: 'applied' });
             expect(screen.findByTestId('session-work-state-recent-more')).toBeNull();
@@ -1244,6 +1380,74 @@ describe('Work pane after a child was archived', () => {
             expect(cursors).toHaveLength(4);
         } finally {
             firstPage.resolve();
+            await screen.unmount();
+            storage.setState(initial, true);
+            await connection.dispose();
+        }
+    }, 180_000);
+
+    it('shows a cold archive read failure and retries for the archived child', async () => {
+        deviceDimensions.width = 390;
+        let fail = true;
+        let successfulReads = 0;
+        const child = createPlainSessionWithDisplayRecordFixture({
+            id: 'archived-child', active: false, archivedAt: 2, manager: { sessionId: 'lead' },
+        });
+        const queryChild = createCompactSessionListRowFixture({ ...child, viewer: createSessionViewerFixture() });
+        const emptyPage = { sessions: [], hasNext: false, nextCursor: null,
+            attentionHasNext: false, attentionNextCursor: null };
+        const features = createRootLayoutFeaturesResponse({
+            features: { sessions: { enabled: true, filteredListing: { enabled: true } },
+                encryption: { plaintextStorage: { enabled: true } } },
+            capabilities: { serverIdentity: { serverIdentityId: 'srv_work_archive_retry' } },
+        });
+        const connection = await restoreServerAccountForTest({
+            serverUrl: 'https://work-archive-retry.test', serverIdentityId: 'srv_work_archive_retry', accountId: 'account',
+            configureSocket: configureConnectedServerSocketBoundary,
+            request: async (url, init) => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+                if (path === '/health' || path === '/v1/auth/ping') return Response.json({});
+                if (path === '/v2/cursor') return Response.json({ cursor: 0, changesFloor: 0 });
+                if (path === '/v2/sessions' || path === '/v1/sessions') return Response.json(emptyPage);
+                if (path === '/v2/sessions/archived-child') return Response.json({ session: child });
+                if (path === '/v2/sessions/query') {
+                    const query = SessionListQueryV1Schema.parse(JSON.parse(String(init?.body)));
+                    if (query.storage === 'archived' && query.underSessionId === 'lead') {
+                        if (fail) return Response.json({}, { status: 503 });
+                        successfulReads += 1;
+                        return Response.json({ ...emptyPage, sessions: [queryChild] });
+                    }
+                    return Response.json(emptyPage);
+                }
+                return Response.json({}, { status: 404 });
+            },
+        });
+        const initial = storage.getState();
+        const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+        const serverId = resolveServerProfileScopeIdForIdentifier(connection.home.id);
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        const draftScope = getActiveServerAccountScope();
+        if (!draftScope) throw new Error('Expected the restored Account draft scope');
+        await ensureSessionDraftRepositoryHydrated(draftScope);
+        storage.setState({ sessions: { lead: createSessionFixture({ id: 'lead', serverId }) }, sessionListRowsByServerId: {},
+            sessionMessages: { lead: createSessionMessagesFixture({ isLoaded: true }) } });
+        const screen = await renderScreen(<WorkHost serverId={serverId} presentationTarget workPresented />, {
+            wrapper: ({ children }) => <InjectedAuthProvider credentials={connection.credentials}>{children}</InjectedAuthProvider>,
+        });
+        try {
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId('session-work-archive-failed-action')).not.toBeNull());
+            expect(screen.findHostByTestId('session-work-empty')).toBeNull();
+            fail = false;
+            await screen.pressByTestIdAsync('session-work-archive-failed-action');
+            await waitForHomeGovernance(() => expect(successfulReads).toBeGreaterThan(0));
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId('session-work-state-archived')).not.toBeNull());
+            expect(screen.findHostByTestId('session-work-archive-failed-action')).toBeNull();
+        } finally {
             await screen.unmount();
             storage.setState(initial, true);
             await connection.dispose();

@@ -159,7 +159,7 @@ export function CrewEditor(props: CrewEditorProps) {
     // Without a lead, whichever Session uses this list starts its rows.
     const startedBySession = crew.lead === undefined;
     const setupProblem = (row: CrewRowV1) =>
-        props.setupProblemForRow?.(row, crewRowStarters(rows, row), startedBySession, crewReferences);
+        props.setupProblemForRow?.(row, crewRowStarters(rows, row), startedBySession ? null : undefined, crewReferences);
     const agentIds = React.useMemo(() => agentIdForRow ? rows.ordered.map(({ row }) => agentIdForRow(row, crewRowStarters(rows, row), startedBySession)) : [],
         [agentIdForRow, rows, startedBySession]);
 

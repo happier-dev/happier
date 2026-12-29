@@ -103,6 +103,11 @@ export function SessionWorkStatePopover(props: Readonly<{
         </>
     ) : null;
     const { bot, work } = props;
+    const managedRunIds = managedWorkflowSection
+        ? new Set(props.managedWorkflowRuns?.runs.map(run => run.id))
+        : null;
+    const needsYou = work?.needsYou.filter(item =>
+        item.open.kind !== 'workflow_run' || !managedRunIds?.has(item.open.runId)) ?? [];
     const running = work?.running.filter((item) => item.kind !== 'workflow_run') ?? [];
     const { onRequestClose } = props;
     const onOpenWork = work?.onOpenWork;
@@ -114,11 +119,11 @@ export function SessionWorkStatePopover(props: Readonly<{
         onRequestClose();
         openActionOperationDetail(item.open);
     }, [onOpenWork, onRequestClose]);
-    const workersSection = work && (work.needsYou.length > 0 || running.length > 0) ? (
+    const workersSection = work && (needsYou.length > 0 || running.length > 0) ? (
         <>
             {/* Named as Work names its state sections, so the popover and the pane read the same words. */}
             <SessionWorkStateWorkers testID="session-work-state-needs-you" title={describeWorkStatusBucket('needs_you')}
-                items={work.needsYou} onOpen={openItem} />
+                items={needsYou} onOpen={openItem} />
             <SessionWorkStateWorkers testID="session-work-state-running-workers" title={describeWorkStatusBucket('working')}
                 items={running} onOpen={openItem} />
         </>

@@ -374,6 +374,29 @@ describe('what a session list can become (lab saveCrew, updateCrew)', () => {
         expect(JSON.parse(store.readPlainBody('release')!).members).toEqual(latest.members);
     });
 
+    it('acknowledges a pending job edit after the operator puts the original job back', async () => {
+        const roles = startedRoles({ ...builder, job: 'Read overnight CI failures' }, builder);
+        const { serverId, readLead } = await serveLead({ shown: roles, stored: roles, crewStore: crewStore('owner'), active: false });
+        const panel = await renderPanel(serverId, roles);
+        await vi.waitFor(() => expect(panel.screen.findByTestId('session-crew-update-open')).not.toBeNull());
+        await panel.screen.pressByTestIdAsync('session-crew-update-open');
+        const { props } = modal.show.mock.calls[0]![0];
+        const sheet = await renderScreen(<SessionCrewUpdateSheet {...props} onClose={() => {}} />);
+        const confirm = sheet.findByTestId('session-crew-update-confirm');
+        expect(confirm?.props.disabled).toBe(false);
+        await sheet.pressByTestIdAsync('session-crew-update-confirm');
+        await vi.waitFor(() => {
+            const saved = readLead();
+            const owner = saved.ownerMetadata;
+            expect(owner?.t).toBe('plain');
+            if (owner?.t !== 'plain') return;
+            const savedRoles = readSessionRolesV1(projectSessionOwnerCompatibilityViewV1({
+                sharedMetadata: JSON.parse(saved.metadata ?? 'null'), ownerMetadata: owner.v,
+            }));
+            expect(savedRoles?.crew?.editedRowIds).toEqual([]);
+        });
+    });
+
     it('clears a saved edit rebased under the lead while retaining a later move', async () => {
         const branch = { ...builder, rowId: 'branch', label: 'Branch' };
         const original = snapshotSessionRolesAtSpawnV1({ roles: {}, crew: {

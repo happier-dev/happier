@@ -213,6 +213,16 @@ describe('the Goal control: one continuation owner (FIN 04 §5.5, 07 S16c)', () 
         alert.mockReset();
     });
 
+    it('offers Retry when the first Keep going read fails and recovers the enabled switch', async () => {
+        installTriggerHost([keepGoingSet({ maxRounds: 5, strikes: 2, secondOpinion: false })]);
+        execute.mockResolvedValueOnce({ ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' });
+        const tree = await renderGoalControl({ nativeGoalOwner: false });
+        await vi.waitFor(() => expect(hasTestId(tree, 'session-goal-keep-going-read-failed-action')).toBe(true));
+        await act(async () => findByTestId(tree, 'session-goal-keep-going-read-failed-action', 'onPress').props.onPress());
+        await vi.waitFor(() => expect(findByTestId(tree, 'session-goal-keep-going-switch').props.value).toBe(true));
+        expect(hasTestId(tree, 'session-goal-keep-going-read-failed-action')).toBe(false);
+    });
+
     it('detaches Keep going from the opened Home while another Home stays focused', async () => {
         const focusedScope = storage.getState().profileScope!;
         const addressedScope = { serverId: 'home-b', accountId: 'account-b' };

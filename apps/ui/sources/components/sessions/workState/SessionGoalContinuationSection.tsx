@@ -6,6 +6,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { WorkflowNumberField } from '@/components/workflows/editor/WorkflowNumberField';
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
@@ -52,6 +53,18 @@ export function SessionGoalContinuationSection(props: Readonly<{
                     {formatWorkflowProblemMessage(new WorkflowActionError({ message: 'native_goal_owner', rawCode: 'native_goal_owner' }))}
                 </Text>
             </View>
+        );
+    }
+
+    if (keepGoing.readFailure) {
+        const { cause, retry } = keepGoing.readFailure;
+        return (
+            <SurfaceFreshnessLine
+                testID="session-goal-keep-going-read-failed"
+                tone="warning"
+                reason={formatWorkflowProblemMessage(cause)}
+                {...(retry ? { action: { label: t('common.retry'), onPress: retry } } : {})}
+            />
         );
     }
 

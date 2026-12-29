@@ -2,6 +2,13 @@ import * as React from 'react';
 import type { View } from 'react-native';
 
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
+import { buildLiveSessionAuthoringContext } from '@/components/sessions/authoring/context/buildLiveSessionAuthoringContext';
+import { resolveSessionComposerStateFromAuthoringContext } from '@/components/sessions/authoring/context/resolveSessionComposerStateFromAuthoringContext';
+import { presentExternalSessionOperationShell } from '@/components/sessions/external/progress/externalSessionOperationShellPresentation';
+import { useSessionReachableMachineTarget } from '@/components/sessions/model/useSessionMachineReachability';
+import { useSessionMachineControlTarget } from '@/components/sessions/model/useSessionMachineTarget';
+import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
+import { readExternalSessionOperationPresentationFromMetadata } from '@/components/sessions/transcript/items/externalSessionOperationMetadata';
 import {
     readSessionComposerActionChipOffer,
     requestRegisteredSessionComposerActionChip,
@@ -9,9 +16,13 @@ import {
 } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { resolveSessionRoutePathForSurface } from '@/components/workspaceCockpit/session/sessionCockpitState';
 import { useSessionCockpitSurfaceNavigation } from '@/components/workspaceCockpit/session/SessionCockpitSurfaceNavigation';
+import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { useMachine } from '@/sync/domains/state/storage';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useDeviceType } from '@/utils/platform/responsive';
 
+import { useSessionGoalEditing } from './sessionGoalEditingAvailability';
 import { SESSION_GOAL_CHIP_KEY } from './sessionGoalChipKey';
 
 /**
@@ -31,8 +42,7 @@ export function openSessionGoalControl(address: SessionAddress, anchorRef?: Reac
 export type SessionGoalControlEntry = Readonly<{
     /**
      * The session's composer offers the Goal control (it can hold a goal and this person may edit it). On a
-     * phone the Work page has no composer mounted beside it to ask, so the entry stays offered and the
-     * request waits for the Chat surface it opens (see `open`).
+     * phone the Work page reads the same eligibility while the Chat composer is unmounted.
      */
     available: boolean;
     /** Beside the composer, a row passes its own view so the popover opens where it was pressed. */
@@ -58,10 +68,12 @@ export function useSessionGoalControlEntry(params: Readonly<{
         [serverId, sessionId],
     );
     const offer = React.useSyncExternalStore(subscribeSessionComposerPresentationTargets, readOffer, readOffer);
-    const available = offer === 'offered' || (offer === 'no_composer' && phone && serverId !== null);
+    const unmountedChat = offer === 'no_composer' && phone && serverId !== null;
+    const canOpenChatEditor = useUnmountedChatGoalEligibility(unmountedChat ? { sessionId, serverId } : null);
+    const available = offer === 'offered' || (unmountedChat && canOpenChatEditor);
 
     const open = React.useCallback((anchorRef?: React.RefObject<View | null>) => {
-        if (!serverId) return;
+        if (!serverId || !available) return;
         // On a phone the composer is the Chat surface: there is no row beside it to hang from.
         const opened = openSessionGoalControl({ serverId, sessionId }, phone ? undefined : anchorRef);
         if (opened || !phone) return;
@@ -70,7 +82,34 @@ export function useSessionGoalControlEntry(params: Readonly<{
             return;
         }
         router.push(resolveSessionRoutePathForSurface(sessionId, 'chat', { serverId }) as Href);
-    }, [cockpitNavigation, phone, router, serverId, sessionId]);
+    }, [available, cockpitNavigation, phone, router, serverId, sessionId]);
 
     return React.useMemo(() => ({ available, open }), [available, open]);
+}
+
+function useUnmountedChatGoalEligibility(address: SessionAddress | null): boolean {
+    const sessionId = address?.sessionId ?? '';
+    const serverId = address?.serverId ?? null;
+    const session = useSessionViewShellSession(sessionId, serverId);
+    const reachableMachine = useSessionReachableMachineTarget(sessionId, serverId);
+    const controlMachine = useSessionMachineControlTarget(sessionId, serverId);
+    const machineId = controlMachine?.machineId ?? reachableMachine?.machineId
+        ?? (session ? readSessionOwnerMetadataView(session)?.machineId : null);
+    const machine = useMachine(machineId ?? '');
+    const agentId = React.useMemo(() => {
+        if (!session) return null;
+        const fallbackAgentId = readSessionPresentationAgentId(session);
+        return resolveSessionComposerStateFromAuthoringContext(buildLiveSessionAuthoringContext({ session }), {
+            fallbackAgentId,
+        }).agentId ?? fallbackAgentId;
+    }, [session]);
+    const blocksNewOperation = React.useMemo(() => presentExternalSessionOperationShell(
+        readExternalSessionOperationPresentationFromMetadata(session?.metadata),
+    ).blocksNewOperation, [session?.metadata]);
+    return useSessionGoalEditing({
+        session,
+        agentId,
+        daemonGoalControlsSupported: machine?.metadata?.daemonSessionGoalControlsSupported === true,
+        blocksNewOperation,
+    }).canEditSessionGoals;
 }

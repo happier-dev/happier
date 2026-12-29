@@ -1,5 +1,6 @@
 import * as React from 'react';
 
+import type { SessionListFailure } from '@/sync/domains/session/listing/sessionListFailure';
 import { useSessionListQueryHomeStates } from '@/sync/domains/session/listing/useSessionListQuerySourceState';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -16,7 +17,12 @@ export function useSessionArchivedReports(params: Readonly<{
     sessionId: string;
     serverId: string | null;
     enabled: boolean;
-}>): Readonly<{ loading: boolean; identityConflictServerId: string | null }> {
+}>): Readonly<{
+    loading: boolean;
+    identityConflictServerId: string | null;
+    failure: SessionListFailure | null;
+    retry: () => Promise<SessionListFailure | undefined>;
+}> {
     const serverId = params.serverId?.trim() ?? '';
     const active = params.enabled && serverId !== '';
     const homes = React.useMemo(() => [{
@@ -37,8 +43,15 @@ export function useSessionArchivedReports(params: Readonly<{
         if (cursor) fireAndForget(loadNext(), { tag: 'SessionWork.archivedReports.loadNext' });
     }, [cursor, loadNext]);
     const settled = state !== undefined && state.phase !== 'idle' && state.phase !== 'loading';
+    const supported = query.supportByServerId[serverId] !== false;
+    const failure = active && supported && state?.phase === 'error'
+        && state.failureReason !== 'identity_conflict' && state.failureReason !== 'unsupported'
+        ? { reason: state.failureReason ?? 'network', code: state.failureCode }
+        : null;
     return {
-        loading: active && query.supportByServerId[serverId] !== false && !settled,
+        failure,
+        retry: query.retry,
+        loading: active && supported && !settled,
         identityConflictServerId: active && state?.failureReason === 'identity_conflict' ? serverId : null,
     };
 }

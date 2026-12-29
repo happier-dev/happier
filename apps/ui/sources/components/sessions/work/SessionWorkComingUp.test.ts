@@ -53,6 +53,19 @@ function row(
 describe('Work › Coming up (read-only automations preview)', () => {
   it('keeps a failed automation listed while healthy ones are cut, pointing it at the failed Run', () => {
     const preview = projectComingUp([
+      row('spent', {
+        attachment: {
+          automationId: 'spent',
+          workflowDefinitionId: null,
+          triggerId: 'once',
+          relation: 'context',
+          enabled: true,
+          revision: 1,
+          setUpBy: { accountId: 'account', displayName: 'Owner' },
+          summary: { kind: 'schedule', schedule: { kind: 'once', scheduledAt: 1 }, remainingOccurrences: 0, nextRunAt: null },
+          lastRun: row('spent', {}, 'succeeded').attachment?.lastRun ?? null,
+        },
+      }),
       row('a'),
       row('b', {}, 'succeeded'),
       row('c'),
@@ -72,7 +85,7 @@ describe('Work › Coming up (read-only automations preview)', () => {
     ).toBe(true);
     expect(preview.hidden).toBe(2);
     expect(preview.failedCount).toBe(1);
-    expect(preview.enabledCount).toBe(5);
+    expect(preview.enabledCount).toBe(6);
   });
 
   it('lists only automations that will run: off and gone ones stay in Info', () => {

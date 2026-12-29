@@ -111,7 +111,7 @@ export function SessionCrewUpdateSheet(props: CustomModalInjectedProps & Session
                     {failure?.errorCode === 'version_mismatch'
                         ? <RoundButton size="small" title={t('crews.reviewAgain')} onPress={() => { setReviewsAgain(true); reread.retry(); setState('idle'); }} />
                         : <RoundButton testID="session-crew-update-confirm" size="small" title={t('crews.updateCrew')}
-                            disabled={state === 'saving' || rosterConflict || !reviewed || reviewed.changes.length === 0} onPress={() => { void update(); }} />}
+                            disabled={state === 'saving' || rosterConflict || !reviewed || reviewed.saved.length === 0} onPress={() => { void update(); }} />}
                 </View>
             </View>
         </ScrollView>

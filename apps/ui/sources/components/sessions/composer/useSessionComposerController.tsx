@@ -311,7 +311,7 @@ import { readSessionModelCatalogV1 } from '@happier-dev/protocol/sessions/metada
 import { readSessionWorkStateFromMetadata } from "@/sync/domains/session/workState/readSessionWorkState";
 import { SessionWorkStatePopover } from "@/components/sessions/workState/SessionWorkStatePopover";
 import type { SessionWorkStateGoalSetRequest, SessionWorkStateOperationResult } from "@/components/sessions/workState/SessionWorkStateContent";
-import { isSessionGoalEditingAvailable } from "@/components/sessions/workState/sessionGoalEditingAvailability";
+import { useSessionGoalEditing } from "@/components/sessions/workState/sessionGoalEditingAvailability";
 import { createGoalActionChip } from "@/components/sessions/agentInput/definitions/createGoalActionChip";
 import { resolveSessionActionDefaultBackend, resolveSessionActionDefaultTarget, resolveSessionActionDefaultTargetKey, resolveSessionModelActionTarget } from "@/sync/domains/session/resolveSessionActionDefaultBackend";
 import { resolveSessionActionDefaultBackendTitle } from "@/sync/domains/session/resolveSessionActionDefaultBackendTitle";
@@ -345,7 +345,7 @@ import { useExternalSessionTakeover } from "@/components/sessions/model/useExter
 import { suggestExternalSessionTakeoverDirectory } from "@/components/sessions/external/takeover/suggestExternalSessionTakeoverDirectory";
 import { useExternalSessionRuntime } from "@/components/sessions/model/useExternalSessionRuntime";
 import { useEnabledAgentIds } from "@/agents/hooks/useEnabledAgentIds";
-import { resolveAgentUiBehavior, resolveSessionGoalActionCapabilityProfile, supportsEditableSessionGoals } from "@/agents/registry/registryUiBehavior";
+import { resolveAgentUiBehavior, resolveSessionGoalActionCapabilityProfile } from "@/agents/registry/registryUiBehavior";
 import { createAgentSettingsRoute } from '@/agents/catalog/agentSettingsRoutes';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { buildConnectedAccountSettingsRoute } from '@/sync/domains/connectedServices/connectedAccountSettingsRoute';
@@ -1634,10 +1634,6 @@ export function useSessionComposerController({
     // The embedded arm never mounts a voice surface or affordance, whatever the account enables.
     const reviewCommentsEnabled = useFeatureEnabled('files.reviewComments');
     const usageLimitRecoveryFeatureEnabled = useFeatureEnabled('sessions.usageLimitRecovery', { scopeKind: 'spawn', serverId: sessionRouteServerId });
-    // Generalized goal umbrella gate (provider-agnostic). The provider-specific discriminator is the
-    // capability gate `supportsEditableSessionGoals` (Codex: app-server mode; Claude: live runner
-    // goal-control registration), so this stays a single umbrella flag for all providers.
-    const agentGoalsFeatureEnabled = useFeatureEnabled('agents.goals');
     const sessionWorkStateSnapshot = React.useMemo(
         () => readSessionWorkStateFromMetadata(ownerMetadata),
         [ownerMetadata],
@@ -1973,18 +1969,10 @@ export function useSessionComposerController({
         inSessionAgentPicker.agentPickerSelectedOptionId,
         sessionAgentCatalogEntries,
     ]);
-    const providerSupportsEditableSessionGoals = React.useMemo(
-        () => agentId ? supportsEditableSessionGoals({ agentId, session, daemonGoalControlsSupported }) : false,
-        [agentId, daemonGoalControlsSupported, session],
-    );
-    const canEditSessionGoals = React.useMemo(
-        () => !externalSessionOperationShell.blocksNewOperation && isSessionGoalEditingAvailable({
-            providerSupportsEditableGoals: providerSupportsEditableSessionGoals,
-            goalsFeatureEnabled: agentGoalsFeatureEnabled,
-            hasWriteAccess,
-        }),
-        [agentGoalsFeatureEnabled, externalSessionOperationShell.blocksNewOperation, hasWriteAccess, providerSupportsEditableSessionGoals],
-    );
+    const { providerSupportsEditableSessionGoals, canEditSessionGoals } = useSessionGoalEditing({
+        session, agentId, daemonGoalControlsSupported,
+        blocksNewOperation: externalSessionOperationShell.blocksNewOperation,
+    });
     // Provider goal-action capability profile for the "Set goal" form (no goal item yet). Lets a
     // provider (e.g. Claude) restrict the control surface to edit/clear, hiding the Codex-only budget
     // editor before any native goal exists (QA-CHIP-2). The registry has already intersected

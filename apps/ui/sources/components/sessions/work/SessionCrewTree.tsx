@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readSessionCrewRowTitleV1, type SessionCrewRosterV1, type SessionCrewRowV1, type SessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { HappierWorkStatusWord, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
@@ -23,6 +25,9 @@ import { useProjectCrewReferences, type CrewReferences } from '@/hooks/projects/
 import { useSessionAgentActivity } from '@/hooks/session/useSessionAgentActivity';
 import { useSessionRunListAnswered } from '@/hooks/session/useSessionRunningExecutionRuns';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import type { Session } from '@/sync/domains/state/storageTypes';
+import { useSessionSelector } from '@/sync/store/hooks';
 import type { AgentActivityEntry } from '@/sync/domains/session/agentActivity';
 import { CrewRowProblem } from '@/components/settings/crews/CrewRosterRow';
 import { acceptsCrewChildren } from '@/components/settings/crews/crewRows';
@@ -150,6 +155,7 @@ export function SessionCrewTree(props: CrewTreeControls & Readonly<{
     /** The tree's closing line: Update crew, when this session's rows changed (lab updateCrew:a). */
     footer?: React.ReactNode;
 }>) {
+    const leadAgentTargetKey = useSessionSelector(props.sessionId, props.serverId, readCrewStartingAgentTargetKey);
     const crewIds = [...new Set(unstartedRows(props.inner).flatMap(row => row.setup?.kind === 'crew' ? [row.setup.crewId] : []))];
     const resolution = useServerCredentialAccountScopeResolution(props.presented && crewIds.length > 0 ? props.serverId : null);
     const crewReferences = useProjectCrewReferences(resolution.kind === 'bound' ? resolution.scope : null, crewIds);
@@ -185,7 +191,7 @@ export function SessionCrewTree(props: CrewTreeControls & Readonly<{
                         place={childPlace(LEAD_PLACE, index, started.length)} />
                 )) : null}
             </ExpandableItem>
-            {pending.length > 0 ? <CrewPendingRows rows={pending} serverId={props.serverId} place={LEAD_PLACE} sessionAgentId={props.leadAgentId ?? null} crewReferences={crewReferences}
+            {pending.length > 0 ? <CrewPendingRows rows={pending} serverId={props.serverId} place={LEAD_PLACE} sessionAgentId={props.leadAgentId ?? null} sessionAgentTargetKey={leadAgentTargetKey} crewReferences={crewReferences}
                 source={crew ? { name: crew, provenance } : undefined}
                 accountMissing={props.accountMissing} onEditRow={props.onEditRow} onAddRow={onAddRow && ((as, under) => onAddRow(as, { under }))} /> : null}
             {props.footer}
@@ -203,6 +209,12 @@ function useNotStarted(rows: readonly SessionCrewTreeRow[], address: Readonly<{ 
     return rows.filter(({ row }) => row.as === 'session' ? address.reportsRead : listAnswered);
 }
 
+function readCrewStartingAgentTargetKey(session: Session | null): string | null {
+    if (!session) return null;
+    const target = resolveAgentExecutionTargetFromSessionMetadata(readSessionOwnerMetadataView(session));
+    return target ? buildBackendTargetKeyV2(target) : null;
+}
+
 /** "Writer and Scout haven't started": one sentence at the tree's edge with the Crew they come from, opening to their rows. */
 function CrewPendingRows({ rows, starters = NO_STARTERS, source, ...shared }: ListEdits & Readonly<{
     rows: readonly SessionCrewTreeRow[]; serverId: string; place: TreePlace; crewReferences: CrewReferences;
@@ -210,7 +222,7 @@ function CrewPendingRows({ rows, starters = NO_STARTERS, source, ...shared }: Li
     source?: Readonly<{ name: string; provenance?: string }>;
     accountMissing?: CrewRowAccountMissing;
     /** The Agent of the Session that starts them, and the rows between it and these, nearest first. */
-    sessionAgentId: string | null; starters?: readonly SessionCrewRowV1[];
+    sessionAgentId: string | null; sessionAgentTargetKey: string | null; starters?: readonly SessionCrewRowV1[];
 }>) {
     const { place, accountMissing } = shared;
     const [expanded, setExpanded] = React.useState(false);
@@ -242,11 +254,11 @@ function CrewPendingRows({ rows, starters = NO_STARTERS, source, ...shared }: Li
 }
 
 /** Someone who has not started: what they are for, and why they can't start when their Role or Setup is gone. */
-function CrewPendingRow({ row, starters, serverId, sessionAgentId, place, onEditRow, onAddRow, crewReferences, accountMissing }: ListEdits & Readonly<{
-    row: SessionCrewRowV1; starters: readonly SessionCrewRowV1[]; serverId: string; sessionAgentId: string | null; place: TreePlace; crewReferences: CrewReferences;
+function CrewPendingRow({ row, starters, serverId, sessionAgentId, sessionAgentTargetKey, place, onEditRow, onAddRow, crewReferences, accountMissing }: ListEdits & Readonly<{
+    row: SessionCrewRowV1; starters: readonly SessionCrewRowV1[]; serverId: string; sessionAgentId: string | null; sessionAgentTargetKey: string | null; place: TreePlace; crewReferences: CrewReferences;
     accountMissing?: CrewRowAccountMissing;
 }>) {
-    const { problem, automationCount } = useSessionCrewRowStart(row, starters, serverId, crewReferences);
+    const { problem, automationCount } = useSessionCrewRowStart(row, starters, serverId, sessionAgentTargetKey, crewReferences);
     const edit = onEditRow ? () => onEditRow(row) : undefined;
     const testID = `session-crew-pending-row:${row.rowId}`;
     const title = readSessionCrewRowTitleV1(row);
@@ -407,7 +419,7 @@ function CrewBranchActivity(props: Readonly<{
             rightElement={<StatusWord word={row.attention?.label ?? row.statusLabel} tone={row.statusTone} />}
             density="compact" onPress={row.attention ? undefined : open} />;
     });
-    return <>{rows}{unstarted.length > 0 ? <CrewPendingRows rows={unstarted} serverId={serverId} sessionAgentId={props.agentId}
+    return <>{rows}{unstarted.length > 0 ? <CrewPendingRows rows={unstarted} serverId={serverId} sessionAgentId={props.agentId} sessionAgentTargetKey={readCrewStartingAgentTargetKey(session)}
         place={childPlace(props.place, count - 1, count)} crewReferences={props.crewReferences} source={props.source} {...props.edits} /> : null}</>;
 }
 
