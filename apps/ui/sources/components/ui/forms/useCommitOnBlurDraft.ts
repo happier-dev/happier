@@ -43,24 +43,25 @@ export function useCommitOnBlurDraft(props: CommitOnBlurDraftOptions) {
             startedFromRef.current = null;
             show(props.value);
             props.onBlurred?.();
-            return;
+            return true;
         }
         const accepted = props.onCommit(typed, startedFrom);
         if (accepted === undefined) {
             typingRef.current = false;
             props.onBlurred?.();
-            return;
+            return true;
         }
         // Until the save is accepted the draft stays as typed; later typing then starts from the saved text.
-        void accepted.then((saved) => {
-            if (!saved) return;
+        return accepted.then((saved) => {
+            if (!saved) return false;
             if (draftRef.current !== typed) {
                 startedFromRef.current = typed;
-                return;
+            } else {
+                typingRef.current = false;
+                startedFromRef.current = null;
+                props.onBlurred?.();
             }
-            typingRef.current = false;
-            startedFromRef.current = null;
-            props.onBlurred?.();
+            return true;
         });
     });
     return { draft, onChangeText, onBlur };

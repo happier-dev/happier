@@ -106,6 +106,7 @@ export function CrewRosterRow(props: Readonly<{
     treeHasChildren: boolean;
     hasChildren: boolean;
     onOpen: () => void;
+    registerInstructionsSave?: (rowId: string, save: (waitForSave: boolean) => Promise<boolean>) => () => void;
     onOpenRole?: () => void;
     onAddUnder: (as: 'session' | 'subagent') => void;
     onDelete: () => void;
@@ -152,6 +153,8 @@ export function CrewRosterRow(props: Readonly<{
     const rowRef = React.useRef<React.ComponentRef<typeof View>>(null);
     const closeRef = React.useRef<Readonly<{ focus: () => void }> | null>(null);
     const toggled = React.useRef(false);
+    const registerInstructionsSave = useEventCallback((save: (waitForSave: boolean) => Promise<boolean>) =>
+        props.registerInstructionsSave?.(row.rowId, save) ?? (() => {}));
     const toggleRow = () => { toggled.current = true; props.onOpen(); };
     React.useEffect(() => {
         if (!toggled.current) return;
@@ -159,7 +162,7 @@ export function CrewRosterRow(props: Readonly<{
         if (Platform.OS === 'web') (editsTitle ? closeRef : rowRef).current?.focus();
     }, [editsTitle, open]);
     const change = <K extends 'label' | 'job' | 'instructions' | 'setup'>(key: K, value: CrewRowV1[K], startedFrom?: string) => {
-        void model.commit(row.rowId, crew => updateCrewRow(crew, row.rowId, latest => latest[key] === value ? latest : { ...latest, [key]: value }),
+        return model.commit(row.rowId, crew => updateCrewRow(crew, row.rowId, latest => latest[key] === value ? latest : { ...latest, [key]: value }),
             startedFrom === undefined ? undefined : crew => (projectCrewRows(crew).byId.get(row.rowId)?.row[key] ?? '') === startedFrom);
     };
 
@@ -285,12 +288,13 @@ export function CrewRosterRow(props: Readonly<{
             {customAgent ? <>{roleField}{setupField}</> : <HappierFieldRow testID={`${id}.roleSetup`} stack="narrow">{roleField}{setupField}</HappierFieldRow>}
             {roleNeedsLabel ? <Text variant="meta" accessibilityLiveRegion="polite">{t('crews.labelRepeatedRole')}</Text> : null}
             <CrewEditField testID={`${id}.job`} label={row.as === 'subagent' ? t('crews.useFor') : t('crews.job')}
-                value={row.job} editable={editable} autoFocus={props.focusJob} placeholder={t('crews.jobPlaceholder')} onCommit={(value, startedFrom) => change('job', value, startedFrom)} />
+                value={row.job} editable={editable} autoFocus={props.focusJob} placeholder={t('crews.jobPlaceholder')} onCommit={(value, startedFrom) => { void change('job', value, startedFrom); }} />
             {role ? <CrewRoleInstructions testID={`${id}.roleInstructions`} roleName={roleDisplayName(role.role)}
                 instructions={readRoleInlineInstructionsV1(role.role.instructions)} onOpenRole={props.onOpenRole} /> : null}
             <CrewInstructionsField testID={`${id}.instructions`}
                 label={role ? `${t(props.defaultSubagents ? 'crews.alsoForSubagent' : 'crews.alsoForCrew')} · ${t('crews.optional')}` : t('roles.settings.instructionsTitle')} value={row.instructions ?? ''}
-                adds={role !== undefined} editable={editable} onCommit={(value, startedFrom) => change('instructions', value || undefined, startedFrom)} />
+                adds={role !== undefined} editable={editable} registerSave={registerInstructionsSave}
+                onCommit={async (value, startedFrom) => await change('instructions', value || undefined, startedFrom) === null} />
             {props.automations}
             {editable && canNest ? <DropdownMenu testID={`${id}.addUnder`} open={addUnder} onOpenChange={setAddUnder} matchTriggerWidth={false}
                 items={[{ id: 'session', title: t('crews.session') }, { id: 'subagent', title: t('crews.subagent') }]}
@@ -307,7 +311,7 @@ function CrewRowTitleField(props: Readonly<{
     const { theme } = useUnistyles();
     const { draft, onChangeText, onBlur } = useCommitOnBlurDraft(props);
     // Closing the row with the caret still in its name saves it too.
-    React.useEffect(() => onBlur, [onBlur]);
+    React.useEffect(() => () => { void onBlur(); }, [onBlur]);
     return <View style={styles.title}>
         <InlineTextField placeholderTone="ink" restingLines={1}
             style={{ ...Typography.default('medium'), ...happierPageTextMetrics('rowTitle'), color: theme.colors.text.primary }}

@@ -40,7 +40,8 @@ export function CrewInstructionsField(props: Readonly<{
     editable: boolean;
     /** Beside a Role this only adds to what the Role says, so it opens as a few lines without a toolbar. */
     adds: boolean;
-    onCommit: (value: string, startedFrom: string) => void;
+    onCommit: (value: string, startedFrom: string) => Promise<boolean>;
+    registerSave: (save: (waitForSave: boolean) => Promise<boolean>) => () => void;
 }>) {
     if (!props.editable) return props.value ? <View testID={props.testID}>
         <Text variant="label">{props.label}</Text>
@@ -59,16 +60,19 @@ function CrewInstructionsEditor(props: React.ComponentProps<typeof CrewInstructi
         seed.current = { ...seed.current, text: next };
         onChangeText(next);
     });
-    const leave = useEventCallback(async () => {
-        await editorRef.current?.flushPendingChange();
-        onBlur();
+    const leave = useEventCallback(async (waitForSave = false) => {
+        // An initializing or retired surface can only hand over its last published draft.
+        await editorRef.current?.flushPendingChange().catch(() => undefined);
+        const accepted = onBlur();
+        return waitForSave ? accepted : true;
     });
+    const { registerSave } = props;
+    React.useLayoutEffect(() => registerSave(leave), [registerSave, leave]);
     React.useEffect(() => {
         // A phone's editor reports no blur: its keyboard going away is the end of typing.
         const hidden = Platform.OS === 'web' ? null : Keyboard.addListener('keyboardDidHide', () => { void leave(); });
-        // Closing the row with the caret still in it saves too.
-        return () => { hidden?.remove(); onBlur(); };
-    }, [leave, onBlur]);
+        return () => { hidden?.remove(); };
+    }, [leave]);
     return <View>
         <Text variant="label">{props.label}</Text>
         <View style={props.adds ? styles.few : styles.whole} {...(Platform.OS === 'web' ? { onBlur: (event: FocusLeave) => {
