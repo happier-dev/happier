@@ -3,6 +3,8 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createServerAccountConnectionProbeHttpResponse, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { renderScreen } from '@/dev/testkit';
 import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
@@ -12,6 +14,7 @@ import type { CustomModalChromeConfig } from '@/modal/types';
 
 const { network } = vi.hoisted(() => ({ network: { fetch: vi.fn() } }));
 installTokenStorageWebPlatformMocks();
+installDisconnectedServerSocketBoundary();
 vi.mock(
   'expo-router',
   async () =>
@@ -75,24 +78,39 @@ describe('Add a Home as a flow sheet', () => {
     ).resetServerProfilesRuntimeForTests();
   });
 
-  it('returns to the opening page when the addressed Home already has its completed sign-in', async () => {
+  it.each([true, false])('closes once after reconnecting a signed-in Home (return to opener: %s)', async (returnToOpener) => {
     const url = 'https://addressed-return.example.test';
     vi.stubGlobal('location', { protocol: 'https:' });
     vi.stubGlobal('fetch', network.fetch);
     answerAsHome(url);
-    const { upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+    const answer = network.fetch.getMockImplementation()!;
+    network.fetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const { pathname } = new URL(String(input));
+      if (pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+      if (pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+      if (pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+      return createServerAccountConnectionProbeHttpResponse(pathname) ?? answer(input, init);
+    });
+    const { upsertServerProfile, setServerProfileIdentityForUrl, setActiveServerId, resolveServerProfileScopeId } =
+      await import('@/sync/domains/server/serverProfiles');
+    const { readUsableHomeServerIds } = await import('@/sync/domains/scope/usableHomeServerIds');
     const { TokenStorage } = await import('@/auth/storage/tokenStorage');
     const { createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
     const profile = await upsertServerProfile({ serverUrl: url, source: 'manual' });
-    const credentials = await TokenStorage.setCredentialsForServerUrlWithRollback(url, { serverId: profile.id }, {
+    const verified = await setServerProfileIdentityForUrl(url, 'srv_sheet_home', profile.id);
+    expect(verified).not.toBeNull();
+    await setActiveServerId(verified!.id, { scope: 'device' });
+    const serverId = resolveServerProfileScopeId(verified!);
+    const credentials = await TokenStorage.setCredentialsForServerUrlWithRollback(url, { serverId }, {
       token: createAccountTokenForTests('addressed-account'),
     });
     expect(credentials).toBeTruthy();
+    await vi.waitFor(() => expect(readUsableHomeServerIds()).toContain(serverId));
     const onClose = vi.fn();
     const { HomeAddForm } = await import('./HomeAddForm');
     const screen = await renderScreen(<AuthProvider initialCredentials={null}>
       <ModalChromeHost>{setChrome => <HomeAddForm layout="flow" testID="add-home-sheet" setChrome={setChrome}
-        initialAddress={url} returnToOpener onClose={onClose} />}</ModalChromeHost>
+        initialAddress={url} returnToOpener={returnToOpener} onClose={onClose} />}</ModalChromeHost>
     </AuthProvider>);
     try {
       await screen.pressByTestIdAsync('add-home-sheet.primary');

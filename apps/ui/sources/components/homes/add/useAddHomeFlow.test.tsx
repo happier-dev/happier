@@ -112,6 +112,12 @@ describe('Add a Home focus at entry', () => {
             const accountToken = 'eyJhbGciOiJub25lIn0.eyJzdWIiOiJhY2NvdW50X2EifQ.sig';
             await TokenStorage.setCredentialsForServerUrl(existing.serverUrl, { serverId: existing.id }, { token: accountToken });
             await vi.waitFor(() => expect(projection.readUsableHomeServerIds()).toEqual([existing.id]));
+            const reconnect = await renderHook(() => useAddHomeFlow(input));
+            let reconnectResult: unknown;
+            await renderer.act(async () => { reconnectResult = await reconnect.getCurrent().homeConnected(existing, existing.serverUrl); });
+            expect(reconnectResult).toMatchObject({ kind: 'focused', profile: existing });
+            await reconnect.unmount();
+
             const added = await profiles.upsertServerProfile({ serverUrl: 'https://added-home.example.test', name: 'Added' });
             const next = await renderHook(() => useAddHomeFlow(input));
             let nextResult: unknown;

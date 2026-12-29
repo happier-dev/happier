@@ -96,10 +96,7 @@ export function useAddHomeFlow(input: AddHomeAvailabilityInput & Readonly<{
             profile.canonicalServerUrl ?? profile.serverUrl,
             { serverId: resolveServerProfileScopeId(profile) },
         );
-        if (credentials) {
-            await onConnected(profile);
-            return;
-        }
+        if (credentials) return onConnected(profile);
         setPane((current) => transitionAddHomePane(current, { kind: 'home_connected', profile, address }));
     }, [onConnected]);
     const openConnectedHome = React.useCallback(async (profile: ServerProfile) => await selectClientHome({
