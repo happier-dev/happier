@@ -11277,6 +11277,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
           deliveryBlockedReasons: {
             terminalComposerDraft: 'Non ancora inviato: nel terminale c’è del testo non inviato. Invialo o cancellalo da lì.',
             captureStyleUnavailable: 'Non ancora inviato: Happier non riesce a capire se il campo di input del terminale è vuoto. Controlla il terminale prima di riprovare.',
+            runTerminalHostUnavailable: 'Non inviato. L’host del terminale non è disponibile. Riprova quando torna disponibile.',
+            runConnectedAccountChanged: 'Non inviato. Le credenziali dell’account collegato sono cambiate. Prova a inviare di nuovo il messaggio.',
             providerUnavailableBeforeAcceptance: 'Non inviato: il provider non è disponibile. Riprova quando torna disponibile.',
             ambiguousTerminalDelivery: 'L’agente potrebbe aver già ricevuto il messaggio. Controlla il terminale prima di inviarlo di nuovo.',
             terminalHostUnreachable: 'Non inviato: il terminale non è raggiungibile. Controlla che sia in esecuzione prima di riprovare.',

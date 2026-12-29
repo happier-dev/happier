@@ -11098,6 +11098,8 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
 		        deliveryBlockedReasons: {
 		            terminalComposerDraft: 'Noch nicht gesendet: Im Terminal steht ungesendeter Text. Sende oder lösche ihn dort.',
 		            captureStyleUnavailable: 'Noch nicht gesendet: Happier kann nicht erkennen, ob die Eingabe im Terminal leer ist. Prüfe das Terminal, bevor du es erneut versuchst.',
+		            runTerminalHostUnavailable: 'Nicht gesendet. Der Terminal-Host ist nicht verfügbar. Versuche es erneut, sobald er wieder verfügbar ist.',
+		            runConnectedAccountChanged: 'Nicht gesendet. Die Zugangsdaten des verbundenen Kontos haben sich geändert. Versuche erneut, die Nachricht zu senden.',
 		            providerUnavailableBeforeAcceptance: 'Nicht gesendet: Der Provider ist nicht verfügbar. Versuche es erneut, sobald er wieder verfügbar ist.',
 		            ambiguousTerminalDelivery: 'Die Nachricht hat den Agenten möglicherweise schon erreicht. Prüfe das Terminal, bevor du sie erneut sendest.',
 	                terminalHostUnreachable: 'Nicht gesendet: Das Terminal ist nicht erreichbar. Prüfe, ob es läuft, bevor du es erneut versuchst.',

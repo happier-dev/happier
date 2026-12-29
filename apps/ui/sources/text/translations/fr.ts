@@ -10887,6 +10887,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
           deliveryBlockedReasons: {
             terminalComposerDraft: 'Pas encore envoyé : du texte est en attente dans le terminal. Envoie-le ou efface-le dans le terminal.',
             captureStyleUnavailable: 'Pas encore envoyé : Happier ne peut pas savoir si la zone de saisie du terminal est vide. Vérifie le terminal avant de réessayer.',
+            runTerminalHostUnavailable: 'Non envoyé. L’hôte du terminal est indisponible. Réessaie quand il sera de nouveau disponible.',
+            runConnectedAccountChanged: 'Non envoyé. Les identifiants du compte connecté ont changé. Essaie de renvoyer le message.',
             providerUnavailableBeforeAcceptance: 'Non envoyé : le fournisseur est indisponible. Réessaie quand il sera de nouveau disponible.',
             ambiguousTerminalDelivery: 'L’agent a peut-être déjà reçu ce message. Vérifie le terminal avant de le renvoyer.',
             terminalHostUnreachable: 'Non envoyé : le terminal est inaccessible. Vérifie qu’il fonctionne avant de réessayer.',

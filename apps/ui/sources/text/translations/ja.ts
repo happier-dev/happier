@@ -11356,6 +11356,8 @@ localTailscale: {
         deliveryBlockedReasons: {
           terminalComposerDraft: 'まだ送信していません。端末に未送信のテキストがあります。端末で送信するか、消去してください。',
           captureStyleUnavailable: 'まだ送信していません。Happier は端末の入力欄が空かどうか確認できません。端末を確認してからやり直してください。',
+          runTerminalHostUnavailable: '未送信。ターミナルホストを利用できません。利用できるようになってからやり直してください。',
+          runConnectedAccountChanged: '未送信。接続済みアカウントの認証情報が変更されました。もう一度送信してください。',
           providerUnavailableBeforeAcceptance: '未送信：プロバイダーを利用できません。利用できるようになってからやり直してください。',
           ambiguousTerminalDelivery: 'すでにエージェントに届いている可能性があります。再送する前に端末を確認してください。',
           terminalHostUnreachable: '未送信：端末に接続できません。端末が動作していることを確認してからやり直してください。',

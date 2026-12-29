@@ -10882,6 +10882,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
         deliveryBlockedReasons: {
           terminalComposerDraft: 'Jeszcze nie wysłano: w terminalu jest niewysłany tekst. Wyślij go lub usuń w terminalu.',
           captureStyleUnavailable: 'Jeszcze nie wysłano: Happier nie może sprawdzić, czy pole wprowadzania w terminalu jest puste. Sprawdź terminal przed kolejną próbą.',
+          runTerminalHostUnavailable: 'Nie wysłano. Host terminala jest niedostępny. Spróbuj ponownie, gdy będzie dostępny.',
+          runConnectedAccountChanged: 'Nie wysłano. Dane uwierzytelniające połączonego konta uległy zmianie. Spróbuj wysłać wiadomość ponownie.',
           providerUnavailableBeforeAcceptance: 'Nie wysłano: dostawca jest niedostępny. Spróbuj ponownie, gdy będzie dostępny.',
           ambiguousTerminalDelivery: 'Wiadomość mogła już dotrzeć do agenta. Sprawdź terminal, zanim wyślesz ją ponownie.',
           terminalHostUnreachable: 'Nie wysłano: nie można połączyć się z terminalem. Sprawdź, czy działa, zanim spróbujesz ponownie.',

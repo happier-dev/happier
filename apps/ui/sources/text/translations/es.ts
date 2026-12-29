@@ -11044,6 +11044,8 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
           deliveryBlockedReasons: {
             terminalComposerDraft: 'Aún no se ha enviado: hay texto sin enviar en la terminal. Envíalo o bórralo allí.',
             captureStyleUnavailable: 'Aún no se ha enviado: Happier no puede saber si el campo de entrada de la terminal está vacío. Comprueba la terminal antes de volver a intentarlo.',
+            runTerminalHostUnavailable: 'No se ha enviado. El host del terminal no está disponible. Inténtalo de nuevo cuando vuelva a estar disponible.',
+            runConnectedAccountChanged: 'No se ha enviado. Las credenciales de la cuenta conectada han cambiado. Intenta enviarlo de nuevo.',
             providerUnavailableBeforeAcceptance: 'No se ha enviado: el proveedor no está disponible. Inténtalo de nuevo cuando vuelva a estar disponible.',
             ambiguousTerminalDelivery: 'Es posible que el mensaje ya le haya llegado al agente. Comprueba la terminal antes de volver a enviarlo.',
             terminalHostUnreachable: 'No se ha enviado: no se puede acceder a la terminal. Comprueba que esté funcionando antes de volver a intentarlo.',

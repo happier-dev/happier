@@ -10732,6 +10732,8 @@ export const zhHans: TranslationStructure = {
         deliveryBlockedReasons: {
           terminalComposerDraft: '尚未发送：终端中有未发送的文本。请在终端发送或清除这些文本。',
           captureStyleUnavailable: '尚未发送：Happier 无法确认终端输入框是否为空。请检查终端后再试。',
+          runTerminalHostUnavailable: '未发送。终端主机当前不可用。请等终端主机恢复后再试。',
+          runConnectedAccountChanged: '未发送。已连接账户的凭据已更改。请重新发送。',
           providerUnavailableBeforeAcceptance: '未发送：提供商当前不可用。请等提供商恢复后再试。',
           ambiguousTerminalDelivery: '代理可能已经收到了这条消息。请检查终端后再发送。',
           terminalHostUnreachable: '未发送：无法连接到终端。请确认终端正在运行后再试。',

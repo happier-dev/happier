@@ -11143,6 +11143,8 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
         deliveryBlockedReasons: {
           terminalComposerDraft: 'Ainda não enviada: há texto pendente no terminal. Envie ou apague o texto lá.',
           captureStyleUnavailable: 'Ainda não enviada: o Happier não consegue saber se o campo de entrada do terminal está vazio. Confira o terminal antes de tentar novamente.',
+          runTerminalHostUnavailable: 'Não enviada. O host do terminal está indisponível. Tente novamente quando ele voltar.',
+          runConnectedAccountChanged: 'Não enviada. As credenciais da conta conectada mudaram. Tente enviar a mensagem novamente.',
           providerUnavailableBeforeAcceptance: 'Não enviada: o provedor está indisponível. Tente novamente quando ele voltar.',
           ambiguousTerminalDelivery: 'O agente pode já ter recebido esta mensagem. Confira o terminal antes de enviar de novo.',
           terminalHostUnreachable: 'Não enviada: não foi possível acessar o terminal. Confira se ele está funcionando antes de tentar novamente.',

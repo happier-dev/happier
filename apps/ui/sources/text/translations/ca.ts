@@ -10426,6 +10426,8 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
                 deliveryBlockedReasons: {
                     terminalComposerDraft: 'Encara no s’ha enviat: hi ha text pendent al terminal. Envia’l o esborra’l allà.',
                     captureStyleUnavailable: 'Encara no s’ha enviat: Happier no pot saber si el camp d’entrada del terminal és buit. Comprova el terminal abans de tornar-ho a provar.',
+                    runTerminalHostUnavailable: 'No s’ha enviat. L’amfitrió del terminal no està disponible. Torna-ho a provar quan torni a estar disponible.',
+                    runConnectedAccountChanged: 'No s’ha enviat. Les credencials del compte connectat han canviat. Torna-ho a enviar.',
                     providerUnavailableBeforeAcceptance: 'No s’ha enviat: el proveïdor no està disponible. Torna-ho a provar quan torni a estar disponible.',
                     ambiguousTerminalDelivery: 'És possible que el missatge ja hagi arribat a l’agent. Comprova el terminal abans de tornar-lo a enviar.',
                     terminalHostUnreachable: 'No s’ha enviat: no es pot accedir al terminal. Comprova que estigui en marxa abans de tornar-ho a provar.',

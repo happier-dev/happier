@@ -11828,6 +11828,8 @@ const enSession = {
     deliveryBlockedReasons: {
       terminalComposerDraft: 'Not sent yet: there’s unsent text in the terminal. Send or clear it there.',
       captureStyleUnavailable: 'Not sent yet: Happier can’t tell if the terminal’s input is empty. Check the terminal before trying again.',
+      runTerminalHostUnavailable: 'Not sent. The terminal host is unavailable. Try again when it’s back.',
+      runConnectedAccountChanged: 'Not sent. The connected account’s credentials changed. Try sending again.',
       providerUnavailableBeforeAcceptance:
         'Not sent: the provider is unavailable. Try again when it’s back.',
       ambiguousTerminalDelivery: 'This may already have reached the agent. Check the terminal before sending it again.',

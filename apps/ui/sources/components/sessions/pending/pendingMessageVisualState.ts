@@ -397,7 +397,13 @@ export function getPendingDeliveryBlockedReasonPresentation(
         ? presentSessionRuntimeIssue(message.pendingDeliveryRuntimeIssue) : null;
     const modelRefusal = reason === 'provider_unavailable_before_acceptance' && !startupIssue && !requesterSignIn
         && providerRefusal?.recoveryAction === 'choose_model' ? providerRefusal.summary : null;
-    const providerMessage = modelRefusal ?? (runnerAuthorityUnavailable ? providerRefusal?.cause
+    const runDeliveryRefusalCode = reason === 'provider_unavailable_before_acceptance'
+        && message.recipient?.kind === 'execution_run' ? message.pendingDeliveryRuntimeIssue?.code : undefined;
+    const runDeliveryRefusal = runDeliveryRefusalCode === 'native_terminal_host_unavailable'
+        ? t('session.pendingMessages.deliveryBlockedReasons.runTerminalHostUnavailable')
+        : runDeliveryRefusalCode === 'execution_run_connected_service_generation_refresh_required'
+            ? t('session.pendingMessages.deliveryBlockedReasons.runConnectedAccountChanged') : null;
+    const providerMessage = runDeliveryRefusal ?? modelRefusal ?? (runnerAuthorityUnavailable ? providerRefusal?.cause
         : reason === 'provider_rejected_before_acceptance' ? providerRefusal?.transcriptSummary ?? providerRefusal?.cause : null);
     // A claim the Machine check refused after the withdrawal: say the Session's own withdrawal words, as its banner
     // and a held queued row do, instead of the generic block.
@@ -417,7 +423,8 @@ export function getPendingDeliveryBlockedReasonPresentation(
     // A message no start took, because the conversation is gone, waits for the same Continue as one the Agent refused.
     const neverTaken = reason === 'session_input_target_unavailable' && !message.pendingDeliveryRuntimeIssue && session?.active === false
         && readConversationGoneIssue(session.lastRuntimeIssue) !== null;
-    const startFailure = !startupIssue && !cause && !runnerAuthorityUnavailable && !requesterSignIn && !modelRefusal && !followSourceUnavailable
+    const startFailure = !startupIssue && !cause && !runnerAuthorityUnavailable && !requesterSignIn && !modelRefusal
+        && !followSourceUnavailable && !runDeliveryRefusal
         && (reason === 'provider_unavailable_before_acceptance' || conversationGoneIssue || neverTaken) && session
         ? resolveSessionStartFailureNotice({ issue: session.lastRuntimeIssue, sessionActive: session.active === true, session,
             queuedInputDeliverable: true, conversationGoneIssue }) : null;

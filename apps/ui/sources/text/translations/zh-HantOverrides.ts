@@ -9410,6 +9410,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 deliveryBlockedReasons: {
                     terminalComposerDraft: '尚未傳送：終端機裡有未傳送的文字。請在終端機傳送或清除這些文字。',
                     captureStyleUnavailable: '尚未傳送：Happier 無法確認終端機輸入欄是否為空。請檢查終端機後再試。',
+                    runTerminalHostUnavailable: '未傳送。終端機主機目前無法使用。請等終端機主機恢復後再試。',
+                    runConnectedAccountChanged: '未傳送。已連結帳戶的憑證已變更。請重新傳送。',
                     providerUnavailableBeforeAcceptance: '未傳送：供應商目前無法使用。請等供應商恢復後再試。',
                     ambiguousTerminalDelivery: '代理程式可能已收到這則訊息。請檢查終端機後再傳送。',
                     terminalHostUnreachable: '未傳送：無法連線到終端機。請確認終端機正在執行後再試。',

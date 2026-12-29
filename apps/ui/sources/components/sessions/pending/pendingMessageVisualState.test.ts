@@ -455,6 +455,25 @@ describe('getPendingMessageVisualState', () => {
             .toBe(t('session.startFailure.cause.native_agent_privileged_effect_authority_unavailable'));
     });
 
+    it.each([
+        ['native_terminal_host_unavailable', /terminal host/i],
+        ['execution_run_connected_service_generation_refresh_required', /connected account/i],
+    ] as const)('shows why a kept Run could not take the message (%s)', (code, cause) => {
+        const message = pendingMessage({
+            recipient: { kind: 'execution_run', runId: 'run-1' },
+            pendingDeliveryStatus: 'blocked',
+            pendingDeliveryBlockedReason: 'provider_unavailable_before_acceptance',
+            pendingDeliveryRuntimeIssue: {
+                v: 1, scope: 'primary_session', status: 'failed', occurredAt: 1,
+                source: 'agent_session_error', code,
+            },
+        });
+        const state = getPendingMessageVisualState(message, { session: { active: true, activeAt: 2 } });
+        expect(state).toMatchObject({ kind: 'blocked', showSpinner: false });
+        expect(state.deliveryBlockedPresentation?.message).toMatch(cause);
+        expect(state.deliveryMutationPolicy).toBeUndefined();
+    });
+
     it('shows the sign-in refusal on the message whose native launch needed it', () => {
         const state = getPendingMessageVisualState(pendingMessage({
             pendingDeliveryStatus: 'blocked',
