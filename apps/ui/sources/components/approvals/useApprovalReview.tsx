@@ -113,6 +113,7 @@ import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRout
 import { useSessionAudienceContext } from '@/hooks/teams/useSessionAudienceContext';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { useAccountInventoryDemand } from '@/sync/store/hooks';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { projectUiSessionAwareness } from '@/sync/domains/session/awareness/sessionAwareness';
 import { projectApprovalArtifactAccountActor } from '@/sync/domains/artifacts/approvalArtifactAccountActor';
@@ -462,6 +463,7 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
   const proposal = useResourceProposalCheck(parsed?.kind === 'built_in' ? parsed.request : null, approvalServerId, props.artifactId);
   const proposalLabels = proposal ? resolveResourceProposalLabels(proposal) : null;
   const { resolution: approvalScopeResolution, binding: approvalAccountLifetime } = useServerCredentialAccountScopeBinding(approvalServerId);
+  useAccountInventoryDemand(['machines'], Boolean(proposal && !approvalRouteUnavailable), approvalAccountLifetime);
   const builtInExecutionOrigin = parsed?.kind === 'built_in' && parsed.request.v === 2
     ? parsed.request.executionOriginV1 : undefined;
   const workspaceFile = !homeUnavailable && replayRoute && approvalAccountLifetime && builtInExecutionOrigin && review?.workspaceFileSource

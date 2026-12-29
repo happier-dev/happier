@@ -58,6 +58,7 @@ import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePre
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import {
   createMachineFixture,
+  createMachineMetadataFixture,
   createPlainMachineRowFixture,
 } from '@/dev/testkit/fixtures/machineFixtures';
 
@@ -1709,6 +1710,65 @@ describe('resource proposal card', () => {
       expect(screen.findByTestId('resource-proposal-processes-context')).toBeNull();
     }
     expect(screen.getTextContent()).not.toContain('Foreground Home job');
+  });
+
+  it('names the stop proposal Computer when its Home is in the background', async () => {
+    const foreground = await home.addHome({
+      name: 'Foreground Home',
+      serverUrl: 'https://other-proposal-home.example',
+      serverIdentityId: FOREGROUND_HOME_SCOPE,
+      accountId: 'foreground-account',
+      currentAccount: true,
+    });
+    const computer = (host: string) => createMachineFixture({
+      id: MACHINE, storageMode: 'plain', metadata: createMachineMetadataFixture({ host }),
+    });
+    await publishMachineInventoryForTest({ serverId: foreground, accountId: 'foreground-account' },
+      [computer('Foreground box')]);
+    storage.setState(state => ({
+      machineListByServerId: { [FOREGROUND_HOME_SCOPE]: state.machineListByServerId[FOREGROUND_HOME_SCOPE] },
+      machineRecordsByServerId: { [FOREGROUND_HOME_SCOPE]: state.machineRecordsByServerId[FOREGROUND_HOME_SCOPE] },
+    }));
+    const machineRow = createPlainMachineRowFixture({
+      id: MACHINE, accountId: 'account-1', machine: computer('Proposal box'),
+    });
+    home.answer(homeId, 'GET /v1/machines', { body: [machineRow] });
+    home.answer(homeId, `GET /v1/machines/${MACHINE}`, { body: { machine: machineRow } });
+    const actionId = 'machines.processes.stop';
+    const base = proposal();
+    const request = signed({
+      ...base, actionId, summary: actionId,
+      actionArgs: { machineId: MACHINE, targets: [{ ref: 'cHJvYzox', expect: { level: 'proven' } }] },
+      executionOriginV1: { ...base.executionOriginV1, actionId },
+    });
+    await seed(request);
+    const { startConcurrentSessionCacheSync, stopConcurrentSessionCacheSync } =
+      await import('@/sync/runtime/orchestration/concurrentSessionCache');
+    const { getAppliedActiveServerSnapshot, publishAppliedActiveServerSnapshot } =
+      await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+    const previousHome = getAppliedActiveServerSnapshot();
+    publishAppliedActiveServerSnapshot({ ...previousHome, serverId: foreground,
+      serverUrl: 'https://other-proposal-home.example', generation: previousHome.generation + 1 });
+    const { ApprovalDetailScreen } = await import('../ApprovalDetailScreen');
+    startConcurrentSessionCacheSync();
+    try {
+      const page = await renderScreen(<ApprovalDetailScreen artifactId="approval-1" serverId={homeId} />);
+      try {
+        await waitForHomeGovernance(() => {
+          const header = page.findByTestId('approvals.header');
+          assert(header !== null, 'Expected the approval page');
+          const visibleTitle = page.getTextContent(header);
+          expect(visibleTitle, home.requests.filter(item => item.serverId === homeId).map(item => item.path).join(', '))
+            .toContain('Proposal box');
+          expect(visibleTitle).not.toContain('Foreground box');
+        });
+      } finally {
+        await page.unmount();
+      }
+    } finally {
+      stopConcurrentSessionCacheSync();
+      publishAppliedActiveServerSnapshot({ ...previousHome, generation: previousHome.generation + 2 });
+    }
   });
 
   it.each([
