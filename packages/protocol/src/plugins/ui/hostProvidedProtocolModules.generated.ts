@@ -2780,6 +2780,8 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/reviews/reviewSessionCoverageV1': () => import('../../reviews/reviewSessionCoverageV1.js'),
     '@happier-dev/protocol/reviews/reviewStart': () => import('../../reviews/reviewStart.js'),
     '@happier-dev/protocol/reviews/reviewTriageStatus': () => import('../../reviews/reviewTriageStatus.js'),
+    '@happier-dev/protocol/reviews/reviewTryItV1': () => import('../../reviews/reviewTryItV1.js'),
+    '@happier-dev/protocol/reviews/reviewTryItViewIdV1': () => import('../../reviews/reviewTryItViewIdV1.js'),
     '@happier-dev/protocol/reviews/scmPullRequestScope': () => import('../../reviews/scmPullRequestScope.js'),
     '@happier-dev/protocol/reviews/scope': () => import('../../reviews/scope.js'),
     '@happier-dev/protocol/rpc': () => import('../../rpc/index.js'),
