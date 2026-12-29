@@ -84,8 +84,6 @@ export async function spawnTmuxHostedSessionAndWaitForWebhook(params: Readonly<{
 }>): Promise<SpawnTmuxHostedSessionAndWaitForWebhookResult> {
   const sanitizeDiagnosticText = params.sanitizeDiagnosticText ?? ((value: string) => value);
   const tmuxRequested = params.terminalRequest.requested === 'tmux';
-  const tmuxAvailable = tmuxRequested && await isTmuxAvailable();
-  const useTmux = tmuxAvailable && tmuxRequested;
 
   const tmuxSessionName = tmuxRequested ? params.terminalRequest.tmux.sessionName : undefined;
   const tmuxTmpDir = tmuxRequested ? params.terminalRequest.tmux.tmpDir : null;
@@ -94,6 +92,7 @@ export async function spawnTmuxHostedSessionAndWaitForWebhook(params: Readonly<{
     tmuxCommandEnv.TMUX_TMPDIR = tmuxTmpDir;
   }
 
+  const tmuxAvailable = tmuxRequested && await isTmuxAvailable(tmuxCommandEnv);
   let tmuxFallbackReason: string | null = null;
 
   if (!tmuxAvailable && tmuxRequested) {
@@ -101,7 +100,7 @@ export async function spawnTmuxHostedSessionAndWaitForWebhook(params: Readonly<{
     params.logDebug('[DAEMON RUN] tmux requested but tmux is not available; falling back to regular spawning');
   }
 
-  if (!(useTmux && tmuxSessionName !== undefined)) {
+  if (!tmuxAvailable || tmuxSessionName === undefined) {
     return {
       spawnResult: null,
       tmuxRequested,
