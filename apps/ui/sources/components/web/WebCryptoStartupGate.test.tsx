@@ -110,7 +110,7 @@ describe('WebCryptoStartupGate', () => {
 
     it.each([false, true])('reflects whether the browser copied startup details (%s)', async (copied) => {
         const legacyCopy = vi.fn(() => copied);
-        setGlobalWindow({ location: { origin: 'http://example.test' } });
+        setGlobalWindow({ location: { origin: 'http://example.test' } } as any);
         setGlobalCrypto({});
         vi.stubGlobal('navigator', { clipboard: { writeText: async () => { throw new Error('Clipboard unavailable'); } } });
         setGlobalDocument({

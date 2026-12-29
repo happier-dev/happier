@@ -84,7 +84,7 @@ export function useAgentIsolationRecovery(operation: QualifiedActionOperation | 
         let wasApplying = readIsolation()?.kind === 'applying';
         const releaseIsolation = subscribeMachineField(storage, { serverId, machineId, section: 'daemonState', field: 'agentIsolation' }, () => {
             const isolation = readIsolation();
-            const settled = wasApplying && isolation !== null && isolation.kind !== 'applying';
+            const settled = wasApplying && isolation && isolation.kind !== 'applying';
             wasApplying = isolation?.kind === 'applying';
             if (settled) queueCheck();
         });

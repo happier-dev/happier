@@ -39,7 +39,7 @@ describe('resolveCliSelectedAccountServicePresentation', () => {
       canonicalServerUrl: 'https://accounts.example.test',
       advertisedMethods: { keyLoginAvailable: true, oauthProviderIds: [], preferredProvisionProviderId: null },
     });
-    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+    vi.stubGlobal('fetch', async (input: Parameters<typeof fetch>[0]) => {
       const url = new URL(input instanceof Request ? input.url : input);
       expect(url.href).toBe('https://accounts.example.test/v1/features');
       return Response.json({

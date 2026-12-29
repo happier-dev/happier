@@ -2,7 +2,7 @@ import type { StoryDeckCard, StoryDeckMediaSurface } from '@/changelog/releaseNo
 
 export type StoryDeckCardLayout = 'stacked' | 'wide';
 
-export function resolveStoryDeckCardTitleKey(card: StoryDeckCard, layout: StoryDeckCardLayout) {
+export function resolveStoryDeckCardTitleKey(card: StoryDeckCard, layout: StoryDeckCardLayout | undefined) {
     return layout === 'wide' ? card.wideTitleKey ?? card.titleKey : card.titleKey;
 }
 
