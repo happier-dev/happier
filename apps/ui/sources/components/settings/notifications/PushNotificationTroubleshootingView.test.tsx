@@ -18,6 +18,7 @@ let settingsValue: Record<string, unknown> = {
 afterEach(standardCleanup);
 let home: string;
 let deleteDisabled = false;
+let pushChangesDisabled = false;
 const answerPushTokens = (tokens: unknown[]) => harness.answer(home, '/v1/push-tokens', { body: { tokens } });
 async function renderSettingsView(node: React.ReactElement, requireListApproval = false) {
     const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
@@ -28,7 +29,11 @@ async function renderSettingsView(node: React.ReactElement, requireListApproval 
     const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
     const { settingsParse } = await import('@/sync/domains/settings/settings');
     const settings = settingsParse({ ...storage.getState().settings, ...settingsValue, attentionDeliveryPolicyV1: undefined,
-        actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, ...(deleteDisabled
+        actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, ...(pushChangesDisabled ? { actions: {
+            'notifications.push.permission.request': { disabledSurfaces: ['ui'] },
+            'notifications.push.register': { disabledSurfaces: ['ui'] },
+            'notifications.push.test': { disabledSurfaces: ['ui'] },
+        } } : {}), ...(deleteDisabled
             ? { actions: { 'notifications.push.tokens.remove': { disabledSurfaces: ['ui'] } } }
             : { approvalWaivedSurfaces: {
             ...(requireListApproval ? {} : { 'notifications.push.tokens.list': ['ui'] }),
@@ -152,6 +157,7 @@ describe('PushNotificationTroubleshootingView', () => {
         modalConfirmMock.mockResolvedValue(true);
         modalAlertMock.mockReset();
         deleteDisabled = false;
+        pushChangesDisabled = false;
         settingsValue = {
             notificationsSettingsV1: { v: 1, pushEnabled: true },
         };
@@ -292,6 +298,33 @@ describe('PushNotificationTroubleshootingView', () => {
         expect(row?.props?.detail).toBe('settingsNotifications.pushTroubleshooting.devices.thisDevice');
     });
 
+    it.each(['request-permission', 'reregister', 'test-remote'] as const)('shows the Action refusal for %s', async control => {
+        pushChangesDisabled = true;
+        const Notifications = await import('expo-notifications');
+        vi.mocked(Notifications.getPermissionsAsync).mockResolvedValue({
+            status: control === 'request-permission' ? PermissionStatus.DENIED : PermissionStatus.GRANTED,
+            expires: 'never', granted: control !== 'request-permission', canAskAgain: false,
+        });
+        vi.mocked(Notifications.getExpoPushTokenAsync).mockResolvedValue({
+            type: 'expo', data: 'ExponentPushToken[current]',
+        });
+        answerPushTokens([
+            { id: 't1', token: 'ExponentPushToken[current]', createdAt: 1, updatedAt: 2, clientServerUrl: null },
+        ]);
+        const { PushNotificationTroubleshootingView } = await import('./PushNotificationTroubleshootingView');
+        const screen = await renderSettingsView(<PushNotificationTroubleshootingView />);
+        await waitForHomeGovernance(() => expect(screen.findRow('settings-notifications-push-troubleshooting-device-t1')).toBeTruthy());
+
+        const testId = `settings-notifications-push-troubleshooting-${control}`;
+        await act(async () => {
+            if (control === 'test-remote') await screen.findRow(testId)!.props.action();
+            else screen.pressByTestId(testId);
+        });
+        await waitForHomeGovernance(() => expect(modalAlertMock).toHaveBeenLastCalledWith(
+            expect.any(String), 'actionConfirmations.turnedOffUnnamedMessage',
+        ));
+    });
+
     it.each([false, true])('removes a stale registration only through enabled Action admission (disabled=%s)', async disabled => {
         deleteDisabled = disabled;
         const Notifications = await import('expo-notifications');
@@ -368,7 +401,8 @@ describe('PushNotificationTroubleshootingView', () => {
         } finally { releaseResponse(); }
     });
 
-    it('routes a blocked permission to system settings and alerts when that fails', async () => {
+    it('opens system settings for a blocked permission even when Account push is off', async () => {
+        settingsValue = { notificationsSettingsV1: { v: 1, pushEnabled: false } };
         const Notifications = await import('expo-notifications');
         const { Linking } = await import('react-native');
 
@@ -399,6 +433,8 @@ describe('PushNotificationTroubleshootingView', () => {
             screen.pressByTestId('settings-notifications-push-troubleshooting-request-permission');
         });
 
+        expect(screen.findRowByTitle('settingsNotifications.pushTroubleshooting.status.accountSettingTitle')?.props.detail)
+            .toBe('common.disabled');
         await waitForHomeGovernance(() => expect(modalConfirmMock).toHaveBeenCalledWith(
             'settingsNotifications.pushPriming.blockedTitle',
             'settingsNotifications.pushPriming.blockedBody',

@@ -270,7 +270,23 @@ Object.assign(notificationsNativeBoundary.UIManager, {
 vi.mock('@/utils/platform/desktopHost', async importOriginal => ({
     ...(await importOriginal<typeof import('@/utils/platform/desktopHost')>()),
     isDesktopHost: () => tauriDesktopState.value,
+    desktopHostKind: () => tauriDesktopState.value ? 'tauri' : null,
 }));
+
+vi.mock('@tauri-apps/api/core', async importOriginal => {
+    const actual = await importOriginal<typeof import('@tauri-apps/api/core')>();
+    const nativeValues = new Map<string, string>();
+    return {
+        ...actual,
+        invoke: async (command: string, args: { key: string; value?: string }) => {
+            if (command === 'desktop_secure_storage_read') return nativeValues.get(args.key) ?? null;
+            if (command === 'desktop_secure_storage_write' && args.value !== undefined) nativeValues.set(args.key, args.value);
+            else if (command === 'desktop_secure_storage_remove') nativeValues.delete(args.key);
+            else throw new Error(`Unexpected Tauri command: ${command}`);
+            return null;
+        },
+    };
+});
 
 vi.mock('expo-notifications', async importOriginal => ({
     ...(await importOriginal<Record<string, unknown>>()),
@@ -294,9 +310,10 @@ vi.mock('@/activity/notifications/sounds/notificationSoundLibrary', async import
     return { ...actual, BUNDLED_NOTIFICATION_SOUND_ASSETS: assets };
 });
 
-vi.mock('@/activity/notifications/channels/tauriNotificationPlugin', () => ({
+vi.mock('@tauri-apps/plugin-notification', () => ({
     isPermissionGranted: tauriIsPermissionGrantedMock,
     requestPermission: tauriRequestPermissionMock,
+    sendNotification: vi.fn(),
 }));
 
 // The page renders through the real list rows, segmented controls and switches.

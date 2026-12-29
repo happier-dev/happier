@@ -59,6 +59,18 @@ it('requests desktop permission after automation admission and reports the refre
   } finally { vi.unstubAllGlobals(); }
 });
 
+it('does not send a Tauri permission request from Electron', async () => {
+  vi.stubGlobal('navigator', { userAgent: 'Happier Electron/40.0.0' });
+  vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async () => undefined });
+  desktopPermission.requests = 0;
+  try {
+    expect(await createNotificationConfigurationAction(null)({
+      actionId: 'notifications.desktop.permission.request', input: {}, context: { surface: 'ui' },
+    })).toMatchObject({ ok: false, errorCode: 'desktop_host_required' });
+    expect(desktopPermission.requests).toBe(0);
+  } finally { vi.unstubAllGlobals(); }
+});
+
 it('retains captured Account admission for a policy-admitted native push permission request', async () => {
   expect(await createNotificationConfigurationAction(null)({ actionId: 'notifications.push.permission.request', input: {},
     context: { surface: 'agent', authority: 'account_automation' } }))

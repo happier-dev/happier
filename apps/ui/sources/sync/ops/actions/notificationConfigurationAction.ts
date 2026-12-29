@@ -16,7 +16,6 @@ import { runAccountSettingsMutation } from '@/sync/engine/settings/accountSettin
 import { resolveSettingsSecretsKeySet } from '@/sync/encryption/resolveSettingsSecretsKeySet';
 import { randomUUID } from '@/platform/randomUUID';
 import type { LazyActionAccountContext } from './actionAccountContext';
-import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { sendExpoLocalNotification } from '@/activity/notifications/channels/sendExpoLocalNotification';
 import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
@@ -74,8 +73,8 @@ export function createNotificationConfigurationAction(account: LazyActionAccount
         }
         if (actionId === 'notifications.desktop.permission.read' || actionId === 'notifications.desktop.permission.request') {
             NotificationConfigurationActionInputSchemas[actionId].parse(input);
-            if (!isDesktopHost()) return { ok: false, errorCode: 'desktop_host_required', error: 'desktop_host_required' };
-            const { isPermissionGranted, requestPermission } = await import('@/activity/notifications/channels/tauriNotificationPlugin');
+            const { isPermissionGranted, requestPermission, supportsDesktopNotificationPermission } = await import('@/activity/notifications/channels/tauriNotificationPlugin');
+            if (!supportsDesktopNotificationPermission()) return { ok: false, errorCode: 'desktop_host_required', error: 'desktop_host_required' };
             if (actionId === 'notifications.desktop.permission.request') await requestPermission();
             context.signal?.throwIfAborted();
             return { status: await isPermissionGranted() ? 'granted' : 'notGranted' };
