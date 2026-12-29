@@ -365,14 +365,18 @@ it.each([
     : { body: { runs: [run], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } } });
   const { formatOnceScheduleInstant } = await import('./triggerSchedule');
   const { resolveWorkflowRunProblemPresentation } = await import('../presentation/workflowProblemPresentation');
-  const started = { ...spentOnce, spentOnceRun: { runState: state, startedAt: onceAt } };
+  const trigger = state === 'interrupted'
+    ? spentOnce
+    : { ...spentOnce, spentOnceRun: { runState: state, startedAt: onceAt } };
   const screen = await renderScreen(
-    <WorkflowTriggerRunHistory automationId="once" triggerId={triggerId} nextRunAt={null} trigger={started} />,
+    <WorkflowTriggerRunHistory automationId="once" triggerId={triggerId} nextRunAt={null} trigger={trigger} />,
   );
   await waitForHomeGovernance(() =>
     expect(screen.getTextContent()).toContain(resolveWorkflowRunProblemPresentation(run)!.message),
   );
-  expect(screen.getTextContent()).toContain(t('workflows.triggers.once.ranOn', { time: formatOnceScheduleInstant(onceAt) }));
+  expect(screen.getTextContent()).toContain(state === 'interrupted'
+    ? t('workflows.triggers.once.noMoreOccurrences')
+    : t('workflows.triggers.once.ranOn', { time: formatOnceScheduleInstant(onceAt) }));
 });
 
 it('uses the exact scheduled occurrence when a newer Run belongs to another revision', async () => {

@@ -1221,7 +1221,11 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
             id => id === pluginId ? facts : null);
         const accountId = 'account-a';
         const { scope } = captureActiveServerAccountScopeLifetime()!;
-        const label = LABELLED_TASK_EVENT_SEED_V1.initialFilter?.all[0]?.value;
+        const labelFilter = LABELLED_TASK_EVENT_SEED_V1.initialFilter?.all[0];
+        if (labelFilter?.op !== 'contains' || typeof labelFilter.value !== 'string') {
+            throw new Error('Expected the task event seed to filter for a label');
+        }
+        const label = labelFilter.value;
         const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: TRIAGE_PLUGIN });
         const source = await (async () => {
             try {

@@ -666,7 +666,7 @@ describe('WorkflowStartPicker plugin workflows', () => {
     expect(library().retryLabel).toBe(t('common.retry'));
     const settle = (signal = new AbortController().signal) => Promise.race([
       library().resolve('', signal).then((value) => ({ value }), (error: unknown) => ({ error })),
-      new Promise((resolve) => setTimeout(() => resolve('waiting'), 20)),
+      new Promise<'waiting'>((resolve) => setTimeout(() => resolve('waiting'), 20)),
     ]);
     // While the first page reads, the section waits (its skeletons) rather than settling empty.
     expect(await settle()).toBe('waiting');

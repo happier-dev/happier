@@ -131,7 +131,9 @@ it.each(['plain', 'e2ee'] as const)('copies the saved Project to the receiving P
   });
   expect((await history()).runs.map(run => run.id)).toEqual([runId]);
   const retained = WorkflowRunGetResultV1Schema.parse(await act('workflow.run.get', { runId }));
-  const { directory } = retained.acceptedContext.workspaceTarget.project;
+  const { workspaceTarget } = retained.acceptedContext;
+  if (!workspaceTarget) throw new Error('Expected the Folder Watch Run to retain the copied Project workspace target');
+  const { directory } = workspaceTarget.project;
   expect(directory).not.toBe(source.workspaceDir);
   expect(directory).not.toBe(inbox);
   expect(await readFile(join(directory, 'step-result.txt'), 'utf8')).toBe('current Project bytes');

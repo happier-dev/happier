@@ -33,6 +33,7 @@ import type { WorkflowRunCollectionRow } from '../library/useWorkflowRunCollecti
 import { configureSessionDraftRepository, resetSessionDraftRepositoryForTests, writeNewSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { WorkflowsRunsRoute } from '@/app/(app)/workflows/runs/index';
 import { WorkflowsColumn } from './WorkflowsColumn';
+import type { WorkflowsColumnView } from './WorkflowsPhonePage';
 import { WorkflowEventsFilterProvider } from '../events/workflowEventsFilter';
 import { WorkflowsColumnEventsPage, WorkflowsColumnEventsPanel } from '../events/WorkflowsColumnEvents';
 import { CurrentUiContextCommandsProvider, useCurrentUiContextComposedCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -243,7 +244,7 @@ afterEach(async () => {
 });
 
 /** A view switch reaches its owner after the pressed segment has painted (`useHappierTabSelection`). */
-async function pressView(screen: Awaited<ReturnType<typeof renderScreen>>, view: 'definitions' | 'runs') {
+async function pressView(screen: Awaited<ReturnType<typeof renderScreen>>, view: WorkflowsColumnView) {
     await screen.pressByTestIdAsync(`workflows-column:view:${view}`);
     await flushHookEffects({ frames: 2 });
 }

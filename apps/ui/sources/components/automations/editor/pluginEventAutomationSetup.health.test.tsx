@@ -2611,7 +2611,8 @@ it.each([
         }
         screen = await renderScreen(<TriggerPluginEventRows testID="runs-on-trigger" when={{ kind: 'pluginEvent', value: null }}
             onChange={() => {}} machineId={catalog === 'noMachine' ? null : machineId} serverId={connection.serverId} editing />);
-        const model = () => screen!.findByType(InlinePluginEventEditor).props.model;
+        const model = (): React.ComponentProps<typeof InlinePluginEventEditor>['model'] =>
+            screen!.findByType(InlinePluginEventEditor).props.model;
         if (catalog === 'noMachine') {
             // No Machine means no catalog to read: the editor names the missing choice rather than an unreachable picker.
             expect(model().eventCatalogStatus).toBe('idle');

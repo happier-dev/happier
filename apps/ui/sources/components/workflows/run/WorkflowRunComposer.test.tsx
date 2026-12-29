@@ -871,7 +871,7 @@ describe('workflow composer admission', () => {
             .toContain(t('workflows.start.targetsBackground'));
         await screen.pressByTestIdAsync('workflow-run-inputs-run');
         const [inputs, roleOverrides] = onRun.mock.calls[0]!;
-        const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition, roleOverrides,
+        const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition, roleOverrides: roleOverrides?.slice(),
             roleSelection: { defaultEngine: { agentTargetKey: 'agent:happier.agent.claude/claude' } },
             admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true },
             context: { source: { kind: 'catalog', ref: 'builtin:plan-with-a-panel', version: 1 },
