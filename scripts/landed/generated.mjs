@@ -83,6 +83,9 @@ export const generators = [
 
 const owned = generators.flat().flatMap(({ writes }) => writes);
 
+/** The script that writes this file. */
+export const writerOf = path => generators.flat().find(({ writes }) => writes.some(start => path.startsWith(start)));
+
 /** Whether only a script writes this file. People also edit the package list and the website's texts by hand. */
 export const madeByScript = path => owned.some(start => path.startsWith(start))
   && !/\/package\.json$|^apps\/website\/src\/(?:i18n|data)\//u.test(path);

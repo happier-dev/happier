@@ -1215,7 +1215,8 @@ async function moveCurrent(patches, sha, folder, { needed, site }) {
   return run.code === 0 ? `; ${CURRENT} is at ${run.output.trim().slice(-40, -29)}, made of ${sha.slice(0, 11)}${site.length ? `, with older files of ${site.join(', ')}` : ''}` : `; ${CURRENT} stays: ${(run.output.trim() || run.reason).replace(/\s*\n\s*/gu, ' | ').slice(0, 600)}`;
 }
 
-/** Lands the generated files that nobody changed since they were made. The next revision makes the others again. */
+/** Lands the generated files that nobody changed since they were made. Those of one script import each other, so they land
+ *  together or not at all. The next revision makes the others again. */
 export async function land(patches, sha, folder, really = true, missing = { needed: [], site: [] }) {
   const current = really ? await moveCurrent(patches, sha, folder, missing) : '';
   if (!Object.keys(patches).length) return `the generated files were current at ${sha.slice(0, 11)}${current}`;
@@ -1223,10 +1224,12 @@ export async function land(patches, sha, folder, really = true, missing = { need
   const moved = new Set(lines(git('diff', '--no-renames', '--name-only', sha, NEWEST)));
   const [patch, message] = [join(folder, 'generated.patch'), join(folder, 'generated.message')];
   writeFileSync(message, 'chore(generated): refresh generated files\n\nLane: LANDED-CHECK\n');
-  const own = Object.keys(patches).filter(path => !moved.has(path));
+  const { writerOf } = await import('./generated.mjs');
+  const changed = new Set(Object.keys(patches).filter(path => moved.has(path)).map(path => writerOf(path) ?? path));
+  const own = Object.keys(patches).filter(path => !changed.has(writerOf(path) ?? path));
   writeFileSync(patch, own.map(path => patches[path]).join(''));
   const dropped = Object.keys(patches).length - own.length;
-  const count = `${own.length} generated files made at ${sha.slice(0, 11)}${dropped ? `, without ${dropped} that changed since` : ''}`;
+  const count = `${own.length} generated files made at ${sha.slice(0, 11)}${dropped ? `, without ${dropped} that changed since, or the others of their script` : ''}`;
   if (!own.length || !really) return `${count}: not landed${own.length ? ', the patch is generated.patch beside this file' : ''}${current}`;
   // They were written from everything landed up to that revision, so an older line in them may go.
   const merged = own.map(path => `--merged ${quote(`${path}@${sha}`)}`).join(' ');

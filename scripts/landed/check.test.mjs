@@ -495,7 +495,7 @@ test('lands generated files unless somebody changed them since, and points the r
   await land({ 'a.json': 'broken' }, sha, home);
   await land(patches, sha, home, false);
   assert.deepEqual(current(), [first, first], 'the same files again, a patch that does not apply, and a trial leave it');
-  assert.match(await land(patches, sha, home), /^2 generated files made at \w+, without 1 that changed since: landed/u);
+  assert.match(await land(patches, sha, home), /^2 generated files made at \w+, without 1 that changed since, or the others of their script: landed/u);
   assert.deepEqual(['a.json', 'b.json', 'c.json'].map(path => git('show', `origin/v0.3:${path}`)), ['kept\nmade\n', 'by hand\n', 'made\n']);
   assert.match(readFileSync(join(home, 'generated.message'), 'utf8'), /Lane: LANDED-CHECK/u);
   const landed = at('origin/v0.3');
@@ -507,6 +507,24 @@ test('lands generated files unless somebody changed them since, and points the r
   assert.match(await land({}, landed, home, true, { needed: ['plugins.ts'], site: [] }), /generated-current stays: not every generator ran/u);
   assert.match(await land({}, landed, home, true, { needed: [], site: ['route-meta.mjs'] }), /generated-current is at \w+, made of \w+, with older files of route-meta\.mjs$/u);
   assert.equal(at(`${current()[0]}^1`), landed, 'a website text holds up no package');
+});
+
+test('files of one script land together or not at all', async t => {
+  const { home, repo, git, write, push } = landingRepository(t);
+  const folder = 'apps/ui/sources/components/terminal/xterm/webview';
+  const [assets, helpers] = ['Assets', 'Helpers'].map(part => `${folder}/xtermWebView${part}.generated.ts`);
+  mkdirSync(join(repo, folder), { recursive: true });
+  for (const name of [assets, helpers, 'other.json']) write(name, 'old\n');
+  push('feat: start');
+  const sha = git('rev-parse', 'HEAD').trim();
+  for (const name of [assets, helpers, 'other.json']) write(name, 'made\n');
+  const patches = Object.fromEntries([assets, helpers, 'other.json'].map(path => [path, git('diff', '--binary', '--', path)]));
+  for (const name of [helpers, 'other.json']) write(name, 'old\n');
+  write(assets, 'landed since\n');
+  push('fix: change one of the two');
+  const { land } = await import(pathToFileURL(join(repo, 'scripts/landed/check.mjs')).href);
+  await land(patches, sha, home);
+  assert.deepEqual([assets, helpers, 'other.json'].map(path => git('show', `origin/v0.3:${path}`)), ['landed since\n', 'old\n', 'made\n']);
 });
 
 test('keeps the failed generated landing visible at the same revision', async t => {
