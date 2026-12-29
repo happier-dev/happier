@@ -196,6 +196,7 @@ import type { AccountChangesCheckpoint } from '../../api/client/accountChangesCh
 import { readCommittedLaunchOwnerProof } from '@/agent/runtime/sessionAttachPayload';
 import { retainCommittedTrackedSessionRpcContext } from '../sessionEncryption/withTrackedSessionRpc';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { resolveReplacedMachineAttachIdentityPolicy } from '@/session/machineControlLocality';
 import { createAccountScopedProviderModelProjectionReader } from '@/providers/modelManagement/remoteProjection';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { readLaunchValuesPresetIdV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
@@ -1274,6 +1275,14 @@ export async function executeSpawnSessionRequest(
                 if (!seeded.ok) {
                     return await refuseSpawn(projectWorkspaceSpawnFailure(seeded.errorCode, 'workspace_seed_source_missing'));
                 }
+            }
+            if (reopeningSession && !options.attachMetadataIdentityPolicy) {
+                const recorded = sessionAttachPayload?.snapshot;
+                const attachMetadataIdentityPolicy = await resolveReplacedMachineAttachIdentityPolicy({
+                    recordedMachineId: recorded?.ownerMetadata?.workspace?.machineId ?? recorded?.metadata?.machineId,
+                    currentMachineId: params.machineId, credentials: params.credentials,
+                });
+                if (attachMetadataIdentityPolicy) options = { ...options, attachMetadataIdentityPolicy };
             }
             // The Provider looks up the Agent executable from the prepared directory.
             // On a refused first start, an unbound managed folder is rolled back.

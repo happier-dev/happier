@@ -2530,7 +2530,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     }
   });
 
-  it.each(['started', 'child-failed', 'stale-caller-resume', 'retained-requester-resume', 'retained-requester-automatic-resume',
+  it.each(['started', 'replaced-machine-resume', 'unrelated-machine-resume', 'child-failed', 'stale-caller-resume', 'retained-requester-resume', 'retained-requester-automatic-resume',
     'retained-requester-automatic-home-replaced-during-read-resume', 'retained-requester-automatic-home-replaced-in-hook-resume',
     'retained-requester-withdrawn-resume', 'retained-requester-foreign-home-resume', 'retained-requester-incomplete-resume',
     'retained-requester-same-bearer-unavailable-resume',
@@ -2652,6 +2652,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     let physicalLaunches = 0;
     let beforePhysicalLaunchCalls = 0;
     let receivedResumeAuthorization: unknown;
+    let attachIdentityPolicy: string | undefined;
     const stopWriteStarted = createDeferred();
     const releaseStopWrite = createDeferred();
     let localStop: Promise<Response> | undefined;
@@ -2681,7 +2682,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const rebuildFolderCase = outcome === 'rebuilt-private-folder-resume' || outcome === 'rebuilt-chosen-folder-resume'
       || outcome === 'wrong-installation-private-folder-resume' || outcome === 'same-machine-private-folder-resume';
     const hasReplacement = rebuildFolderCase && outcome !== 'same-machine-private-folder-resume';
-    const owningMachineId = hasReplacement ? 'retired-machine'
+    const recordedElsewhere = outcome === 'replaced-machine-resume' || outcome === 'unrelated-machine-resume';
+    const owningMachineId = hasReplacement || recordedElsewhere ? 'retired-machine'
       : outcome === 'foreign-machine-stop' ? 'another-machine' : 'df38-machine';
     const resumeDirectory = outcome === 'missing-folder-resume' || rebuildFolderCase ? join(storage.home, 'session-folder') : storage.home;
     const replacementContinuation = hasReplacement ? {
@@ -2817,6 +2819,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
           runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} } }),
       } });
       if (path === '/v1/auth/ping') return homeResponse({ ok: true });
+      if (recordedElsewhere && path === '/v1/machines') return homeResponse([{ id: 'df38-machine' },
+        { id: 'retired-machine', ...(outcome === 'replaced-machine-resume' ? { replacedByMachineId: 'df38-machine' } : {}) }]);
       if ((retainedRequesterResume || memberManager) && path.startsWith('/v1/access-keys/')) return homeResponse({ accessKey: 'retained-machine-control' });
       if (path === '/v1/artifacts') return homeResponse([]);
       if (path === `/v2/sessions/${sessionId}`) {
@@ -3212,6 +3216,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
           }
           storage.runnerSpawn = (_args, environment) => {
             physicalLaunches += 1;
+            attachIdentityPolicy = environment.HAPPIER_SESSION_ATTACH_METADATA_IDENTITY_POLICY;
             if (outcome === 'child-failed' || outcome === 'manager-launch-failed-resume') throw new Error('Physical child creation failed');
             // Only the OS child is synthetic. The real daemon route consumes
             // the production bootstrap and publishes canonical runner custody.
@@ -3499,6 +3504,11 @@ describe('Custom ACP fresh daemon launch composition', () => {
       }
       const result = await resuming;
       await report;
+      if (outcome === 'started' || recordedElsewhere) {
+        expect(physicalLaunches, JSON.stringify(result)).toBe(1);
+        // The runner records this Machine as the Session's own only where it took the recorded one's place.
+        expect(attachIdentityPolicy).toBe(outcome === 'replaced-machine-resume' ? 'replace_with_runtime_identity' : undefined);
+      }
       if (automaticRetainedResume && !lateHomeReplacement) {
         expect(automaticDaemonSessionReadRefusals, 'Automatic persisted-state reads must retain the private requester').toBe(0);
         expect(automaticPrivateSessionReads).toBeGreaterThan(0);

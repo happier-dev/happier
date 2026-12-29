@@ -7,7 +7,8 @@ import { afterAll, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 import { PENDING_INPUT_PROTOCOL_VERSION_V5 } from '@happier-dev/protocol/clientCompatibility/primitives';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { computeSessionKeyDigestV1, sealSessionOwnerMetadataEnvelopeV1, type SessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { resolveSessionAutoResumeAdmissionV1, writeSessionExplicitStopV1ToMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { readSessionTitleInMetadata } from '@happier-dev/protocol/sessions/metadata/sessionTitle';
@@ -778,9 +779,11 @@ it.each([
     { mode: 'e2ee', opened: 'after', succeeds: true, sendAgain: false },
     { mode: 'plain', opened: 'after', succeeds: true, sendAgain: false, resumeWaiting: true },
     { mode: 'e2ee', opened: 'after', succeeds: true, sendAgain: false, resumeWaiting: true },
-] as const)('hands the first App Send to the replacement or Continue with history ($mode, opened $opened Rebuild, succeeds $succeeds, Send again $sendAgain, Resume waiting $resumeWaiting)', async scenario => {
+    { mode: 'e2ee', opened: 'after', succeeds: true, sendAgain: false, resumeFirst: true },
+] as const)('hands the first App Send to the replacement or Continue with history ($mode, opened $opened Rebuild, succeeds $succeeds, Send again $sendAgain, Resume waiting $resumeWaiting, Resume first $resumeFirst)', async scenario => {
     const { mode, opened, succeeds, sendAgain } = scenario;
     const resumeWaiting = 'resumeWaiting' in scenario;
+    const resumeFirst = 'resumeFirst' in scenario;
     const { submitAppSessionComposerMessage } = await import('@/components/sessions/transcript/source/appSessionTranscriptActions');
     const { createSyncBackedSubmitPort } = await import('@/sync/domains/session/input/syncBackedSubmitPort');
     const { captureLazyActionAccountContext } = await import('./actionAccountContext');
@@ -806,6 +809,7 @@ it.each([
     const { featuresRoutes } = await import('../../../../../server/sources/app/api/routes/features/featuresRoutes');
     const { registerAutomationActionIndexRoutes } = await import('../../../../../server/sources/app/api/routes/automations/registerAutomationActionIndexRoutes');
     const { registerAccountSettingsRoutes } = await import('../../../../../server/sources/app/api/routes/account/registerAccountSettingsRoutes');
+    const { registerAccountProfileRoute } = await import('../../../../../server/sources/app/api/routes/account/registerAccountProfileRoute');
     const { registerExternalActionRoutes } = await import('../../../../../server/sources/app/api/routes/actions/registerExternalActionRoutes');
     const { createExternalActionDaemonDispatcher } = await import('../../../../../server/sources/app/api/socket/externalActionDispatcher');
 
@@ -815,13 +819,21 @@ it.each([
     onTestFinished(() => plugin.dispose());
     const secret = randomBytes(32);
     const encryption = mode === 'e2ee' ? await Encryption.create(secret) : null;
-    const cliEncryption = encryption ? { type: 'legacy' as const, secret } : null;
+    // A computer set up today holds the Account's content keys instead of its recovery secret.
+    const cliEncryption = !encryption ? null : resumeFirst
+        ? { type: 'dataKey' as const, publicKey: encryption.contentDataKey, machineKey: deriveAccountMachineKeyFromRecoverySecret(secret),
+            contentRoot: deriveAccountContentRootV2(secret) }
+        : { type: 'legacy' as const, secret };
     const account = await db.account.create({ data: { encryptionMode: mode,
         ...(encryption ? createSignedAccountContentBinding(encryption.contentDataKey, tweetnacl.sign.keyPair.fromSeed(secret)) : {}) } });
     const token = await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
     const machineMetadata = { host: 'rebuild', platform: 'linux', happyCliVersion: 'test', homeDir: tmpdir(), happyHomeDir: tmpdir() };
-    const createMachine = (active: boolean, installationKey = tweetnacl.sign.keyPair()) => db.machine.create({ data: {
-        id: randomUUID(), accountId: account.id, active, lastActiveAt: new Date(), installationId: randomUUID(),
+    const { installationRecipientAnswerFixture } = await import('../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit');
+    const createMachine = (active: boolean, installationKey = tweetnacl.sign.keyPair(),
+        installationId = randomUUID(), recipient?: ReturnType<typeof installationRecipientAnswerFixture>) => db.machine.create({ data: {
+        id: randomUUID(), accountId: account.id, active, lastActiveAt: new Date(), installationId,
+        ...(recipient ? { installationXWingPublicKey: Buffer.from(recipient.installationXWingPublicKey, 'base64url'),
+            installationXWingKeySignature: Buffer.from(recipient.installationXWingKeySignature!, 'base64url') } : {}),
         installationPublicKey: installationKey.publicKey, operationProtocolCapabilitiesRevision: 1,
         operationProtocolCapabilities: {
             externalActionExecutionAuthorization: { protocolVersions: [1] },
@@ -832,10 +844,12 @@ it.each([
     } });
     const former = await createMachine(false);
     const successorKey = tweetnacl.sign.keyPair();
-    const successor = await createMachine(!resumeWaiting, successorKey);
+    const successorInstallationId = randomUUID();
+    const successorRecipient = resumeFirst ? installationRecipientAnswerFixture(successorKey, successorInstallationId) : undefined;
+    const successor = await createMachine(!resumeWaiting, successorKey, successorInstallationId, successorRecipient);
     const controller = await createMachine(true);
     const provider = { pluginId: 'fixture.compute', localId: 'vm' };
-    const managed = await db.managedMachine.create({ data: {
+    const managed = resumeFirst ? null : await db.managedMachine.create({ data: {
         homeId, custodianAccountId: account.id, enrolledMachineId: former.id,
         controllerMachineId: controller.id, controllerInstallationId: controller.installationId,
         admittedActionRequestId: randomUUID(), admittedInput: {}, allocation: 'bound', creationState: 'active',
@@ -847,11 +861,12 @@ it.each([
     const directory = await mkdtemp(join(tmpdir(), 'rebuild-private-'));
     onTestFinished(() => rm(directory, { recursive: true, force: true }));
     const sessionId = randomUUID();
+    const ownSessionKey = resumeFirst ? randomBytes(32) : undefined;
     const stored = buildSessionMetadataEnvelopeCreateFields({
         credentials: { token, encryption: cliEncryption },
         writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
         accountEncryptionMode: mode, preparedFinalSessionId: sessionId,
-        ...(mode === 'e2ee' ? { storedContentMode: mode, encryptionKey: secret, encryptionVariant: 'legacy' } : { storedContentMode: mode }),
+        ...(mode === 'e2ee' ? { storedContentMode: mode, encryptionKey: ownSessionKey ?? secret, encryptionVariant: ownSessionKey ? 'dataKey' : 'legacy' } : { storedContentMode: mode }),
         metadata: createTestMetadata({ machineId: former.id, path: directory, flavor: 'pi', piSessionId: randomUUID(),
             runtimeDescriptorV1: { v: 1, agentId: 'pi', agent: {} } }),
         agentState: null,
@@ -871,6 +886,7 @@ it.each([
     machinesRoutes(app);
     registerAccountEncryptionRoutes(app);
     registerAccountSettingsRoutes(app);
+    if (resumeFirst) registerAccountProfileRoute(app);
     registerAutomationActionIndexRoutes(app);
     registerAuthPingRoute(app);
     featuresRoutes(app);
@@ -878,6 +894,8 @@ it.each([
     baseFeatures.capabilities.session.pendingInput = { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V5 };
     const featurePayload = {
         ...baseFeatures, capabilities: { ...baseFeatures.capabilities, serverIdentity: { serverIdentityId: homeId } },
+        ...(resumeFirst ? { features: { ...baseFeatures.features,
+            sharing: { ...baseFeatures.features.sharing, session: { ...baseFeatures.features.sharing.session, enabled: true } } } } : {}),
     };
     const closeSocket = startSocket(app);
     const io = new Server();
@@ -901,12 +919,25 @@ it.each([
     onTestFinished(async () => { await closeSocket(); await app.close(); });
     const created = await app.inject({ method: 'POST', url: '/v1/sessions',
         headers: { authorization: `Bearer ${token}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() },
-        payload: { ...stored, preparedFinalSessionId: sessionId, tag: randomUUID(), encryptionMode: mode },
+        payload: { ...stored, preparedFinalSessionId: sessionId, tag: randomUUID(), encryptionMode: mode,
+            ...(ownSessionKey ? { dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({
+                purpose: 'session', suite: 'legacy', dataKey: ownSessionKey, recipientPublicKey: encryption!.contentDataKey, randomBytes,
+            })).toString('base64') } : {}) },
     });
     expect(created.statusCode, created.body).toBe(200);
-    await db.session.update({ where: { id: sessionId }, data: { active: false, runtimeMachineTarget: {
-        homeId, accountId: account.id, sessionId, machineId: former.id, installationId: former.installationId!,
-    } } });
+    if (resumeFirst) {
+        const { createSessionPublisherPresence } = await import('../../../../../server/sources/app/presence/sessionPublisherPresence');
+        const publisher = createSessionPublisherPresence();
+        const socket = {};
+        await db.accessKey.create({ data: { accountId: account.id, sessionId, machineId: former.id, data: 'test-key' } });
+        expect(await publisher.registerPublisher({ socket, binding: { accountId: account.id, sessionId, machineId: former.id },
+            completeActivitySnapshot: { state: 'idle', activeCount: 0 } })).toMatchObject({ status: 'registered' });
+        await publisher.closePublisher({ socket });
+    } else {
+        await db.session.update({ where: { id: sessionId }, data: { active: false, runtimeMachineTarget: {
+            homeId, accountId: account.id, sessionId, machineId: former.id, installationId: former.installationId!,
+        } } });
+    }
     const homes = await serveActionHomes({ homes: [{ key: 'home', serverUrl: origin, serverIdentityId: homeId, accountId: account.id,
         accountMode: mode, currentAccount: true, settings: { sessionInactiveResumePolicy: 'online_only' },
         credentials: { token, ...(encryption ? { secret: secret.toString('base64url') } : {}) },
@@ -923,6 +954,8 @@ it.each([
     const historyCode = 'AGENT_RESUME_PROVIDER_STATE_MISSING';
     const localId = randomUUID();
     const text = 'Continue on the replacement';
+    const resumeRequestId = resumeFirst ? randomUUID() : localId;
+    let deliverPending: (() => Promise<void>) | undefined;
     const deliverToAgent = vi.fn<(input: { localId: string | null | undefined; text: string }) => void>();
     const { registerMachineSpawnSessionNonceRpcHandlers } = await import('../../../../../cli/src/api/machine/rpcHandlers.spawnSessionNonce');
     let readyNonce: string | undefined;
@@ -969,19 +1002,31 @@ it.each([
                 createSessionSocketTransport: binding => createSessionScopedSocketConnection({ ...binding, token: daemonToken, serverUrl: origin }),
             },
         });
-        try {
-            expect(await client.claimCurrentSessionPublisherAuthorityForStartup()).toMatchObject({ status: 'claimed' });
-            expect(await db.session.findUnique({ where: { id: sessionId }, select: { runtimeMachineTarget: true } }))
-                .toMatchObject({ runtimeMachineTarget: { machineId: successor.id, installationId: successor.installationId } });
-            await client.activateDurableMutationDelivery();
-            client.onUserMessage(input => { deliverToAgent({ localId: input.localId, text: input.content.text }); });
+        onTestFinished(() => client.close());
+        expect(await client.claimCurrentSessionPublisherAuthorityForStartup()).toMatchObject({ status: 'claimed' });
+        expect(await db.session.findUnique({ where: { id: sessionId }, select: { runtimeMachineTarget: true } }))
+            .toMatchObject({ runtimeMachineTarget: { machineId: successor.id, installationId: successor.installationId } });
+        if (resumeFirst) {
+            // The daemon decides how its runner records the computer; the runner's attach writes it.
+            const { resolveReplacedMachineAttachIdentityPolicy } = await import('../../../../../cli/src/session/machineControlLocality');
+            const { applyStartupMetadataUpdateToSession } = await import('../../../../../cli/src/agent/runtime/startupMetadataUpdate');
+            await applyStartupMetadataUpdateToSession({ session: client, mode: 'attach',
+                next: createTestMetadata({ machineId: successor.id, path: directory, flavor: 'pi' }), permissionModeOverride: null,
+                attachMetadataIdentityPolicy: await resolveReplacedMachineAttachIdentityPolicy({ recordedMachineId: attach.metadata.machineId,
+                    currentMachineId: successor.id, credentials }) });
+        }
+        await client.activateDurableMutationDelivery();
+        client.onUserMessage(input => { deliverToAgent({ localId: input.localId, text: input.content.text }); });
+        deliverPending = async () => {
             const claim = () => client.materializeNextPendingMessageSafely({ deliveryTiming: 'after_foreground_ready' });
             expect(await claim()).toMatchObject({ type: 'materialized', localId });
             expect(deliverToAgent).toHaveBeenCalledExactlyOnceWith({ localId, text });
             await client.observeProviderInputSettlement({ kind: 'accepted', localId, userMessageSeq: null });
             expect(client.getCommittedUserMessageSeq(localId)).toBeGreaterThan(0);
             expect(await claim()).toEqual({ type: 'no_pending' });
-        } finally {
+        };
+        if (!resumeFirst) {
+            await deliverPending();
             await client.close();
         }
     }
@@ -989,12 +1034,13 @@ it.each([
     const spawn = vi.fn(async (method: string, request: unknown) => {
         if (method === RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE) return handlers.get(method)!(request);
         expect(request).toMatchObject({ type: 'resume-session', sessionId, directory,
-            spawnNonce: expect.any(String), executionAuthorization: { requestId: localId } });
+            spawnNonce: expect.any(String), executionAuthorization: { requestId: resumeRequestId } });
         expect([RPC_METHODS.SPAWN_HAPPY_SESSION, RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE]).toContain(method);
         const pending = await db.sessionPendingMessage.findUnique({
             where: { sessionId_localId: { sessionId, localId } },
         });
-        expect(pending).toMatchObject({ status: 'queued', localId });
+        if (resumeFirst) expect(pending).toBeNull();
+        else expect(pending).toMatchObject({ status: 'queued', localId });
         if (succeeds) {
             // The child process boundary uses the same attach and Home publisher transports as a runner.
             const spawnNonce = (request as { spawnNonce: string }).spawnNonce;
@@ -1013,6 +1059,65 @@ it.each([
     };
     const installed = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(installation);
     onTestFinished(() => installed.mockRestore());
+    if (successorRecipient) {
+        const { readMachineSecretGrantTestSeedForIdentity } = await import('../../../../../cli/src/deployments/secrets/machineSecretGrant.testkit');
+        const seed = vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed')
+            .mockImplementation(readMachineSecretGrantTestSeedForIdentity);
+        onTestFinished(() => seed.mockRestore());
+    }
+
+    const { io: connectSocket } = await import('socket.io-client');
+    const { signMachineInstallationProof } = await import('@happier-dev/protocol/machines/identity/installationIdentity');
+    const { currentAccountStoredContentCompatibilitySocketAuth } = await import('../../../../../server/sources/app/api/testkit/accountStoredContentCompatibility');
+    const { enqueueSessionPendingByMachineOnSocket } = await import('../../../../../cli/src/api/machine/enqueueSessionPendingByMachine');
+    type MachinePendingEnqueueRequest = import('../../../../../cli/src/api/machine/enqueueSessionPendingByMachine').MachinePendingEnqueueRequest;
+    type MachinePendingEnqueueOptions = import('../../../../../cli/src/api/machine/enqueueSessionPendingByMachine').MachinePendingEnqueueOptions;
+    type MachineSocket = Parameters<typeof enqueueSessionPendingByMachineOnSocket>[0]['socket'];
+    const { createMachineTerminalTokenForTests } = await import('../../../../../server/sources/testkit/machineTerminal.testkit');
+    const socket = resumeFirst ? connectSocket(origin, { path: '/v1/updates', transports: ['websocket'], autoConnect: false,
+        reconnection: false, auth: { token: await createMachineTerminalTokenForTests({ accountId: account.id, machineId: successor.id }),
+            clientType: 'machine-scoped', machineId: successor.id, installationId,
+            installationPublicKey: installation.publicKey,
+            installationProof: signMachineInstallationProof({ payload: { version: 1, machineId: successor.id,
+                installationId, accountId: account.id }, privateKey: successorKey.secretKey }),
+            ...currentAccountStoredContentCompatibilitySocketAuth } }) : null;
+    if (socket) {
+        const { RpcHandlerManager } = await import('../../../../../cli/src/api/rpc/RpcHandlerManager');
+        const { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent } = await import('../../../../../cli/src/api/machine/machineRpcAuthorization');
+        const { SOCKET_RPC_EVENTS } = await import('@happier-dev/protocol/socketRpc');
+        const rpc = new RpcHandlerManager({
+            scopePrefix: successor.id, localMachineId: successor.id, encryptionKey: secret, encryptionVariant: 'legacy',
+            authorizeRequest: (request, source) => authorizeMachineRpcRequest(request, {
+                machineId: successor.id, resolveHomeServerIdentityId: async () => homeId, resolveInstallationId: () => installationId,
+                resolveCustodianAccountId: async () => account.id,
+                verifyMachineAdmission: input => verifyMachineRpcAdmissionCurrent({ ...input, privateKey: successorKey.secretKey,
+                    daemonToken, serverHttpBaseUrl: origin }),
+            }, source),
+        });
+        // At the process boundary, launch the fixture runner and report the existing Session.
+        rpc.registerHandler(RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE, async request => {
+            expect(request).toMatchObject({ type: 'resume-session', sessionId, directory,
+                executionAuthorization: { requestId: resumeRequestId } });
+            expect(await db.sessionPendingMessage.count({ where: { sessionId } })).toBe(0);
+            await runWithServerHttpBaseUrl(origin, runReadyReplacement);
+            return { type: 'success', sessionId };
+        });
+        const typedSocket = socket as NonNullable<MachineSocket>;
+        typedSocket.on(SOCKET_RPC_EVENTS.REQUEST, (request, acknowledge) => {
+            void rpc.handleRequest(request, undefined, 'authenticated_home_socket').then(acknowledge);
+        });
+        socket.on('connect', () => rpc.onSocketConnect(socket));
+        socket.on('disconnect', () => rpc.onSocketDisconnect());
+        onTestFinished(() => { socket.disconnect(); });
+        await new Promise<void>((resolve, reject) => {
+            socket.once('connect', resolve);
+            socket.once('connect_error', reject);
+            socket.connect();
+        });
+        expect(await rpc.waitForRegisteredHandlers([RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE], { timeoutMs: 10_000 }))
+            .toEqual({ status: 'ready' });
+    }
+    const machineAdmissions: Array<{ targetMachineId: string; authorizationMachineId: string | undefined; result: unknown }> = [];
 
     function unmounted<T>(name: string): T {
         const unavailable = () => { throw new Error(`Unexpected daemon capability: ${name}`); };
@@ -1027,6 +1132,14 @@ it.each([
                 getMachineEncryptionMode: () => mode,
                 createFilesystemActionExecutor: () => undefined,
                 invokeLocalMachineAction: spawn,
+                enqueueSessionPendingByMachine: async (request: MachinePendingEnqueueRequest, options?: MachinePendingEnqueueOptions) => {
+                    const result = await enqueueSessionPendingByMachineOnSocket({
+                        socket: socket as MachineSocket, machineId: successor.id, readInstallation: () => installation, request, options,
+                    });
+                    machineAdmissions.push({ targetMachineId: request.targetMachineId,
+                        authorizationMachineId: options?.callerInputAuthorization?.binding.machineId, result });
+                    return result;
+                },
                 createWorkspaceFileReplaceActionExecutor: () => undefined,
                 createWorkspaceFileReplacePreviewActionExecutor: () => undefined,
                 createWorkspaceFileExecActionExecutor: () => undefined,
@@ -1076,6 +1189,7 @@ it.each([
             machineId: successor.id, serverId, serverHttpBaseUrl: origin, ownCredentials: credentials,
             resolveAuthenticatedOwnAccountId: async () => account.id,
             resolveCurrentMachineExecutionOriginContext,
+            targetResolution: { resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated', features: featurePayload }) },
             createExecutor: admitted => executor(admitted.credentials, undefined, undefined, undefined, undefined, undefined, admitted),
         }),
         verifyExecutionAuthorization: args => verifyExternalActionExecutionAuthorizationCurrent({ ...args,
@@ -1087,14 +1201,15 @@ it.each([
         authority => readMachineControlTargetForSessionAuthority({ authority, sessionId }));
     const publish = (replaced: boolean, replacementOnline = !resumeWaiting) => publishMachineInventoryForTest({ serverId, accountId: account.id }, [
         createMachineFixture({ id: former.id, active: false, ...(replaced ? { replacedByMachineId: successor.id } : {}) }),
-        createMachineFixture({ id: successor.id, active: replacementOnline, activeAt: replacementOnline ? Date.now() : 0 }),
+        createMachineFixture({ id: successor.id, active: replacementOnline, activeAt: replacementOnline ? Date.now() : 0,
+            ...(successorRecipient ? { storageMode: 'e2ee', metadata: { ...machineMetadata, installationPublicKey: installation.publicKey } } : {}) }),
     ]);
     await publish(false);
     const before = opened === 'before' ? (await load()).session : undefined;
     if (before) expect(before.replacementContinuation).toBeUndefined();
     await inTx(tx => applyMachineReplacement({ tx, accountId: account.id, oldMachineId: former.id,
         replacementMachineId: successor.id, reason: 'manual_repair', source: 'manual', actorUserId: account.id }));
-    await db.managedMachine.update({ where: { id: managed.id }, data: { enrolledMachineId: successor.id } });
+    if (managed) await db.managedMachine.update({ where: { id: managed.id }, data: { enrolledMachineId: successor.id } });
     await publish(true);
     const current = (await load()).session;
     expect(current.replacementContinuation).toMatchObject({ status: 'resume', machineId: successor.id, installationId: successor.installationId });
@@ -1108,11 +1223,33 @@ it.each([
     const { takeOutWaitingMessages } = await import('@/components/sessions/new/sourceContext/takeOutWaitingMessages');
     const sent = { lifetime: scope.accountLifetime, sessionId, localId };
     showSentMessage(sent, { text });
-    const submit = () => submitAppSessionComposerMessage(createSyncBackedSubmitPort(), {
-        sessionId, session, serverId, accountLifetime: scope.accountLifetime, text, localId,
+    const submit = (visibleSession = session) => submitAppSessionComposerMessage(createSyncBackedSubmitPort(), {
+        sessionId, session: visibleSession, serverId, accountLifetime: scope.accountLifetime, text, localId,
         configuredMode: 'server_pending', sessionInactiveResumePolicy: 'online_only', callerSurface: 'session_composer',
         resumeCapabilityOptions: { accountSettings: storage.getState().settings },
     });
+    const resume = async () => {
+        const { createFrontDoorActionExecute } = await import('./frontDoorRuntimeActionExecutor');
+        return createFrontDoorActionExecute()('session.open', { sessionId, serverId, intent: 'resume' }, {
+            serverId, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId: resumeRequestId,
+        });
+    };
+    if (resumeFirst) {
+        const resumed = await resume();
+        expect(resumed, JSON.stringify(resumed)).toMatchObject({ ok: true, result: { status: 'opened', sessionId } });
+        const ready = (await load()).session;
+        expect(ready.active).toBe(true);
+        storage.getState().applySessions([{ ...ready, serverId }]);
+        const sentAfterResume = await submit({ ...ready, serverId });
+        const diagnostic = JSON.stringify({ former: former.id, successor: successor.id, machineAdmissions, forwards, sentAfterResume });
+        expect(sentAfterResume, diagnostic).toMatchObject({ type: 'success', persistence: 'pending', localId });
+        expect(machineAdmissions, diagnostic).toMatchObject([{ targetMachineId: successor.id, authorizationMachineId: successor.id }]);
+        expect(forwards).toEqual([successor.id]);
+        if (!deliverPending) throw new Error('The resumed runner never opened its input receiver');
+        await deliverPending();
+        expect(await db.sessionMessage.count({ where: { sessionId, localId } })).toBe(1);
+        return;
+    }
     const resumeFromPending = async () => {
         expect(await submit()).toMatchObject({ persistence: 'pending', localId });
         expect(forwards).toEqual([]);
@@ -1122,10 +1259,7 @@ it.each([
         expect(storage.getState().sessionPending[sessionId]?.messages).toMatchObject([{ localId, source: 'server_pending' }]);
         await db.machine.update({ where: { id: successor.id }, data: { active: true, lastActiveAt: new Date() } });
         await publish(true, true);
-        const { createFrontDoorActionExecute } = await import('./frontDoorRuntimeActionExecutor');
-        return createFrontDoorActionExecute()('session.open', { sessionId, serverId, intent: 'resume' }, {
-            serverId, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId: localId,
-        });
+        return resume();
     };
     expect(await db.sessionPendingMessage.count({ where: { sessionId } })).toBe(0);
     const result = resumeWaiting ? await resumeFromPending() : await submit();

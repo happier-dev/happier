@@ -8,6 +8,7 @@ import { isSameMachineLocality } from '@happier-dev/protocol/machines/identity/m
 import { resolveCanonicalMachineId } from '@happier-dev/protocol/machines/identity/canonicalMachineId';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { readSessionCreationCorrespondence, requiresManagedSessionWorkspace } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import type { SessionAttachMetadataIdentityPolicy } from '@happier-dev/protocol/sessions/attach/metadataIdentityPolicy';
 import { readSessionFilesMachineId, resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
 
 import { fetchAccountMachineReplacements } from '@/api/machine/fetchAccountMachineReplacements';
@@ -112,6 +113,21 @@ export async function resolveMachineControlLocalityProof(
   const canonicalCurrentMachineId = resolveCanonicalMachineId(currentMachineId, machines)?.machineId
     ?? currentMachineId;
   return canonicalSessionMachineId === canonicalCurrentMachineId ? 'canonical_replacement' : null;
+}
+
+/**
+ * A Session that starts again on the Machine that replaced its recorded one runs here from then on,
+ * so its runner records this Machine. Left as it was, the record names the retired Machine, and Home
+ * refuses the next input: this Machine may only admit input for itself.
+ */
+export async function resolveReplacedMachineAttachIdentityPolicy(input: Readonly<{
+  recordedMachineId: unknown;
+  currentMachineId: string;
+  credentials: Readonly<{ token: string }>;
+}>): Promise<SessionAttachMetadataIdentityPolicy | undefined> {
+  return await resolveMachineControlLocalityProof({ sessionMachineId: input.recordedMachineId,
+    currentMachineId: input.currentMachineId, credentials: input.credentials }) === 'canonical_replacement'
+    ? 'replace_with_runtime_identity' : undefined;
 }
 
 /** Resolves a session workspace root for an operation executed by this daemon. */
