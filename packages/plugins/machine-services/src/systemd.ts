@@ -70,12 +70,12 @@ function propertiesObservation(properties: ReadonlyMap<string, string>, unit: st
 
 /** systemctl separates requested units with a blank line and identifies each property set by Id. */
 async function inspectUnits(scope: Scope, units: readonly string[], options?: PluginCancellationOptions, context?: PluginInvocationContext, allLoaded = false) {
-    const observations = new Map<string, { observation: ManagedServiceNativeObservationV1; mainPid?: number }>();
+    const observations = new Map<string, { observation: ManagedServiceNativeObservationV1; listenerEvidence?: ListenerDiscoveryEvidence }>();
     if (!units.length || process.platform !== 'linux') return observations;
     // systemctl expands the discovery glob itself. A Machine census never becomes an argv-sized list.
     const propertiesRequested = 'Id,LoadState,ActiveState,SubState,MemoryCurrent,ExecMainStartTimestamp,ActiveEnterTimestamp';
     const result = await command(scope, ['show', '--no-pager',
-        `--property=${allLoaded && shouldCorrelateListeners(context) ? propertiesRequested + ',MainPID' : propertiesRequested}`,
+        `--property=${allLoaded && shouldCorrelateListeners(context) ? propertiesRequested + ',MainPID,ControlGroup' : propertiesRequested}`,
         '--', ...(allLoaded ? ['*.service'] : units)], options, context);
     if (!result.complete) return observations;
     const selected = new Set(units);
@@ -88,8 +88,11 @@ async function inspectUnits(scope: Scope, units: readonly string[], options?: Pl
         if (unit && selected.has(unit)) {
             const observation = propertiesObservation(properties, unit);
             const mainPid = Number(properties.get('MainPID'));
+            const processId = Number.isSafeInteger(mainPid) && mainPid > 0 ? mainPid : undefined;
+            const group = properties.get('ControlGroup');
+            const controlGroup = group?.startsWith('/') && group !== '/' ? group : undefined;
             observations.set(unit, { observation,
-                ...(observation.phase === 'running' && Number.isSafeInteger(mainPid) && mainPid > 0 ? { mainPid } : {}) });
+                ...(observation.phase === 'running' && (processId || controlGroup) ? { listenerEvidence: { processId, controlGroup } } : {}) });
         }
     }
     return observations;
@@ -172,7 +175,7 @@ const lifecycle: ManagedServiceNativeLifecycleV1 = {
                 const inspected = observations.get(unit);
                 candidates.push({ instance: { adapter, nativeResourceId: `${scope}/${unit}` }, name: unit,
                     observation: inspected?.observation ?? listed,
-                    ...(inspected?.mainPid ? { listenerEvidence: { processId: inspected.mainPid } } : {}) });
+                    ...(inspected?.listenerEvidence ? { listenerEvidence: inspected.listenerEvidence } : {}) });
             }
         }
         return { kind: failures.length ? 'partial' : 'ready', candidates, failures };

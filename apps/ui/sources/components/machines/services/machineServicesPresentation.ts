@@ -1,5 +1,5 @@
 import { machineServiceNativeIdentityKeyV1 } from '@happier-dev/protocol/machines/machineServiceWatchesV1';
-import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { isListenerAdapter, listenerAdapter } from '@happier-dev/deployment-protocol/v1/machineServiceAdapters';
 import { type DeploymentReviewServiceV1, type MachineServiceNativeRuntimeFactsV1 } from '@happier-dev/protocol/local/services/nativeRuntimeFactsV1';
 import { type MachineServiceDiscoveryCandidateV1, type MachineServiceRowV1 } from '@happier-dev/protocol/actions/specs/machine/services';
 import { deploymentStrategyLabel } from '@/components/projects/deployments/deploymentPresentation';
@@ -104,13 +104,14 @@ export function machineServiceKind(
 }
 
 export function machineServiceKindLabel(kind: string): string {
-  return kind === 'systemd' || kind === 'compose' || kind === 'listener' ? t(`machineServices.kind.${kind}`)
+  if (kind === listenerAdapter.localId) return t('machineServices.kind.listener');
+  return kind === 'systemd' || kind === 'compose' ? t(`machineServices.kind.${kind}`)
     : kind === 'docker-container' ? t('machineServices.kind.dockerContainer') : kind;
 }
 
 export function isMachineServiceListener(row: Pick<MachineServiceRowV1, 'nativeInstance'>): boolean {
   const adapter = row.nativeInstance?.adapter;
-  return adapter?.pluginId === HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 && adapter.localId === 'listener';
+  return adapter !== undefined && isListenerAdapter(adapter);
 }
 
 /**

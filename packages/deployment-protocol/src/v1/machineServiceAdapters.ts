@@ -14,6 +14,7 @@ export type ListenerSocket = Readonly<{
 /** Discovery-only evidence. The Machine service projection drops it before sending or saving a candidate. */
 export type ListenerDiscoveryEvidence = Readonly<{
     processId?: number;
+    controlGroup?: string;
     socketIds?: readonly string[];
 }>;
 export type ListenerSocketSnapshot = Readonly<{

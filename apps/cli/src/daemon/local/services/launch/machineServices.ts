@@ -23,6 +23,7 @@ import { createMachineServicePreflightMatcher, projectMachineServicePreflightRow
 import { isMachineServiceCustodian, selectVisibleMachineProjectServices, type MachineServiceDisclosureRequest } from './machineServiceDisclosure';
 import { machineServiceAdmissionFailure } from './machineServiceFailure';
 import { watchMachineServices } from './machineServiceWatch';
+import { readLinuxListenerControlGroups } from '../inventory/platform/linux';
 import { isListenerAdapter, listenerAdapter, type ListenerDiscoveryEvidence, type ListenerInventory,
     type ListenerSocket } from '@happier-dev/deployment-protocol/v1/machineServiceAdapters';
 
@@ -334,6 +335,7 @@ export function createMachineServicesRuntime(input: Readonly<{
             ? [...requested, ...declared.filter(reference => reference.pluginId === listenerAdapter.pluginId && !requestedKeys.has(requestedKey(reference)))]
             : requested;
         const ownedProcesses = new Set<number>();
+        const ownedControlGroups = new Set<string>();
         const ownedSockets = new Set<string>();
         const listenerProcesses = new Map<string, number>();
         const admittedRows = new Map((readIntent()?.watches.watches ?? [])
@@ -358,8 +360,9 @@ export function createMachineServicesRuntime(input: Readonly<{
                     for (const candidate of result.candidates) {
                         if (listenerInventory && reference.pluginId === listenerAdapter.pluginId) {
                             if ('listenerEvidence' in candidate) {
-                                const { processId, socketIds } = candidate.listenerEvidence as ListenerDiscoveryEvidence;
+                                const { processId, socketIds, controlGroup } = candidate.listenerEvidence as ListenerDiscoveryEvidence;
                                 if (processId !== undefined) ownedProcesses.add(processId);
+                                if (controlGroup !== undefined) ownedControlGroups.add(controlGroup);
                                 for (const id of socketIds ?? []) ownedSockets.add(id);
                             }
                             if (isListenerAdapter(reference) && 'listenerSocket' in candidate) {
@@ -397,6 +400,14 @@ export function createMachineServicesRuntime(input: Readonly<{
             if (discovery.status === 'rejected') throw discovery.reason;
             candidates.push(...discovery.value.candidates);
             failures.push(...discovery.value.failures.filter(failure => requestedKeys.has(requestedKey(failure.adapter))));
+        }
+        if (process.platform === 'linux' && ownedControlGroups.size > 0 && candidates.some(candidate =>
+            isListenerAdapter(candidate.adapter) && !ownedSockets.has(candidate.nativeResourceId)
+                && !listenerProcesses.has(candidate.nativeResourceId))) {
+            const groups = await readLinuxListenerControlGroups(signal);
+            for (const [socket, group] of groups) {
+                if (group && ownedControlGroups.has(group) && !listenerProcesses.has(socket)) ownedSockets.add(socket);
+            }
         }
         return { kind: 'snapshot', candidates: candidates.filter(candidate => !isListenerAdapter(candidate.adapter)
             || !ownedSockets.has(candidate.nativeResourceId) && !ownedProcesses.has(listenerProcesses.get(candidate.nativeResourceId) ?? 0)), failures };

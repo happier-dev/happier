@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { listenerAdapter, listenerResourceId } from '@happier-dev/deployment-protocol/v1/machineServiceAdapters';
 
 import {
   compareMachineServices,
@@ -229,6 +230,20 @@ describe('Machine services presentation', () => {
       ['docker', 'redis', true], ['systemd', 'cron', false], ['systemd', 'fail2ban', false],
     ]);
     expect(choices[1]).toMatchObject({ candidateId: 'c-cron', revision: 'r-cron', nativeResourceId: 'cron.unit', phase: 'stopped' });
+  });
+  it('presents the bundled listener by presence and preserves another adapter’s native identity', () => {
+    const nativeResourceId = listenerResourceId({ protocol: 'tcp', address: '127.0.0.1', port: 43210 });
+    const candidate = {
+      candidateId: 'native-listener', revision: 'r1', name: '127.0.0.1:43210',
+      adapter: listenerAdapter, nativeResourceId,
+      observation: { phase: 'running' as const, readiness: 'not_reported' as const, endpoint: null },
+    };
+    expect(machineServiceWatchChoices([candidate], [])[0]).toMatchObject({
+      candidateId: candidate.candidateId, identityLine: null, listenerPresence: t('machineServices.listener.present'),
+    });
+    const otherAdapter = { ...candidate, adapter: { ...candidate.adapter, pluginId: 'test.other.services' } };
+    expect(machineServiceWatchChoices([otherAdapter], [])[0]).toMatchObject({ identityLine: nativeResourceId });
+    expect(machineServiceWatchChoices([otherAdapter], [])[0]).not.toHaveProperty('listenerPresence');
   });
   it('consumes the producer display label without deriving it from another row', () => {
     const adapter = { pluginId: 'happier.machine.services', localId: 'compose' };

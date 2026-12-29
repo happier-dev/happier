@@ -1,3 +1,6 @@
+import { execFileWithDeadline } from '@happier-dev/cli-common/process';
+import { listenerResourceId } from '@happier-dev/deployment-protocol/v1/machineServiceAdapters';
+
 import type { LocalServiceProcessFact } from '../provenance';
 import type { LocalServiceListenerFact, LocalServiceInventoryDiagnostic } from '../scanner';
 import { projectLocalServiceProcessFacts } from '@/processes/census/projectLocalServiceProcessFacts';
@@ -165,6 +168,34 @@ export function parseLinuxProcNetTcpListeners(input: ProcNetInput): LocalService
         input.inodeToPid,
         input.tcp4.includes('local_address') && input.tcp6.includes('local_address'),
     );
+}
+
+/** On-demand Linux TCP ownership evidence, including sockets whose process is hidden from the daemon user. */
+export async function readLinuxListenerControlGroups(signal?: AbortSignal): Promise<ReadonlyMap<string, string | null>> {
+    const groups = new Map<string, string | null>();
+    let output: string;
+    try {
+        const { stdout } = await execFileWithDeadline('ss', ['-H', '-O', '-ltn', '--cgroup'], { encoding: 'utf8', signal });
+        output = stdout.toString();
+    } catch {
+        signal?.throwIfAborted();
+        // Missing or unsupported socket diagnostics leave the fallback listener visible.
+        return groups;
+    }
+    signal?.throwIfAborted();
+    for (const line of output.split('\n')) {
+        const [state, , , local, , cgroup] = line.trim().split(/\s+/u);
+        if (state !== 'LISTEN' || !local) continue;
+        const endpoint = /^(\[[^\]]+\]|[^:]+):([0-9]+)$/u.exec(local);
+        if (!endpoint) continue;
+        const address = endpoint[1]!.replace(/^\[|\]$/gu, '');
+        const port = Number(endpoint[2]);
+        const socket = listenerResourceId({ protocol: 'tcp', address, port });
+        const group = cgroup?.startsWith('cgroup:/') && cgroup !== 'cgroup:/' ? cgroup.slice('cgroup:'.length) : null;
+        // The inventory has one row per endpoint, which may represent several listening sockets.
+        groups.set(socket, groups.has(socket) && groups.get(socket) !== group ? null : group);
+    }
+    return groups;
 }
 
 function joinProcPath(root: string, ...parts: readonly string[]): string {

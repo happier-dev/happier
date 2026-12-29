@@ -45,7 +45,7 @@ const unit = user ? 'worker.service' : 'system-worker.service';
 const facts = JSON.parse(fs.readFileSync(${JSON.stringify(factsPath)}, 'utf8'));
 if (!user && fs.existsSync(${JSON.stringify(denySystemPath)})) process.exit(5);
 if (args.includes('list-units')) process.stdout.write(Array.from({length:${unitCount}},(_,index)=>(index?'extra-'+index+'-'+unit:unit)+' loaded '+(user?fs.readFileSync(${JSON.stringify(statePath)},'utf8'):'active')+' running Worker\\n').join(''));
-else if (args.includes('show')) process.stdout.write((args.includes('*.service')?Array.from({length:${unitCount}},(_,index)=>index?'extra-'+index+'-'+unit:unit):args.slice(args.indexOf('--')+1)).map(selected=>'Id='+selected+'\\nLoadState='+fs.readFileSync(${JSON.stringify(loadPath)},'utf8')+'\\nMainPID='+(user?facts.mainPid??0:0)+'\\nActiveState='+(user?fs.readFileSync(${JSON.stringify(statePath)},'utf8'):'active')+'\\nSubState='+fs.readFileSync(${JSON.stringify(subPath)},'utf8')+'\\nMemoryCurrent='+(facts.memoryBytes??'[not set]')+'\\nExecMainStartTimestamp='+(facts.startedAt??'')+'\\nActiveEnterTimestamp='+(facts.activeSince??'')+'\\n').join('\\n'));
+else if (args.includes('show')) process.stdout.write((args.includes('*.service')?Array.from({length:${unitCount}},(_,index)=>index?'extra-'+index+'-'+unit:unit):args.slice(args.indexOf('--')+1)).map(selected=>'Id='+selected+'\\nLoadState='+fs.readFileSync(${JSON.stringify(loadPath)},'utf8')+'\\nMainPID='+(user?facts.mainPid??0:facts.systemMainPid??0)+(args.some(arg=>arg.startsWith('--property=')&&arg.split(',').includes('ControlGroup'))?'\\nControlGroup='+(user?'':facts.systemControlGroup??''):'')+'\\nActiveState='+(user?fs.readFileSync(${JSON.stringify(statePath)},'utf8'):'active')+'\\nSubState='+fs.readFileSync(${JSON.stringify(subPath)},'utf8')+'\\nMemoryCurrent='+(facts.memoryBytes??'[not set]')+'\\nExecMainStartTimestamp='+(facts.startedAt??'')+'\\nActiveEnterTimestamp='+(facts.activeSince??'')+'\\n').join('\\n'));
 else if (user && args.includes('stop')) { fs.writeFileSync(${JSON.stringify(statePath)},'inactive'); fs.writeFileSync(${JSON.stringify(loadPath)},'not-found'); fs.writeFileSync(${JSON.stringify(subPath)},'dead'); }
 else if (user && (args.includes('start') || args.includes('restart'))) { fs.writeFileSync(${JSON.stringify(statePath)},'active'); fs.writeFileSync(${JSON.stringify(loadPath)},'loaded'); fs.writeFileSync(${JSON.stringify(subPath)},'running'); }
 else process.exitCode=17;
@@ -97,6 +97,67 @@ describe('bundled systemd Machine services', () => {
             ]));
             expect(candidates.some(candidate => candidate.nativeResourceId === listenerResourceId(owned))).toBe(false);
             expect((await discover('listener')).map(candidate => candidate.nativeResourceId)).toEqual([listenerResourceId(unowned)]);
+        } finally {
+            await runtime.dispose();
+            await fixture?.dispose();
+            vi.unstubAllEnvs();
+            await rm(root, { force: true, recursive: true });
+        }
+    });
+
+    it.skipIf(process.platform !== 'linux')('joins sockets with hidden owners only when their cgroup proves the running unit', async () => {
+        const socket = (address: string, port: number) => ({ protocol: 'tcp' as const, address, port });
+        const bound = [socket('127.0.0.1', 43210), socket('192.0.2.1', 43210), socket('::1', 43210)];
+        const ambiguous = socket('127.0.0.1', 43211);
+        const unknown = socket('127.0.0.1', 43212);
+        const different = socket('127.0.0.1', 43213);
+        const retained = [ambiguous, unknown, different];
+        const { root, runtime, target, context, factsPath, sourceFacts } = await createSystemdHostFixture(1, {
+            read: async () => ({
+                complete: true,
+                sockets: new Map([...bound, ...retained].map(listener => [listenerResourceId(listener), listener])),
+            }),
+            observe: () => () => {},
+        });
+        const systemControlGroup = '/system.slice/system-services.slice/system-worker.service';
+        const rows = [
+            ...bound.map(listener => [listener.address, listener.port, systemControlGroup]),
+            [ambiguous.address, ambiguous.port, systemControlGroup],
+            [ambiguous.address, ambiguous.port, '/system.slice/another.service'],
+            [unknown.address, unknown.port, null],
+            [different.address, different.port, `${systemControlGroup}-other`],
+        ].map(([address, port, group]) => {
+            const local = address === '::1' ? '[::1]' : address;
+            return `LISTEN 0 1000 ${local}:${port} 0.0.0.0:*${group ? ` cgroup:${group}` : ''}`;
+        });
+        let fixture: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
+        try {
+            await writeFile(factsPath, JSON.stringify({ ...sourceFacts, systemMainPid: 54_321, systemControlGroup }));
+            const ssPath = join(root, 'ss');
+            await writeFile(ssPath, `#!${process.execPath}
+if (process.argv.slice(2).join(' ') !== '-H -O -ltn --cgroup') process.exit(17);
+process.stdout.write(${JSON.stringify(rows.join('\n') + '\n')});
+`, { mode: 0o700 });
+            fixture = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+                runtimeOptions: { pluginIds: ['happier.machine.services'] } });
+            vi.stubEnv('PATH', root);
+            const discover = async (adapter?: { pluginId: string; localId: string }) => {
+                const result = MachineServicesDiscoveryResultV1Schema.parse(await runtime.execute({
+                    actionId: 'machines.services.discovery', context, machineAdmission: { isCustodian: true },
+                    input: { ...target, ...(adapter ? { adapter } : {}) },
+                }));
+                if (result.kind !== 'snapshot') throw new Error('Expected native discovery');
+                return result.candidates.map(candidate => candidate.nativeResourceId).sort();
+            };
+            expect(await discover()).toEqual([
+                'system/system-worker.service', 'user/worker.service', ...retained.map(listenerResourceId),
+            ].sort());
+            expect(await discover({ pluginId: 'happier.machine.services', localId: 'listener' }))
+                .toEqual(retained.map(listenerResourceId).sort());
+
+            await rm(ssPath);
+            expect(await discover({ pluginId: 'happier.machine.services', localId: 'listener' }))
+                .toEqual([...bound, ...retained].map(listenerResourceId).sort());
         } finally {
             await runtime.dispose();
             await fixture?.dispose();
