@@ -14,7 +14,7 @@ const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceState
 const { WorkflowRepositoryAddressRoute } = await import('./WorkflowRepositoryAddressRoute');
 
 const scope = { serverId: 'home', accountId: 'alice' };
-const lifetime: ServerAccountScopeLifetime = { scope, isCurrent: () => true };
+const lifetime: ServerAccountScopeLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose: () => {} }) };
 const workflow = 'repo:.happier/workflows/export-as-csv.yaml';
 const checkout = (serverId: string, rootPath: string) => ({
     id: 'ref-ledger', serverId, machineId: 'machine', rootPath, createdAtMs: 0, lastOpenedAtMs: null, label: null,

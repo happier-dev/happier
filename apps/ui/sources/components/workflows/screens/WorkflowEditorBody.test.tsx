@@ -127,10 +127,13 @@ async function renderScreen(element: React.ReactElement, options?: Parameters<ty
         // MultiTextInput own focus requests, restored selection and edits.
         if (nativeElement.type !== 'TextInput' && nativeElement.type !== 'HappierComposerInput') return null;
         const input = { focus: promptFocus, blur: () => {}, setSelection: promptSelection, setTextAndSelection: () => {},
-            offsetAtPoint: async () => null, setDropCaret: () => {},
+            offsetAtPoint: async () => null, setDropCaret: () => {} } satisfies NativeComposerInputHandle;
+        return {
+            ...input,
+            setNativeProps: () => {},
             measureInWindow: (callback: (x: number, y: number, width: number, height: number) => void) =>
-                callback(0, 0, viewport.window.width, 0) } satisfies NativeComposerInputHandle;
-        return { ...input, setNativeProps: () => {} };
+                callback(0, 0, viewport.window.width, 0),
+        };
     } });
     let retired = false;
     const retireContent = async () => {

@@ -5,7 +5,7 @@ import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/aut
 import { t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
-import { act, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, createDeferred, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { buildAutomationTriggerDispositionChangeEntityIdV1 } from '@happier-dev/protocol/changes';
 import type { AutomationTriggerDispositionEntryV1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import {
@@ -511,7 +511,7 @@ it('uses the saved webhook Home declaration for both the trigger sentence and Hi
   const page = selectWorkflowAutomationListFixture([fixture], {});
   home.answer(serverId, '/v3/automations', { body: page });
   storage.getState().applyAutomations(page.automations.map(createAutomationDefinitionSummary), null);
-  const catalogRead = Promise.withResolvers<{ body: unknown }>();
+  const catalogRead = createDeferred<{ body: unknown }>();
   home.answer(serverId, '/v1/account/entity-rows/mcp', { select: () => catalogRead.promise });
   const { McpServerCatalogV1Schema } = await import('@happier-dev/protocol/mcp/servers/serverRowsV1');
   const { applyAcknowledgedMcpServerCatalog } = await import('@/sync/store/settings/mcpServerCatalogSnapshot');
