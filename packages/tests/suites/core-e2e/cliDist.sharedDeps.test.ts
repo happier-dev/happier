@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, rm, writeFile, mkdir, access } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -86,6 +86,12 @@ async function createBundledWorkspacePackageDirs(repoRoot: string): Promise<void
 }
 
 describe('core e2e: cli dist build', () => {
+  // These cases build the CLI themselves; the other journeys start it from source.
+  beforeEach(() => {
+    vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '0');
+    vi.stubEnv('HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD', '0');
+  });
+
   let dir: string | undefined;
   let extraDir: string | undefined;
 
@@ -319,7 +325,7 @@ describe('core e2e: cli dist build', () => {
     expect(execution.stdout.trim()).toBe('protocol-ok:axios-ok');
   });
 
-  it('launches the CLI source entrypoint from the snapshot root when source mode is enabled', async () => {
+  it('launches the CLI source entrypoint from the snapshot root when a snapshot mode is chosen', async () => {
     dir = await mkdtemp(join(tmpdir(), 'happier-cli-source-snapshot-launch-'));
     const repoRoot = dir;
     await writeCliBundledHostManifest(repoRoot);
@@ -363,7 +369,7 @@ describe('core e2e: cli dist build', () => {
     const { resolveCliTestLaunchSpec } = await import('../../src/testkit/process/cliLaunchSpec');
 
     const launchSpec = await resolveCliTestLaunchSpec(
-      { testDir: repoRoot, env: { ...process.env, CI: '1', HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1' } },
+      { testDir: repoRoot, env: { ...process.env, CI: '1', HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1', HAPPIER_E2E_CLI_SNAPSHOT_NODE_MODULES_MODE: 'symlink' } },
       {
         repoRoot,
         runCommand,
