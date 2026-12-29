@@ -461,6 +461,23 @@ describe('Claude JSONL projection', () => {
         expect(projected[0]?.userProjection).toBeUndefined();
     });
 
+    it('projects terminal display output without duplicating an SDK command reply', () => {
+        const output = {
+            type: 'system',
+            subtype: 'local_command',
+            uuid: 'local-command-output',
+            content: '<local-command-stdout>\u001b[1mContext usage\u001b[22m</local-command-stdout>',
+            commandRun: { command: 'context', args: '' },
+        };
+        const project = (lineValue: unknown) => projectClaudeJsonlLineToDirectMessages({
+            fileRelPath: 'session.jsonl', lineStartOffsetBytes: 16, lineValue,
+        });
+        expect(project({ ...output, entrypoint: 'sdk-cli' })).toEqual([]);
+        expect(project({ ...output, entrypoint: 'cli', isDisplayOnly: true })).toEqual([
+            expect.objectContaining({ messageRole: 'agent', raw: { role: 'agent', content: { type: 'acp', agentId: 'claude', data: { type: 'message', message: 'Context usage' } } } }),
+        ]);
+    });
+
     it('keeps distinct recipient-safe identities and text for rows with shared canonical message semantics', () => {
         const [assistant] = projectClaudeJsonlLineToDirectMessages({
             fileRelPath: 'private/projects/claude-session.jsonl',

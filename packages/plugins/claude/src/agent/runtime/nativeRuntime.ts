@@ -1,4 +1,4 @@
-import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/plugin-sdk/sessions';
+import { readLeadingSlashCommandName, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/plugin-sdk/sessions';
 import { projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
 import { readClaudeIdleReleaseMs } from '../../agentSettings/idleRelease.js';
 import type { ClaudeIssuedRequestIdentity } from '../auth/services/runtime/requestIdentity.js';
@@ -69,6 +69,7 @@ import {
 } from './nativeServices.js';
 import { createClaudeNativeGoalControl } from './goalControl/nativeControl.js';
 import { createClaudeSessionSkillCatalog } from './skillCatalog.js';
+import { retainClaudeNativeCommandAliases, type ClaudeNativeCommand } from '../transcripts/nativeCommands.js';
 import {
   parseClaudeTerminalRawSpawnOptionOverrides,
   partitionClaudeTerminalUserArgs,
@@ -359,7 +360,7 @@ function projectClaudeTurnCancellationCause(reason: string | undefined): Extract
 function mapEvent(event: ClaudeProviderEvent, runtimeAuthServiceId: string | null, issuedIdentity?: ClaudeIssuedRequestIdentity | null): AgentExecutionRunConversationEventV1 | null {
   switch (event.kind) {
     case 'available-commands':
-      return { kind: event.kind, commands: event.commands };
+      return { kind: event.kind, commands: projectAvailableCommands(event.commands) };
     case 'context-compaction':
       return { kind: event.kind, compactionId: event.compactionId, phase: event.phase, trigger: event.trigger,
         ...(event.tokenCountBefore === undefined ? {} : { tokenCountBefore: event.tokenCountBefore }),
@@ -682,6 +683,10 @@ function projectClaudeUsageObservation(
  * owner directly: the reachable native path never constructs or adapts a predecessor session
  * runtime carrier.
  */
+function projectAvailableCommands(commands: readonly ClaudeNativeCommand[]) {
+  return commands.map(({ name, description }) => description === undefined ? { name } : { name, description });
+}
+
 export function createClaudeNativeSessionRuntimeFromOperations(
   operations: ClaudeNativeSessionOperations,
   request: AgentSessionOpenRequest,
@@ -689,6 +694,8 @@ export function createClaudeNativeSessionRuntimeFromOperations(
   onDispose?: () => void | Promise<void>,
 ): AgentSessionRuntime {
   const listeners = new Set<(event: AgentSessionRuntimeEvent) => void>();
+  let availableCommands: ReturnType<typeof projectAvailableCommands> | undefined;
+  let commandAliases: ClaudeNativeCommand[] = [];
   let sequence = 0;
   let disposed = false;
   const release = createClaudeRelease(async (reason) => {
@@ -878,6 +885,15 @@ export function createClaudeNativeSessionRuntimeFromOperations(
   };
   const runtimeAuthServiceId = readClaudeConnectedServiceRuntimeServiceFromEnv(request.launchEnvironment?.values);
   const unsubscribeEvents = operations.subscribeProviderEvents((event) => {
+    if (event.kind === 'available-commands') {
+      const commands = operations.promptCustody === 'unified_terminal'
+        ? retainClaudeNativeCommandAliases(event.commands, commandAliases)
+        : event.commands;
+      commandAliases = commands.filter(command => command.canonicalName);
+      availableCommands = projectAvailableCommands(commands);
+      emit({ kind: 'available-commands', commands: availableCommands }, event.emittedAtMs);
+      return;
+    }
     const mapped = mapEvent(event, runtimeAuthServiceId, event.kind === 'turn-failed' ? operations.runtimeAuthIdentity?.readFailure(event.issue.occurredAt, operations.readProviderIdentity().sessionId) : undefined);
     if (mapped) enqueueOrEmit(mapped, event.emittedAtMs);
   });
@@ -1164,6 +1180,15 @@ export function createClaudeNativeSessionRuntimeFromOperations(
           terminalPromptDeliveriesByInputId.set(inputId, terminalPromptDelivery);
         }
       }
+      if (terminalPromptDelivery) {
+        const name = readLeadingSlashCommandName(nativeRequest.input.text);
+        const canonical = commandAliases.find(alias => alias.name === name)?.canonicalName;
+        if (canonical) {
+          // Terminal acceptance records Claude's canonical command even when an alias was typed.
+          const text = nativeRequest.input.text.replace(/^(\s*)\/\S+/u, (_, leading: string) => `${leading}/${canonical}`);
+          nativeRequest = { ...nativeRequest, input: { ...nativeRequest.input, text } };
+        }
+      }
       let submissionOutcome: ClaudeRuntimePromptSubmissionOutcome;
       try {
         submissionOutcome = await submitClaudeProviderInput(operations, nativeRequest, {
@@ -1418,6 +1443,15 @@ export function createClaudeNativeSessionRuntimeFromOperations(
     }),
     watch(listener) {
       listeners.add(listener);
+      if (availableCommands && !disposed) {
+        listener(Object.freeze({
+          kind: 'available-commands',
+          commands: availableCommands,
+          sequence: ++sequence,
+          sessionId: request.sessionId,
+          emittedAtMs: Date.now(),
+        }));
+      }
       if (!disposed) operations.startHeldAgentAdoption?.();
       if (initialProviderSessionId && !disposed) {
         listener(Object.freeze({
@@ -1492,7 +1526,8 @@ function createClaudeExecutionRunConversationFromOperations(
     const mapped = mapEvent(providerEvent, runtimeAuthServiceId, providerEvent.kind === 'turn-failed'
       ? operations.runtimeAuthIdentity?.readFailure(providerEvent.issue.occurredAt, operations.readProviderIdentity().sessionId)
       : undefined);
-    if (mapped) forward(mapped, providerEvent.emittedAtMs);
+    if (mapped?.kind === 'available-commands') emit(mapped, providerEvent.emittedAtMs);
+    else if (mapped) forward(mapped, providerEvent.emittedAtMs);
   });
   const unsubscribeCanonicalEvents = operations.subscribeCanonicalAgentSessionEvents(event => {
     if (event.kind !== 'context-compaction' && event.kind !== 'runtime-activity-snapshot') return;
@@ -1671,8 +1706,7 @@ export function createClaudeNativeRuntime(
     context: AgentSessionRuntimeContext,
   ): Promise<AgentSessionRuntime> => {
     request = prepareClaudeConnectedAccountKeyRequest(request);
-    const launchControls = await resolveLaunchControls({ request, context },
-      request.kind !== 'fork' && Boolean(request.startupInstructions));
+    const launchControls = await resolveLaunchControls({ request, context }, request.kind !== 'fork' && Boolean(request.startupInstructions));
     const operations = await options.openSession({ request, context, ...launchControls });
     const releaseGoals = goals.bind(request.sessionId, operations);
     const catalogBinding = skillCatalog.bind(request);
@@ -1684,6 +1718,8 @@ export function createClaudeNativeRuntime(
         context,
         releaseControls,
       );
+      // The host classifies its first input from the catalog replayed by watch().
+      await operations.awaitEagerStartup?.().catch(() => undefined);
       const refreshSkills = runtime.refreshSkills;
       return refreshSkills ? { ...runtime, async refreshSkills(refresh, options) {
         const outcome = await refreshSkills(refresh, options);

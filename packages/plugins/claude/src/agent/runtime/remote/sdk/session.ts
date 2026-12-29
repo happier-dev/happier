@@ -181,7 +181,7 @@ import {
 import { createClaudePermissionHookHandler } from '../../shared/permissionHookHandler.js';
 import { isClaudePrimaryNativeActivity } from '../../nativeActivity.js';
 import { buildClaudeHookSettingsOverlay } from '../../../hooks/settings.js';
-import { readClaudeNativeCommands } from '../../../transcripts/nativeCommands.js';
+import { projectClaudeNativeCommandDescriptors, readClaudeNativeCommands, readClaudeNativeSlashCommands, retainClaudeNativeCommandAliases } from '../../../transcripts/nativeCommands.js';
 import { resolveClaudeSessionLaunchSettingsOverlayArgs, type ClaudeProviderSettingsEnv } from '../../launchSettings.js';
 import { buildClaudePluginDirArgs } from '../../pluginDirArgs.js';
 import { buildClaudeEffortCliArgs } from '../../reasoningEffort.js';
@@ -1056,6 +1056,7 @@ export function createClaudeAgentSdkTurnOperations(
             ? createClaudePermissionEngine(sessionContext)
             : (() => { throw new Error('Claude detached execution requires an explicit permission engine.'); })());
     const listeners = new Set<(event: ClaudeProviderEvent) => void>();
+    let commandCatalog: Extract<ClaudeProviderEvent, { kind: 'available-commands' }> | undefined;
     const effectiveModelListeners = new Set<(evidence: ClaudeEffectiveModelEvidence) => void>();
     const usageObservationListeners = new Set<(observation: ClaudeRuntimeUsageObservation) => void>();
     let providerSessionId = readClaudeProviderIdentityValue(params.materializedForkChildProviderSessionId);
@@ -1747,6 +1748,7 @@ export function createClaudeAgentSdkTurnOperations(
 
     function publishRuntimeEvent(event: ClaudeProviderEvent | null): void {
         if (!event) return;
+        if (event.kind === 'available-commands') commandCatalog = event;
         if (event.kind === 'turn-failed') event = { ...event,
             issue: projectClaudeRuntimeIssueQuotaWindows(event.issue, runtimeAuthIdentity.readQuotaWindows()) };
         for (const listener of Array.from(listeners)) {
@@ -1892,8 +1894,17 @@ export function createClaudeAgentSdkTurnOperations(
         let inference: { id: string; sessionId: string | null; startedAtMs: number } | null = null;
         const cliArgs = nativeLaunchArgs.read(Boolean(config.options?.resume));
         if (config.options?.resume) nativeLaunchArgs.consumeStartupSelectors();
+        let hasInitializeCatalog = false;
         const turnQuery = queryWithContext(params.queryContext ?? params.ctx.agentRuntime.exec, {
             ...config,
+            onInitialized(response) {
+                if (!readTurnId || !isRecord(response) || !Array.isArray(response.commands)) return;
+                hasInitializeCatalog = true;
+                publishRuntimeEvent({
+                    kind: 'available-commands', sessionId: readRuntimeEventSessionId(),
+                    emittedAtMs: Date.now(), commands: projectClaudeNativeCommandDescriptors(response.commands),
+                });
+            },
             // Apply the Run ceiling after advanced/native options, including idle control queries.
             options: {
                 ...config.options,
@@ -1921,6 +1932,14 @@ export function createClaudeAgentSdkTurnOperations(
                 },
             },
             onMessageReceived(message) {
+                if (readTurnId && isSdkSystemMessage(message) && (message.subtype !== 'init' || !hasInitializeCatalog)
+                    && !isReplayClaudeAgentSdkMessage(message)) {
+                    const commands = readClaudeNativeCommands(message);
+                    if (commands !== null) publishRuntimeEvent({
+                        kind: 'available-commands', sessionId: readRuntimeEventSessionId(), emittedAtMs: Date.now(),
+                        commands: retainClaudeNativeCommandAliases(commands, commandCatalog?.commands ?? []),
+                    });
+                }
                 if (isClaudePrimaryNativeActivity(message)) {
                     const nativeSessionId = readString(message.session_id);
                     const sameSession = !nativeSessionId || !providerSessionId || nativeSessionId === providerSessionId;
@@ -2606,13 +2625,6 @@ export function createClaudeAgentSdkTurnOperations(
                     mcpUsage.observe(message);
                     skillUsage.observe(message);
                 }
-                const commands = readClaudeNativeCommands(message);
-                if (commands !== null) {
-                    publishRuntimeEvent(ClaudeProviderEventSchema.parse({
-                        kind: 'available-commands', sessionId: readRuntimeEventSessionId(),
-                        emittedAtMs: Date.now(), commands,
-                    }));
-                }
                 messageSequence += 1;
                 const assistantSidechainId = isSdkAssistantMessage(message) ? readSdkSidechainId(message) : undefined;
                 const childModelId = assistantSidechainId ? readClaudeAssistantModelId(message) : null;
@@ -2965,7 +2977,7 @@ export function createClaudeAgentSdkTurnOperations(
                     const type = readString(message.type);
                     if (type && type !== 'assistant' && type !== 'user' && type !== 'stream_event'
                         && !isRateLimitEvent && !isInit && !isSessionNotice && !isCompaction
-                        && !retryProgress && commands === null && !hookObservationLost
+                        && !retryProgress && !Array.isArray(readClaudeNativeSlashCommands(message)) && !hookObservationLost
                         && !taskEvent.activity && !taskEvent.interruptTarget) {
                         params.ctx.logger.debug('Unread Claude SDK event', { type: systemSubtype ? `${type}/${systemSubtype}` : type });
                     }
@@ -3930,6 +3942,7 @@ export function createClaudeAgentSdkTurnOperations(
         },
         subscribeProviderEvents(handler) {
             listeners.add(handler);
+            if (commandCatalog) handler(commandCatalog);
             return () => {
                 listeners.delete(handler);
             };

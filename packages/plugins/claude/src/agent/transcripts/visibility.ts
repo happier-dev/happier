@@ -26,6 +26,13 @@ export function stripClaudeAnsiControlSequences(value: string): string {
     return value.replace(/\u001b\[[0-?]*[ -/]*[@-~]/gu, '');
 }
 
+const COMMAND_STDOUT = /^<local-command-stdout>([\s\S]*?)<\/local-command-stdout>/iu;
+
+export function hasClaudeSystemLocalCommandStdout(value: RawJSONLines): boolean {
+    return value.type === 'system' && value.subtype === 'local_command' && typeof value.content === 'string'
+        && COMMAND_STDOUT.test(stripClaudeAnsiControlSequences(value.content).trim());
+}
+
 export function readClaudeLocalCommandStderr(value: string): string | null {
     return /^<local-command-stderr>([\s\S]*)<\/local-command-stderr>$/u.exec(value)?.[1] ?? null;
 }
@@ -55,8 +62,11 @@ const COMMAND_MESSAGE_END = '</command-message>';
 
 // Skills and custom commands lead with a command-message wrapper but remain ordinary user input for routing.
 function readClaudeLocalCommandRow(value: RawJSONLines): (ClaudeLocalCommandRow & { internal: boolean }) | null {
-    if (value.type !== 'user') return null;
-    const text = readClaudeTranscriptMessageText(value);
+    const text = value.type === 'user'
+        ? readClaudeTranscriptMessageText(value)
+        : value.type === 'system' && value.subtype === 'local_command' && typeof value.content === 'string'
+            ? value.content
+            : null;
     if (!text) return null;
     const trimmed = stripClaudeAnsiControlSequences(text).trim();
     if (trimmed.startsWith('<local-command-stdout>')) return { kind: 'local_command_output', text: trimmed, internal: true };
@@ -107,7 +117,7 @@ export function readClaudeVisibleLocalCommand(value: RawJSONLines): ClaudeLocalC
         const args = readXmlTag(row.text, 'command-args');
         return { kind: row.kind, text: args ? `${name} ${args}` : name };
     }
-    const match = /^<local-command-stdout>([\s\S]*?)<\/local-command-stdout>/iu.exec(row.text);
+    const match = COMMAND_STDOUT.exec(row.text);
     const valueText = match?.[1];
     if (valueText === undefined) return null;
     const output = decodeXmlEntities(valueText)

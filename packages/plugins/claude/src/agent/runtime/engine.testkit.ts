@@ -247,6 +247,7 @@ type ClaudeSdkExecFixtureProcess = Readonly<{
 export function createSdkExecFixture(options: Readonly<{
   providerExitOwnership?: 'direct';
   acknowledgePrompts?: boolean;
+  initializeCommands?: readonly unknown[];
   initializeAccount?: Readonly<{ apiKeySource?: string; tokenSource?: string }>;
 }> = { providerExitOwnership: 'direct' }): Readonly<{
   spawnClient: ReturnType<typeof vi.fn>;
@@ -322,7 +323,10 @@ export function createSdkExecFixture(options: Readonly<{
           if (request && typeof request === 'object' && Reflect.get(request, 'subtype') === 'initialize') {
             await Promise.all([...listeners].map(listener => listener({ type: 'control_response', response: {
               subtype: 'success', request_id: Reflect.get(record, 'request_id'),
-              response: options.initializeAccount ? { account: options.initializeAccount } : {},
+              response: {
+                ...(options.initializeAccount ? { account: options.initializeAccount } : {}),
+                ...(options.initializeCommands ? { commands: options.initializeCommands } : {}),
+              },
             } })));
           }
         }

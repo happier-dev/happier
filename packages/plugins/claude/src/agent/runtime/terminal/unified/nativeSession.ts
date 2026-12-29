@@ -3,6 +3,10 @@ import {
   type AgentSessionOpenRequest,
   type AgentSessionRuntimeContext,
 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { array as zArray, object as zObject, string as zString } from 'zod/mini';
+import type { ClaudeNativeCommand } from '../../../transcripts/nativeCommands.js';
+import { ClaudeNativeCommandSchema } from '../../providerEvents.js';
+import { readClaudeSessionNativeCatalog } from '../../skillCatalog.js';
 import { resolveClaudeUnifiedTerminalResponseLocations } from '@happier-dev/plugin-sdk/settings';
 import type { TerminalHostPreference } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
@@ -100,6 +104,32 @@ type ClaudeNativeUnifiedTerminalSessionInput = Readonly<{
   supportsSystemPromptSnapshotOff?: boolean;
 }>;
 
+const terminalCatalogKey = 'claude-terminal-native-commands';
+const terminalCatalogSchema = zObject({ attachmentId: zString(), commands: zArray(ClaudeNativeCommandSchema) });
+const terminalCatalogReads = new Map<string, Promise<ClaudeNativeCommand[] | undefined>>();
+
+function createTerminalCatalogReader({ request, context }: ClaudeNativeUnifiedTerminalSessionInput) {
+  const { daemonSession } = context.services.storage;
+  const readProbe = async () => (await readClaudeSessionNativeCatalog(request, context, context.signal)).native.commands;
+  return (attachmentId: string | undefined) => {
+    if (!attachmentId) return readProbe();
+    const inFlight = terminalCatalogReads.get(attachmentId);
+    if (inFlight) return inFlight;
+    const pending = (async () => {
+      const saved = terminalCatalogSchema.safeParse(await daemonSession.get(terminalCatalogKey).catch(() => null));
+      if (saved.success && saved.data.attachmentId === attachmentId) return saved.data.commands;
+      const commands = await readProbe();
+      if (commands) {
+        await daemonSession.set(terminalCatalogKey, { attachmentId, commands })
+          .catch(() => context.services.logger.warn('[ClaudeUnifiedTerminal] Could not retain native command discovery'));
+      }
+      return commands;
+    })().finally(() => terminalCatalogReads.delete(attachmentId));
+    terminalCatalogReads.set(attachmentId, pending);
+    return pending;
+  };
+}
+
 export async function openClaudeNativeUnifiedTerminalSession(
   input: ClaudeNativeUnifiedTerminalSessionInput,
 ) {
@@ -155,6 +185,7 @@ export async function openClaudeNativeUnifiedTerminalSession(
       input.context,
     ),
     activeInput: input.context.session.services.activeInput,
+    readNativeCommands: createTerminalCatalogReader(input),
     directory: input.request.cwd,
     happierSessionId: input.request.sessionId,
     hostPreference: readClaudeTerminalRuntimeSelection(input.request.runtimeDescriptorV1)?.host

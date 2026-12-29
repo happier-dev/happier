@@ -39,7 +39,7 @@ import { readClaudeProviderIdentityValue, readClaudeTranscriptProviderSessionId 
 import type { ClaudeUnifiedTerminalWorkspaceTrustPolicy } from '../../../../agentSettings/definition.js';
 import { createClaudeRuntimeActivityPublisher } from '../../shared/runtimeActivityPublisher.js';
 import { resolveClaudeUnifiedTerminalResponseLocations } from '@happier-dev/plugin-sdk/settings';
-import { readClaudeNativeCommands } from '../../../transcripts/nativeCommands.js';
+import { readClaudeNativeCommands, type ClaudeNativeCommand } from '../../../transcripts/nativeCommands.js';
 import { buildClaudeSettingSourcesArgs, resolveClaudeSessionLaunchSettingsOverlayArgs, type ClaudeProviderSettingsEnv } from '../../launchSettings.js';
 import { buildClaudePluginDirArgs } from '../../pluginDirArgs.js';
 import { randomUUID } from 'node:crypto';
@@ -426,6 +426,7 @@ export type ClaudeUnifiedTerminalTurnOperationsParams = Readonly<{
     AgentSessionRuntimeContext['session']['services']['activeInput'],
     'publishStatus'
   >;
+  readNativeCommands?: (attachmentId: string | undefined) => Promise<ClaudeNativeCommand[] | undefined>;
   directory: string;
   happierSessionId: string;
   hostPreference: TerminalHostPreference;
@@ -2151,6 +2152,16 @@ export function createClaudeUnifiedTerminalTurnOperations(
     }
   }
 
+  function discoverHostCommands(handle: TerminalHostHandle): void {
+    void params.readNativeCommands?.(handle.attachmentId).then(commands => {
+      if (!commands || state.disposed || state.handle !== handle) return;
+      publishClaudeUnifiedRuntimeEvent({
+        handlers, logger: params.ctx.logger,
+        event: { kind: 'available-commands', sessionId: params.happierSessionId, emittedAtMs: Date.now(), commands },
+      });
+    }).catch(() => params.ctx.logger.warn('[ClaudeUnifiedTerminal] Native command discovery failed'));
+  }
+
   async function subscribeToHostExit(handle: TerminalHostHandle): Promise<void> {
     const subscribeExit = params.ctx.agentRuntime.terminalHost.subscribeExit;
     if (!subscribeExit) return;
@@ -2200,6 +2211,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
         retainedHostAdopted = true;
         state.handle = retained;
         nativeLaunchArgs.consumeStartupSelectors();
+        discoverHostCommands(retained);
         await subscribeToHostExit(retained);
         return retained;
       }
@@ -2309,6 +2321,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
     }
     observedModeMarker = null;
     state.handle = handle;
+    discoverHostCommands(handle);
     await subscribeToHostExit(handle);
     if (params.agentModeId === 'acceptEdits') {
       await publishCapturedMode(params.ctx.agentRuntime.modes?.prepareObservation?.(), null, Date.now(), 'acceptEdits');

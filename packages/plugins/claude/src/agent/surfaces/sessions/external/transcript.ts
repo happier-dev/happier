@@ -153,7 +153,9 @@ function projectForwardLine(params: Parameters<typeof projectClaudeJsonlLineReco
                 ],
             };
         }
-        if (workflowEvidence || classification.nativeBoundary !== null || classification.lifecycle.kind === 'stop_hook_feedback'
+        const systemLocalCommand = classification.rawType === 'system'
+            && (classification.content.kind === 'slash_command' || classification.content.kind === 'local_command_output');
+        if (workflowEvidence || systemLocalCommand || classification.nativeBoundary !== null || classification.lifecycle.kind === 'stop_hook_feedback'
             || classification.lifecycle.kind === 'shell_output' || classification.lifecycle.kind === 'local_command_stderr'
             || classification.lifecycle.kind === 'idle_compaction_notice') {
             const parsed = nativeObservationContent.safeParse(projectClaudeNativeTranscriptObservation(params.lineValue));

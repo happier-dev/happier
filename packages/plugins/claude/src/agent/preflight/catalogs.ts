@@ -4,6 +4,8 @@ import { buildClaudeSettingSourcesArgs } from '../runtime/launchSettings.js';
 import { CLAUDE_RUNTIME_REFRESH_SECRET_ENV_KEYS } from '../auth/services/runtime/env.js';
 import type { AgentPreflightSessionControlsCommandV1, AgentPreflightSessionControlsCommandResultV1, SkillCatalogItemV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 
+import { projectClaudeNativeCommandDescriptors, type ClaudeNativeCommand } from '../transcripts/nativeCommands.js';
+
 const INITIALIZE_REQUEST_ID = 'happier-preflight-catalogs';
 const CATALOG_ARGS = ['--print', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--no-session-persistence'] as const;
 
@@ -30,7 +32,7 @@ export const CLAUDE_NATIVE_CATALOG_COMMAND = {
 
 export function parseClaudeNativeCatalogsOutput(
   result: AgentPreflightSessionControlsCommandResultV1,
-): Readonly<{ commands: unknown[]; skills: SkillCatalogItemV1[] }> {
+): Readonly<{ commands: ClaudeNativeCommand[]; skills: SkillCatalogItemV1[] }> {
   if (!result.ok || result.exitCode !== 0) throw new Error('Claude native catalog command failed');
   let commands: unknown[] | null = null;
   for (const line of result.stdout.split(/\r?\n/)) {
@@ -62,7 +64,7 @@ export function parseClaudeNativeCatalogsOutput(
       ...(typeof command.path === 'string' && command.path.trim() ? { path: command.path.trim() } : {}),
     });
   }
-  return { commands, skills };
+  return { commands: projectClaudeNativeCommandDescriptors(commands), skills };
 }
 
 export const CLAUDE_PREFLIGHT_CATALOGS = {

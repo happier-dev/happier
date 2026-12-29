@@ -457,6 +457,7 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         private readonly config: Readonly<{
             prompt: QueryPrompt;
             options?: QueryOptions;
+            onInitialized?: (response: unknown) => void;
             onMessageReceived?: (message: SDKMessage) => void;
             onProcessExited?: (result: ClaudeSdkExecResult) => void;
             onObservationLost?: (reason: 'query_disposed' | 'dispose_failed') => void;
@@ -816,6 +817,7 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
             if (isRecord(response) && isRecord(response.account) && response.account.tokenSource === 'ANTHROPIC_AUTH_TOKEN') {
                 this.sessionCredential.tokenSource = response.account.tokenSource;
             }
+            this.config.onInitialized?.(response);
             initializing = false;
             recordPhase('sdk_initialize_reply', initializeStartedAt);
         }
@@ -1138,6 +1140,7 @@ export function query(
     config: Readonly<{
         prompt: QueryPrompt;
         options?: QueryOptions;
+        onInitialized?: (response: unknown) => void;
         onMessageReceived?: (message: SDKMessage) => void;
         onProcessExited?: (result: ClaudeSdkExecResult) => void;
         onObservationLost?: (reason: 'query_disposed' | 'dispose_failed') => void;

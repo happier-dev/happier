@@ -160,6 +160,64 @@ const context = {
 } as unknown as AgentSessionRuntimeContext;
 
 describe('createClaudeNativeRuntime', () => {
+  it('opens one Claude SDK process and watches its initialized commands before sending', async () => {
+    const commands = [{ name: 'context' }, { name: 'usage', aliases: ['cost', 'stats'] }];
+    const sdk = createSdkExecFixture({ providerExitOwnership: 'direct', initializeCommands: commands });
+    const fixture = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: sdk.service });
+    const probe = vi.fn<ExecService['run']>(async ({ stdin }) => {
+      if (!(stdin instanceof Uint8Array)) throw new Error('Expected Claude initialization on stdin.');
+      const { request_id } = JSON.parse(new TextDecoder().decode(stdin));
+      return {
+        termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } },
+        stdout: new TextEncoder().encode(JSON.stringify({
+          type: 'control_response',
+          response: { subtype: 'success', request_id, response: { commands } },
+        })),
+        stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false,
+      };
+    });
+    const runtime = createClaudeNativeRuntime({
+      openSession: () => createClaudeAgentSdkTurnOperations({
+        ctx: { ...fixture, agentRuntime: { ...fixture.agentRuntime, startsRemote: true } },
+        directory: '/repo', launchEnv: {}, happierSessionId: 'native-catalog-session',
+        permissionMode: 'default', enableSessionResumability: true,
+      }),
+      resolveSupportsEffort: async () => true,
+      resolveSupportsSystemPromptSnapshotOff: async () => true,
+    });
+    const session = await runtime.sessions.open({ kind: 'create', sessionId: 'native-catalog-session', cwd: '/repo' }, {
+      ...context,
+      services: { ...context.services,
+        settings: fixture.settings as AgentSessionRuntimeContext['services']['settings'],
+        exec: { ...context.services.exec, readEnvironment: sdk.service.readEnvironment,
+          systemTools: { resolve: async () => ({ executable: { kind: 'systemTool', id: 'claude-cli' }, executablePath: '/managed/claude' }) },
+          run: probe,
+        },
+      },
+    });
+    try {
+      await vi.waitFor(() => expect(sdk.spawnClient).toHaveBeenCalledTimes(1));
+      expect(sdk.processes.length + probe.mock.calls.length).toBe(1);
+      const events: AgentSessionRuntimeEvent[] = [];
+      session.watch(event => events.push(event));
+      expect(events).toContainEqual(expect.objectContaining({
+        kind: 'available-commands',
+        commands: [{ name: 'context' }, { name: 'usage' }, { name: 'cost' }, { name: 'stats' }],
+      }));
+      expect(sdk.written).not.toContainEqual(expect.objectContaining({ type: 'user' }));
+      await expect(session.send({ inputIds: ['first-input'], input: { text: '/context' },
+        delivery: { kind: 'newTurn', turnId: 'first-turn' } })).resolves.toEqual({ status: 'admitted' });
+      expect(sdk.processes[0]?.written).toContainEqual(expect.objectContaining({ type: 'user' }));
+      expect(sdk.processes.length + probe.mock.calls.length).toBe(1);
+      await sdk.emit({ type: 'system', subtype: 'init', slash_commands: ['usage'] });
+      expect(events.filter(event => event.kind === 'available-commands')).toHaveLength(1);
+      await sdk.emit({ type: 'system', subtype: 'commands_changed', slash_commands: ['usage'] });
+      await vi.waitFor(() => expect(events.filter(event => event.kind === 'available-commands').at(-1)).toMatchObject({
+        kind: 'available-commands', commands: [{ name: 'usage' }, { name: 'cost' }, { name: 'stats' }],
+      }));
+    } finally { await session.dispose(); }
+  });
+
   it.each(['unknown', 'unsupported'] as const)('uses the selected model image support (%s) before Unified Terminal launch', async (imageInput) => {
     const native = createNativeOperations('terminal-attachments');
     const sendProviderTurnPrompt = vi.fn(native.runtime.sendProviderTurnPrompt);

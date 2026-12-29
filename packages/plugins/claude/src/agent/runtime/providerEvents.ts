@@ -37,6 +37,10 @@ export const ClaudeSdkTurnCheckpointSchema = zUnion([
   ClaudeSdkUuidSchema,
 ]);
 
+export const ClaudeNativeCommandSchema = zObject({
+  name: zString(), description: zOptional(zString()), canonicalName: zOptional(zString()),
+});
+
 export const ClaudeProviderEventSchema = zDiscriminatedUnion('kind', [
   (<T extends ZodMiniObject>(schema: T) => zClone(schema, { ...schema._zod.def, catchall: zNever() }) as ZodMiniObject<T['shape'], ZodCore.$strict>)(zExtend(ProviderTurnEventBaseSchema, {
     kind: zLiteral('skill-usage'),
@@ -52,7 +56,7 @@ export const ClaudeProviderEventSchema = zDiscriminatedUnion('kind', [
   })),
   zExtend(ProviderEventBaseSchema, {
     kind: zLiteral('available-commands'),
-    commands: zArray(zObject({ name: zString(), description: zOptional(zString()) })),
+    commands: zArray(ClaudeNativeCommandSchema),
   }),
   zExtend(ProviderEventBaseSchema, {
     kind: zLiteral('context-compaction'),

@@ -1,4 +1,5 @@
 import { isPluginError } from '@happier-dev/plugin-sdk';
+import { hasClaudeSystemLocalCommandStdout } from '../../../transcripts/visibility.js';
 import { parseSpecialCommand } from '@happier-dev/plugin-sdk/sessions';
 import { readClaudeProviderIdentityValue, readClaudeTranscriptProviderSessionId } from '../../../../protocol/providerIdentity.js';
 import { sessionStartKeepsConversation } from '../../../hooks/sessionStart.js';
@@ -687,18 +688,29 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
     }
     const command = classification.content.kind === 'slash_command' ? classification.content.text : null;
     const compact = command !== null && parseSpecialCommand(command).type === 'compact';
+    const systemCommand = command !== null && row.type === 'system' && row.subtype === 'local_command';
     const immediate = classification.lifecycle.kind === 'shell_input' || command === '/clear';
-    if (!classification.sidechain && (compact || immediate)) {
+    if (!classification.sidechain && (systemCommand || compact || immediate)) {
       const uuid = readString(row.uuid);
       const parentUuid = readString(row.parentUuid);
-      // The caveat identifies the native local invocation. Shell input without it may run inference.
-      if (uuid && parentUuid && activeBinding.localCommandCaveatUuids.delete(parentUuid)) {
+      // Older local invocations have a caveat parent. A system local-command row is itself native evidence.
+      const linkedCaveat = parentUuid && activeBinding.localCommandCaveatUuids.delete(parentUuid);
+      if (uuid && (systemCommand || linkedCaveat)) {
         activeBinding.localCommandInputUuids.set(uuid, compact ? 'compact' : 'immediate');
+        if (systemCommand && !compact) {
+          const observedAtMs = readClaudeJsonlRowTimestampMs(row);
+          await emitPayload(withOptionalTurnId(row, {
+            ...createBasePayload({ providerSessionId: activeBinding.providerSessionId, row }),
+            kind: 'user_prompt',
+            text: command,
+            ...(observedAtMs === null ? {} : { observedAtMs }),
+          }));
+        }
       }
     }
-    const rowRecord = row as Record<string, unknown>;
-    const isSystemLocalOutput = rowRecord.type === 'system' && rowRecord.subtype === 'local_command';
-    const isLocalOutput = classification.lifecycle.kind === 'shell_output' || isSystemLocalOutput;
+    const isLocalOutput = classification.lifecycle.kind === 'shell_output'
+      || classification.lifecycle.kind === 'local_command_stderr'
+      || hasClaudeSystemLocalCommandStdout(row);
     if (!classification.sidechain && isLocalOutput) {
       const parentUuid = readString(row.parentUuid);
       const inputKind = parentUuid ? activeBinding.localCommandInputUuids.get(parentUuid) : undefined;

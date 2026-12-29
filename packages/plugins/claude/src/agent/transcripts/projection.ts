@@ -310,10 +310,15 @@ function projectClaudeJsonlLine(params: ClaudeJsonlLineRecordParams & Readonly<{
         withheldEveryPart: false,
         unsupportedRecord: true,
     });
+    // Interactive Claude marks its native output display-only. The SDK delivers its
+    // own command response as assistant text; its JSONL copy must not appear twice.
+    const displayOnlyLocalOutput = classification.content.kind === 'local_command_output'
+        && classification.row?.isDisplayOnly === true;
     if (
         classification.rawType
         && classification.rawType !== 'user'
         && classification.rawType !== 'assistant'
+        && !displayOnlyLocalOutput
     ) {
         return classification.knownNonTranscriptRecord ? noItems : unsupportedRecord();
     }
