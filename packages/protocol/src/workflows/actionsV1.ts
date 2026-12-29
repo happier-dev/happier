@@ -574,6 +574,14 @@ export const WorkflowRunReadStateSetResultV1Schema = lazyZodSchema(() => z.stric
   runId: WorkflowRunIdV1Schema,
   attentionSeenFailureAt: z.nullable(z.string().check(z.iso.datetime())),
 }));
+export const RepositoryWorkflowLookupKeyV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^[0-9a-f]{64}$(?![\s\S])/u)));
+const WorkflowRunRepositorySummariesRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  repositoryWorkflowLookupKeys: z.array(RepositoryWorkflowLookupKeyV1Schema).check(z.superRefine((keys, context) => {
+    if (new Set(keys).size !== keys.length) context.addIssue({ code: 'custom', message: 'Duplicate repository Workflow lookup keys' });
+  })),
+  repositoryPredecessorKeys: z.optional(z.partialRecord(RepositoryWorkflowLookupKeyV1Schema, z.array(RepositoryWorkflowLookupKeyV1Schema))),
+}));
+export type WorkflowRunRepositorySummariesRequestV1 = z.infer<typeof WorkflowRunRepositorySummariesRequestV1Schema>;
 const sourceSummariesRequestShape = () => ({
   sourceArtifactIds: z.array(WorkflowDefinitionIdV1Schema).check(z.superRefine((ids, context) => {
     if (new Set(ids).size !== ids.length) context.addIssue({ code: "custom", message: 'Duplicate source artifacts' });
@@ -603,6 +611,7 @@ export function workflowRunSummariesRequireAccountContentV1(input: unknown): boo
 export const WorkflowRunSummariesRequestV1Schema = lazyZodSchema(() => z.union([
   WorkflowRunSourceSummariesRequestV1Schema, WorkflowRunAutomationSummariesRequestV1Schema, WorkflowRunCombinedSummariesRequestV1Schema,
   WorkflowRunAddressedSummariesRequestV1Schema,
+  WorkflowRunRepositorySummariesRequestV1Schema,
 ]));
 export type WorkflowRunSummariesRequestV1 = z.infer<typeof WorkflowRunSummariesRequestV1Schema>;
 const WorkflowRunRecentSummaryV1Schema = lazyZodSchema(() => z.strictObject({
@@ -657,9 +666,22 @@ export const WorkflowRunAddressedSummariesResultV1Schema = lazyZodSchema(() => z
   nextCursor: z.optional(CursorSchema),
 }));
 export type WorkflowRunAddressedSummariesResultV1 = z.infer<typeof WorkflowRunAddressedSummariesResultV1Schema>;
+const WorkflowRunRepositorySummariesResultV1Schema = lazyZodSchema(() => z.strictObject({
+  repositorySummaries: z.array(z.strictObject({
+    repositoryWorkflowLookupKey: RepositoryWorkflowLookupKeyV1Schema,
+    lastRun: z.nullable(z.strictObject({
+      runId: WorkflowRunIdV1Schema,
+      state: WorkflowRunStateV1Schema,
+      errorCode: z.nullable(z.string()),
+    })),
+  })),
+  remainingRepositoryWorkflowLookupKeys: z.array(RepositoryWorkflowLookupKeyV1Schema),
+}));
+export type WorkflowRunRepositorySummariesResultV1 = z.infer<typeof WorkflowRunRepositorySummariesResultV1Schema>;
 export const WorkflowRunSummariesResultV1Schema = lazyZodSchema(() => z.union([
   WorkflowRunSourceSummariesResultV1Schema, WorkflowRunAutomationSummariesResultV1Schema, WorkflowRunCombinedSummariesResultV1Schema,
   WorkflowRunAddressedSummariesResultV1Schema,
+  WorkflowRunRepositorySummariesResultV1Schema,
 ]));
 export type WorkflowRunSummariesResultV1 = z.infer<typeof WorkflowRunSummariesResultV1Schema>;
 const WorkflowRunAcceptedCloudContextV1Schema = lazyZodSchema(() => z.strictObject({

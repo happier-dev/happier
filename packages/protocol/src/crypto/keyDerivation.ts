@@ -1,8 +1,11 @@
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha256, sha512 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 
 import type { AccountScopedBlobKind } from './accountScopedCipherEnvelope.js';
+import { computeCanonicalDomainSeparatedHexDigest } from './canonicalDigest.js';
+import { createCanonicalJsonSigningInput } from './canonicalJson.js';
 
 function encodeUtf8(value: string): Uint8Array {
   return new TextEncoder().encode(value);
@@ -115,6 +118,27 @@ export function deriveDataKeySelfWrappingKeyV1(
   const purpose: string = typeof binding === 'string' ? binding : binding.purpose;
   if (purpose === 'library-item') throw new TypeError('An artifact ID is required');
   return deriveContentRootChild(contentRoot, `happier:dek-self:v1:${purpose}`);
+}
+
+const repositoryWorkflowLookupDomainV1 = 'happier:repository-workflow-lookup:v1';
+
+/** Equality tag over the repository source accepted for a Run. */
+export function deriveRepositoryWorkflowLookupKeyV1(
+  source: Readonly<{ homeId: string; accountId: string; projectIdentity: string; branch: string | null; normalizedRef: string }>,
+  account: Readonly<{ mode: 'plain' }> | Readonly<{ mode: 'e2ee'; contentRoot?: Uint8Array }>,
+): string | undefined {
+  if (!source.branch) return undefined;
+  const input = createCanonicalJsonSigningInput([
+    source.homeId, source.accountId, source.projectIdentity, source.branch, source.normalizedRef,
+  ]);
+  if (account.mode === 'plain') return computeCanonicalDomainSeparatedHexDigest(repositoryWorkflowLookupDomainV1, [input]);
+  if (!account.contentRoot) return undefined;
+  const key = deriveContentRootChild(account.contentRoot, repositoryWorkflowLookupDomainV1);
+  try {
+    return bytesToHex(hmac(sha256, key, encodeUtf8(input)));
+  } finally {
+    key.fill(0);
+  }
 }
 
 export function deriveSavedSecretOwnerKeyV1(contentRoot: Uint8Array): Uint8Array {

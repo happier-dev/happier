@@ -65,6 +65,7 @@ import { materializeWorkflowAcceptedSnapshotV1, workflowRequiresMachineStartCapa
 import { projectWorkflowActionTriggerEventOccurrenceV1, projectWorkflowSessionAttentionEventOccurrenceV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import type { WorkflowTargetUnavailableReasonV1 } from '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1';
 import { readWorkflowInvocationMembersV1, readWorkflowInvocationRootV1 } from '@happier-dev/protocol/workflows';
+import { deriveAdmittedRepositoryWorkflowLookupKeyV1, projectRepositoryWorkflowLookupSourceV1 } from '@happier-dev/protocol/workflows/repositoryWorkflowLookupV1';
 import { projectWorkflowRepositoryDefinitionV1, resolveWorkflowDefinitionRefV1, type WorkflowResolvedRepositoryDefinitionV1 } from '@happier-dev/protocol/workflows/workflowDefinitionResolverV1';
 import type { WorkflowRepositoryDefinitionGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { bindReviewWorkflowTurnScopeV1, REVIEW_AND_CONVERGE_BUILTIN_ID } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
@@ -3498,6 +3499,11 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ...sealMode({ witness: accountWitness, runCrypto: prepared.runCrypto }),
         accountId: params.accountId, runId: claim.runId, acceptedSnapshot: created.snapshot,
       });
+      const lookupSource = created.snapshot.source.kind === 'repo' && accountEncryption
+        ? projectRepositoryWorkflowLookupSourceV1(created.snapshot.source) : undefined;
+      const repositoryWorkflowLookupKey = lookupSource && accountEncryption ? deriveAdmittedRepositoryWorkflowLookupKeyV1({
+        accountId: params.accountId, homeId: params.execution.serverIdentityId,
+      }, lookupSource, accountEncryption) : undefined;
       const resolved = await storage.execute({
         operation: 'accepted-snapshot.resolve',
         ...startAuthorization,
@@ -3511,6 +3517,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         displayEnvelope,
         hasCleanup,
         sourceArtifactId,
+        ...(repositoryWorkflowLookupKey === undefined ? {} : { repositoryWorkflowLookupKey }),
         ...(created.snapshot.origin?.originSessionId ? { originSessionId: created.snapshot.origin.originSessionId } : {}),
         ...(created.snapshot.resultDelivery ? { resultDelivery: { kind: created.snapshot.resultDelivery.kind } } : {}),
         recipientKeyEnvelopes: prepared.recipientKeyEnvelopes,

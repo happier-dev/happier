@@ -278,6 +278,11 @@ export async function applyAccountEncryptionTransitionInTx(
         );
     }
     if (sourceMode.mode !== params.toMode) {
+        // Lookup equality belongs to the source mode; retaining a Plain tag after conversion would expose its identity.
+        await tx.automationRun.updateMany({
+            where: { accountId: params.accountId, repositoryWorkflowLookupKey: { not: null } },
+            data: { repositoryWorkflowLookupKey: null },
+        });
         await cancelAccountPendingDeploymentsInTx(tx, params.accountId);
         await withdrawHostedEscrowArmsInTx(tx, params.accountId, new Date());
     }

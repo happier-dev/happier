@@ -43,7 +43,7 @@ import { parseAutomationRunExecutionRecipeV1, validateAutomationRunExecutionReci
 import { toAutomationRunExecutionInputV1Origin } from '@happier-dev/protocol/automations/automationApiV3';
 import { projectAutomationAccountCurrentnessWitnessV1, sameAutomationAccountContentIdentityV1, type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { WorkflowRunListRequestV1Schema, WorkflowRunAutomationSummariesRequestV1Schema, WorkflowRunCombinedSummariesRequestV1Schema, workflowRunListRequiresAcceptedProgramV1, workflowActivityDisplayRunIdsV1, WORKFLOW_ACTIVITY_TRIGGER_KINDS_V1,
-    type WorkflowRunListRequestV1, type WorkflowRunSummariesResultV1,
+    type WorkflowRunListRequestV1, type WorkflowRunSummariesResultV1, type WorkflowRunRepositorySummariesResultV1, type WorkflowRunRepositorySummariesRequestV1,
     type WorkflowRunSourceSummariesResultV1, type WorkflowRunAutomationSummariesResultV1, type WorkflowRunCombinedSummariesResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { Prisma } from "@prisma/client";
 import { WorkflowDirectRunAdmissionIdV1Schema, WorkflowInvocationRecordIdSchema } from '@happier-dev/protocol/workflows/workflowIdsV1';
@@ -602,6 +602,7 @@ export type AdmitWorkflowRunInput = Readonly<{
     hasCleanup?: boolean;
     accountCurrentness: AutomationAccountCurrentnessWitnessV1;
     sourceArtifactId?: string | null;
+    repositoryWorkflowLookupKey?: string;
     visibleTeamId?: string | null;
     executionAdmission?: WorkflowRunExecutionAdmissionV1;
     authentication?: TeamOperationAuthenticationContext;
@@ -790,6 +791,7 @@ export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput, 
                     linkedAccountId: params.accountId,
                     managedCreationId: params.managedCreation?.managedId ?? null,
                     sourceArtifactId: params.sourceArtifactId ?? null,
+                    repositoryWorkflowLookupKey: params.sourceArtifactId == null ? params.repositoryWorkflowLookupKey : undefined,
                     visibleTeamId,
                     originKind: "direct",
                     automationId: null,
@@ -1109,6 +1111,7 @@ export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly
     originSessionId?: string;
     resultDelivery?: AdmitWorkflowRunInput["resultDelivery"];
     sourceArtifactId?: string | null;
+    repositoryWorkflowLookupKey?: string;
     visibleTeamId?: string | null;
     authentication?: TeamOperationAuthenticationContext;
     artifactAuthentication?: SessionAccessAuthentication;
@@ -1253,7 +1256,9 @@ export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly
             ...(bridgeEnvelope === undefined ? {} : { executionInputEnvelope: bridgeEnvelope }),
             workflowDisplaySummaryEnvelope: params.displayEnvelope ?? null, workflowHasCleanup: params.hasCleanup ?? null, workflowCustodyState: "pending", originSessionId,
             originDeliveryAckRevision: params.resultDelivery ? 0 : null,
-            sourceArtifactId: params.sourceArtifactId ?? null, visibleTeamId, revision: { increment: 1 } } });
+            sourceArtifactId: params.sourceArtifactId ?? null,
+            repositoryWorkflowLookupKey: params.sourceArtifactId == null ? params.repositoryWorkflowLookupKey : undefined,
+            visibleTeamId, revision: { increment: 1 } } });
         if (changed.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
         await withWorkflowRunAccess(() => storeWorkflowRunInitialKeyEnvelopesInTx(tx, {
             actorAccountId: params.accountId, runId: params.runId, sourceArtifactId: params.sourceArtifactId ?? null,
@@ -2474,7 +2479,10 @@ export type WorkflowRunTriggerSummariesResult = Readonly<{
     triggerSummaries: readonly Readonly<{ triggerId: string; lastRun: WorkflowRunLastStartedSummaryV1 | null }>[];
     remainingTriggerIds: readonly string[];
 }>;
-type SummaryReadParams = SourceSummaryReadParams | AutomationSummaryReadParams | CombinedSummaryReadParams;
+type RepositorySummaryReadParams = Readonly<WorkflowRunRepositorySummariesRequestV1 & {
+    accountId: string; authentication?: SessionAccessAuthentication; pageByteLimit: number;
+}>;
+type SummaryReadParams = SourceSummaryReadParams | AutomationSummaryReadParams | CombinedSummaryReadParams | RepositorySummaryReadParams;
 type VisibilityPredicateSql = ReturnType<typeof workflowSummaryVisibilitySql>;
 type SourceSummaryRow = {
     sourceArtifactId: string; runId: string; state: WorkflowRunState;
@@ -2655,13 +2663,67 @@ function buildTriggerableLastRunProjector(rows: readonly TriggerableStatusRow[],
     };
 }
 
+async function summarizeRepositoryWorkflowRuns(params: RepositorySummaryReadParams): Promise<WorkflowRunRepositorySummariesResultV1> {
+    const { accountId, repositoryWorkflowLookupKeys, repositoryPredecessorKeys, pageByteLimit } = params;
+    if (!Number.isSafeInteger(pageByteLimit) || pageByteLimit <= 0) throw new WorkflowRunServiceError("invalid_input");
+    if (repositoryWorkflowLookupKeys.length === 0) return { repositorySummaries: [], remainingRepositoryWorkflowLookupKeys: [] };
+    type LastRun = NonNullable<WorkflowRunRepositorySummariesResultV1["repositorySummaries"][number]["lastRun"]>;
+    type Candidate = LastRun & { lookupKey: string; createdAt: Date | bigint | number };
+    const allKeys = new Set(repositoryWorkflowLookupKeys);
+    for (const key of repositoryWorkflowLookupKeys) {
+        for (const predecessor of repositoryPredecessorKeys?.[key] ?? []) allKeys.add(predecessor);
+    }
+    const keyChunks = portableQueryChunks({ values: [...allKeys], bindingsPerValue: 1, fixedBindings: 1 });
+    const lastRuns = await inReadSnapshot(async tx => {
+        const id = workflowRunSqlIdentifier;
+        // A repository source has no Artifact or frozen Team audience.
+        const visibility = workflowSummaryVisibilitySql(accountId, []);
+        const mysql = getDbProviderFromEnv(process.env, "postgres") === "mysql";
+        const lastRuns = new Map<string, Candidate>();
+        for (const keys of keyChunks) {
+            const requested = mysql
+                ? prismaRuntime.sql`SELECT CONVERT(lookup_key USING utf8mb4) COLLATE utf8mb4_unicode_ci FROM JSON_TABLE(${JSON.stringify(keys)}, '$[*]' COLUMNS (lookup_key VARCHAR(64) PATH '$')) input_keys`
+                : prismaRuntime.sql`VALUES ${prismaRuntime.join(keys.map(key => prismaRuntime.sql`(${key})`))}`;
+            const rows = await tx.$queryRaw<Candidate[]>`
+                WITH requested(lookup_key) AS (${requested})
+                SELECT requested.lookup_key AS ${id("lookupKey")}, winner.${id("id")} AS ${id("runId")},
+                    winner.${id("state")}, winner.${id("errorCode")}, winner.${id("createdAt")}
+                FROM requested
+                JOIN ${id("AutomationRun")} winner ON winner.${id("id")} = (
+                    SELECT r.${id("id")} FROM ${id("AutomationRun")} r
+                    WHERE ${visibility} AND r.${id("repositoryWorkflowLookupKey")} = requested.lookup_key
+                        AND r.${id("workflowCustodyState")} = 'settled'
+                    ORDER BY r.${id("createdAt")} DESC, r.${id("id")} DESC LIMIT 1
+                )
+            `;
+            for (const row of rows) lastRuns.set(row.lookupKey, row);
+        }
+        return lastRuns;
+    }, { transactionClass: "workflow-summarize-runs", singleStatementRead: keyChunks.length === 1 });
+    return workflowSummaryPage({ ids: repositoryWorkflowLookupKeys, pageByteLimit,
+        summarize: repositoryWorkflowLookupKey => {
+            let winner = lastRuns.get(repositoryWorkflowLookupKey);
+            for (const predecessor of repositoryPredecessorKeys?.[repositoryWorkflowLookupKey] ?? []) {
+                const candidate = lastRuns.get(predecessor);
+                if (candidate && (!winner || Number(candidate.createdAt) > Number(winner.createdAt)
+                    || Number(candidate.createdAt) === Number(winner.createdAt) && candidate.runId > winner.runId)) winner = candidate;
+            }
+            return { repositoryWorkflowLookupKey,
+                lastRun: winner ? { runId: winner.runId, state: winner.state, errorCode: winner.errorCode } : null };
+        },
+        page: (repositorySummaries, remainingRepositoryWorkflowLookupKeys) => ({ repositorySummaries, remainingRepositoryWorkflowLookupKeys }),
+    });
+}
+
 /** One indexed summary owner; selectors do not load accepted/private content or issue per-card queries. */
 export function summarizeWorkflowRuns(params: SourceSummaryReadParams): Promise<WorkflowRunSourceSummariesResultV1>;
 export function summarizeWorkflowRuns(params: AutomationSummaryReadParams): Promise<WorkflowRunAutomationSummariesResultV1>;
 export function summarizeWorkflowRuns(params: CombinedSummaryReadParams): Promise<WorkflowRunCombinedSummariesResultV1>;
 export function summarizeWorkflowRuns(params: WorkflowRunTriggerSummaryReadParams): Promise<WorkflowRunTriggerSummariesResult>;
+export function summarizeWorkflowRuns(params: RepositorySummaryReadParams): Promise<WorkflowRunRepositorySummariesResultV1>;
 export function summarizeWorkflowRuns(params: SummaryReadParams): Promise<WorkflowRunSummariesResultV1>;
 export async function summarizeWorkflowRuns(params: SummaryReadParams | WorkflowRunTriggerSummaryReadParams): Promise<WorkflowRunSummariesResultV1 | WorkflowRunTriggerSummariesResult> {
+    if ("repositoryWorkflowLookupKeys" in params) return await summarizeRepositoryWorkflowRuns(params);
     if ("triggerIds" in params) return await summarizeLatestTriggerableRuns(params);
     if ("sourceArtifactIds" in params && "automationIds" in params) return await summarizeCombinedWorkflowRuns(params);
     if ("automationIds" in params) return await summarizeLatestTriggerableRuns(params);

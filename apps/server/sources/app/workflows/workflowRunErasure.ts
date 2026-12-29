@@ -55,4 +55,7 @@ export async function detachTeamOwnedWorkflowReceiptsInTx(tx: Tx, accountId: str
 /** The saved witness, never a missing Account link, is what keeps a Run past its owner's erasure. */
 export async function deleteErasedAccountRunsInTx(tx: Tx, accountId: string): Promise<void> {
     await tx.automationRun.deleteMany({ where: { accountId, detachedOwnerCurrentness: { equals: prismaRuntime.DbNull } } });
+    // Receipts kept for a Team retain their result without the erased Account's lookup equality.
+    await tx.automationRun.updateMany({ where: { accountId, repositoryWorkflowLookupKey: { not: null } },
+        data: { repositoryWorkflowLookupKey: null } });
 }

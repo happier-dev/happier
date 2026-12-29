@@ -43,7 +43,7 @@ describe('Workflow receipts detached before a retried Account erasure', () => {
         expect(erasure).toMatchObject({ status: 'deleted' });
         expect(kept.map(run => run.id).sort()).toEqual([directTeam.runId, scheduledTeam.runId].sort());
         expect((await readRuns(seed.requester.id)).map(({ claimedByMachineId: _erasedMachine, ...run }) => run))
-            .toEqual(kept.map(({ claimedByMachineId: _erasedMachine, ...run }) => run));
+            .toEqual(kept.map(({ claimedByMachineId: _erasedMachine, ...run }) => ({ ...run, repositoryWorkflowLookupKey: null })));
         // Reading any Run of a deleted Workflow is refused, kept or not.
         await expect(getWorkflowRun({ accountId: seed.survivor.id, runId: directTeam.runId })).rejects.toMatchObject({ code: 'run_not_found' });
     });

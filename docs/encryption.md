@@ -457,6 +457,8 @@ Not covered:
 - Tokens created before this version have no second part. They keep their earlier
   behaviour, and the refusal says to create a new token.
 
+For encrypted Accounts, the Home can tell which repository Workflow Runs belong together within an Account without seeing their file, Project or branch.
+
 ## Account-mode invariant
 
 A plaintext Account operates without client E2EE material:

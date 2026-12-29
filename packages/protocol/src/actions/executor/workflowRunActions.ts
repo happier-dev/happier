@@ -88,6 +88,7 @@ import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, withoutUnchosenWorkflowCloneV1
 import type { MachineSetupApplyInputV1, MachineSetupUpdatesRolloutInputV1 } from '../../machines/managed/actionsV1.js';
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '../../machines/managed/actionIdsV1.js';
 import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1, projectWorkflowListedRepositorySourceV1 } from '../../workflows/workflowDefinitionRefV1.js';
+import { deriveAdmittedRepositoryWorkflowLookupKeyV1, projectRepositoryWorkflowLookupSourceV1 } from '../../workflows/repositoryWorkflowLookupV1.js';
 import { AccountRecipientKeyUnavailableError } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { deriveAccountXWingDraft11PublicKey } from '../../crypto/xWingDraft11.js';
 import { projectWorkflowRepositoryDefinitionV1, resolveWorkflowDefinitionRefV1,
@@ -2762,6 +2763,16 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       let result: Readonly<Record<string, unknown>>;
       try {
         const callerAuthorization = context.externalActionExecutionAuthorization;
+        const binding = callerAuthorization?.binding;
+        const grant = context.externalActionCredential?.grant ?? (binding && !('authentication' in binding) ? binding.grant : undefined);
+        const lookupSource = accepted.source.kind === 'repo'
+          && (enc.witness.mode === 'plain' || enc.material !== undefined)
+          && (!binding || (binding.custodianAccountId === accountId && !isRestrictedWorkflowStartBindingV1(binding)))
+          && (!grant || !isApiTokenGrantRestrictedV1(grant))
+          ? projectRepositoryWorkflowLookupSourceV1(accepted.source) : undefined;
+        const repositoryWorkflowLookupKey = lookupSource ? deriveAdmittedRepositoryWorkflowLookupKeyV1({ accountId,
+          homeId: context.serverIdentityId ?? binding?.serverIdentityId ?? await deps.resolveSubjectServerId?.(context.signal),
+        }, lookupSource, enc) : undefined;
         result = record(await deps.storage.execute({
           operation: 'admit', runId: input.runId, origin: projectAcceptedOrigin(accepted.origin), machineId: requesterScope.machineId,
           ...(callerAuthorization && isRestrictedWorkflowStartBindingV1(callerAuthorization.binding) ? {
@@ -2775,6 +2786,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           ...(input.managedCreation ? { managedCreation: input.managedCreation } : {}),
           accountCurrentness: enc.witness, acceptedEnvelope, displayEnvelope, hasCleanup,
           sourceArtifactId,
+          ...(repositoryWorkflowLookupKey === undefined ? {} : { repositoryWorkflowLookupKey }),
           recipientKeyEnvelopes: prepared.recipientKeyEnvelopes,
           ...(census ? { visibleTeamId: census.visibleTeamId } : visibleTeamId !== undefined ? { visibleTeamId } : {}),
           ...(executionAdmission ? { executionAdmission } : {}),
@@ -4929,7 +4941,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         if ('runIds' in args.input) return await projectAddressedRunSummaries(raw, args.input.runIds, args.context.signal);
         const result = WorkflowActionOutputSchemasV1[args.actionId].parse(raw);
         if (('sourceArtifactIds' in args.input) !== ('summaries' in result)
-          || ('automationIds' in args.input) !== ('automationSummaries' in result)) throw workflowError('content_unavailable');
+          || ('automationIds' in args.input) !== ('automationSummaries' in result)
+          || ('repositoryWorkflowLookupKeys' in args.input) !== ('repositorySummaries' in result)) throw workflowError('content_unavailable');
         return result;
       } catch (error) {
         translateStorageError(error);
