@@ -12,6 +12,14 @@ import {
   createHomeGovernanceHarness,
   installHomeGovernanceBoundaries,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SessionInputHandoffResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputHandoffV1';
+import { t } from '@/text';
+import { presentActionExecutionFailure } from './resolveActionExecutionFailureMessage';
+import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
+import { createPluginSurfaceApprovalResultStore } from '@/components/plugins/surfaces/pluginSurfaceApprovalResultStore';
+import { dispatchPluginSurfaceAction } from '@/components/plugins/surfaces/pluginSurfaceActionDispatch';
+import { serverAccountScopedStorageKey } from '@/sync/domains/scope/serverAccountScope';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -128,10 +136,12 @@ describe('session.authoring.open: one owner reads and presents the result', () =
     { source: 'supplied', text: 'Change this Work in a new draft.', draftName: 'design-markup.png', newDraft: true },
     { source: 'supplied', text: 'Oversize marked Work', draftName: 'design-markup.png', overLimit: true },
     { source: 'supplied', text: 'Pending marked Work', draftName: 'design-markup.png', approval: true },
+    { source: 'supplied', text: 'Approve marked Work from Studio', draftName: 'design-markup.png', inbox: 'available' },
+    { source: 'supplied', text: 'Approve marked Work with an unreadable draft', draftName: 'design-markup.png', inbox: 'restoreFailure' },
     { source: 'image', text: 'Redesign this image as editable frames.', draftName: 'mockup.png' },
     { source: 'window', text: 'Redesign this captured app window as editable frames.', draftName: 'window.png' },
     { source: 'image', text: 'Redesign this image in a new draft.', draftName: 'mockup.png', newDraft: true },
-  ])('delivers $text to the configured Session composer', async ({ source, text, draftName, newDraft, overLimit, approval }) => {
+  ])('delivers $text to the configured Session composer', async ({ source, text, draftName, newDraft, overLimit, approval, inbox }) => {
     // A real 1×1 RGBA PNG (standard IHDR/IDAT/IEND with CRCs); the larger image adds a valid tEXt chunk.
     const pixelBytes = [...decodeBase64(overLimit ? 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAECHRFWHRDb21tZW50AHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHj1yE+LAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==' : 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==')];
     if (overLimit) storage.setState(state => ({ settings: { ...state.settings, attachmentsUploadsMaxFileBytes: 1024 } }));
@@ -161,7 +171,7 @@ describe('session.authoring.open: one owner reads and presents the result', () =
     });
     const desktop = source === 'window' ? installCaptureBridge() : undefined;
     const scope = lifetime().scope;
-    const ref = { kind: 'session', sessionId: `configured-redesign-${source}` } as const;
+    const ref = { kind: 'session', sessionId: inbox ? `design-drawing-approval-${inbox}` : `configured-redesign-${source}` } as const;
     const session = { serverId: scope.serverId, sessionId: ref.sessionId };
     storage.setState(state => ({ sessions: { ...state.sessions, [ref.sessionId]: createSessionFixture({
       id: ref.sessionId, access: createSessionAccessFixture('owner', { readTranscript: false }),
@@ -194,13 +204,65 @@ describe('session.authoring.open: one owner reads and presents the result', () =
     }) : undefined;
     if (approval) await homes.requireUiApproval(scope.serverId, ['session.input.handoff']);
     const execute = createFrontDoorActionExecute(undefined, { presentUserActionConfirmation });
-    const outcome = await execute('session.input.handoff', {
+    const input = {
       v: 1, sessionChoice: { kind: 'configured' }, delivery: 'configured',
       defaults: { destination: newDraft ? { kind: 'new', seed: {} } : { kind: 'existing', session: ref.sessionId }, delivery: 'compose' },
       input: { text, ...(source === 'url' ? {} : { mediaSource: source === 'supplied'
         ? { kind: 'suppliedImage', pngBase64: suppliedBase64, name: 'design-markup.png' } : source }) },
       idempotencyKey: `redesign:${source}`,
-    }, { surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId });
+    };
+    const context = { surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId } as const;
+    const outcome = inbox ? await (async () => {
+      await homes.requireActionApproval(scope.serverId, 'session.input.handoff', 'plugin');
+      const pluginId = 'happier.design';
+      const contributionLocalId = 'studio';
+      const proposed = await dispatchPluginSurfaceAction({
+        action: 'session.input.handoff', input, activeMountedUi: true,
+        actionAccountLifetime: lifetime(), callerPageOrigin: { kind: 'account' },
+        callerPluginId: pluginId, callerContributionLocalId: contributionLocalId,
+        callerBinding: { pluginId, contributionLocalId, occurrenceId: 'studio-draw',
+          sourceCustody: { kind: 'development', registeredRootId: 'test-design' } },
+        hostAction: { execute, context },
+      });
+      expect(proposed).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: expect.any(String) } });
+      if (!proposed.ok) throw new Error('Studio could not propose the draft');
+      const { artifactId } = proposed.result as { artifactId: string };
+      expect(existing.read().document.text).toBe('Prior notes');
+      expect(getAttachmentDraftsSnapshotForKey(composerAttachmentKey)).toEqual([]);
+      if (inbox === 'restoreFailure') {
+        const { updateBrowserRecords } = await import('@/sync/domains/state/browserRecordStorage');
+        const record = `${serverAccountScopedStorageKey('composer-attachment-sources-v1', scope)}:${composerAttachmentKey}`;
+        await updateBrowserRecords([], () => ({ values: new Map([[record, 'unreadable saved attachment']]), result: undefined }));
+      }
+      const approved = await decideApprovalAsInbox(scope.serverId, artifactId, 'approve');
+      expect(approved.ok).toBe(true);
+      const approvalResults = createPluginSurfaceApprovalResultStore(lifetime(), pluginId);
+      try {
+        const receipt = await approvalResults.getEntry({ hostRead: 'approval.result',
+          input: { artifactId, actionId: 'session.input.handoff' } }).refresh();
+        expect(receipt.error).toBeUndefined();
+        if (!receipt.value) throw new Error('Studio could not read the approval result');
+        const observed = JSON.parse(new TextDecoder().decode(receipt.value.bytes)) as { settled: boolean; result: unknown };
+        expect(observed.settled).toBe(true);
+        const settled = ActionExecuteResultSchema.parse(observed.result);
+        if (inbox === 'available') return settled;
+        expect(settled).toMatchObject({ ok: true, result: { kind: 'failed', phase: 'compose', failure: {
+          ok: false, errorCode: 'attachment_persistence_failed', effectAttempted: false,
+          failureCause: { phase: 'attachment.draft.restore' },
+        } } });
+        if (!settled.ok) throw new Error('The handoff failure was lost in the approval settlement');
+        const handoff = SessionInputHandoffResultV1Schema.parse(settled.result);
+        if (handoff.kind !== 'failed') throw new Error('Studio did not receive the failed compose result');
+        expect(presentActionExecutionFailure(handoff.failure, undefined, { pluginId }).reason)
+          .toBe(t('attachments.alerts.recoveryFailedBody'));
+        expect(existing.read().document.text).toBe('Prior notes');
+        expect(getAttachmentDraftsSnapshotForKey(composerAttachmentKey)).toEqual([]);
+        return null;
+      } finally {
+        approvalResults.dispose();
+      }
+    })() : await execute('session.input.handoff', input, context);
+    if (outcome === null) return;
     if (presentUserActionConfirmation) {
       expect(outcome).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
       expect(presentUserActionConfirmation).toHaveBeenCalledOnce();
