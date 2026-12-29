@@ -4,7 +4,7 @@ import { TokenStorage, areCredentialsEqual, holdsAccountE2eeMaterial, homeAccoun
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { isPasswordHomeAccountToken } from '@/auth/context/credentialAuthority';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
-import { areServerProfileIdentifiersEquivalent, getServerProfileById, resolveHomeCarrierDescriptor } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, captureAcceptedHomeDescriptorSuccessor, getServerProfileById, resolveHomeCarrierDescriptor } from '@/sync/domains/server/serverProfiles';
 import {
     captureActiveServerRuntimeTarget,
     getActiveServerHomeCarrier,
@@ -1267,14 +1267,7 @@ async function restoreTransportToActiveServer(
         if (expectedIdentity && (initialTarget.carrier === 'https' || firstHttpsDiscovery) && !discovery.signal.aborted) {
             // Complete exact descriptor discovery before reading Account data on a generation it can retire.
             const retire = () => discovery.abort();
-            const nextDescriptorGeneration = (current: ReturnType<typeof getActiveServerSnapshot>) =>
-                current.serverId === snapshot.serverId
-                // A first descriptor may change the signed audience while the profile keeps
-                // the exact address that supplied it. The same restore can follow that generation.
-                && (current.serverUrl === snapshot.serverUrl
-                    || (!descriptor && current.selectedConnectionAddress === initialOrigin))
-                && current.generation === snapshot.generation + 1
-                && (getServerProfileById(current.serverId)?.homeConnectionDescriptor?.revision ?? 0) > (descriptor?.revision ?? 0);
+            const nextDescriptorGeneration = captureAcceptedHomeDescriptorSuccessor(snapshot, initialOrigin);
             const unsubscribe = subscribeActiveServer(current => {
                 if (current.generation !== snapshot.generation && !nextDescriptorGeneration(current)) retire();
             });

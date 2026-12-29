@@ -1,10 +1,16 @@
+import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAccountReadHttpResponse } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
+import { createCompactSessionListRowFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { encodeBase64 } from '@/encryption/base64';
+import { createPlainV2SessionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { seedPersistedHomeProfilesForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
 
 installTokenStorageWebPlatformMocks();
@@ -119,6 +125,117 @@ describe('browser reload at a saved HTTPS address', () => {
             browser.restore();
         }
     });
+
+    it.each(['before credential read', 'before first paint', 'after first paint'] as const)(
+        'keeps the signed-in route and its Sessions when the first descriptor arrives %s',
+        async timing => {
+            const enteredUrl = 'https://entered-boot-home.test';
+            const canonicalServerUrl = 'https://canonical-boot-home.test';
+            const serverId = 'srv_boot_descriptor_timing';
+            const descriptor = { v: 1 as const, homeServerIdentityId: serverId, canonicalServerUrl, revision: 1,
+                endpoints: [{ kind: 'https' as const, url: canonicalServerUrl }] };
+            const credentials = { token: createAccountTokenForTests('boot-account', { currentAccount: true }) };
+            const browser = await installBrowserRuntimeForTests({ url: enteredUrl + '/sessions' });
+            const session = createCompactSessionListRowFixture(createPlainV2SessionRecordFixture({ id: 'existing-session' }));
+            const releaseDescriptor = createDeferred<void>();
+            const signedOrigins = new Set<string>();
+            let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+            try {
+                await seedPersistedHomeProfilesForTests({
+                    browserStorage: browser.storage, activeServerId: serverId,
+                    profiles: [{ id: serverId, name: 'Saved Home', serverIdentityId: serverId, source: 'url',
+                        serverUrl: enteredUrl, createdAt: 1, updatedAt: 1, lastUsedAt: 1 }],
+                });
+                expect(await TokenStorage.setCredentialsForServerUrl(enteredUrl, { serverId }, credentials)).toBe(true);
+                setRuntimeFetch(async (input, init) => {
+                    const { origin, pathname } = new URL(String(input));
+                    const signed = new Headers(init?.headers).has('Authorization');
+                    if (signed) signedOrigins.add(origin);
+                    if (origin !== enteredUrl) return new Response(null, { status: 404 });
+                    if (pathname.startsWith('/v1/features')) {
+                        const features = createRootLayoutFeaturesResponse({
+                            capabilities: { serverIdentity: { serverIdentityId: serverId } },
+                        });
+                        if (!signed) return Response.json(features);
+                        await releaseDescriptor.promise;
+                        return Response.json({ ...features, homeConnectionDescriptor: descriptor });
+                    }
+                    if (pathname === '/v2/sessions' || pathname === '/v2/sessions/active') {
+                        return Response.json({ sessions: [session], nextCursor: null, hasNext: false });
+                    }
+                    return createPlainAccountReadHttpResponse(pathname, init) ?? new Response(null, { status: 404 });
+                });
+
+                const { AuthProvider, useAuth } = await import('@/auth/context/AuthContext');
+                const { useSessionListRenderable } = await import('@/sync/store/hooks');
+                const paints: Array<{ signedIn: boolean; sessionId?: string }> = [];
+                function SessionsRoute() {
+                    const { isAuthenticated } = useAuth();
+                    const current = useSessionListRenderable(session.id);
+                    paints.push({ signedIn: isAuthenticated, sessionId: current?.id });
+                    return null;
+                }
+                async function start(first: boolean) {
+                    let restore: Promise<void> | undefined;
+                    const prepared = async () => {};
+                    const boot: { credentials: Awaited<ReturnType<typeof resolveBootCredentials>> } = { credentials: null };
+                    await runAppBootSequence({
+                        loadFonts: prepared, sodiumReady: prepared(),
+                        resolveCredentials: async receivePrepared => {
+                            if (first && timing === 'before credential read') {
+                                expect(await reconcileServerProfileHomeConnectionDescriptor({
+                                    serverUrl: enteredUrl, observedServerIdentityId: serverId, descriptor,
+                                })).toMatchObject({ kind: 'applied' });
+                            }
+                            return await resolveBootCredentials('web', undefined, receivePrepared);
+                        },
+                        prepareWarmCache: prepared, prepareSessionDrafts: prepared,
+                        prepareTranslations: async () => {
+                            if (!first || timing !== 'after first paint') {
+                                releaseDescriptor.resolve();
+                                await restore;
+                            }
+                        },
+                        restoreSync: value => (restore = restoreConnectionToActiveServer(value)),
+                        onReady: ({ credentials }) => { boot.credentials = credentials; },
+                    });
+                    const revisionAtFirstPaint = first && timing === 'after first paint' ? undefined : descriptor.revision;
+                    expect(getActiveServerSnapshot().connectionDescriptorRevision).toBe(revisionAtFirstPaint);
+                    expect(boot.credentials?.token === credentials.token).toBe(true);
+                    screen = await renderScreen(React.createElement(AuthProvider, {
+                        initialCredentials: boot.credentials, children: React.createElement(SessionsRoute),
+                    }));
+                    expect(paints[0]?.signedIn).toBe(true);
+                    await act(async () => {
+                        releaseDescriptor.resolve();
+                        await restore;
+                        await sync.refreshSessions({ awaitSessionListHydration: true });
+                    });
+                    await vi.waitFor(() => expect(paints.at(-1)).toEqual({ signedIn: true, sessionId: session.id }));
+                    expect(paints.every(paint => paint.signedIn)).toBe(true);
+                    expect(getActiveServerSnapshot()).toMatchObject({ serverId, serverUrl: canonicalServerUrl,
+                        selectedConnectionAddress: enteredUrl, connectionDescriptorRevision: 1 });
+                    await screen?.unmount();
+                    screen = undefined;
+                    await disconnectActiveServerConnection();
+                }
+                await start(true);
+                resetServerFeaturesClientForTests();
+                resetServerProfilesRuntimeForTests({ preserveGenerations: true });
+                paints.length = 0;
+                await start(false);
+                expect([...signedOrigins]).toEqual([enteredUrl]);
+            } finally {
+                releaseDescriptor.resolve();
+                await screen?.unmount();
+                await disconnectActiveServerConnection();
+                await resetServerReachabilitySupervisors();
+                resetServerFeaturesClientForTests();
+                resetRuntimeFetch();
+                browser.restore();
+            }
+        },
+    );
 
     // The first request differs per saved Home: its public identity, its descriptor or its Account.
     it.each([

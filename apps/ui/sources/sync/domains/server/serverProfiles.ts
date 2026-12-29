@@ -2009,6 +2009,22 @@ function getStableActiveServerSnapshot(next: ActiveServerSnapshot): ActiveServer
     return next;
 }
 
+/**
+ * A first descriptor may change the signed audience while the selected Home keeps
+ * the exact address that supplied it. Holders of that Home can follow this publication.
+ */
+export function captureAcceptedHomeDescriptorSuccessor(
+    previous: ActiveServerSnapshot,
+    reachedAddress = previous.runtimeOrigin ?? previous.selectedConnectionAddress ?? previous.serverUrl,
+): (current: ActiveServerSnapshot) => boolean {
+    const revision = getServerProfileById(previous.serverId)?.homeConnectionDescriptor?.revision;
+    return current => current.serverId === previous.serverId
+        && (current.serverUrl === previous.serverUrl
+            || (revision === undefined && current.selectedConnectionAddress === reachedAddress))
+        && current.generation === previous.generation + 1
+        && (getServerProfileById(current.serverId)?.homeConnectionDescriptor?.revision ?? 0) > (revision ?? 0);
+}
+
 function publishActiveServerSnapshot(...args: [snapshot: ActiveServerSnapshot, change?: ActiveServerChange]): void {
     lastPublishedActiveServerSnapshot = args[0];
     notifyIndependentListeners(activeServerListeners, args, 'active_server_changed');

@@ -11,7 +11,7 @@ import {
     readWebServerUrlOverrideFromLocation,
 } from '@/sync/domains/server/url/bootstrapActiveServerFromWebLocation';
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
-import { areServerProfileIdentifiersEquivalent, getServerProfileById, listServerProfiles, resolveSavedServerProfileByUrl, resolveUniqueServerProfileByUrl } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, captureAcceptedHomeDescriptorSuccessor, getServerProfileById, listServerProfiles, resolveSavedServerProfileByUrl, resolveUniqueServerProfileByUrl } from '@/sync/domains/server/serverProfiles';
 import {
     getActiveServerSnapshot,
     setActiveServer,
@@ -81,19 +81,23 @@ type BootHome = Readonly<{
     receivePrepared?: ReceivePreparedBootCredential;
 }>;
 
-function isSelectedBootHome(target: BootHome): boolean {
-    const active = getActiveServerSnapshot();
+function isSelectedBootHome(target: BootHome, active = getActiveServerSnapshot()): boolean {
     return (!target.serverId || areServerProfileIdentifiersEquivalent(target.serverId, active.serverId))
         && createServerUrlComparableKey(target.serverUrl) === createServerUrlComparableKey(active.serverUrl);
 }
 
 function bindBootCredential(target: BootHome, credentials: AuthCredentials): () => AuthCredentials | null {
+    const selected = getActiveServerSnapshot();
+    const followsDescriptor = isSelectedBootHome(target, selected)
+        ? captureAcceptedHomeDescriptorSuccessor(selected)
+        : undefined;
     if (target.serverId) admitHomeCredential(target.serverId, credentials);
     const readCurrent = target.serverId
         ? captureHomeCredentialRecovery(target.serverId, credentials, true).readCurrentCredentials
         : undefined;
     const readPrepared = () => {
-        if (!isSelectedBootHome(target)) return null;
+        const active = getActiveServerSnapshot();
+        if (!isSelectedBootHome(target, active) && !followsDescriptor?.(active)) return null;
         return readCurrent ? readCurrent() : credentials;
     };
     target.receivePrepared?.(readPrepared);
