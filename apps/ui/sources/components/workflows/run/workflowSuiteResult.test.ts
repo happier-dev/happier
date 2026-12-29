@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createWorkflowSuiteRunFixture } from '@/dev/testkit/fixtures/workflowSuiteRunFixtures';
 
 import { projectWorkflowInvocationStructure } from './workflowInvocationStructure';
-import { countWorkflowSuiteTests, describeWorkflowSuiteOutcome, projectWorkflowRecordedStatuses, projectWorkflowSuiteTests } from './workflowSuiteResult';
+import { countWorkflowSuiteTests, describeWorkflowSuiteOutcome, describeWorkflowTestOutcome, projectWorkflowRecordedStatuses, projectWorkflowSuiteTests } from './workflowSuiteResult';
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
@@ -53,6 +53,12 @@ describe('the tests of a suite', () => {
     ] as const)('reads a Run by its tests: %s', (_, input, word, sentence) => {
         const { run, counts } = project(input);
         expect(describeWorkflowSuiteOutcome({ run, counts, stoppedStep: null })).toEqual({ word, sentence });
+    });
+
+    it('does not blame the step that failed on a page left without its prepared answer', () => {
+        const headline = (errorCode: string) => describeWorkflowTestOutcome({ run: { state: 'failed', errorCode }, stoppedStep: 'Check the page' })?.sentence;
+        expect(headline('browser_request_unanswered')).toBe('workflowSuites.headline.nothingKnown');
+        expect(headline('test_inbox_service_missing')).toBe('workflowSuites.headline.stepStoppedTest:{"step":"Check the page"}');
     });
 
     it('marks a test and its setup "Not set up" on their step rows, and leaves the step that stopped its own state', () => {

@@ -194,7 +194,8 @@ export function describeWorkflowTestOutcome(params: Readonly<{
     if (params.run.state === 'succeeded') return { word: t('workflowSuites.word.passed'), sentence: '' };
     if (params.run.state !== 'failed') return null;
     if (isWorkflowNotSetUpCodeV1(params.run.errorCode)) return { word: t('workflowSuites.word.notSetUp'),
-        sentence: params.stoppedStep === null ? t('workflowSuites.headline.nothingKnown')
+        // A page without its prepared answer can fail a later step; that step isn't the cause.
+        sentence: params.stoppedStep === null || params.run.errorCode === 'browser_request_unanswered' ? t('workflowSuites.headline.nothingKnown')
             : t('workflowSuites.headline.stepStoppedTest', { step: params.stoppedStep }) };
     return params.run.errorCode === 'workflow_tests_failed' ? { word: t('workflowSuites.word.failed'),
         sentence: params.stoppedStep === null ? '' : t('workflowSuites.headline.failedAt', { step: params.stoppedStep }) } : null;
