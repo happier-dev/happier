@@ -7,6 +7,7 @@ import { CurtainProbe, startTestLaunchCurtain } from '@/dev/testkit/harness/laun
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
 import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback';
+import { EmbeddedSessionTranscriptPart, useEmbeddedSessionParts } from './embedded/EmbeddedSessionParts';
 import type { SessionViewEmbeddedPresentation } from './embedded/embeddedSessionPresentation';
 import type { SessionRouteHydrationState } from '@/sync/domains/session/sessionRouteHydrationState';
 
@@ -35,6 +36,12 @@ const embedded: SessionViewEmbeddedPresentation = {
     kind: 'embedded', composer: 'none', composerControls: 'session', modelPicker: false,
 };
 
+function Arrangement() {
+    const parts = useEmbeddedSessionParts();
+    return <><React.Fragment>{React.createElement('EmbeddedStateProbe', { state: parts?.state })}</React.Fragment>
+        <EmbeddedSessionTranscriptPart /></>;
+}
+
 it('keeps the launched Session covered across its chunk and body read, and lets subsequent pane and tab loads stay in-shell', async () => {
     const launch = startTestLaunchCurtain();
     const initial = createDeferred<void>();
@@ -48,7 +55,8 @@ it('keeps the launched Session covered across its chunk and body read, and lets 
             <DestinationInstanceHost key={id} tabId={id} ref={{ kind: 'session', params: { id, serverId: runtime.serverId } }}
                 pathname={`/session/${id}`} focused visible
                 navigation={{ push: () => {}, replace: () => {}, back: () => {} }}>
-                <SessionView id={id} routeServerId={runtime.serverId} routeHydrationState={state} presentation={presentation} />
+                <SessionView id={id} routeServerId={runtime.serverId} routeHydrationState={state} presentation={presentation}
+                    embeddedArrangement={presentation ? <Arrangement /> : undefined} />
             </DestinationInstanceHost>
             <CurtainProbe />
         </runtime.Wrapper>;
@@ -82,10 +90,16 @@ it('keeps the launched Session covered across its chunk and body read, and lets 
         expect(curtain()).toBe('gone');
 
         chunk.pending = later.promise;
-        await screen.update(tree('view-launch-pane', 'loading', embedded));
+        await screen.update(tree('view-launch-ready', 'available', embedded));
         expect(screen.findAllByType(PaneLoadingFallback)).toHaveLength(1);
+        expect.soft(screen.findAllByType('EmbeddedStateProbe').map(node => node.props.state)).toEqual(['loading']);
         await launch.paint();
         expect(curtain()).toBe('gone');
+
+        chunk.pending = null;
+        await act(async () => { later.resolve(); });
+        await vi.waitFor(() => expect(screen.findAllByType('EmbeddedStateProbe').map(node => node.props.state)).toEqual(['ready']));
+        expect(screen.findAllByType(ChatList)).toHaveLength(1);
     } finally {
         chunk.pending = null;
         initial.resolve();
