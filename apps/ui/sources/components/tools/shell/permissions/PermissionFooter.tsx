@@ -917,7 +917,7 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
         const loadingChoiceId = isCurrentRequestLoading ? storedLoadingChoiceId : null;
         const handleChoose = (choiceId: string, feedback?: string) => {
             const choice = offeredChoices.find(candidate => candidate.id === choiceId);
-            if (!choice || !isPending || isCurrentRequestLoading || choice.availability?.allowed === false) return;
+            if (!choice || !isPending || isCurrentRequestLoading || executionRunAnswerPending || choice.availability?.allowed === false) return;
             if (redirectTarget?.choice.id === choiceId && redirectsDraft && !answerUnconfirmedForRequest) {
                 mountedComposer?.redirect([redirectTarget]);
                 return;
@@ -934,7 +934,7 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
             choices: offeredChoices,
             permissionOwnerLabel: projectedRequest?.permissionOwnerLabel ?? permission.permissionOwnerLabel,
             primaryId: selectPrimaryPermissionChoice(offeredChoices),
-            disabled: !isPending || answerUnconfirmed || isCurrentRequestLoading,
+            disabled: !isPending || answerUnconfirmed || isCurrentRequestLoading || executionRunAnswerPending,
             busyChoiceId: loadingChoiceId,
             feedbackPlacement: mountedComposer ? 'mounted' : 'noComposer',
             onChoose: handleChoose,

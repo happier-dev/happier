@@ -88,12 +88,13 @@ async function renderFooter(
     respondToPermission?: ReturnType<typeof vi.fn>;
     onRender?: () => void;
     nativeChoices?: NativePermissionChoicesV1;
+    executionRun?: React.ComponentProps<typeof PermissionFooter>['executionRun'];
   }> = {},
 ) {
   const source = createSource(input.respondToPermission as never);
   const element = (
     <PermissionFooter
-      sessionId="s1"
+      {...(input.executionRun ? { executionRun: input.executionRun } : { sessionId: 's1' })}
       toolName="Edit"
       metadata={{ flavor: 'native-test' }}
       canApprovePermissions
@@ -162,6 +163,15 @@ async function openAlways(screen: Awaited<ReturnType<typeof renderFooter>>['scre
 }
 
 describe('PermissionFooter offered native choices', () => {
+  it('withholds native decisions while the Workflow answer is awaiting settlement', async () => {
+    const respond = vi.fn(async () => {});
+    const { screen } = await renderFooter({
+      executionRun: { executionRunId: 'run-1', respond, pendingRequestIds: new Set(['edit-1']) },
+    });
+    await screen.pressByTestIdAsync('permission-footer.choice.opaque:reject');
+    expect(respond).not.toHaveBeenCalled();
+  });
+
   it('folds the lasting grants behind one Always… on a single row: refusal, Always…, then the primary on the end edge', async () => {
     const { screen } = await renderFooter();
     expect(rowOrder(screen)).toEqual(['opaque:reject', 'standing', 'opaque:once']);

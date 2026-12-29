@@ -31,6 +31,7 @@ export function PermissionFooterCatalogChoice(props: Readonly<{
             busyChoiceId={always.status === 'answering' ? props.choice.id : props.choicesProps.busyChoiceId}
             disabled={props.choicesProps.disabled || always.status === 'answering'}
             onChoose={(choiceId, note) => {
+                if (props.choicesProps.disabled) return;
                 if (choiceId !== props.choice.id) { props.choicesProps.onChoose(choiceId, note); return; }
                 feedback.current = note;
                 void always.allow();
