@@ -108,7 +108,8 @@ export function createDiscussionFollowInputIntake(input: Readonly<{
       const delivery = resolveFollowDeliveryV1({ policies: [observation.policy], event: observation.event,
         discussionInput: { addressing, original: question, reply } });
       if (!delivery.selected) return false;
-      const returnedAnswer = producer?.replyReturn && question.addressingV1.watcherSessionIds?.includes(addressing.participantSessionId);
+      const replyReturn = producer?.replyReturn;
+      const returnedAnswer = replyReturn && question.addressingV1.watcherSessionIds?.includes(addressing.participantSessionId);
       const messages = returnedAnswer ? [question] : await readDiscussionInputMessages({ ...read, question });
       if (!messages) return false;
       const parts = messages.flatMap(message => message.content ? readDiscussionMessagePartsV1(message.content, 'preview') : []);
@@ -156,7 +157,7 @@ export function createDiscussionFollowInputIntake(input: Readonly<{
           informationDelivery: 'returned_answer', resumeInactiveSession: false, requestedAction: { v: 1, kind: 'enqueue' },
           inputAdmission: { provenance: admission.provenance, request: SessionInputRequestV1Schema.parse({ ...admission.request,
             discussionAddressing: addressing, replyIntent: { mode: reply.mode }, returnedAnswer: {
-              requestSessionId: producer.sessionId, requestLocalId: producer.replyReturn.requestLocalId, outcome: producer.replyReturn.outcome,
+              requestSessionId: producer.sessionId, requestLocalId: replyReturn.requestLocalId, outcome: replyReturn.outcome,
               delivery: 'next_turn', senderSessionId: producer.sessionId } }) },
           executionAuthority: 'account_automation', unattendedStart: true,
           ...(machineAdmissionTransport ? { machineAdmissionTransport } : {}), signal });
