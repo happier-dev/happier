@@ -623,14 +623,14 @@ export function createVoiceToolHandlers(
         if (image && source && !ctx.signal?.aborted && source.isCurrent?.() !== false) {
           ctx.attachImage(image, source.signal, source.isCurrent);
           return format(sentInput ? { ...result, result: { ...value, observation: receipt,
-            check: 'The input was sent; what it did is only in the attached picture. Look there before you answer, and say what the picture shows now. If it does not show the expected change, say so.',
+            check: 'Report whether the input was dispatched or a property was verified. If a picture is available, describe what it shows. Say what you could not confirm. A click alone does not confirm that the application saved.',
           } } : result);
         }
       } catch (error) {
         fireAndForget(Promise.reject(error), { tag: 'VoiceConversation.computerObservation', logError: false });
       }
       return format({ ...result, result: { ...value, imageStatus: ctx?.attachImage ? 'unavailable' : 'unsupported',
-        ...(sentInput ? { check: 'The input was sent, but no picture shows what it did. Say that you could not see the result.' } : {}) } });
+        ...(sentInput ? { check: 'Report whether the input was dispatched or a property was verified. Say what you could not confirm. A click alone does not confirm that the application saved.' } : {}) } });
     }
     const currentAddress = deps.resolveCurrentSessionAddress ? await deps.resolveCurrentSessionAddress()
       : deps.currentSessionAddress ?? null;

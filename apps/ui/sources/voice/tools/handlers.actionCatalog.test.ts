@@ -162,10 +162,14 @@ describe('Voice Action reference catalog', () => {
       const frame = (captureId: string, base64: string) => ({
         ...identity, status: 'captured', captureId, geometry, frame: { mimeType: 'image/png', base64 },
       });
-      let inputDenied = false;
+      let inputStatus: 'dispatched' | 'verified' | 'interrupted' | 'failed' = 'dispatched';
       let pictureDenied = false;
-      const input = vi.fn((_operands: unknown) => inputDenied
-        ? { ...identity, status: 'failed', code: 'stale_capture' } : { ...identity, status: 'dispatched' });
+      const input = vi.fn((_operands: unknown) => ({
+        ...identity, status: inputStatus,
+        ...(inputStatus === 'verified' ? { property: 'button_pressed' } : {}),
+        ...(inputStatus === 'interrupted' ? { completion: 'unknown' } : {}),
+        ...(inputStatus === 'failed' ? { code: 'stale_capture' } : {}),
+      }));
       const capture = vi.fn((_operands: unknown) => pictureDenied
         ? { ...identity, status: 'failed', code: 'capture_failed' } : frame('fresh', 'Cg=='));
       await answerExternalActionAccountForHome(home, serverId, { ...machine, actionId: 'computer.target.get',
@@ -191,7 +195,8 @@ describe('Voice Action reference catalog', () => {
 
       const sent = await call('first', 'original');
       expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true, result: { status: 'dispatched',
-        check: expect.stringMatching(/only in the attached picture/i), observation: { captureId: 'fresh', geometry } } });
+        check: expect.stringMatching(/if a picture is available/i), observation: { captureId: 'fresh', geometry } } });
+      expect(sent.result.check).toMatch(/a click alone does not confirm that the application saved/i);
       expect(capture).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(identity), expect.anything());
       expect(attachImage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ bytes: Uint8Array.of(10) }),
         expect.any(AbortSignal), expect.any(Function));
@@ -210,13 +215,22 @@ describe('Voice Action reference catalog', () => {
       expect(share.marks.read()?.voice.marks).toHaveLength(1);
       pictureDenied = true;
       expect(await call('second', 'fresh')).toMatchObject({ ok: true, result: { status: 'dispatched', imageStatus: 'unavailable',
-        check: expect.stringMatching(/could not see/i) } });
+        check: expect.stringMatching(/could not confirm/i) } });
       expect(input.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({ ...identity, captureId: 'fresh' }));
-      inputDenied = true;
+      inputStatus = 'verified';
+      const verified = await call('verify', 'fresh');
+      const followUp = buildToolResultsFollowUpPrompt([{ t: 'action_execute', args: { actionId: 'computer.input' }, result: verified }],
+        { shareFilePaths: false, shareSessionSummary: false, sharePermissionRequests: false });
+      expect(parseVoiceToolResultsFollowUp(followUp)).toMatchObject({ toolResults: [{ result: { ok: true, result: {
+        status: 'verified', property: 'button_pressed', imageStatus: 'unavailable', check: expect.stringMatching(/could not confirm/i),
+      } } }] });
+      inputStatus = 'interrupted';
+      expect(await call('interrupted', 'fresh')).toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
+      inputStatus = 'failed';
       expect(await call('third', 'fresh')).toMatchObject({ ok: false, errorCode: 'stale_capture',
         details: { explanation: expect.stringMatching(/^I haven't pressed or typed anything yet/) } });
       expect(feature.readComputerControlResult(share)).toMatchObject({ ok: true, value: { status: 'failed', code: 'stale_capture' } });
-      expect(capture).toHaveBeenCalledTimes(2);
+      expect(capture).toHaveBeenCalledTimes(3);
       expect(attachImage).toHaveBeenCalledTimes(1);
       // Shared to look at only: nothing is pressed, and Voice can tell why.
       const inputs = input.mock.calls.length;
