@@ -14,6 +14,7 @@ import type { RequestPluginWorkV1 } from '@happier-dev/protocol/plugins/data/req
 import type { ProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
@@ -82,27 +83,30 @@ async function readAskedAction({ accountLifetime: { scope } }: Person, work: Req
     return plugin.kind === 'available' ? plugin.manifest.contributes.actions.find(({ id }) => id === work.contribution.localId) : undefined;
 }
 
-/**
- * The Agent level that the person saved with their own database connection. That computer can't open it and asks; the App
- * reads it here. A level that can't be read is a failure, never "No approval", so the question stays the person's.
- */
-async function admitOwnDatabase(person: Person, { contribution, input }: Extract<RequestPluginWorkV1, { contribution: unknown }>, context: ActionExecutorContext) {
+/** Read the connection's saved Agent policy with the requester's Account before the Machine asks for its data. */
+async function admitDatabaseConnection(person: Person, { contribution, input }: Extract<RequestPluginWorkV1, { contribution: unknown }>, context: ActionExecutorContext) {
     const actionId = formatQualifiedPluginActionId(contribution);
     const target = DatabaseTargetV1Schema.safeParse(readRecord(input).target).data;
-    if (!isDatabaseActionIdV1(actionId) || target?.kind !== 'connection' || target.ownerAccountId !== person.accountLifetime.scope.accountId) return undefined;
+    if (!isDatabaseActionIdV1(actionId) || target?.kind !== 'connection') return undefined;
+    const shared = target.ownerAccountId !== person.accountLifetime.scope.accountId;
     const [{ withMachineLocalDatabaseAgentLevelV1 }, { summarizeDatabaseAccessV1 }, { DATABASE_CONNECTION_COLLECTION_ID_V1 }] = await Promise.all([
         import('@happier-dev/protocol/deployments/deploymentApprovalScopeV1'), import('@happier-dev/databases/access'), import('@happier-dev/database-protocol/v1')]);
     const unread = async () => ({ ok: false as const, errorCode: 'database_target_unavailable', error: 'database_target_unavailable' });
-    return await withMachineLocalDatabaseAgentLevelV1(unread, async () => {
+    const admission = await withMachineLocalDatabaseAgentLevelV1(unread, async () => {
         try {
             const { rows } = await openAccountData(person, contribution.pluginId, context.signal);
-            const row = await (await rows(DATABASE_CONNECTION_COLLECTION_ID_V1, context.signal)).get(target.connectionId);
-            const agentAccess = DatabaseAgentLevelV1Schema.parse(row?.value.agentAccess);
-            return { agentAccess, access: summarizeDatabaseAccessV1({ person: { mayWrite: true, editingOff: false }, agentAccess, requester: 'agent' }) };
+            const collection = await rows(DATABASE_CONNECTION_COLLECTION_ID_V1, context.signal);
+            const row = await collection.get(target.connectionId, shared ? target.ownerAccountId : undefined);
+            if (!row || row.value.ownerAccountId !== target.ownerAccountId) return await unread();
+            const agentAccess = DatabaseAgentLevelV1Schema.parse(row.value.agentAccess);
+            const mayWrite = !('access' in row) || hasResourceAccessLevelV1(row.access, 'edit');
+            return { agentAccess, access: summarizeDatabaseAccessV1({ person: { mayWrite, editingOff: false }, agentAccess, requester: 'agent' }) };
         } catch {
             return await unread();
         }
     })({ actionId, input, context, phase: 'prepare' });
+    // The executing Machine applies the approval preferences for a permitted shared connection.
+    return shared && !('ok' in admission) ? undefined : admission;
 }
 
 /** What the App reads or answers for this caller follows the Action's own rules and the person's Off and Ask, as on the computer. */
@@ -119,8 +123,10 @@ export async function readChoiceForCaller(person: Person, work: RequestPluginWor
     if (surface.data === 'ui' || caller.presentUserConfirmation) return 'allowed';
     const { readPersonsChoiceForCaller } = await import('@/components/plugins/surfaces/pluginSurfaceActionDispatch');
     const context = { ...caller, surface: surface.data };
-    return await readPersonsChoiceForCaller(contribution, action, input, context,
-        action.approvalScope === 'environment' ? await admitOwnDatabase(person, work, context) : undefined);
+    const choice = await readPersonsChoiceForCaller(contribution, action, input, context,
+        action.approvalScope === 'environment' ? await admitDatabaseConnection(person, work, context) : undefined);
+    // Without a readable connection policy, the person's question stays.
+    return typeof choice !== 'string' && choice.errorCode === 'database_target_unavailable' ? 'ask' : choice;
 }
 
 /** The App's part answered for the computer: the person gets it only if it is what that Action promises. */
@@ -147,6 +153,7 @@ export async function readRequestPluginData(person: Person, work: RequestPluginW
     if (choice === 'off') return { ok: false, errorCode: 'action_disabled', error: 'action_disabled', effectAttempted: false };
     // That computer asks or refuses, without their data.
     if (choice === 'ask') return [];
+    if (typeof choice !== 'string') return choice;
     const [{ executeCapturedScopeContributedAction }, { createDefaultActionExecutor }] = await Promise.all([
         import('@/components/appShell/currentUiContext/contributedActionInvocation'), import('@/sync/ops/actions/defaultActionExecutor')]);
     const context = { surface: 'plugin' as const, authority: 'account_automation' as const, actionCaller: { kind: 'host' as const },

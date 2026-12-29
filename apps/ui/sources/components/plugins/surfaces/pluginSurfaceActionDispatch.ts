@@ -1907,17 +1907,18 @@ async function admitActionEnvironment(
     }
 }
 
-/** The person's Off or Ask for an Action that somebody else (an Agent, Voice, a token) asks for through this App. */
+/** The person's approval choice or the saved database's refusal for an Action asked for through this App. */
 export async function readPersonsChoiceForCaller(
     identity: PluginContributionIdentityV1,
     action: Pick<PluginUiActionProjection, 'dangerLevel' | 'confirmation' | 'confirmationWhen' | 'approvalScope'>,
     value: unknown,
     context: ActionExecutorContext & Readonly<{ surface: PluginSurfaceActionInvocationSurface }>,
-    /** What the caller already read of the person's own database, which no Environment holds. */
-    ownDatabase?: ActionEnvironmentApprovalScopeAdmissionV1 | ActionExecuteFailure,
-): Promise<'off' | 'ask' | 'allowed'> {
+    /** The caller's admission for a database connection, which no Environment holds. */
+    databaseConnection?: ActionEnvironmentApprovalScopeAdmissionV1 | ActionExecuteFailure,
+): Promise<'off' | 'ask' | 'allowed' | ActionExecuteFailure> {
     if (!isContributedActionEnabled(identity, context.surface, context)) return 'off';
-    const environment = ownDatabase ?? await admitActionEnvironment(identity, action, value, context, context.signal);
+    if (databaseConnection && 'ok' in databaseConnection) return databaseConnection;
+    const environment = databaseConnection ?? await admitActionEnvironment(identity, action, value, context, context.signal);
     // An Environment that can't be read answers nothing, so the question stays.
     return environment && 'ok' in environment
         || requiresContributedActionCurrentIntent(identity, context.surface, action, value, context.authority, context, environment)

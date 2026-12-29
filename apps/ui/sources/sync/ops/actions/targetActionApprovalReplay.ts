@@ -68,6 +68,7 @@ async function readSettingsRefusal(account: LazyActionAccountContext, request: T
         const choice = await readChoiceForCaller({ accountLifetime: account.accountOnlyLifetime }, work, {
             surface: origin.surface, authority: origin.authority, actionCaller: origin.caller, serverId: account.serverId,
             actionsSettings: resolveExecutorActionsSettingsV1(settingsParse(raw)), sessionApprovalConsents, ...(signal ? { signal } : {}) });
+        if (typeof choice !== 'string') return choice;
         if (choice !== 'allowed') return refused(choice === 'off' ? 'action_disabled' : 'present_user_required');
         return { askDigest: savedDataAskDigestV1(artifactId, request), executorKeyPin: installation };
     } catch (error) { return refused(signal?.aborted ? 'cancelled' : readErrorCode(error)); }

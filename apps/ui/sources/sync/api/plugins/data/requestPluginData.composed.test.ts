@@ -18,6 +18,7 @@ import { openExternalActionInvocationTransportKeyV1, openExternalActionRequester
 import { decodePluginCollectionLogicalRowV1, encodePluginCollectionLogicalValueV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
 import { normalizePluginAccountCollectionContractV1, PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1, PLUGIN_COLLECTION_GET_HTTP_PATH_V1,
     PLUGIN_COLLECTION_FORGET_HTTP_PATH_V1, PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1, PluginCollectionForgetRequestV1Schema, PluginCollectionMutationRequestV1Schema } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { PLUGIN_MANIFEST } from '@happier-dev/plugins-telemetry/manifest';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -543,14 +544,14 @@ describe("an encrypted person's saved Capture choice on another person's compute
         });
 
         /** Their connection in the encrypted Account, and the questions that computer asks for each change. */
-        async function agentAsksFor(statements: readonly string[], { level, rules, ownerAccountId = accountId, inThisSession }: Readonly<{
-            level: string; rules: object; ownerAccountId?: string; inThisSession?: SessionApprovalConsentRowV1; }>) {
+        async function agentAsksFor(statements: readonly string[], { level, rules, ownerAccountId = accountId, inThisSession, shared }: Readonly<{
+            level: string; rules: object; ownerAccountId?: string; inThisSession?: SessionApprovalConsentRowV1; shared?: true; }>) {
             const { manifest } = await import('@happier-dev/plugins-database-workbench/manifest');
             const contribution = manifest.contributes.accountCollections!.find(({ id }) => id === 'database-connections')!;
             const contract = normalizePluginAccountCollectionContractV1({ pluginId,
                 contribution: contribution as Parameters<typeof normalizePluginAccountCollectionContractV1>[0]['contribution'] });
             const value = { ownerAccountId, connectionId: 'shop', label: 'Shop', engine: 'postgresql', savedSecretRef: login, placement: 'machine', agentAccess: level,
-                originScope: { kind: 'machine', serverId: serverIdentityId, accountId }, originMachine: { machineId, installationId } };
+                originScope: { kind: 'machine', serverId: serverIdentityId, accountId: ownerAccountId }, originMachine: { machineId, installationId } };
             homes.answer(serverId, `POST ${PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1}`, { body: { access: 'writable', contract } });
             homes.answer(serverId, `POST ${PLUGIN_COLLECTION_GET_HTTP_PATH_V1}`, { select: () => {
                 const encoded = encodePluginCollectionLogicalValueV1({ contract, isValidLogicalValue: (row): row is typeof value => row !== null, value, encryptionMode: 'e2ee', ...sealing });
@@ -559,6 +560,15 @@ describe("an encrypted person's saved Capture choice on another person's compute
             } });
             homes.answer(serverId, '/v2/account/settings', { body: { version: 8, content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
                 kind: 'account_settings', ...sealing, payload: { actionsSettingsV1: { v: 1, actions: {}, ...rules } } }) } } });
+            if (shared) homes.answer(serverId, `POST ${PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1.get}`, { select: request => {
+                expect(request).toMatchObject({ ownerAccountId, rowId: 'shop' });
+                const encoded = encodePluginCollectionLogicalValueV1({ contract, isValidLogicalValue: () => true, value,
+                    encryptionMode: 'plain', material: null, writePolicy: null, randomBytes: getRandomBytes });
+                if (encoded.status === 'failed') throw new Error(encoded.reason);
+                return { body: { pluginId, collectionId: contribution.id, ownerAccountId, rowId: 'shop', access: 'view',
+                    encryptionMode: 'plain', encryptedDataKey: null,
+                    row: { rowId: 'shop', revision: 2, content: encoded.content, projection: encoded.projection } } };
+            } });
             const { storage } = await import('@/sync/domains/state/storage');
             const previous = storage.getState();
             onTestFinished(() => storage.setState(previous));
@@ -608,6 +618,32 @@ describe("an encrypted person's saved Capture choice on another person's compute
         }
         const writes = ['update orders set paid = true', 'delete from drafts'];
 
+        it.each([
+            { level: 'none', refusal: 'database_agent_access_none', owner: accountId },
+            { level: 'read', refusal: 'database_agent_access_read_only', owner: accountId },
+            { level: 'readWriteAsk', refusal: null, owner: accountId },
+            { level: 'read', refusal: 'database_not_an_editor', owner: 'other-owner' },
+        ])('honors $level before asking on the guest Agent’s write (owner $owner)', async ({ level, refusal, owner }) => {
+            await agentAsksFor([], { level, rules: allow, ...(owner !== accountId ? { ownerAccountId: owner, shared: true } : {}) });
+            const ask = { kind: 'approval_request_created', artifactId: 'database-ask', actionId: ACTION_INVOKE_ACTION_ID_V1 };
+            const onMachine = vi.fn((_sent: RequestPluginDataV1 | undefined): ActionExecuteResult => ({ ok: true, result: ask }));
+            onComputer = onMachine;
+
+            const result = await invoke(DATABASE_STATEMENT_RUN_ACTION_ID_V1, {
+                operation: 'statement.run', mode: 'write', target: { kind: 'connection', ownerAccountId: owner, connectionId: 'shop' },
+                statements: [{ sql: writes[0], parameters: [] }],
+            }, 'custodian', { surface: 'agent', authority: 'account_automation',
+                caller: { kind: 'session', sessionId: 'their-session', starterDepth: 0, turnDepth: 0 } });
+
+            if (refusal) {
+                expect(result).toMatchObject({ ok: false, errorCode: refusal });
+                expect(onMachine).not.toHaveBeenCalled();
+            } else {
+                expect(result).toMatchObject({ ok: true, result: ask });
+                expect(onMachine.mock.calls).toEqual([[undefined]]);
+            }
+        }, 60_000);
+
         it('answers each one by itself with "No approval" and their own Allow', async () => {
             const { results, sent } = await agentAsksFor(writes, { level: 'readWriteNoApproval', rules: allow });
             expect(results, JSON.stringify(results)).toEqual([expect.objectContaining({ ok: true }), expect.objectContaining({ ok: true })]);
@@ -627,9 +663,16 @@ describe("an encrypted person's saved Capture choice on another person's compute
         }, 60_000);
 
         it.each([
+            { level: 'none', refusal: 'database_agent_access_none' },
+            { level: 'read', refusal: 'database_agent_access_read_only' },
+        ])('returns the database refusal for already-open questions with $level', async ({ level, refusal }) => {
+            const { results, sent } = await agentAsksFor(writes, { level, rules: allow });
+            expect(results).toEqual(writes.map(() => expect.objectContaining({ ok: false, errorCode: refusal })));
+            expect(sent).toEqual([]);
+        }, 60_000);
+
+        it.each([
             { rule: 'a database that asks first', level: 'readWriteAsk', rules: allow },
-            { rule: 'a database set to None', level: 'none', rules: allow },
-            { rule: 'a database set to Read', level: 'read', rules: allow },
             { rule: 'their own Ask', level: 'readWriteNoApproval', rules: ownAsk },
             { rule: 'Ask first in this Session', level: 'readWriteNoApproval', rules: allow,
                 inThisSession: { actionId: DATABASE_STATEMENT_RUN_ACTION_ID_V1, audience: 'agent', mode: 'ask_first' } as const },
