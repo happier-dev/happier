@@ -340,14 +340,17 @@ export const REQUESTER_AGENT_HOME_UNAVAILABLE_MESSAGE =
   'This Agent can’t keep your sign-in apart from the owner’s on this computer. Choose another Agent, or use your own computer.';
 
 export function projectSpawnValidationFailure(
-  code: SessionSpawnLaunchErrorV1['code'],
-  message = code,
+  codeOrDetail: SessionSpawnLaunchErrorV1['code'] | SessionSpawnLaunchErrorV1,
+  message?: string,
 ): { type: 'error'; errorCode: typeof SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED; errorMessage: string; errorDetail: SessionSpawnLaunchErrorV1 } {
+  const errorDetail: SessionSpawnLaunchErrorV1 = typeof codeOrDetail === 'string'
+    ? { kind: 'launch_error', code: codeOrDetail, message: message ?? codeOrDetail }
+    : codeOrDetail;
   return {
     type: 'error',
     errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
-    errorMessage: message,
-    errorDetail: { kind: 'launch_error', code, message },
+    errorMessage: errorDetail.message,
+    errorDetail,
   };
 }
 

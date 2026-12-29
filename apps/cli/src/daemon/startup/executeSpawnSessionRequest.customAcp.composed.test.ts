@@ -17,6 +17,7 @@ import { createProviderAccountUsageStore } from '@/daemon/connectedServices/acco
 import { activateSessionsRoleForMachineClient } from '@/daemon/testkit/sessionsRole.testkit';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import fs from 'node:fs/promises';
 import axios, { AxiosHeaders, type AxiosRequestConfig, type AxiosResponse } from 'axios';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -100,6 +101,8 @@ import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/cre
 import * as organizationPolicyContract from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { SessionCreationCorrespondenceV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
+import { projectSessionWorkspaceLaunchErrorV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
+import { classifyPendingActivationSpawnResult } from '@/daemon/sessions/activatePendingInactiveSession';
 import { ConnectedServicesDefaultUnavailableError } from '@/session/services/spawnConnectedServicesDefaults';
 import { resolveTrackedSessionTerminalPresentation } from '../sessions/resolveTrackedSessionTerminalPresentation';
 import { readSessionMarker } from '../sessionRegistry';
@@ -1752,11 +1755,23 @@ describe('Custom ACP fresh daemon launch composition', () => {
     }
   }, 120_000);
 
-  it.skipIf(process.platform !== 'linux')('keeps a native Session folder refusal when the native operation cleanup also fails', async () => {
+  it.skipIf(process.platform !== 'linux').each(['folder', 'worktree'] as const)(
+    'keeps the member %s refusal when native operation cleanup also fails', async target => {
     const home = join(storage.home, 'member-refusal');
     await mkdir(home);
     const blocked = join(home, 'not-a-folder');
-    await writeFile(blocked, 'a file where the Session folder should be');
+    const workspaceRefusal = projectSessionWorkspaceLaunchErrorV1(
+      target === 'worktree' ? 'workspace_access_denied' : 'workspace_not_directory',
+    );
+    if (target === 'worktree') {
+      await mkdir(blocked);
+      const access = fs.access.bind(fs);
+      const accessSpy = vi.spyOn(fs, 'access').mockImplementation(async (path, mode) => {
+        if (path === blocked) throw Object.assign(new Error('Permission denied'), { code: 'EACCES' });
+        return await access(path, mode);
+      });
+      onTestFinished(() => { accessSpy.mockRestore(); });
+    } else await writeFile(blocked, 'a file where the Session folder should be');
     const current = userInfo();
     const identity = { ...deriveAgentIsolationMemberIdentity({ homeServerIdentityId: 'home', requester: {
       serverId: 'server', accountId: 'member', machineId: 'df38-machine', installationId: 'installation',
@@ -1764,7 +1779,10 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const snapshot = { enabled: true, memberProvisioning: 'linuxUsersV1' as const,
       status: { kind: 'effective' as const, platform: 'linux' as const }, workspaceRoots: [home] };
     const launch = params('alpha', async () => { throw new Error('A refused Session folder must not reach the runner'); });
-    launch.options = { ...launch.options, directory: blocked };
+    launch.options = { ...launch.options, directory: blocked,
+      ...(target === 'worktree' ? { checkoutCreationDraft: {
+        kind: 'git_worktree', displayName: 'member-checkout', baseRef: null, branchMode: 'new', automatic: true,
+      } } : {}) };
     launch.prepareAgentIsolationMember = async () => ({ kind: 'member', identity, snapshot,
       requesterIdentity: { serverId: 'server', accountId: 'member', machineId: 'df38-machine', installationId: 'installation' } });
     launch.agentIsolation = { managedHappierBinaryPath: '/opt/happier/cli/current/happier', read: () => snapshot };
@@ -1778,7 +1796,11 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const warn = vi.spyOn(logger, 'warnLocalFile');
     const result = await executeSpawnSessionRequest(launch);
     // The person sees the real cause; the cleanup failure is reported beside it.
-    expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', errorCode: 'DIRECTORY_CREATE_FAILED' });
+    expect.soft(result, JSON.stringify(result)).toMatchObject({ type: 'error',
+      errorDetail: workspaceRefusal, errorMessage: workspaceRefusal.message });
+    expect.soft(classifyPendingActivationSpawnResult(result, 'waiting-member-session')).toMatchObject({
+      status: 'rejected', failureDetails: { runtimeReason: workspaceRefusal.code },
+    });
     expect(warn.mock.calls.filter(([, detail]) => JSON.stringify(detail)?.includes('requester_material_cleanup_failed'))).toHaveLength(1);
   });
 
@@ -2253,6 +2275,24 @@ describe('Custom ACP fresh daemon launch composition', () => {
       storage.io.mockReset();
       if (originalSocket) storage.io.mockImplementation(originalSocket);
     }
+  });
+
+  it('keeps the workspace reason when realizing a retained worktree draft', async () => {
+    const source = join(storage.home, 'retained-source');
+    await mkdir(source);
+    const access = fs.access.bind(fs);
+    const accessSpy = vi.spyOn(fs, 'access').mockImplementation(async (path, mode) => {
+      if (path === source) throw Object.assign(new Error('Permission denied'), { code: 'EACCES' });
+      return await access(path, mode);
+    });
+    onTestFinished(() => { accessSpy.mockRestore(); });
+    const launch = params('alpha', async () => { throw new Error('A refused worktree must not reach the runner'); });
+    const result = await executeSpawnSessionRequest({ ...launch, options: { ...launch.options,
+      directory: source, checkoutCreationDraft: { kind: 'git_worktree', displayName: 'retained-checkout', baseRef: null, branchMode: 'new', automatic: true },
+    } });
+    expect(result, JSON.stringify(result)).toMatchObject({
+      type: 'error', errorDetail: projectSessionWorkspaceLaunchErrorV1('workspace_access_denied'),
+    });
   });
 
   it('refuses an unavailable recovered checkout before entering the runner launch', async () => {

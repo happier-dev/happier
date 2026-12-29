@@ -378,7 +378,7 @@ describe("pendingMessageService (shared sessions)", () => {
         await db.managedMachine.update({ where: { id: managed.id }, data: {
             observation: { observedAt: Date.now(), availability: 'present', power: 'running' },
         } });
-        const failure = { reason: 'spawn-rejected', spawnErrorCode: 'SPAWN_VALIDATION_FAILED', runtimeReason: 'no_eligible_member' };
+        const failure = { reason: 'spawn-rejected', spawnErrorCode: 'SPAWN_VALIDATION_FAILED', runtimeReason: 'workspace_access_denied' };
         await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
             const url = `/v2/sessions/${session.id}/pending/activation/fail?failureDetails=${encodeURIComponent(JSON.stringify(failure))}`;
             const result = await app.inject({ method: 'POST', url, headers: { 'x-test-user-id': owner.id },

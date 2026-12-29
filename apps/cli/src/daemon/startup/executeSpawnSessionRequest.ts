@@ -1224,7 +1224,7 @@ export async function executeSpawnSessionRequest(
                         signal: preparationSignal ?? params.signal,
                     });
                     if (!target.ok) {
-                        return await refuseSpawn(projectSpawnValidationFailure(target.code));
+                        return await refuseSpawn(projectSpawnValidationFailure(target.launchError ?? target.code));
                     }
                     directory = target.directory;
                     options = { ...options, directory, checkoutCreationDraft: undefined,

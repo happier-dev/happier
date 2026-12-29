@@ -52,7 +52,7 @@ export async function executeNativeSessionDirectoryPreparation(
     try {
       const target = await prepareSessionCreationTarget({ request: command.request, scmRegistry: scm.registry, signal,
         onDirectoryPreflightRefused });
-      if (!target.ok) return { ok: false, result: projectSpawnValidationFailure(target.code) };
+      if (!target.ok) return { ok: false, result: projectSpawnValidationFailure(target.launchError ?? target.code) };
       directory = target.directory;
       checkoutCreated = target.checkout !== null;
     } finally { await scm.dispose(); }

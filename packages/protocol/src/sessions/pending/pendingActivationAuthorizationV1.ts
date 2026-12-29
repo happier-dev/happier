@@ -4,6 +4,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { ManagedWakeTargetV1Schema } from '../../machines/managed/managedIntentV1.js';
 import { SessionInputMachineTargetV1Schema } from '../messages/sessionInputAdmission.js';
 import { SpawnSessionErrorCodeSchema } from '../creation/spawnSessionErrorCode.js';
+import { SESSION_WORKSPACE_FAILURE_PREVIEWS, type SessionWorkspaceFailureCodeV1 } from '../control/runtimeIssueV1.js';
 
 export const PendingActivationFailureCodeV1Schema = lazyZodSchema(() => z.enum([
   'runtime_start_failed', 'managed_start_refused', 'managed_start_denied', 'managed_start_expired', 'managed_start_failed',
@@ -31,6 +32,7 @@ export const PendingActivationRuntimeFailureReasonV1Schema = lazyZodSchema(() =>
   'provider_connection_not_found', 'provider_model_not_found',
   'provider_binding_changed', 'codex_continuation_unreachable', 'AGENT_RESUME_PROVIDER_STATE_MISSING', 'agent_isolation_unavailable', 'plugin_disabled', 'saved_secret_unavailable',
   'team_credential_provider_binding_unavailable', 'held_by_person',
+  ...(Object.keys(SESSION_WORKSPACE_FAILURE_PREVIEWS) as SessionWorkspaceFailureCodeV1[]),
 ]));
 
 /** Diagnostic facts only: no native prose, paths, input content or credential material. */
