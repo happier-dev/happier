@@ -43,6 +43,9 @@ import { runRetentionSweep } from "@/app/retention/runtime/runRetentionSweep";
 import { prepareServerRoleWork } from "@/app/workers/serverRoleWork";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
+import { createAutomationWorkflowRecipeFixture } from "@/testkit/automationWorkflowRecipe";
+import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
+import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from "@happier-dev/protocol/machines/machineStoredContent";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { startTeamCredentialActionSocketPresence } from "@/testkit/teamCredentialActionSocketPresence.testkit";
@@ -1419,6 +1422,10 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
         };
 
         const app = createAuthenticatedTestApp();
+        let onlineController: { accountId: string; machineId: string } | undefined;
+        app.decorate("machineDaemonPresence", { in: () => ({ fetchSockets: async () => onlineController
+            ? [{ data: { clientType: "machine-scoped", userId: onlineController.accountId, machineId: onlineController.machineId } }]
+            : [] }) } as typeof app.machineDaemonPresence);
         registerAutomationV3Routes(app);
         registerPluginWebhookIngressRoute(app as never, {
             env: {
@@ -1507,6 +1514,57 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             });
             expect((await postEvent(overlapFixture.opaqueRouteId, acceptedOverlap)).statusCode).toBe(202);
             expect(await db.automationRun.count({ where: { automationId: overlapFixture.automation.id } })).toBe(2);
+
+            const runningSibling = await seedHttpEndpoint({});
+            const poolSibling = await seedOfflineAutomationTriggerFixture(null, runningSibling.account);
+            const accountId = runningSibling.account.id;
+            const team = await db.team.create({ data: { name: "Webhook controllers" } });
+            await db.teamMembership.create({ data: { teamId: team.id, accountId, role: "admin" } });
+            const controller = await db.machine.create({ data: {
+                id: randomUUID(), accountId, metadata: encodePlainMachineStoredContent({}),
+                dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+                installationId: randomUUID(), installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            } });
+            const poolId = randomUUID();
+            await db.machinePool.create({ data: {
+                id: poolId, accountId, teamId: team.id, name: storedPlainPrivateLabel("Webhook controllers"),
+                members: { create: { machineId: controller.id, priorityTier: 0 } },
+            } });
+            const preset = await db.managedMachinePreset.create({ data: {
+                homeId: SERVER_IDENTITY_ID, teamId: team.id, teamAcquireDelegated: true, name: "Pool",
+                launch: { contentEncryptionMode: "plain", content: { t: "plain", v: { v: 1, name: "Pool",
+                    launch: { provider: { pluginId: "fixture.machine", localId: "sandbox" },
+                        schemaVersion: 1, name: "Pool", choices: {} },
+                } }, recipients: [], controllerPoolId: poolId },
+            } });
+            const presetRecipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({
+                ...createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "/repo", prompt: "Run on the controller" }),
+                presetTarget: { homeId: SERVER_IDENTITY_ID, presetId: preset.id },
+            });
+            if (presetRecipe.kind !== "available") throw new Error("Expected a Workflow with a direct Preset");
+            await db.automation.update({ where: { id: poolSibling.automation.id }, data: {
+                templateCiphertext: presetRecipe.serialized, targetType: null,
+            } });
+            await db.automationTrigger.update({ where: { id: poolSibling.triggerId }, data: { webhookEndpointId: runningSibling.endpointId } });
+            const poolEvent = { eventId: "evt_waiting_for_controller", name: "issues.opened", timestamp: new Date().toISOString(), data: {} };
+            const readPoolRuns = () => db.automationRun.findMany({ where: { accountId },
+                select: { id: true, automationId: true, admittedPresetPlacement: true },
+            });
+            const offlineController = await postEvent(runningSibling.opaqueRouteId, poolEvent);
+            const runsWhileOffline = await readPoolRuns();
+            expect(runsWhileOffline).toEqual([expect.objectContaining({ automationId: runningSibling.automation.id })]);
+            expect(offlineController.statusCode, offlineController.body).toBe(503);
+
+            onlineController = { accountId, machineId: controller.id };
+            const onlineRetry = await postEvent(runningSibling.opaqueRouteId, poolEvent);
+            expect(onlineRetry.statusCode, onlineRetry.body).toBe(202);
+            expect(await readPoolRuns()).toEqual(expect.arrayContaining([
+                ...runsWhileOffline,
+                expect.objectContaining({ automationId: poolSibling.automation.id, admittedPresetPlacement: expect.objectContaining({
+                    kind: "controller", presetId: preset.id, controllerMachineId: controller.id,
+                }) }),
+            ]));
+            expect(await readPoolRuns()).toHaveLength(2);
 
             // 3. Malformed definitionEnvelope fails closed (temporarilyUnavailable -> HTTP 503, not 202)
             const malformedFixture = await seedHttpEndpoint({

@@ -1484,6 +1484,7 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
                 // A Workflow without a computer mustn't hide a sibling that can still start later.
                 if (firstIneligible === null || firstIneligible === "noEnabledAssignment") firstIneligible = admitted.reason;
                 if (awaitsFreeRunPlace(admitted.reason)) waiting ??= admitted.reason;
+                if (admitted.reason === "controller_unavailable") retryable = true;
                 continue;
             }
             if (admitted.kind === "admitted") anyAdmitted = true;
