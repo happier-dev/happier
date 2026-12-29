@@ -3733,9 +3733,12 @@ describe('hosted Studio parity', () => {
         expect(acknowledgement?.className).toBe('tell done');
     });
 
-    it.each(['shared', 'shared-blocked', 'private-plain', 'private-e2ee'] as const)('handles mounted phone feedback (%s)', async flow => {
+    it.each(['shared', 'shared-blocked', 'shared-saving', 'shared-deleted', 'private-plain', 'private-e2ee'] as const)('handles mounted phone feedback (%s)', async flow => {
         const saveBlocked = flow === 'shared-blocked';
-        const hasThread = flow === 'shared' || saveBlocked;
+        const layerDeleted = flow === 'shared-deleted';
+        const savePending = flow === 'shared-saving' || layerDeleted;
+        const pending = Promise.withResolvers<void>();
+        const hasThread = flow === 'shared' || saveBlocked || savePending;
         const storageMode = flow === 'private-plain' ? 'plain' : 'e2ee';
         const onStatus = vi.fn();
         const modeMismatch = (phase: 'discussion.create' | 'discussion.reply') => new PluginError({
@@ -3808,6 +3811,13 @@ describe('hosted Studio parity', () => {
                     return { ok: true, result: { status: 'accepted', localId: 'feedback-local' } };
                 } }, { resolvedSession: receivingSession });
             }
+            if (id === DESIGN_ACTION_IDS.edit && savePending) {
+                await pending.promise;
+                const edit = DesignLayerEditBatchV1Schema.parse((_input as { operations: unknown }).operations);
+                const applied = editDesignWorkLayers(work, frameId, edit, nextRevision.bodyVersion);
+                return { revision: nextRevision, frameRevision: applied.work.frames[frameId]!.frameRevision,
+                    rebased: false, result: { inverse: applied.inverse } };
+            }
             if (id === DESIGN_ACTION_IDS.edit && saveBlocked) throw new PluginError({ code: 'network_error', message: 'Home unavailable.' });
             if (id === 'discussion.create') {
                 const attempt = createAttempt++;
@@ -3860,7 +3870,7 @@ describe('hosted Studio parity', () => {
         let detach: (() => void) | undefined;
         onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); host.remove(); vi.unstubAllGlobals(); });
         const mount = () => act(async () => { detach = mountDesignEditor({ element: host, executeAction, signal: lifetime.signal,
-            serverId: 'home', sessionId: 'design-session', chrome: 'touch', ...(saveBlocked ? { canEdit: true } : {}), opened: { artifactId: 'work', revision: openedRevision, title: 'Pricing', work, projectKey, storageMode },
+            serverId: 'home', sessionId: 'design-session', chrome: 'touch', ...(saveBlocked || savePending ? { canEdit: true } : {}), opened: { artifactId: 'work', revision: openedRevision, title: 'Pricing', work, projectKey, storageMode },
             hostApi: { openSideChat, publishCurrentUiContext, deviceState },
             expressionHost: { openExpressionPicker: async () => delayedStickerReceipt ? { kind: 'compose', delivery: 'send', choice: sticker } : sticker },
             editorOptions: { initialSelection: { frameId, layerId: nodeId } }, onStatus,
@@ -3920,14 +3930,18 @@ describe('hosted Studio parity', () => {
         };
         const attempts = (id: string) => executeAction.mock.calls.filter(([actionId]) => actionId === id);
         if (hasThread) {
-            if (saveBlocked) {
+            if (saveBlocked || savePending) {
                 await act(async () => host.querySelector('.dce')!.dispatchEvent(new KeyboardEvent('keydown', {
-                    key: 'd', ctrlKey: true, bubbles: true, cancelable: true,
+                    key: layerDeleted ? 'Delete' : 'd', ctrlKey: !layerDeleted, bubbles: true, cancelable: true,
                 })));
                 expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.edit, expect.anything(), expect.anything());
             }
             await act(async () => thread.querySelector<HTMLButtonElement>('[aria-label="Send"]')!.click());
             expect(field.value).toBe('Raise contrast.');
+            if (savePending) {
+                expect(openSideChat).not.toHaveBeenCalled();
+                await act(async () => pending.resolve());
+            }
             if (saveBlocked) {
                 expect(openSideChat).not.toHaveBeenCalled();
                 expect(thread.querySelector('.tell[role=alert]')?.textContent).toContain('Your note is kept.');
@@ -3937,9 +3951,17 @@ describe('hosted Studio parity', () => {
             expect(openSideChat).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
                 kind: 'seed', seed: expect.objectContaining({ prompt: 'Raise contrast.', currentUiContext: expect.objectContaining({
                     entity: expect.objectContaining({ reference: ref }),
-                    detail: expect.objectContaining({ parentMessageRef, projectKey }),
+                    detail: expect.objectContaining({ parentMessageRef, projectKey, ...(savePending ? {
+                        expectedRevision: nextRevision,
+                        ...(!layerDeleted ? { target: expect.objectContaining({ baseRevision: nextRevision, frameId, nodeId }) } : {}),
+                    } : {}) }),
                 }) }),
             }));
+            if (layerDeleted) {
+                expect(openSideChat.mock.calls[0]?.[0]).not.toHaveProperty('seed.currentUiContext.detail.target');
+                expect(attempts(SESSION_INPUT_HANDOFF_ACTION_ID_V1)).toHaveLength(0);
+                return;
+            }
             expect(attempts(SESSION_INPUT_HANDOFF_ACTION_ID_V1)).toHaveLength(0);
             expect(attempts('discussion.create')).toHaveLength(0);
             expect(attempts('discussion.reply')).toHaveLength(5);

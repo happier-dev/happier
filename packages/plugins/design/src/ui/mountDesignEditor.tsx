@@ -1645,8 +1645,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (committedParent.success && root && !input.signal.aborted) {
       try {
         const opened = await openAgent(text || 'Please look at this Design comment.', {
-          target: nodeRef(target), parentMessageRef: committedParent.data,
-        });
+          parentMessageRef: committedParent.data,
+        }, { reviewLayer: target });
         result.accepted = Boolean(opened !== false && root && !input.signal.aborted);
       } catch (error) {
         await presentActionFailure(error, say('plugins.design.ui.couldNotOpenSideChat', 'Could not open Side Chat.'));
