@@ -12,7 +12,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const source = dirname(fileURLToPath(import.meta.url));
 const tooling = join(source, '../..');
 const { diagnostics, importersOf, packagesToCheck, render, untried } = await import('./check.mjs');
-const { whyFailed } = await import('./generated.mjs');
+const { refusedPlugins, whyFailed } = await import('./generated.mjs');
 
 const skip = spawnSync('systemctl', ['--user', 'show-environment']).status !== 0 && 'needs systemd';
 
@@ -343,7 +343,7 @@ function landingRepository(t) {
   const paths = 'apps/stack/scripts/utils/test/test_paths.mjs';
   cpSync(join(tooling, paths), join(repo, paths));
   cpSync(join(tooling, 'scripts/git/commitFromPrivateIndex.mjs'), join(repo, 'scripts/git/commitFromPrivateIndex.mjs'));
-  const push = subject => { git('add', '-A'); git('commit', '-qm', `${subject}\n\nLane: ONE`); git('push', '-q', 'origin', 'v0.3'); };
+  const push = (subject, lane = 'ONE') => { git('add', '-A'); git('commit', '-qm', `${subject}\n\nLane: ${lane}`); git('push', '-q', 'origin', 'v0.3'); };
   return { home, repo, git, write, push };
 }
 
@@ -461,6 +461,31 @@ test('keeps the failed generated landing visible at the same revision', async t 
   writeFileSync(stateFile, JSON.stringify(state));
   await round();
   assert.match(readFileSync(note, 'utf8'), /generated files: NEEDS P03: standing still[^\n]*plugins\.ts/u);
+
+  // On 28 December 2026 nobody told the Lane whose plugin stopped every Stack.
+  const told = join(repo, '.project/tmp/NOTES/FROM-P03.md');
+  mkdirSync(dirname(told), { recursive: true });
+  writeFileSync(join(repo, '.git/info/exclude'), '.project\n');
+  writeFileSync(told, '- an older word\n');
+  writeFileSync(join(worker, 'repo/scripts/landed/generated.mjs'), `
+    export const writeGenerated = () => ({ changed: [], failed: [{ name: 'plugins.ts', writes: ['made.json'], file: 'packages/plugins/notes/', reason: 'notes: a role is missing' }] });`);
+  mkdirSync(join(repo, 'packages/plugins/notes'), { recursive: true });
+  write('packages/plugins/notes/role.ts', 'export {};\n');
+  push('feat: add a role', 'NOTES');
+  write('source.txt', 'newest source\n');
+  push('fix: something else', 'OTHER');
+  git('-C', join(worker, 'repo'), 'pull', '--ff-only');
+  await round();
+  await round();
+  const words = readFileSync(told, 'utf8').trim().split('\n');
+  assert.equal(words.length, 2, 'one word, once');
+  assert.match(words[1], /add a role: generator plugins\.ts: notes: a role is missing/u);
+});
+
+test('names each plugin that a generator refused', () => {
+  const output = 'starting\n{"checked":["@x/plugins-a","@x/plugins-b"],"failures":[{"packageName":"@x/plugins-a","pluginId":"x.a","diagnostic":{"code":"invalid","message":"No [role]"}},{"packageName":"@x/plugins-b","pluginId":"x.b","diagnostic":{"code":"invalid","message":"No title"}}]}\n';
+  assert.deepEqual(refusedPlugins(output), [{ file: 'packages/plugins/a/', reason: '@x/plugins-a: No [role]' }, { file: 'packages/plugins/b/', reason: '@x/plugins-b: No title' }]);
+  assert.deepEqual(refusedPlugins('Error: no\n'), []);
 });
 
 test('names a failed generator by its error, not by the line of code that threw it', () => {

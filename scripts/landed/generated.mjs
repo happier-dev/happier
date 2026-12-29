@@ -84,6 +84,12 @@ export const madeByScript = path => owned.some(start => path.startsWith(start))
 
 const nameOf = ({ name, run }) => name ?? (typeof run === 'function' ? run() : run)[0].split('/').at(-1);
 
+/** The plugins that a failed writer refused, by their folder. It names all of them in one line of JSON. */
+export function refusedPlugins(output) {
+  const said = /"failures":(\[\{.*\])\}\s*$/mu.exec(output)?.[1];
+  try { return JSON.parse(said ?? '[]').map(({ packageName, diagnostic }) => ({ file: `packages/plugins/${packageName.split('/plugins-')[1]}/`, reason: `${packageName}: ${diagnostic.message}` })); } catch { return []; }
+}
+
 /** What a failed writer said. Node prints the line of code that threw before the error itself. */
 export function whyFailed(output, signal, code) {
   const lines = output.split('\n').map(line => line.trim()).filter(Boolean);
@@ -105,7 +111,10 @@ export async function writeGenerated({ log = () => {}, groups = generators.lengt
     for (const stream of [child.stderr, child.stdout]) stream.setEncoding('utf8').on('data', text => { output += text; });
     child.on('error', error => { output += error; });
     child.on('close', (code, signal) => {
-      if (code !== 0) failed.push({ name, writes: generator.writes, reason: whyFailed(output, signal, code) });
+      if (code !== 0) {
+        const plugins = refusedPlugins(output);
+        failed.push(...(plugins.length ? plugins : [{ reason: whyFailed(output, signal, code) }]).map(one => ({ name, writes: generator.writes, ...one })));
+      }
       log(`${code === 0 ? 'ok    ' : 'FAILED'} ${((Date.now() - started) / 1000).toFixed(1)} s  ${name}`);
       done();
     });

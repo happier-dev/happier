@@ -102,8 +102,9 @@ const meets = (path, start) => path === start || path.startsWith(`${start}.`) ||
 
 export function likelyCommit(file, commits, read = path => readFileSync(join(root, path), 'utf8'), otherwise) {
   const say = (commit, why) => ({ sha: commit.sha.slice(0, 11), subject: commit.subject, lane: commit.lane, why });
-  const own = commits.find(commit => commit.files.includes(file));
-  if (own) return say(own, 'changed this file');
+  const folder = file.endsWith('/');
+  const own = commits.find(commit => commit.files.some(path => path === file || folder && path.startsWith(file)));
+  if (own) return say(own, folder ? 'changed this package' : 'changed this file');
   let imports = [];
   try { imports = importsOf(file, read(file)); } catch { /* the file is gone or not in the repository */ }
   const near = commits.find(commit => commit.files.some(path => imports.some(start => meets(path, start))));
@@ -141,7 +142,7 @@ async function generated({ entry, sha, tell }) {
   if (safe.length) git('add', '--intent-to-add', '--', ...safe);
   const patches = Object.fromEntries(safe.map(path => [path, git('diff', '--binary', '--no-ext-diff', 'HEAD', '--', path)]));
   if (safe.length) git('reset', '--quiet');
-  const failures = new Map(failed.map(({ name, reason }) => [`${name}: ${reason}`, { file: /(?:apps|packages|scripts)\/[\w./@-]+\.\w+/u.exec(reason)?.[0], text: `generator ${name}: ${reason}` }]));
+  const failures = new Map(failed.map(({ name, reason, file }) => [`${name}: ${reason}`, { file: file ?? /(?:apps|packages|scripts)\/[\w./@-]+\.\w+/u.exec(reason)?.[0], text: `generator ${name}: ${reason}` }]));
   const events = compare(entry, { failures }, sha, 'generated');
   Object.assign(entry, { sha, notes: [`${safe.length} generated files were out of date`, `${Math.round((Date.now() - started) / 1000)} s${longest ? `, longest ${longest[2]} ${longest[1]} s` : ''}`] });
   tell({ events, patches });
@@ -704,12 +705,12 @@ function perLane(entry, folder, chosen = () => true) {
   return lanes;
 }
 
-/** New type errors in product code go to the Lane whose commit most likely made them, into the file it reads anyway. */
+/** New type errors in product code and failed generators go to the Lane whose commit most likely made them, into the file it reads anyway. */
 function tellLanes(failures) {
   for (const failure of failures) {
     const lane = laneOf(failure);
     const file = lane && /^[\w.-]+$/u.test(lane) && join(root, '.project/tmp', lane, 'FROM-P03.md');
-    if (file && existsSync(file)) appendFileSync(file, `- ${clock(Date.now())} (type reading of v0.3): new error, most likely from your ${failure.by.sha} ${failure.by.subject}: ${failure.text.slice(0, 400)}\n`);
+    if (file && existsSync(file)) appendFileSync(file, `- ${clock(Date.now())} (check of v0.3): new error, most likely from your ${failure.by.sha} ${failure.by.subject}: ${failure.text.slice(0, 400)}\n`);
   }
 }
 
@@ -987,6 +988,7 @@ async function follow(folder) {
         try { message = JSON.parse(line); } catch { return; } // cut off with the connection: the next round makes it again
         if (message.state) state[name] = { ...message.state[name], landed: state[name]?.landed, notLanded: state[name]?.notLanded };
         patches ??= message.patches;
+        if (message.events?.length) tellLanes(Object.values(state[name].failures).filter(({ since, known }) => known && since === state[name].sha));
         heard(name, message);
       } });
       delete running[name];
