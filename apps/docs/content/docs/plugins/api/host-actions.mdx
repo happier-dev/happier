@@ -27697,6 +27697,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `crewRowId` (text): Crew row in the attached Session
+- `launchProfileId` (select): Launch profile id
 - `backendTargetKeys` (multiselect): Agents — Select Agent backend targets for Happier-managed runs; use repeated launches or Agent-native subagents for homogeneous parallelism capacity, not parallelism capacity in this field.
 - `instructions` (textarea, required): Instructions — What you want the delegate(s) to do.
 - `permissionMode` (select): Permission mode — Permission intent. Preferred values: read_only | default | auto | yolo. Compatible aliases are accepted. read_only is for reading and planning; some agents can still make edits. auto edits files without asking; some agents also run riskier commands without asking.
@@ -27708,7 +27709,6 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `connectedServices` (json): Connected services (json) — Optional blanket connected-services selection for every target. Attached omission inherits the parent choice; independent starts use Account defaults. Use "native" to suppress connected accounts. An exact connectedServicesByBackendTargetKey entry overrides it.
 - `connectedServicesByBackendTargetKey` (textarea): Connected services per target (json) — Optional connected-services selection per backend target key. Accepts "native", a per-service string ("&lt;service&gt;:group:&lt;id&gt;", "&lt;service&gt;:&lt;profileId&gt;", "&lt;service&gt;:native"), an array, or the full object; omitted targets use the blanket selection, attached inheritance, or independent Account defaults. Enumerate valid selections via the shared session-spawn options source.
 - `roleId` (text): Role id
-- `launchProfileId` (text): Launch profile id
 - `sessionId` (select): Session id
 - `approvalProfileId` (json): Approval profile id
 - `retentionPolicy` (select): Retention policy
