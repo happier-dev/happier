@@ -1,7 +1,7 @@
 import { StyleSheet } from 'react-native-unistyles';
-import { lightTheme } from '@/theme';
+import { darkTheme, lightTheme } from '@/theme';
 
-StyleSheet.configure({ settings: { initialTheme: 'light' }, themes: { light: lightTheme } });
+StyleSheet.configure({ settings: { initialTheme: 'light' }, themes: { light: lightTheme, dark: darkTheme } });
 
 import * as React from 'react';
 import { createRoot } from 'react-dom/client';
@@ -11,7 +11,7 @@ import { MultiPaneHost } from './MultiPaneHost';
 
 function DrawerFixture() {
     const [open, setOpen] = React.useState(true);
-    return <View style={{ width: '100vw', height: '100vh' }}>
+    return <View style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }}>
         <MultiPaneHost
             main={<View testID="transcript" style={{ flex: 1 }} />}
             mirrored

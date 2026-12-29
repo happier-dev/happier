@@ -148,7 +148,7 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
     const mainLabel = props.mainAccessibilityLabel ?? t('ui.modalPane.right');
     // A pane's open motion settling places the retained bodies (Browser, Computer) drawn over it.
     const onPaneOpened = useOptionalRetainedPresentationSlotsStore()?.refreshPortalGeometry;
-    const mainPresence = useModalPanePresentation({ targetOpen: mainModalActive, node: main, overlay: true,
+    const mainPresence = useModalPanePresentation<React.ReactNode, boolean | void | Promise<boolean | void>>({ targetOpen: mainModalActive, node: main, overlay: true,
         onClose: props.onCloseMain ?? NOOP, onOpened: onPaneOpened });
     const mainModalBoundary = useModalPaneBoundary({ active: mainModalActive, label: mainLabel,
         focusReturnRef: props.mainOverlayFocusReturnRef,

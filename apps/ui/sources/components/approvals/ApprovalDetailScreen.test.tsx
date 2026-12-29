@@ -1196,7 +1196,7 @@ describe('ApprovalDetailScreen', () => {
     const previousSessions = sessionFixturesByServerId;
     const previousMachines = machineFixturesByServerId;
     sessionFixturesByServerId = { ...previousSessions, 'srv_file_home': { 'session-1': createSessionFixture({
-      id: 'session-1', metadata: { path: '/Users/leeroy/repo', machineId: scope === 'wrong-machine' ? 'machine-2' : 'machine-target' },
+      id: 'session-1', metadata: { path: '/Users/leeroy/repo', host: 'mac', machineId: scope === 'wrong-machine' ? 'machine-2' : 'machine-target' },
     }) } };
     machineFixturesByServerId = { ...previousMachines, 'srv_file_home': createMachineFixtures() };
     onTestFinished(() => { sessionFixturesByServerId = previousSessions; machineFixturesByServerId = previousMachines; });

@@ -2331,7 +2331,7 @@ describe('Artifact composed view reads', () => {
                     roundOrdinal: 1, findingIdentity: 'e'.repeat(64), finding: { id: 'left-open', title: 'Upload path is not checked',
                         summary: 'Any path is written.', severity: 'high', category: 'security' } }))] : [] });
         });
-        const review = (id: string): DecryptedArtifact => ({ id, sourceServerId: scope.serverId, title: 'Repository Review', isDecrypted: true,
+        const review = (id: string): Extract<DecryptedArtifact, { isDecrypted: true }> => ({ id, sourceServerId: scope.serverId, title: 'Repository Review', isDecrypted: true,
             header: { kind: 'review.v1', v: 1, reviewId: id, title: 'Repository Review' },
             body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [] }] }),
             ownerAccountId: 'owner', access: 'view', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });

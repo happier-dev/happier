@@ -127,7 +127,7 @@ describe('MultiPaneHost (docked main region)', () => {
             onCommitRightDockWidthPx={() => {}}
             onCommitDetailsDockWidthPx={() => {}}
         />);
-        const touch = { nativeEvent: { type: 'touchmove' } } as GestureResponderEvent;
+        const touch = { nativeEvent: { type: 'touchmove' } } as unknown as GestureResponderEvent;
         const gesture: PanResponderGestureState = {
             stateID: 1, moveX: 0, moveY: 0, x0: 0, y0: 0,
             dx: 160, dy: 0, vx: 0, vy: 0, numberActiveTouches: 1, _accountsForMovesUpTo: 0,
