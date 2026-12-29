@@ -609,7 +609,7 @@ it.each([
     serverIdentityId: homeIdentityId });
   expect(opened?.restrictedReviewBirth?.recipientFingerprint)
     .toBe(projectVerifiedOtherResourceRecipientV1(sealCurrentness.signedXWingRecipient!.binding).bindingFingerprint);
-  if (accessClass === 'restricted') expect(opened?.runSignIns).toEqual({ defaultsByAgentTargetKey: {}, accounts: [] });
+  if (accessClass === 'restricted') expect(opened?.runSignIns).toMatchObject({ defaultsByAgentTargetKey: {}, accounts: [] });
   else if (surface === 'cli') expect(opened?.runSignIns?.reviewChoicesReceipt).toBeDefined();
   else expect(opened?.runSignIns).toBeUndefined();
   // The other computer cannot read the requester's Settings, so it must receive their decision.
@@ -759,6 +759,9 @@ it.each([
     detached: true, sent: true },
   { name: 'a new round brings the key of the Review the person pressed', actionId: 'review.new_round', input: guestNewRound,
     reviewDiscussionId: 'discussion-1', sent: true },
+  { name: 'a detached new round prepares the previous directory again', actionId: REVIEW_NEW_ROUND_ACTION_ID_V1,
+    input: { target: { kind: 'detached' }, runId: 'previous-review-run' },
+    replay: true, reviewDiscussionId: 'discussion-1', sent: true },
   { name: 'a Review whose key copy also counts for their Workflows stops here', actionId: 'execution.run.start', input: guestReviewStart,
     keyPurpose: 'artifact' as const, refused: 'review_record_unavailable' },
   { name: 'a new round that names no Review stops here', actionId: 'review.new_round', input: guestNewRound, refused: 'review_record_unavailable' },
@@ -782,7 +785,7 @@ it.each([
     accessClass: null, refused: 'requester_account_material_unavailable' },
   { name: 'a background program is not the person', actionId: 'execution.run.start', input: guestReviewStart,
     authority: 'account_automation' as const, refused: 'requester_account_material_unavailable' },
-])('sends an encrypted guest’s Review to a shared computer only with its own key ($name)', async ({ actionId, input, reviewDiscussionId, keyPurpose, servedHeader, sealedByOther, withoutAccountKey, unsealed, accessClass, authority, detached, sent, refused }) => {
+])('sends an encrypted guest’s Review to a shared computer only with its own key ($name)', async ({ actionId, input, reviewDiscussionId, keyPurpose, servedHeader, sealedByOther, withoutAccountKey, unsealed, accessClass, authority, detached, replay, sent, refused }) => {
   const secret = new Uint8Array(32).fill(23);
   const credentials: StoredCredentials = { token: token(), credentialProvenance: 'stored_session',
     encryption: { type: 'legacy', secret, contentRoot: deriveAccountContentRootV2(secret) } };
@@ -807,19 +810,53 @@ it.each([
   const { default: nacl } = await import('tweetnacl');
   const switchedRequesterFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(
     nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret)).publicKey);
-  const target = await home('e2ee', events, { originalOwnAction: ActionIdSchema.parse(actionId), artifacts, switchedRequesterFingerprint, switchedRequesterInput: input,
+  const projectRows = [];
+  if (replay) {
+    const { createProjectAccountRowCipherV1 } = await import('@happier-dev/protocol/projects/projectAccountRowCipherV1');
+    const cipher = createProjectAccountRowCipherV1({ mode: 'e2ee',
+      material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) }, randomBytes: nacl.randomBytes,
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) });
+    const ref = { id: 'guest-project', serverId: homeIdentityId, machineId: 'alice-machine', rootPath: '/repo', createdAtMs: 1 };
+    const refKey = { kind: 'workspace-ref' as const, serverId: ref.serverId, id: ref.id };
+    const configKey = { kind: 'project-organization' as const, serverId: ref.serverId, projectKey: ref.id };
+    projectRows.push({ key: refKey, revision: 1, content: cipher.seal({ key: refKey, value: ref }) },
+      { key: configKey, revision: 1, content: cipher.seal({ key: configKey, value: {
+        environmentBindings: { v: 1, bindings: { PROJECT_TOKEN: { ref: formatSharedSavedSecretRefV1('deleted-review-token'), revision: 1 } } },
+      } }) });
+  }
+  const target = await home('e2ee', events, { originalOwnAction: ActionIdSchema.parse(actionId), artifacts, switchedRequesterFingerprint, switchedRequesterInput: replay ? expect.objectContaining({ target: { kind: 'detached' } }) : input,
     // Their Sessions run there without their sign-in, as for everybody with the new encryption.
     publishedMachineContent: true, sessionsWithoutSignIn: true, ...(accessClass === undefined ? {} : { machineAccessClass: accessClass }),
-    ...(detached ? { requesterSettingsCiphertext: sealAccountScopedBlobCiphertext({
+    ...(detached || replay ? { requesterSettingsCiphertext: sealAccountScopedBlobCiphertext({
       kind: 'account_settings', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
       material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) },
-      payload: { scmGitIdentity: { name: 7, email: 'requester@example.test' } },
+      payload: replay ? {} : { scmGitIdentity: { name: 7, email: 'requester@example.test' } },
       randomBytes: nacl.randomBytes,
     }) } : {}),
-    ...(unsealed ? {} : { backgroundRunInstallation: receiver.installation }) });
+    ...(replay ? { requesterSavedSecrets: { resources: [] }, restrictedProfile: {
+      installationXWingPublicKey: receiver.installation.installationXWingPublicKey,
+      read: (url: URL) => url.pathname === PROMPT_LIBRARY_ROWS_ROUTE_V1 ? { status: 'listed', rows: [] }
+        : url.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list` ? { status: 'listed', coverage: 'complete', rows: projectRows }
+        : url.pathname === `${PROJECT_TRUST_ROUTE_V1}/list` ? { rows: [] }
+        : undefined,
+      observeGrants: async () => { throw new Error('Empty reviewer selection sends no connected-account grants'); },
+    } } : {}),
+    ...(unsealed ? {} : { backgroundRunInstallation: replay
+      ? { ...receiver.installation, accessClass: 'full' as const } : receiver.installation }) });
   try {
+    const { sealReviewRunnerChoiceV1, openRunStartChoicesReceiptV1 } = await import('@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1');
+    const { deriveExecutionRunIdFromActionRequestId } = await import('@happier-dev/protocol/execution/runs/runPrimitives');
+    const scope = { accountId: 'bob', serverIdentityId: homeIdentityId, installationId: 'alice-installation',
+      requestId: 'previous-review', runId: deriveExecutionRunIdFromActionRequestId('previous-review') };
+    const reviewer = { kind: 'engine' as const, engineId: 'codex' as const,
+      runnerAgentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
+    const start = { cwd: '/repo' };
+    const root = deriveAccountContentRootV2(secret);
+    const reviewNewRoundChoicesReceipt = replay ? sealReviewRunnerChoiceV1(root, scope, reviewer, nacl.randomBytes, start) : undefined;
+    if (reviewNewRoundChoicesReceipt) expect(openRunStartChoicesReceiptV1(root, scope, reviewNewRoundChoicesReceipt)).toEqual([{ reviewer, start }]);
     // The computer never sees which Review the person named: `target` compares the request with `input`.
-    const result = await dispatchOriginalAccountAction({ actionId, input: reviewDiscussionId ? { ...input, continuedReviewId: reviewDiscussionId } : input, requestId: 'request-1',
+    const result = await dispatchOriginalAccountAction({ actionId, input: reviewDiscussionId ? { ...input, ...(replay ? { runId: scope.runId } : {}), continuedReviewId: reviewDiscussionId } : input, requestId: 'request-1',
+      ...(reviewNewRoundChoicesReceipt ? { reviewNewRoundChoicesReceipt } : {}),
       target: { kind: 'machine', machineId: 'alice-machine' }, credentials: withoutAccountKey ? { ...credentials, encryption: null } : credentials,
       serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: authority ?? 'present_user' });
     if (!sent) {
@@ -833,6 +870,17 @@ it.each([
       purpose: { kind: 'external_action' }, machineId: 'alice-machine', installationId: 'alice-installation',
       serverIdentityId: homeIdentityId, installationXWing: receiver.opener });
     if (detached) expect(opened?.runSignIns?.startContentOmissions).toEqual(['skill', 'prompt_library', 'mcp_server', 'git_identity']);
+    if (replay) {
+      expect(opened?.runSignIns?.startContentOmissions).toContain('project_setup');
+      expect(opened?.runSignIns?.startContent).toMatchObject({ kind: 'direct', content: { project: { directory: '/repo',
+        grant: { rows: { workspaceRefs: [{ id: 'guest-project' }] } } } } });
+      if (opened?.runSignIns?.startContent?.kind === 'direct') {
+        expect(opened.runSignIns.startContent.content.project?.grant.secrets).toBeUndefined();
+      }
+      const receipt = opened?.runSignIns?.reviewChoicesReceipt;
+      expect(receipt && openRunStartChoicesReceiptV1(root, { ...scope, runId: deriveExecutionRunIdFromActionRequestId('request-1') }, receipt))
+        .toEqual([{ reviewer, start }]);
+    }
     // The one Discussion's key goes along, and still no Account key.
     expect(opened?.reviewRunKey).toEqual({ discussionId: 'discussion-1', reviewDataKey: encodeBase64(resource.dataKey),
       dataEncryptionKey: resource.dataEncryptionKey });
@@ -5425,23 +5473,34 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     expect(target.readReceived()).toBeUndefined();
   });
 
-  it('starts a plain Account’s named Preset Run without an encrypted start receipt', async () => {
+  it.each(['action', 'detached run'] as const)('starts a plain Account’s named Preset Run without an encrypted start receipt (%s)', async entry => {
     const events: string[] = [];
     const actionId = 'execution.run.start' as const;
     const execution = { ok: true, result: { runId: 'plain-run', callId: 'plain-call', sidechainId: 'plain-sidechain' } } as const;
     const target = await home('plain', events, { originalOwnAction: actionId, sessionsWithoutSignIn: true, ownExecution: execution });
-    const input = { sessionId: null, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+    const credentials: StoredCredentials = { token: token(), credentialProvenance: 'stored_session', encryption: null };
+    const machineId = 'alice-machine';
+    const request = { intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
       cwd: '/tmp', instructions: 'Read only', permissionMode: 'read_only', retentionPolicy: 'resumable',
-      runClass: 'long_lived', ioMode: 'request_response', launchProfileId: 'plain-run-preset' };
-    const result = await dispatchOriginalAccountAction({
-      actionId, requestId: 'request-1', credentials: { token: token(), credentialProvenance: 'stored_session', encryption: null },
-      input, target: { kind: 'machine', machineId: 'alice-machine' },
-      serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'present_user',
-    });
-    expect(result).toEqual(execution);
-    expect(events, JSON.stringify(result)).toEqual(['home-authorized', 'dispatch']);
+      runClass: 'long_lived', ioMode: 'request_response', launchProfileId: 'plain-run-preset' } as const;
+    if (entry === 'action') {
+      await expect(dispatchOriginalAccountAction({
+        actionId, requestId: 'request-1', credentials, input: { ...request, sessionId: null },
+        target: { kind: 'machine', machineId }, serverHttpBaseUrl: target.url,
+        serverIdentityId: homeIdentityId, authority: 'present_user',
+      })).resolves.toEqual(execution);
+    } else {
+      const deps = createCliActionDeps({ token: credentials.token, credentials, serverId: 'home',
+        serverIdentityId: homeIdentityId, serverHttpBaseUrl: target.url, sessionId: '', mode: 'plain', ctx: null });
+      const context = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+        actionRequestId: 'request-1', serverId: 'home', serverIdentityId: homeIdentityId } as const;
+      await expect(deps.executionRunStart(null, request, {
+        ...context, targetMachineId: machineId, runtimeAccountContext: context,
+      })).resolves.toEqual(execution.result);
+    }
+    expect(events).toEqual(['home-authorized', 'dispatch']);
     const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
-    expect(envelope.input).toMatchObject({ launchProfileId: input.launchProfileId });
+    expect(envelope.input).toMatchObject({ launchProfileId: request.launchProfileId });
     const opened = openExternalActionRequesterAccountContextV1({ authorization: executionAuthorization,
       purpose: { kind: 'external_action' }, includeInvocation: true, machineId: 'alice-machine', installationId: 'alice-installation',
       serverIdentityId: homeIdentityId, installationXWing: installationXWingFixture(target.privateKey) });

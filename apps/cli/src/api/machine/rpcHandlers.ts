@@ -7,7 +7,7 @@ import type { PreparedFilesystemTransferScope } from '@/machines/transfer/prepar
 import { createFilesystemEffectAdmission, type FilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { FILESYSTEM_TRANSFER_ACTION_IDS, type FilesystemTransferActionId } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { MANAGED_MACHINE_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import type { ProjectFiniteActionRuntime } from '@/workspaces/projectSetup/projectFiniteAction';
+import type { ProjectFiniteActionRuntime, ScopedProjectLaunchPorts } from '@/workspaces/projectSetup/projectFiniteAction';
 import { SESSION_CHECKOUT_REMOVAL_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 
 import { logger } from '@/ui/logger';
@@ -284,6 +284,11 @@ export type MachineRpcHandlers = {
   }>;
 };
 
+type ProjectFiniteHostPorts = Readonly<{
+  operationRuntime: ProjectTerminalRuntime['operationRuntime'];
+  terminalSessions: TerminalPtySessionManager;
+}>;
+
 export type MachineRpcHandlerDeps = Readonly<{
   filesystemEffectAdmission?: FilesystemEffectAdmission;
   createFilesystemTransferScope?: (rootPath: string, context?: RpcHandlerContext) => PreparedFilesystemTransferScope;
@@ -309,10 +314,8 @@ export type MachineRpcHandlerDeps = Readonly<{
   executionBudgetRegistry?: ReturnType<typeof createExecutionBudgetRegistry>;
   readRequesterNativeOfferedModel?: Parameters<typeof registerExecutionRunHandlers>[1]['readRequesterNativeOfferedModel'];
   /** Exact installed daemon owners plus current authenticated requester material. */
-  createProjectFiniteRuntime?: (ports: Readonly<{
-    operationRuntime: ProjectTerminalRuntime['operationRuntime'];
-    terminalSessions: TerminalPtySessionManager;
-  }>, ingress: RpcHandlerContext) => Promise<ProjectTerminalRuntime | null>;
+  createProjectFiniteRuntime?: ((ports: ProjectFiniteHostPorts, ingress: RpcHandlerContext) => Promise<ProjectTerminalRuntime | null>)
+    & Readonly<{ scopedLaunchPorts?(ports: ProjectFiniteHostPorts, signal: AbortSignal): Promise<ScopedProjectLaunchPorts | null> }>;
   beforeProjectFiniteRetire?: () => Promise<void>;
   sessionRunnerStatus?: Readonly<{
     get: (request: SessionRunnerStatusGetRequestV1) => Promise<SessionRunnerRuntimeStateV1>;
@@ -718,7 +721,8 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
         ...(context.requesterSessionBootstrap ? { requester: { bootstrap: context.requesterSessionBootstrap,
           isCurrent: context.requesterSessionBootstrap.isCurrent } } : {}),
         isCurrent: async () => !context.signal!.aborted && (!context.verifyMachineAdmissionCurrent || await context.verifyMachineAdmissionCurrent()),
-        resolveRuntime: resolveProjectFiniteRuntime };
+        resolveRuntime: resolveProjectFiniteRuntime,
+        ...(resolveScopedProjectLaunchPorts ? { resolveScopedProjectLaunchPorts } : {}) };
     },
     ...(params.deps?.currentMachineId ? { machineId: params.deps.currentMachineId } : {}),
     ...(params.deps?.getServerFeaturesSnapshot
@@ -801,8 +805,21 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
   const operationRunner = operationRuntime?.runner;
   const createProjectFiniteRuntime = params.deps?.createProjectFiniteRuntime;
   let projectFiniteIngressClosed = false;
-  const resolveProjectFiniteRuntime = createProjectFiniteRuntime && operationStore
-    && operationRuntime?.waitForProjectTerminalAttachment && operationRuntime.retireProjectFiniteOperations && operationRunner
+  const readProjectFiniteHostPorts = operationStore && operationRuntime?.waitForProjectTerminalAttachment
+    && operationRuntime.retireProjectFiniteOperations && operationRunner ? (): ProjectFiniteHostPorts => ({
+      operationRuntime: { observeExecution: operationRuntime.observeExecution,
+        decideSetupReview: operationRuntime.decideSetupReview, store: operationStore,
+        ...(operationRuntime.attachOwner ? { attachOwner: operationRuntime.attachOwner } : {}),
+        runner: operationRunner, waitForProjectTerminalAttachment: operationRuntime.waitForProjectTerminalAttachment! },
+      terminalSessions: terminalRegistration.getSessionManager(),
+    }) : undefined;
+  const resolveScopedProjectLaunchPorts = createProjectFiniteRuntime?.scopedLaunchPorts && readProjectFiniteHostPorts
+    ? async (signal: AbortSignal) => {
+      if (projectFiniteIngressClosed) return null;
+      const ports = await createProjectFiniteRuntime.scopedLaunchPorts!(readProjectFiniteHostPorts(), signal);
+      return projectFiniteIngressClosed ? null : ports;
+    } : undefined;
+  const resolveProjectFiniteRuntime = createProjectFiniteRuntime && readProjectFiniteHostPorts
     ? async (ingress: RpcHandlerContext) => {
       if (projectFiniteIngressClosed) {
         logger.debug('[ProjectFinite] Runtime resolution refused', { reason: 'finite_ingress_retired',
@@ -810,15 +827,7 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
             ? { sessionId: ingress.requesterSessionBootstrap.getBoundSessionId() } : {}) });
         return null;
       }
-      const runtime = await createProjectFiniteRuntime({
-        operationRuntime: { observeExecution: operationRuntime.observeExecution,
-          decideSetupReview: operationRuntime.decideSetupReview,
-          store: operationStore,
-          ...(operationRuntime.attachOwner ? { attachOwner: operationRuntime.attachOwner } : {}),
-          runner: operationRunner,
-          waitForProjectTerminalAttachment: operationRuntime.waitForProjectTerminalAttachment! },
-        terminalSessions: terminalRegistration.getSessionManager(),
-      }, ingress);
+      const runtime = await createProjectFiniteRuntime(readProjectFiniteHostPorts(), ingress);
       if (projectFiniteIngressClosed) {
         logger.debug('[ProjectFinite] Runtime resolution refused', { reason: 'finite_ingress_retired',
           ...(ingress.requesterSessionBootstrap?.getBoundSessionId()

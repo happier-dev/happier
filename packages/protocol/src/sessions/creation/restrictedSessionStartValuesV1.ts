@@ -232,8 +232,14 @@ export const RestrictedSessionStartValuesV1Schema = lazyZodSchema(() => z.strict
 }));
 export type RestrictedSessionStartValuesV1 = Readonly<z.infer<typeof RestrictedSessionStartValuesV1Schema>>;
 
+export type RestrictedRunStartContentV1 = Readonly<Pick<RestrictedSessionStartValuesV1, 'skills' | 'skillsIncomplete' | 'prompts' | 'mcp'> & {
+  startSkills?: StartSkillV1[] | undefined;
+  toolKeys?: Record<string, string> | undefined;
+  project?: { directory: string; grant: StartProjectV1 } | undefined;
+}>;
+
 /** Selected content held inside the installation's sealed Run material. */
-export const RestrictedRunStartContentV1Schema = lazyZodSchema(() => z.strictObject({
+export const RestrictedRunStartContentV1Schema: z.ZodMiniType<RestrictedRunStartContentV1> = lazyZodSchema(() => z.strictObject({
   skills: RestrictedSessionStartValuesV1Schema.shape.skills,
   skillsIncomplete: RestrictedSessionStartValuesV1Schema.shape.skillsIncomplete,
   startSkills: z.optional(z.array(StartSkillV1Schema).check(z.minLength(1))),
@@ -248,8 +254,6 @@ export function readRestrictedRunStartProjectV1(content: RestrictedRunStartConte
   const root = normalizeWorkspaceRootPathV1(cwd);
   return root !== null && root === normalizeWorkspaceRootPathV1(project.directory) ? project.grant : undefined;
 }
-
-export type RestrictedRunStartContentV1 = Readonly<z.infer<typeof RestrictedRunStartContentV1Schema>>;
 
 type SessionRecap = NonNullable<RestrictedSessionStartValuesV1['recap']>;
 type RecapSource = Readonly<{

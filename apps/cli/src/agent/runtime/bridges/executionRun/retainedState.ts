@@ -148,6 +148,7 @@ export function projectRetainedExecutionRunState(run: ExecutionRunState): Retain
   if (state.retentionPolicy === 'resumable' && broughtStartContent) {
     if (broughtStartContent.skills?.length) omissions.add('skill');
     if (broughtStartContent.mcp?.servers.some(({ entry }) => entry !== undefined)) omissions.add('mcp_server');
+    if (broughtStartContent.project) omissions.add('project_setup');
   }
   return RetainedRunStateSchema.parse({ ...state, ...(launch ? { launch: selection } : {}),
     ...(omissions.size ? { startContentOmissions: [...omissions] } : {}) });

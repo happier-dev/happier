@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { AgentConversationOpener, AgentLaunchEnvironment, AgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
@@ -593,23 +594,34 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                 const authorization = options.scope === 'detached' ? readRunRequesterAuthorization(captured.ingress) : undefined;
                                 const content = options.start?.broughtContent;
                                 const admittedProject = readRestrictedRunStartProjectV1(content, input.cwd);
-                                const requester = authorization?.requesterHttpProjection;
+                                const bootstrap = options.scope === 'detached' ? captured.ingress?.requesterSessionBootstrap ?? captured.requester?.bootstrap : undefined;
+                                const heldWorkflow = bootstrap?.credentials.heldWorkflowRun ? bootstrap : undefined;
                                 const foreign = authorization?.binding.custodianAccountId !== authorization?.binding.accountId;
-                                const scopedRun = foreign && (admittedProject || authorization?.binding.accountEncryptionMode === 'e2ee');
+                                const signed = foreign ? authorization?.binding : undefined;
+                                const scoped = heldWorkflow && (admittedProject || heldWorkflow.settingsWithheld)
+                                    ? { accountId: heldWorkflow.attribution.accountId, mode: heldWorkflow.accountEncryptionMode }
+                                    : signed && (admittedProject || signed.accountEncryptionMode === 'e2ee')
+                                        ? { accountId: signed.accountId, mode: signed.accountEncryptionMode }
+                                        : undefined;
+                                const mode = scoped?.mode;
+                                const publishRunTranscript = options.start?.publishDetachedRunTranscript;
                                 const invocation = createRunnerAgentProjectLaunchInvocation({ ...captured, cwd: input.cwd, signal: input.signal,
-                                    ...(authorization && requester && scopedRun ? { scopedSession: {
-                                        accountId: requester.accountId,
-                                        onlyAgreedSetup: true,
+                                    ...(scoped ? { scopedSession: {
+                                        accountId: scoped.accountId, onlyAgreedSetup: true,
                                         startNames: options.admittedSecretEnvironmentNames,
-                                        ...(admittedProject ? { async readProject(signal: AbortSignal) {
-                                            const host = await captured.resolveRuntime({ ...captured.ingress, signal });
+                                        ...(admittedProject && mode ? { async readProject(signal: AbortSignal) {
+                                            const host = await captured.resolveScopedProjectLaunchPorts?.(signal);
                                             if (!host) throw createExecutionRunCodedError('project_finite_execution_unavailable', 'Project native launch context is unavailable');
-                                            return { host, project: admittedProject, authorization, requester,
-                                                requesterIdentity: nativeOperation?.requesterIdentity };
+                                            return { host, project: admittedProject, accountId: scoped.accountId,
+                                                accountMode: mode, requesterIdentity: nativeOperation?.requesterIdentity };
                                         } } : {}),
                                     } } : {}),
                                     ...(projectSetupOperation ? { operation: projectSetupOperation } : {}),
                                     ...(host ? { sessionId: host.session.sessionId } : {}),
+                                    ...(options.scope === 'detached' && publishRunTranscript ? { onSetupLeftOut(message: string) {
+                                        void publishRunTranscript(runtimeLease.agentId, { type: 'event', id: randomUUID(), data: { type: 'message', message } })
+                                            .catch(() => logger.warn('[NativeAgentRun] The line about the setup steps left out could not be written'));
+                                    } } : {}),
                                     readRunRequest: () => options.actionRequestAttributionV1,
                                     isCurrent: async () => input.isOccurrenceCurrent() && await captured.isCurrent() });
                                 projectInvocations.add(invocation);

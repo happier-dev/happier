@@ -1,3 +1,4 @@
+import { PROJECT_SETUP_LEFT_OUT_NOTICE } from '@/workspaces/projectSetup/projectAgentNativeLaunch';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { performance } from 'node:perf_hooks';
 import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
@@ -15,7 +16,7 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { readAccountLaunchProfiles, readProfileSettingsFromAccountSnapshot } from '@/settings/profiles/readProfilesFromAccountSettings';
 import { resolveEffectiveLaunchProfileSecretBindings } from './resolveForegroundProfileSavedSecretEnvironment';
 import { readSavedSecretRevisionsFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
-import { readRequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
+import { readRequesterAccountActionContext, readRunRequesterAuthorization } from "@/daemon/sessionEncryption/requesterAccountActionContext";
 import type { ProjectSetupOperationContext } from '@/workspaces/projectSetup/projectSetupExecution';
 import { createExecutionRunProjectSetupProjection, createExecutionRunProjectSetupProjectionOwner, projectExecutionRunSetupBase } from '@/agent/runtime/bridges/executionRun/executionRunProjectSetup';
 import { logger } from '@/utils/logger';
@@ -111,6 +112,8 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
     setupAutostart?: import('@/workspaces/projectSetup/projectSetupAutostart').ProjectSetupAutostartContext;
     /** Host-authored identity and control of the existing Session-owned Run. */
     executionRun?: RetainedExecutionRunControl & Readonly<{ runId: string }>;
+    /** The detached Run journal reports setup that this start skipped. */
+    onSetupLeftOut?(message: string): void;
     /** A Session's own Agent, whose turns can belong to different people. */
     followsSessionTurns?: boolean;
     /** Who asked for a Run. It keeps that person's Git name, or none. */
@@ -122,6 +125,8 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
         onlyAgreedSetup?: true; startNames?: readonly string[]; readProject?(signal: AbortSignal): Promise<ScopedSessionProject | null> }>;
     isCurrent(): boolean | Promise<boolean>;
     resolveRuntime(ingress: RpcHandlerContext): Promise<ProjectFiniteActionRuntime | null>;
+    /** Local launch IO for an already admitted Project, with no Account readers. */
+    resolveScopedProjectLaunchPorts?: (signal: AbortSignal) => Promise<import('@/workspaces/projectSetup/projectFiniteAction').ScopedProjectLaunchPorts | null>;
     /** The native invocation's already-qualified installed Account Agent.
      * This is not a substitute for unknown or unrecovered private birth. */
     resolveInstalledAccountRuntime?: (signal: AbortSignal) => Promise<ProjectFiniteActionRuntime | null>;
@@ -164,9 +169,15 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
     // so opening the Run's own Project ignores them. A signed request keeps them with its own custody.
     const { callerInputConstraints: _runLimits, ...ownIngress } = callerIngress;
     const ingress: RpcHandlerContext = callerIngress.callerInputAuthorization ? callerIngress : ownIngress;
-    // An encrypted person's Account stays closed on this computer, their Projects too, unless a signed request brought them.
-    const withoutProject = input.scopedSession ?? (input.requester?.bootstrap.settingsWithheld && !ingress.callerInputAuthorization
-        ? input.requester.bootstrap.attribution : undefined);
+    const authorization = readRunRequesterAuthorization(ingress);
+    const binding = authorization?.binding;
+    const foreign = binding && binding.accountId !== binding.custodianAccountId;
+    const ownAccountReaders = readRequesterAccountActionContext(authorization)?.accountSettingsContext;
+    const requesterBootstrap = input.requester?.bootstrap;
+    const requesterHasAccount = requesterBootstrap && !requesterBootstrap.settingsWithheld
+        && requesterBootstrap.attribution.accountId === binding?.accountId;
+    const withoutProject = input.scopedSession ?? (foreign && !ownAccountReaders && !requesterHasAccount ? binding
+        : requesterBootstrap?.settingsWithheld && !ingress.callerInputAuthorization ? requesterBootstrap.attribution : undefined);
     let accountId = withoutProject?.accountId;
     const resolveLaunchGitIdentity = async (own?: Pick<AgentLaunchGitIdentity, 'person' | 'isCustodian'>): Promise<AgentLaunchGitIdentity | undefined> => {
         const request = await input.readRunRequest?.();
@@ -200,7 +211,7 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
         // A guest's Git identity: the repository's own or the one their start brought, never the Machine owner's.
         if (withoutProject) return { gitIdentity: await resolveLaunchGitIdentity({ person: input.scopedSession?.gitIdentity ?? null, isCustodian: false }) };
         if (!owner) {
-            const installedAccount = !ingress.requesterSessionBootstrap && !ingress.callerInputAuthorization && !ingress.machineAdmission;
+            const installedAccount = !ingress.requesterSessionBootstrap && !authorization && !ingress.machineAdmission;
             const runtime = await observe('runtime_resolution', () => installedAccount
                 ? input.resolveInstalledAccountRuntime?.(signal) ?? Promise.resolve(null) : input.resolveRuntime(ingress)).catch((error: unknown) => {
                 // The runtime builder's custody refusal (a grantee without requester custody) keeps its own code.
@@ -327,8 +338,16 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
     // Multiple qualified children keep their own tuples, but cannot overwrite
     // that occurrence's pending setup or race the lazy owner construction.
     let preparation = Promise.resolve();
+    let onSetupLeftOut = input.onSetupLeftOut;
     const prepareAgentNativeLaunch: HostAgentNativeLaunchPreparation = (...args) => {
-        const next = preparation.then(() => (() => prepare(...args))());
+        const next = preparation.then(async () => {
+            const result = await prepare(...args);
+            if (result?.setupLeftOut) {
+                onSetupLeftOut?.(PROJECT_SETUP_LEFT_OUT_NOTICE);
+                onSetupLeftOut = undefined;
+            }
+            return result;
+        });
         preparation = next.then(() => undefined, () => undefined);
         return next;
     };

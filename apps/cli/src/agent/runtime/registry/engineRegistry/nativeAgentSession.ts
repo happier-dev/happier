@@ -1,3 +1,4 @@
+import { PROJECT_SETUP_LEFT_OUT_NOTICE } from '@/workspaces/projectSetup/projectAgentNativeLaunch';
 import { readNativeForkCopiedHistoryBeforeMs } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
 import {
     composeNativeAgentSessionRuntimeContext as composePortableNativeAgentSessionRuntimeContext,
@@ -3956,7 +3957,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 await attestOpenOutcome('commit', openedRuntimeDescriptor ? { openedRuntimeDescriptor } : undefined);
                 recordOpenPhase('open_attestation');
                 if (project?.setupLeftOut) void hostRuntimeParams.session.enqueueSessionEventCommitted?.({ type: 'message',
-                    message: "This Session started without the project's setup steps. You can run them in Scripts." }, undefined, { awaitDelivery: false })
+                    message: PROJECT_SETUP_LEFT_OUT_NOTICE }, undefined, { awaitDelivery: false })
                     .catch(() => logger.warn('[NativeAgentSession] The line about the setup steps left out could not be written', { sessionId }));
             };
             const openedRequest = openRequest;

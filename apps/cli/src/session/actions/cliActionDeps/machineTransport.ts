@@ -331,6 +331,7 @@ export function createCliMachineActionTransport(
       credentials: params.credentials, serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
       ...(serverIdentityId ? { serverIdentityId } : {}), authority: invocation.authority, invocation,
       ...(input.foreignTargetOnly ? { foreignTargetOnly: input.foreignTargetOnly } : {}),
+      ...(context.reviewNewRoundChoicesReceipt ? { reviewNewRoundChoicesReceipt: context.reviewNewRoundChoicesReceipt } : {}),
       ...(input.runResumeReceipt ? { runResumeReceipt: input.runResumeReceipt } : {}),
       ...(input.detachedWorkObservation ? { detachedWorkObservation: input.detachedWorkObservation } : {}),
       ...(input.withMachineDelivery ? { withMachineDelivery: input.withMachineDelivery } : {}),

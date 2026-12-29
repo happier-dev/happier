@@ -125,6 +125,10 @@ export type ProjectFiniteActionRuntime = ProjectRuntimeAccountAccess & Readonly<
     prepareDequeue?: (input: Readonly<{ workspace: WorkspaceRefV1; choice: ProjectExecutionChoiceV1; basis?: WorkspaceSyncWorkerTargetBasis; signal: AbortSignal; recheckCurrent?: boolean }>) => Promise<Extract<WorkspaceSyncPrepareBetweenResultV1, { ok: true }> | void>;
 }>;
 
+export type ScopedProjectLaunchPorts = Pick<ProjectFiniteActionRuntime,
+    'serverId' | 'machineId' | 'serverHttpBaseUrl' | 'operationRuntime' | 'workerAdmission' | 'terminalSessions'
+    | 'nativeIo' | 'environmentIo' | 'agentIsolation' | 'successHomeDir' | 'platform' | 'arch' | 'hostEnvironment' | 'isCurrent'>;
+
 const failure = (errorCode: string, details?: unknown): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode,
     ...(details === undefined ? {} : { details }) });
 const coded = (errorCode: string, details?: unknown): Error & { code: string; details?: unknown } => Object.assign(new Error(errorCode), { code: errorCode,

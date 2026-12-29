@@ -459,8 +459,9 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     const carriesReview = review?.kind === 'follow_up' ? takeNamedReviewV1(actionId, input).reviewDiscussionId : review;
     const carriesDetachedWork = sessionId === null && params.credentials
       && hasResourceContentRoot(params.credentials.encryption);
+    const startsPlainDetachedRun = sessionId === null && params.credentials?.encryption === null && actionId === EXECUTION_RUN_START_ACTION_ID_V1;
     if (!context || !machineId || machineId === params.machineActionDirectTargetTransport?.machineId
-      || !carriesDetachedWork && !carriesReview && !startsSessionRunOnPersonsAccountV1(actionId, input)
+      || !carriesDetachedWork && !startsPlainDetachedRun && !carriesReview && !startsSessionRunOnPersonsAccountV1(actionId, input)
         && !(isAttachedExecutionRunStartV1(actionId, input) && context.surface === 'cli' && isPresentUserHostInvocation(context))) return null;
     const sent = await host.dispatchOriginalAccountMachineAction({ actionId, machineId, input, context,
       foreignTargetOnly: 'run_content', detachedWorkObservation, ...(opts?.signal ? { signal: opts.signal } : {}) });

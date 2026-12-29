@@ -52,9 +52,10 @@ import { createExternalActionAuthorizedRequestHeaders, resolveExternalActionRequ
 import { findTranscriptEncryptedMessageByLocalIdV2 } from '@/api/session/transcriptMessageLookup';
 import { openSelectedProviderCredentialsV1, selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { ReviewNewRoundInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import { readReviewRunRequestV1, takeNamedReviewV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { deriveExecutionRunIdFromActionRequestId, isAttachedExecutionRunStartV1, startsSessionRunOnPersonsAccountV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
-import { openRunStartChoicesReceiptV1, sealReviewRunnerChoiceV1, sealRunStartChoicesReceiptV1, type RunStartChoiceV1 } from '@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1';
+import { openRunStartChoicesReceiptV1, readReviewRoundStartSelectionV1, sealReviewRunnerChoiceV1, sealRunStartChoicesReceiptV1, type RunStartChoiceV1 } from '@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1';
 import { deriveEd25519KeyPair, ED25519_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/ed25519';
 import { isDelegatedPresetStartV1, readRestrictedRequesterAccountRefusalV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, isActionAboutSessionV1, bringsPersonSignInToFullMachineV1, isFullEncryptedGuestAttachedRunStartV1, projectExternalActionMachineRuntimeDemandV1, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
@@ -1184,6 +1185,7 @@ type OriginalAccountActionInput = Readonly<{
   /** Host-private requester custody already disclosed to this exact installed target. */
   requesterCustody?: ExternalActionExecutionAuthorizationV1;
   /** Opaque choices from the requester's own retained Run. */
+  reviewNewRoundChoicesReceipt?: string;
   runResumeReceipt?: string;
   /** A long observation retains its proof decision across reconnects. */
   detachedWorkObservation?: { includeHistory: boolean };
@@ -2374,8 +2376,11 @@ async function prepareOriginalAccountAction(
     && isKeptRunContinuationActionIdV1(input.actionId) && readRecord(input.input).resume === true;
   const provesDetachedWork = foreign && exactDetachedMachineAction && mode.mode === 'e2ee'
     && readOwnContentRoot(input.credentials)?.accountId === accountId;
+  const readsPlainRequester = foreign && directDetachedMachineAction && !scopedController
+    && detachedMachine?.accessClass === 'full' && !input.startsWithoutSignIn
+    && mode.mode === 'plain' && input.actionId === EXECUTION_RUN_START_ACTION_ID_V1;
   if (input.foreignTargetOnly === 'run_content' && !scopedDetachedMachineAction && !reviewRun && !namedFollowUp && !bringsAccount
-    && !resumesRun && !requesterRunTeamCredential && !provesDetachedWork) return null;
+    && !resumesRun && !requesterRunTeamCredential && !provesDetachedWork && !readsPlainRequester) return null;
   // Writing into a Review takes this Account's own key; a paired or limited sign-in doesn't hold it.
   if ((encryptedReview || reviewRun || fullAttachedRun) && !hasResourceContentRoot(input.credentials.encryption)) return ACCOUNT_KEY_NOT_HERE;
   if (reviewRun && !reviewDiscussionId) return { ...fail('review_record_unavailable'),
@@ -3005,6 +3010,7 @@ async function prepareOriginalAccountAction(
     let restrictedSessionBirth: RestrictedSessionBirthV1 | undefined;
     let restrictedReviewBirth: Parameters<typeof sealManagedControllerActionCodecV1>[0]['restrictedReviewBirth'];
     let reviewRunner: Pick<Parameters<typeof sealManagedControllerActionCodecV1>[0], 'reviewRoles' | 'runSignIns'> | undefined;
+    let roundRoles: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['reviewRoles'];
     let reviewRunKey: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['reviewRunKey'];
     let startRecipient: InstallationRecipientV1 | undefined;
     let restrictedSessionDataKey: Uint8Array | undefined;
@@ -3138,7 +3144,38 @@ async function prepareOriginalAccountAction(
     if (encryptedForeignRun || preparesScopedRunStart) {
       if (!startRecipient) return fail('admission_unavailable', 'dispatch.background_run_recipient');
       try {
-        if (!resumesRun && !requesterRunTeamCredential) {
+        const round = reviewRun?.kind === 'new_round' ? ReviewNewRoundInputV1Schema.safeParse(input.input) : undefined;
+        if (round?.success && 'target' in round.data && round.data.target.kind === 'detached'
+          && installationRecipient?.accessClass === 'full' && !root.sessionActionOrigin && !root.sessionActionSource && !root.workflowActionOrigin) {
+          const account = await phase('account_write_currentness', readAccountStorage);
+          if (account.mode !== 'e2ee' || !('contentRoot' in account.material) || !account.material.contentRoot) {
+            return fail('requester_account_material_unavailable');
+          }
+          const contentRoot = account.material.contentRoot;
+          const selected = readReviewRoundStartSelectionV1(contentRoot, { ...root, runId: round.data.runId },
+            input.reviewNewRoundChoicesReceipt, round.data.reviewer);
+          if (!selected) return { ...fail('requester_agent_credential_isolation_unavailable'),
+            error: 'Choose your own Agent sign-in to start this Review.' };
+          const lender = { credentials: input.credentials, serverHttpBaseUrl: homeUrl, custodianAccountId: root.custodianAccountId,
+            accountMode: account.mode, isCurrent, signal: input.signal };
+          const [{ readBackgroundRunSignIns }, { readCliRequesterRoles }, { createRequesterAgentReads },
+            { readRequesterReviewerRoleRefusalV1 }, { prepareCliRestrictedRunStartContent }] = await Promise.all([
+            import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts'), import('@/session/roles/roleSources'),
+            import('@/session/creation/requesterAgentReads'), import('@happier-dev/protocol/prompts/roles/requesterRolesV1'),
+            import('@/session/creation/restrictedSessionStart'),
+          ]);
+          const requesterReads = createRequesterAgentReads(lender);
+          const signIns = await readBackgroundRunSignIns(lender, selected.input, root.machineId);
+          roundRoles = await readCliRequesterRoles({ ...lender, roleIds: 'reviewer', readOperation: requesterReads.readOperation });
+          const refusal = readRequesterReviewerRoleRefusalV1(roundRoles);
+          if (refusal) return refusal;
+          const { content, omissions } = await prepareCliRestrictedRunStartContent({ ...lender,
+            serverIdentityId: root.serverIdentityId, machineId: root.machineId }, requesterReads, selected.input);
+          runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...signIns,
+            ...(content ? { startContent: { kind: 'direct', content } } : {}),
+            ...(omissions ? { startContentOmissions: omissions } : {}),
+            reviewChoicesReceipt: sealReviewRunnerChoiceV1(contentRoot, root, selected.reviewer, randomBytes, selected.start) };
+        } else if (!resumesRun && !requesterRunTeamCredential) {
           // The other computer opens none of this person's accounts, so the one this Run uses goes with the start.
           const { readBackgroundRunSignIns } = await import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts');
           runSignIns = await phase('lent_connected_accounts', () => readBackgroundRunSignIns({ credentials: input.credentials,
@@ -3419,6 +3456,7 @@ async function prepareOriginalAccountAction(
                 ...(replaySourceKey ? { workflowReplaySourceKey: replaySourceKey } : {}),
               } : {}),
               ...(runSignIns ? { runSignIns } : {}), ...(reviewRunKey ? { reviewRunKey } : {}),
+              ...(roundRoles ? { reviewRoles: roundRoles } : {}),
               ...(invocation ? { invocation } : {}),
               ...recipient, randomBytes });
             } finally {

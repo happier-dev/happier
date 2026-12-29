@@ -26,6 +26,8 @@ import { projectAutomationInvocationCaller } from '@/daemon/workflows/workflowAc
 import { projectTerminalCustody } from '@/terminal/pty/custody';
 
 /** Setup each person chose to skip, by Session, Account and folder. A yes for "this time" is spent on the start it answers. */
+export const PROJECT_SETUP_LEFT_OUT_NOTICE = "This Session started without the project's setup steps. You can run them in Scripts.";
+
 export type ProjectSetupAnswers = Map<string, ActionOperationSetupDecision>;
 
 /** An invocation's existing Project IO custody, activated only by an exact native launch. */

@@ -105,6 +105,7 @@ export function createProjectSetupTrustRowCipher(input: Readonly<{
 export type ProjectSetupTrustClientInput = Readonly<{
     credentials?: StoredCredentials;
     serverHttpBaseUrl: string;
+    carriedProject?: import('@/workspaces/projectAccountRows').CarriedProjectAccountRows;
     authorization?: ExternalActionExecutionAuthorizationV1;
     effectActionId?: string;
     signal?: AbortSignal;
@@ -222,9 +223,10 @@ export function createProjectSetupTrustClient(input: ProjectSetupTrustClientInpu
     }
     /** What an encrypted guest's own device sent for this Project: this computer can't open their saved yes. Undefined for everybody else. */
     async function readSentSetup(project: QualifiedProjectTrustProjectV1) {
-        const sent = input.authorization?.requesterAccountProjection?.projectRequestRows?.sent;
+        const sent = input.carriedProject?.rows ?? input.authorization?.requesterAccountProjection?.projectRequestRows?.sent;
         if (!sent) return undefined;
-        await assertCurrent();
+        if (input.carriedProject) await input.carriedProject.assertCurrent();
+        else await assertCurrent();
         return sent.setups?.find(({ key }) => key.serverId === project.serverId && key.projectKey === project.projectId)?.value ?? {};
     }
     return {

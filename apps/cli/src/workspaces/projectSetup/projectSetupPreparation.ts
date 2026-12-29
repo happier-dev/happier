@@ -312,7 +312,7 @@ async function reviewProjectEffect(input: ProjectSetupReviewInput,
     const root = resolve(input.workspace.rootPath);
     try {
         const requester = input.requester;
-        const account = requester.authorization ? { authorization: requester.authorization,
+        const account = requester.carriedProject ? { carriedProject: requester.carriedProject } : requester.authorization ? { authorization: requester.authorization,
             effectActionId: requester.effectActionId }
             : requester.credentials ? { credentials: requester.credentials } : null;
         if (!account) return refuse('project_requester_credentials_unavailable');
@@ -616,8 +616,10 @@ async function readReviewedProjectSetupReadiness(input: ProjectSetupPreparationI
 /** The person's own Action settings for Project setup. Null: this computer can't open them, and their App sent no choices yet. */
 export function readProjectActionApprovalSettings(input: Pick<ProjectSetupPreparationInput, 'approvalContext' | 'requester' | 'requesterContentCredentials' | 'secretEnvironment'>): ActionsSettingsV1 | null {
     const root = input.requester.authorization;
-    if (root?.requesterAccountProjection?.projectRequestRows) {
-        const choices = readRequesterActionChoices(root.binding.accountId);
+    const carriedAccount = input.requester.carriedProject?.accountId
+        ?? (root?.requesterAccountProjection?.projectRequestRows ? root.binding.accountId : undefined);
+    if (carriedAccount) {
+        const choices = readRequesterActionChoices(carriedAccount);
         return choices ? normalizeActionsSettingsV1(choices.settings) : null;
     }
     const admitted = input.approvalContext?.actionsSettings;

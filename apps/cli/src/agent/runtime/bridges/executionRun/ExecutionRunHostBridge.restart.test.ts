@@ -161,11 +161,12 @@ describe('execution lifecycle restart recovery', () => {
     expect(record?.state).not.toHaveProperty('actionInvocation');
   });
 
-  it('reports the carried Skills and tool servers that a restarted Run lost', async () => {
+  it('reports the carried start content that a restarted Run lost', async () => {
     const run: ExecutionRunState = {
       ...state(null, 'resumable'), status: 'succeeded', finishedAtMs: 2,
       startContentOmissions: ['git_identity'],
       broughtStartContent: {
+        project: { directory, grant: { rows: { workspaceRefs: [] }, secrets: { PROJECT_VALUE: 'guest-project-value' } } },
         skills: [{ skillId: 'private-skill', name: 'Private Skill' }],
         startSkills: [{ skillId: 'private-skill', files: [{ path: 'SKILL.md', contentKind: 'utf8', contentBase64: 'dGVzdA==' }] }],
         mcp: { servers: [{ id: 'private-tools', name: 'private_tools', entry: {
@@ -178,7 +179,7 @@ describe('execution lifecycle restart recovery', () => {
 
     const restarted = bridge();
     await restarted.recoverRetainedRuns();
-    expect(restarted.getPublic(run.runId)?.startContentOmissions).toEqual(['git_identity', 'skill', 'mcp_server']);
+    expect(restarted.getPublic(run.runId)?.startContentOmissions).toEqual(['git_identity', 'skill', 'mcp_server', 'project_setup']);
     expect(restarted.get(run.runId)).not.toHaveProperty('broughtStartContent');
   });
 

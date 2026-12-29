@@ -35,7 +35,7 @@ import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallati
 import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
 import { projectActionWorkflowSelectionInputV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { WorkflowRunSignInsV1Schema, sealWorkflowStartEnvironmentsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { WorkflowRunSignInsV1Schema, packWorkflowStartContentV1, sealWorkflowStartEnvironmentsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import type { AgentExecutionRunConversationEventV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
 import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
@@ -60,7 +60,7 @@ import { readDaemonTerminalPtyConfig } from '@/terminal/pty/config';
 import { createTerminalPtySessionManager } from '@/terminal/pty/sessions';
 import { createProjectNativeIo } from '@/workspaces/projectSetup/projectNativeIo';
 import { createProjectWorkerAdmission } from '@/workspaces/execution/projectWorkerAdmission';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { configuration } from '@/configuration';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -390,6 +390,7 @@ function writeOwnAgent(directory: string) {
     import { createInterface } from 'node:readline';
     appendFileSync(${JSON.stringify(join(directory, 'started-as'))}, process.argv[2] + ' ' + process.env.MY_AGENT_KEY + '\\n');
     if (process.env.WORKFLOW_PRESET) appendFileSync(${JSON.stringify(join(directory, 'workflow-preset-used'))}, process.env.WORKFLOW_PRESET + '\\n');
+    if (process.env.WORKFLOW_PROJECT) appendFileSync(${JSON.stringify(join(directory, 'workflow-project-used'))}, process.env.WORKFLOW_PROJECT + '\\n');
     for await (const line of createInterface({ input: process.stdin })) {
       const request = JSON.parse(line);
       if (request.id === undefined) continue;
@@ -513,6 +514,18 @@ it.each([
     const workflowId = 'workflow';
     const heldProfileId = workflowPreset === 'explicit' ? 'explicit-preset' : 'inherited-preset';
     const holdWorkflow = async () => {
+      await mkdir(join(fixture.directory, '.happier'), { recursive: true });
+      await writeFile(join(fixture.directory, '.happier/project.json'), JSON.stringify({
+        version: 1, toolchain: { kind: 'host' },
+        environmentVariables: [{ name: 'WORKFLOW_PROJECT', kind: 'secret', required: true }],
+      }));
+      const startContent = packWorkflowStartContentV1(['guest', 'sibling'].map(leaf => ({
+        leafPath: [leaf], content: { project: { directory: fixture.directory, grant: {
+          rows: { workspaceRefs: [{ id: 'guest-folder', serverId: requester.serverId, machineId: requester.machineId,
+            rootPath: fixture.directory, createdAtMs: 1, projectKey: 'guest-project' }] },
+          secrets: { WORKFLOW_PROJECT: leaf + '-project-value' },
+        } } },
+      })));
       const startEnvironments = await sealWorkflowStartEnvironmentsV1({
         environments: [{ selection: { profileId: heldProfileId }, values: { WORKFLOW_PRESET: heldProfileId } }],
         scope: { homeId: 'fixture-home', accountId: requester.accountId, runId: workflowId, installationId: installation.installationId },
@@ -530,12 +543,24 @@ it.each([
             dataKey: runDataKey, randomBytes: nacl.randomBytes })), launchFacts: { workDepthLimit: 3 },
           launchProfiles: [{ id: heldProfileId, name: heldProfileId, environmentVariables: [],
             createdAt: 1, updatedAt: 1, version: '1.0.0', isBuiltIn: false }],
-          signIns: { ...lentToRun, ownAgents, startEnvironments } } }) });
+          signIns: { ...lentToRun, ownAgents, startEnvironments, startContent } } }) });
       if (!prepared) throw new Error('The Workflow is not held');
       onTestFinished(async () => { await prepared.cleanupOnFailure(); });
       return { requesterSessionBootstrap: prepared.admitted };
     };
     const held = ownAgent === 'sent with the Workflow' ? await holdWorkflow() : {};
+    const projectRuntime = createInstalledProjectFiniteRuntime({ api: await ApiClient.create(custodianCredentials), credentials: custodianCredentials,
+      externalActionAccountId: custodianAccountId, finiteServerId: requester.serverId, finiteServerHttpBaseUrl: fixture.serverHttpBaseUrl,
+      registeredMachineId: requester.machineId, admission: createProjectWorkerAdmission({ machineId: requester.machineId,
+        admissionDrain: createDaemonAdmissionDrain(),
+        readPolicy: async () => ({ status: 'ready', policy: { accepting: true, runAtMost: 1 }, source: 'default', metadataVersion: 1 }) }),
+      nativeIo: createProjectNativeIo({}), successHomeDir: join(fixture.directory, 'success'), isCurrent: async () => true,
+      prepareBetween: async () => { throw new Error('No Workspace sync here'); }, resolveCurrentMachineExecutionOriginContext: async () => null,
+    });
+    const projectPorts = { operationRuntime: createHostActionOperationRuntime({ machineId: requester.machineId, resolveAccountId: async () => custodianAccountId,
+      supportsCoreCancellation: () => true, custodyBinding: { serverId: requester.serverId, installationId: installation.installationId } }),
+    terminalSessions: createTerminalPtySessionManager({ config: readDaemonTerminalPtyConfig({}).sessionManager,
+      ptyProvider: { spawn: () => { throw new Error('No terminal here'); } } }) };
     const actions = createExecutionRunRpcActionExecutor({ manager: bridge, isExecutionRunsEnabled: () => true,
       policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
       context: { cwd: fixture.directory, sessionId: null, serverId: requester.serverId, serverUrl: fixture.serverHttpBaseUrl,
@@ -546,30 +571,24 @@ it.each([
           ...(held.requesterSessionBootstrap ? { requester: { bootstrap: held.requesterSessionBootstrap,
             isCurrent: held.requesterSessionBootstrap.isCurrent } } : {}),
           isCurrent: () => !context.signal!.aborted,
-          resolveRuntime: async () => {
+          resolveRuntime: async launchIngress => {
             if (!ownAgent || ownAgent === 'not sent') { if (ownAgent) return null; throw new Error('This Run has no Project'); }
-            return await createInstalledProjectFiniteRuntime({ api: await ApiClient.create(custodianCredentials), credentials: custodianCredentials,
-              externalActionAccountId: custodianAccountId, finiteServerId: requester.serverId, finiteServerHttpBaseUrl: fixture.serverHttpBaseUrl,
-              registeredMachineId: requester.machineId, admission: createProjectWorkerAdmission({ machineId: requester.machineId,
-                admissionDrain: createDaemonAdmissionDrain(),
-                readPolicy: async () => ({ status: 'ready', policy: { accepting: true, runAtMost: 1 }, source: 'default', metadataVersion: 1 }) }),
-              nativeIo: createProjectNativeIo({}), successHomeDir: join(fixture.directory, 'success'), isCurrent: async () => true,
-              prepareBetween: async () => { throw new Error('No Workspace sync here'); }, resolveCurrentMachineExecutionOriginContext: async () => null,
-            })({ operationRuntime: createHostActionOperationRuntime({ machineId: requester.machineId, resolveAccountId: async () => custodianAccountId,
-              supportsCoreCancellation: () => true, custodyBinding: { serverId: requester.serverId, installationId: installation.installationId } }),
-            terminalSessions: createTerminalPtySessionManager({ config: readDaemonTerminalPtyConfig({}).sessionManager,
-              ptyProvider: { spawn: () => { throw new Error('No terminal here'); } } }) }, { ...context, signal: context.signal! });
-          } } : null } });
+            return await projectRuntime(projectPorts, launchIngress);
+          },
+          resolveScopedProjectLaunchPorts: signal => projectRuntime.scopedLaunchPorts(projectPorts, signal),
+        } : null } });
     const start = (intent: 'plan' | 'review' | 'agent', secret: string = SECRETS.own, callerInputAuthorization = custody.authorization) => actions.execute('execution.run.start',
       projectActionWorkflowSelectionInputV1('execution.run.start', {
       sessionId: null, intent, ...(intent === 'review' ? { intentInput: { engineIds: [agentId], instructions: 'Review.', changeType: 'all' } } : {}), backendTarget: ownAgent ? { kind: 'configuredAcpBackend', backendId: 'my-agent' } : { kind: 'agent', identity: fixture.agentIdentity },
       instructions: 'Inspect.', permissionMode: 'read_only', retentionPolicy: intent === 'agent' ? 'resumable' : 'ephemeral', runClass: 'bounded',
       ioMode: 'request_response', modelSelection: null, connectedServices: null,
+      ...(workflowPreset ? { localInputId: 'workflow-project-input' } : {}),
       ...(workflowPreset === 'explicit' ? { launchProfileId: heldProfileId } : ownAgent ? {} : { launchProfileId: PRESET }),
       ...(encrypted ? {} : { presetSecretReferences: { PRESET_SECRET: formatSharedSavedSecretRefV1(secret) } }),
     }, workflowPreset === 'inherited' ? { profileId: heldProfileId } : undefined), workflowPreset
       ? { ...buildWorkflowActionContext({ runId: workflowId, authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } }, requester),
         signal: new AbortController().signal,
+        executionRunWorkflowObservationSink: { workflowRunId: workflowId, invocationPath: { scope: [], blockId: 'guest' }, async commit() {} },
         agentStartContext: {
           caller: { kind: 'originless', runId: workflowId, runDepth: 0 },
           baseline: { machineId: requester.machineId, directory: fixture.directory },
@@ -618,6 +637,7 @@ it.each([
         if (workflowPreset) {
           expect(await readFile(join(fixture.directory, 'workflow-preset-used'), 'utf8').catch(() => null),
             JSON.stringify(bridge.getPublic(runId)?.error)).toBe(heldProfileId + '\n');
+          expect(await readFile(join(fixture.directory, 'workflow-project-used'), 'utf8').catch(() => null)).toBe('guest-project-value\n');
         }
         // Never the computer owner's Agent of the same id. It has its key, and what it says about it is masked.
         expect({ startedAs: await readFile(join(fixture.directory, 'started-as'), 'utf8').catch(() => null), code: bridge.getPublic(runId)?.error?.code })

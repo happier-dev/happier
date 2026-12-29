@@ -143,7 +143,7 @@ export function createInstalledProjectFiniteRuntime(params: Readonly<{
         resolveWorkspaceExecutionConfig: async (context, ingress) => createSentWorkspaceExecutionConfigClientV1(scoped.project.rows,
           () => !ingress.signal.aborted && !context.signal?.aborted) };
     };
-  return async (ports, ingress) => {
+  const resolve: NonNullable<ApiMachineClientLifecycleDependencies['createProjectFiniteRuntime']> = async (ports, ingress) => {
     const finiteServerHttpBaseUrl = params.finiteServerHttpBaseUrl;
     const refuse = (reason: string): null => {
       logger.debug('[ProjectFinite] Runtime resolution refused', { reason,
@@ -319,5 +319,14 @@ export function createInstalledProjectFiniteRuntime(params: Readonly<{
       }),
     };
   };
+  return Object.assign(resolve, {
+    async scopedLaunchPorts(ports: Parameters<typeof resolve>[0], signal: AbortSignal) {
+      const current = async () => !signal.aborted && await isCurrent();
+      if (!await current()) return null;
+      return { ...ports, isCurrent: current, serverId: finiteServerId, machineId: registeredMachineId,
+        serverHttpBaseUrl: params.finiteServerHttpBaseUrl, workerAdmission: admission,
+        nativeIo: params.nativeIo.commandIo, environmentIo: params.nativeIo.environmentIo,
+        agentIsolation: params.agentIsolation, successHomeDir: params.successHomeDir };
+    },
+  });
 }
-

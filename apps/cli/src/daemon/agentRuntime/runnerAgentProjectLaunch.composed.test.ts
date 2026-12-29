@@ -481,6 +481,29 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
       return await authorizePluginExecLaunchForHost(exec, { executable, cwd },
         { agentIsolation: null, nativeLaunch: issueAgentNativeLaunchQualifierForHost(exec) });
     },
+    async launchGuestDetachedRun(mode: 'plain' | 'e2ee') {
+      const authorization = await projectExternalActionRequesterHttpAuthorization({ serverId: 'session-home',
+        serverIdentityId: 'session-home-identity', serverHttpBaseUrl: 'https://session-home.test',
+        target: { kind: 'machine', machineId: 'machine' }, rootAdmitted: true,
+        installationId: f.installation.installationId, privateKey: f.installation.privateKey,
+        authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'guest-run-token',
+          binding: { accountId: 'guest', authentication: { kind: 'account', tokenEpoch: 1 },
+            serverIdentityId: 'session-home-identity', machineId: 'machine', custodianAccountId: 'custodian',
+            installationId: f.installation.installationId, actionId: 'execution.run.start', requestId: 'guest-run',
+            requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
+            accountEncryptionMode: mode } }) });
+      if (!authorization) throw new Error('Missing admitted Run requester');
+      const run = createRunnerAgentProjectLaunchInvocation({ cwd, signal, isCurrent: () => true,
+        ingress: { signal, localActionContext: { externalActionExecutionAuthorization: authorization } },
+        resolveRuntime: context => factory({ operationRuntime, terminalSessions }, context),
+        resolveInstalledAccountRuntime: () => factory({ operationRuntime, terminalSessions }, { signal }) });
+      onTestFinished(() => run.disposeProjectAgentLaunch());
+      const exec = createStablePluginExecService({ signal, isOccurrenceCurrent: () => true,
+        resolveExecutable: async () => ({ command: '/installed/agent' }), resolvePath: async () => cwd,
+        prepareAgentNativeLaunch: run.prepareAgentNativeLaunch });
+      return await authorizePluginExecLaunchForHost(exec, { executable, cwd, env: { TOKEN: 'from-guest-run' } },
+        { agentIsolation: null, nativeLaunch: issueAgentNativeLaunchQualifierForHost(exec) });
+    },
     async launchWithheldAccountRun() {
       const bootstrap = { ...f.bootstrap, settingsWithheld: true as const };
       const run = createRunnerAgentProjectLaunchInvocation({ cwd, signal, isCurrent: () => true,
@@ -494,13 +517,18 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
         { agentIsolation: null, nativeLaunch: issueAgentNativeLaunchQualifierForHost(exec) });
     },
     async launchScopedSession(gitIdentity?: Readonly<{ name: string; email: string }>, brought?: Readonly<{
-      project: StartProjectV1; startNames?: readonly string[]; env?: Readonly<Record<string, string>>; withoutSignIn?: true; reopensUnasked?: true; asRun?: true }>, operation?: ProjectSetupOperationContext) {
+      project: StartProjectV1; startNames?: readonly string[]; env?: Readonly<Record<string, string>>; withoutSignIn?: true; reopensUnasked?: true; asRun?: true; onSetupLeftOut?(message: string): void; openedGrantAccountMode?: 'plain' | 'e2ee' }>, operation?: ProjectSetupOperationContext) {
       const admitted = createRunnerAgentProjectLaunchInvocation({ cwd, signal, isCurrent: () => true, ...(operation ? { operation } : {}), reopensUnasked: () => Boolean(brought?.reopensUnasked),
+        onSetupLeftOut: brought?.onSetupLeftOut,
         ...(brought?.asRun ? { sessionId: 'guest-session', executionRun: { runId: 'guest-run',
           read: async () => { throw new Error('This Run asks nobody'); }, stop: async () => ({ ok: true }) } } : {}), scopedSession: { accountId: 'guest', gitIdentity,
         ...(brought ? { startNames: brought.startNames, readProject: async () => {
           // What the Home and the sealed grant gave this computer for the guest's Session, and the computer's own runtime facts.
           const host = await factory({ operationRuntime, terminalSessions }, { signal });
+          if (host && brought.openedGrantAccountMode) {
+            const grant = { accountId: 'guest', accountMode: brought.openedGrantAccountMode };
+            return { host, project: brought.project, ...grant };
+          }
           if (!host) throw new Error('Missing installed runtime');
           const authorization = await projectExternalActionRequesterHttpAuthorization({ serverId: 'session-home', serverIdentityId: 'session-home-identity',
             serverHttpBaseUrl: 'https://session-home.test', target: { kind: 'machine', machineId: 'machine' }, rootAdmitted: true,
@@ -1348,7 +1376,9 @@ it("brings another person's Session back after a crash, and starts its Runs, wit
   const back = await h.launchScopedSession(undefined, { project, reopensUnasked: true });
   await back.release();
   // A Run in that Session can't ask them either.
-  const run = await h.launchScopedSession(undefined, { project, asRun: true });
+  const notices: string[] = [];
+  const run = await h.launchScopedSession(undefined, { project, asRun: true, onSetupLeftOut: notice => notices.push(notice) });
+  expect(notices).toEqual(["This Session started without the project's setup steps. You can run them in Scripts."]);
   await run.release();
   expect(h.spawned).toHaveLength(0);
 });
@@ -1383,6 +1413,16 @@ it("launches another person's scoped Session without the Machine owner's Project
   expect(h.nativeEffects()).toBe(0);
 });
 
+it.each(['plain', 'e2ee'] as const)('starts a %s guest Run using its own selected value', async mode => {
+  const h = await harness({ projectSecret: 'saved' });
+  const readsBefore = h.accountReadTokens().length;
+  const launched = await h.launchGuestDetachedRun(mode);
+  onTestFinished(() => launched.release());
+  expect(launched.env).toMatchObject({ TOKEN: 'from-guest-run' });
+  expect(launched.env).not.toHaveProperty('NATIVE');
+  expect(h.accountReadTokens().slice(readsBefore)).toEqual([]);
+});
+
 it("starts a background Run of a person whose Account stays closed here without looking up a Project", async () => {
   const h = await harness();
   const readsBefore = h.accountReadTokens().length;
@@ -1410,6 +1450,14 @@ it("gives another person's scoped Session their own Project of the folder, and n
   const guest = await h.launchScopedSession({ name: 'Guest Person', email: 'guest@example.test' }, { project: guestProject({ TOKEN: 'guest-value' }) });
   onTestFinished(() => guest.release());
   expect(guest.env).toMatchObject({ TOKEN: 'guest-value', NATIVE: 'active', GIT_AUTHOR_NAME: 'Guest Person', GIT_AUTHOR_EMAIL: 'guest@example.test' });
+
+  for (const openedGrantAccountMode of ['plain', 'e2ee'] as const) {
+    const leaf = await h.launchScopedSession(undefined, {
+      project: guestProject({ TOKEN: 'workflow-guest-value' }), asRun: true, openedGrantAccountMode,
+    });
+    onTestFinished(() => leaf.release());
+    expect(leaf.env).toMatchObject({ TOKEN: 'workflow-guest-value' });
+  }
 
   // What this start sets for a variable wins over the Project's secret, also when that one didn't come along.
   const chosen = await h.launchScopedSession(undefined, { project: guestProject({ TOKEN: 'guest-value' }), startNames: ['TOKEN'], env: { TOKEN: 'start-value' } });
