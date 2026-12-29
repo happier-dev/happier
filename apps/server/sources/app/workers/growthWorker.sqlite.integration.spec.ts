@@ -11,6 +11,7 @@ import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol';
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { readArtifactKindsChangeHintV1 } from '@happier-dev/protocol/changes';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { prepareScheduledMediaKeyHandoff } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -40,7 +41,7 @@ import { createPrivateGscOAuthSigningInput, PRIVATE_BROKER_GSC_EFFECT_PATH,
 import { createBrokerTestDatabase } from '@/app/deployments/privateBroker/privateBroker.testFixture';
 import { createPrivateDeploymentBroker } from '@/app/deployments/privateBroker/privateDeploymentBroker';
 
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { SOCIAL_SCHEDULED_POST_ACTION_V1 } from '@happier-dev/plugin-sdk/actions';
@@ -56,6 +57,7 @@ import { cancelAutomationRun } from '@/app/automations/automationRunService';
 import { reconcileAutomationDefinition } from '@/app/automations/automationCrudService';
 import { mutateQualifiedConnectedServiceCredential, readQualifiedConnectedServiceCredential } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
+import { eventRouter } from '@/app/events/connectionEventRouter';
 import { registerGrowthMediaDeliveryRoute } from '@/app/api/routes/growthMediaDelivery';
 import { automationRoutes } from '@/app/api/routes/automations/automationRoutes';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
@@ -2622,8 +2624,25 @@ describe('Growth worker SQLite execution', () => {
         registerGrowthMediaDeliveryRoute(api, startHostedGrowthMediaDelivery(env).delivery);
         registerCloudScheduledSocialPostRoutes(api);
         automationRoutes(api);
-        const signedAccount = async (accountId: string) => ({ authorization: `Bearer ${await createAccountTokenForTests(
-            accountId, { kind: 'account', authority: 'present_user', signIn: 'new' })}` });
+        const signedAccount = async (accountId: string) => {
+            // Sign-in Inbox Artifacts are written asynchronously after the sign-in commits.
+            // Wait for that write to commit so its reads stay outside the media measurement.
+            const noticeCommitted = createDeferred<void>();
+            const unsubscribe = eventRouter.onAccountChangeDelivery(accountId, ({ payload: { body } }) => {
+                if (readArtifactKindsChangeHintV1(body)?.some(
+                    kind => decodeArtifactKindV1(kind).kindHint === ACCOUNT_NOTICE_ARTIFACT_KIND_V1,
+                )) noticeCommitted.resolve();
+            });
+            onTestFinished(unsubscribe);
+            try {
+                const token = await createAccountTokenForTests(
+                    accountId, { kind: 'account', authority: 'present_user', signIn: 'new' });
+                await noticeCommitted.promise;
+                return { authorization: `Bearer ${token}` };
+            } finally {
+                unsubscribe();
+            }
+        };
         let mediaUrl: URL | undefined;
         let preDeliveryArtifactQueries: string[] = [];
         const mediaReads: string[] = [];
