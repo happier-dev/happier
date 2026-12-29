@@ -3,14 +3,16 @@ import { RegistryFetchErrorV1, type RegistryListPageV1 } from '../registryListV1
 import { RegistryPetContentUrlV1Schema, RegistryPetMetadataV1Schema, type RegistryPetMetadataV1 } from '../registryPetV1.js';
 import { PetPackageManifestV1Schema } from '../../pets/manifest.js';
 import type { RegistryItemV1, RegistryItemSummaryV1 } from '../registryItemsV1.js';
-import type { RegistrySourceV1 } from '../registrySourcesV1.js';
+import { BUILT_IN_REGISTRY_SOURCES_V1, type RegistrySourceV1 } from '../registrySourcesV1.js';
 import type { RegistryFormatAdapterV1, RegistryFetchContextV1 } from './registryFormatAdapterV1.js';
 
 // Contract basis: codex-pet-share 27996ca and petdex 31c0aee, public APIs observed 2026-11-17.
+// OpenPets uses the Codex Pets API shape, with the sprite version in validationReport (observed 2026-12-29).
 const text = () => z.string().check(z.minLength(1));
 const version = () => z.optional(z.number().check(z.int(), z.minimum(1)));
 const codexPetSchema = z.object({ id: text(), displayName: text(), description: z.string(), spritesheetUrl: text(),
-  spriteVersionNumber: version(), ownerName: z.optional(z.nullable(z.string())), ownerHandle: z.optional(z.nullable(z.string())) });
+  spriteVersionNumber: version(), validationReport: z.optional(z.nullable(z.object({ spriteVersionNumber: version() }))),
+  ownerName: z.optional(z.nullable(z.string())), ownerHandle: z.optional(z.nullable(z.string())) });
 const dexPetSchema = z.object({ slug: text(), displayName: text(), description: z.string(), spritesheetPath: text(),
   spriteVersionNumber: version(), submittedBy: z.optional(z.nullable(z.object({ name: z.string() }))) });
 const codexPageSchema = z.object({ pets: z.array(codexPetSchema), page: z.number().check(z.int(), z.minimum(1)),
@@ -32,10 +34,14 @@ async function json(ctx: RegistryFetchContextV1, source: RegistrySourceV1, url: 
 }
 function metadata(source: RegistrySourceV1, sheet: string, spriteVersionNumber?: number): RegistryPetMetadataV1 {
   const codex = source.format === 'codex-pets';
-  return parse(RegistryPetMetadataV1Schema, { spritesheetUrl: contentUrl(source, sheet),
-    ...(spriteVersionNumber === undefined ? {} : { spriteVersionNumber }),
-    reportUrl: codex ? 'https://github.com/portons/codex-pet-share/issues' : 'https://petdex.dev/legal/takedown',
-    termsUrl: codex ? 'https://codex-pets.net/terms' : 'https://petdex.dev/legal/takedown' });
+  const openPets = codex && new URL(source.url).hostname === 'openpets.sh';
+  const links = openPets
+    ? { reportUrl: 'https://github.com/alterhq/openpets/issues', termsUrl: 'https://openpets.sh' }
+    : codex
+      ? { reportUrl: 'https://github.com/portons/codex-pet-share/issues', termsUrl: 'https://codex-pets.net/terms' }
+      : { reportUrl: 'https://petdex.dev/legal/takedown', termsUrl: 'https://petdex.dev/legal/takedown' };
+  return parse(RegistryPetMetadataV1Schema, { spritesheetUrl: contentUrl(source, sheet), ...links,
+    ...(spriteVersionNumber === undefined ? {} : { spriteVersionNumber }) });
 }
 function contentUrl(source: RegistrySourceV1, raw: string): string {
   try { return parse(RegistryPetContentUrlV1Schema, new URL(raw, source.url).href); }
@@ -49,7 +55,8 @@ function summary(source: RegistrySourceV1, pet: { id: string; name: string; desc
 }
 function codexSummary(source: RegistrySourceV1, pet: z.infer<typeof codexPetSchema>) {
   return summary(source, { id: pet.id, name: pet.displayName, description: pet.description,
-    author: pet.ownerName || pet.ownerHandle, sheet: pet.spritesheetUrl, version: pet.spriteVersionNumber });
+    author: pet.ownerName || pet.ownerHandle, sheet: pet.spritesheetUrl,
+    version: pet.spriteVersionNumber ?? pet.validationReport?.spriteVersionNumber });
 }
 function dexSummary(source: RegistrySourceV1, pet: z.infer<typeof dexPetSchema>) {
   return summary(source, { id: pet.slug, name: pet.displayName, description: pet.description,
@@ -71,8 +78,11 @@ function selected(summary: RegistryItemSummaryV1, fetchedAt: number, packageId =
 function adapter(format: 'codex-pets' | 'petdex'): RegistryFormatAdapterV1 {
   const codex = format === 'codex-pets';
   return { format, kinds: ['pet'], browserFetchable: () => false, supportsQuery: true,
-    detect: async (_ctx, url) => new URL(url).hostname === (codex ? 'codex-pets.net' : 'petdex.dev')
-      ? { format, kinds: ['pet'], title: codex ? 'codex-pets.net' : 'petdex.dev' } : null,
+    detect: async (_ctx, url) => {
+      const hostname = new URL(url).hostname;
+      const source = BUILT_IN_REGISTRY_SOURCES_V1.find(candidate => candidate.format === format && new URL(candidate.url).hostname === hostname);
+      return source ? { format, kinds: source.kinds, title: source.title } : null;
+    },
     list: async (ctx, req): Promise<RegistryListPageV1> => {
       if (req.kind !== 'pet') throw new RegistryFetchErrorV1({ state: 'invalid_source' });
       const url = new URL(codex ? '/api/pets' : '/api/pets/search', req.source.url);

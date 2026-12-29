@@ -45,6 +45,43 @@ describe('registry pets through the shared host', () => {
     expect(new URL(requests[1]!).searchParams.get('cursor')).toBe('24');
   });
 
+  it('browses and searches OpenPets with author credits and continues at the upstream page', async () => {
+    // Sanitized from the OpenPets API. The upstream spritesheet URL has no extension.
+    const pet = { id: 'moss', displayName: 'Moss', description: 'A green companion', ownerName: 'Fixture artist',
+      tags: [], previewUrl: '/api/pets/moss/preview', spritesheetUrl: '/api/pets/moss/spritesheet',
+      downloadUrl: '/api/pets/moss/download', validationReport: { spriteVersionNumber: 2, spritesheetBytes: 1641644 },
+      source: { name: 'Codex Pet Share', apiBase: 'https://codex-pets.net' } };
+    let offline = false;
+    const http: RegistryHttpV1 = { getText: unused, getBytes: unused, getJson: async url => {
+      if (offline) return { ok: false, status: { state: 'unreachable' } };
+      switch (url) {
+        case 'https://openpets.sh/api/pets?page=1':
+          return { ok: true, fetchedAt: 1, value: { pets: [pet], page: 1, pageSize: 24, total: 25, totalPages: 2 } };
+        case 'https://openpets.sh/api/pets?q=green&page=1':
+          return { ok: true, fetchedAt: 1, value: { pets: [pet], page: 1, pageSize: 24, total: 1, totalPages: 1 } };
+        case 'https://openpets.sh/api/pets?page=2':
+          return { ok: true, fetchedAt: 1, value: { pets: [{ ...pet, id: 'fern', displayName: 'Fern' }],
+            page: 2, pageSize: 24, total: 25, totalPages: 2 } };
+        default: throw new Error(`Unexpected request: ${url}`);
+      }
+    } };
+    const host = createRegistryHostV1({ host: 'native', http, readSources: async () => BUILT_IN_REGISTRY_SOURCES_V1 });
+    const input = { op: 'list', sourceId: 'builtin:openpets', kind: 'pet' } as const;
+    const first = await host.fetchRequest(input);
+    expect(first).toMatchObject({ op: 'list', page: { total: 25, nextCursor: '2', items: [{ itemId: 'moss',
+      publisher: { name: 'Fixture artist' }, petMetadata: { spritesheetUrl: 'https://openpets.sh/api/pets/moss/spritesheet',
+        reportUrl: 'https://github.com/alterhq/openpets/issues', spriteVersionNumber: 2 } }] } });
+    if (first.op !== 'list') throw new Error('Expected the first OpenPets page');
+    expect(await host.fetchRequest({ ...input, cursor: first.page.nextCursor })).toMatchObject({
+      op: 'list', page: { nextCursor: null, items: [{ itemId: 'fern' }] },
+    });
+    expect(await host.fetchRequest({ ...input, query: 'green' })).toMatchObject({
+      op: 'list', page: { total: 1, nextCursor: null, items: [{ itemId: 'moss' }] },
+    });
+    offline = true;
+    expect(await host.fetchRequest(input)).toMatchObject({ op: 'error', status: { state: 'unreachable' } });
+  });
+
   it('downloads only the selected sheet through admitted HTTP and stores ids only', async () => {
     const bytes = new Uint8Array([1, 2, 3]);
     const reads: string[] = [];

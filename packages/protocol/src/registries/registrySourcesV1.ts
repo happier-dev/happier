@@ -269,6 +269,9 @@ export const BUILT_IN_REGISTRY_SOURCES_V1: readonly RegistryRemoteSourceDescript
 }, {
   id: 'builtin:petdex', title: 'petdex.dev', format: 'petdex', kinds: ['pet'], url: 'https://petdex.dev',
   enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
+}, {
+  id: 'builtin:openpets', title: 'OpenPets', format: 'codex-pets', kinds: ['pet'], url: 'https://openpets.sh',
+  enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
 }];
 
 export function createHappierCommunitySourceV1(indexUrl: string): RegistryRemoteSourceDescriptorV1 {
