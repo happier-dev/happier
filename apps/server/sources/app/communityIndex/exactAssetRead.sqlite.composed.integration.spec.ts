@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { ASSET_PACK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { COMMUNITY_INDEX_HTTP_PATH_V1, CommunityIndexListingReadV1Schema, CommunityIndexMineV1Schema,
+import { COMMUNITY_INDEX_HTTP_PATH_V1, CommunityIndexActionErrorV1Schema, CommunityIndexListingReadV1Schema, CommunityIndexMineV1Schema,
     CommunityIndexPublishReceiptV1Schema, CommunityIndexListingUpdateReceiptV1Schema, CommunityIndexReportsV1Schema,
     makeRegistryAssetMessageReferenceV1, type CommunityIndexPublishInputV1 } from '@happier-dev/protocol/registries';
 import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1 } from '@happier-dev/transfers';
@@ -116,13 +116,19 @@ describe('exact pack assets through the server API', () => {
             const warmHeaders = { ...outsiderHeaders, 'if-none-match': cold.headers.etag! };
             expect((await app.inject({ url: asset(first.key), headers: warmHeaders })).statusCode).toBe(304);
 
+            const unbased = await app.inject({ method: 'PATCH', url: listing, headers: publisherHeaders,
+                payload: { galleryKeys: [first.key], tags: ['ink'] } });
+            expect(unbased.statusCode, unbased.body).toBe(409);
+            expect(CommunityIndexActionErrorV1Schema.parse(unbased.json())).toEqual({ error: 'gallery_changed' });
+            expect((await app.inject(asset(second.key))).rawPayload).toEqual(sand);
+
             const foreign = await app.inject({ method: 'PATCH', url: `${listings}/listing-gallery-empty`, headers: publisherHeaders,
-                payload: { galleryKeys: [first.key], cover: first.key } });
+                payload: { expectedGalleryKeys: [], galleryKeys: [first.key], cover: first.key } });
             expect(foreign.statusCode, foreign.body).toBe(400);
             expect(foreign.json()).toEqual({ error: 'unknown_gallery_key' });
 
             const revised = await app.inject({ method: 'PATCH', url: listing, headers: publisherHeaders,
-                payload: { galleryKeys: [first.key, third.key], cover: third.key, galleryMedia: [third] } });
+                payload: { expectedGalleryKeys: [second.key, first.key], galleryKeys: [first.key, third.key], cover: third.key, galleryMedia: [third] } });
             expect(revised.statusCode, revised.body).toBe(200);
             expect(CommunityIndexListingUpdateReceiptV1Schema.parse(revised.json())).toEqual({ slug });
             const mine = await app.inject({ url: `${COMMUNITY_INDEX_HTTP_PATH_V1}/mine`, headers: publisherHeaders });
@@ -141,6 +147,48 @@ describe('exact pack assets through the server API', () => {
             expectUnavailable(await app.inject({ url: asset(first.key), headers: warmHeaders }));
             await expect(deleteAccountForErasure({ accountId: publisher.id })).resolves.toMatchObject({ status: 'deleted' });
             expect(await db.communityIndexListingMedia.count({ where: { listing: { slug } } })).toBe(0);
+        }, { authentication: 'real' });
+    });
+
+    it.each([false, true])('preserves both gallery additions after refreshing the second save (reverse order %s)', async reverse => {
+        harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true' });
+        const publisher = await db.account.create({ data: { publicKey: `gallery-replacement-${reverse}`, homeRole: 'owner' } });
+        const headers = bearer(await createToken(publisher.id));
+        const publication = pack(`gallery-replacement-${reverse}`);
+        const listing = `${listings}/${publication.slug}`;
+        const sand = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGN4sKABAARkAgEV0Nz7AAAAAElFTkSuQmCC', 'base64');
+        const [firstImage, secondImage] = reverse ? [sand, wave] : [wave, sand];
+        const upload = (bytes: Buffer) => ({
+            key: createHash('sha256').update(bytes).digest('hex'),
+            mediaType: 'image/png',
+            contentBase64: bytes.toString('base64'),
+        });
+        const first = upload(firstImage);
+        const second = upload(secondImage);
+        await withAuthenticatedTestApp(registerRoutes, async app => {
+            const created = await app.inject({ method: 'POST', url: listings, headers, payload: publication });
+            expect(created.statusCode, created.body).toBe(201);
+            const read = async () => {
+                const response = await app.inject({ url: `${COMMUNITY_INDEX_HTTP_PATH_V1}/mine?slug=${publication.slug}`, headers });
+                expect(response.statusCode, response.body).toBe(200);
+                return CommunityIndexMineV1Schema.parse(response.json()).listings[0]!;
+            };
+            const save = (payload: object) => app.inject({ method: 'PATCH', url: listing, headers, payload });
+            const { galleryKeys: base } = await read();
+            const accepted = await save({ expectedGalleryKeys: base, galleryKeys: [first.key], galleryMedia: [first] });
+            expect(accepted.statusCode, accepted.body).toBe(200);
+            expect(CommunityIndexListingUpdateReceiptV1Schema.parse(accepted.json())).toEqual({ slug: publication.slug });
+            const draft = { galleryKeys: [second.key], galleryMedia: [second], tags: ['ink'], title: 'Updated pack' };
+            const stale = await save({ ...draft, expectedGalleryKeys: base });
+            expect(stale.statusCode, stale.body).toBe(409);
+            expect(CommunityIndexActionErrorV1Schema.parse(stale.json())).toEqual({ error: 'gallery_changed' });
+            const current = await read();
+            expect(current).toMatchObject({ galleryKeys: [first.key], tags: publication.tags, title: publication.title });
+            const retried = await save({ ...draft, expectedGalleryKeys: current.galleryKeys, galleryKeys: [...current.galleryKeys, second.key] });
+            expect(retried.statusCode, retried.body).toBe(200);
+            expect(await read()).toMatchObject({ galleryKeys: [first.key, second.key], tags: draft.tags, title: draft.title });
+            expect((await app.inject(`${listing}/assets/${first.key}`)).rawPayload).toEqual(firstImage);
+            expect((await app.inject(`${listing}/assets/${second.key}`)).rawPayload).toEqual(secondImage);
         }, { authentication: 'real' });
     });
 
@@ -194,7 +242,7 @@ describe('exact pack assets through the server API', () => {
             const publicListing = await app.inject(listing);
             expect(CommunityIndexListingReadV1Schema.parse(publicListing.json())).toMatchObject({ galleryKeys: [], cover: null });
             const saved = await app.inject({ method: 'PATCH', url: listing, headers,
-                payload: { galleryKeys: [...opened.galleryKeys, key], galleryMedia: [{ key, mediaType: 'image/png',
+                payload: { expectedGalleryKeys: opened.galleryKeys, galleryKeys: [...opened.galleryKeys, key], galleryMedia: [{ key, mediaType: 'image/png',
                     contentBase64: wave.toString('base64') }] } });
             expect(saved.statusCode, saved.body).toBe(200);
             expect(await readMine()).toMatchObject({ galleryKeys: [key], cover: key, versions: [{ version }] });

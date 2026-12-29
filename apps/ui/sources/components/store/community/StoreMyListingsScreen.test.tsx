@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AccountDirectoryLinkReadResponseV1Schema, buildAccountDirectoryLinkHttpPathV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 
-import { flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import {
   serveActionHomes,
@@ -172,7 +172,8 @@ async function open(
       if (listings !== LISTINGS && request.method === 'PATCH' && request.path === '/v1/community-index/listings/warm-paper') {
         const index = listings.findIndex(row => row.slug === 'warm-paper');
         if (index >= 0 && request.body && typeof request.body === 'object') {
-          listings[index] = { ...listings[index]!, ...request.body };
+          const { expectedGalleryKeys: _base, ...metadata } = request.body as Record<string, unknown>;
+          listings[index] = { ...listings[index]!, ...metadata };
         }
       }
       if (request.path.endsWith('/appeal'))
@@ -688,13 +689,15 @@ describe('Store → My listings', () => {
   });
 
   it.each([
-    { edit: 'cover', refresh: true, failRead: false },
-    { edit: 'remove', refresh: true, failRead: false },
-    { edit: 'add', refresh: false, failRead: false },
-    { edit: 'remove', refresh: false, failRead: false },
-    { edit: 'reorder', refresh: false, failRead: false },
-    { edit: 'remove', refresh: false, failRead: true },
-  ] as const)('keeps a second editor’s picture when saving $edit (version refresh $refresh, failed read $failRead)', async ({ edit, refresh, failRead }) => {
+    { overlap: false, edit: 'cover', refresh: true, failRead: false },
+    { overlap: false, edit: 'remove', refresh: true, failRead: false },
+    { overlap: false, edit: 'add', refresh: false, failRead: false },
+    { overlap: false, edit: 'remove', refresh: false, failRead: false },
+    { overlap: false, edit: 'reorder', refresh: false, failRead: false },
+    { overlap: false, edit: 'remove', refresh: false, failRead: true },
+    { overlap: true, edit: 'reorder', refresh: false, failRead: false },
+    { overlap: true, edit: 'remove', refresh: false, failRead: false },
+  ] as const)('keeps a second editor’s picture when saving $edit (version refresh $refresh, failed read $failRead, overlap $overlap)', async ({ edit, refresh, failRead, overlap }) => {
     const { DESIGN_SYSTEM_ARTIFACT_KIND_V1: kind } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
     const { createValidPluginBrandPngFixture } = await import('@/dev/testkit/fixtures/pluginImageFixtures');
     const { createArtifactStoreBoundary, createPlainArtifactHttpFixture, seedAdmittedArtifactRows } =
@@ -735,6 +738,9 @@ describe('Store → My listings', () => {
               contentBase64: Buffer.from(sourceBody('The old neutrals.')).toString('base64') } },
         });
         expect(created.statusCode, created.body).toBe(201);
+        let holdNextWrite = false;
+        const writeHeld = createDeferred<void>();
+        const releaseWrite = createDeferred<void>();
         let unavailable = false;
         const index = async (request: ServedHomeRequest): Promise<Response> => {
           if (unavailable && request.method === 'GET' && request.path === '/v1/community-index/mine') {
@@ -742,6 +748,11 @@ describe('Store → My listings', () => {
           }
           expect(request.headers.get('authorization')).toBeTruthy();
           const url = request.url.pathname + request.url.search;
+          if (holdNextWrite && request.method === 'PATCH' && url === path) {
+            holdNextWrite = false;
+            writeHeld.resolve();
+            await releaseWrite.promise;
+          }
           const response = await app.inject(request.method === 'GET' ? { method: 'GET', url, headers }
             : { method: request.method === 'PATCH' ? 'PATCH' : 'POST', url,
               headers: { ...headers, 'content-type': 'application/json' }, payload: JSON.stringify(request.body) });
@@ -781,6 +792,13 @@ describe('Store → My listings', () => {
           }
           if (refresh) expect(galleryCoverState(tabA, second.key).chosen).toBe(true);
 
+          const pendingOrder = galleryOrder(tabA);
+          if (overlap) {
+            holdNextWrite = true;
+            await tabA.pressByTestIdAsync('store.mine.details.save');
+            await writeHeld.promise;
+          }
+
           const tabB = await renderScreen(<StoreMyListingsScreen slug="warm-paper" />);
           try {
             await vi.waitFor(() => expect(galleryOrder(tabB)).toEqual([first.key, second.key]));
@@ -811,6 +829,15 @@ describe('Store → My listings', () => {
             expect(galleryCoverState(tabA, second.key).chosen).toBe(true);
           }
           const readsBeforeSave = reads();
+          if (overlap) {
+            releaseWrite.resolve();
+            await vi.waitFor(() => expect(tabA.findByTestId('store.mine.details.failure')
+              ?? tabA.findByTestId('store.mine.details.saved')).not.toBeNull());
+            expect((await app.inject(assetPath)).rawPayload).toEqual(thirdImage);
+            expect(tabA.findByTestId('store.mine.details.failure')).not.toBeNull();
+            expect(galleryOrder(tabA)).toEqual(pendingOrder);
+            expect(tabA.findByTestId('store.mine.details.save')?.props.disabled).toBe(false);
+          }
           if (failRead) {
             const writesBeforeSave = writes.length;
             unavailable = true;
@@ -839,7 +866,7 @@ describe('Store → My listings', () => {
           expect(saved.cover).toEqual(changedCover ? second.key : first.key);
           expect.soft(writes.at(-1)?.body, 'First editor’s patch').toEqual({
             ...(changedCover ? { cover: second.key } : {}),
-            ...(edit === 'cover' ? {} : { galleryKeys: expectedKeys }),
+            ...(edit === 'cover' ? {} : { galleryKeys: expectedKeys, expectedGalleryKeys: [first.key, second.key, third.key] }),
             ...(edit === 'add' ? { galleryMedia: [added] } : {}),
           });
           expect.soft(saved.galleryKeys, 'Stored picture membership after both saves').toEqual(expectedKeys);
@@ -851,6 +878,7 @@ describe('Store → My listings', () => {
           expect.soft(storedAsset.statusCode, 'The second editor’s picture remains readable').toBe(200);
           expect.soft(storedAsset.rawPayload).toEqual(thirdImage);
         } finally {
+          releaseWrite.resolve();
           await tabA.unmount();
         }
       }, { authentication: 'real' });
@@ -1023,6 +1051,7 @@ describe('Store → My listings', () => {
         category: 'editorial-systems',
         cover: second,
         galleryKeys: [second, first],
+        expectedGalleryKeys: [first, second],
       });
       await vi.waitFor(() =>
         expect(screen.findByTestId('store.mine.details.saved')).not.toBeNull(),

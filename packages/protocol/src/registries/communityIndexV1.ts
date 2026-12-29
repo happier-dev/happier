@@ -93,7 +93,12 @@ export const CommunityIndexPublishInputV1Schema = lazyZodSchema(() => z.strictOb
 export type CommunityIndexPublishInputV1 = z.infer<typeof CommunityIndexPublishInputV1Schema>;
 export const CommunityIndexMetadataPatchV1Schema = lazyZodSchema(() => {
   const fields = z.partial(z.strictObject(listingMetadata)).shape;
-  return z.strictObject({ ...fields, galleryMedia: galleryUpload }).check(z.refine(patch => Object.keys(patch).length > 0, 'Specify listing metadata to change'));
+  return z.strictObject({
+    ...fields,
+    galleryMedia: galleryUpload,
+    // The ordered gallery returned by the listing read used to prepare a replacement.
+    expectedGalleryKeys: z.optional(listingMetadata.galleryKeys),
+  }).check(z.refine(({ expectedGalleryKeys: _base, ...patch }) => Object.keys(patch).length > 0, 'Specify listing metadata to change'));
 });
 export type CommunityIndexMetadataPatchV1 = z.infer<typeof CommunityIndexMetadataPatchV1Schema>;
 
@@ -204,7 +209,7 @@ export const CommunityIndexFollowInputV1Schema = z.strictObject({ following: z.b
 export const CommunityIndexModerationReceiptV1Schema = z.strictObject({ ok: z.literal(true) });
 export const CommunityIndexActionErrorV1Schema = z.strictObject({ error: z.enum([
   'community_index_not_found', 'not_found', 'invalid_payload', 'slug_taken',
-  'version_exists', 'byline_changed', 'listing_unavailable', 'unknown_gallery_key',
+  'version_exists', 'byline_changed', 'listing_unavailable', 'unknown_gallery_key', 'gallery_changed',
 ]) });
 export const CommunityIndexFollowingV1Schema = lazyZodSchema(() => z.strictObject({ listings: z.array(RegistryItemSummaryV1Schema) }));
 export const CommunityIndexPublisherCredentialV1Schema = z.strictObject({ token: z.string() });

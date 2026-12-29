@@ -13,6 +13,15 @@ outside the listing's gallery with `unknown_gallery_key`. The first image is
 the default cover. A metadata update changes the gallery without creating a
 version. The Account's artifact storage budget includes the gallery bytes.
 
+A metadata update that supplies `galleryKeys` also supplies
+`expectedGalleryKeys` from the listing read used to prepare the replacement.
+The Index compares that order in the publisher transaction. A missing or
+changed base returns HTTP 409 with `gallery_changed` before applying any
+metadata edits or deleting media. My listings keeps the draft and reads the
+current gallery on the next Save. Action and SDK callers can read the current
+gallery, reapply their edits and submit again. Cover-only and other metadata
+updates use the existing request shape.
+
 Read an image at `GET /v1/community-index/listings/:slug/assets/:key`. The
 Index checks that the listing is live before answering a conditional read.
 Live images send an ETag and require revalidation. A missing, restricted, or

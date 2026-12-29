@@ -768,7 +768,12 @@ function ListingDetail(
       }
       const { galleryKeys: _keys, galleryMedia: _media, cover: _cover, ...metadata } = patch;
       const updatedGallery = applyGalleryEdits(listingGallery(refreshed), edits.gallery);
-      submitted = { ...metadata, ...galleryPatchOf(refreshed, updatedGallery) };
+      const galleryPatch = galleryPatchOf(refreshed, updatedGallery);
+      submitted = {
+        ...metadata,
+        ...galleryPatch,
+        ...(galleryPatch.galleryKeys === undefined ? {} : { expectedGalleryKeys: refreshed.galleryKeys }),
+      };
     }
     if (Object.keys(submitted).length > 0) {
       const result = await updateCommunityListingMetadata(destination, listing.slug, submitted);

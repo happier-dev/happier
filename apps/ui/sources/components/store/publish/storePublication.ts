@@ -112,6 +112,7 @@ export function storePublishFailureMessage(failure: CommunityIndexPublisherFailu
       used: formatAppDataBytes(failure.quota.usedBytes, { kind: 'storage' }),
       limit: formatAppDataBytes(failure.quota.limitBytes, { kind: 'storage' }),
     });
+  if (failure.code === 'gallery_changed') return t('capabilities.store.community.publish.errors.failed');
   const code = failure.code === 'community_index_not_found' ? 'not_found' : failure.code;
   return t(`capabilities.store.community.publish.errors.${code}`);
 }

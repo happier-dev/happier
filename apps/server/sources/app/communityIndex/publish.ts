@@ -22,6 +22,7 @@ import { readPublicProfileForAccount } from '@/app/account/profile/publicProfile
 import { resolveArtifactPublicationAdmissionIntent } from '@/app/artifacts/artifactAccessService';
 import { checkArtifactStorageBudgetInTx, type ArtifactQuotaExceeded } from '@/app/artifacts/artifactStorageService';
 import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
+import type { AccountAdmissionIntent } from '@/app/encryption/accountSessionOwnerMetadataFence';
 import { isPrismaErrorCode } from '@/storage/db';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -32,6 +33,7 @@ import { publishedVersionWhere, versionOrder } from './listingSummaries';
 
 const notFound = { status: 404, body: { error: 'not_found' } } as const;
 const invalidPayload = { status: 400, body: { error: 'invalid_payload' } } as const;
+const galleryChanged = { status: 409, body: { error: 'gallery_changed' } } as const;
 const unknownGalleryKey = { status: 400, body: { error: 'unknown_gallery_key' } } as const;
 const occupiedSlug = { status: 409, body: { error: 'slug_taken' } } as const;
 const occupiedVersion = { status: 409, body: { error: 'version_exists' } } as const;
@@ -50,10 +52,10 @@ function quotaExceeded(body: ArtifactQuotaExceeded) {
     return { status: 413, body } as const;
 }
 
-async function admitPublisher(tx: Tx, accountId: string): Promise<void> {
+async function admitPublisher(tx: Tx, accountId: string, intent: AccountAdmissionIntent = 'content'): Promise<void> {
     await acquireAccountChangePublicationLocksInTx(tx, [accountId], {
         includeSingleAccount: true,
-        intent: await resolveArtifactPublicationAdmissionIntent(tx),
+        intent: await resolveArtifactPublicationAdmissionIntent(tx, intent),
     });
 }
 
@@ -263,11 +265,12 @@ export async function addCommunityIndexVersion(accountId: string, slug: string, 
 }
 
 export async function updateCommunityIndexListing(accountId: string, slug: string, patch: CommunityIndexMetadataPatchV1, env: NodeJS.ProcessEnv) {
-    const { galleryMedia, galleryKeys, cover, ...metadata } = patch;
+    const { galleryMedia, galleryKeys, expectedGalleryKeys, cover, ...metadata } = patch;
+    const editsGallery = galleryMedia !== undefined || galleryKeys !== undefined || cover !== undefined;
     const uploads = prepareGalleryUploads(galleryMedia);
     if (!uploads) return invalidPayload;
     return inTx(async tx => {
-        await admitPublisher(tx, accountId);
+        await admitPublisher(tx, accountId, editsGallery ? 'serializing' : 'content');
         if (metadata.publisherByline && !await bylineMatches(tx, accountId, metadata.publisherByline, env)) return bylineChanged;
         const where = { slug, publisherAccountId: accountId };
         // The mark is shown beside the publisher name the operator reviewed; another name needs a new review. A refused
@@ -277,7 +280,7 @@ export async function updateCommunityIndexListing(accountId: string, slug: strin
                 where: { ...where, publisherByline: { not: metadata.publisherByline } }, data: { verified: false },
             });
         };
-        if (galleryMedia === undefined && galleryKeys === undefined && cover === undefined) {
+        if (!editsGallery) {
             await clearMarkForAnotherName();
             const result = await tx.communityIndexListing.updateMany({ where, data: metadata });
             if (result.count === 0) return notFound;
@@ -289,6 +292,8 @@ export async function updateCommunityIndexListing(accountId: string, slug: strin
         });
         if (!listing) return notFound;
         const storedGallery = readListingGallerySelection(listing);
+        // Compare under serializing publisher admission, before any metadata or media write.
+        if (galleryKeys !== undefined && !sameStrictJsonValue(expectedGalleryKeys, storedGallery.galleryKeys)) return galleryChanged;
         const nextKeys = galleryKeys ?? storedGallery.galleryKeys;
         const nextCover = cover === undefined ? storedGallery.cover : cover;
         const gallery = projectListingGallery(nextKeys, cover === undefined && nextCover !== null && !nextKeys.includes(nextCover)

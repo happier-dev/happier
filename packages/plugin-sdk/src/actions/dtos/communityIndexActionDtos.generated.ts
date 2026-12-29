@@ -39,6 +39,7 @@ export type CommunityIndexActionInputById = {
     readonly "store.listing.update_metadata": {
         slug: string;
         galleryMedia?: ActionDtoShape_318c05eecbd5029b;
+        expectedGalleryKeys?: string[] | undefined;
         galleryKeys?: string[] | undefined;
         cover?: null | string | undefined;
         category?: null | string | undefined;

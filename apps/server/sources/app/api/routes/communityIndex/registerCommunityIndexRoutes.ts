@@ -155,7 +155,8 @@ export function registerCommunityIndexRoutes(app: Fastify): void {
     } }, async (request, reply) =>
         sendResult(reply, await publishCommunityIndexListing(request.userId, request.body, await readRequestHomeEnv(request))));
     app.patch(homeDomainActionPathForMethod(action.updateMetadata, 'PATCH'), { ...publisher, schema: {
-        params, body: CommunityIndexMetadataPatchV1Schema, response: { 200: CommunityIndexListingUpdateReceiptV1Schema },
+        params, body: CommunityIndexMetadataPatchV1Schema,
+        response: { 200: CommunityIndexListingUpdateReceiptV1Schema, 409: CommunityIndexActionErrorV1Schema },
     } }, async (request, reply) =>
         sendResult(reply, await updateCommunityIndexListing(request.userId, request.params.slug, request.body, await readRequestHomeEnv(request))));
     app.post(homeDomainActionPathForMethod(action.publishVersion, 'POST'), { ...publisher, schema: {

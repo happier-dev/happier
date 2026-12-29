@@ -1394,7 +1394,7 @@ describe('Community Index through the server API', () => {
             await db.communityIndexListing.update({ where: { slug }, data: { verified: true } });
             const stored = () => db.communityIndexListing.findUniqueOrThrow({ where: { slug },
                 select: { verified: true, publisherByline: true, license: true } });
-            const refusedEdit = await send('PATCH', path, { publisherByline: 'Second name', galleryKeys: ['a'.repeat(64)] });
+            const refusedEdit = await send('PATCH', path, { publisherByline: 'Second name', expectedGalleryKeys: [], galleryKeys: ['a'.repeat(64)] });
             expect(refusedEdit.statusCode).toBe(400);
             expect(refusedEdit.json()).toEqual({ error: 'unknown_gallery_key' });
             expect(await stored()).toEqual({ verified: true, publisherByline: 'First name', license: 'CC0-1.0' });
@@ -1409,7 +1409,7 @@ describe('Community Index through the server API', () => {
             };
             await expectPublicCategory('Brand sets');
             // The accepted edit shows another name, which nobody reviewed yet.
-            expect((await send('PATCH', path, { publisherByline: 'Second name', galleryKeys: [], category: 'Design systems' })).statusCode).toBe(200);
+            expect((await send('PATCH', path, { publisherByline: 'Second name', expectedGalleryKeys: [], galleryKeys: [], category: 'Design systems' })).statusCode).toBe(200);
             expect(await stored()).toEqual({ verified: false, publisherByline: 'Second name', license: 'CC0-1.0' });
             await expectPublicCategory('Design systems');
         }, { authentication: 'real' });

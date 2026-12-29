@@ -249,7 +249,7 @@ it('projects only operator-granted verification through fresh public reads and r
             await publishVersion('2');
             expect(await isVerified()).toBe(false);
             expect((await app.inject({ method: 'POST', url: grantPath, headers: bearer(operatorToken), payload: { reason: 'Reviewed version 2' } })).statusCode).toBe(200);
-            await updateListing({ publisherByline: 'Another name', galleryKeys: [] });
+            await updateListing({ publisherByline: 'Another name', expectedGalleryKeys: [], galleryKeys: [] });
             expect(await isVerified()).toBe(false);
         } finally { await ingress?.close(); await home.close(); }
     });
