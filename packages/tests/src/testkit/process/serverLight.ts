@@ -503,6 +503,9 @@ async function runServerMigrationCommand(params: {
   }
 }
 
+/** Every migration from an empty database, on a shared test host: over a minute alone, several under load. */
+const SERVER_MIGRATION_TIMEOUT_MS = 420_000;
+
 async function prepareServerLightDataDir(params: {
   rootDir: string;
   testDir: string;
@@ -525,7 +528,7 @@ async function prepareServerLightDataDir(params: {
       },
       stdoutPath: resolve(params.testDir, 'server.migrate.stdout.log'),
       stderrPath: resolve(params.testDir, 'server.migrate.stderr.log'),
-      timeoutMs: 180_000,
+      timeoutMs: SERVER_MIGRATION_TIMEOUT_MS,
     });
     return;
   }
@@ -561,7 +564,7 @@ async function prepareServerLightDataDir(params: {
         },
         stdoutPath: resolve(params.testDir, 'server.template.migrate.stdout.log'),
         stderrPath: resolve(params.testDir, 'server.template.migrate.stderr.log'),
-        timeoutMs: 420_000,
+        timeoutMs: SERVER_MIGRATION_TIMEOUT_MS,
       });
     },
   });

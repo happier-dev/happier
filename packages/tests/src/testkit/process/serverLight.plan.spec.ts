@@ -145,7 +145,7 @@ describe("startServerLight planning helpers", () => {
   });
 
   it("builds shared server dependencies before startup", () => {
-    expect(resolveSharedDepsBuildArgs()).toEqual(["--filter", resolveServerAppWorkspaceName(), "run", "--silent", "build:shared"]);
+    expect(resolveSharedDepsBuildArgs()).toEqual(["--filter", resolveServerAppWorkspaceName(), "run", "--silent", "build:shared", "--first-required-failure"]);
   });
 
   it("serializes shared deps builds across concurrent callers", async () => {
