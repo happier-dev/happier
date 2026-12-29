@@ -40,6 +40,7 @@ it('revokes the minted child on Session refusal without requesting the Embed Ses
     machineSessions: () => { throw new Error('unexpected'); },
     sessions: {} as Parameters<typeof createEmbed>[0]['sessions'],
     requireSessionId: (id) => id,
+    readSessionPage: async () => { throw new Error("unexpected list"); },
     readSession: async () => { throw refusal; },
     getEmbedSessionRecipient,
   });

@@ -11,6 +11,7 @@ import {
 
 import { auth } from "@/app/auth/auth";
 import { resolveApiHotEndpointRateLimit } from "./apiRateLimitCatalog";
+import { resolveRateLimitEnvKeysForId } from "./apiRateLimitDefaults";
 
 // Bearer keying is proven through the real auth owner (mint + verifyTokenForRoute).
 // Only the storage boundary is stubbed: createToken/verify read the account
@@ -168,25 +169,29 @@ describe("apiRateLimitPolicy", () => {
         expect(key).toBe("uid:rate-limit-account-1");
     });
 
-    it("gives signed Accounts separate changes buckets behind one proxy while keeping PAT candidates IP-keyed", async () => {
+    it.each([
+        { id: "changes", path: "/v2/changes", method: "GET" },
+        { id: "sessions.list", path: "/v2/sessions/query", method: "POST" },
+    ] as const)("gives signed Accounts separate $id buckets behind one proxy while keeping PAT candidates IP-keyed", async ({ id, path, method }) => {
         const credentials = await Promise.all(["feed-account-1", "feed-account-2"].map(userId =>
             auth.createToken(userId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" })));
         const app = Fastify();
         await app.register(import("@fastify/rate-limit"), { global: false });
-        const rateLimit = resolveApiHotEndpointRateLimit({ HAPPIER_CHANGES_RATE_LIMIT_MAX: "1" }, "changes");
-        app.get("/v2/changes", { config: { rateLimit, allowApiToken: true } }, () => ({ changes: [] }));
-        const get = (token: string) => app.inject({
-            method: "GET", url: "/v2/changes", remoteAddress: "203.0.113.9",
+        const { maxEnvKey } = resolveRateLimitEnvKeysForId(id);
+        const rateLimit = resolveApiHotEndpointRateLimit({ [maxEnvKey]: "1" }, id);
+        app.route({ method, url: path, config: { rateLimit, allowApiToken: true }, handler: () => ({ ok: true }) });
+        const request = (token: string) => app.inject({
+            method, url: path, remoteAddress: "203.0.113.9",
             headers: { authorization: `Bearer ${token}` },
         });
         try {
-            expect((await get(credentials[0]!)).statusCode).toBe(200);
-            const limited = await get(credentials[0]!);
+            expect((await request(credentials[0]!)).statusCode).toBe(200);
+            const limited = await request(credentials[0]!);
             expect(limited.statusCode).toBe(429);
             expect(Number(limited.headers["retry-after"])).toBeGreaterThan(0);
-            expect((await get(credentials[1]!)).statusCode).toBe(200);
-            expect((await get("hap_candidate_1")).statusCode).toBe(200);
-            expect((await get("hap_candidate_2")).statusCode).toBe(429);
+            expect((await request(credentials[1]!)).statusCode).toBe(200);
+            expect((await request("hap_candidate_1")).statusCode).toBe(200);
+            expect((await request("hap_candidate_2")).statusCode).toBe(429);
         } finally {
             await app.close();
         }

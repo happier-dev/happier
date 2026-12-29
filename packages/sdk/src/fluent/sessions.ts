@@ -51,6 +51,23 @@ export type HappierSessionListInput = Readonly<Partial<Pick<SessionListQueryV1,
   'folderIds' | 'storage' | 'includeInactive' | 'cursor' | 'limit'
 >> & { tagIds?: SessionListQueryV1['tagIds']['include'] }>;
 
+export function buildFluentSessionListQuery(input: HappierSessionListInput): NonNullable<PublicActionInputById['session.list']['query']> {
+  const { folderIds, tagIds, cursor, limit, storage, includeInactive, ...query } = input;
+  return {
+    v: 1,
+    storage: storage === undefined ? 'active' : storage,
+    includeInactive: includeInactive === undefined ? true : includeInactive,
+    scope: 'all_accessible',
+    attention: 'any',
+    audiences: { include: [], exclude: [] },
+    ...query,
+    tagIds: { include: [...(tagIds ?? [])], exclude: [] },
+    ...(folderIds === undefined ? {} : { folderIds: [...folderIds] }),
+    ...(cursor === undefined ? {} : { cursor }),
+    ...(limit === undefined ? {} : { limit }),
+  };
+}
+
 type HappierMachineSessionOptions = Readonly<Omit<ActionExecutionOptions, 'target'>>;
 
 export type HappierAgentUnavailableReason = 'not_installed' | 'disabled' | 'identity_unavailable';
@@ -294,20 +311,10 @@ export function createSessions<TOptions extends ActionExecutionOptions = ActionE
 
   return Object.freeze({
     list: async (input: HappierSessionListInput = {}, options?: TOptions) => {
-      const { folderIds, tagIds, cursor, limit, storage, includeInactive, ...query } = input;
-      const actionInput = await bindPublicActionInput('session.list', { query: {
-        v: 1,
-        storage: storage === undefined ? 'active' : storage,
-        includeInactive: includeInactive === undefined ? true : includeInactive,
-        scope: 'all_accessible',
-        attention: 'any',
-        audiences: { include: [], exclude: [] },
-        ...query,
-        tagIds: { include: [...(tagIds ?? [])], exclude: [] },
-        ...(folderIds === undefined ? {} : { folderIds: [...folderIds] }),
-        ...(cursor === undefined ? {} : { cursor }),
-        ...(limit === undefined ? {} : { limit }),
-      } }, options?.requestId);
+      const { limit } = input;
+      const actionInput = await bindPublicActionInput('session.list', {
+        query: buildFluentSessionListQuery(input),
+      }, options?.requestId);
       const granted = options?.target === undefined
         ? await params.readNamedSessionListGrant?.(options?.signal) : undefined;
       if (!granted) return await params.execute('session.list', actionInput, options);

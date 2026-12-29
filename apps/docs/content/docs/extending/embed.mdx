@@ -110,8 +110,10 @@ On an account with end-to-end encryption, your backend and your visitors can sta
 Sessions in 0.3 development builds. When you create the embed, your Happier app signs what
 it may do, and your computer checks that on every start. An embed made before this shows
 the Sessions you allow, but can't start one: create a new embed.
-`embed.listSessions` is refused with `client_required` on such an account. Keep the IDs of the
-Sessions your embed starts.
+With `embed.listSessions`, your backend sees only matching Sessions the embed
+key can currently read and has received a Session key for. The SDK opens their
+titles. Use the returned cursor to read the next page. Visitor credentials can
+open their own Session only.
 
 ## Allowed sites and dashboard framing
 
@@ -230,7 +232,7 @@ new-chat flow. Runtime style updates must preserve the current conversation.
 | `credential_rejected` | Check expiry, revocation and the host user's authorization before minting again. |
 | `session_key_pending` | Open Happier on a device signed in to the embed's account. If it stays, check the embed's settings page for **Create a new key**. |
 | `embed_session_binding_required` | Change the embed's Sessions in the Happier app, or on a computer signed in with your recovery key. |
-| `client_required` | On an account with end-to-end encryption, create a new embed to start chats. Keep the IDs of its Sessions instead of listing them. |
+| `client_required` | On an account with end-to-end encryption, create a new embed to start chats. |
 | `session_key_not_transferable` | For a new chat, create a new embed. Otherwise choose a compatible existing Session with a standalone key. |
 | `create_not_granted` | Enable and bind creation in the parent's grant, or provide an existing Session. |
 | `new_chat_disabled` | Turn on new chats in the embed's settings, or provide an existing Session. |

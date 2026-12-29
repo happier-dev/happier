@@ -310,6 +310,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
   endSession: (byPerson?: true) => Promise<void>;
   finishSessionInput: (localId: string, waitsForReply?: boolean) => Promise<void>;
   readSessionActive: () => Promise<boolean | undefined>;
+  readFilteredPage: (bearer: string, input: object) => Promise<{ statusCode: number; body: string }>;
   /** Calls Home's Action route with a bearer, as an API token caller does. */
   callHome: (bearer: string, actionId: string, input: object) => Promise<string>;
   readReview: (reviewId: string) => Promise<ReturnType<typeof openReviewArtifactV1>>;
@@ -999,6 +1000,8 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
           payload: { requestedAction: { v: 1, kind: 'send_now' }, resumeWhenAvailable: true } });
         expect(response.statusCode, response.body).toBe(200);
       },
+      readFilteredPage: (bearer, payload) => app.inject({ method: 'POST', url: '/v2/sessions/query',
+        headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), authorization: `Bearer ${bearer}` }, payload }),
       registerComputerKey: async () => {
         const installationXWingPublicKey = Uint8Array.from(Buffer.from(await readInstallationXWingPublicKey(installationRecord), 'base64url'));
         await db.machine.update({ where: { id: machineId }, data: { installationXWingPublicKey,
@@ -1968,6 +1971,87 @@ it('lets an Embed start chats on its person\'s computer, and its visitor start o
       await client.close();
     }
     await agent.dispose();
+  }, { startsSessions: true });
+}, 90_000);
+
+it('lists the signed encrypted Embed’s current key-holding Sessions by folder and tag', async () => {
+  await withRemoteAssistantHome(async ({ accountId, machineId, permittedSdk, addEncryptedSession, readFilteredPage, mountSessionRunner, readyToStart }) => {
+    await mountSessionRunner({ acceptInput: true });
+    await readyToStart();
+    const agent = await installAgent();
+    const [folder, tag, otherTag] = await Promise.all([
+      db.sessionOrganizationFolder.create({ data: { accountId, folderKey: randomUUID(), folderHash: randomUUID() } }),
+      db.sessionOrganizationTag.create({ data: { accountId, tagKey: randomUUID(), tagHash: randomUUID() } }),
+      db.sessionOrganizationTag.create({ data: { accountId, tagKey: randomUUID(), tagHash: randomUUID() } }),
+    ]);
+    const titles = ['Born from this Embed', 'Key repaired later', 'Access withdrawn', 'Wrong tag', 'Key held by another Embed', 'Unrelated Session'];
+    const keys = new Map<string, Uint8Array>();
+    const [repaired, withdrawn, wrongTag, otherToken, unrelated] = await Promise.all(titles.slice(1).map(async title => {
+      const key = randomBytes(32);
+      const id = await addEncryptedSession(title, key, true);
+      keys.set(id, key);
+      return id;
+    }));
+    const config = { ...embedConfig, organization: { folderId: folder.id, tagIds: [tag.id] } };
+    const grant = buildEmbedParentGrantV1({ send: false, approve: false, changeModel: false, models: null,
+      permissionModes: ['default'], sites: ['https://crm.example'], targets: { sessions: [repaired, withdrawn, wrongTag, otherToken], machines: [machineId] },
+      create: { machineId, agentTargetKey: 'agent:happier.agent.claude/claude', directory: 'managed', placement: config.organization },
+    }, config);
+    let parentId = '';
+    const parent = await permittedSdk({ embedConfig: config, grant, additionalSessionKeys: new Map(
+      [repaired, withdrawn, wrongTag].map(id => [id, keys.get(id)!])),
+      stored: async (_, id) => { parentId = id; } });
+    const anotherConfig = { ...config, newChat: null };
+    const other = await permittedSdk({ embedConfig: anotherConfig, grant: buildEmbedParentGrantV1({ send: false, approve: false,
+      changeModel: false, models: null, permissionModes: ['default'], sites: ['https://crm.example'], create: null,
+      targets: { sessions: [otherToken], machines: [] } }, anotherConfig), additionalSessionKeys: new Map([[otherToken, keys.get(otherToken)!]]) });
+    try {
+      const born = await parent.embed.createSession({ title: titles[0] });
+      // Organize both real birth and fixture rows for the query; the runner fixture only provides the birth itself.
+      const organized = [born.id, repaired, withdrawn, wrongTag, otherToken, unrelated];
+      await db.sessionFolderAssignment.createMany({ data: organized.map(id => ({
+        accountId, sessionId: id, folderId: folder.id,
+      })) });
+      await db.sessionTagAssignment.createMany({ data: organized.map(id => ({
+        accountId, sessionId: id, tagId: id === wrongTag ? otherTag.id : tag.id,
+      })) });
+      const entries = (page: Awaited<ReturnType<typeof parent.embed.listSessions>>) => page.sessions.map(({ id, title }) => ({ id, title }));
+      const expected = [{ id: born.id, title: titles[0] }, { id: repaired, title: titles[1] }];
+      expect(entries(await parent.embed.listSessions()).sort((a, b) => a.id.localeCompare(b.id)))
+        .toEqual([...expected, { id: withdrawn, title: titles[2] }].sort((a, b) => a.id.localeCompare(b.id)));
+      expect(entries(await parent.embed.listSessions({ folderId: randomUUID() }))).toEqual([]);
+      await db.accountApiToken.update({ where: { id: parentId }, data: { accessGrant: {
+        ...grant, targets: { sessions: [born.id, repaired, wrongTag, otherToken], machines: [] },
+      } } });
+      expect(await db.sessionEmbedDataKeyEnvelope.count({ where: { sessionId: withdrawn, embedTokenId: parentId } })).toBe(1);
+
+      const first = await parent.embed.listSessions({ limit: 1 });
+      expect(first).toMatchObject({ hasNext: true, nextCursor: expect.any(String) });
+      expect(first.sessions).toHaveLength(1);
+      const second = await parent.embed.listSessions({ limit: 1, cursor: first.nextCursor! });
+      expect(second).toMatchObject({ hasNext: false, nextCursor: null });
+      expect([...entries(first), ...entries(second)].sort((a, b) => a.id.localeCompare(b.id)))
+        .toEqual(expected.sort((a, b) => a.id.localeCompare(b.id)));
+      for (const hidden of [withdrawn, wrongTag, otherToken, unrelated, ...titles.slice(2)]) {
+        expect(JSON.stringify([first, second])).not.toContain(hidden);
+      }
+      expect(entries(await other.embed.listSessions())).toEqual([{ id: otherToken, title: titles[4] }]);
+
+      const frame = await createXWingDraft11Recipient(randomBytes(32));
+      const visitor = await parent.embed.createCredential({ sessionId: born.id, embedPublicKey: encodeBase64(frame.publicKey, 'base64url'), expiresInSeconds: 900 });
+      expect(visitor.sessionKey).toEqual(expect.any(String));
+      const query = {
+        v: 1, storage: 'active', includeInactive: true, scope: 'all_accessible', attention: 'any',
+        audiences: { include: [], exclude: [] }, folderIds: [folder.id], tagIds: { include: [tag.id], exclude: [] },
+      };
+      const refused = await readFilteredPage(visitor.token, query);
+      expect(refused.statusCode).toBe(403);
+      expect(JSON.parse(refused.body)).toEqual({ error: 'credential_scope_denied' });
+    } finally {
+      await parent.close();
+      await other.close();
+      await agent.dispose();
+    }
   }, { startsSessions: true });
 }, 90_000);
 

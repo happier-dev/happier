@@ -1806,9 +1806,12 @@ owned by the Embed's Account returns `session_key_pending` while delivery is out
 
 On an encrypted Account, an Embed starts Sessions with the statement its owner signed
 ([Limited API tokens on an encrypted Account](encryption.md#limited-api-tokens-on-an-encrypted-account)).
-`embed.listSessions` returns `client_required` too, because a list opens the title of
-every Session with the Account's keys, which an Embed never has. For an existing
-Session, the frame can show the model and permission selectors allowed by the
+For `embed.listSessions`, Home filters and pages over the Sessions the parent
+key can currently read that have a delivered envelope for that parent. The SDK
+opens each title with that Session's key through the exact-Session read. Visitor
+credentials cannot list Sessions.
+
+For an existing Session, the frame can show the model and permission selectors allowed by the
 child grant when the Session's composer options are available.
 
 Delivery requires the owner's signed statement. When the owner creates an Embed

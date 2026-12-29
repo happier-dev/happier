@@ -29,7 +29,7 @@ export function resolveApiHotEndpointRateLimit(
             : createApiRateLimitKeyGenerator(env, {
                 scope: "route",
                 perSignIn: defaults.keyMode === "sign-in",
-                keySignedBearersOnApiTokenRoutes: id === "changes",
+                keySignedBearersOnApiTokenRoutes: id === "changes" || id === "sessions.list",
             }));
 
     return resolveRouteRateLimit(env, {

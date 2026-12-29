@@ -74,8 +74,18 @@ listing uses saved organization unless explicit folder/tag overrides are supplie
 and requires a resolved filter; tags match ANY. A host must still apply its own
 per-user visibility rules to the results. On an encrypted Account,
 `embed.createSession` works for an Embed whose owner signed its rules; an older one
-returns `client_required` and needs a new Embed. `embed.listSessions` always returns
-`client_required` there, so the host keeps the ids of the Sessions it starts.
+returns `client_required` and needs a new Embed. For `embed.listSessions`, Home
+applies the organization filters and paging to Sessions the parent key can still
+read and for which it has received a Session key. The SDK opens the titles in
+that page. A visitor credential can open only its own Session and cannot list.
+
+An encrypted listing page costs one list request and one exact Session read per
+returned ID, up to 50 at the default page size and up to 200 at the maximum.
+The first page can also need a credential bootstrap. The exact reads share
+Home's default limit of 600 per minute per network address. If an exact read is
+rate-limited or the SDK can't open its key or title metadata, that row carries
+only its ID. The page keeps its continuation. A missing Session, refused read,
+or pending Session key leaves no row.
 
 ## Frame and bridge boundary
 

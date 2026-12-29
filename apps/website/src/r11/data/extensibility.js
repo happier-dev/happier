@@ -1240,7 +1240,7 @@ export default {
         ],
         [
           'Does an embedded chat work with end-to-end encryption?',
-          'Yes. Your server gets the keys of just the sessions you allow for the embed, never your account’s key, and hands each one on sealed for the frame it belongs to. Your server and the code on your page can therefore open those sessions: allow only the ones you would trust them with.',
+          'Yes. Your server gets the keys of just the sessions you allow for the embed, never your account’s key, and hands each one on sealed for the frame it belongs to. Your server and the code on your page can therefore open those sessions: allow only the ones you would trust them with. Your server can list the sessions the embed can currently read when it already holds their keys.',
         ],
         [
           'How do I start a plugin?',

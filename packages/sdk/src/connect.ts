@@ -1860,6 +1860,10 @@ function createClient(
       machineSessions: (machineId) => machine(machineId).sessions,
       sessions,
       requireSessionId,
+      readSessionPage: (query, options) => requestJson({
+        path: 'v2/sessions/query', method: 'POST', body: JSON.stringify(query),
+        signal: options?.signal, requestId: options?.requestId,
+      }),
       readSession: (sessionId, signal, readEmbedRecipient) => requestJson({
         path: `v2/sessions/${encodeURIComponent(sessionId)}`, method: 'GET', signal, readEmbedRecipient,
       }),

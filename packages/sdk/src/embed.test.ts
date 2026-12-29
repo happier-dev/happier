@@ -42,7 +42,7 @@ import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/t
 import { verifyApiTokenChildStatementV1 } from '@happier-dev/protocol/auth/apiTokenChildStatementV1';
 import { createApiTokenEmbedSessionRecipientV1, deriveApiTokenProofKeyPairV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { createSessionEmbedRecipientContextV1 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
+import { createSessionEmbedRecipientContextV1, SESSION_DETAIL_EMBED_RECIPIENT_HEADER } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 import { createSessionContentEncryption } from './live/openSessionDataKey.js';
 
 const FRAME_PUBLIC_KEY = encodeBase64(new Uint8Array(XWING_DRAFT11_PUBLIC_KEY_BYTES), 'base64url');
@@ -215,7 +215,75 @@ describe('SDK embed helpers', () => {
     } finally { await client.close(); }
   });
 
-  it('refuses starting and listing Sessions on an encrypted Account before any Action request', async () => {
+  it('keeps the encrypted listing page when individual titles are unavailable', async () => {
+    const wrappingSecret = new Uint8Array(32).fill(7);
+    const context = { serverIdentityId: 'srv_embed', accountId: self.accountId, tokenId: TOKEN_ID,
+      contentPublicKey: encodeBase64(deriveBoxPublicKeyFromSeed(new Uint8Array(32).fill(19)), 'base64') };
+    const token = formatAccountApiTokenCredentialV1({ bearer: TOKEN,
+      serverIdentityId: context.serverIdentityId, accountId: context.accountId, contentPublicKey: context.contentPublicKey,
+      wrappingSecret: encodeBase64(wrappingSecret, 'base64url'),
+      permissionPublicKey: encodeBase64(new Uint8Array(32).fill(5), 'base64url') });
+    const { publicKey: recipientPublicKey } = await createApiTokenEmbedSessionRecipientV1(wrappingSecret);
+    const kem = await loadXWingDraft11();
+    const dataKey = new Uint8Array(32).fill(29);
+    const encryption = createSessionContentEncryption(dataKey);
+    const makeSession = async (id: string, metadata: unknown, envelopeSessionId = id) => ({
+      ...plainSession, id, encryptionMode: 'e2ee', metadataLayoutVersion: 1,
+      share: { accessLevel: 'view', canApprovePermissions: false },
+      metadata: await encryption.encryptRaw(metadata),
+      dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'other', purpose: 'session', dataKey,
+        recipientPublicKey, kem, randomBytes: length => crypto.getRandomValues(new Uint8Array(length)),
+        context: createSessionEmbedRecipientContextV1({ ...context, sessionId: envelopeSessionId }) }), 'base64'),
+    });
+    const withTitle = { v: 1, summary: { text: 'Lead call', updatedAt: 1 } };
+    const readable = await makeSession('readable', SessionSharedMetadataV1Schema.parse(withTitle));
+    const locked = await makeSession('locked', withTitle, readable.id);
+    const unknownMetadata = await makeSession('unknown-metadata', { ...withTitle, futureField: true });
+    const reads = new Map([
+      [readable.id, () => json({ session: readable })],
+      [locked.id, () => json({ session: locked })],
+      [unknownMetadata.id, () => json({ session: unknownMetadata })],
+      ['limited', () => json({ error: 'rate_limit_exceeded' }, 429)],
+      ['deleted', () => json({ error: 'not_found' }, 404)],
+      ['withdrawn', () => json({ error: 'credential_scope_denied' }, 403)],
+      ['key-pending', () => json({ error: 'session_key_pending' }, 409)],
+    ]);
+    const details: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: URL, options: RequestInit) => {
+      if (url.pathname.endsWith('/self')) return json({ ...self, accountEncryptionMode: 'e2ee' });
+      if (url.pathname.endsWith('/encryption-access')) {
+        return json({ v: 1, accountId: context.accountId, tokenId: TOKEN_ID, encryptionAccess: {
+          v: 3, serverIdentityId: context.serverIdentityId, contentPublicKey: context.contentPublicKey,
+          embedSessionRecipientPublicKey: encodeBase64(recipientPublicKey, 'base64url'),
+        } });
+      }
+      if (url.pathname === '/v2/sessions/query') {
+        return json({ sessionIds: [...reads.keys()], nextCursor: 'next-page', hasNext: true });
+      }
+      expect(new Headers(options.headers).get(SESSION_DETAIL_EMBED_RECIPIENT_HEADER)).toBe('1');
+      const id = url.pathname.split('/').at(-1)!;
+      details.push(id);
+      const read = reads.get(id);
+      if (!read) throw new Error('Unexpected exact Session read');
+      return read();
+    }));
+    const client = connect({ endpoint: 'https://happier.example', token });
+    try {
+      const page = await client.embed.listSessions();
+      expect(page).toMatchObject({ nextCursor: 'next-page', hasNext: true });
+      expect(page).not.toHaveProperty('attentionNextCursor');
+      expect(page).not.toHaveProperty('attentionHasNext');
+      expect(page.sessions[0]).toMatchObject({ id: 'readable', title: 'Lead call' });
+      expect(page.sessions.slice(1)).toEqual([
+        { id: 'locked' },
+        { id: 'unknown-metadata' },
+        { id: 'limited' },
+      ]);
+      expect(details.sort()).toEqual([...reads.keys()].sort());
+    } finally { await client.close(); }
+  });
+
+  it('refuses starting Sessions from an unsigned Embed on an encrypted Account before any Action request', async () => {
     const paths: string[] = [];
     let create: unknown = grant.create;
     vi.stubGlobal('fetch', vi.fn(async (url: URL) => {
@@ -224,7 +292,6 @@ describe('SDK embed helpers', () => {
     }));
     const client = connect({ endpoint: 'https://happier.example', token: TOKEN });
     try {
-      await expect(client.embed.listSessions()).rejects.toMatchObject({ code: 'client_required', message: expect.stringContaining('list Sessions') });
       // Its owner signed nothing about this Embed.
       await expect(client.embed.createSession()).rejects.toMatchObject({ code: 'client_required', message: expect.stringContaining('Create a new Embed') });
       create = null;

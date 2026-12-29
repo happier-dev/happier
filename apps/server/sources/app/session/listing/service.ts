@@ -4,7 +4,8 @@ import {
     projectAccountLeavingSessionDeadlinesInTx,
     type AccountLeavingNoticeReader,
 } from '@/app/retention/sessionRetentionNoticeProjection';
-import type { SessionListOrdinaryPageV1, SessionListQueryResponseV1 } from '@happier-dev/protocol/sessions/listing/response';
+import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import type { SessionEmbedFilteredListResponseV1, SessionListOrdinaryPageV1, SessionListQueryResponseV1 } from '@happier-dev/protocol/sessions/listing/response';
 import { isDeepStrictEqual } from 'node:util';
 import { orderAsDeclared } from '@/app/api/utils/enableSchemaValidation';
 import type { SessionListQueryV1 } from '@happier-dev/protocol/sessions/listing/query';
@@ -126,23 +127,33 @@ type FilteredSessionListSource = Readonly<{
     query: SessionListQueryV1;
 }>;
 
-type SessionListSource = LegacySessionListSource | FilteredSessionListSource;
+type EmbedFilteredSessionListSource = Readonly<{
+    kind: "embed";
+    query: SessionListQueryV1;
+    embedTokenId: string;
+}>;
+type AccountSessionListSource = LegacySessionListSource | FilteredSessionListSource;
+type SessionListSource = AccountSessionListSource | EmbedFilteredSessionListSource;
 
-/** One service owns legacy and strict-query cursor, row, pin and attention mechanics. */
-export async function listSessionsForAccount(params: Readonly<{
+type AccountSessionListPage = V2SessionListResponse | SessionListQueryResponseV1 | SessionRuntimeManagedSubtreeListResponseV1;
+type SessionListParams<Source extends SessionListSource> = Readonly<{
     userId: string;
     authentication: SessionAccessAuthentication;
-    source: SessionListSource;
+    source: Source;
     rowRepresentabilityWhere: Prisma.SessionWhereInput;
     timing: ReturnType<typeof createV2SessionListServerTiming>;
     retentionEnv?: NodeJS.ProcessEnv;
-}>): Promise<V2SessionListResponse | SessionListQueryResponseV1 | SessionRuntimeManagedSubtreeListResponseV1 | null> {
+}>;
+/** One service owns legacy and strict-query cursor, row, pin and attention mechanics. */
+export function listSessionsForAccount(params: SessionListParams<AccountSessionListSource>): Promise<AccountSessionListPage | null>;
+export function listSessionsForAccount(params: SessionListParams<SessionListSource>): Promise<AccountSessionListPage | SessionEmbedFilteredListResponseV1 | null>;
+export async function listSessionsForAccount(params: SessionListParams<SessionListSource>): Promise<AccountSessionListPage | SessionEmbedFilteredListResponseV1 | null> {
     const source = params.source;
     if (params.authentication.sessionRuntimePrincipal) {
         if (source.kind !== 'query') throw new SessionListCredentialScopeDeniedError();
         return await listSessionRuntimeManagedSubtree({ ...params, source });
     }
-    if (source.kind === "query") return await listFilteredSessionsForAccount({ ...params, source });
+    if (source.kind !== "legacy") return await listFilteredSessionsForAccount({ ...params, source });
     return await listLegacySessionsForAccount({ ...params, source });
 }
 
@@ -554,12 +565,13 @@ export async function countScopedTeamSessionsInTx(tx: Tx, params: Readonly<{
 async function listFilteredSessionsForAccount(params: Readonly<{
     userId: string;
     authentication: SessionAccessAuthentication;
-    source: FilteredSessionListSource;
+    source: FilteredSessionListSource | EmbedFilteredSessionListSource;
     rowRepresentabilityWhere: Prisma.SessionWhereInput;
     timing: ReturnType<typeof createV2SessionListServerTiming>;
     retentionEnv?: NodeJS.ProcessEnv;
-}>): Promise<SessionListQueryResponseV1 | null> {
+}>): Promise<SessionListQueryResponseV1 | SessionEmbedFilteredListResponseV1 | null> {
     const { query } = params.source;
+    const embedTokenId = params.source.kind === "embed" ? params.source.embedTokenId : undefined;
     // Decided before the listing transaction opens, on the Home-effective configuration.
     const membershipFilter = query.membership?.mode === 'filter_or_manual' ? query.membership.filter : undefined;
     const followingAvailable = (query.scope === 'following' || membershipFilter?.scope === 'following')
@@ -582,7 +594,15 @@ async function listFilteredSessionsForAccount(params: Readonly<{
             authentication: params.authentication,
         });
         const withinWhere = await resolveApiTokenSessionTargetsWhereInTx(tx, { accountId: params.userId, authentication: params.authentication });
-        const accessWhere = conjoinSessionListWhereInputs(accessResolution.where, withinWhere);
+        // Apply the exact-Session key reader's eligible corpus before filters and keyset paging.
+        const embedKeyWhere: Prisma.SessionWhereInput | undefined = embedTokenId === undefined ? undefined : {
+            accountId: params.userId,
+            encryptionMode: 'e2ee',
+            metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
+            dataKeyEnvelopes: { some: { recipientAccountId: params.userId } },
+            embedDataKeyEnvelopes: { some: { embedTokenId, encryptedDataKey: { not: null } } },
+        };
+        const accessWhere = conjoinSessionListWhereInputs(accessResolution.where, withinWhere, embedKeyWhere);
         const audienceWhere = await createApplicableAudienceWhere({
             tx,
             accountId: params.userId,
@@ -781,7 +801,7 @@ async function listFilteredSessionsForAccount(params: Readonly<{
             attentionCursor: query.attentionCursor,
             limit: query.limit,
             linkedActiveIds,
-            includeAttention: query.includeAttention,
+            includeAttention: embedTokenId === undefined ? query.includeAttention : false,
             where: {},
             readSource,
             attentionWhere,
@@ -794,6 +814,11 @@ async function listFilteredSessionsForAccount(params: Readonly<{
             timing: params.timing,
         });
         if (!page) return null;
+        if (embedTokenId !== undefined) return {
+            sessionIds: page.sessions.map(row => row.id),
+            nextCursor: page.nextCursor ?? null,
+            hasNext: page.hasNext ?? false,
+        };
         const tagAssignments = membership
             ? await fetchSessionTagAssignmentsForAdmittedSessionsInTx(tx, params.userId, page.sessions.map(row => row.id))
             : undefined;
