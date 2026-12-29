@@ -11,10 +11,12 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useActiveServerAccountScope, useArtifact } from '@/sync/domains/state/storage';
 import { readPluginReviewPageSelection, type PluginReviewPageSelection } from '@/components/plugins/pages/pluginPageRoute';
+import { readArtifactThreadRouteParam } from '@/components/artifacts/artifactViewRoute';
 
 export function ArtifactDetailScreen(): React.ReactElement {
     const params = useLocalSearchParams<{ id: string; thread?: string; serverId?: string; pluginId?: string; localId?: string; pluginPath?: string; view?: string }>();
-    const { id, thread, serverId } = params;
+    const { id, serverId } = params;
+    const thread = readArtifactThreadRouteParam(params.thread);
     const pluginPageSelection = readPluginReviewPageSelection(params);
     if (serverId !== undefined) {
         return <HomeArtifactDetail key={serverId} serverId={serverId} id={id} focusThreadId={thread} pluginPageSelection={pluginPageSelection} />;

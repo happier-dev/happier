@@ -3,6 +3,7 @@ import { WorkspaceRouteEntry } from '@/components/appShell/workspace/createWorks
 import { useLocalSearchParams } from '@/components/appShell/workspace/destinationRoute';
 import { ReviewDetailHost } from '@/components/reviews/detail/ReviewDetailHost';
 import { readPluginReviewPageSelection } from '@/components/plugins/pages/pluginPageRoute';
+import { readArtifactThreadRouteParam } from '@/components/artifacts/artifactViewRoute';
 
 /** A typed Review link opens the Review and its comments through the named Home. */
 export function ReviewDetailRoute(): React.ReactElement {
@@ -11,7 +12,7 @@ export function ReviewDetailRoute(): React.ReactElement {
     const requestedRound = typeof params.roundOrdinal === 'string' ? Number(params.roundOrdinal) : NaN;
     const roundOrdinal = Number.isSafeInteger(requestedRound) && requestedRound > 0 ? requestedRound : undefined;
     return <ReviewDetailHost roundOrdinal={roundOrdinal} key={params.serverId} reviewId={params.id} serverId={params.serverId}
-        focusThreadId={params.thread} pluginPageSelection={readPluginReviewPageSelection(params)} />;
+        focusThreadId={readArtifactThreadRouteParam(params.thread)} pluginPageSelection={readPluginReviewPageSelection(params)} />;
 }
 export { ReviewDetailRoute as WorkspaceRouteBody };
 export default function RouteEntry() { return <WorkspaceRouteEntry Body={ReviewDetailRoute} />; }
