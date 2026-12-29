@@ -237,7 +237,7 @@ export async function prepareMachineSetupSourcesApplyInput(params: Readonly<{
             resolveServerScopedMachine(storage.getState(), serverId, expected.machineId), params.context.expectedAccountId,
         ) !== undefined;
         facts.push({ homeId: expected.homeId, machineId: expected.machineId, support: effects.support,
-            ...(isForeign && expected.preset !== undefined ? { appliedSetupVisibleToOwner: true as const } : {}),
+            ...(isForeign ? { appliedSetupVisibleToOwner: true as const } : {}),
             ...(effects.review === undefined ? {} : { review: effects.review }),
             ...(effects.appReviews === undefined ? {} : { appReviews: effects.appReviews }),
             ...(effects.sourceFacts === undefined ? {} : { sourceFacts: effects.sourceFacts }),

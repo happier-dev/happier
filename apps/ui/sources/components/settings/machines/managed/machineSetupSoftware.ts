@@ -109,7 +109,9 @@ export async function prepareMachineSetupSoftwareRemoveInput(params: Omit<Parame
         }
     }
     const target = prepared.input.targets[0]!;
-    return { ...prepared, input: MachineSetupRemoveInputV1Schema.parse({
+    // Removing applies nothing new for the computer's owner to see.
+    const facts = prepared.facts.map(({ appliedSetupVisibleToOwner: _visible, ...fact }) => fact);
+    return { ...prepared, facts, input: MachineSetupRemoveInputV1Schema.parse({
         homeId: target.homeId, machineId: target.machineId, sources: target.sources,
         desiredRevision: target.desiredRevision, exclusions: target.exclusions,
         removeItemKeys: target.removeItemKeys, removalPlans: target.removalPlans,

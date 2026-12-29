@@ -11,6 +11,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 
 import { prepareMachineSetupPresetApplyInput } from './machineSetupApply';
+import { prepareMachineSetupSoftwareApplyInput, prepareMachineSetupSoftwareRemoveInput } from './machineSetupSoftware';
 import { prepareMachineSetupSourcesApplyInput } from './machineSetupReview';
 import { countMachineSetupTargetChanges, groupMachineSetupChanges } from './machineSetupReviewChanges';
 
@@ -282,5 +283,52 @@ it('derives and sends exact appChildren on the first saved-preset Plan so existi
         });
     } finally {
         storage.setState({ machines: previousMachines });
+    }
+});
+
+it('says that the owner sees an applied Setup only for another person\'s computer', async () => {
+    const serverId = 'server';
+    const homeId = 'home';
+    const machineIds = ['shared', 'own'];
+    const access = (custodian: string) => ({ role: 'manager' as const, resourceMode: 'plain' as const,
+        custodian: { accountId: custodian, displayName: custodian, username: null } });
+    const machines = [createMachineFixture({ id: 'shared', access: access('owner') }),
+        createMachineFixture({ id: 'own', access: access('colleague') })];
+    const { machineRecordsByServerId, machineListByServerId } = storage.getState();
+    storage.setState({
+        machineListByServerId: { ...machineListByServerId, [serverId]: machines },
+        machineRecordsByServerId: { ...machineRecordsByServerId, [serverId]: Object.fromEntries(machines.map(entry => [entry.id, entry])) },
+    });
+    try {
+        const plan = (request: { sources?: unknown; removeItemKeys?: unknown }) => MachineSetupPlanResultV1Schema.parse({
+            desiredRevision: 4, sources: request.sources ?? [{ kind: 'direct', setup: {} }], exclusions: [], support: [], recipePlans: [],
+            ...(request.removeItemKeys === undefined ? {} : { removeItemKeys: request.removeItemKeys, removalPlans: [] }) });
+        // Home Action execution is the transport boundary.
+        const executeAction = async (_actionId: unknown, input: unknown) => {
+            const request = input as { targets?: Array<{ homeId: string; machineId: string }> };
+            return { ok: true as const, result: request.targets ? {
+                targets: request.targets.map(target => ({ homeId, machineId: target.machineId, plan: plan(target) })),
+                review: { machineId: request.targets[0]!.machineId, machines: request.targets.map(target => ({ machineId: target.machineId, online: true })) },
+            } : plan(request as never) };
+        };
+        const base = { executeAction: executeAction as never, context: { surface: 'ui' as const, serverId, expectedAccountId: 'colleague' },
+            homeId, isCurrent: () => true };
+        const visible = (prepared: { ok: boolean }) => {
+            expect(prepared).toMatchObject({ ok: true });
+            return (prepared as unknown as { facts: Array<{ machineId: string; appliedSetupVisibleToOwner?: true }> }).facts
+                .map(fact => [fact.machineId, fact.appliedSetupVisibleToOwner]);
+        };
+        const sources = [{ kind: 'direct' as const, setup: { scripts: [{ body: 'echo reviewed' }] } }];
+        for (const machineId of machineIds) {
+            expect(visible(await prepareMachineSetupSourcesApplyInput({ ...base, machineId, combined: false,
+                targets: [{ homeId, machineId, desiredRevision: 4, sources }] }))).toEqual([[machineId, machineId === 'shared' ? true : undefined]]);
+        }
+        const targets = machineIds.map(machineId => ({ homeId, machineId }));
+        expect(visible(await prepareMachineSetupSoftwareApplyInput({ ...base, machineId: 'shared', targets, setup: {} })))
+            .toEqual([['shared', true], ['own', undefined]]);
+        expect(visible(await prepareMachineSetupSoftwareRemoveInput({ ...base, machineId: 'shared', setup: {}, removeItemKeys: [] })))
+            .toEqual([['shared', undefined]]);
+    } finally {
+        storage.setState({ machineRecordsByServerId, machineListByServerId });
     }
 });
