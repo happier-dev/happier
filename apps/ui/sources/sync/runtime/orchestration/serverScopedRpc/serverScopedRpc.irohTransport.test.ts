@@ -413,6 +413,31 @@ describe('scoped transport authority for non-focused Iroh Homes', () => {
         expect(httpRequests).toEqual([]);
     });
 
+    it('releases the Iroh lease returned after the Machine RPC setup deadline', async () => {
+        await prepareHome();
+        const entered = createDeferred<void>();
+        const allocated = createDeferred<ReturnType<typeof nativeLease>>();
+        ensureHomeTunnel.mockImplementation(async () => { entered.resolve(); return await allocated.promise; });
+        const onIssued = vi.fn();
+        vi.useFakeTimers();
+        try {
+            const request = machineRpcWithServerScope({
+                serverId: HOME_B_ID, machineId: 'machine-1', method: 'machine.test', payload: {}, timeoutMs: 5_000, onIssued,
+            });
+            const rejection = expect(request).rejects.toMatchObject({ code: 'MACHINE_RPC_TIMEOUT', timeoutMs: 5_000 });
+            await entered.promise;
+            await vi.advanceTimersByTimeAsync(5_000);
+            await rejection;
+            allocated.resolve(nativeLease());
+            await vi.waitFor(() => expect(releaseHomeTunnel).toHaveBeenCalledTimes(1));
+            expect(ioSpy).not.toHaveBeenCalled();
+            expect(onIssued).not.toHaveBeenCalled();
+        } finally {
+            allocated.resolve(nativeLease());
+            vi.useRealTimers();
+        }
+    });
+
     it('reports a late native carrier release failure after caller cancellation', async () => {
         await prepareHome();
         let allocationEntered!: () => void;
