@@ -15,8 +15,9 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.resetModules(); });
 
-it('runs a scene only while it is on screen, and never backwards', async () => {
-    vi.spyOn(performance, 'now').mockReturnValue(1000);
+it('advances a scene only while it is on screen and the tab is visible', async () => {
+    const now = vi.spyOn(performance, 'now').mockReturnValue(1000);
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
     const { timeline } = await import('./scene.js');
     const times: number[] = [];
     timeline({ el: document.body, frame: (t: number) => times.push(t) });
@@ -28,9 +29,23 @@ it('runs a scene only while it is on screen, and never backwards', async () => {
     expect(Math.min(...times)).toBe(0);
     expect(times.at(-1)).toBeCloseTo(0.016);
 
-    show(false);
+    hidden.mockReturnValue(true);
+    document.dispatchEvent(new Event('visibilitychange'));
     const drawn = times.length;
     frames.shift()?.(1022);
     expect(times).toHaveLength(drawn);
+    expect(frames).toHaveLength(0);
+
+    now.mockReturnValue(2000);
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(frames).toHaveLength(1);
+    frames.shift()?.(2016);
+    expect(times.at(-1)).toBeCloseTo(0.032);
+
+    show(false);
+    const resumed = times.length;
+    frames.shift()?.(2032);
+    expect(times).toHaveLength(resumed);
     expect(frames).toHaveLength(0);
 });
