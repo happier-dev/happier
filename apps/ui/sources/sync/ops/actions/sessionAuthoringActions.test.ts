@@ -25,6 +25,7 @@ import {
 } from '@/components/sessions/presentation/presentationNotices';
 import { openSessionAuthoringAction, type SessionAuthoringOpenOutcome } from './sessionAuthoringActions';
 import { CREATE_PET_SESSION_INTRO_V1, useCreatePetSession } from '@/components/pets/useCreatePetSession';
+import { useAskAgentAboutStorage } from '@/components/storage/account/useAskAgentAboutStorage';
 import { act, renderHook } from '@/dev/testkit';
 import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
@@ -363,6 +364,24 @@ describe('session.authoring.open: one owner reads and presents the result', () =
       expect(hook.getCurrent().shell?.visible).toBe(false);
     } finally { await hook.unmount(); }
   });
+  it.each(['pet', 'storage'] as const)('opens an unbound %s draft after removing the remembered Machine', async entry => {
+    const machine = createMachineFixture({ id: 'removed-machine' });
+    storage.setState(state => ({
+      machines: { [machine.id]: machine },
+      authoringMemory: { ...state.authoringMemory, recentMachinePaths: [{ machineId: machine.id, path: '/repo' }] },
+    }));
+    const hook = await renderHook(() => ({ pet: useCreatePetSession(), storage: useAskAgentAboutStorage() }));
+    try {
+      await act(async () => { storage.setState({ machines: {} }); });
+      let outcome!: SessionAuthoringOpenOutcome;
+      await act(async () => { outcome = await hook.getCurrent()[entry]('Review storage'); });
+      expect(outcome).toMatchObject({ kind: 'opened' });
+      if (outcome.kind !== 'opened') throw new Error('Expected the new Session draft');
+      const draft = readNewSessionDraftFromRepository({ scope: lifetime().scope, draftId: outcome.draftId });
+      expect(draft).toMatchObject({ selectedMachineId: null });
+    } finally { await hook.unmount(); }
+  });
+
   it('opens New Session and shows nothing else when the Action is allowed', async () => {
     const outcome = await openSessionAuthoringAction(
       { seed: { prompt: 'Set this up' } },
