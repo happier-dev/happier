@@ -12,7 +12,7 @@ import { ACP_REPLAY_IMPORT_LOCAL_ID_PREFIX, EXTERNAL_SESSION_HISTORICAL_IMPORT_L
 import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { readTranscriptPeerSenderV1, type TranscriptPeerSenderV1 } from '@happier-dev/protocol/sessions/messages/transcriptPeerSenderV1';
-import { NativePermissionChoicesV1Schema, NativePermissionChoiceAvailabilityV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import { NativePermissionChoiceAnswerV1Schema, NativePermissionChoicesV1Schema, NativePermissionChoiceAvailabilityV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import type { ToolCall } from '../messages/messageTypes.js';
 import { z } from 'zod/mini';
 
@@ -50,7 +50,7 @@ type NormalizedAgentContent =
         /** Original native correlation id, when this is an inherited source projection. */
         sourceToolId?: string;
         /** Present on a permission row: it annotates the call with this id and is no call itself. */
-        permission?: Pick<NonNullable<ToolCall['permission']>, 'status' | 'decision' | 'reason' | 'toolCallId' | 'turnId' | 'source' | 'nativeChoices' | 'nativeChoiceAvailability'>;
+        permission?: Pick<NonNullable<ToolCall['permission']>, 'status' | 'decision' | 'reason' | 'toolCallId' | 'turnId' | 'source' | 'nativeChoices' | 'nativeChoiceAvailability' | 'nativeChoice'>;
         name: string;
         input: any;
         description: string | null;
@@ -1041,7 +1041,10 @@ function normalizeRawMessageFromRaw(
                 const outcome = readPermissionOutcome(ownPermission?.status);
                 const decision = readPermissionDecision(ownPermission?.decision);
                 const pending = ownPermission?.status === 'pending' ? ownPermission : null;
-                const choices = pending ? NativePermissionChoicesV1Schema.safeParse(pending.nativeChoices) : null;
+                const choices = ownPermission?.nativeChoices !== undefined
+                    ? NativePermissionChoicesV1Schema.safeParse(ownPermission.nativeChoices) : null;
+                const nativeChoice = outcome && ownPermission?.nativeChoice !== undefined
+                    ? NativePermissionChoiceAnswerV1Schema.safeParse(ownPermission.nativeChoice) : null;
                 const availability = pending ? getNativePermissionChoiceAvailabilityListSchema().safeParse(pending.nativeChoiceAvailability) : null;
                 const turnId = typeof ownPermission?.turnId === 'string' ? ownPermission.turnId : undefined;
                 const link = typeof ownPermission?.toolCallId === 'string' && ownPermission.toolCallId
@@ -1050,6 +1053,8 @@ function normalizeRawMessageFromRaw(
                 const reason = outcome === 'denied' ? readWorkspaceWriteRefusalReasonV1(ownPermission?.reason) : undefined;
                 const permission = outcome ? {
                     status: outcome, ...(decision ? { decision } : {}), ...(reason ? { reason } : {}), ...link,
+                    ...(choices?.success ? { nativeChoices: choices.data } : {}),
+                    ...(nativeChoice?.success ? { nativeChoice: nativeChoice.data } : {}),
                 } : pending && choices?.success ? {
                     status: 'pending' as const,
                     ...(typeof pending.turnId === 'string' ? { turnId: pending.turnId } : {}),

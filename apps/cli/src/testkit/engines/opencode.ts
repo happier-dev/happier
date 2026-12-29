@@ -731,13 +731,15 @@ export const withOpenCodeEngine = (
         });
         const emit = () => {
           for (const { type, properties, data } of recorded) {
+            const payload = v2 && data ? data : properties;
+            if (type === 'permission.asked') {
+              recordedApproval = new Promise(resolve => answers.set(payload.id as string, { request: payload, reply: resolve }));
+            }
             if (v2 && data) {
               running.server.emit(type, data);
               continue;
             }
-            if (type === 'permission.asked') {
-              recordedApproval = new Promise(resolve => answers.set(properties.id as string, { request: properties, reply: resolve }));
-            } else if (type === 'message.updated') {
+            if (type === 'message.updated') {
               const info = properties.info as Message['info'];
               const sessionID = info.sessionID as string;
               const messages = conversations.get(sessionID) ?? [];

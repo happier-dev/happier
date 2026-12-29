@@ -2050,8 +2050,13 @@ export class AgentStateRequestStore {
         if (!publishDetached && !scopedRefusal && (sidechainId || readRunScopedExecutionPermissionRequestIdentity(requestId))) return;
         const link = toolCallId && (turnId || scopedRefusal) ? { toolCallId, ...(turnId ? { turnId } : {}) } : {};
         const localId = `permission-request:${requestId}:${createdAt}:${completed ? 'settled' : 'pending'}`;
+        const nativeChoice = completed?.nativeChoice;
         const permission = completed ? {
             id: requestId, status: completed.status, ...link,
+            ...(nativeChoices && nativeChoice ? {
+                nativeChoices,
+                nativeChoice: { requirementId: nativeChoice.requirementId, choiceId: nativeChoice.choiceId },
+            } : {}),
             ...(completed.decision ? { decision: completed.decision } : {}),
             ...(reason ? { reason } : {}),
         } : nativeChoices ? {
