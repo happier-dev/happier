@@ -13,6 +13,7 @@ import { useCrewChanges, useCrewCollection, useScopedCrewActions } from '@/compo
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { CapabilityAddDetailAction, type CapabilityListingConfig } from '@/components/capabilities/add/CapabilityAddModal';
 import { CapabilityDetailHeader } from '@/components/capabilities/detail/CapabilityDetailHeader';
+import { describeRegistrySourceFailure } from '@/registries/describeRegistrySourceStatus';
 import { useRegistryItem } from '@/registries/useRegistryItem';
 import { useRegistryActionRead } from '@/registries/useRegistryActionRead';
 import { useRegistrySourceDescriptor } from '@/registries/useRegistrySourceRevision';
@@ -216,9 +217,14 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content, p
     const copyUpdate = useRegistryActionRead('registries.updates.check', checksCopyUpdate ? {
         kind, source: { sourceId: reference.sourceId, itemId: reference.itemId, version: heldCopy.version },
     } : {}, value => value.results[0]?.upstream, undefined, checksCopyUpdate);
-    const updatePending = checksCopyUpdate && copyUpdate.loading;
     const canUpdateCopy = checksCopyUpdate && isRegistryVersionUpdateV1(copyUpdate.value ?? undefined, openedVersion);
     const opensHeldCopy = heldCopy !== null && !canUpdateCopy;
+    const uncheckedUpdate = checksCopyUpdate && copyUpdate.value?.state === 'unchecked' ? copyUpdate.value.reason : null;
+    // Without an answer the listing can't say whether its version is the update; the copy still opens.
+    const updateFailure = opensHeldCopy && checksCopyUpdate && (uncheckedUpdate !== null || copyUpdate.error !== null)
+        ? describeRegistrySourceFailure(copyUpdate.status ?? uncheckedUpdate, sourceTitle) : null;
+    const updatePending = checksCopyUpdate && copyUpdate.loading && updateFailure === null;
+    const refreshUpdate = copyUpdate.refresh;
     const config = React.useMemo<CapabilityListingConfig<RegistryItemV1>>(() => ({
         testID: `store.${kind}`,
         catalog: { itemKey: item => item.summary.itemId },
@@ -304,11 +310,13 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content, p
             return {
                 provenance: <Text variant="meta" style={styles.consequence}>{copyReadFailure ?? (hasBotCopy
                     ? t('botTemplates.yourCopy') : heldCopy
-                    ? opensHeldCopy ? `${t('capabilities.store.added')} · ${t('capabilities.store.community.mine.versionLabel', { version: heldCopy.version })}`
+                    ? opensHeldCopy ? `${t('capabilities.store.added')} · ${t('capabilities.store.community.mine.versionLabel', { version: heldCopy.version })}${updateFailure ? ` · ${updateFailure}` : ''}`
                         : t('capabilities.store.community.listing.updatesCopy', { version: heldCopy.version }) : content?.hint ?? t(payload.kind === 'asset'
                     ? 'capabilities.store.community.listing.useAddsPack' : payload.kind === 'workflow'
                         ? STORE_WORKFLOW_SETUP_MESSAGE[workflowSetup] : 'capabilities.store.community.listing.useCopies'))}</Text>,
-                ...(engagement.like || canAddSeparateCopy || copyReadFailure ? { secondary: <>
+                ...(engagement.like || canAddSeparateCopy || copyReadFailure || updateFailure ? { secondary: <>
+                    {updateFailure ? <RoundButton testID={`store.${kind}:retry-update`} display="secondary"
+                        title={t('common.retry')} action={refreshUpdate} /> : null}
                     {retry ? <RoundButton testID={`store.${kind}:retry-copy`} display="secondary"
                         title={t('common.retry')} onPress={retry} /> : null}
                     {canAddSeparateCopy ? <RoundButton testID={`store.${kind}.duplicate`} display="secondary"
@@ -348,7 +356,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content, p
                 },
             };
         } } : {}),
-    }), [botCopies, botCopiesResolving, content, copyResolving, editorArtifactKind, engagement, heldCopy, kind, likeInFooter, listingKey, openRoute, opensHeldCopy, packAdded, packCopy, recipient, destination, publicContents, refreshListing, reportTarget, retryBotCopies, retryCopy, sourceTitle, updatePending]);
+    }), [botCopies, botCopiesResolving, content, copyResolving, editorArtifactKind, engagement, heldCopy, kind, likeInFooter, listingKey, openRoute, opensHeldCopy, packAdded, packCopy, recipient, destination, publicContents, refreshListing, reportTarget, retryBotCopies, retryCopy, sourceTitle, updateFailure, refreshUpdate, updatePending]);
     return children({ config, item: read.item, resolving: read.loading, error: read.error, status: read.status, refresh: read.refresh });
 }
 

@@ -1234,6 +1234,69 @@ it('sends a report for the Home’s advertised public catalog through the authen
     expect(resolveCommunityReportTarget(foreign, recipient.scope)).toEqual({ kind: 'public', catalogUrl: foreign });
 });
 
+it.each([
+    { found: '2', updates: true },
+    { found: '3', updates: false },
+])('says that a reviewed update could not be checked, keeps the copy openable, and offers version 2 again only while it is the latest ($found)', async ({ found, updates }) => {
+    const { answer, serve, fixture, sourceId } = await setup(`prompt-check-failed-${found}`, 'workflow', undefined, undefined, ['prompt']);
+    const itemId = 'release-review';
+    const listingPath = `/v1/community-index/listings/${itemId}`;
+    for (const version of ['1', '2']) {
+        answer(`${listingPath}/versions/${version}`, { body: { fetchedAt: 1,
+            summary: { sourceId, kind: 'prompt', itemId, version, title: 'Release review' },
+            payload: { kind: 'prompt', version, artifactKind: 'prompt_doc.v2', header: { v: 1, kind: 'prompt_doc.v2', title: 'Release review' },
+                body: JSON.stringify({ v: 1, markdown: `Review ${version}.`, createdAtMs: 1, updatedAtMs: 1 }) } } });
+    }
+    let reachable = false;
+    let checks = 0;
+    serve(async path => {
+        if (path.split('?')[0] !== listingPath) return null;
+        checks += 1;
+        return reachable ? Response.json({ status: 'live',
+            summary: { sourceId, kind: 'prompt', itemId, version: found, title: 'Release review' },
+            markdownDescription: '', galleryKeys: [], cover: null, creatorAccountId: null,
+            versions: [{ version: found, changelog: null, createdAt: 1 }] }) : Response.json({ error: 'unavailable' }, { status: 503 });
+    });
+    const { t: copy } = await import('@/text');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { adoptStoreWave2Artifact } = await import('./community/adoptStoreItem');
+    const artifactId = await adoptStoreWave2Artifact('prompt', { sourceId, itemId, version: '1' }, captureActiveServerAccountScopeLifetime()!);
+    const account = await captureLazyActionAccountContext(fixture.home.id);
+    try {
+        const held = await account.fetchArtifact(artifactId!);
+        storage.getState().applyArtifacts([held!], storage.getState().artifacts, ['prompt_doc.v2']);
+    } finally { account.dispose(); }
+
+    const { router } = await import('expo-router');
+    router.setParams({ storeCopy: artifactId! });
+    try {
+        const screen = await renderScreen(<StoreListingBody reference={{ type: 'registryItem', kind: 'prompt', sourceId, itemId, version: '2' }}
+            presentation="pane" onClose={() => {}} />);
+        const primary = () => screen.findAll(node => node.props.testID === 'store.prompt:primary' && typeof node.props.title === 'string')[0]?.props;
+        await waitForHomeGovernance(() => expect(screen.findByTestId('store.prompt:retry-update')).not.toBeNull());
+        expect(screen.getTextContent()).toContain(copy('promptLibrary.registriesStatus.unreachableSource', { source: 'Catalog' }));
+        expect(screen.findByTestId('store.prompt:primary')?.props.disabled).toBe(false);
+        expect(primary()?.title).toBe(copy('common.open'));
+        await screen.pressByTestIdAsync('store.prompt:primary');
+        expect(router.push).toHaveBeenLastCalledWith(`/settings/prompts/docs/${artifactId}?serverId=${encodeURIComponent(fixture.home.id)}`);
+
+        reachable = true;
+        const before = checks;
+        await screen.pressByTestIdAsync('store.prompt:retry-update');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('store.prompt:retry-update')).toBeNull());
+        expect(checks).toBeGreaterThan(before);
+        await waitForHomeGovernance(() => {
+            expect(screen.findByTestId('store.prompt:primary')?.props.disabled).toBe(false);
+            expect(primary()?.title).toBe(copy(updates ? 'common.update' : 'common.open'));
+        });
+        const text = screen.getTextContent();
+        expect(text.includes(copy('capabilities.store.community.listing.updatesCopy', { version: '1' }))).toBe(updates);
+        await screen.unmount();
+    } finally { router.setParams({ storeCopy: undefined }); }
+});
+
 it('updates the copy a person already has from its listing, and asks before losing their changes', async () => {
     const { answer, fixture, sourceId } = await setup('prompt-update', 'workflow', undefined, undefined, ['prompt']);
     const itemId = 'release-review';
