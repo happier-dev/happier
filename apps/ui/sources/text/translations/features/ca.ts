@@ -25047,6 +25047,7 @@ const ca: WorkflowTriggersCopy = {
         teamComputer: "L’ordinador del teu equip",
         presetComputer: "L’ordinador d’aquest preajust",
         presetComputerDescription: "L’ordinador que fa servir aquest preajust guarda el que necessita aquest flux de treball, perquè es pugui executar mentre estàs desconnectat. Happier no ho pot llegir.",
+        keptStartContent: "Les execucions programades fan servir les habilitats, les instruccions i els servidors d’eines que selecciona cada pas i que es xifren per a aquest ordinador quan deses.",
         heldByHappier: "Guardat per Happier",
         heldByHappierDescription: "Happier l’executa mentre els teus ordinadors estan desconnectats. Protegit amb TLS en trànsit. Happier pot llegir el que necessita per executar-lo.",
         heldByThisHome: "Guardat per aquest Home",

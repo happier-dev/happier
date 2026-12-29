@@ -59,7 +59,9 @@ import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/fea
 import type { RequesterWorkAttributionV1 } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
 import type { createSessionHandoffPrepareTargetJobStore } from '@/session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
 import type { SessionHandoffPrepareTargetResultGetSuccessResponse } from '@happier-dev/protocol';
-import { openRetainedArmedWorkflowV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { openRetainedArmedWorkflowV1, retainSavedWorkflowStartContentV1, sealRetainedArmedWorkflowV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { randomBytes } from 'node:crypto';
 import { readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import { readKeptWorkflowSessionRefusal } from '@/daemon/workflows/keptWorkflowSession';
 import { createWorkflowRequesterCustody, retainWorkflowRequesterCredentials, retireWorkflowRequesterCredentials } from '@/daemon/workflows/requesterCustody';
@@ -584,9 +586,17 @@ export function registerSessionSpawnNewRpcHandlers(params: Readonly<{
                             if (!material) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
                             const refusal = material.session && await readKeptWorkflowSessionRefusal(material.session, holder);
                             if (refusal) return { ok: false, errorCode: refusal, error: refusal };
+                            const signIns = material.signIns;
                             await retainWorkflowRequesterCredentials({ ...requester, armedWorkflow }, {
                                 templateVersion: material.scope.templateVersion,
-                                readTemplateVersion: async sealedStart => (await open(sealedStart))?.scope.templateVersion,
+                                readSaved: async sealedStart => {
+                                    const saved = await open(sealedStart);
+                                    return saved ? { templateVersion: saved.scope.templateVersion, signIns: saved.signIns } : undefined;
+                                },
+                                ...(signIns?.startContent?.kind === 'keep_saved' ? { preserveContent: async saved =>
+                                    await sealRetainedArmedWorkflowV1({ holder, randomBytes,
+                                        installationXWingPublicKey: (await createXWingDraft11Recipient(installationXWingSeed)).publicKey,
+                                        material: { ...material, signIns: retainSavedWorkflowStartContentV1(signIns, saved?.signIns) } }) } : {}),
                             });
                         } finally { installationXWingSeed.fill(0); }
                     }

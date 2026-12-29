@@ -1324,6 +1324,7 @@ it('hands an encrypted person’s schedule on another person’s computer the Wo
   let computer = { accountId: 'friend', installationId: 'friend-install', installationXWingPublicKey: 'friend-key' };
   const account = { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'work' };
   let credentialRevision: string | null = 'first';
+  let selectedInstructions = 'Prompt at Save';
   let reviewText = 'My first review instructions';
   let unread: 'changes' | 'own' | undefined;
   const { projectRequesterRolesV1 } = await import('../../prompts/roles/requesterRolesV1.js');
@@ -1345,7 +1346,11 @@ it('hands an encrypted person’s schedule on another person’s computer the Wo
     workflowRequesterCustody: { retire: async () => {}, retain: async (_scope, options) => {
       offered.push(options?.readKeptWorkflow !== undefined);
       if (options?.readKeptWorkflow) kept.push(await options.readKeptWorkflow(computer,
-        async () => ({ accounts: [{ account, credentialRevision }] }),
+        async () => ({ accounts: [{ account, credentialRevision }], signIns: {
+          accounts: [], defaultsByAgentTargetKey: {},
+          startContent: { kind: 'workflow', steps: [{ leafPath: ['review'],
+            content: { prompts: { inheritedBlocks: [selectedInstructions], sessionBlocks: [] } } }] },
+        } }),
         // This person has only these two Sessions there.
         async id => id === 'session-one' || id === 'session-two' ? new Uint8Array(32).fill(id.length) : null));
     } },
@@ -1377,8 +1382,10 @@ it('hands an encrypted person’s schedule on another person’s computer the Wo
     accounts: [{ account, credentialRevision: 'first' }] });
   const renew = async () => createHost({ accountId: 'owner' }).update({ automationId: set.automationId, expectedRevision: (await read()).revision, patch: { enabled: true } }, caller);
   credentialRevision = 'second';
+  selectedInstructions = 'Prompt edited in the library';
   await renew();
   expect(kept).toHaveLength(3);
+  expect(kept[2]?.signIns?.startContent).toEqual({ kind: 'keep_saved' });
   expect(await left()).toEqual({ ...saved, accounts: [{ account, credentialRevision: 'second' }] });
   credentialRevision = null;
   await renew();
@@ -1389,9 +1396,13 @@ it('hands an encrypted person’s schedule on another person’s computer the Wo
     await expect(renew(), JSON.stringify(other)).rejects.toMatchObject({ code: 'automation_rearm_required' });
   }
   computer = chosen;
-  f.saveSourceAs({ kind: 'person', accountId: 'teammate' }, 250);
+  f.saveSourceAs(savedBy, 250);
+  await renew();
+  expect(kept[4]?.signIns?.startContent).toEqual({ kind: 'workflow', steps: [{ leafPath: ['review'],
+    content: { prompts: { inheritedBlocks: [selectedInstructions], sessionBlocks: [] } } }] });
+  f.saveSourceAs({ kind: 'person', accountId: 'teammate' }, 275);
   await expect(renew()).rejects.toMatchObject({ code: 'automation_rearm_required' });
-  expect(kept).toHaveLength(4);
+  expect(kept).toHaveLength(5);
   // The person saves it themselves: then it holds that version, and the computer as it is now.
   computer = { ...chosen, installationXWingPublicKey: 'new-key' };
   await host.update({ automationId: set.automationId, expectedRevision: (await read()).revision, patch: { enabled: true } }, caller);

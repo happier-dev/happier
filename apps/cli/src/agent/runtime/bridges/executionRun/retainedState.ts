@@ -130,9 +130,17 @@ export function projectRetainedExecutionRunState(run: ExecutionRunState): Retain
   // are deliberately not restart inputs. Resume re-resolves current material.
   const { runtimeSettings: _settings, requesterWorkAttributionV1: _attribution, projectSetup: _setup,
     executionAuthorization: _authorization, scmComparisonOperations: _comparisonOperations,
-    actionInvocation: _invocation, requesterReviewPorts: _reviewPorts, workflowUsage: _workflowUsage, launch, ...state } = run;
+    actionInvocation: _invocation, requesterReviewPorts: _reviewPorts, workflowUsage: _workflowUsage,
+    broughtStartContent, launch, ...state } = run;
   const { connectedServicesRegistration: _registration, connectedServicesSelectionAgent: _agent, ...selection } = launch ?? {};
-  return RetainedRunStateSchema.parse({ ...state, ...(launch ? { launch: selection } : {}) });
+  // Keep the omission notice for a resume on a host that lacks the opened content.
+  const omissions = new Set(state.startContentOmissions);
+  if (state.retentionPolicy === 'resumable' && broughtStartContent) {
+    if (broughtStartContent.skills?.length) omissions.add('skill');
+    if (broughtStartContent.mcp?.servers.some(({ entry }) => entry !== undefined)) omissions.add('mcp_server');
+  }
+  return RetainedRunStateSchema.parse({ ...state, ...(launch ? { launch: selection } : {}),
+    ...(omissions.size ? { startContentOmissions: [...omissions] } : {}) });
 }
 
 /** Begins the occurrence id of every Run whose host was lost before it could end the Run. */

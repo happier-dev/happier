@@ -24966,6 +24966,7 @@ const ja: WorkflowTriggersCopy = {
         teamComputer: "チームのコンピューター",
         presetComputer: "このプリセットのコンピューター",
         presetComputerDescription: "このプリセットが使うコンピューターが、このワークフローに必要なものを保管します。オフラインの間も実行できます。Happier はそれを読めません。",
+        keptStartContent: "スケジュール実行では、各ステップで選択され、保存時にこのコンピューター向けに暗号化されたスキル、プロンプト、ツールサーバーが使われます。",
         heldByHappier: "Happier が保持",
         heldByHappierDescription: "コンピューターがオフラインの間は Happier が実行します。転送中は TLS で保護されます。Happier は実行に必要な内容を読み取れます。",
         heldByThisHome: "この Home が保持",

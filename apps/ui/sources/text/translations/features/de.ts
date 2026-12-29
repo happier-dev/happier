@@ -24539,6 +24539,7 @@ const de: WorkflowTriggersCopy = {
         teamComputer: "Der Computer deines Teams",
         presetComputer: "Computer dieser Vorlage",
         presetComputerDescription: "Der Computer, den diese Vorlage nutzt, verwahrt, was dieser Workflow braucht, damit er laufen kann, während du offline bist. Happier kann es nicht lesen.",
+        keptStartContent: "Geplante Ausführungen verwenden die Skills, Prompts und Tool-Server, die jeder Schritt auswählt und die beim Speichern für diesen Computer verschlüsselt werden.",
         heldByHappier: "Von Happier verwahrt",
         heldByHappierDescription: "Happier führt es aus, während deine Computer offline sind. Bei der Übertragung durch TLS geschützt. Happier kann lesen, was zur Ausführung nötig ist.",
         heldByThisHome: "Von diesem Home verwahrt",

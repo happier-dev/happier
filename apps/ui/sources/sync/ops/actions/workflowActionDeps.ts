@@ -320,7 +320,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         };
         const [start, settings, census, encryption] = await Promise.all([
             readKeptWorkflow({ accountId: access.custodian.accountId, installationId, installationXWingPublicKey },
-                async (start, renewal) => {
+                async (start, renewal, keepStartContent) => {
                     const { prepareKeptWorkflowPresets } = await import('./prepareKeptWorkflowPresets');
                     const { readWorkflowStartApprovalProfileSnapshot } = await import('./readWorkflowStartApprovalProfiles');
                     const { definition, workflowCopy } = start;
@@ -331,7 +331,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                         : [], account.invocationSignal);
                     const { launchProfiles, launchPresets, startEnvironments } = await prepareKeptWorkflowPresets(account, start, renewal, account.invocationSignal);
                     const kept = await readKeptWorkflowSignInsInContext(account, { ...start, launchProfiles },
-                        { machineId, custodianAccountId: access.custodian.accountId }, account.invocationSignal);
+                        { machineId, custodianAccountId: access.custodian.accountId }, account.invocationSignal, keepStartContent);
                     return { ...kept, launchProfiles, launchPresets, ...approvals, ...(startEnvironments.length ? {
                         signIns: { accounts: [], defaultsByAgentTargetKey: {}, ...kept.signIns, startEnvironments },
                     } : {}) };

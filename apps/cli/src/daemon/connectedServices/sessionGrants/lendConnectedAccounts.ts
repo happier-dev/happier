@@ -1,5 +1,5 @@
 import { readKeptWorkflowStartContentProbesV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
-import { prepareCliKeptWorkflowStartContentOmissions } from '@/session/creation/restrictedSessionStart';
+import { prepareCliKeptWorkflowStartContent } from '@/session/creation/restrictedSessionStart';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ReadKeptWorkflowSignInsV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
@@ -148,15 +148,16 @@ export async function readDueStartSignIns(lender: RunLender,
 /** The same for a start another person's computer keeps, and which version of each that is. */
 export async function readKeptWorkflowSignIns(lender: RunLender,
   start: Parameters<typeof readArmedWorkflowSignInNeedsV1>[0] & Parameters<typeof readKeptWorkflowStartContentProbesV1>[0], machineId: string,
-  home?: Readonly<{ serverId: string; serverIdentityId: string }>): ReturnType<ReadKeptWorkflowSignInsV1> {
+  home?: Readonly<{ serverId: string; serverIdentityId: string }>, keepStartContent = false): ReturnType<ReadKeptWorkflowSignInsV1> {
   const needs = readArmedWorkflowSignInNeedsV1(start);
   const { signIns, accounts } = await readSignIns(lender, needs, { kind: 'machine', machineId });
   const reads = createRequesterAgentReads(lender);
   const own = await prepareKeptOwnAgentsV1(needs.startAgentTargets.values(), reads);
   if (!own.ok) throw createActionExecuteFailureError(own);
-  const startContentOmissions = home && await prepareCliKeptWorkflowStartContentOmissions({ ...lender, ...home, machineId }, reads.readOperation,
-    readKeptWorkflowStartContentProbesV1(start, needs.startAgentTargets.values()));
-  const birthSignIns = startContentOmissions ? { defaultsByAgentTargetKey: {}, accounts: [], ...signIns, startContentOmissions } : signIns;
+  const startContent = home && await prepareCliKeptWorkflowStartContent({ ...lender, ...home, machineId }, reads,
+    readKeptWorkflowStartContentProbesV1(start, needs.startAgentTargets.values()), keepStartContent);
+  const birthSignIns = startContent && (startContent.startContent || startContent.startContentOmissions)
+    ? { defaultsByAgentTargetKey: {}, accounts: [], ...signIns, ...startContent } : signIns;
   return { signIns: withRunOwnAgentsV1(birthSignIns, own.ownAgents), accounts, ownAgents: own.versions };
 }
 

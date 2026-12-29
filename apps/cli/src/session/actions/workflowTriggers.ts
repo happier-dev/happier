@@ -122,9 +122,9 @@ function createCliTriggerRequesterCustody(params: Readonly<{
             }) ? Uint8Array.from(session.ctx.encryptionKey) : null;
         };
         const [start, census, { settings }, encryption] = await Promise.all([
-          readKeptWorkflow({ accountId: custodian.accountId, installationId, installationXWingPublicKey }, start => readKeptWorkflowSignIns({
+          readKeptWorkflow({ accountId: custodian.accountId, installationId, installationXWingPublicKey }, (start, _renewal, keepStartContent) => readKeptWorkflowSignIns({
             credentials, serverHttpBaseUrl: serverUrl, accountMode: 'e2ee', custodianAccountId: custodian.accountId, signal, isCurrent: async () => await options.isCredentialCurrent?.() ?? true }, start, machineId,
-            { serverId: options.serverId, serverIdentityId: serverId }), readSessionKey),
+            { serverId: options.serverId, serverIdentityId: serverId }, keepStartContent), readSessionKey),
           options.readRunKeyCensus?.(signal),
           readAccountSettings(credentials, signal),
           createCliAutomationEncryptionResolver({ credentials, serverHttpBaseUrl: serverUrl, signal })(),

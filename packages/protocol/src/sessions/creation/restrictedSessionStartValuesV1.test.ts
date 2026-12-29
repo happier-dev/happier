@@ -14,7 +14,7 @@ import type { ScmGitIdentity } from '../../scm/gitIdentity.js';
 import type { RestrictedStartProjectFolderV1, RestrictedStartProjectPromptsV1 } from './restrictedStartPromptsV1.js';
 import { resolvePromptStackSystemAppendBlocksV1 } from '../../prompts/library/resolvePromptStackSystemAppendBlocksV1.js';
 import { createProviderErrorV1 } from '../../providers/errors.js';
-import { prepareRestrictedSessionStartV1, prepareRestrictedStartContentOmissionsV1, ReadableRestrictedSessionStartValuesV1Schema, readStartSkillArtifactV1, RestrictedSessionStartValuesV1Schema } from './restrictedSessionStartValuesV1.js';
+import { prepareRestrictedSessionStartV1, prepareRestrictedStartContentOmissionsV1, prepareRestrictedWorkflowStartContentV1, ReadableRestrictedSessionStartValuesV1Schema, readStartSkillArtifactV1, RestrictedSessionStartValuesV1Schema } from './restrictedSessionStartValuesV1.js';
 
 it('accepts private creation setup only in the sealed start', () => {
   const creationSetup = {
@@ -130,6 +130,29 @@ describe('the tool servers of a start on another person\'s Machine', () => {
     expect(await start()).toEqual(names('everywhere', 'their-computer'));
     expect(await start({ capabilitySelection: { mcp: { managedServersEnabled: true, forceIncludeServerIds: ['off'], forceExcludeServerIds: ['everywhere'] } } }))
       .toEqual(names('their-computer', 'off'));
+  });
+
+  it('shares Account reads across workflow leaves and still excludes tools by leaf', async () => {
+    const readCatalog = vi.fn(async () => McpServersSettingsV1Schema.parse({
+      servers: [{ id: 'tool', name: 'tool', transport: 'stdio', stdio: { command: 'tool', args: [] },
+        env: { TOKEN: { t: 'savedSecret', secretId: shared } }, createdAt: 1, updatedAt: 1 }],
+      bindings: [rule('tool', { t: 'allMachines' })],
+    }));
+    const { reads, result } = prepare({});
+    await result;
+    for (const read of Object.values(reads)) read.mockClear();
+    const target = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
+    const steps = Array.from({ length: 10 }, (_, index) => ({ agentTarget: target, cwd: folder.path, leafPath: [`step-${index}`],
+      ...(index === 9 ? { capabilitySelection: { mcp: { forceIncludeServerIds: [], forceExcludeServerIds: ['tool'] } } } : {}) }));
+    const prepared = await prepareRestrictedWorkflowStartContentV1(steps, 'machine-1', {
+      ...reads, readProjectKey: async () => null,
+      toolServers: () => ({ machineId: 'machine-1', agentId: 'claude', agentAcceptsUserMcp: true, canStart: true, readCatalog }),
+    });
+    expect(prepared.startContent).toMatchObject({ kind: 'workflow', steps: steps.slice(0, 9).map(({ leafPath }) => ({
+      leafPath, content: { mcp: { servers: [{ id: 'tool' }] }, toolKeys: { HAPPIER_SESSION_TOOL_KEY_1: `value-of-${shared}` } },
+    })) });
+    for (const read of [readCatalog, reads.readSkillRules, reads.readAccountPrompts, reads.readProjectPrompts,
+      reads.readSavedSecretRevisions, reads.readSavedSecretValues]) expect(read).toHaveBeenCalledTimes(1);
   });
 
   it('distinguishes unreadable tool servers from empty or disabled selection', async () => {

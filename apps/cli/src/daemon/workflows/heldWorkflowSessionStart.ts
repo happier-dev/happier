@@ -13,6 +13,7 @@ import { areSessionMcpSelectionsEquivalent } from '@happier-dev/protocol/mcp/ser
 import { selectPromptStackSystemAppendEntriesV1 } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { readLaunchValuesPresetIdV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
+import { listStartToolKeysV1 } from '@happier-dev/protocol/sessions/creation/restrictedStartToolServersV1';
 import { selectStartSkills } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { readWorkflowRunLaunchProfileV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -21,7 +22,7 @@ import { admitSessionSpawnNewActionInputV2, projectSessionSpawnNewActionInputV2,
 import { deriveWorkflowSessionCreationTag, SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { createSessionOwnerMetadataV1, type SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { AccountRecipientKeyUnavailableError, requireAccountSealCurrentnessProofV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { describeWorkflowStepProviderRefusalV1, describeWorkflowStepSignInRefusalV1, replaceWorkflowRunPoolsV1, selectRunOwnAgentV1, selectRunStartEnvironmentV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { readWorkflowStepStartContentV1, describeWorkflowStepProviderRefusalV1, describeWorkflowStepSignInRefusalV1, replaceWorkflowRunPoolsV1, selectRunOwnAgentV1, selectRunStartEnvironmentV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { sealWorkflowStepSessionBirthV1 } from '@happier-dev/protocol/workflows/workflowStepSessionV1';
 
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
@@ -114,7 +115,7 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
   installation: Readonly<{ installationId: string; publicKey: string; privateKey: ExternalActionMachineRequestSigningKey }>;
   isCurrent: () => Promise<boolean>;
   /** Whether the definition this computer opened for the Run has the step with this name. */
-  isAcceptedStep: (creationKey: string) => boolean;
+  isAcceptedStep: (creationKey: string) => ReturnType<NonNullable<Parameters<WorkflowSessionStartup>[0]['isAcceptedStep']>> | boolean;
   signal?: AbortSignal;
 }>): Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; admission: StepAdmission }>> {
   const { credentials, runId, creationKey, machineId, installation, serverIdentityId, serverHttpBaseUrl, signal } = input;
@@ -149,10 +150,6 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
   // Nor can it read their Providers: the one the step's model names comes with the start, and its keys apart from it.
   const named = selectHeldWorkflowStepProvider(credentials, sessionInput.modelSelection, machineId);
   if (named && !named.ok) throw new WorkflowSessionCompositionError(named.code, describeWorkflowStepProviderRefusalV1(named));
-  const startKeys = { ...carried?.values, ...ownAgent?.secretEnvironment, ...named?.keys };
-  const startKeyNames = Object.keys(startKeys);
-  const selected = [...lent.selected, ...(startKeyNames.length > 0 ? [{ credential: { kind: 'startEnvironment' as const },
-    open: async () => ({ kind: 'startEnvironment' as const, values: startKeys }) }] : [])];
   const checkCurrent = async () => {
     signal?.throwIfAborted();
     if (!await input.isCurrent()) throw new WorkflowSessionCompositionError('credential_scope_denied');
@@ -190,6 +187,7 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
     if (!minted.ok) throw new WorkflowSessionCompositionError(minted.code, minted.code, undefined, undefined, undefined, minted.failureCause);
     const { installationRecipient, ...signed } = minted.authorization;
     const { binding } = signed;
+    const acceptedStep = input.isAcceptedStep(creationKey);
     if (!installationRecipient || binding.accountId !== accountId || binding.serverIdentityId !== serverIdentityId
       || binding.machineId !== machineId || binding.installationId !== installation.installationId || binding.requestId !== creationKey
       // The Session's key and its accounts are sealed to this computer itself, never to a key the Home names for it.
@@ -197,7 +195,7 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
       || binding.restrictedSessionSpawnCodec !== true || binding.restrictedTarget !== true
       || binding.enrolledWorkflowRunStep?.runId !== (ownScope ? runId : undefined)
       // The Home's signature doesn't make a step: the opened definition must have the one it signed.
-      || !input.isAcceptedStep(binding.requestId)
+      || !acceptedStep
       || !await verifyRestrictedSpawnSessionRecipientV1({ binding, installation: installationRecipient, managedId })) {
       throw new WorkflowSessionCompositionError('credential_scope_denied');
     }
@@ -209,6 +207,20 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
       ...sessionInput, directory, accountSettings: heldWorkflowRun.birth.launchFacts,
     }) });
     if (!owner.ok) throw new WorkflowSessionCompositionError('target_unavailable');
+    const brought = readWorkflowStepStartContentV1(signIns, typeof acceptedStep === 'object' ? acceptedStep : undefined);
+    const tools = brought?.mcp && listStartToolKeysV1(brought.mcp);
+    const toolKeys = tools && Object.fromEntries(tools.flatMap(({ name }) => {
+      const value = brought?.toolKeys?.[name];
+      return value === undefined ? [] : [[name, value]];
+    }));
+    const startKeys = { ...carried?.values, ...ownAgent?.secretEnvironment, ...named?.keys, ...toolKeys };
+    const startKeyNames = Object.keys(startKeys);
+    const startSkills = brought?.startSkills;
+    const selected = [...lent.selected,
+      ...(startKeyNames.length > 0 ? [{ credential: { kind: 'startEnvironment' as const },
+        open: async () => ({ kind: 'startEnvironment' as const, values: startKeys }) }] : []),
+      ...(startSkills?.length ? [{ credential: { kind: 'startSkills' as const },
+        open: async () => ({ kind: 'startSkills' as const, skills: startSkills }) }] : [])];
     // The step's Session acts at the Home with the sign-in this Run already holds, never with this computer's own.
     const birth = { ...sealWorkflowStepSessionBirthV1({ runDataKey, sessionId, ownerMetadata: owner.ownerMetadata,
       recipient, kem: await loadXWingDraft11(), randomBytes }),
@@ -238,9 +250,12 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
         ...(launchProfile ? { launchProfile } : {}),
         ...(named ? { provider: named.provider } : {}),
         ...(startKeyNames.length > 0 ? { secretEnvironmentNames: startKeyNames } : {}),
-        ...(omissions?.includes('skill') || hasChosenSkills ? { skillsIncomplete: true } : {}),
-        ...(omissions?.includes('prompt_library') || hasChosenPrompts ? { prompts: { inheritedBlocks: [], sessionBlocks: [], incomplete: true } } : {}),
-        ...(omissions?.includes('mcp_server') || toolListUnreadable ? { mcp: { servers: [], unreadable: true } } : {}),
+        ...(brought?.skills ? { skills: brought.skills } : {}),
+        ...(brought?.skillsIncomplete || (!brought && (omissions?.includes('skill') || hasChosenSkills)) ? { skillsIncomplete: true } : {}),
+        ...(brought?.prompts ? { prompts: brought.prompts }
+          : !brought && (omissions?.includes('prompt_library') || hasChosenPrompts) ? { prompts: { inheritedBlocks: [], sessionBlocks: [], incomplete: true } } : {}),
+        ...(brought?.mcp ? { mcp: brought.mcp }
+          : !brought && (omissions?.includes('mcp_server') || toolListUnreadable) ? { mcp: { servers: [], unreadable: true } } : {}),
       },
       workflowStep: { runId, workDepth: input.workDepth, recipientFingerprint: recipient.bindingFingerprint,
       ...(startContentItems.length ? { startContentNotice: { v: 1, items: startContentItems } } : {}),

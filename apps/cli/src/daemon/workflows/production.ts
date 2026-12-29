@@ -169,7 +169,7 @@ import {
   workflowConversationUnavailable,
   type WorkflowSessionConversation,
 } from './sessionStepExecutor';
-import { isAcceptedWorkflowStep, isSessionNamedByHeldWorkflowStart } from './heldWorkflowStepSession';
+import { isAcceptedWorkflowStep, isSessionNamedByHeldWorkflowStart, readAcceptedWorkflowStep } from './heldWorkflowStepSession';
 import { createWorkflowRunSessionStartupScope } from './workflowSessionStartup';
 import {
   createWorkflowDetachedExecutionRunStepExecutor,
@@ -3672,7 +3672,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     const { materializedLeaves } = accepted;
     const { sessionStartup: startSession } = params.execution;
     const isAcceptedStep = (creationKey: string) =>
-      isAcceptedWorkflowStep({ runId: claim.runId, creationKey, materializedLeaves, readRecordedStep: durableStore.readCommittedBindingRow });
+      readAcceptedWorkflowStep({ runId: claim.runId, creationKey, materializedLeaves, readRecordedStep: durableStore.readCommittedBindingRow });
     const sessionStartup: typeof startSession = startSession && (request => startSession({ ...request, isAcceptedStep }));
     const freshConversation = createProductionFreshWorkflowSessionConversation({
       credentials: params.execution.credentials,

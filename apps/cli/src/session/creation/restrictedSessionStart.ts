@@ -3,7 +3,7 @@ import { resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agen
 import { agentReceivesUserMcpServersV1 } from '@happier-dev/protocol/plugins/contributions/v2';
 import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { ScmGitIdentitySchema } from '@happier-dev/protocol/scm/gitIdentity';
-import { prepareRestrictedRunStartContentOmissionsV1, prepareRestrictedStartContentOmissionsV1, prepareRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { prepareRestrictedRunStartContentV1, prepareRestrictedWorkflowStartContentV1, prepareRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -82,18 +82,9 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
         token: credentials.token, accounts: [account], ...(signal ? { signal } : {}) }));
       return accounts[0] && (accounts[0].kind ?? null);
     },
-    readSavedSecretRevisions: async resourceIds => {
-      const { readExactSavedSecretResourceRevisionsForOperation } = await import('@/settings/secrets/savedSecretCatalogRead');
-      return await readExactSavedSecretResourceRevisionsForOperation({ credentials, serverHttpBaseUrl,
-        resourceIds, signal, isCurrent: input.isCurrent });
-    },
+
+    readSavedSecretRevisions: createCliStartSecretRevisionReader(input),
     readSavedSecretValues,
-    readSkillArtifact: async (skillId, own) => {
-      const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
-      return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createCredentialedAccountArtifactStore(credentials).read(skillId, {
-        signal, ...(own ? { ownLibraryItemIds: new Set([skillId]) } : {}),
-      }));
-    },
     ...capabilities,
     readGitIdentity: async () => (await readOperation()).readSnapshot()?.settings.scmGitIdentity ?? null,
     readStartProject: async directory => {
@@ -148,6 +139,12 @@ function createCliStartCapabilityReads(input: StartCapabilityContext, readOperat
           return catalog.status === 'ready' ? { ...catalog.catalog, strictMode: false } : null;
         } };
     },
+    readSkillArtifact: async (skillId, own) => {
+      const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
+      return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createCredentialedAccountArtifactStore(credentials).read(skillId, {
+        signal, ...(own ? { ownLibraryItemIds: new Set([skillId]) } : {}),
+      }));
+    },
     readSkillRules: async () => {
       const operationContext = await readOperation();
       const snapshot = operationContext.readSnapshot();
@@ -189,12 +186,23 @@ function createCliStartCapabilityReads(input: StartCapabilityContext, readOperat
       return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () =>
         resolveCliPromptStackSystemAppendBlocks({ ...layers, serverId: input.serverIdentityId, credentials, operationContext, signal }));
     },
-  } satisfies Omit<Parameters<typeof prepareRestrictedRunStartContentOmissionsV1>[2], 'toolServers' | 'readGitIdentity'>
+  } satisfies Omit<Parameters<typeof prepareRestrictedRunStartContentV1>[2], 'toolServers' | 'readGitIdentity'
+    | 'readSavedSecretValues' | 'readSavedSecretRevisions'>
     & Readonly<{ toolServers(agentTarget: Parameters<typeof prepareRestrictedSessionStartV1>[0]['spawnInput']['agentTarget'],
       serverId: string, canStart: boolean): NonNullable<Parameters<typeof prepareRestrictedSessionStartV1>[0]['toolServers']> }>;
 }
 
-function createCliStartOmissionPorts(input: StartCapabilityContext, readOperation: ReturnType<typeof createRequesterAgentReads>['readOperation']) {
+function createCliStartSecretRevisionReader(input: StartCapabilityContext & Readonly<{ isCurrent(): Promise<boolean> }>) {
+  const { credentials, serverHttpBaseUrl, signal } = input;
+  return async (resourceIds: readonly string[]) => {
+    const { readExactSavedSecretResourceRevisionsForOperation } = await import('@/settings/secrets/savedSecretCatalogRead');
+    return await readExactSavedSecretResourceRevisionsForOperation({ credentials, serverHttpBaseUrl,
+      resourceIds, signal, isCurrent: input.isCurrent });
+  };
+}
+
+function createCliStartOmissionPorts(input: StartCapabilityContext,
+  readOperation: ReturnType<typeof createRequesterAgentReads>['readOperation'], canStart = false) {
   const capabilities = createCliStartCapabilityReads(input, readOperation);
   return {
     ...capabilities,
@@ -204,22 +212,29 @@ function createCliStartOmissionPorts(input: StartCapabilityContext, readOperatio
       const identity = snapshot.rawSettings?.scmGitIdentity;
       return identity == null ? null : ScmGitIdentitySchema.parse(identity);
     },
-    toolServers: (agentTarget: Parameters<typeof capabilities.toolServers>[0]) => capabilities.toolServers(agentTarget, input.serverIdentityId, false),
+    toolServers: (agentTarget: Parameters<typeof capabilities.toolServers>[0]) => capabilities.toolServers(agentTarget, input.serverIdentityId, canStart),
   };
 }
 
-export function prepareCliRestrictedRunStartContentOmissions(input: StartCapabilityContext & Readonly<{ machineId: string }>,
-  readOperation: ReturnType<typeof createRequesterAgentReads>['readOperation'], runInput: unknown) {
-  return prepareRestrictedRunStartContentOmissionsV1(runInput, input.machineId, createCliStartOmissionPorts(input, readOperation));
+export function prepareCliRestrictedRunStartContent(input: StartCapabilityContext & Readonly<{ machineId: string; isCurrent(): Promise<boolean> }>,
+  requester: Pick<ReturnType<typeof createRequesterAgentReads>, 'readOperation' | 'readSavedSecretValues'>, runInput: unknown) {
+  return prepareRestrictedRunStartContentV1(runInput, input.machineId, {
+    ...createCliStartOmissionPorts(input, requester.readOperation, true),
+    readSavedSecretRevisions: createCliStartSecretRevisionReader(input),
+    readSavedSecretValues: requester.readSavedSecretValues,
+  });
 }
 
-export function prepareCliKeptWorkflowStartContentOmissions(input: StartCapabilityContext & Readonly<{ machineId: string; serverId: string }>,
-  readOperation: ReturnType<typeof createRequesterAgentReads>['readOperation'], starts: Parameters<typeof prepareRestrictedStartContentOmissionsV1>[0]) {
-  return prepareRestrictedStartContentOmissionsV1(starts, input.machineId, {
-    ...createCliStartOmissionPorts(input, readOperation),
+export function prepareCliKeptWorkflowStartContent(input: StartCapabilityContext & Readonly<{ machineId: string; serverId: string; isCurrent(): Promise<boolean> }>,
+  requester: Pick<ReturnType<typeof createRequesterAgentReads>, 'readOperation' | 'readSavedSecretValues'>,
+  starts: Parameters<typeof prepareRestrictedWorkflowStartContentV1>[0], keepStartContent: boolean) {
+  return prepareRestrictedWorkflowStartContentV1(starts, input.machineId, {
+    ...createCliStartOmissionPorts(input, requester.readOperation, true),
     readProjectContent: async directory => {
       const { readStartProjectContentOnDevice } = await import('@/workspaces/activation/projectRequestDevice');
       return await readStartProjectContentOnDevice(input, directory);
     },
-  });
+    readSavedSecretRevisions: createCliStartSecretRevisionReader(input),
+    readSavedSecretValues: requester.readSavedSecretValues,
+  }, keepStartContent);
 }

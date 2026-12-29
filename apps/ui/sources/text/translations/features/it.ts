@@ -25030,6 +25030,7 @@ const it: WorkflowTriggersCopy = {
         teamComputer: "Il computer del tuo team",
         presetComputer: "Il computer di questo preset",
         presetComputerDescription: "Il computer usato da questo preset conserva ciò che serve a questo workflow, così può essere eseguito mentre sei offline. Happier non può leggerlo.",
+        keptStartContent: "Le esecuzioni pianificate usano le abilità, le istruzioni e i server di strumenti selezionati da ogni passaggio e cifrati per questo computer quando salvi.",
         heldByHappier: "Custodito da Happier",
         heldByHappierDescription: "Happier lo esegue mentre i tuoi computer sono offline. Protetto da TLS in transito. Happier può leggere ciò che serve per eseguirlo.",
         heldByThisHome: "Custodito da questo Home",

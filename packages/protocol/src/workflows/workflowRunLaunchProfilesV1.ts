@@ -149,16 +149,17 @@ export function readWorkflowDefinitionApprovalProfileIdsV1(
 
 /** The runnable operands whose choices are already known on the sending device. */
 function visitWorkflowDefinitionStartChoicesV1({ root, inputs, read }: WorkflowDefinitionChoices,
-  consume: (definition: WorkflowDefinitionV1, choice: WorkflowStartChoice) => void): void {
-  const visit = (definition: WorkflowDefinitionV1, supplied: Readonly<Record<string, JsonValue>>, parents: ReadonlySet<WorkflowDefinitionV1>) => {
+  consume: (definition: WorkflowDefinitionV1, choice: WorkflowStartChoice, leafPath: readonly string[]) => void): void {
+  const visit = (definition: WorkflowDefinitionV1, supplied: Readonly<Record<string, JsonValue>>, parents: ReadonlySet<WorkflowDefinitionV1>, parentPath: readonly string[]) => {
     const inputs = { ...Object.fromEntries(definition.inputs.flatMap(field => field.default === undefined ? [] : [[field.name, field.default]])), ...supplied };
     const existing = new Set<string>();
     for (const leaf of collectWorkflowLeavesV1(definition)) {
+      const leafPath = [...parentPath, leaf.id];
       if (leaf.kind === 'workflow') {
         const child = read(leaf.workflowRef);
         if (child && child !== definition && !parents.has(child)) {
           for (const values of bindWorkflowLeafInputsV1(definition, leaf, { inputs }, 'definition')) {
-            visit(child, values, new Set([...parents, definition]));
+            visit(child, values, new Set([...parents, definition]), leafPath);
           }
         }
         continue;
@@ -169,7 +170,7 @@ function visitWorkflowDefinitionStartChoicesV1({ root, inputs, read }: WorkflowD
       if (leaf.kind === 'action' && isAgentStartActionV1(leaf.actionId)) {
         const actionId = leaf.actionId;
         for (const input of bindWorkflowLeafInputsV1(definition, leaf, { inputs }, 'definition')) {
-          consume(definition, { kind: 'action', actionId, input, selection });
+          consume(definition, { kind: 'action', actionId, input, selection }, leafPath);
         }
         continue;
       }
@@ -183,7 +184,7 @@ function visitWorkflowDefinitionStartChoicesV1({ root, inputs, read }: WorkflowD
         if (Array.isArray(values)) for (const value of values) {
           const selected = normalizeAuthoredExecutableParticipantSelectionV1(value === undefined
             ? undefined : readWorkflowValuePathV1(value, participant.path ?? []));
-          if (selected) consume(definition, { kind: 'participant', participant: selected });
+          if (selected) consume(definition, { kind: 'participant', participant: selected }, leafPath);
           if (selected?.kind === 'session') existing.add(leaf.id);
         }
         continue;
@@ -197,10 +198,10 @@ function visitWorkflowDefinitionStartChoicesV1({ root, inputs, read }: WorkflowD
       if (engine && 'kind' in engine && engine.kind === 'item') {
         for (const { value } of bindWorkflowLeafInputsV1(definition, { id: leaf.id, input: { value: { kind: 'item', field: 'value' } } },
           { inputs }, 'definition')) {
-          consume(definition, { kind: 'step', selection: { ...selection, itemValue: value } });
+          consume(definition, { kind: 'step', selection: { ...selection, itemValue: value } }, leafPath);
         }
       } else {
-        consume(definition, { kind: 'step', selection });
+        consume(definition, { kind: 'step', selection }, leafPath);
       }
     }
   };
@@ -208,7 +209,7 @@ function visitWorkflowDefinitionStartChoicesV1({ root, inputs, read }: WorkflowD
     const parsed = StrictJsonValueSchema.safeParse(value);
     return parsed.success ? [[name, parsed.data]] : [];
   }));
-  visit(root, supplied, new Set());
+  visit(root, supplied, new Set(), []);
 }
 
 /** The selections of new Sessions and detached Runs, drawn from the operands that start them. */
@@ -417,20 +418,24 @@ export function readWorkflowStartContentProbesV1(input: Parameters<typeof readWo
   cwd?: string | undefined;
   agentTargets: Iterable<AgentExecutionTargetV1>;
   readChild?: WorkflowDefinitionChoices['read'];
-}>): readonly StartContentProbe[] {
-  const starts: StartContentProbe[] = [];
+}>): readonly (StartContentProbe & Readonly<{ leafPath?: readonly string[] }>)[] {
+  const starts: (StartContentProbe & Readonly<{ leafPath?: readonly string[] }>)[] = [];
   const root = readWorkflowRunDefinitionChoicesV1(input);
   const fallbackTargets = [...input.agentTargets];
-  const add = (probe: StartContentProbe) => {
-    if (probe.agentTarget || fallbackTargets.length === 0) starts.push(probe);
-    else for (const agentTarget of fallbackTargets) starts.push({ ...probe, agentTarget });
+  const add = (probe: StartContentProbe, leafPath?: readonly string[]) => {
+    if (probe.agentTarget || fallbackTargets.length === 0) starts.push({ ...probe, ...(leafPath ? { leafPath } : {}) });
+    else {
+      if (leafPath) starts.push({ ...probe, leafPath });
+      for (const agentTarget of fallbackTargets) starts.push({ ...probe, agentTarget });
+    }
   };
-  if (root) visitWorkflowDefinitionStartChoicesV1({ ...root, read: input.readChild ?? root.read }, (definition, choice) => {
+  if (root) visitWorkflowDefinitionStartChoicesV1({ ...root, read: input.readChild ?? root.read }, (definition, choice, leafPath) => {
+    const addLeaf = (probe: StartContentProbe) => add(probe, leafPath);
     if (choice.kind === 'participant') {
       const participant = choice.participant;
       if (participant.kind === 'session') return;
       const directory = participant.kind === 'model' ? participant.launch.directory : participant.placement?.directory;
-      add({ agentTarget: participant.kind === 'model' ? participant.launch.agentTarget : undefined,
+      addLeaf({ agentTarget: participant.kind === 'model' ? participant.launch.agentTarget : undefined,
         cwd: directory?.kind === 'path' ? directory.path : input.cwd, session: true });
       return;
     }
@@ -439,7 +444,7 @@ export function readWorkflowStartContentProbesV1(input: Parameters<typeof readWo
       if (choice.kind === 'step') {
         const engine = resolveWorkflowEngineSelectionV1(choice.selection);
         const role = engine && 'role' in engine ? definition.roles?.find(role => role.roleId === engine.role) : undefined;
-        add({ agentTarget: selection.agentTarget ?? undefined, cwd: input.cwd, capabilitySelection: selection.capabilitySelection ?? undefined,
+        addLeaf({ agentTarget: selection.agentTarget ?? undefined, cwd: input.cwd, capabilitySelection: selection.capabilitySelection ?? undefined,
           ...(role?.runsAs?.kind === 'background_run' ? {} : { session: true }) });
         return;
       }
@@ -447,20 +452,20 @@ export function readWorkflowStartContentProbesV1(input: Parameters<typeof readWo
       const shape = SessionSpawnNewMachineActionInputV2Schema.shape;
       if (isSessionSpawnNewActionIdV1(choice.actionId)) {
         const directory = shape.directory.safeParse(fields.directory).data;
-        add({ agentTarget: shape.agentTarget.safeParse(fields.agentTarget).data, cwd: directory?.kind === 'path' ? directory.path : input.cwd,
+        addLeaf({ agentTarget: shape.agentTarget.safeParse(fields.agentTarget).data, cwd: directory?.kind === 'path' ? directory.path : input.cwd,
           capabilitySelection: shape.capabilitySelection.safeParse(fields.capabilitySelection).data,
           promptStack: shape.promptStack.safeParse(fields.promptStack).data, session: true });
       } else if (isExecutionRunStartActionIdV1(choice.actionId)) {
         const review = readRecord(fields.intentInput);
-        add({ agentTarget: readBackgroundRunAgentTargetV1(fields)?.target ?? undefined,
+        addLeaf({ agentTarget: readBackgroundRunAgentTargetV1(fields)?.target ?? undefined,
           cwd: typeof fields.cwd === 'string' ? fields.cwd : typeof review.cwd === 'string' ? review.cwd : input.cwd,
           capabilitySelection: shape.capabilitySelection.safeParse(fields.capabilitySelection).data });
       } else {
-        add({ cwd: input.cwd });
+        addLeaf({ cwd: input.cwd });
       }
     } catch (error) {
       if (!(error instanceof WorkflowStepSelectionErrorV1)) throw error;
-      add({ cwd: input.cwd });
+      addLeaf({ cwd: input.cwd });
     }
   });
   if (!root) add({ cwd: input.cwd });

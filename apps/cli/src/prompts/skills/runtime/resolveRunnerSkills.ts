@@ -123,7 +123,7 @@ type RunnerSkillsPreparationInput =
 export async function resolveRunnerSkills(input: RunnerSkillsPreparationInput, transports: RunnerSkillsTransports = {}): Promise<RunnerSkillsResult> {
   const { run } = input;
   if (run?.kind === 'withheld') return { plan: { plan: 'none', items: [], nativeDisables: [], diagnostics: [] }, indexItems: [] };
-  if (run?.kind === 'sealed' && run.startSkills && !input.projectContext?.projectRef) return resolveStartSkills(input, run.startSkills, transports);
+  if (run?.kind === 'sealed' && run.startSkills && (skillOwnerKind(input.ownerKey) === 'detached_run' || !input.projectContext?.projectRef)) return resolveStartSkills(input, run.startSkills, transports);
   const ownerKind = skillOwnerKind(input.ownerKey);
   if (run?.kind === 'sealed' || (!run && ownerKind !== 'session')) {
     const selected = input.capabilitySelection?.skills;
@@ -261,7 +261,7 @@ async function resolveStartSkills(input: RunnerSkillsPreparationInput, startSkil
   const current = async () => { if (input.isCurrent && !await input.isCurrent()) throw new Error('scope-retired'); };
   try {
     const result = await deliverSelectedSkills({ input, selected, selection, agentSkills, artifacts: createStartSkillSource(startSkills), lifecycle, current,
-      detached: false }, transports);
+      detached: skillOwnerKind(input.ownerKey) === 'detached_run' }, transports);
     return startSkills.incomplete ? { ...result, incomplete: true } : result;
   } catch (error) {
     return { plan: emptyPlan, indexItems: [], unavailable: true,

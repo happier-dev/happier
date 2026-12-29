@@ -61,6 +61,9 @@ import { createDeferred } from '@/testkit/async/deferred';
 import { captureRequesterCurrentnessRefusal } from './requesterCurrentness';
 import { readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import { createRetainedArmedWorkflowFixture } from '@/daemon/workflows/retainedArmedWorkflow.testkit';
+import { openRetainedArmedWorkflowV1, sealRetainedArmedWorkflowV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import type { WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { artifactKindListResponse } from '@/testkit/http/artifactHome';
 import { createAccountEncryptionCurrentnessRequestFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -362,16 +365,49 @@ it('retains and retires sealed Workflow trigger custody for Machine Use without 
   const installation = { installationId: 'installation', publicKey: Buffer.from(host.keyPair.publicKey).toString('base64url') };
   await writeFile(configuration.installationIdentityFile, JSON.stringify({ ...installation, version: 1, createdAt: 1,
     privateKey: Buffer.from(host.keyPair.secretKey).toString('base64url') }), { mode: 0o600 });
-  const { armedWorkflow } = await createRetainedArmedWorkflowFixture({ homeId: 'srv_workflow_home', accountId: 'bob',
-    automationId: 'automation', triggerId: 'nightly', machineId: 'machine', installationId: 'installation' },
-  await readOrCreateInstallationXWingSeed(installation));
-  const sealed = sealSessionRequesterBootstrapRpcRequestV1({ request: { ...nightly, armedWorkflow,
-    input: { ...nightly.input, scopeId: 'nightly', automationId: 'automation' } },
-  installationId: 'installation', ...installationRecipientFixture(host.keyPair), randomBytes: tweetnacl.randomBytes });
-  expect(await rpc.invokeLocal(method, sealed, options)).toEqual({ ok: true });
-  const withWorkflow = await acquireWorkflowRequesterCredentials({ ...binding, scopeId: 'nightly' });
-  expect(withWorkflow).toMatchObject({ armedWorkflow: { triggerId: 'nightly', sealedStart: armedWorkflow } });
-  await withWorkflow?.release();
+  const holder = { homeId: 'srv_workflow_home', accountId: 'bob',
+    automationId: 'automation', triggerId: 'nightly', machineId: 'machine', installationId: 'installation' };
+  const installationXWingSeed = await readOrCreateInstallationXWingSeed(installation);
+  const signIns = (prompt: string, leaf = 'step'): WorkflowRunSignInsV1 => ({
+    accounts: [], defaultsByAgentTargetKey: {}, startContent: { kind: 'workflow', steps: [{
+      leafPath: [leaf], content: { prompts: { inheritedBlocks: [prompt], sessionBlocks: [] } },
+    }] },
+  });
+  const initial = signIns('saved requester prompt');
+  const { armedWorkflow, material } = await createRetainedArmedWorkflowFixture(holder, installationXWingSeed, initial);
+  const send = async (sealedStart?: string) => await rpc.invokeLocal(method, sealSessionRequesterBootstrapRpcRequestV1({
+    request: { ...nightly, input: { ...nightly.input, scopeId: holder.triggerId, automationId: holder.automationId },
+      ...(sealedStart ? { armedWorkflow: sealedStart } : {}) },
+    installationId: holder.installationId, ...installationRecipientFixture(host.keyPair), randomBytes: tweetnacl.randomBytes,
+  }), options);
+  const read = async () => {
+    const custody = await acquireWorkflowRequesterCredentials({ ...binding, scopeId: holder.triggerId });
+    try {
+      return custody?.armedWorkflow && await openRetainedArmedWorkflowV1({
+        sealedStart: custody.armedWorkflow.sealedStart, holder, installationXWingSeed,
+      });
+    } finally { await custody?.release(); }
+  };
+  const sealRenewal = async (replacement: WorkflowRunSignInsV1, version: number, leaf?: string) => {
+    const definition = material.definition.inlineDefinition;
+    if (!definition) throw new Error('Expected the authored inline Workflow');
+    return await sealRetainedArmedWorkflowV1({ holder, randomBytes: tweetnacl.randomBytes,
+      installationXWingPublicKey: (await createXWingDraft11Recipient(installationXWingSeed)).publicKey,
+      material: { ...material, scope: { ...material.scope, templateVersion: version }, signIns: replacement,
+        ...(leaf ? { definition: { ...material.definition, inlineDefinition: {
+          ...definition, blocks: definition.blocks.map(block => ({ ...block, id: leaf })),
+        } } } : {}) },
+    });
+  };
+  const renewal: WorkflowRunSignInsV1 = { accounts: [], defaultsByAgentTargetKey: {},
+    startContent: { kind: 'keep_saved' }, startContentOmissions: ['prompt_library'] };
+  expect(await send(armedWorkflow)).toEqual({ ok: true });
+  expect((await read())?.signIns).toEqual(initial);
+  expect(await send(await sealRenewal(renewal, 3))).toEqual({ ok: true });
+  expect((await read())?.signIns).toEqual(initial);
+  const edited = signIns('edited requester prompt', 'renamed-step');
+  expect(await send(await sealRenewal(edited, 4, 'renamed-step'))).toEqual({ ok: true });
+  expect((await read())?.signIns).toEqual(edited);
   // Their next save decides alone: an Account that is plain by now sends no Workflow, and the old copy goes.
   const savedAgain = sealSessionRequesterBootstrapRpcRequestV1({ request: { ...nightly,
     input: { ...nightly.input, scopeId: 'nightly', automationId: 'automation' } },
@@ -381,6 +417,8 @@ it('retains and retires sealed Workflow trigger custody for Machine Use without 
   expect(withoutWorkflow?.attribution.accountId).toBe('bob');
   expect(withoutWorkflow).not.toHaveProperty('armedWorkflow');
   await withoutWorkflow?.release();
+  expect(await send(await sealRenewal(renewal, 5, 'renamed-step'))).toEqual({ ok: true });
+  expect((await read())?.signIns).toEqual({ accounts: [], defaultsByAgentTargetKey: {}, startContentOmissions: ['prompt_library'] });
 });
 
 it('finishes a guest schedule save when Home refuses the custody read', async () => {

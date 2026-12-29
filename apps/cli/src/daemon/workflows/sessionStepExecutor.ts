@@ -211,7 +211,7 @@ export type WorkflowSessionStartup = (input: Readonly<{
     projectFiles?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionProjectFilesV1;
   }>;
   /** Whether the accepted Run's definition has the step with this name. A held Run starts no Session without it. */
-  isAcceptedStep?: (creationKey: string) => boolean;
+  isAcceptedStep?: (creationKey: string) => WorkflowProgressEnvelopeV1['invocationPath'] | undefined;
   /** Run-claim-scoped reuse of startup harness and /v1/features; cleared on claim abort. */
   runStartupScope?: WorkflowRunSessionStartupScope;
   /** Per-child-step-admission Account settings reuse (shared within one child step only). */

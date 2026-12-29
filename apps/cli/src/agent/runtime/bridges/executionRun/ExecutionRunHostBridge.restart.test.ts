@@ -151,6 +151,27 @@ describe('execution lifecycle restart recovery', () => {
     expect(record?.state).not.toHaveProperty('actionInvocation');
   });
 
+  it('reports the carried Skills and tool servers that a restarted Run lost', async () => {
+    const run: ExecutionRunState = {
+      ...state(null, 'resumable'), status: 'succeeded', finishedAtMs: 2,
+      startContentOmissions: ['git_identity'],
+      broughtStartContent: {
+        skills: [{ skillId: 'private-skill', name: 'Private Skill' }],
+        startSkills: [{ skillId: 'private-skill', files: [{ path: 'SKILL.md', contentKind: 'utf8', contentBase64: 'dGVzdA==' }] }],
+        mcp: { servers: [{ id: 'private-tools', name: 'private_tools', entry: {
+          id: 'private-tools', name: 'private_tools', transport: 'http',
+          remote: { url: 'https://tools.example.test' }, env: {}, createdAt: 1, updatedAt: 1,
+        } }] },
+      },
+    };
+    await retainExecutionRunState(run);
+
+    const restarted = bridge();
+    await restarted.recoverRetainedRuns();
+    expect(restarted.getPublic(run.runId)?.startContentOmissions).toEqual(['git_identity', 'skill', 'mcp_server']);
+    expect(restarted.get(run.runId)).not.toHaveProperty('broughtStartContent');
+  });
+
   it('retains an already published review at retirement without repeating comment materialization', async () => {
     const run = { ...state('parent-session', 'resumable'), intent: 'review' as const };
     const structuredMeta = { kind: 'review_findings.v2', payload: buildReviewFindingsV2Payload({

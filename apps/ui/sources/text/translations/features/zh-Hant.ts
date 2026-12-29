@@ -24927,6 +24927,7 @@ const zhHant: WorkflowTriggersCopy = {
         teamComputer: "你團隊的電腦",
         presetComputer: "此預設的電腦",
         presetComputerDescription: "此預設使用的電腦會保存此工作流程所需的內容，讓它在你離線時也能執行。Happier 無法讀取這些內容。",
+        keptStartContent: "排程執行會使用各步驟選取的技能、提示詞和工具伺服器，這些內容會在儲存時加密給這部電腦。",
         heldByHappier: "由 Happier 保管",
         heldByHappierDescription: "你的電腦離線時由 Happier 執行。傳輸過程受 TLS 保護。Happier 可以讀取執行所需的內容。",
         heldByThisHome: "由此 Home 保管",

@@ -54,6 +54,7 @@ import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { refreshActiveAcpCatalog } from '@/agent/acp/catalog/hydrateAcpCatalog';
 import { prepareActiveMcpServerCatalog } from '@/settings/mcp/hydrateMcpServerCatalog';
@@ -144,10 +145,14 @@ type AdmittedSessionRunOptions = Readonly<{
   providerLaunch?: import('../runtime/providerLaunch').ExecutionRunProviderLaunchServices;
   /** Whose computer the protected child runs on, when that is another Account than the Session's own person. */
   computerOwnerAccountId?: string;
+  installedAccountId?: string;
+  mcpCatalog?: (authorization: string | undefined) =>
+    import('@happier-dev/protocol/mcp/servers/serverRowsV1').McpServerCatalogV1 | undefined;
   machineRunOwner?: boolean;
   /** Native launch authority provided by a contracted Machine OS boundary. */
   machineRunAgentIsolation?: (requester: AdmittedSessionRunFixture['requesterWorkAttributionV1']) =>
     import('@/daemon/agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext;
+  acceptsHomeRequest?: (request: import('fastify').FastifyRequest) => boolean;
   registerHomeRoutes?: (home: FastifyInstance, owner: Readonly<{ token: string }>) => void;
   /** Account settings returned by the real Home settings boundary. */
   accountSettings?: Readonly<Record<string, unknown>>;
@@ -402,7 +407,8 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   // A released terminal-session credential is what ordinary CLI sign-in stores;
   // sub-only legacy Account bearers are intentionally invalidated by its reader.
   const token = `header.${Buffer.from(JSON.stringify({ sub: accountId, session: 'run-attribution-terminal' })).toString('base64url')}.signature`;
-  const installationId = options?.parentRuntime ? readOrCreateInstallationIdentitySync().installationId : 'admitted-installation';
+  const installationId = options?.parentRuntime || options?.installedAccountId
+    ? readOrCreateInstallationIdentitySync().installationId : 'admitted-installation';
   const attribution = { serverId: configuration.activeServerId, accountId, machineId: 'admitted-machine', installationId };
   // Custody that names no computer owner doesn't make the computer the child's own: its Run needs a separate Agent home.
   const agentNativeHome = options ? options.agentNativeHome : source === 'protected child' && !skillsScenario;
@@ -565,7 +571,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     });
   });
   home.addHook('preHandler', async (request, reply) => {
-    if (request.url === '/v1/features') return;
+    if (request.url === '/v1/features' || options?.acceptsHomeRequest?.(request)) return;
     // Home checks an installed Machine's signature here, not a sign-in.
     if (options?.replayTranscript && request.url.endsWith('/execution-authorization/verify')) return;
     if (options?.replayTranscript && request.headers.authorization === `Bearer ${options.replayTranscript.guestToken}`) return;
@@ -719,8 +725,9 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   home.get(ACP_CATALOG_ROWS_ROUTE_V1, async () => AcpCatalogRowReadResponseV1Schema.parse({
     status: 'present', revision: 1, content: { t: 'plain', v: acpRecord },
   }));
-  home.get(MCP_SERVER_CATALOG_ROWS_ROUTE_V1, async () => McpServerCatalogRowReadResponseV1Schema.parse({
-    status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, servers: [], bindings: [] } },
+  home.get(MCP_SERVER_CATALOG_ROWS_ROUTE_V1, async request => McpServerCatalogRowReadResponseV1Schema.parse({
+    status: 'present', revision: 1, content: { t: 'plain',
+      v: options?.mcpCatalog?.(request.headers.authorization) ?? { v: 1, servers: [], bindings: [] } },
   }));
   // Without checkouts this Account has no Project association. Skills must observe that
   // actual Home response rather than treating an unsupported Project route as empty.
@@ -1232,6 +1239,15 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   let bridge: ExecutionRunHostBridge | undefined;
   const withProviderLaunch = (resolve: ReturnType<typeof createRunnerExecutionRunSnapshotResolver>): typeof resolve =>
     options?.providerLaunch ? async (...args) => ({ ...await resolve(...args), providerLaunch: options.providerLaunch }) : resolve;
+  const resolveMachineAccountSettingsSnapshot = options?.machineRunOwner && options.installedAccountId
+    ? createExecutionRunAccountSettingsSnapshotResolver({
+      machineId: attribution.machineId, serverHttpBaseUrl: origin, readCredentials: async () => ({ ...credentials,
+        token: `header.${Buffer.from(JSON.stringify({ sub: options.installedAccountId })).toString('base64url')}.signature` }),
+      isOwnerCurrent: () => true, onSettings: () => undefined,
+      readHostAgentExecutionContext: async () => ({ isolationEnabled: false, requesterIdentity: { kind: 'isolated',
+        separationRequired: false, requester: { ...attribution, serverId: 'fixture-home',
+          accountId: options.computerOwnerAccountId ?? options.installedAccountId! } } }),
+    }) : undefined;
   const createDirectBridge = () => options?.directOwner && session && parentPermissionHandler ? new ExecutionRunHostBridge({
     onPublicStateUpdated: options.observePublicRunState,
     ...(options.observeLiveTranscript ? { streamedTranscriptSession: {
@@ -1257,8 +1273,8 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       accountId, readCredentials: async () => credentials, isCurrent: () => true }),
     // A Session's Run host reads its own Account through the Session-open
     // operation (runHostSessionRuntime) and knows that Account's id.
-    runtimeAccountId: accountId,
-    resolveAccountSettingsSnapshot: resolveSessionAccountSettingsSnapshot,
+    runtimeAccountId: options.installedAccountId ?? accountId,
+    resolveAccountSettingsSnapshot: resolveMachineAccountSettingsSnapshot ?? resolveSessionAccountSettingsSnapshot,
     // This authored fixture has no prompt-library or Project entries. Bind
     // the real Voice owner to its genuine parent and Account credentials.
     resolveVoicePromptPreparation: async args => await resolveCliVoicePromptPreparation({ ...args, credentials,

@@ -3590,7 +3590,12 @@ describe('captured Account Action response decoding', () => {
                 else expect(opened.workflowRunBirth.signIns?.providers).toMatchObject([
                     { connectionId: providerConnectionId, content: { catalog: { connections: [{ id: providerConnectionId }] } } },
                 ]);
-            } else expect(opened.workflowRunBirth.signIns).toEqual(expectedSignIns);
+            } else expect(opened.workflowRunBirth.signIns).toMatchObject({
+                ...expectedSignIns,
+                startContent: { kind: 'workflow', steps: expect.arrayContaining([{ leafPath: ['own-mine'], content: {
+                    skills: expect.arrayContaining([expect.objectContaining({ skillId: 'happier:workflows' })]),
+                } }]) },
+            });
         }
         // That computer checks the person's rule before each step's Session, so only that rule's condition goes along.
         expect(opened.workflowRunBirth.sessionStartRules).toEqual([{ automationId: 'own-rules', triggerId: 'before-session', triggerRevision: 4,
@@ -4249,7 +4254,7 @@ describe('captured Account Action response decoding', () => {
         const opened = openExternalActionRequesterAccountContextV1(address);
         if (!opened) throw new Error('Expected the sign-in for that computer');
         expect(opened.credentials.token === createOtherComputerSignInTokenForTests(captured.accountId, machineId)).toBe(true);
-        const omissions = omitted ? ['skill', 'prompt_library', 'mcp_server']
+        const omissions = omitted ? ['skill', 'prompt_library']
             : variant === 'unreadable Git name' ? ['git_identity'] : undefined;
         expect(opened.runSignIns?.startContentOmissions).toEqual(omissions);
         if (variant === 'named Provider') {
@@ -4263,8 +4268,14 @@ describe('captured Account Action response decoding', () => {
         // The Agent this Run names goes with its key beside it, and nothing of the other one.
         expect(JSON.stringify(received.mock.calls)).not.toMatch(/mine-key|somebody-elses-key/u);
         expect(JSON.stringify(opened)).not.toMatch(ownersKey ? /mine-key|guest\/mine/u : /somebody-elses-key|guest\/borrowed/u);
-        if (ownAgent) expect(opened.runSignIns).toEqual({ defaultsByAgentTargetKey: {}, accounts: [], ownAgents: [ownersKey ? borrowed : mine] });
-        else expect(opened.runSignIns).toEqual({
+        if (omitted) {
+            expect(JSON.stringify(received.mock.calls)).not.toContain('private-guest-command');
+            expect(opened.runSignIns?.startContent).toMatchObject({ kind: 'direct', content: {
+                mcp: { servers: [{ name: 'guest-tool', entry: { stdio: { command: 'private-guest-command' } } }] },
+            } });
+        }
+        if (ownAgent) expect(opened.runSignIns).toMatchObject({ defaultsByAgentTargetKey: {}, accounts: [], ownAgents: [ownersKey ? borrowed : mine] });
+        else expect(opened.runSignIns).toMatchObject({
             ...(omissions ? { startContentOmissions: omissions } : {}),
             defaultsByAgentTargetKey: variant === 'saved default' || variant === 'unreadable Git name'
                 ? { 'agent:happier.agent.codex/codex': ownCodex.selection } : {},

@@ -46,17 +46,22 @@ export function deriveHeldWorkflowStepSessionId(runDataKey: Uint8Array, creation
  * itself before it asked for a Session; a name it never recorded, or a block the definition doesn't have, starts nothing.
  * Agent steps start Sessions, and so does the Action step "Create Session". Any other Action names itself.
  */
-export function isAcceptedWorkflowStep(input: Readonly<{
+export function readAcceptedWorkflowStep(input: Readonly<{
   runId: string;
   creationKey: string;
   actionId?: string;
   materializedLeaves: readonly Pick<WorkflowMaterializedLeafV1, 'kind' | 'blockId' | 'actionId'>[];
   readRecordedStep: (recordId: string) => Readonly<{ progress: Pick<WorkflowProgressEnvelopeV1, 'blockKind' | 'invocationPath'> }> | undefined;
-}>): boolean {
+}>) {
   const prefix = `workflow:${input.runId}:`;
   const progress = input.creationKey.startsWith(prefix) ? input.readRecordedStep(input.creationKey.slice(prefix.length))?.progress : undefined;
   return progress !== undefined && input.materializedLeaves.some(leaf => leaf.kind === progress.blockKind
-    && (leaf.kind === 'step' ? input.actionId === undefined : leaf.actionId === (input.actionId ?? SESSION_SPAWN_NEW_ACTION_ID_V1)) && leaf.blockId === progress.invocationPath.blockId);
+    && (leaf.kind === 'step' ? input.actionId === undefined : leaf.actionId === (input.actionId ?? SESSION_SPAWN_NEW_ACTION_ID_V1)) && leaf.blockId === progress.invocationPath.blockId)
+    ? progress.invocationPath : undefined;
+}
+
+export function isAcceptedWorkflowStep(input: Parameters<typeof readAcceptedWorkflowStep>[0]): boolean {
+  return readAcceptedWorkflowStep(input) !== undefined;
 }
 
 /** Whether this is the Session that exactly this step of the held Run started on this computer. */

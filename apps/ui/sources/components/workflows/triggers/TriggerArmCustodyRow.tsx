@@ -360,7 +360,9 @@ function usePresetCustody(props: Readonly<{
         ...(!roleChanged && appRequired ? [t('workflows.triggers.custody.refusals.installedAppRequired')] : []), ...(unheld.problem ? [unheld.problem] : [])].join('\n'),
       ...(olderSet ? { action: { label: t('common.save'), busy: unheld.saving, disabled: unheld.saving, onPress: () => { void unheld.save(); } } } : {}),
     } } : {};
-    const notes = [...(keptAccounts === 'outdated' ? [t('workflows.triggers.custody.olderAccounts')] : []),
+    const notes = [...(encryptedElsewhere && !props.off && props.kept?.context?.armedWorkflow?.hasSelectedStartContent
+      ? [t('workflows.triggers.custody.keptStartContent')] : []),
+      ...(keptAccounts === 'outdated' ? [t('workflows.triggers.custody.olderAccounts')] : []),
       ...(otherSteps ? [t('workflows.triggers.custody.failingSteps', { steps: otherSteps })] : []),
       ...(roleSteps ? [t('workflows.triggers.custody.roleUnavailable', { steps: roleSteps })] : [])];
     if (!custody) return requester && (isOlder || notes.length > 0)

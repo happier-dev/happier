@@ -55,6 +55,13 @@ const definition = {
 };
 
 describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
+  it('names the content left behind when there is no previous saved start to retain', () => {
+    expect(armMaterial.retainSavedWorkflowStartContentV1({
+      accounts: [], defaultsByAgentTargetKey: {}, startContent: { kind: 'keep_saved' },
+      startContentOmissions: ['skill', 'prompt_library', 'mcp_server'],
+    }, undefined).startContentOmissions).toEqual(['skill', 'prompt_library', 'mcp_server']);
+  });
+
   const recipe = {
     v: 2 as const,
     templateVersion: 4,
@@ -261,8 +268,35 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
     await expect(open({}, new Uint8Array(32).fill(42))).resolves.toBeNull();
     await expect(armMaterial.useArmedWorkflowRunClaimV1({ ...start, material: (await open())!, use: async claim => claim.definition }))
       .resolves.toEqual(material.definition);
+    const largeSkill = { skillId: 'large-skill', files: [
+      { path: 'SKILL.md', contentBase64: encodeBase64(new TextEncoder().encode('---\nname: large-skill\ndescription: fixture\n---\n')), contentKind: 'utf8' as const },
+      { path: 'data.bin', contentBase64: encodeBase64(new Uint8Array(3 * 1024 * 1024)), contentKind: 'binary' as const },
+    ] };
+    const blocks = Array.from({ length: 10 }, (_, index) => ({ ...definition.blocks[0]!, id: `step-${index}` }));
+    const tenStepWorkflow = { ...kept, definition: { ...kept.definition,
+      inlineDefinition: { ...definition, blocks } } };
+    const repeatedStartContent = { kind: 'workflow' as const, steps: blocks.map(({ id }) => ({
+      leafPath: [id], content: { startSkills: [largeSkill] },
+    })) };
+    const size = async (signIns?: import('../workflows/workflowRunSignInsV1.js').WorkflowRunSignInsV1) => {
+      const material = { ...tenStepWorkflow, ...(signIns ? { signIns } : {}) };
+      const sealedStart = await armMaterial.sealRetainedArmedWorkflowV1({ material, holder, randomBytes,
+        installationXWingPublicKey: (await createXWingDraft11Recipient(computerSeed)).publicKey });
+      return new TextEncoder().encode(JSON.stringify({ sealedStart })).byteLength;
+    };
+    const { EXTERNAL_ACTION_HTTP_BODY_LIMIT_BYTES } = await import('../actions/externalActionLimits.js');
+    const before = await size();
+    const expanded = await size({ accounts: [], defaultsByAgentTargetKey: {}, startContent: repeatedStartContent });
+    const { packWorkflowStartContentV1 } = await import('../workflows/workflowRunSignInsV1.js');
+    const packed = await size({ accounts: [], defaultsByAgentTargetKey: {},
+      startContent: packWorkflowStartContentV1(repeatedStartContent.steps) });
+    expect(before).toBeLessThan(EXTERNAL_ACTION_HTTP_BODY_LIMIT_BYTES);
+    expect(expanded).toBeGreaterThan(EXTERNAL_ACTION_HTTP_BODY_LIMIT_BYTES);
+    expect(packed).toBeLessThan(EXTERNAL_ACTION_HTTP_BODY_LIMIT_BYTES);
     // Their device puts in the accounts its steps sign in with; each start there brings them along as they were saved.
-    const lent = { ...signIns, accounts: [{ account: { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'usual' },
+    const startContent = { kind: 'workflow' as const, steps: [{ leafPath: ['chosen'],
+      content: { prompts: { inheritedBlocks: ['saved-project-instructions'], sessionBlocks: [] } } }] };
+    const lent = { ...signIns, startContent, accounts: [{ account: { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'usual' },
       content: { kind: 'connectedService' as const, authenticationModeId: 'api-key', credentialRevision: `csr_${'a'.repeat(22)}`,
         payload: { v: 1 as const, values: { apiKey: 'fixture' } } } }] };
     const withAccounts = await armMaterial.sealKeptWorkflowStartV1({ contentRoot, randomBytes, armingGrantId: scope.armingGrantId,
@@ -271,10 +305,24 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
       computer: { homeId: holder.homeId, accountId: holder.accountId, machineId: holder.machineId, installationId: holder.installationId,
         installationXWingPublicKey: encodeBase64((await createXWingDraft11Recipient(computerSeed)).publicKey, 'base64url') },
       settings: AccountSettingsSchema.parse({}), runKeyCensus: material.runKeyCensus });
+    expect(withAccounts).not.toContain('saved-project-instructions');
+    const changed = structuredClone(lent);
+    changed.startContent.steps[0]!.content.prompts.inheritedBlocks[0] = 'new-project-instructions';
     const openedWithAccounts = await armMaterial.openRetainedArmedWorkflowV1({ sealedStart: withAccounts, holder, installationXWingSeed: computerSeed });
     if (!openedWithAccounts) throw new Error('Expected the kept Workflow with its accounts');
     await expect(armMaterial.useArmedWorkflowRunClaimV1({ ...start, material: openedWithAccounts, use: async claim => claim.signIns }))
       .resolves.toEqual(lent);
+    const { readWorkflowStepStartContentV1 } = await import('../workflows/workflowRunSignInsV1.js');
+    await expect(armMaterial.useArmedWorkflowRunClaimV1({ ...start, material: openedWithAccounts, use: async claim => ({
+      chosen: readWorkflowStepStartContentV1(claim.signIns, { blockId: 'chosen', scope: [] }),
+      sibling: readWorkflowStepStartContentV1(claim.signIns, { blockId: 'sibling', scope: [] }),
+    }) })).resolves.toEqual({ chosen: lent.startContent.steps[0]!.content, sibling: undefined });
+    expect(openedWithAccounts.signIns?.startContent).not.toEqual(changed.startContent);
+    const renewed = armMaterial.retainSavedWorkflowStartContentV1({
+      accounts: [], defaultsByAgentTargetKey: {}, startContent: { kind: 'keep_saved' },
+    }, openedWithAccounts.signIns);
+    expect(renewed.accounts).toEqual([]);
+    expect(renewed.startContent).toEqual(lent.startContent);
     // It says which Sessions of the person it writes into and which key each has.
     const session = { id: 'own-session', keyDigest: digestScopedSessionKey('own-session', new Uint8Array(32).fill(43)) };
     const namedSessions = [{ id: 'other-session', keyDigest: digestScopedSessionKey('other-session', new Uint8Array(32).fill(44)) }];

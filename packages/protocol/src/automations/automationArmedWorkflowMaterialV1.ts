@@ -150,7 +150,7 @@ export const ArmedWorkflowRunMaterialV1Schema = lazyZodSchema(() => z.strictObje
    * Which account a step signs in with when it names none, the account of each Pool and the Provider connections the
    * steps name. Accounts and keys by name only: they are read when the Run is due.
    */
-  signIns: z.optional(z.omit(WorkflowRunSignInsV1Schema, { accounts: true, providerKeys: true })),
+  signIns: z.optional(z.omit(WorkflowRunSignInsV1Schema, { accounts: true, providerKeys: true, startContent: true })),
 }).check(z.refine(({ scope, runKeyCensus, scopedPreset, hostedWakeCredential }) => {
   const { ownerAccountId, ownerAccountCurrentness, ownerWriteRecipient } = runKeyCensus;
   return ownerAccountId === scope.accountId && ownerAccountCurrentness.mode === 'e2ee'
@@ -240,7 +240,7 @@ export type KeptWorkflowStartV1 = Readonly<{
 
 /** Reads, as the person, the accounts and own Agents a start's steps use, and which version of each that is. */
 export type ReadKeptWorkflowSignInsV1 = (start: Readonly<{ definition: KeptWorkflowStartV1['content'] } & Pick<KeptWorkflowStartV1, 'workflowCopy' | 'roles'>>,
-  renewal: boolean) => Promise<Readonly<{ signIns?: WorkflowRunSignInsV1; accounts: NonNullable<ArmedWorkflowVersionsV1['accounts']>;
+  renewal: boolean, keepStartContent: boolean) => Promise<Readonly<{ signIns?: WorkflowRunSignInsV1; accounts: NonNullable<ArmedWorkflowVersionsV1['accounts']>;
     ownAgents?: ArmedWorkflowVersionsV1['ownAgents']; launchPresets?: ArmedWorkflowVersionsV1['launchPresets'];
     launchProfiles?: KeptWorkflowStartV1['launchProfiles']; approvalProfiles?: KeptWorkflowStartV1['approvalProfiles'];
     approvalProfileVersions?: ArmedWorkflowVersionsV1['approvalProfiles'] }>>;
@@ -287,6 +287,16 @@ export async function openRetainedArmedWorkflowV1(input: Readonly<{
   } finally {
     plaintext.fill(0);
   }
+}
+
+/** An automatic renewal updates sign-ins while retaining the last explicit save's selected content. */
+export function retainSavedWorkflowStartContentV1(signIns: NonNullable<RetainedArmedWorkflowV1['signIns']>,
+  saved: RetainedArmedWorkflowV1['signIns']): NonNullable<RetainedArmedWorkflowV1['signIns']> {
+  const { startContent: _keep, startContentOmissions, ...renewed } = signIns;
+  const content = saved?.startContent?.kind === 'workflow' ? saved.startContent : undefined;
+  const omissions = content ? saved?.startContentOmissions : saved?.startContentOmissions ?? startContentOmissions;
+  return { ...renewed, ...(content ? { startContent: content } : {}),
+    ...(omissions ? { startContentOmissions: omissions } : {}) };
 }
 
 export type ProjectArmedWorkflowRunMaterialV1Input = Readonly<{

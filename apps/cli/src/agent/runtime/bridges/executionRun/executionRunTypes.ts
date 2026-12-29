@@ -252,6 +252,8 @@ export type ExecutionRunRuntimeSettings = Readonly<{
 }>;
 
 export type ExecutionRunState = Readonly<{
+  /** The live Run owner keeps the opened selection across its backend occurrences. */
+  broughtStartContent?: import('@/agent/executionRuns/registry/executionRunBackendTypes').ExecutionRunBackendStartContext['broughtContent'];
   startContentOmissions?: ExecutionRunPublicState['startContentOmissions'];
   connectedServicesDefaultWarning?: ExecutionRunPublicState['connectedServicesDefaultWarning'];
   promoted?: boolean;

@@ -137,6 +137,12 @@ import { resolveRunnerMcpServers, type PreparedExecutionRunManagedMcp } from '@/
 import { SKILL_READ_ACTION_ID_V1 } from '@happier-dev/protocol/prompts/library/skills/skillActionIdsV1';
 import { recordDeliveredSkillUse } from '@/prompts/skills/runtime/recordDeliveredSkillUse';
 import { recordAdmittedSkillUse } from '@/prompts/skills/store/skillUsage';
+import { readAdmittedSessionSkillBody } from '@/daemon/agentRuntime/prepareAdmittedSessionSkills';
+import { resolveSessionSkillByNameV1 } from '@happier-dev/protocol/prompts/library/skills/skillReadV1';
+import { listStartToolKeysV1, listToolServerSecretRefsV1 } from '@happier-dev/protocol/sessions/creation/restrictedStartToolServersV1';
+import type { McpServerCatalogSnapshotV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
+import { createWithheldRequesterAccountSettings } from '@/settings/accountSettings/withheldRequesterAccountSettings';
+import { readBroughtPromptSources } from '@/daemon/agentRuntime/readAdmittedSessionPromptSources';
 import { readExplicitRunSkillIds, readRequiredRunSkillFailure, readRunnerDeliveredSkillItems, resolveRunnerSkills, type RunnerSkillsResult } from '@/prompts/skills/runtime/resolveRunnerSkills';
 import { renderSkillIndexV1 } from '@happier-dev/protocol/prompts/library/skills/skillIndexV1';
 import { releaseSkillSessionDirsHttp } from '@/daemon/controlClient';
@@ -532,6 +538,12 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
         };
         const operationContext = params.resolveAccountSettingsSnapshot?.readOperationContext?.() ?? null;
         const openRequestAuth = params.resolveAccountSettingsSnapshot?.openMcpRequestAuth;
+        const brought = params.start.broughtContent;
+        const startSkills = brought?.skills || brought?.skillsIncomplete ? {
+            chosen: brought.skills ?? [],
+            contents: new Map(brought.startSkills?.map(skill => [skill.skillId, skill] as const)),
+            ...(brought.skillsIncomplete ? { incomplete: brought.skillsIncomplete } : {}),
+        } : undefined;
         try {
             const placement = await admitAgentNativeMcpPlacementForHost(bound.services.exec, signal);
             if (placement) {
@@ -541,11 +553,26 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                     readCodeModeBridge: () => managedMcp?.bridge?.codeMode ? managedMcp.bridge : undefined,
                     settingsOperation: operationContext,
                     readApprovalProfileSelection: params.readApprovalProfileSelection,
-                    ...(operationContext ? { async executeSkillRead(rawInput, context) {
+                    ...(startSkills || operationContext ? { async executeSkillRead(rawInput, context) {
                         const [{ createActionExecutor }, { createCliActionDeps }] = await Promise.all([
                             import('@happier-dev/protocol/actions/actionExecutor'),
                             import('@/session/actions/createCliActionDeps'),
                         ]);
+                        if (startSkills) {
+                            return await createActionExecutor({
+                                skillsRead: async ({ signal: callSignal, ...request }) => {
+                                    callSignal?.throwIfAborted();
+                                    const items = readRunnerDeliveredSkillItems(runnerSkills);
+                                    const item = 'skillId' in request ? items?.find(item => item.skillId === request.skillId)
+                                        : resolveSessionSkillByNameV1(request.name, items ?? []);
+                                    if (!item || request.sessionId) return { ok: false, errorCode: 'not_found', error: 'not_found' };
+                                    const read = await readAdmittedSessionSkillBody({ sessionId: '', startSkills,
+                                        demand: { kind: 'selected_skill_body', request, item }, signal: callSignal ?? signal });
+                                    return read.ok ? read.result : read;
+                                },
+                            }).execute(SKILL_READ_ACTION_ID_V1, rawInput, context);
+                        }
+                        if (!operationContext) return { ok: false, errorCode: 'not_found', error: 'not_found' };
                         const { credentials, serverHttpBaseUrl } = operationContext;
                         const { skillsRead, readApprovalProfile } = createCliActionDeps({
                             token: credentials.token,
@@ -578,7 +605,7 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                 // Detached Run admission carries a typed capability/Project selection,
                 // never a fabricated Session metadata record.
                 sessionMetadata: null,
-                run: operationContext ? { kind: 'requester', operationContext } : { kind: 'sealed' },
+                run: !brought && operationContext ? { kind: 'requester', operationContext } : { kind: 'sealed', startSkills },
                 skillRuntimeRegistry: params.runtimeRegistry ?? undefined,
                 ...(params.agent?.catalogEntry ? { contributes: { catalogEntriesById: {
                     [params.lease.agentId]: params.agent.catalogEntry,
@@ -588,11 +615,37 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                 ...(params.projectContext ? { projectContext: params.projectContext } : {}),
                 isCurrent: () => params.lease.isCurrent() && !signal.aborted,
             });
+            const carriedOperation = params.start.broughtMcpOperation;
+            const carriedMcp = carriedOperation ? brought?.mcp : undefined;
+            const carriedKeys = new Map(carriedMcp ? listStartToolKeysV1(carriedMcp).flatMap(({ name, ref }) => {
+                const value = brought?.toolKeys?.[name];
+                return value === undefined ? [] : [[ref, value] as const];
+            }) : []);
+            const carriedServers = carriedMcp?.servers.flatMap(({ entry }) =>
+                entry && listToolServerSecretRefsV1(entry).every(ref => carriedKeys.has(ref)) ? [entry] : []);
+            const carriedCatalog: McpServerCatalogSnapshotV1 | undefined = carriedServers && {
+                status: 'ready', authority: 'active', revision: 'absent', diagnostics: [],
+                catalog: { v: 1, servers: carriedServers, bindings: carriedServers.map(({ id }) =>
+                    ({ id, serverId: id, enabled: true, target: { t: 'allMachines' }, createdAt: 0, updatedAt: 0 })) },
+            };
+            const mcpOperation = carriedOperation && carriedCatalog ? { ...carriedOperation, readSnapshot: () => {
+                const snapshot = carriedOperation.settingsWithheld
+                    ? createWithheldRequesterAccountSettings(carriedOperation.credentials, 0)
+                    : carriedOperation.readSnapshot();
+                return snapshot && { ...snapshot, mcpServerCatalog: carriedCatalog };
+            } } : operationContext;
+            const resolveMcpSnapshot = carriedCatalog && mcpOperation
+                ? async () => mcpOperation.readSnapshot() : params.resolveAccountSettingsSnapshot;
             const mcpPreparation = resolveRunnerMcpServers({
                 kind: 'detached',
-                scope: operationContext && params.resolveAccountSettingsSnapshot
-                    ? { kind: 'requester', operationContext, resolveAccountSettingsSnapshot: params.resolveAccountSettingsSnapshot,
-                        openRequestAuth }
+                scope: mcpOperation && resolveMcpSnapshot
+                    ? { kind: 'requester', operationContext: mcpOperation, openRequestAuth,
+                        resolveAccountSettingsSnapshot: resolveMcpSnapshot,
+                        ...(carriedCatalog ? { savedSecretMaterializer: { resolve(ref: string) {
+                            const value = carriedKeys.get(ref);
+                            return value === undefined ? { status: 'temporarily_unavailable' as const }
+                                : { status: 'ready' as const, value, fingerprint: '', source: 'shared_resource' as const };
+                        } } } : {}) }
                     : { kind: 'sealed' },
                 codeModeDelivery: happierBridge !== undefined,
                 unlistedTools: params.start.unlistedTools,
@@ -619,7 +672,7 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                         ...turn,
                         mcpToolPolicy: { permissionMode: params.permissionMode, selectedTool: request.selectedTool,
                             ownWork: isOwnMcpToolCall({ turn: turn?.turnId ? turn : null,
-                                accountId: operationContext && readAccountIdFromToken(operationContext.credentials.token) }),
+                                accountId: mcpOperation && readAccountIdFromToken(mcpOperation.credentials.token) }),
                             readContext: readMcpToolContext },
                     });
                     if (decision.decision === 'denied' || decision.decision === 'abort') {
@@ -951,9 +1004,9 @@ function sanitizeNativeProviderDiagnostic(
     return fallback.success ? fallback.data : { code: 'agent_execution_run_failed', severity: diagnostic.severity };
 }
 
-function runInputBudget(maxInputUnicodeCharacters: number, skillIndex: string | undefined): number {
+function runInputBudget(maxInputUnicodeCharacters: number, skillIndex: string | undefined, appended = ''): number {
     let reservation = 0;
-    for (const _character of withRunSkillIndex({ text: '' }, skillIndex).text) reservation++;
+    for (const _character of withRunSkillIndex({ text: appended }, skillIndex).text) reservation++;
     return Math.max(0, maxInputUnicodeCharacters - reservation);
 }
 
@@ -1375,6 +1428,13 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 // One host projection cannot interrupt terminal settlement or later listeners.
             }
         }
+    }
+
+    function withBroughtPrompts(input: AgentSessionInput): AgentSessionInput {
+        const prompts = readBroughtPromptSources(params.options.start?.broughtContent?.prompts);
+        if (prompts?.status !== 'ready') return input;
+        const blocks = [...prompts.inheritedBlocks, ...prompts.sessionBlocks];
+        return blocks.length ? { ...input, text: [input.text, ...blocks].join('\n\n') } : input;
     }
 
     async function resolveInputForDispatch(input: AgentSessionInput, localId: string): Promise<AgentSessionInput> {
@@ -2107,7 +2167,9 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             if (maxInputUnicodeCharacters == null) return undefined;
             await prepareNativeContext();
             assertUsable();
-            return runInputBudget(maxInputUnicodeCharacters, executionRunContextLease?.skillIndex);
+            const prompts = openRequest === null && !params.options.start?.reopeningRetainedRun
+                ? withBroughtPrompts({ text: '' }).text : '';
+            return runInputBudget(maxInputUnicodeCharacters, executionRunContextLease?.skillIndex, prompts);
         },
         async provisionRuntime(options) {
             assertUsable();
@@ -2136,20 +2198,14 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                     await openNative(openRequest);
                 } else if (options?.initialPrompt !== undefined) {
                     const localId = params.options.start?.localInputId ?? `${runId}-initial-input`;
-                    const input = await resolveInputForDispatch(
-                        buildInput(
-                            options.initialPrompt,
-                            initialStructuredInput,
-                        ),
-                        localId,
-                    );
+                    const input = await resolveInputForDispatch(buildInput(options.initialPrompt, initialStructuredInput), localId);
                     openRequest = Object.freeze({
                         kind: 'create' as const,
                         runId,
                         cwd: params.options.cwd,
                         profile,
                         ...boundedOpenInputs,
-                        input,
+                        input: withBroughtPrompts(input),
                         ...(openReviewWork ? { openReviewWork } : {}),
                         ...(params.options.start?.localInputId
                             ? { localInputId: params.options.start.localInputId }
@@ -2229,7 +2285,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                     ...(meta?.resultContract || params.options.start?.resultContract
                         ? { resultContract: meta?.resultContract ?? params.options.start?.resultContract }
                         : {}),
-                    input,
+                    input: withBroughtPrompts(input),
                 });
                 await openNative(openRequest);
                 return { status: 'admitted' as const };

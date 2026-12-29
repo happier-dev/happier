@@ -139,6 +139,7 @@ async function actionContextFor(
       ? {
           executionRunWorkflowObservationSink: {
             workflowRunId: params.runId,
+            invocationPath: params.invocation.invocationPath,
             ...(!params.observationOnly && params.input.imageInputs?.length ? {
               openInputImages: (signal: AbortSignal) => openWorkflowExecutionRunImages(deps, params, context, signal),
             } : {}),

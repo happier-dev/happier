@@ -320,6 +320,7 @@ async function retireProvisionedRuntimeWithoutDispatch(params: Readonly<{
 type StartExecutionRunArgs = Readonly<{
   params: ExecutionRunManagerStartParams;
   broughtPreset?: RunStartEnvironmentV1['launchProfile'];
+  broughtStartContent?: ExecutionRunState['broughtStartContent'];
   startContentOmissions?: ExecutionRunState['startContentOmissions'];
   startEnvironment?: NonNullable<ExecutionRunState['launch']>['startEnvironment'];
   /** Account of this Run host's captured Session or Machine settings reader. */
@@ -1013,6 +1014,7 @@ async function startAdmittedExecutionRunInWorkspace(
       ...(args.params.nativeRequester !== undefined ? { nativeRequester: args.params.nativeRequester } : {}),
       ...(readScmComparisonOperations() ? { scmComparisonOperations: readScmComparisonOperations() } : {}),
       ...(args.params.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: args.params.requesterWorkAttributionV1 } : {}),
+      ...(args.broughtStartContent ? { broughtStartContent: args.broughtStartContent } : {}),
       ...(args.startContentOmissions ? { startContentOmissions: args.startContentOmissions } : {}),
       ...(args.params.installedReviewCustody ? { installedReviewCustody: args.params.installedReviewCustody } : {}),
       ...(args.params.requesterReviewPorts ? { requesterReviewPorts: args.params.requesterReviewPorts } : {}),

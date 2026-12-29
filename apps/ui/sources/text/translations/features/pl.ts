@@ -25058,6 +25058,7 @@ const pl: WorkflowTriggersCopy = {
         teamComputer: "Komputer Twojego zespołu",
         presetComputer: "Komputer tego ustawienia",
         presetComputerDescription: "Komputer używany przez to ustawienie przechowuje to, czego potrzebuje ten przepływ pracy, więc może on działać, gdy jesteś offline. Happier nie może tego odczytać.",
+        keptStartContent: "Zaplanowane uruchomienia korzystają z umiejętności, instrukcji i serwerów narzędzi wybranych przez poszczególne kroki i zaszyfrowanych dla tego komputera podczas zapisywania.",
         heldByHappier: "Przechowywane przez Happier",
         heldByHappierDescription: "Happier uruchamia go, gdy Twoje komputery są offline. Chronione przez TLS podczas przesyłania. Happier może odczytać to, czego potrzebuje do uruchomienia.",
         heldByThisHome: "Przechowywane przez ten Home",

@@ -25107,6 +25107,7 @@ const fr: WorkflowTriggersCopy = {
         teamComputer: "L’ordinateur de votre équipe",
         presetComputer: "L’ordinateur de ce préréglage",
         presetComputerDescription: "L’ordinateur qu’utilise ce préréglage conserve ce dont ce workflow a besoin, pour qu’il puisse s’exécuter pendant que vous êtes hors ligne. Happier ne peut pas le lire.",
+        keptStartContent: "Les exécutions planifiées utilisent les compétences, les instructions et les serveurs d’outils sélectionnés par chaque étape et chiffrés pour cet ordinateur lors de l’enregistrement.",
         heldByHappier: "Conservé par Happier",
         heldByHappierDescription: "Happier l’exécute pendant que vos ordinateurs sont hors ligne. Protégé par TLS pendant le transfert. Happier peut lire ce dont il a besoin pour l’exécuter.",
         heldByThisHome: "Conservé par ce Home",

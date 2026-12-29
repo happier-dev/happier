@@ -1208,8 +1208,12 @@ if (trigger.kind === 'sessionLifecycle') {
       const sessionsElsewhere = namedIds.filter(id => !namedSessions.some(named => named.id === id));
       const failingSteps = listStepsFailingWithoutAccountKeysV1(definitions, content.inputs, roles, sessionsElsewhere);
       const versions = { ...saved, ...(failingSteps.length > 0 ? { failingSteps } : {}) };
-      const { signIns, accounts, ownAgents = [], launchPresets, launchProfiles, approvalProfiles, approvalProfileVersions } = await readSignIns(
-        { definition: content, workflowCopy, ...(roles ? { roles } : {}) }, params.automaticRenewal !== undefined);
+      const renewal = params.automaticRenewal !== undefined;
+      const keepStartContent = renewal && sameStrictJsonValue(held?.bodyVersions ?? {}, saved.bodyVersions);
+      const { signIns: lent, accounts, ownAgents = [], launchPresets, launchProfiles, approvalProfiles, approvalProfileVersions } = await readSignIns(
+        { definition: content, workflowCopy, ...(roles ? { roles } : {}) }, renewal, keepStartContent);
+      const signIns = keepStartContent
+        ? { accounts: [], defaultsByAgentTargetKey: {}, ...lent, startContent: { kind: 'keep_saved' as const } } : lent;
       if (launchProfiles === undefined) {
         const presetRefusal = readWorkflowSessionContentPlacementRefusalV1(definitions, 'restricted');
         if (presetRefusal) unavailable(presetRefusal.code, presetRefusal);
@@ -1218,7 +1222,12 @@ if (trigger.kind === 'sessionLifecycle') {
       // A renewal saves it anyway, so the step stops and names a connection that is gone instead of using what was saved.
       const refusedProvider = params.automaticRenewal ? undefined : readRunProviderRefusalV1(signIns?.providers, definitions);
       if (refusedProvider) unavailable(refusedProvider.code, refusedProvider.blockId ? refusedProvider : undefined);
-      left({ ...versions, holder, ...(accounts.length > 0 ? { accounts } : {}), ...(ownAgents.length > 0 ? { ownAgents } : {}),
+      const hasSelectedStartContent = keepStartContent ? held?.hasSelectedStartContent
+        : lent?.startContent?.kind === 'workflow' && lent.startContent.steps.some(({ content: selected, skillFileIndices }) =>
+          skillFileIndices?.length || selected.startSkills?.length || selected.prompts?.inheritedBlocks.length
+          || selected.prompts?.sessionBlocks.length || selected.mcp?.servers.some(server => server.entry));
+      left({ ...versions, holder, ...(hasSelectedStartContent ? { hasSelectedStartContent: true } : {}),
+        ...(accounts.length > 0 ? { accounts } : {}), ...(ownAgents.length > 0 ? { ownAgents } : {}),
         ...(launchPresets?.length ? { launchPresets } : {}), ...(approvalProfileVersions?.length ? { approvalProfiles: approvalProfileVersions } : {}) });
       return { automationId: scope.automationId, triggerId: scope.scopeId, templateVersion: kept.templateVersion, content, workflowCopy,
         ...(roles ? { roles } : {}), ...(signIns ? { signIns } : {}), ...(launchProfiles ? { launchProfiles } : {}),

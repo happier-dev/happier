@@ -316,5 +316,5 @@ it('looks for content left behind by a Review step too', () => {
   expect(readWorkflowStartContentProbesV1({ savedSources: [], cwd: '/project', agentTargets: [agentTarget], request: { source: { kind: 'inline', definition: {
     version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'action', id: 'review', actionId: 'review.start', input: {
       reviewers: { kind: 'literal', value: [{ kind: 'engine', engineId: 'codex' }] } } }],
-  } } } })).toEqual([{ agentTarget, cwd: '/project' }]);
+  } } } })).toEqual([{ cwd: '/project', leafPath: ['review'] }, { agentTarget, cwd: '/project' }]);
 });

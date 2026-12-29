@@ -463,6 +463,7 @@ type DetachedRunMcpInput = Readonly<{
     operationContext: SavedSecretOperationContextV1;
     resolveAccountSettingsSnapshot: AccountSettingsSnapshotResolver;
     openRequestAuth?: OpenDetachedMcpRequestAuth;
+    savedSecretMaterializer?: ManagedMcpSavedSecretMaterializer;
   }>;
   capabilitySelection?: SessionCapabilitySelectionV1;
   projectContext?: ProjectSessionDefaultsContextSelectionV1;
@@ -505,9 +506,9 @@ async function resolveDetachedRunMcp(input: DetachedRunMcpInput): Promise<Prepar
     }
     return null;
   }
-  const { operationContext, resolveAccountSettingsSnapshot: resolver, openRequestAuth } = input.scope;
+  const { operationContext, resolveAccountSettingsSnapshot: resolver, openRequestAuth, savedSecretMaterializer } = input.scope;
   // The person's servers stay sealed for this Machine: their Run works without them, unless it was asked for with one.
-  if (operationContext.settingsWithheld) {
+  if (operationContext.settingsWithheld && !savedSecretMaterializer) {
     if (input.capabilitySelection?.mcp?.forceIncludeServerIds.length) return refuseMcpExecutionSource('requester_authority_unavailable');
     return null;
   }
@@ -663,6 +664,7 @@ async function resolveDetachedRunMcp(input: DetachedRunMcpInput): Promise<Prepar
       snapshot,
       selection: selected,
       operationContext,
+      ...(savedSecretMaterializer ? { savedSecretMaterializer } : {}),
       secretSources: input.runtimeRegistry?.secretSources,
       signal: input.signal,
       async materialize(savedSecretMaterializer) {

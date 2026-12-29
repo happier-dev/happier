@@ -68,7 +68,7 @@ import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/
 import { readActionCompletionRunObservationV1, isActionCompletionRunObservationPendingV1 } from '@happier-dev/protocol/actions/actionCompletion';
 import { listSecretReferenceOverlayV1BindingNames } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { refuseSavedSecret } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
-import { describeWorkflowStepProviderRefusalV1, selectRunStartEnvironmentV1, selectWorkflowStepProviderV1, type RunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { readWorkflowStepStartContentV1, describeWorkflowStepProviderRefusalV1, selectRunStartEnvironmentV1, selectWorkflowStepProviderV1, type RunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { REVIEW_NEW_ROUND_ACTION_ID_V1, SIDE_QUESTION_PROMOTE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { readWorkflowRunLaunchProfileV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 
@@ -227,7 +227,7 @@ import { isCommittedTranscriptAdmissionSatisfied } from '@happier-dev/agent-sess
 import { joinStreamedAnswersToTranscript, writeTranscriptAnswerByHost } from '@happier-dev/agent-session-host/projectRuntimeTranscriptEvent';
 import { createExecutionRunTranscriptCustodyError, awaitHomeUntilExecutionRunEnds, endExecutionRunHomeDeliveryWait, isExecutionRunTranscriptCustodyError, readExecutionRunAnswerAdmission } from './executionRunTranscriptPublisher';
 import { logger } from '@/ui/logger';
-import { redactTranscriptSecrets, runInExecutionRunTranscriptSecretScope } from '@/api/session/client/transport/transcriptSecretRedaction';
+import { redactTranscriptSecrets, registerSessionTranscriptSecret, runInExecutionRunTranscriptSecretScope } from '@/api/session/client/transport/transcriptSecretRedaction';
 import type { AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveExecutionRunLifecycle } from './resolveExecutionRunLifecycle';
 import { hasRestingExecutionRunInputTurn, projectExecutionRunPublicState, readBackendExecutionRunTurnInFlight, readExecutionRunTurnInFlight, readExecutionRunUsageLimitWait, type ExecutionRunPublicStateUpdateOptions } from './publicState';
@@ -2440,6 +2440,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       ...withRunProviderCredentials(lentProvider),
       ...(sentProviders && starter && !workflow ? { requesterOperation: starter.savedSecretOperationContext } : {}),
     } : undefined;
+    const broughtContent = run?.broughtStartContent;
+    const broughtMcpOperation = broughtContent?.mcp
+      ? workflow?.savedSecretOperationContext ?? starter?.savedSecretOperationContext : undefined;
     const accountSnapshotResolver = usesSessionAccount
       ? (launchAuthority !== 'requester' || carriesRequester ? sessionAccountSnapshotResolver : undefined)
       : requesterCustody ? Object.assign(async () => requesterCustody.savedSecretOperationContext.readSnapshot(), {
@@ -2451,6 +2454,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         || (run && this.runtimeAccountId && resolveExecutionRunRequesterAccountId(run) === this.runtimeAccountId));
     const resolveManagedPurposeBindingIntentSelection = canUseInstalledAccount ? this.resolveManagedPurposeBindingIntentSelection : undefined;
     const start = opts.start;
+    for (const value of Object.values(broughtContent?.toolKeys ?? {})) registerSessionTranscriptSecret(value);
     const admittedReviewRequesterId = run?.intent === 'review' && run.runClass === 'bounded'
       ? (run.admittedAccountId === undefined ? run.requesterWorkAttributionV1?.accountId : run.admittedAccountId)
       : undefined;
@@ -2614,6 +2618,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         ? { connectedServicesDefaultServiceIds: opts.connectedServicesDefaultServiceIds }
         : {}),
       start: start ? { ...start,
+        ...(broughtContent ? { broughtContent } : {}),
+        ...(broughtMcpOperation ? { broughtMcpOperation } : {}),
         ...(admittedReviewRequesterId ? { admittedRequesterAccountId: admittedReviewRequesterId } : {}),
         ...(finiteAccountUsage ? { finiteAccountUsage } : {}),
         ...(workflowUsageBound ? { workflowUsageBound: true as const } : {}),
@@ -3112,7 +3118,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     // and the Workflow step that waited for a Run reads what it used.
     const known = this.runs.get(runId);
     const { projectSetup, workflowUsage } = known ?? {};
+    const broughtStartContent = record.ownerPid === process.pid ? known?.broughtStartContent : undefined;
     this.runs.set(runId, { ...record.state, ...(projectSetup ? { projectSetup } : {}), ...(workflowUsage ? { workflowUsage } : {}),
+      ...(broughtStartContent ? { broughtStartContent, startContentOmissions: known?.startContentOmissions } : {}),
       ...(record.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: record.requesterWorkAttributionV1 } : {}),
     });
     if (!known || known.status === 'running') this.settleLostReviewRound(this.runs.get(runId)!);
@@ -3653,6 +3661,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             requesterReviewPorts: _requesterReviewPorts,
             scmComparisonOperations: _scmComparisonOperations,
             executionAuthorization: _executionAuthorization,
+            broughtStartContent,
             projectSetup,
             actionInvocation: _actionInvocation,
             launch,
@@ -3671,6 +3680,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             : undefined;
           this.runs.set(runId, {
             ...settledState,
+            ...(broughtStartContent && completedRun.retentionPolicy === 'resumable' ? { broughtStartContent } : {}),
             ...(settledLaunch ? { launch: settledLaunch } : {}),
             ...(settledProjectSetup ? { projectSetup: settledProjectSetup } : {}),
           });
@@ -3964,10 +3974,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const launchIngress = ingress.projectLaunchContext?.ingress;
     const workflow = launchIngress?.requesterSessionBootstrap;
     const heldRun = workflow?.credentials.heldWorkflowRun;
+    let broughtContent: ExecutionRunBackendStartContext['broughtContent'];
     let environments: Parameters<typeof selectRunStartEnvironmentV1>[0];
     let workflowPreset: RunStartEnvironmentV1['launchProfile'];
     let startContentOmissions: ExecutionRunState['startContentOmissions'];
     if (ingress.sessionId === null && workflow && heldRun && heldRun.runId === ingress.workflowRunId) {
+      broughtContent = readWorkflowStepStartContentV1(heldRun.birth.signIns, ingress.workflowObservationSink?.invocationPath);
       startContentOmissions = heldRun.birth.signIns?.startContentOmissions;
       if (ingress.launchProfileId) workflowPreset = readWorkflowRunLaunchProfileV1(heldRun.birth, ingress.launchProfileId) ?? undefined;
       if (typeof heldRun.birth.signIns?.startEnvironments === 'string') {
@@ -3985,6 +3997,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       const authorization = ingress.requesterExecutionAuthorization ?? readRunRequesterAuthorization(launchIngress);
       const signIns = readRequesterAccountActionContext(authorization)?.runSignIns ?? readRequesterReviewKey(authorization)?.runSignIns;
       environments = signIns?.startEnvironments;
+      if (signIns?.startContent?.kind === 'direct') broughtContent = signIns.startContent.content;
       startContentOmissions = signIns?.startContentOmissions;
     } else if (startCaller?.heldStartEnvironment) {
       environments = [startCaller.heldStartEnvironment];
@@ -4284,6 +4297,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         },
         params: preparedParams,
         broughtPreset,
+        ...(broughtContent ? { broughtStartContent: broughtContent } : {}),
         ...(startContentOmissions ? { startContentOmissions } : {}),
         ...(!workflow && broughtEnvironment && Object.keys(broughtEnvironment.values).length > 0
           ? { startEnvironment: { ...(broughtEnvironment.receipt ? { receipt: broughtEnvironment.receipt } : {}),

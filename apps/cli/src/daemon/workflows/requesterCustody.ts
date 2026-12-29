@@ -118,7 +118,8 @@ async function retainWorkflowRequesterCredentialsLocked(
 
 type ArmedWorkflowOrder = Readonly<{
   templateVersion: number;
-  readTemplateVersion: (sealedStart: string) => Promise<number | undefined>;
+  readSaved: (sealedStart: string) => Promise<Readonly<{ templateVersion: number; signIns?: import('@happier-dev/protocol/workflows/workflowRunSignInsV1').WorkflowRunSignInsV1 }> | undefined>;
+  preserveContent?: (saved: Awaited<ReturnType<ArmedWorkflowOrder['readSaved']>>) => Promise<string>;
 }>;
 
 export function retainWorkflowRequesterCredentials(input: RetainedWorkflowRequester): Promise<RetainedRequesterCredentials>;
@@ -129,12 +130,12 @@ export async function retainWorkflowRequesterCredentials(input: RetainedWorkflow
   }
   const retained = await custodyMutation.inLock(async () => {
     const original = await readRetainedWorkflowRequesterBinding(input);
-    if (order && original?.stored.armedWorkflow && original.stored.automationId === input.automationId) {
-      // The Home's commit order survives a slow delivery to the same scope.
-      const currentVersion = await order.readTemplateVersion(original.stored.armedWorkflow);
-      if (currentVersion !== undefined && currentVersion > order.templateVersion) return;
-    }
-    return await retainWorkflowRequesterCredentialsLocked(input, original);
+    const saved = order && original?.stored.armedWorkflow && original.stored.automationId === input.automationId
+      ? await order.readSaved(original.stored.armedWorkflow) : undefined;
+    // The Home's commit order survives a slow delivery to the same scope.
+    if (order && saved && saved.templateVersion > order.templateVersion) return;
+    const armedWorkflow = order?.preserveContent ? await order.preserveContent(saved) : input.armedWorkflow;
+    return await retainWorkflowRequesterCredentialsLocked({ ...input, armedWorkflow }, original);
   });
   if (!retained) return;
   notifyCustodyChange(input.attribution.accountId);

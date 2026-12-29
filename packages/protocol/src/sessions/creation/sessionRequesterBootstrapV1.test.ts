@@ -1153,6 +1153,8 @@ describe('requester bootstrap installation confidentiality', () => {
       ciphertext: `${ciphertext[0] === 'A' ? 'B' : 'A'}${ciphertext.slice(1)}` } })).toBeNull();
   });
 
+  const requesterPrompt = { inheritedBlocks: ['A selected prompt'], sessionBlocks: [] };
+
   it('seals the Run key beside the guest sign-in for the admitted installation only', async () => {
     const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
     const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(4));
@@ -1172,7 +1174,9 @@ describe('requester bootstrap installation confidentiality', () => {
     const credentials = { token: 'guest-sign-in', accountXWingPublicKey: encodeBase64(accountRecipient.publicKey) };
     const { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } = await import('../../account/settings/sessionAgentSpawnPolicyV1.js');
     const { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } = await import('../../account/settings/sessionAgentStartAllowListsV1.js');
-    const workflowRunBirth = { launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 }, runDataKey: encodeBase64(runDataKey),
+    const workflowRunBirth = { signIns: { defaultsByAgentTargetKey: {}, accounts: [],
+      startContent: { kind: 'workflow' as const, steps: [{ leafPath: ['selected'], content: { prompts: requesterPrompt } }] } },
+      launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 }, runDataKey: encodeBase64(runDataKey),
       dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'workflow-run',
         contentRoot, dataKey: runDataKey, randomBytes: tweetnacl.randomBytes })) };
     const purpose = { kind: 'external_action' } as const;
@@ -1186,6 +1190,7 @@ describe('requester bootstrap installation confidentiality', () => {
     const open = (candidate: typeof recipient) => bootstrap.openExternalActionRequesterAccountContextV1({ ...route,
       authorization: sealed, installationXWing: { recipient: candidate, kem } });
     expect(open(recipient)).toMatchObject({ credentials, workflowRunBirth });
+    expect(JSON.stringify(sealed)).not.toContain(requesterPrompt.inheritedBlocks[0]);
     expect(open(otherInstallation)).toBeNull();
     expect(bootstrap.openExternalActionRequesterAccountContextV1({ ...route, authorization: sealed })).toBeNull();
     // Neither half may go alone: the Run key without the guest's public key, or a sign-in without the Run key.
@@ -1211,7 +1216,9 @@ describe('requester bootstrap installation confidentiality', () => {
       actionId: 'execution.run.start', requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
       fullRequesterStart: true, ...changed,
     } });
-    const runSignIns = { defaultsByAgentTargetKey: {}, accounts: [{ content: { refusal: 'access_only_expired' as const },
+    const runSignIns = { defaultsByAgentTargetKey: {},
+      startContent: { kind: 'direct' as const, content: { prompts: requesterPrompt } },
+      accounts: [{ content: { refusal: 'access_only_expired' as const },
       account: { service: { pluginId: 'happier.connected-services', localId: 'openai-codex' }, accountId: 'bea-work' } }] };
     const purpose = { kind: 'external_action' } as const;
     const input = { authorization: start(), credentials: { token: 'guest-sign-in' }, purpose, runSignIns,

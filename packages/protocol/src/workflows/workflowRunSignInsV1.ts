@@ -1,3 +1,4 @@
+import { StartSkillV1Schema, type StartSkillV1 } from '../deployments/machineSessionSecretGrantV1.js';
 import { projectAgentConnectedAccountPurposeDefaultsToSessionBindings } from '../account/settings/connectedServicesSettings.js';
 import { EXECUTION_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { RequesterRunTeamCredentialSelectionV1Schema } from '../actions/externalActionApi.js';
@@ -15,10 +16,11 @@ import { openMachineSecretGrantBoxV1, sealMachineSecretGrantBoxV1 } from '../dep
 import { ConnectedServiceSessionGrantContentV1Schema } from '../deployments/machineSessionSecretGrantV1.js';
 import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED, CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE } from '../connect/pluginConnectedAccountAuthenticationV2.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { RestrictedStartLaunchProfileV1Schema, type RestrictedStartLaunchProfileV1 } from '../sessions/creation/restrictedSessionStartValuesV1.js';
+import { RestrictedRunStartContentV1Schema, RestrictedStartLaunchProfileV1Schema, type RestrictedStartLaunchProfileV1 } from '../sessions/creation/restrictedSessionStartValuesV1.js';
 import { RunOwnAgentV1Schema, type RunOwnAgentV1 } from '../sessions/creation/restrictedStartAgentV1.js';
 import { readRestrictedSpawnConnectedServiceSelectionV1, type RestrictedSpawnSelectedGrantV1 } from '../sessions/creation/sessionCreationAuthorizationV1.js';
 import { z } from '../zodRuntimePolicy.js';
+import type { WorkflowProgressEnvelopeV1 } from './workflowProgressV1.js';
 import { RunStartContentOmissionsV1Schema } from '../sessions/messages/sessionCapabilityNoticeV1.js';
 import { SecretReferenceOverlayV1Schema } from '../profiles/secretReferenceOverlayV1.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
@@ -148,6 +150,16 @@ export const WorkflowRunSignInsV1Schema = lazyZodSchema(() => z.strictObject({
   }))),
   /** Their keys, lent like the accounts. */
   providerKeys: z.optional(z.array(RunProviderKeyV1Schema)),
+  /** Selected start content, visible only inside the admitted installation's envelope. */
+  startContent: z.optional(z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('direct'), content: RestrictedRunStartContentV1Schema }),
+    z.strictObject({ kind: z.literal('keep_saved') }),
+    z.strictObject({ kind: z.literal('workflow'), skillFiles: z.optional(z.array(StartSkillV1Schema)), steps: z.array(z.strictObject({
+      leafPath: z.array(z.string().check(z.minLength(1))).check(z.minLength(1)),
+      content: RestrictedRunStartContentV1Schema,
+      skillFileIndices: z.optional(z.array(z.number().check(z.int(), z.nonnegative()))),
+    })) }),
+  ])),
   /** Only the kinds of requester content that could not come along. */
   startContentOmissions: z.optional(RunStartContentOmissionsV1Schema),
 }));
@@ -326,4 +338,38 @@ export function selectWorkflowStepProviderV1(signIns: Pick<WorkflowRunSignInsV1,
     keys[name] = key.value;
   }
   return { ok: true, provider, keys };
+}
+
+type WorkflowStartContent = Extract<NonNullable<WorkflowRunSignInsV1['startContent']>, { kind: 'workflow' }>;
+
+/** Keep a copy of each Skill's files for the Workflow and put only its selected indices on each leaf. */
+export function packWorkflowStartContentV1(steps: readonly Pick<WorkflowStartContent['steps'][number], 'leafPath' | 'content'>[]): WorkflowStartContent {
+  const skillFiles: StartSkillV1[] = [];
+  const indicesBySkill = new Map<string, number>();
+  const packed = steps.map(({ leafPath, content: { startSkills, ...content } }) => {
+    const skillFileIndices = startSkills?.map(skill => {
+      const selected = content.skills?.find(item => item.skillId === skill.skillId);
+      const key = JSON.stringify([skill.skillId, skill.sourceFolderName, selected?.digest ?? skill.files]);
+      const existing = indicesBySkill.get(key);
+      if (existing !== undefined) return existing;
+      const index = skillFiles.push(skill) - 1;
+      indicesBySkill.set(key, index);
+      return index;
+    });
+    return { leafPath, content, ...(skillFileIndices?.length ? { skillFileIndices } : {}) };
+  });
+  return { kind: 'workflow', steps: packed, ...(skillFiles.length ? { skillFiles } : {}) };
+}
+
+/** Uses the admitted invocation, including the chain of nested Workflow calls. */
+export function readWorkflowStepStartContentV1(signIns: WorkflowRunSignInsV1 | undefined,
+  invocationPath: WorkflowProgressEnvelopeV1['invocationPath'] | undefined) {
+  if (signIns?.startContent?.kind !== 'workflow' || !invocationPath) return undefined;
+  const path = [...invocationPath.scope.flatMap(frame => frame.kind === 'workflow' ? [frame.blockId] : []), invocationPath.blockId];
+  const { steps, skillFiles } = signIns.startContent;
+  const step = steps.find(({ leafPath }) =>
+    leafPath.length === path.length && leafPath.every((id, index) => id === path[index]));
+  if (!step?.skillFileIndices || !skillFiles) return step?.content;
+  const startSkills = step.skillFileIndices.flatMap(index => skillFiles[index] ? [skillFiles[index]] : []);
+  return { ...step.content, ...(startSkills.length ? { startSkills } : {}) };
 }

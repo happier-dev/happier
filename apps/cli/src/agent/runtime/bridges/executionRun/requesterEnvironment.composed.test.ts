@@ -1,3 +1,9 @@
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { startTestMcpHttpServer } from '@/mcp/bridges/remoteMcpBridge.testkit';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { McpServerCatalogEntryV1Schema } from '@happier-dev/protocol/mcp/servers/settingsV1';
+import { callSessionMcpTool } from '@/cli/commands/toolsSessionMcp';
+import { SESSION_MCP_BEARER_ENV, SESSION_MCP_CONTEXT_FILE_ENV, SessionMcpLocalContextSchema } from '@/mcp/runtime/sessionMcpLocalContext';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import nacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -24,6 +30,7 @@ import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/proto
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
 import { projectActionWorkflowSelectionInputV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
@@ -64,7 +71,7 @@ import { isInstalledAccountExecutionRun, isUnnamedOwnerExecutionRun } from './re
 import { registerOwnPresets, registerOwnSavedSecrets } from './testkit/presetHome';
 import { runRequesterAttributionCase, withAdmittedSessionRun } from './testkit/admittedSessionRun.composed';
 import { createRequesterAgentReads } from '@/session/creation/requesterAgentReads';
-import { prepareCliRestrictedRunStartContentOmissions } from '@/session/creation/restrictedSessionStart';
+import { prepareCliRestrictedRunStartContent } from '@/session/creation/restrictedSessionStart';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
@@ -74,14 +81,55 @@ it.each(['attached', 'detached'] as const)('resumes a Run (%s) with the ordinary
   const detached = scope === 'detached';
   let encryptedRequesterToken: string | undefined;
   let requesterSettingsUnavailable = false;
-  let startContentOmissions: Awaited<ReturnType<typeof prepareCliRestrictedRunStartContentOmissions>>;
-  await withAdmittedSessionRun({ resume: true, directOwner: true, machineRunOwner: detached,
+  let startContentOmissions: Awaited<ReturnType<typeof prepareCliRestrictedRunStartContent>>['omissions'];
+  const installedAccountId = 'installed-account';
+  const installedToken = `header.${Buffer.from(JSON.stringify({ sub: installedAccountId })).toString('base64url')}.signature`;
+  const toolKey = 'Bearer requester-a-tool-key';
+  const skillBody = 'Use the requester’s private Skill checklist.';
+  const toolCalls: (string | undefined)[] = [];
+  const parentTranscript: unknown[] = [];
+  const nativeTranscript: unknown[] = [];
+  const installedTool = vi.fn();
+  let verifyRequester = true;
+  const mcpServer = detached ? await startTestMcpHttpServer((request, response) => {
+    if (request.headers.authorization === toolKey) return true;
+    response.writeHead(401).end();
+    return false;
+  }, undefined, request => {
+    toolCalls.push(request.headers.authorization);
+    return { content: [{ type: 'text', text: 'requester-result' }], structuredContent: { echoed: 'requester-result' } };
+  }) : undefined;
+  const installedServer = detached ? await startTestMcpHttpServer(request => {
+    installedTool(request.method);
+    return true;
+  }) : undefined;
+  if (mcpServer && installedServer) {
+    onTestFinished(mcpServer.stop);
+    onTestFinished(installedServer.stop);
+    stubEnvironment();
+    vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
+    onTestFinished(() => vi.unstubAllEnvs());
+  }
+  await withAdmittedSessionRun({ resume: true, directOwner: true, machineRunOwner: detached, tools: detached,
+    observeTranscriptObservation: row => parentTranscript.push(row),
+    ...(detached ? { computerOwnerAccountId: 'other-account', installedAccountId } : {}),
+    agentNativeHome: true,
     machineRunAgentIsolation: requester => ({
-      requesterIdentity: { kind: 'isolated', requester, separationRequired: false }, read: () => undefined,
+      requesterIdentity: { kind: 'isolated', requester, separationRequired: false },
+      read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
     }),
+    acceptsHomeRequest: request => detached && (request.url.endsWith('/execution-authorization/verify')
+      || request.headers.authorization === `Bearer ${installedToken}`),
+    mcpCatalog: authorization => installedServer && authorization === `Bearer ${installedToken}` ? {
+      v: 1,
+      servers: [{ id: 'installed-tool', name: 'requester_tool', transport: 'http',
+        remote: { url: installedServer.url }, env: {}, createdAt: 1, updatedAt: 1 }],
+      bindings: [{ id: 'installed-tool', serverId: 'installed-tool', enabled: true,
+        target: { t: 'allMachines' }, createdAt: 1, updatedAt: 1 }],
+    } : undefined,
     registerHomeRoutes: home => {
-      if (!detached) return;
-      home.post('/v1/actions/:actionId/execution-authorization/verify', async () => ({ ok: true }));
+      if (!installedServer) return;
+      home.post('/v1/actions/:actionId/execution-authorization/verify', async () => ({ ok: verifyRequester }));
       home.addHook('preValidation', async (request, reply) => {
         if (!encryptedRequesterToken || request.headers.authorization !== `Bearer ${encryptedRequesterToken}`) return;
         if (requesterSettingsUnavailable && request.url === '/v2/account/settings') {
@@ -97,7 +145,22 @@ it.each(['attached', 'detached'] as const)('resumes a Run (%s) with the ordinary
       const native = createNativeSessionBoundary();
       fixture.nativeOpen.mockImplementation(native.open);
       const detachedDisposals = vi.fn(async () => {});
-      fixture.nativeDetachedOpen.mockImplementation(async () => {
+      const detachedPrompts: string[] = [];
+      const broughtPrompt = 'Use the requester’s private deployment instructions.';
+      fixture.nativeDetachedOpen.mockImplementation(async opened => {
+        if (opened.kind === 'fork') throw new Error('No fork');
+        if (opened.kind === 'create') {
+          detachedPrompts.push(opened.input.text);
+          nativeTranscript.push(opened.input);
+        }
+        const config = opened.mcpServers?.happier;
+        if (!config) throw new Error('Missing native Run MCP relay');
+        const sessionContext = SessionMcpLocalContextSchema.parse({
+          ...JSON.parse(await readFile(config.env?.[SESSION_MCP_CONTEXT_FILE_ENV] ?? '', 'utf8')),
+          bearerToken: config.env?.[SESSION_MCP_BEARER_ENV],
+        });
+        expect(opened.skills).toBeUndefined();
+        expect(opened.mcpServers?.excluded_tool).toBeUndefined();
         let publish: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
         return {
           watch(listener) {
@@ -106,9 +169,26 @@ it.each(['attached', 'detached'] as const)('resumes a Run (%s) with the ordinary
             return { dispose() {} };
           },
           async send(request) {
+            detachedPrompts.push(request.input.text);
+            nativeTranscript.push(request.input);
             const turnId = request.delivery.turnId;
             publish?.({ kind: 'input-accepted', inputIds: request.inputIds, delivery: request.delivery });
             publish?.({ kind: 'turn-start', turnId, startedBy: 'host' });
+            const read = await callSessionMcpTool({ source: 'happier', toolName: 'skills_read',
+              args: { skillId: 'requester-checklist' }, sessionContext });
+            expect(read).toMatchObject({ ok: true, result: { skillId: 'requester-checklist' } });
+            expect(JSON.stringify(read)).toContain(skillBody);
+            const tool = opened.mcpServers?.requester_tool;
+            if (!tool) throw new Error('The admitted requester tool is missing');
+            const client = new Client({ name: 'requester-run-fixture', version: '1' });
+            try {
+              await client.connect(new StdioClientTransport({ command: tool.command, args: [...tool.args ?? []], env: tool.env }));
+              const result = await client.callTool({ name: 'echo', arguments: { text: 'Inspect the requester tool' } });
+              nativeTranscript.push(result);
+              expect(result, JSON.stringify(result)).toMatchObject({
+                content: [{ type: 'text', text: 'requester-result' }],
+              });
+            } finally { await client.close(); }
             publish?.({ kind: 'message-delta', turnId, channel: 'assistant', text: JSON.stringify({ summary: 'Complete.', sections: [{ title: 'Steps', items: ['Review the change'] }] }) });
             publish?.({ kind: 'turn-complete', turnId });
             return { status: 'admitted' };
@@ -119,6 +199,15 @@ it.each(['attached', 'detached'] as const)('resumes a Run (%s) with the ordinary
       const agentId = readAgentRoutingIdForContributionIdentity(indexAgentRoutingIdsByContributionIdentity(
         fixture.admittedRuntime.registry.contributes.agents), fixture.agentIdentity);
       if (!agentId) throw new Error('Missing fixture Agent identity');
+      if (detached) {
+        const { registry } = fixture.admittedRuntime;
+        const acquireEntry = registry.acquireAgentCatalogEntry!;
+        vi.spyOn(registry, 'acquireAgentCatalogEntry').mockImplementation(async id => {
+          const entry = await acquireEntry(id);
+          return id !== agentId || !entry ? entry : { ...entry,
+            getCliAuthSpec: async () => ({ binaryNames: [], isSafeForBackgroundChecks: true, observesLocalCredentials: true as const }) };
+        });
+      }
       const selection = { profileId: 'original-preset' };
       const receipt = encodeBase64(nacl.randomBytes(32));
       const endpoint = 'https://runner.example';
@@ -135,8 +224,8 @@ it.each(['attached', 'detached'] as const)('resumes a Run (%s) with the ordinary
           serverIdentityId: 'fixture-home', machineId: requester.machineId, isCurrent: async () => true };
         requesterSettingsUnavailable = true;
         try {
-          startContentOmissions = await prepareCliRestrictedRunStartContentOmissions(reads, createRequesterAgentReads(reads).readOperation,
-            { backendTarget: { kind: 'builtInAgent', agentId: 'codex' } });
+          ({ omissions: startContentOmissions } = await prepareCliRestrictedRunStartContent(reads, createRequesterAgentReads(reads),
+            { backendTarget: { kind: 'builtInAgent', agentId: 'codex' } }));
         } finally {
           requesterSettingsUnavailable = false;
         }
@@ -148,26 +237,65 @@ it.each(['attached', 'detached'] as const)('resumes a Run (%s) with the ordinary
           machineId: requester.machineId, installationId: installation.installationId, actionId, requestId,
           requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: requester.machineId }, fullRequesterStart: true,
         } });
+        const server = McpServerCatalogEntryV1Schema.parse({ id: 'requester-tool', name: 'requester_tool',
+          transport: 'http', env: {}, createdAt: 1, updatedAt: 1,
+          remote: { url: mcpServer!.url,
+            headers: { authorization: { t: 'savedSecret', secretId: 'happier:shared-secret:v1:requester-key' } } } });
         const authorization = sealExternalActionRequesterAccountContextV1({ authorization: signed, purpose, credentials: { token: fixture.credentials.token },
           transportMaterial: { type: 'dataKey', machineKey: nacl.randomBytes(32) },
           invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user',
             requesterPolicy: { actionId, requestId, approvalRequired: false } },
-          runSignIns: { defaultsByAgentTargetKey: {}, accounts: [], startEnvironments: [startEnvironment], startContentOmissions },
+          runSignIns: { defaultsByAgentTargetKey: {}, accounts: [], startEnvironments: [startEnvironment], startContentOmissions,
+            startContent: { kind: 'direct', content: {
+              skills: [{ skillId: 'requester-checklist', name: 'requester-checklist' }],
+              startSkills: [{ skillId: 'requester-checklist', files: [{
+                path: 'SKILL.md', contentKind: 'utf8', contentBase64: encodeBase64(new TextEncoder().encode(
+                  `---\nname: requester-checklist\ndescription: Requester checklist\n---\n${skillBody}`)),
+              }] }],
+              mcp: { servers: [{ id: server.id, name: server.name, entry: server },
+                { id: 'excluded-tool', name: 'excluded_tool', entry: { ...server, id: 'excluded-tool', name: 'excluded_tool' } }] },
+              toolKeys: { HAPPIER_SESSION_TOOL_KEY_1: toolKey },
+              prompts: { inheritedBlocks: [broughtPrompt], sessionBlocks: [] },
+            } } },
           ...await readOwnInstallationRecipient(installation), randomBytes: nacl.randomBytes });
-        const custody = await prepareRequesterAccountActionContext({ authorization, purpose, machineId: requester.machineId,
+        const open = () => prepareRequesterAccountActionContext({ authorization, purpose, machineId: requester.machineId,
           installationId: installation.installationId, installationPrivateKey: Buffer.from(installation.privateKey, 'base64url'),
           serverId: requester.serverId, serverIdentityId: 'fixture-home', serverHttpBaseUrl: fixture.serverHttpBaseUrl,
-          isCurrent: async () => true, isCustodyCurrent: async () => true, isRetainedCustodyCurrent: async () => true,
+          isCurrent: async () => true, isRetainedCustodyCurrent: async () => true,
+          isCustodyCurrent: () => verifyExternalActionExecutionAuthorizationCurrent({
+            authorization, effectActionId: actionId, target: signed.binding.target, installationId: installation.installationId,
+            privateKey: installation.privateKey, serverHttpBaseUrl: fixture.serverHttpBaseUrl,
+          }),
           createExecutor: () => createActionExecutor({}) });
+        verifyRequester = false;
+        try {
+          await expect(open()).resolves.toBeNull();
+        } finally { verifyRequester = true; }
+        expect(toolCalls).toEqual([]);
+        const custody = await open().catch((cause: unknown) => {
+          throw new Error(JSON.stringify(fixture.readHomeBoundary()), { cause });
+        });
+        expect(custody, JSON.stringify(fixture.readHomeBoundary())).not.toBeNull();
         if (!custody) throw new Error('The signed requester was not admitted');
+        expect(readRequesterAccountActionContext(custody.authorization)).toMatchObject({ accountSettingsContext: null });
         return custody.authorization;
       };
+      const authorization = detached ? await startAuthorization() : undefined;
+      const projectLaunchContext = authorization ? {
+        isCurrent: () => true,
+        resolveRuntime: async () => null,
+        ingress: { signal: new AbortController().signal,
+          localActionContext: { surface: 'cli' as const, authority: 'present_user' as const, externalActionExecutionAuthorization: authorization },
+          machineAdmission: { actorAccountId: requester.accountId, custodianAccountId: 'other-account',
+            machineId: requester.machineId, installationId: requester.installationId, role: 'use' as const, encryptionMode: 'e2ee' as const } },
+      } : undefined;
       const started = await bridge.start({
         sessionId: detached ? null : fixture.session.sessionId, launchProfileId: selection.profileId, intent: detached ? 'plan' : 'delegate',
         backendTarget: { kind: 'builtInAgent', agentId }, instructions: 'Begin the work.',
         permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded',
         ioMode: 'request_response', modelSelection: null, connectedServices: null, promptCredentials: fixture.credentials,
-        ...(detached ? { requesterWorkAttributionV1: requester, requesterExecutionAuthorization: await startAuthorization() } : {}),
+        ...(authorization ? { requesterWorkAttributionV1: requester, requesterExecutionAuthorization: authorization, projectLaunchContext,
+          capabilitySelection: { mcp: { v: 1, managedServersEnabled: true, forceIncludeServerIds: [], forceExcludeServerIds: ['excluded-tool'] } } } : {}),
       }, detached ? undefined : { heldStartEnvironment: startEnvironment });
       if (!detached) {
         await native.waitForInputs(1);
@@ -179,9 +307,12 @@ it.each(['attached', 'detached'] as const)('resumes a Run (%s) with the ordinary
       expect(run?.startContentOmissions).toEqual(startContentOmissions);
       const opened = (index: number) => detached ? fixture.nativeDetachedOpen.mock.calls[index]?.[0] : native.opens[index];
       expect(opened(0)?.launchEnvironment?.values).toMatchObject({ PRESET_CHOICE: 'original-value', RUN_ENDPOINT: endpoint });
-      if (detached) await vi.waitFor(() => expect(detachedDisposals).toHaveBeenCalledOnce());
+      if (detached) {
+        expect(detachedPrompts[0]).toContain(broughtPrompt);
+        await vi.waitFor(() => expect(detachedDisposals).toHaveBeenCalledOnce());
+      }
       else await native.whenDisposed();
-      const turn = { message: 'Continue the work.', resume: true } as const;
+      const turn = { message: 'Continue the work.', resume: true, ...(projectLaunchContext ? { projectLaunchContext } : {}) } as const;
       expect(await bridge.send(started.runId, turn)).toMatchObject({ ok: false, errorCode: 'saved_secret_unavailable' });
       const replaced = await bridge.send(started.runId, { ...turn,
         startEnvironment: { ...startEnvironment, values: { PRESET_CHOICE: 'replacement-value' } } });
@@ -194,6 +325,19 @@ it.each(['attached', 'detached'] as const)('resumes a Run (%s) with the ordinary
       expect(bridge.getPublic(started.runId)?.status).toBe('succeeded');
       expect(bridge.getPublic(started.runId)?.startContentOmissions).toEqual(startContentOmissions);
       expect(opened(1)).toMatchObject({ kind: 'resume', launchEnvironment: { values: { PRESET_CHOICE: 'replacement-value', RUN_ENDPOINT: endpoint } } });
+      if (detached) {
+        expect(toolCalls).toEqual([toolKey, toolKey]);
+        expect(installedTool).not.toHaveBeenCalled();
+        expect(nativeTranscript).toContainEqual(expect.objectContaining({
+          content: [{ type: 'text', text: 'requester-result' }],
+        }));
+        expect(JSON.stringify(nativeTranscript)).not.toContain(toolKey);
+        expect(parentTranscript).toEqual([]);
+        const publicAndDisk = JSON.stringify([bridge.getPublic(started.runId), await readRetainedExecutionRunRecord(started.runId)]);
+        for (const privateValue of [toolKey, broughtPrompt, skillBody]) {
+          expect(publicAndDisk).not.toContain(privateValue);
+        }
+      }
     } });
 });
 

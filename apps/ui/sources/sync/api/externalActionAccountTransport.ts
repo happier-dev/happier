@@ -1,6 +1,6 @@
 import { t } from '@/text';
 import { TELEMETRY_COLLECTOR_OWNER_OPEN_REQUIRED_V1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
-import { createUiStartToolServerReader, prepareUiWorkflowStartContentOmissions, readUiStartGitIdentity } from '@/sync/ops/actions/readUiStartContentOmissions';
+import { createUiRunStartContentPorts, createUiStartToolServerReader, prepareUiWorkflowStartContent, readUiStartGitIdentity } from '@/sync/ops/actions/readUiStartContentOmissions';
 import type { RunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import type { CopiedSessionStart } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
@@ -103,7 +103,7 @@ import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCreden
 import { parseTokenPayload } from '@/utils/auth/parseToken';
 import { isLegacyHomeAccountToken } from '@/auth/context/credentialAuthority';
 import { waitForAccountEncryptionObservation } from '@happier-dev/sync-client';
-import { listRestrictedStartProviderSessionGrantsV1, prepareRestrictedRunStartContentOmissionsV1, prepareRestrictedSessionStartV1, type RestrictedStartLaunchProfileV1, type RestrictedSessionStartValuesV1, type PreparedRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { listRestrictedStartProviderSessionGrantsV1, prepareRestrictedRunStartContentV1, prepareRestrictedSessionStartV1, type RestrictedStartLaunchProfileV1, type RestrictedSessionStartValuesV1, type PreparedRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { deriveScopedStartSessionIdV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { readUiStartProjectKey, readUiStartSkillRules } from '@/sync/ops/actions/readUiStartSkillRules';
 import { createUiStartPromptPorts } from '@/sync/ops/actions/readUiStartPrompts';
@@ -1634,14 +1634,11 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                             { machineId: root.machineId, custodianAccountId: root.custodianAccountId }, params.signal);
                     }
                     if (binding.actionId === EXECUTION_RUN_START_ACTION_ID_V1 && runInput.sessionId == null && !root.workflowActionOrigin) {
-                        const startContentOmissions = await prepareRestrictedRunStartContentOmissionsV1(runInput, root.machineId, {
-                            ...createUiStartPromptPorts(account, params.signal),
-                            readSkillRules: () => readUiStartSkillRules(account, root.machineId, params.signal),
-                            readProjectKey: directory => readUiStartProjectKey(account, root.machineId, directory, params.signal),
-                            readGitIdentity: readRequesterGitIdentity,
-                            toolServers: createUiStartToolServerReader(account, root.machineId, false, params.signal),
-                        });
-                        if (startContentOmissions) runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...runSignIns, startContentOmissions };
+                        const { content, omissions } = await prepareRestrictedRunStartContentV1(runInput, root.machineId,
+                            createUiRunStartContentPorts(account, root, params.signal, readRequesterGitIdentity));
+                        if (content || omissions) runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...runSignIns,
+                            ...(content ? { startContent: { kind: 'direct', content } } : {}),
+                            ...(omissions ? { startContentOmissions: omissions } : {}) };
                     }
                     const profileId = typeof runInput.launchProfileId === 'string' ? runInput.launchProfileId : undefined;
                     const secretReferenceOverlay = SecretReferenceOverlayV1Schema.safeParse(runInput.secretReferenceOverlay).data;
@@ -1800,11 +1797,11 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         }, authority => readOwnSessionKeysOnMachine({ authority, sessionIds: namedSessionIds, machineId: root.machineId,
                             signal: params.signal, assertCurrent: account.assertCurrent }));
                         const project = params.workflowPlacement?.workflowPreparation.project;
-                        const startContentOmissions = await prepareUiWorkflowStartContentOmissions(account, root.machineId,
+                        const startContent = await prepareUiWorkflowStartContent(account, root,
                             readWorkflowStartContentProbesV1({ ...sources, agentTargets: needs.startAgentTargets.values(),
                                 cwd: project?.machineId === root.machineId ? project.directory : undefined }), params.signal, readRequesterGitIdentity);
-                        const birthSignIns = startContentOmissions
-                            ? { defaultsByAgentTargetKey: {}, accounts: [], ...signIns, startContentOmissions } : signIns;
+                        const birthSignIns = startContent.startContent || startContent.startContentOmissions
+                            ? { defaultsByAgentTargetKey: {}, accounts: [], ...signIns, ...startContent } : signIns;
                         params.signal?.throwIfAborted();
                         const reviewChoices = reviewDiscussionId && (!reuseOriginalChoices || originalReview) ? [{ reviewId: reviewDiscussionId }] : [];
                         const startChoicesReceipt = launchChoices.length || reviewChoices.length

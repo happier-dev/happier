@@ -2583,15 +2583,17 @@ async function prepareOriginalAccountAction(
           const { createRequesterAgentReads } = await import('@/session/creation/requesterAgentReads');
           const launchInput = readRecord(input.input);
           const requesterReads = createRequesterAgentReads({ credentials: input.credentials,
-            serverHttpBaseUrl: homeUrl, isCurrent, signal: input.signal });
+            serverHttpBaseUrl: homeUrl, isCurrent, signal: input.signal, custodianAccountId: root.custodianAccountId });
           const launch = await phase('run_start_environment', () => requesterReads.prepareRunStartEnvironment(launchInput));
           if (launch && !launch.ok && !launchInput.sessionId && launchInput.intent !== 'review') return launch;
           if (launchInput.sessionId == null) {
-            const { prepareCliRestrictedRunStartContentOmissions } = await import('@/session/creation/restrictedSessionStart');
-            const startContentOmissions = await prepareCliRestrictedRunStartContentOmissions({ credentials: input.credentials,
-              serverHttpBaseUrl: homeUrl, serverIdentityId: root.serverIdentityId, machineId: root.machineId, signal: input.signal },
-              requesterReads.readOperation, launchInput);
-            if (startContentOmissions) runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...runSignIns, startContentOmissions };
+            const { prepareCliRestrictedRunStartContent } = await import('@/session/creation/restrictedSessionStart');
+            const { content, omissions } = await prepareCliRestrictedRunStartContent({ credentials: input.credentials,
+              serverHttpBaseUrl: homeUrl, serverIdentityId: root.serverIdentityId, machineId: root.machineId, signal: input.signal, isCurrent },
+              requesterReads, launchInput);
+            if (content || omissions) runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...runSignIns,
+              ...(content ? { startContent: { kind: 'direct', content } } : {}),
+              ...(omissions ? { startContentOmissions: omissions } : {}) };
           }
           if (launch?.ok) {
             const account = await phase('account_write_currentness', readAccountStorage);

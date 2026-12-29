@@ -87,6 +87,7 @@ export type KeptLaunchPresetVersionV1 = z.infer<typeof KeptLaunchPresetVersionV1
 export const ArmedWorkflowVersionsV1Schema = lazyZodSchema(() => z.strictObject({
   bodyVersions: z.record(WorkflowDefinitionRefV1StringSchema, z.number().check(z.int(), z.nonnegative())),
   holder: z.optional(ArmedWorkflowHolderV1Schema),
+  hasSelectedStartContent: z.optional(z.literal(true)),
   /** Which version of each AI account the copy on another person's computer holds, as `readKeptAccountVersionV1` says. */
   accounts: z.optional(z.array(z.strictObject({
     account: asProtocolZod(QualifiedConnectedAccountRefSchema), credentialRevision: z.nullable(z.string()),
