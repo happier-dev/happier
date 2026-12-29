@@ -6,6 +6,7 @@ import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStore
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createEmptyActionAutomationIndexHttpResponse } from '@/dev/testkit/fixtures/actionAutomationIndex';
+import { getPermissionModeLabel } from '@/sync/domains/permissions/permissionModeOptions';
 import { t } from '@/text';
 import { ActionApprovalFieldsCard } from './ActionApprovalFieldsCard';
 import { describeApprovalActionFields } from './approvalFieldValues';
@@ -16,15 +17,18 @@ afterEach(standardCleanup);
 
 const lead = { rowId: 'lead', as: 'session' as const, label: 'Release lead', job: 'Run the release' };
 const preset = (presetName: string) => ({ kind: 'preset' as const, presetId: presetName, presetName });
+const custom = (permission: 'plan' | 'yolo') => ({ kind: 'custom' as const, setup: {
+    preferredAgentTargetKey: 'agent:claude', defaultPermissionModeByTargetKey: { 'agent:claude': permission }, defaultPersistenceModeByTargetKey: {},
+} });
 const saved: CrewArtifactV1 = { name: 'Release crew', lead, members: [
     { rowId: 'review', as: 'session', label: 'Reviewer', job: 'Review it', setup: preset('Careful') },
     { rowId: 'notes', as: 'subagent', label: 'Note taker', job: 'Write the notes' },
+    { rowId: 'docs', as: 'session', label: 'Docs writer', job: 'Write the docs', setup: custom('plan') },
 ] };
 const asked: CrewArtifactV1 = { name: 'Release crew', lead, members: [
     { ...saved.members[0]!, setup: preset('Fast') },
-    { rowId: 'tests', as: 'session', label: 'Tester', job: 'Run the tests', setup: { kind: 'custom', setup: {
-        preferredAgentTargetKey: 'agent:claude', defaultPermissionModeByTargetKey: { 'agent:claude': 'yolo' }, defaultPersistenceModeByTargetKey: {},
-    } } },
+    { ...saved.members[2]!, setup: custom('yolo') },
+    { rowId: 'tests', as: 'session', label: 'Tester', job: 'Run the tests', setup: custom('yolo') },
 ] };
 
 async function openRequest(status: 'open' | 'executed') {
@@ -52,6 +56,8 @@ it('says which members a Crew change adds, changes and removes instead of the sa
     await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('crews.changeRemoved')), { timeout: 10_000 });
     const text = screen.getTextContent();
     expect(text).toContain(t('crews.changeWas', { now: 'Fast', was: 'Careful' }));
+    expect(text).toContain('Docs writer');
+    expect(text).toContain(t('crews.changeWas', { now: getPermissionModeLabel('yolo'), was: getPermissionModeLabel('plan') }));
     expect(text).toContain('Tester');
     expect(text).toContain(t('crews.changeNewSession'));
     expect(text).toContain('Note taker');

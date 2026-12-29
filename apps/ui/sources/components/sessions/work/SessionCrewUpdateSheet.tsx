@@ -5,6 +5,7 @@ import { prepareCrewUpdateV1, type CrewArtifactV1, type CrewRowV1 } from '@happi
 import type { SessionCrewRosterV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 
 import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
+import { useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { createCrewEditorActions, type CrewActionFailure, type CrewDetail } from '@/components/settings/crews/crewEditorActions';
 import { readCrewOwnership } from '@/components/settings/crews/crewOwnerGroups';
@@ -50,6 +51,7 @@ export function SessionCrewUpdateSheet(props: CustomModalInjectedProps & Session
         [props.opened, reread.result, reviewsAgain]);
     const catalog = useRoleCatalog(props.scope.serverId);
     const roles = React.useMemo(() => new Map(catalog.entries.map(entry => [entry.roleId, entry])), [catalog.entries]);
+    const presentEngine = useRoleEnginePresentation(props.scope.serverId);
     const titleOf = (row: CrewRowV1) => crewRowTitle(row, roles.get(row.roleId ?? ''), catalog.status);
     const [state, setState] = React.useState<UpdateState>('idle');
     const opened = result?.ok ? result.value : null;
@@ -93,7 +95,7 @@ export function SessionCrewUpdateSheet(props: CustomModalInjectedProps & Session
                     return <Item key={change.rowId} testID={`session-crew-update-row:${change.rowId}`} mode="info" density="compact"
                         title={titleOf(row)} quietTitle={change.kind === 'removed'}
                         titleStyle={change.kind === 'removed' ? styles.removed : undefined}
-                        subtitle={crewRowChangeFacts(change, titleOf, { previous: opened.crew, next: reviewed.crew }).join(' · ')}
+                        subtitle={crewRowChangeFacts(change, titleOf, { previous: opened.crew, next: reviewed.crew }, presentEngine).join(' · ')}
                         detail={crewRowChangeLabel(change)} />;
                 })}
             </View>
