@@ -4381,6 +4381,35 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `viewerId` (text): Viewer id
 - `kind` (text): Kind
 
+## `browser.requestRules.read`
+
+**Read Browser request rule results** — Read service counts and unanswered addresses for this Browser.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `browserSessionId` (text, required): Browser session
+
+## `browser.requestRules.set`
+
+**Prepare Browser request answers** — Set or clear request rules before opening this managed Browser.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `browserSessionId` (text, required): Browser session
+- `rules` (json, required): Rules
+
 ## `browser.sandbox.install`
 
 **Install managed browser sandbox permission** — Install an executable-scoped AppArmor userns profile for this machine’s managed Chromium. Approval is required by default; the human must separately authorize sudo on that machine.
