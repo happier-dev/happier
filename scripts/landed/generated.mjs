@@ -93,7 +93,7 @@ export function refusedPlugins(output) {
 /** What a failed writer said. Node prints the line of code that threw before the error itself. */
 export function whyFailed(output, signal, code) {
   const lines = output.split('\n').map(line => line.trim()).filter(Boolean);
-  return (signal ?? lines.find(line => /^(?:Uncaught )?\w*Error(?: \[\w+\])?: /u.test(line)) ?? lines.find(line => /Error\b|stale|failed|"failures":\[\{/u.test(line)) ?? lines.at(-1) ?? `exit ${code}`).slice(-1000);
+  return (signal ?? lines.find(line => /^(?:Uncaught )?\w*Error(?: \[\w+\])?: /u.test(line)) ?? lines.find(line => /Error\b|stale|failed|FAILED|"failures":\[\{/u.test(line)) ?? lines.at(-1) ?? `exit ${code}`).slice(-1000);
 }
 
 /** Runs the writers, or only the first groups. Returns the generated files that changed and the writers that failed. */

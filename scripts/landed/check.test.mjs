@@ -593,6 +593,7 @@ test('names a failed generator by its error, not by the line of code that threw 
   const output = "/x/manifestAssets.ts:82\n      throw new Error(`Plugin '${id}' changed '${name}' `\n            ^\n\nError: Plugin 'notes' changed 'list' at its published version 3\n    at check (/x/manifestAssets.ts:82:13)\n\nNode.js v24\n";
   assert.equal(whyFailed(output, null, 1), "Error: Plugin 'notes' changed 'list' at its published version 3");
   assert.equal(whyFailed('2 files are stale\ndone\n', null, 1), '2 files are stale');
+  assert.equal(whyFailed('FAILED  Bundled plugins: no text for notes\nwrote host-actions.mdx\n', null, 1), 'FAILED  Bundled plugins: no text for notes');
   assert.equal(whyFailed('', 'SIGKILL', null), 'SIGKILL');
 });
 
