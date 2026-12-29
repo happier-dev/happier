@@ -10759,7 +10759,7 @@ const enSession = {
       body: 'Happier can wait for the limit to reset and resume this session automatically.',
       waitingTitle: 'Waiting for usage limit reset',
       waitingBody:
-        'Happier will check again when the provider is expected to accept requests.',
+        'Happier will continue automatically when the limit resets.',
       readyTitle: 'Usage limit reset',
       readyBody: 'You can resume this session now.',
       noWaitBody: 'You can resume this session after the limit resets.',

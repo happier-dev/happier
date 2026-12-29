@@ -10427,7 +10427,7 @@ localTailscale: {
         title: "使用上限に達しました",
         body: "Happier は上限のリセットを待って、このセッションを自動的に再開できます。",
         waitingTitle: "使用上限のリセットを待機中",
-        waitingBody: "プロバイダーがリクエストを受け付ける見込みの時刻に、Happier が再確認します。",
+        waitingBody: "上限がリセットされると、Happier が自動的に続行します。",
         readyTitle: "使用上限がリセットされました",
         readyBody: "このセッションを今すぐ再開できます。",
         noWaitBody: "上限のリセット後に、このセッションを再開できます。",

@@ -8538,7 +8538,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               title: '已達到使用限制',
               body: 'Happier 可以等待限制重設，並自動恢復此工作階段。',
               waitingTitle: '正在等待使用限制重設',
-              waitingBody: '當預期提供者可接受請求時，Happier 會再次檢查。',
+              waitingBody: '限制重設後，Happier 會自動繼續。',
               readyTitle: '使用限制已重設',
               readyBody: '你現在可以恢復此工作階段。',
               noWaitBody: '限制重設後，你可以恢復此工作階段。',

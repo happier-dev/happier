@@ -9807,7 +9807,7 @@ export const zhHans: TranslationStructure = {
         title: "已达到使用限制",
         body: "Happier 可以等待限制重置，并自动恢复此会话。",
         waitingTitle: "正在等待使用限制重置",
-        waitingBody: "当预计提供商可接受请求时，Happier 会再次检查。",
+        waitingBody: "限制重置后，Happier 会自动继续。",
         readyTitle: "使用限制已重置",
         readyBody: "你现在可以恢复此会话。",
         noWaitBody: "限制重置后，你可以恢复此会话。",
