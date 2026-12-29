@@ -924,6 +924,7 @@
   "plugins.design.ui.readingYourDesignSystems": "デザインシステムを読み取り中…",
   "plugins.design.ui.choose": "選択…",
   "plugins.design.ui.saveTo2": "保存先：{Choose}",
+  "plugins.design.ui.createOrAttachASystemFor": "{projectName} のシステムを作成または関連付け…",
   "plugins.design.ui.searchLibraries": "ライブラリを検索",
   "plugins.design.ui.designSystems": "デザインシステム",
   "plugins.design.ui.noMatchingLibraries": "一致するライブラリはありません",

@@ -50,7 +50,7 @@ import {
 import {
   designMarkdownSections,
 } from './designSystemsModel.js';
-import { ProjectDesignSystemFlow } from './ProjectDesignSystemFlow.js';
+import { ProjectDesignSystemFlow, type ProjectDesignSystemFlowProps } from './ProjectDesignSystemFlow.js';
 import { say } from '../designText.js';
 
 type StudioViewBase = Readonly<{
@@ -450,7 +450,7 @@ function ProjectFlow({
     ownership?: DesignSystemOwnerChoice;
     onSaved(artifactId: string): void;
     onLeave(): void;
-  }>) {
+  }> & Pick<ProjectDesignSystemFlowProps, 'onAttached'>) {
   const { phone, mode } = useDesignAppearance(appearance);
   return <ProjectDesignSystemFlow {...props} phone={phone} mode={mode} />;
 }
@@ -496,7 +496,7 @@ export type DesignStudioView =
       ownership?: DesignSystemOwnerChoice;
       onSaved(artifactId: string): void;
       onLeave(): void;
-    }>;
+    }> & Pick<ProjectDesignSystemFlowProps, 'onAttached'>;
 
 export function mountDesignStudioView(
   input: Readonly<{

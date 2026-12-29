@@ -31,6 +31,7 @@ import { designMixDraftSaveFailure, designPanelMixDraft } from './designPanelMix
 import { createDesignExploreComposer } from './designExploreComposer.js';
 import { designActionFailureWords, errorMessage, presentDesignActionFailure, readDesignHandoff, readableDesignMessage, refusalText, sayRefusedDesignActions } from './designMessages.js';
 import { mountDesignStudioView, type DesignStudioView } from './systems/mountDesignStudioViews.js';
+import { fileDesignArtifact } from './designArtifactFolder.js';
 import { say } from './designText.js';
 
 /** A mount may retire while an issued host read still has no receipt. */
@@ -289,7 +290,7 @@ export async function mountDesignPage(context: RenderContext) {
             if (isRecord(response) && response.ok === false) return undefined;
             const current = ProjectSourceV1Schema.parse(isRecord(response) ? response.source : undefined);
             if (current.id !== sourceId) throw new Error(say('plugins.design.ui.theDesignProjectSourceCould', 'The Design Project Source could not be opened.'));
-            return current;
+            return { source: current, canManage: isRecord(response) && response.canManage === true };
         }
         let account: ReturnType<typeof preferences> | undefined;
         const projects = new Map<string, ReturnType<typeof readProjectSource>>();
@@ -309,11 +310,15 @@ export async function mountDesignPage(context: RenderContext) {
                 if (!onFailure) account = undefined;
                 return useFallback(error, {});
             }),
+            projectSource,
+            updateProjectSource(source: ReturnType<typeof ProjectSourceV1Schema.parse>, canManage: boolean) {
+                projects.set(source.id, Promise.resolve({ source, canManage }));
+            },
             async readProjectBreakpoints(sourceId: string) {
-                return (await projectSource(sourceId))?.designBreakpoints;
+                return (await projectSource(sourceId))?.source.designBreakpoints;
             },
             async readProjectLibrary(sourceId: string) {
-                return readProjectDesignSystemAttachmentV1(await projectSource(sourceId))?.ref.artifactId;
+                return readProjectDesignSystemAttachmentV1((await projectSource(sourceId))?.source)?.ref.artifactId;
             },
         };
     }
@@ -419,14 +424,30 @@ export async function mountDesignPage(context: RenderContext) {
     }
 
     /** One Studio view at a time beside the canvas host: the saved Soul preview, the import, or a Project flow. */
-    function showStudioView(view: DesignStudioView) {
+    function showStudioView(view: DesignStudioView, modalLabel?: string) {
         detachView?.();
-        const page = document.createElement('div');
+        const modal = modalLabel ? document.createElement('dialog') : undefined;
+        const page = modal ?? document.createElement('div');
         page.style.cssText = 'position:fixed;inset:0';
+        if (modal && modalLabel) {
+            // Save to library is itself a native dialog. Stack setup above it and keep its draft mounted.
+            modal.style.cssText += ';margin:0;padding:0;border:0;width:100%;height:100%;max-width:none;max-height:none;background:transparent';
+            modal.setAttribute('aria-label', modalLabel);
+        }
         selected.before(page);
+        modal?.showModal();
         const unmount = mountDesignStudioView({ element: page, executeAction, signal, appearance, presentFailure: failureWords, registryHost: hostApi, view });
-        detachView = () => { unmount(); page.remove(); detachView = undefined; };
+        function close() {
+            if (detachView !== close) return;
+            detachView = undefined;
+            unmount();
+            modal?.close();
+            page.remove();
+        }
+        modal?.addEventListener('cancel', event => { event.preventDefault(); close(); });
+        detachView = close;
         showStatus('');
+        return close;
     }
 
     async function duplicateSavedDesign(source: { artifactId: string; revision: ArtifactRevisionV1; title: string }, copySignal: AbortSignal) {
@@ -767,7 +788,35 @@ export async function mountDesignPage(context: RenderContext) {
                 ...(frameId || !sessionId && !frozen && !signedInLink ? { onImplement: async (saved: Pick<DesignArtifactEditorOpened, 'artifactId' | 'revision' | 'work'>, id: string) => {
                     if (!await refreshPanelChoice(saved.revision)) await sendToAgent(saved, id, originalRevision);
                 } } : {}),
-                ...(sourceId ? { readProjectLibrary: () => breakpointReadsForOpen.readProjectLibrary(sourceId) } : {}),
+                ...(sourceId ? {
+                    readProjectLibrary: () => breakpointReadsForOpen.readProjectLibrary(sourceId),
+                    ...(!signedInLink && !frozen ? { async readProjectLibrarySetup() {
+                        const current = await breakpointReadsForOpen.projectSource(sourceId);
+                        const projectKey = opening.projectKey ?? (studioProject?.sourceId === sourceId ? studioProject.projectKey : undefined);
+                        if (!projectKey || !current?.canManage || readProjectDesignSystemAttachmentV1(current.source)) return;
+                        const { name, owner } = current.source;
+                        const label = say('plugins.design.ui.createOrAttachASystemFor', 'Create or attach a system for {projectName}…', { projectName: name });
+                        const checkout = studioProject?.sourceId === sourceId ? studioProject.checkout : undefined;
+                        return { label, open(onAttached) {
+                            if (readSignal.aborted) return;
+                            const close = showStudioView({
+                                kind: 'project', serverId, flow: 'create',
+                                project: { projectKey, name, sourceId, checkout, ...(owner?.kind === 'team' ? { team: true } : {}) },
+                                onLeave: () => close(),
+                                onAttached: ({ artifactId, title, source }) => {
+                                    breakpointReadsForOpen.updateProjectSource(source, current.canManage);
+                                    onAttached({ artifactId, title, context: say('plugins.design.ui.projectLibrary', 'Project library'),
+                                        ...(source.owner?.kind === 'team' ? { audience: say('plugins.design.ui.sharedWithTeam', 'Shared with Team') } : {}) });
+                                },
+                                async onSaved(artifactId, folderId?: string) {
+                                    const warning = await fileDesignArtifact(hostApi, folderId ?? null, artifactId, readSignal);
+                                    close();
+                                    if (warning && !readSignal.aborted) showOutcome(warning);
+                                },
+                            }, label);
+                        } };
+                    } } : {}),
+                } : {}),
                 ...(basis.breakpointProjection ? {
                     initialBreakpointProjection: basis.breakpointProjection,
                 } : {}),

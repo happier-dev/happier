@@ -42,7 +42,13 @@ export function describeDesignLibraryAudience({ broad, team, grants, onlyYou }: 
   if (onlyYou) return say('plugins.design.ui.onlyYou', 'Only you');
 }
 
+export type DesignLibraryProjectSetup = Readonly<{
+  label: string;
+  open(onAttached: (destination: DesignLibraryDestination & { artifactId: string }) => void): void;
+}>;
+
 export type DesignLibrarySaveCatalog = Readonly<{
+  projectSetup?: DesignLibraryProjectSetup;
   destinations: readonly DesignLibraryDestination[];
   forkSources: readonly (DesignLibraryDestination & { artifactId: string })[];
 }>;
@@ -509,6 +515,16 @@ export function DesignSaveToLibrary({
                       ))}
                       {visibleDestinations.length === 0 ? <span role="status">{say('plugins.design.ui.noMatchingLibraries', 'No matching libraries')}</span> : null}
                     </div>
+                    {catalog?.projectSetup ? <button type="button" className="dce-mi2" onClick={() => {
+                      close();
+                      catalog.projectSetup?.open(row => {
+                        setCatalog(current => current && {
+                          destinations: [row, ...current.destinations.filter(item => item.artifactId !== row.artifactId)],
+                          forkSources: [row, ...current.forkSources.filter(item => item.artifactId !== row.artifactId)],
+                        });
+                        setDestination(row);
+                      });
+                    }}><span className="t">{catalog.projectSetup.label}</span></button> : null}
                   </>
                 )}
               </DesignMenu>

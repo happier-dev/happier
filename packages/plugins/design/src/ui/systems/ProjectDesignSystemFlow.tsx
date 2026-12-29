@@ -62,6 +62,8 @@ export type ProjectDesignSystemFlowProps = Readonly<{
   mode: 'light' | 'dark';
   /** The saved system's Artifact, once it is saved (and attached to the Project when it has a Project Source). */
   onSaved(artifactId: string): void;
+  /** Returns the admitted Project attachment to the open library save form. */
+  onAttached?(attachment: Readonly<{ artifactId: string; title: string; source: ProjectSourceV1 }>): void;
   /** The person closed the flow without saving. */
   onLeave(): void;
 }>;
@@ -158,8 +160,11 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
         throw new Error(
           say('plugins.design.ui.approveTheDesignSystemAttachment', 'Approve the Design System attachment to finish saving.'),
         );
-      if (!(attached as { source?: ProjectSourceV1 } | null)?.source)
+      const source = (attached as { source?: ProjectSourceV1 } | null)?.source;
+      if (!source)
         throw new Error(say('plugins.design.ui.theSavedDesignSystemAttachment', 'The saved Design System attachment is unavailable.'));
+      if (signal.aborted) return;
+      props.onAttached?.({ artifactId: created.artifactId, title: (publication && outcome.references[0]?.name) || title, source });
     }
     props.onSaved(created.artifactId);
   };
@@ -264,7 +269,7 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
           phone={phone}
           initialAddUrl={view.addUrl}
           {...(props.registryHost ? { registryHost: props.registryHost } : {})}
-          onBack={props.onLeave}
+          onBack={props.onAttached ? () => setView(start) : props.onLeave}
           onImported={async (reference, imported) => {
             if (signal.aborted) return;
             if (imported.kind === 'evidence') return blendOne(reference, imported.evidence);
@@ -287,6 +292,7 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
             : {})}
           {...(view.references ? { initialReferences: view.references } : {})}
           onClose={props.onLeave}
+          {...(props.onAttached ? { onBrowseRegistry: () => setView({ kind: 'registry' }) } : {})}
           onBlended={(outcome) => setView({ kind: 'preview', outcome })}
         />
       )}

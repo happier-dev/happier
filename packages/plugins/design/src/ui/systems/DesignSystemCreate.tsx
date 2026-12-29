@@ -134,6 +134,7 @@ export type DesignSystemCreateProps = Readonly<{
     initialReferences?: readonly DesignReference[];
     presentFailure?: PresentDesignFailure;
     onClose(): void;
+    onBrowseRegistry?(): void;
     onBlended(outcome: DesignBlendOutcome): void;
 }>;
 
@@ -605,6 +606,7 @@ export function DesignSystemCreate(props: DesignSystemCreateProps) {
                     {windowDrawerOpen ? null : sessionPicker}
                 </div>
                 <div className="dss-mf">
+                    {props.onBrowseRegistry ? <button type="button" className="dce-btn secondary" onClick={props.onBrowseRegistry}>{say('plugins.design.ui.addFromRegistry', 'Add from registry')}</button> : null}
                     {phone ? null : <><span className="sp" /><button type="button" className="dce-btn ghost" onClick={props.onClose}>{say('plugins.design.ui.cancel', 'Cancel')}</button></>}
                     <button type="button" className={`dce-btn primary${phone ? ' wide' : ''}`} disabled={!references.length || (needsSession && !chosenSession)} onClick={start}><DesignIcon name="wand" />{label}</button>
                     {phone ? <span className="dim"><DesignIcon name="lock" /><span>{say('plugins.design.ui.nothingIsSavedUntilYouSave', 'Nothing is saved until you save')}</span></span> : null}

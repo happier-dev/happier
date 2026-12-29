@@ -924,6 +924,7 @@
   "plugins.design.ui.readingYourDesignSystems": "Чтение Ваших дизайн-систем…",
   "plugins.design.ui.choose": "Выбрать…",
   "plugins.design.ui.saveTo2": "Сохранить в: {Choose}",
+  "plugins.design.ui.createOrAttachASystemFor": "Создать или прикрепить систему для проекта {projectName}…",
   "plugins.design.ui.searchLibraries": "Поиск библиотек",
   "plugins.design.ui.designSystems": "Дизайн-системы",
   "plugins.design.ui.noMatchingLibraries": "Подходящих библиотек нет",

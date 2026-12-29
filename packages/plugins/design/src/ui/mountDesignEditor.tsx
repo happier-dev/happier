@@ -34,7 +34,7 @@ import { designLibraryPreviews } from './editor/designLibraryPreviews.js';
 import { fileDesignArtifact } from './designArtifactFolder.js';
 import { DesignStoreUpdate, type DesignStoreUpdatePresentation } from './DesignStoreUpdate.js';
 import { readDesignCatalogPage, type DesignCatalogRow } from './native/designCatalog.js';
-import { describeDesignLibraryAudience, type DesignLibraryContents, type DesignLibraryDestination, type DesignLibraryDestinationPage, type DesignLibraryInsertItem, type DesignLibrarySaveRequest } from './editor/DesignLibrary.js';
+import { describeDesignLibraryAudience, type DesignLibraryContents, type DesignLibraryDestination, type DesignLibraryDestinationPage, type DesignLibraryInsertItem, type DesignLibraryProjectSetup, type DesignLibrarySaveRequest } from './editor/DesignLibrary.js';
 import {
   designLibrarySystemIds, projectDesignLibraryPlacements, type DesignLibraryPlacement, type DesignLibrarySnapshot,
 } from './editor/designLibraryPlacements.js';
@@ -191,6 +191,7 @@ export type DesignEditorMountInput = Readonly<{
   opened: DesignArtifactEditorOpened | DesignRepoEditorOpened;
   initialBreakpointProjection?: Promise<DesignBreakpointProjection>;
   readProjectLibrary?(signal: AbortSignal): Promise<string | undefined>;
+  readProjectLibrarySetup?(): Promise<DesignLibraryProjectSetup | undefined>;
   /** Reads another Work the person can open, to preview it as a template. */
   readTemplate?(artifactId: string, signal: AbortSignal): Promise<DesignInsertTemplateWork>;
   reopen?(revision?: ArtifactRevisionV1): Promise<DesignArtifactEditorOpened>;
@@ -2339,14 +2340,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   const librarySave = input.libraryPresentation && {
     presentation: input.libraryPresentation,
     async catalog(signal: AbortSignal) {
-      const catalog = await libraryCatalog(signal);
+      const [catalog, projectSetup] = await Promise.all([libraryCatalog(signal), input.readProjectLibrarySetup?.()]);
       const writable = catalog.filter(row => row.writable);
       const destinations: DesignLibraryDestination[] = writable.map(row => row.destination);
       if (!writable.some(row => row.personal) && (input.readProjectLibrary || destinations.length === 0)) {
         const index = writable[0]?.attached ? 1 : 0;
         destinations.splice(index, 0, { title: PERSONAL_DESIGN_LIBRARY_TITLE });
       }
-      return { destinations, forkSources: catalog.map(row => row.destination) };
+      return { destinations, forkSources: catalog.map(row => row.destination), ...(projectSetup ? { projectSetup } : {}) };
     },
     async blocks(artifactId: string, refresh?: boolean) {
       if (refresh) libraryReads.delete(artifactId);

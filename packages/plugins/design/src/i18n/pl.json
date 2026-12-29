@@ -924,6 +924,7 @@
   "plugins.design.ui.readingYourDesignSystems": "Odczytywanie Twoich systemów projektowych…",
   "plugins.design.ui.choose": "Wybierz…",
   "plugins.design.ui.saveTo2": "Zapisz w: {Choose}",
+  "plugins.design.ui.createOrAttachASystemFor": "Utwórz lub dołącz system dla projektu {projectName}…",
   "plugins.design.ui.searchLibraries": "Szukaj bibliotek",
   "plugins.design.ui.designSystems": "Systemy projektowe",
   "plugins.design.ui.noMatchingLibraries": "Brak pasujących bibliotek",

@@ -924,6 +924,7 @@
   "plugins.design.ui.readingYourDesignSystems": "正在读取你的设计系统…",
   "plugins.design.ui.choose": "选择…",
   "plugins.design.ui.saveTo2": "保存到：{Choose}",
+  "plugins.design.ui.createOrAttachASystemFor": "为 {projectName} 创建或关联设计系统…",
   "plugins.design.ui.searchLibraries": "搜索库",
   "plugins.design.ui.designSystems": "设计系统",
   "plugins.design.ui.noMatchingLibraries": "没有匹配的库",

@@ -13,9 +13,10 @@ import { PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY } from '@happier-dev/plugin-sdk/
 import french from '../i18n/fr.json';
 import { DESIGN_STUDIO_ID, DESIGN_DETAILS_ID } from './designPage.js';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
-import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
+import { DESIGN_ACTION_IDS, DESIGN_BLOCK_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
 import { designActions } from '../actions/designActions.js';
 import { blendDesignSystem } from '../sources/blendDesignSystem.js';
+import { extractDesignEvidence } from '../sources/extractDesignEvidence.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { DesignWorkV1Schema, editDesignWorkLayers } from '../artifacts/designWorkV1.js';
@@ -1395,6 +1396,100 @@ async function pickFile(root: HTMLElement, file: File) {
 }
 const pressText = (root: HTMLElement, text: string) =>
     act(async () => [...root.querySelectorAll('button')].find(button => button.textContent?.trim() === text)!.click());
+
+it.each([1440, 390])('returns from Project system setup to the open Save to library draft at %ipx', async width => {
+    const { root, lifetime, context, artifact, discussions } = studioFixture(width);
+    const dialog = HTMLDialogElement.prototype;
+    if (typeof dialog.showModal !== 'function') {
+        // This DOM fixture lacks the browser's native dialog methods.
+        const methods = Object.getOwnPropertyDescriptors(dialog);
+        Object.defineProperties(dialog, {
+            showModal: { configurable: true, value(this: HTMLDialogElement) { this.open = true; } },
+            close: { configurable: true, value(this: HTMLDialogElement) { this.open = false; } },
+        });
+        onTestFinished(async () => {
+            await act(async () => lifetime.abort());
+            for (const method of ['showModal', 'close'] as const) {
+                if (methods[method]) Object.defineProperty(dialog, method, methods[method]);
+                else Reflect.deleteProperty(dialog, method);
+            }
+        });
+    }
+    const project = { ...STUDIO_PROJECT.project, sourceId: 'source' };
+    const source = { id: project.sourceId, revision: 1, name: project.name,
+        owner: { kind: 'account', accountId: 'owner' }, audience: [], createdByAccountId: 'owner' };
+    const artifactId = 'project-system';
+    const revision = { headerVersion: 1, bodyVersion: 2 };
+    let written: ReturnType<typeof ArtifactActionInputSchemasV1['artifact.create']['parse']> | undefined;
+    let attached = false;
+    const attach = vi.fn();
+    await act(() => mountDesignPageFixture({
+        ...context, launchInput: { project },
+        hostApi: { async executeAction(id: string, value: unknown) {
+            if (id === 'artifact.get') {
+                const read = ArtifactActionInputSchemasV1['artifact.get'].parse(value);
+                return { artifact: read.artifactId === artifactId
+                    ? { ...artifact, ...written, artifactId, revision }
+                    : { ...artifact, header: { ...artifact.header, projectKey: project.projectKey, projectSourceId: source.id } } };
+            }
+            if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+            if (id === 'discussion.list') return discussions;
+            if (id === 'projects.sources.read') return { ok: true, source, canManage: true };
+            if (id === 'artifact.list') return { items: attached ? [{ artifactId, access: 'owner', header: written?.header }] : [], nextCursor: null };
+            if (id === DESIGN_ACTION_IDS.extract) return { evidence: extractDesignEvidence({ source: 'screenshot', locator: 'screen.png',
+                revision: 'r1', palette: ['#112233'] }) };
+            if (id === DESIGN_ACTION_IDS.blend) return blendDesignSystem(value as never);
+            if (id === DESIGN_BLOCK_ACTION_IDS.list) return { revision, blocks: [] };
+            if (id === 'artifact.create') {
+                written = ArtifactActionInputSchemasV1['artifact.create'].parse(value);
+                return { artifactId, revision };
+            }
+            if (id === DESIGN_ACTION_IDS.attach) {
+                attached = true;
+                attach(value);
+                return { source: { ...source, revision: 2, attachments: [{ purpose: 'design_system',
+                    ref: { kind: 'design_system', artifactId }, revision: { kind: 'published', bodyVersion: revision.bodyVersion } }] } };
+            }
+            throw new Error(id);
+        } },
+    }));
+    const heroActions = () => root.querySelector<HTMLButtonElement>('button[aria-label="Actions for Hero"]');
+    if (!heroActions()) await pressText(root, 'Layers');
+    expect(heroActions()).not.toBeNull();
+    await act(async () => heroActions()!.click());
+    await pressText(root, 'Save to library…');
+    const draft = root.querySelector<HTMLElement>('[data-testid="design-save-to-library"]')!;
+    const name = draft.querySelector<HTMLInputElement>('input[aria-label="Name"]') ?? draft.querySelector('input')!;
+    await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(name, 'My component');
+        name.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const destination = () => draft.querySelector<HTMLButtonElement>('button[aria-label^="Save to:"]');
+    await act(async () => destination()!.click());
+    const setup = [...draft.querySelectorAll('button')].find(button => button.textContent?.includes('Create or attach a system for Project'));
+    expect(setup).toBeDefined();
+    await act(async () => setup!.click());
+    expect(root.querySelector('[data-testid="design-save-to-library"]')).toBe(draft);
+    const setupDialog = root.querySelector<HTMLDialogElement>('dialog[aria-label^="Create or attach a system"]')!;
+    expect(setupDialog.open).toBe(true);
+    const projected = setupDialog.querySelector('[aria-label="Drop or paste references"]')!;
+    const event = new Event('paste', { bubbles: true, cancelable: true });
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=';
+    const bytes = Uint8Array.from(atob(png), char => char.charCodeAt(0));
+    Object.defineProperty(event, 'clipboardData', { value: { files: [new File([bytes.buffer], 'screen.png', { type: 'image/png' })], getData: () => '' } });
+    await act(async () => projected.dispatchEvent(event));
+    await vi.waitFor(() => expect(projected.textContent).toContain('screen.png'));
+    await pressText(setupDialog, 'Extract');
+    const save = [...setupDialog.querySelectorAll<HTMLButtonElement>('button')].find(button =>
+        button.getAttribute('aria-label') === 'Save to Project' || button.textContent?.trim() === 'Save to Project' || button.textContent?.trim() === 'Save')!;
+    expect(save).toBeDefined();
+    await act(async () => save.click());
+    expect(attach).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sourceId: source.id, artifactId, expectedRevision: 1 }));
+    expect(root.querySelector('[data-testid="design-save-to-library"]')).toBe(draft);
+    expect(destination()?.getAttribute('aria-label')).toBe('Save to: Project design system');
+    expect(name.value).toBe('My component');
+    expect([...draft.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Save to library')?.disabled).toBe(false);
+});
 
 it.each([
     [390, 'direct'],

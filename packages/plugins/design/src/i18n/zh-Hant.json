@@ -924,6 +924,7 @@
   "plugins.design.ui.readingYourDesignSystems": "正在讀取你的設計系統…",
   "plugins.design.ui.choose": "選擇…",
   "plugins.design.ui.saveTo2": "儲存到：{Choose}",
+  "plugins.design.ui.createOrAttachASystemFor": "為 {projectName} 建立或連結設計系統…",
   "plugins.design.ui.searchLibraries": "搜尋資料庫",
   "plugins.design.ui.designSystems": "設計系統",
   "plugins.design.ui.noMatchingLibraries": "沒有相符的資料庫",

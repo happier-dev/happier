@@ -924,6 +924,7 @@
   "plugins.design.ui.readingYourDesignSystems": "Llegint els teus sistemes de disseny…",
   "plugins.design.ui.choose": "Tria…",
   "plugins.design.ui.saveTo2": "Desa a: {Choose}",
+  "plugins.design.ui.createOrAttachASystemFor": "Crea o adjunta un sistema per a {projectName}…",
   "plugins.design.ui.searchLibraries": "Cerca biblioteques",
   "plugins.design.ui.designSystems": "Sistemes de disseny",
   "plugins.design.ui.noMatchingLibraries": "Cap biblioteca coincideix",
