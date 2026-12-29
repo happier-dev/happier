@@ -3,7 +3,12 @@ import { expect, it, onTestFinished } from 'vitest';
 
 import { AccountApiTokensCreateActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { API_TOKEN_FULL_GRANT_V1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { WorkflowDefinitionCreateResultV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import {
+  WorkflowDefinitionCreateResultV1Schema,
+  WorkflowRunGetResultV1Schema,
+  WorkflowRunListResultV1Schema,
+  WorkflowRunStartResultV1Schema,
+} from '@happier-dev/protocol/workflows/actionsV1';
 import { connect } from '../../../../packages/sdk/src/index.public';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { withEncryptedMint } from '../../src/testkit/databaseWorkbenchCallers';
@@ -47,7 +52,7 @@ it.each(['plain', 'e2ee'] as const)('reads saved Workflow Runs with a limited to
     return { runId: WorkflowRunStartResultV1Schema.parse(result.result).run.id, definition };
   });
 
-  async function mint(ids: ApiTokenGrantV1['actions']['ids']) {
+  async function mint(ids: NonNullable<ApiTokenGrantV1['actions']>['ids']) {
     const grant: ApiTokenGrantV1 = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids }, automationIds: [randomUUID()] };
     const issue = async (input: Record<string, unknown>) => {
       const result = await owner.executeAsPerson('account.apiTokens.create', { ...input, grant });
@@ -76,10 +81,11 @@ it.each(['plain', 'e2ee'] as const)('reads saved Workflow Runs with a limited to
   try {
     const options = mode === 'plain' ? { target } : undefined;
     const runInput = { runId: started.runId };
-    const opened = await allowed.actions.workflow.run.get(runInput, options);
+    const opened = WorkflowRunGetResultV1Schema.parse(await allowed.actions.workflow.run.get(runInput, options));
     expect(opened.run.id).toBe(started.runId);
     expect(opened.authoredDefinition).toEqual(started.definition.definition);
-    expect((await allowed.actions.workflow.run.list({})).runs.map(row => row.id)).toContain(started.runId);
+    const listed = WorkflowRunListResultV1Schema.parse(await allowed.actions.workflow.run.list({}));
+    expect(listed.runs.map(row => row.id)).toContain(started.runId);
     await expect(denied.actions.workflow.run.get(runInput, options)).rejects.toMatchObject({ code: 'credential_scope_denied' });
     await expect(denied.actions.workflow.run.list({})).rejects.toMatchObject({ code: 'credential_scope_denied' });
 
