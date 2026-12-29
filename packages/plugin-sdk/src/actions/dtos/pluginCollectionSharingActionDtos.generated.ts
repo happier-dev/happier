@@ -13,6 +13,7 @@ export type PluginCollectionSharingActionInputById = {
         query?: undefined | {
             order: 'asc' | 'desc';
             index: string;
+            includeWriterContractRef?: true | undefined;
             prefix?: (boolean | null | number | string)[] | undefined;
             prefixes?: (boolean | null | number | string)[][] | undefined;
             range?: undefined | {

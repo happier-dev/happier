@@ -29,8 +29,8 @@ export type ProjectExecutionActionInputById = {
     };
     readonly "projects.trust.revoke": {
         project: ActionDtoShape_2122a533d0814db7;
-        expectedRevision: number;
-        expectedEffectDigest: string;
+        expectedRevision?: number | undefined;
+        expectedEffectDigest?: string | undefined;
     };
     readonly "projects.prepare": {
         workspace: ActionDtoShape_eacbd2712dd8771d;
@@ -89,7 +89,11 @@ export type ProjectExecutionActionResultById = {
         })[];
     };
     readonly "projects.trust.list": {
-        trust: {
+        trust: ({
+            project: ActionDtoShape_2122a533d0814db7;
+            revision: number;
+            purpose: 'workflows';
+        } | {
             project: ActionDtoShape_2122a533d0814db7;
             revision: number;
             value: {
@@ -97,7 +101,7 @@ export type ProjectExecutionActionResultById = {
                 reviewedEffectDigest: string;
                 approvedAtMs: number;
             };
-        }[];
+        })[];
     };
     readonly "projects.trust.revoke": {
         project: ActionDtoShape_2122a533d0814db7;
