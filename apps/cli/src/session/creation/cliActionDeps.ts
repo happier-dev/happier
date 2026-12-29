@@ -1,4 +1,6 @@
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
+import { presetNamesAgentProgram, readAiLaunchProfileEnabledV1 } from '@happier-dev/protocol/profiles/read';
+import { readLaunchValuesPresetIdV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { readAgentSessionCloudLaunchV1, readRetainedProviderSessionIdV1 } from '@happier-dev/protocol/runtime';
 import { accountSettingsParse, readCrewRecipientChoicesForIdV1 } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -66,7 +68,7 @@ import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptio
 import { measureSessionLaunchPhase } from './sessionLaunchTiming';
 import { readProvenLimitedApiToken } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { readRequesterAccountActionContext, resolveRequesterSavedSecretActionCustody, resolveRequesterSessionDefaultsCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
-import { readRestrictedSessionBirthCarrier, readStartRoles } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
+import { readAdmittedSessionStartValues, readRestrictedSessionBirthCarrier, readStartRoles } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { listRequesterRoleIdsV1, readRequesterRoleOverridesV1, readRequesterRoleSourcesV1, type RequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { resolveRolesSnapshotV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { createRoleLeftOutFailureV1, listRolesLeftOutV1, roleSourcesUnavailableV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
@@ -88,7 +90,7 @@ import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/boot
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { canReadPrivateSessionDefaults, createCliManagedSessionDefaultsContextLoader,
-  readSessionCreationAccountSettingsContext, readSessionCreationPoolAuthoring } from './cliManagedSessionDefaultsContext';
+  readSessionCreationAccountSettingsContext, readSessionCreationLaunchPreset, readSessionCreationPoolAuthoring } from './cliManagedSessionDefaultsContext';
 import type { ReadMachineAgentProjection } from './resolveSessionCreationAgentTarget';
 import type { ListSessionSpawnConnectedServices } from './prepareSessionSpawnInput';
 import { resolveConnectedServicesLaunchAuth } from '@happier-dev/protocol/connect/resolveConnectedServicesLaunchAuthV1';
@@ -1372,7 +1374,28 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         });
         if (setupFailure) return setupFailure;
       }
-      const agentReadiness = await prepareSessionAgentReadiness({
+      const launchPresetId = !selectedRuntimeSource && agentTarget.definitionId === undefined
+        ? readLaunchValuesPresetIdV1({ profileId, admittedPreset: context?.admittedPresetSecretBindingsV1 })
+        : undefined;
+      let useOrdinaryAgentReadiness = true;
+      if (launchPresetId) {
+        const supplied = (restrictedSpawnAuthorization && readAdmittedSessionStartValues(restrictedSpawnAuthorization)?.launchProfile)
+          ?? readSessionCreationLaunchPreset(context?.sessionCreationDefaults);
+        let preset = supplied?.id === launchPresetId ? supplied : undefined;
+        if (!preset && operation && !restrictedSpawnAuthorization) {
+          const { readAccountLaunchProfiles, ProfileCatalogUnavailableError } = await import('@/settings/profiles/readProfilesFromAccountSettings');
+          const profiles = await readAccountLaunchProfiles(defaultsContext?.settings, defaultsCredentials, signal, undefined, operation)
+            .catch(error => {
+              if (error instanceof ProfileCatalogUnavailableError && !signal?.aborted) return undefined;
+              throw error;
+            });
+          preset = profiles?.visibleProfiles.find(profile => profile.id === launchPresetId
+            && readAiLaunchProfileEnabledV1(profile, profiles.enabledByProfileId));
+        }
+        // The target launch owns validation, including a missing Preset or program.
+        useOrdinaryAgentReadiness = preset !== undefined && !presetNamesAgentProgram(preset, resolvedAgentTarget.agentId);
+      }
+      const agentReadiness = useOrdinaryAgentReadiness ? await prepareSessionAgentReadiness({
         machineId: executionTarget.machineId, serverId: executionTarget.serverId, agentId: resolvedAgentTarget.agentId,
         ...(selectedRuntimeSource ? { sessionSource: 'cloud' } : {}),
         ...(selectedRuntimeSource?.cloudCredentialPurpose ? { cloudCredentialPurpose: selectedRuntimeSource.cloudCredentialPurpose } : {}),
@@ -1380,7 +1403,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         ...(input.agentInstallConsent === undefined ? {} : { consent: input.agentInstallConsent }),
         ...(normalizedActionRequestId ? { requestId: normalizedActionRequestId } : {}),
         invoke: input.invokeAgentReadinessAction, ...(signal ? { signal } : {}),
-      });
+      }) : null;
       if (agentReadiness && 'result' in agentReadiness) return agentReadiness.result;
       const initialTriggerPreparationState: { failure?: unknown } = {};
       let cleanupInitialTriggerCustody: (() => Promise<void>) | undefined;

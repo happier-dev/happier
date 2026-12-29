@@ -1,3 +1,4 @@
+import { hasAgentCliOverride } from '../plugins/contributions/agentCliMetadata.js';
 import type { LaunchProfilePlacementPreferenceV1, LaunchProfileCheckoutPreferenceV1 } from './launchPreferencesV1.js';
 import { AIBackendProfileSchema, buildBackendProfileSchema } from './backendProfileSchema.js';
 import { EnvironmentVariableSchema, ProfileActionEnvironmentVariableV1Schema } from './environmentVariables.js';
@@ -100,6 +101,18 @@ export function isLaunchProfileV2<T extends AiLaunchProfile | AiLaunchProfileSav
 }
 
 type ArtifactProfileSource = AiLaunchProfileSourceV1;
+export function presetNamesAgentProgram(profile: AiLaunchProfile | undefined, agentId: string): boolean {
+  if (!profile) return false;
+  const entries = isLaunchProfileV2(profile) ? profile.extraEnvironmentVariables : profile.environmentVariables;
+  return hasAgentCliOverride(agentId, key => {
+    for (let index = entries.length - 1; index >= 0; index--) {
+      const entry = entries[index]!;
+      if (entry.name === key) return entry.value;
+    }
+    return undefined;
+  });
+}
+
 export type AiLaunchProfileCollectionEntry =
   | (Readonly<{ kind: 'legacy'; profile: HistoricalAiBackendProfileV1 & AiLaunchProfileSourceV1; raw: unknown }> & ArtifactProfileSource)
   | (Readonly<{ kind: 'slim'; profile: OpenedPresetV1; raw: unknown }> & ArtifactProfileSource)

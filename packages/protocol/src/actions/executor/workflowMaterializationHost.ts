@@ -5,7 +5,7 @@ import { buildBackendTargetKeyV2 } from '../../backends/targets/backendTargetRef
 import { listAgentExecutionTargetsV1 } from '../../agents/executionTargetV1.js';
 import { supportsAgentWorkspaceWriteDenial } from '../../plugins/contributions/agentSessionCapabilities.js';
 import type { AcpCatalogSnapshotV1 } from '../../acp/catalog/catalogRowsV1.js';
-import type { AiLaunchProfile } from '../../profiles/read.js';
+import { presetNamesAgentProgram, type AiLaunchProfile } from '../../profiles/read.js';
 import type { materializeWorkflowAcceptedSnapshotV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
 import { RPC_METHODS } from '../../rpc/methods.js';
 import type { WorkflowTargetUnavailableDetailsV1 } from '../../workflows/workflowProgressV1.js';
@@ -333,7 +333,7 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
           throwIfAborted(target.signal);
           return authorized ? { address: { serverId: address.data.serverId, sessionId: authorized.target.sessionId }, machineId: authorized.machineId } : null;
         },
-        resolveTargetAvailability: async (leaf, { sessionIds, selectionAlreadyAdmitted }) => {
+        resolveTargetAvailability: async (leaf, { sessionIds, selectionAlreadyAdmitted, launchProfile }) => {
           const unavailable = (reason: WorkflowTargetUnavailableDetailsV1['reason'],
             facts: Pick<WorkflowTargetUnavailableDetailsV1, 'agentId' | 'errorCode' | 'platformReason'> = {}): WorkflowTargetUnavailableDetailsV1 => (
             { code: 'target_unavailable', reason, ...facts }
@@ -394,7 +394,8 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
           if (leaf.executionTarget.kind === 'session' && agent.capabilities?.sessions?.open.includes('create') !== true) {
             return unavailable('session_creation_unavailable', { agentId });
           }
-          const needsAgentProbe = Boolean(agent.capabilities?.sessions && agentTarget.definitionId === undefined);
+          const needsAgentProbe = Boolean(agent.capabilities?.sessions && agentTarget.definitionId === undefined
+            && !presetNamesAgentProgram(launchProfile, agent.catalogAgentId ?? agentId));
           const needsDetached = leaf.executionTarget.kind !== 'session';
           const readiness = await observeTargetReadiness(roster, agentId, needsAgentProbe, needsDetached);
           const detachedFacts = readiness.detached?.detachedFacts ?? null;

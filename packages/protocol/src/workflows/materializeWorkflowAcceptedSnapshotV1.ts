@@ -4,7 +4,7 @@ import { resolveWorkflowApprovalProfileSelectionV1, workflowApprovalProfileReach
 import { sealWorkflowTriggerEventValuesV1, type WorkflowTriggerEventOccurrenceV1 } from './workflowTriggerEventReferenceV1.js';
 import { buildBackendTargetKeyV2, parseBackendTargetKeyV2, readBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import type { AgentExecutionTargetV1 } from '../agents/executionTargetV1.js';
-import { capturePresetSecretBindingsV1, type AdmittedPresetSecretBindingsV1, type SecretReferenceOverlayV1 } from '../profiles/secretReferenceOverlayV1.js';
+import { capturePresetSecretBindingsV1, readLaunchValuesPresetIdV1, type AdmittedPresetSecretBindingsV1, type SecretReferenceOverlayV1 } from '../profiles/secretReferenceOverlayV1.js';
 import type { AgentStartAdmissionV1, AgentStartRefusalV1, AgentStartRequestV1, MaterializedWorkflowLeafV1, Unresolved } from '../account/settings/admitAgentStartV1.js';
 import { isAgentStartActionV1, projectActionWorkflowSelectionInputV1, projectAgentStartSelectionV1, resolveActionAgentStartRequestsV1 } from '../actions/executor/agentStartAdmission.js';
 import { isJsonObject, projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '../json/strictJsonValue.js';
@@ -114,7 +114,7 @@ export type WorkflowMaterializationEffectsV1 = Readonly<{
     blockId: string; selection: WorkflowResolvedStepSelectionV1;
     executionTarget: WorkflowRunExecutionTargetV1; actionId?: string; kind?: WorkflowMaterializedLeafV1['kind'];
     participant?: WorkflowMaterializedLeafV1['participant'];
-  }>, context: Readonly<{ sessionIds: readonly string[]; selectionAlreadyAdmitted?: true }>)
+  }>, context: Readonly<{ sessionIds: readonly string[]; selectionAlreadyAdmitted?: true; launchProfile?: AiLaunchProfile }>)
     => Promise<boolean | WorkflowTargetUnavailableDetailsV1 | WorkflowRolePolicyRefusalV1>;
   readActionContract?: (actionId: string) => Promise<WorkflowActionAdmissionContractV1 | null>;
 }>;
@@ -895,10 +895,14 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   const frozenLeafByKey = replay
     ? new Map<string, WorkflowMaterializedLeafV1>(replay.snapshot.materializedLeaves.map((entry) => [`${entry.sourceKey}\u0000${entry.blockId}`, entry]))
     : undefined;
-  const profiles = new Map<string, AiLaunchProfile | null>();
-  const readPreset = async (profileId: string): Promise<AiLaunchProfile | undefined> => {
-    if (!profiles.has(profileId)) profiles.set(profileId, await input.effects.readLaunchProfile?.(profileId) ?? null);
-    return profiles.get(profileId) ?? undefined;
+  const profiles = new Map<string, Promise<AiLaunchProfile | undefined>>();
+  const readPreset = (profileId: string): Promise<AiLaunchProfile | undefined> => {
+    let pending = profiles.get(profileId);
+    if (!pending) {
+      pending = Promise.resolve(input.effects.readLaunchProfile?.(profileId)).then(profile => profile ?? undefined);
+      profiles.set(profileId, pending);
+    }
+    return pending;
   };
   let defaultSessionAgent: Promise<SessionStartRoutingV1 | undefined> | undefined;
   const readDefaultSessionAgent = () => defaultSessionAgent ??=
@@ -1927,10 +1931,16 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     }
   }
   if (leafAvailabilityChecks.length > 0) {
-    const leafAvailabilities = await Promise.all(leafAvailabilityChecks.map(({ selected, sessionIds }) => {
+    const leafAvailabilities = await Promise.all(leafAvailabilityChecks.map(async ({ selected, sessionIds }) => {
       const override = replay?.agentOverride;
       const selectionAlreadyAdmitted = replay && !(override?.sourceKey === selected.sourceKey && override.blockId === selected.blockId);
-      return input.effects.resolveTargetAvailability(selected, { sessionIds, ...(selectionAlreadyAdmitted ? { selectionAlreadyAdmitted: true } : {}) });
+      const profileId = selected.kind === 'step' && sessionIds.length === 0
+        ? readLaunchValuesPresetIdV1({ admittedPreset: selected.admittedPresetSecretBindingsV1, profileId: selected.participant?.kind === 'model'
+          ? selected.participant.launch.profileId : selected.selection.profileId })
+        : undefined;
+      const launchProfile = profileId ? await readPreset(profileId) : undefined;
+      return input.effects.resolveTargetAvailability(selected, { sessionIds, launchProfile,
+        ...(selectionAlreadyAdmitted ? { selectionAlreadyAdmitted: true } : {}) });
     }));
     for (let index = 0; index < leafAvailabilityChecks.length; index += 1) {
       const availability = leafAvailabilities[index]!;
@@ -1944,6 +1954,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   const actionStartAvailabilityChecks: Array<Readonly<{
     blockId: string;
     selected: Parameters<WorkflowMaterializationEffectsV1['resolveTargetAvailability']>[0];
+    profileId?: string;
   }>> = [];
   for (const leaf of agentStartLeaves) {
     if (leaf.kind !== 'action' || !leaf.facts.agentTarget || leaf.facts.agentTarget.kind === 'unresolved') continue;
@@ -1952,6 +1963,8 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     if (!selected || selected.kind !== 'action') return unavailable(leaf.blockId);
     actionStartAvailabilityChecks.push({
       blockId: leaf.blockId,
+      profileId: readLaunchValuesPresetIdV1({ admittedPreset: selected.admittedPresetSecretBindingsV1,
+        profileId: typeof leaf.facts.profileId === 'string' ? leaf.facts.profileId : undefined }),
       selected: {
         blockId: leaf.blockId,
         selection: { ...selected.selection, agentTarget: leaf.facts.agentTarget },
@@ -1961,7 +1974,9 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   }
   if (actionStartAvailabilityChecks.length > 0) {
     const actionStartAvailabilities = await Promise.all(
-      actionStartAvailabilityChecks.map((check) => input.effects.resolveTargetAvailability(check.selected, { sessionIds: [] })),
+      actionStartAvailabilityChecks.map(async check => input.effects.resolveTargetAvailability(check.selected, {
+        sessionIds: [], launchProfile: check.profileId ? await readPreset(check.profileId) : undefined,
+      })),
     );
     for (let index = 0; index < actionStartAvailabilityChecks.length; index += 1) {
       const availability = actionStartAvailabilities[index]!;

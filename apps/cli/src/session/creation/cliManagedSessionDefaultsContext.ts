@@ -21,17 +21,25 @@ import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/wor
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 
+import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
+
 import type { SessionCreationAgentTools } from './resolveSessionCreationAgentTarget';
 
 /** CLI-private data travels with executor context, never with the admitted Action input. */
 export const sessionCreationAccountSettingsContext = Symbol('sessionCreationAccountSettingsContext');
 export const sessionCreationPoolAuthoring = Symbol('sessionCreationPoolAuthoring');
 export const sessionCreationAgentTools = Symbol('sessionCreationAgentTools');
+export const sessionCreationLaunchPreset = Symbol('sessionCreationLaunchPreset');
 export type CliSessionCreationDefaults = NonNullable<ActionExecutorContext['sessionCreationDefaults']> & Readonly<{
   [sessionCreationAccountSettingsContext]?: ActiveAccountSettingsSnapshot;
   [sessionCreationPoolAuthoring]?: SessionSpawnNewActionAuthoringInputV2;
   [sessionCreationAgentTools]?: SessionCreationAgentTools;
+  [sessionCreationLaunchPreset]?: AiLaunchProfile;
 }>;
+
+export function readSessionCreationLaunchPreset(defaults: ActionExecutorContext['sessionCreationDefaults']): AiLaunchProfile | undefined {
+  return (defaults as CliSessionCreationDefaults | undefined)?.[sessionCreationLaunchPreset];
+}
 
 export function readSessionCreationAgentTools(defaults: ActionExecutorContext['sessionCreationDefaults']): SessionCreationAgentTools | undefined {
   return (defaults as CliSessionCreationDefaults | undefined)?.[sessionCreationAgentTools];

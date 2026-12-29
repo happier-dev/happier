@@ -291,3 +291,13 @@ export const PluginAgentCliMetadataSchema = lazyZodSchema(() => z.strictObject({
   auth: PluginAgentCliAuthMetadataSchema,
 }));
 export type PluginAgentCliMetadata = z.infer<typeof PluginAgentCliMetadataSchema>;
+
+export function resolveAgentCliOverrideEnvKey(agentId: string): string {
+  const normalized = agentId.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '').toUpperCase();
+  return `HAPPIER_${normalized || agentId.toUpperCase()}_PATH`;
+}
+
+/** Whether the selected launch names a program for this Agent. The native launcher validates it. */
+export function hasAgentCliOverride(agentId: string, readValue: (key: string) => string | undefined): boolean {
+  return Boolean(readValue(resolveAgentCliOverrideEnvKey(agentId))?.trim());
+}

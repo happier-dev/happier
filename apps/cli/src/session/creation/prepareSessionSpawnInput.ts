@@ -22,7 +22,7 @@ import { readActiveMachineId, readRegisteredMachineId } from '@/daemon/machineId
 import { readRequesterAccountActionContext, resolveRequesterSavedSecretActionCustody, resolveRequesterSessionDefaultsCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { isOriginalCliActionContext } from '@/session/actions/cliActionDeps/terminalClientActions';
 import type { CliActionDepsParams } from '@/session/actions/cliActionDeps/types';
-import { canReadPrivateSessionDefaults, createCliManagedSessionDefaultsContextLoader, sessionCreationAccountSettingsContext, sessionCreationAgentTools, sessionCreationPoolAuthoring, type CliSessionCreationDefaults } from './cliManagedSessionDefaultsContext';
+import { canReadPrivateSessionDefaults, createCliManagedSessionDefaultsContextLoader, sessionCreationAccountSettingsContext, sessionCreationAgentTools, sessionCreationLaunchPreset, sessionCreationPoolAuthoring, type CliSessionCreationDefaults } from './cliManagedSessionDefaultsContext';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createRequesterSettingsUnavailableError } from '@/settings/secrets/savedSecretOperationContext';
@@ -288,6 +288,7 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
     const defaults = { context: completeContext, multiProviderPool,
       ...(decision.fields.permissionMode ? { defaultPermissionMode: decision.fields.permissionMode } : {}),
       ...(memberSnapshot ? { [sessionCreationAccountSettingsContext]: memberSnapshot } : {}),
+      ...(documents?.preset ? { [sessionCreationLaunchPreset]: documents.preset } : {}),
       ...(resolvedAgent ? { [sessionCreationAgentTools]: { agentId: resolvedAgent.agentId, toolDelivery: resolvedAgent.toolDelivery } } : {}),
       ...(mayUsePool ? { [sessionCreationPoolAuthoring]: (documents?.crewId || input.crewRowId)
         && documents?.row?.capabilitySelection !== undefined

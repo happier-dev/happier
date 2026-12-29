@@ -1,3 +1,5 @@
+import { observeForRunStart } from '@/daemon/workflows/missingAgentInstall';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { SessionDetailInvalidResponseError } from '@/session/transport/http/sessionDetailInvalidResponse';
@@ -500,6 +502,46 @@ describe('exact-machine workflow materialization effects', () => {
     const replay = await materializeWorkflowAcceptedSnapshotV1({ ...await host({ machineId: 'run-machine', directory: '/repo' }),
       definition, context, replay: { snapshot: accepted.snapshot }, admission: { kind: 'user' } });
     expect(replay).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ selection: { connectedServices } }] } });
+  });
+
+  it('does not install ordinary OpenCode for a fresh Session step using a Preset program', async () => {
+    const machineId = 'run-machine';
+    const directory = '/repo';
+    const identity = { pluginId: 'happier.agent.opencode', localId: 'opencode' };
+    const preset = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'alternate-program',
+      name: 'Alternate program', createdAt: 1, updatedAt: 1,
+      extraEnvironmentVariables: [{ name: 'HAPPIER_OPENCODE_PATH', value: '/local/walk29-preset-opencode', isSecret: false }] });
+    const install = vi.fn(async () => ({ ok: false, errorCode: 'install_unavailable' }));
+    const resolveHost = createWorkflowMaterializationHostV1({
+      credentials, readRoleSelection: async () => ({}), readLaunchProfile: async id => id === preset.id ? preset : null,
+      readWorkflowDefinition: async () => null,
+      callMachineAction: async ({ method }) => {
+        if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return {
+          protocolVersion: 1, projection: { v: 2, generation: 1, agentsById: { opencode: {
+            id: 'opencode', identity, capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+          } } },
+        };
+        if (method === RPC_METHODS.CAPABILITIES_DETECT) return { protocolVersion: 1, results: {
+          'cli.opencode': { ok: true, data: { installed: false, version: null, latestVersion: null,
+            update: { supported: false, command: null }, signIn: { status: 'unknown', loginSupport: 'unsupported' },
+            platform: { supported: true }, install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [] } },
+        } };
+        throw new Error(`Unexpected Machine request: ${method}`);
+      },
+    });
+    const definition = { version: 1, defaults: {}, blocks: [{ kind: 'step', id: 'reply',
+      document: { text: 'Reply', references: [], attachments: [] },
+      execution: { agentTarget: { kind: 'agent', identity }, profileId: preset.id },
+    }] };
+    const host = await observeForRunStart({ observe: () => resolveHost({ machineId, directory }), machineId,
+      transport: { machineId, invoke: install }, owner: async () => 'home_delegated', admitted: true });
+    const admitted = await materializeWorkflowAcceptedSnapshotV1({ ...host, definition, admission: { kind: 'user' },
+      context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } },
+        authorization: { principal: { kind: 'host' } } },
+    });
+    expect(install, JSON.stringify(admitted)).not.toHaveBeenCalled();
+    expect(admitted, JSON.stringify(admitted)).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ selection: { profileId: preset.id } }] } });
   });
 
   it('preserves the failed Agent observation through materialization and the Workflow Action refusal', async () => {

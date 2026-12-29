@@ -10,7 +10,7 @@ import {
 } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { getInstallablesRegistryEntries } from '@/capabilities/installablesRegistry';
 import type { useMachineAgents } from '@/agents/machineAgents/useMachineAgents';
-import { resolveAgentCliOverrideEnvKey } from '@happier-dev/agents/cli/runtime';
+import { hasAgentCliOverride } from '@happier-dev/protocol/plugins/contributions/agentCliMetadata';
 import { buildMachineAgentInventoryKey } from '@happier-dev/protocol/capabilities';
 import { findMachineAgentForBackendTargetKey } from '@/agents/machineAgents/machineAgentCatalog';
 import { projectMachineAgentsToCliAvailability } from '@/agents/machineAgents/machineAgentCliAvailability';
@@ -57,7 +57,7 @@ type ProfileAvailability = Readonly<{ available: boolean; reason?: string }>;
 const EMPTY_PROFILE_AVAILABILITY_MAP: ReadonlyMap<string, ProfileAvailability> = new Map();
 
 function usesPresetProgram(environment: Readonly<Record<string, string>> | undefined, agentId: string): boolean {
-    return Boolean(environment?.[resolveAgentCliOverrideEnvKey(agentId)]?.trim());
+    return hasAgentCliOverride(agentId, key => environment?.[key]);
 }
 
 export function useNewSessionAvailabilityState(params: Readonly<{
