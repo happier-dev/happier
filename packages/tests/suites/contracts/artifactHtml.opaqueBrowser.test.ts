@@ -1,7 +1,9 @@
 import { build } from 'esbuild';
 import { chromium, type Browser, type Frame, type Page } from '@playwright/test';
-import { resolve } from 'node:path';
-import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -15,6 +17,7 @@ const hostUrl = 'https://happier-host.invalid/';
 let browser: Browser;
 let owners: string;
 let sdkBootstrap: string;
+let generatedDirectory: string | undefined;
 
 function bundle(files: Record<string, readonly [string, string | Uint8Array]>, entrypoint = 'index.html'): ArtifactHtmlBundleV1 {
     return { v: 1, entrypoint, files: Object.fromEntries(Object.entries(files).map(([path, [mime, body]]) => [path, {
@@ -74,6 +77,13 @@ beforeAll(async () => {
     // This finite source/browser lane uses the same default Chromium launch as
     // scripts/plugin-platform/run-hosted-web-bridge-browser-qa.mjs.
     browser = await chromium.launch();
+    generatedDirectory = await mkdtemp(join(tmpdir(), 'happier-opaque-browser-'));
+    const outputFile = join(generatedDirectory, 'guestBootstrap.generated.ts');
+    // Build the same guest client as the App, without requiring pre-generated files in the checkout.
+    // @ts-expect-error TS7016 -- The App's JavaScript browser bundle entry has no declarations.
+    const { prepareHostedHtmlGuest } = await import('../../../../apps/ui/scripts/prepareUiBrowserBundles.mjs');
+    await prepareHostedHtmlGuest(resolve(repo, 'apps/ui'), { outputFile });
+    const requireUiDependency = createRequire(resolve(repo, 'apps/ui/package.json'));
     const output = await build({
         stdin: {
             contents: `export { buildHostedHtmlDocument } from '${resolve(repo, 'apps/ui/sources/components/plugins/hostedWeb/buildHostedHtmlDocument.ts')}';
@@ -83,7 +93,16 @@ beforeAll(async () => {
             sourcefile: 'artifact-html-browser-owners.ts',
         },
         bundle: true, write: false, format: 'iife', globalName: '__E2__', platform: 'browser', target: 'es2022',
+        conditions: ['happier-source'],
+        loader: { '.ttf': 'dataurl' },
+        plugins: [{
+            name: 'prepared-hosted-html-guest',
+            setup(builder) {
+                builder.onResolve({ filter: /^\.\/guestBootstrap\.generated$/ }, () => ({ path: outputFile }));
+            },
+        }],
         alias: {
+            'react-native': requireUiDependency.resolve('react-native-web/dist/index.js'),
             '@happier-dev/protocol/sharing/public-viewer': resolve(repo, 'packages/protocol/src/sharing/publicViewer.ts'),
             '@happier-dev/protocol/artifacts/artifactHtmlDocumentV1': resolve(repo, 'packages/protocol/src/artifacts/artifactHtmlDocumentV1.ts'),
             '@happier-dev/protocol/plugins/contributions/ui/hostedHtmlCapabilitiesV1': resolve(repo, 'packages/protocol/src/plugins/contributions/ui/hostedHtmlCapabilitiesV1.ts'),
@@ -98,6 +117,7 @@ beforeAll(async () => {
             sourcefile: 'artifact-html-browser-sdk.ts',
         },
         bundle: true, write: false, format: 'iife', globalName: '__SDK__', platform: 'browser', target: 'es2022',
+        conditions: ['happier-source'],
         alias: {
             '@happier-dev/protocol/plugins/ui/client': resolve(repo, 'packages/protocol/src/plugins/ui/client.ts'),
             '@happier-dev/protocol/plugins/data/hostedWebAccountDataBridgeV1': resolve(repo, 'packages/protocol/src/plugins/data/hostedWebAccountDataBridgeV1.ts'),
@@ -107,7 +127,13 @@ beforeAll(async () => {
     sdkBootstrap = sdk.outputFiles[0].text;
 });
 
-afterAll(async () => { await browser?.close(); });
+afterAll(async () => {
+    try {
+        await browser?.close();
+    } finally {
+        if (generatedDirectory) await rm(generatedDirectory, { recursive: true, force: true });
+    }
+});
 
 describe('opaque browser bundle boundary', () => {
     it.each([undefined, { hostMethods: ['context', 'watchContext'] }] as const)('plain caller HTML reaches ready, follows live theme and height, and forwards only trusted links (request %j)', async request => {
@@ -132,11 +158,13 @@ describe('opaque browser bundle boundary', () => {
                 let subscriptionId = '';
                 let hostSequence = 0;
                 const push = (kind: string, payload: unknown) => port.postMessage({ version: 1, direction: 'hostToFrame', sequence: ++hostSequence, identity: config.identity, kind, ...(kind === 'bootstrap' ? { origin: 'null' } : {}), payload });
+                const respond = (kind: 'ack' | 'result', requestSequence: number, payload: unknown) =>
+                    port.postMessage({ version: 1, sequence: ++hostSequence, identity: config.identity, kind, requestSequence, payload });
                 const handle = (message: { kind: string; payload?: Record<string, unknown>; sequence: number }) => {
                     received.push(message);
                     if (message.kind !== 'hostApi') return;
                     const wire = message.payload!;
-                    if (wire.kind === 'negotiate') push('hostApi', { wireVersion: 1, identity: config.identity, kind: 'negotiated', apiVersion: '1.0.0', methods, surface });
+                    if (wire.kind === 'negotiate') respond('result', message.sequence, { wireVersion: 1, identity: config.identity, kind: 'negotiated', apiVersion: '1.0.0', methods, surface });
                     else if (wire.kind === 'request' || wire.kind === 'subscribe') {
                         if (wire.kind === 'subscribe') subscriptionId = String(wire.subscriptionId);
                         push('hostApi', { wireVersion: 1, identity: config.identity, kind: 'result', requestId: wire.requestId, method: wire.method,
@@ -147,6 +175,7 @@ describe('opaque browser bundle boundary', () => {
                     if (event.source !== frame.contentWindow || event.origin !== 'null' || event.data.kind !== 'ready') return;
                     port = event.ports[0]; port.onmessage = event => handle(event.data); port.start(); handle(event.data);
                     push('bootstrap', { apiVersion: '1.0.0', wireVersion: 1, identity: config.identity });
+                    respond('ack', event.data.sequence, { accepted: true, capabilities: { intrinsicHeight: true } });
                 });
                 Reflect.set(globalThis, '__plainCaller', { received, pushTheme(color: string) {
                     surface.theme.colors.text = color;
@@ -310,7 +339,7 @@ describe('opaque browser bundle boundary', () => {
                 const bootstrap = await sdk.awaitHostedWebPluginUiHostApiClientBootstrapFromCurrentRealm();
                 return { ...result, origin: Reflect.get(window, 'origin'), locationOrigin: location.origin, ready, installed, identity: bootstrap.identity, launchInput: bootstrap.launchInput, config: Reflect.get(globalThis, '__HAPPIER_UI_FRAME_BOOTSTRAP_V1__'), resources: JSON.parse(document.body.dataset.result!) };
             });
-            expect(actual).toMatchObject({ cookies: 'denied', storage: 'denied', origin: 'null', installed: true, identity: config.identity, launchInput: { browserPolicy: 'response-header' }, config, ready: { kind: 'ready', identity: config.identity }, resources: { value: 'local module', text: 'local resource', image: 7, color: 'rgb(17, 34, 51)', font: true } });
+            expect(actual).toMatchObject({ cookies: 'denied', storage: 'denied', origin: 'null', installed: true, identity: config.identity, launchInput: { browserPolicy: 'response-header' }, config: { ...config, hostOrigin: 'null' }, ready: { kind: 'ready', identity: config.identity }, resources: { value: 'local module', text: 'local resource', image: 7, color: 'rgb(17, 34, 51)', font: true } });
             // URL origin and security origin differ for sandboxed HTTP documents.
             expect(actual.locationOrigin).toBe(new URL(hostUrl).origin);
             expect(network).toEqual([responseUrl]);
