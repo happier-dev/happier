@@ -11598,7 +11598,7 @@ const zhHans: typeof en = {
         dailyLimitTitle: "已达云电脑每日限额",
         monthlyLimitTitle: "已达提供商每月限额",
         dailyLimitBody: "家园的云电脑无法启动。运行中的电脑会在付费时段结束时停止。",
-        monthlyLimitBody: "此提供商无法启动电脑。其他提供商仍可启动电脑。",
+        monthlyLimitBody: "有一个提供商无法启动电脑。你仍可通过其他提供商启动。",
         ssh_host_key_changed: ({ name }: { name: string | null }) => name ? `${name} 的 SSH 身份已更改` : "一台电脑的 SSH 身份已更改",
         provider_sign_in: ({ name }: { name: string | null }) => name ? `请检查 ${name} 的登录状态` : "请检查服务提供商的登录状态",
         unmatched_provider_resource: ({ name }: { name: string | null }) => name ? `${name} 有一台未在此家庭中登记的电脑` : "服务提供商有一台未在此家庭中登记的电脑",

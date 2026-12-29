@@ -701,7 +701,7 @@ describe('one Inbox row projection', () => {
             notices: [{ artifact, header: artifact.header }] });
         expect(row).toMatchObject({ title, pageRoute: route, focus: { serverId: 'sending-home' },
             context: target.period === 'day' ? 'Home cloud computers cannot start. Running computers stop when paid time ends.'
-                : 'This provider cannot start computers. Others can still start them.' });
+                : 'One provider cannot start computers. You can still start them with other providers.' });
     });
 
     it('places a failing Home check under Needs you and opens its check page', () => {

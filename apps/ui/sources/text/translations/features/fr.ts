@@ -11736,7 +11736,7 @@ const fr: typeof en = {
         dailyLimitTitle: "Limite cloud du jour atteinte",
         monthlyLimitTitle: "Limite mensuelle atteinte",
         dailyLimitBody: "Les ordinateurs cloud du foyer ne démarrent plus. Ceux en cours s’arrêtent à la fin du temps payé.",
-        monthlyLimitBody: "Ce fournisseur ne démarre plus d’ordinateurs. Les autres peuvent encore en démarrer.",
+        monthlyLimitBody: "Un fournisseur ne peut plus démarrer d’ordinateurs. Vous pouvez encore en démarrer avec d’autres.",
         ssh_host_key_changed: ({ name }: { name: string | null }) => name ? `L’identité SSH de ${name} a changé` : "L’identité SSH d’un ordinateur a changé",
         provider_sign_in: ({ name }: { name: string | null }) => name ? `La connexion de ${name} demande votre attention` : "Une connexion à un fournisseur demande votre attention",
         unmatched_provider_resource: ({ name }: { name: string | null }) => name ? `${name} a un ordinateur qui ne figure pas dans ce foyer` : "Un fournisseur possède un ordinateur qui ne figure pas dans ce foyer",

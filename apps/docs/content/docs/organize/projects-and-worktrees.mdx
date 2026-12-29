@@ -973,14 +973,14 @@ for an update instead of falling back to another file-transfer system.
 Open the selected workspace's details and choose **Add machine** under **Available on**.
 Choose the destination machine and folder, then decide how that copy will be used:
 
-- **Replica** carries source changes to the destination while preserving destination-only files.
-- **Exact replica** can remove destination-only files and requires explicit approval for that
+- **Keep updated** carries source changes to the destination while preserving destination-only files.
+- **Mirror exactly** can remove destination-only files and requires explicit approval for that
   continuing behavior.
-- **Editable copy** accepts changes from either endpoint and surfaces differences it cannot
+- **Keep both in sync** accepts changes from either endpoint and surfaces differences it cannot
   reconcile for review.
 
 Using an existing folder and creating one from the source are separate choices. Attaching an
-existing editable checkout does not silently replace it with the source: its differences are
+existing checkout to a link that keeps both in sync does not silently replace it with the source: its differences are
 reconciled through the link. Creating from the source can replace existing destination content,
 so Happier first asks for approval when replacement is required. Advanced options control each
 link's file selection; different copies can intentionally exclude different files.

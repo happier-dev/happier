@@ -46,16 +46,16 @@ function createWorkspaceSyncActionSpecs() {
       description: 'Links this workspace to a folder on the machine you choose.',
       fields: [
         { path: 'sourceWorkspaceRefId', title: 'Source workspace id', widget: 'text', required: true },
-        { path: 'targetMachineId', title: 'Target machine id', widget: 'text', required: true },
-        { path: 'targetPath', title: 'Target folder', widget: 'text', required: true },
+        { path: 'targetMachineId', title: 'Destination machine id', widget: 'text', required: true },
+        { path: 'targetPath', title: 'Destination folder', widget: 'text', required: true },
         { path: 'mode', title: 'Sync mode', widget: 'select', options: [
-          { value: 'keep_synced', label: 'Replica' },
-          { value: 'mirror_exactly', label: 'Exact replica' },
-          { value: 'keep_both_in_sync', label: 'Editable copy' },
+          { value: 'keep_synced', label: 'Keep updated', labelKey: 'workspaceSync.mode.keepSynced' },
+          { value: 'mirror_exactly', label: 'Mirror exactly', labelKey: 'workspaceSync.mode.mirrorExactly' },
+          { value: 'keep_both_in_sync', label: 'Keep both in sync', labelKey: 'workspaceSync.mode.keepBothInSync' },
         ], required: true },
-        { path: 'destinationIntent', title: 'Destination', widget: 'select', options: [
-          { value: 'use_existing', label: 'Use existing folder' },
-          { value: 'materialize_from_source_workspace', label: 'Create from this Workspace' },
+        { path: 'destinationIntent', title: 'Folder setup', widget: 'select', options: [
+          { value: 'use_existing', label: 'Use existing folder', labelKey: 'settingsSession.handoff.targetBootstrap.useExistingTitle' },
+          { value: 'materialize_from_source_workspace', label: 'Prepare from this workspace', labelKey: 'settingsSession.handoff.targetBootstrap.materializeTitle' },
         ], required: true },
         { path: 'contentPolicy', title: 'Content policy', widget: 'select', required: true, options: [
           {

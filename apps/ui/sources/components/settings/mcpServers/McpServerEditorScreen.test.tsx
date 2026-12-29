@@ -1228,7 +1228,8 @@ describe('McpServerEditorScreen', () => {
     const before = getActiveServerSnapshot().serverId;
 
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('orders'));
-    expect(screen.getTextContent()).toContain('detailPages.runs.onHome(home=Studio)');
+    expect(screen.getTextContent()).toContain('settings.mcpServersOtherHome');
+    expect(screen.getTextContent()).toContain('Studio');
     expect(screen.getTextContent()).not.toContain('hard-drives');
     expect(screen.findAllByTestId('mcp.server.editor.command')).toHaveLength(0);
     expect(getActiveServerSnapshot().serverId).toBe(before);

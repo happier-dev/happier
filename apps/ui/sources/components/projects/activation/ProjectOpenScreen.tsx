@@ -409,9 +409,7 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
   const addMachineSource = destinationOccupied && machine && copySource && !isManagedWorkspaceRefV2(copySource)
     && !copyMaterialization?.targetManaged
     && resolveWorkspaceSyncDestinationPlacement(machine) === 'source_relationship' ? copySource : null;
-  const destinationError = !destinationOccupied ? undefined : addMachineSource
-    ? `${t('projects.open.copyDestinationOccupied')} ${t('projects.open.copyDestinationAddMachine', { addMachine: t('settings.addMachine') })}`
-    : t('projects.open.copyDestinationOccupied');
+  const destinationError = destinationOccupied ? t('projects.open.copyDestinationOccupied') : undefined;
   const openAddMachine = async (source: WorkspaceRefV1, targetMachineId: string) => {
     const [{ openWorkspaceSyncAddMachine }, { openWorkspaceSyncRelationshipDetails }] = await Promise.all([
       import('@/components/workspaces/sync/openWorkspaceSyncAddMachine'),
@@ -654,6 +652,7 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
             destinationErrorAction={addMachineSource && machine ? {
               testID: 'projects.open.destination.addMachine',
               label: t('settings.addMachine'),
+              note: t('projects.open.copyDestinationAddMachine', { addMachine: t('settings.addMachine') }),
               onPress: () => { void openAddMachine(addMachineSource, machine.id); },
             } : undefined}
             branch={branch}

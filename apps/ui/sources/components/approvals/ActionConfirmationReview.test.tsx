@@ -496,6 +496,21 @@ describe('native confirmation of a carried executor review', () => {
       await screen.unmount();
     }
   });
+  it('names the chosen mode and folder setup of a link in the picker’s own words everywhere', async () => {
+    const { t } = await import('@/text');
+    const { ActionConfirmationReviewFacts } = await import('./ActionConfirmationReview');
+    const { HandoffTargetReplacementApprovalV1Schema } = await import('@happier-dev/protocol/sessions/control/handoff/handoffTargetReplacementApprovalV1');
+    const approval = HandoffTargetReplacementApprovalV1Schema.parse({ v: 1, consequences: ['replace_nonempty_workspace_target'],
+      serverId: 'home', machineId: 'target', canonicalRoot: '/srv/status', rootFingerprint: 'f'.repeat(64), operationId: 'operation' });
+    const screen = await renderScreen(<ActionConfirmationReviewFacts actionId="workspace.sync.relationship.create"
+      actionArgs={{ mode: 'keep_synced', destinationIntent: 'materialize_from_source_workspace', targetPath: '/srv/status' }}
+      preview={{ handoffTargetReplacementApproval: approval }} serverId={null} testID="review" />);
+    const text = screen.getTextContent();
+    // Once with its consequences, once among the details.
+    expect(text.split(t('workspaceSync.mode.keepSynced'))).toHaveLength(3);
+    expect(text).toContain(t('settingsSession.handoff.targetBootstrap.materializeTitle'));
+    await screen.unmount();
+  });
   it('shows the receiving target replacement consequences without exposing its private receipt', async () => {
     const { t } = await import('@/text');
     const { ActionConfirmationReviewFacts } = await import('./ActionConfirmationReview');
@@ -507,7 +522,8 @@ describe('native confirmation of a carried executor review', () => {
       preview={{ handoffTargetReplacementApproval: approval }} serverId={null} testID="review" />);
     expect(screen.findByTestId('approvals.handoff-target-consequences')).not.toBeNull();
     expect(screen.getTextContent()).toContain('/srv/status');
-    expect(screen.getTextContent()).not.toContain(t('sessionHandoff.targetApproval.sourceLabel'));
+    expect(screen.findByTestId('approvals.handoff-target-consequences')!
+      .findAll(node => node.children.includes(t('sessionHandoff.targetApproval.sourceLabel')))).toEqual([]);
     expect(screen.getTextContent()).not.toContain(approval.rootFingerprint);
     expect(screen.getTextContent()).not.toContain(approval.operationId);
     await screen.unmount();

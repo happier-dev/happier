@@ -13,7 +13,7 @@ import { Modal } from '@/modal';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { t } from '@/text';
 
-import { machineRepairRefusalLine, machineRepairResultLine } from './machineRepairPresentation';
+import { machineRepairRefusalLine, machineRepairResult } from './machineRepairPresentation';
 import { showMachineRepairSheet, type MachineRepairSheetMode } from './MachineRepairSheet';
 import { useMachineRepair, type MachineRepairPress, type MachineRepairRead } from './useMachineRepair';
 
@@ -102,9 +102,10 @@ export function MachineRepairRowView(props: Readonly<{
         );
     }
     const running = press?.kind === 'running' ? press.command : null;
-    const result = machineRepairResultLine({ state, press, online }, names);
+    const result = machineRepairResult({ state, press, online }, names);
     return (
-        <MachineResponseRow testID={TEST_ID} title={title} line={does} state={t('common.on')} tone="on" menu={(
+        <MachineResponseRow testID={TEST_ID} title={title} line={result?.line ?? does} state={t('common.on')} tone="on"
+            result={result && { testID: `${TEST_ID}.result`, after: result.after }} menu={(
             <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen} matchTriggerWidth={false} placement="bottom" popoverAnchorAlign="end"
                 popoverAccessibilityLabel={title}
                 items={[
@@ -116,14 +117,11 @@ export function MachineRepairRowView(props: Readonly<{
                 trigger={({ toggle }) => <IconButton testID={`${TEST_ID}.more`} iconName="dots-three" variant="plain"
                     accessibilityLabel={`${t('common.more')}: ${title}`} onPress={toggle} />} />
         )}>
-            <View style={styles.below}>
-                <View style={styles.actions}>
-                    <RoundButton testID={`${TEST_ID}.restart`} size="small" display="secondary" title={t('alwaysOnLookAfter.repair.restart')}
-                        loading={running === 'restart'} disabled={running !== null} onPress={props.onRestart} />
-                    <RoundButton testID={`${TEST_ID}.reboot`} size="small" display="secondary" title={t('alwaysOnLookAfter.repair.reboot')}
-                        loading={running === 'reboot'} disabled={running !== null} onPress={props.onReboot} />
-                </View>
-                {result ? <Text testID={`${TEST_ID}.result`} variant="meta" style={styles.result} accessibilityLiveRegion="polite">{result}</Text> : null}
+            <View style={styles.actions}>
+                <RoundButton testID={`${TEST_ID}.restart`} size="small" display="secondary" title={t('alwaysOnLookAfter.repair.restart')}
+                    loading={running === 'restart'} disabled={running !== null} onPress={props.onRestart} />
+                <RoundButton testID={`${TEST_ID}.reboot`} size="small" display="secondary" title={t('alwaysOnLookAfter.repair.reboot')}
+                    loading={running === 'reboot'} disabled={running !== null} onPress={props.onReboot} />
             </View>
         </MachineResponseRow>
     );
@@ -133,5 +131,4 @@ const styles = StyleSheet.create(theme => ({
     below: { gap: theme.space.s8 },
     actions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8 },
     note: { color: theme.colors.text.secondary },
-    result: { color: theme.colors.text.primary },
 }));

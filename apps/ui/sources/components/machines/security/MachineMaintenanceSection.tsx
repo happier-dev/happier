@@ -554,6 +554,8 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
   const disabled = !props.canManage || effectiveState.loading || effectiveState.saving;
   const savedWindow = effectiveState.policy.window;
   const editedWindow = proposedOnce ?? savedWindow;
+  const editorOpen = editing && !effectiveState.loading && props.canManage;
+  const savedSchedule = savedWindow ? describeWindowSchedule(savedWindow, weekdays) : t('machineMaintenance.windowOff');
 
   return (
     <ItemGroup
@@ -572,7 +574,7 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
       />
       {editedWindow ? (
         <ExpandableItem
-          expanded={editing && !effectiveState.loading && props.canManage}
+          expanded={editorOpen}
           onExpandedChange={(expanded) => expanded ? setEditing(true) : closeEditor()}
           header={({ headerProps }) => (
             <Item
@@ -580,8 +582,8 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
               disabled={disabled}
               testID={`${testID}:window-schedule`}
               title={t('machineMaintenance.windowScheduleTitle')}
-              // What is in force, also while another window is only proposed.
-              subtitle={savedWindow ? describeWindowSchedule(savedWindow, weekdays) : t('machineMaintenance.windowOff')}
+              // What is in force, also while another window is only proposed: beside the fields of a draft it says so.
+              subtitle={editorOpen ? t('machineMaintenance.windowInEffect', { schedule: savedSchedule }) : savedSchedule}
             />
           )}
         >

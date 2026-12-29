@@ -41,7 +41,8 @@ export const McpServerOtherHomePage = React.memo(function McpServerOtherHomePage
                 ) : undefined}
                 title={title}
                 titlePending={!server && catalog.status === 'loading'}
-                description={t('detailPages.runs.onHome', { home })}
+                description={catalog.status === 'ready' && !server ? undefined : t('settings.mcpServersOtherHome')}
+                meta={[{ key: 'home', text: home, icon: 'house' }]}
                 primaryAction={{
                     testID: 'mcp.server.other-home.switch',
                     title: t('server.switchToServer'),

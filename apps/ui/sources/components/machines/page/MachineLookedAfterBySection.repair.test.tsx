@@ -194,6 +194,8 @@ describe('Repair over SSH on a server the Home looks after', () => {
     } });
     await view.screen.pressByTestIdAsync(`${ROW}.restart`);
     await view.settle(() => expect(view.text(`${ROW}.result`)).toContain(t(`${row}.serviceDown`)));
+    // What happened stands where the row otherwise says what repair does.
+    expect(view.text(ROW)).not.toContain(t(`${row}.line`, { home: HOME }));
 
     homes.answer(view.serverId, '/v1/machines/repair/reboot', { select: () => {
       view.answerRepair({ body: { state: 'ready', awaiting: 'reboot', dueAt } });

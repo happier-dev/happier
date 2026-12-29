@@ -687,7 +687,7 @@ describe('Project Open rendered choices', () => {
 
     it('keeps the Copy once sheet editable after the selected folder is refused', async () => {
         const { screen, submit, folder } = await renderRefusedCopy();
-        expect(folder()?.props.error).toContain(t('projects.open.copyDestinationOccupied'));
+        expect(folder()?.props.error).toBe(t('projects.open.copyDestinationOccupied'));
         expect(screen.findByTestId('projects.open.unknown')).toBeNull();
         expect(screen.findByTestId('projects.open.refused')).toBeNull();
         // Whoever empties that folder can press again without touching the path.
@@ -705,7 +705,9 @@ describe('Project Open rendered choices', () => {
 
     it('opens Add a machine for the refused folder with its source, computer and folder filled in', async () => {
         const { screen, folder, serverId, destination } = await renderRefusedCopy();
-        expect(folder()?.props.error).toContain(t('settings.addMachine'));
+        // The way through is not part of the refusal: it reads at its own button.
+        expect(screen.findByTestId('projects.open.destination.addMachine.note')?.props.children)
+            .toBe(t('projects.open.copyDestinationAddMachine', { addMachine: t('settings.addMachine') }));
         await screen.pressByTestIdAsync('projects.open.destination.addMachine');
         const { show } = getUiListsModalMockRef().current.spies;
         await vi.waitFor(() => expect(show).toHaveBeenCalledOnce());

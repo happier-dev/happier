@@ -11738,7 +11738,7 @@ const pl: typeof en = {
         dailyLimitTitle: "Osiągnięto dzienny limit chmury",
         monthlyLimitTitle: "Miesięczny limit dostawcy",
         dailyLimitBody: "Komputery w chmurze Domu nie uruchomią się. Działające zatrzymają się po upływie opłaconego czasu.",
-        monthlyLimitBody: "Ten dostawca nie uruchomi komputerów. Inni nadal mogą je uruchamiać.",
+        monthlyLimitBody: "Jeden dostawca nie może uruchamiać komputerów. Nadal możesz je uruchamiać u innych dostawców.",
         ssh_host_key_changed: ({ name }: { name: string | null }) => name ? `Tożsamość SSH komputera ${name} uległa zmianie` : "Tożsamość SSH komputera uległa zmianie",
         provider_sign_in: ({ name }: { name: string | null }) => name ? `Logowanie dla ${name} wymaga uwagi` : "Logowanie u dostawcy wymaga uwagi",
         unmatched_provider_resource: ({ name }: { name: string | null }) => name ? `${name} ma komputer, którego brakuje w tym Domu` : "Dostawca ma komputer, którego brakuje w tym Domu",

@@ -70,8 +70,8 @@ export type FieldValueItemProps = Omit<ItemProps, 'rightElement' | 'onPress' | '
     /** Names the field; defaults to the row title. */
     fieldAccessibilityLabel?: string;
     error?: string | null;
-    /** The refusal's other way forward, as a button right under its words. Shown only with `error`. */
-    errorAction?: Readonly<{ label: string; onPress: () => void; testID?: string }>;
+    /** The refusal's other way forward: a button, after a plain sentence saying what it does. Shown only with `error`. */
+    errorAction?: Readonly<{ label: string; note: string; onPress: () => void; testID?: string }>;
     /** Focus the field when it appears (a value the user just asked to type). */
     autoFocus?: boolean;
 }>;
@@ -180,9 +180,12 @@ export const FieldValueItem = React.memo(function FieldValueItem(props: FieldVal
             // The refusal sits beneath the whole row, so the field keeps its place and the row grows below it.
             bottomElement={error || unsaved ? <View style={stylesheet.save}>
                 {error ? <FieldErrorText testID={fieldTestID ? `${fieldTestID}.error` : undefined}>{error}</FieldErrorText> : null}
-                {error && errorAction ? <HappierFormActions>
-                    <RoundButton testID={errorAction.testID} size="small" display="secondary" title={errorAction.label} onPress={errorAction.onPress} />
-                </HappierFormActions> : null}
+                {error && errorAction ? <>
+                    <Text testID={errorAction.testID ? `${errorAction.testID}.note` : undefined} style={stylesheet.saveNote}>{errorAction.note}</Text>
+                    <HappierFormActions>
+                        <RoundButton testID={errorAction.testID} size="small" display="secondary" title={errorAction.label} onPress={errorAction.onPress} />
+                    </HappierFormActions>
+                </> : null}
                 {unsaved && saveButton?.note ? <Text style={stylesheet.saveNote}>{saveButton.note}</Text> : null}
                 {unsaved ? <HappierFormActions>
                     <RoundButton testID={fieldTestID ? `${fieldTestID}.save` : undefined} size="small" title={t('common.save')}

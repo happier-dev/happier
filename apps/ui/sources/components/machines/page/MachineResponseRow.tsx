@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
+import { useItemSubtitleTextStyle } from '@/components/ui/lists/ItemSubtitleText';
 import { Text } from '@/components/ui/text/Text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
@@ -15,6 +16,8 @@ export function MachineResponseRow(props: Readonly<{
     testID: string;
     title: string;
     line: string;
+    /** The line is what the person's own press did, in place of what the row does: announced, with a quieter sentence after it. */
+    result?: Readonly<{ testID: string; after: string | null }> | null;
     /** Where it stands ("On"); null until that is known. */
     state: string | null;
     tone?: 'on' | 'quiet' | 'attention';
@@ -34,7 +37,8 @@ export function MachineResponseRow(props: Readonly<{
     const below = phone && openLine && props.children ? <View style={styles.below}>{openLine}{props.children}</View>
         : (phone ? openLine : null) ?? props.children;
     return (
-        <Item testID={props.testID} title={props.title} subtitle={props.line} subtitleLines={props.children ? 0 : undefined}
+        <Item testID={props.testID} title={props.title} subtitle={props.result ? <ResponseResult {...props.result} line={props.line} /> : props.line}
+            subtitleLines={props.children ? 0 : undefined}
             onPress={open?.onPress} showChevron={false}
             accessibilityLabel={[props.title, state, open?.label].filter(Boolean).join(', ')}
             bottomElement={below ?? undefined} bottomElementInset="text"
@@ -48,11 +52,21 @@ export function MachineResponseRow(props: Readonly<{
     );
 }
 
+function ResponseResult(props: Readonly<{ testID: string; line: string; after: string | null }>) {
+    const subtitle = useItemSubtitleTextStyle();
+    return (
+        <Text testID={props.testID} style={[subtitle, styles.result]} accessibilityLiveRegion="polite">
+            {props.line}{props.after ? <Text style={[subtitle, styles.quiet]}>{` ${props.after}`}</Text> : null}
+        </Text>
+    );
+}
+
 const styles = StyleSheet.create(theme => ({
     response: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s16 },
     open: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
     below: { gap: theme.space.s8 },
     on: { color: theme.colors.text.primary, fontWeight: '500' },
     quiet: { color: theme.colors.text.secondary },
+    result: { color: theme.colors.text.primary },
     attention: { color: theme.colors.state.attention.textForeground, fontWeight: '500' },
 }));

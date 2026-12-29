@@ -11712,7 +11712,7 @@ const de: typeof en = {
         dailyLimitTitle: "Cloud-Tageslimit erreicht",
         monthlyLimitTitle: "Anbieter-Monatslimit erreicht",
         dailyLimitBody: "Cloud-Computer im Zuhause starten nicht. Laufende stoppen nach Ablauf der bezahlten Zeit.",
-        monthlyLimitBody: "Dieser Anbieter startet keine Computer mehr. Andere Anbieter können sie weiter starten.",
+        monthlyLimitBody: "Ein Anbieter startet keine Computer mehr. Mit anderen Anbietern kannst du sie weiter starten.",
         ssh_host_key_changed: ({ name }: { name: string | null }) => name ? `Die SSH-Identität von ${name} hat sich geändert` : "Die SSH-Identität eines Computers hat sich geändert",
         provider_sign_in: ({ name }: { name: string | null }) => name ? `Die Anmeldung für ${name} muss überprüft werden` : "Eine Anbieteranmeldung muss überprüft werden",
         unmatched_provider_resource: ({ name }: { name: string | null }) => name ? `Bei ${name} gibt es einen Computer, der in diesem Zuhause fehlt` : "Bei einem Anbieter gibt es einen Computer, der in diesem Zuhause fehlt",

@@ -40,38 +40,46 @@ export function machineRepairRefusalLine(code: string, { home, machine }: Machin
 }
 
 /** Until when the Home waits for the server's return, or that it didn't come back in time. */
-function returnLine(state: MachineRepairState, { machine }: MachineRepairNames): string | null {
+function returnLine(state: MachineRepairState, { machine }: MachineRepairNames): Readonly<{ text: string; overdue: boolean }> | null {
     if (!state.awaiting) return null;
-    if (state.dueAt === undefined) return t('alwaysOnLookAfter.repair.waiting', { machine });
+    if (state.dueAt === undefined) return { text: t('alwaysOnLookAfter.repair.waiting', { machine }), overdue: false };
     const time = formatHappierAsOfTime(state.dueAt, Date.now(), getPreferredLanguage());
-    return state.dueAt > Date.now() ? t('alwaysOnLookAfter.repair.waitingUntil', { machine, time })
-        : t('alwaysOnLookAfter.repair.notBack', { machine, time });
+    return state.dueAt > Date.now() ? { text: t('alwaysOnLookAfter.repair.waitingUntil', { machine, time }), overdue: false }
+        : { text: t('alwaysOnLookAfter.repair.notBack', { machine, time }), overdue: true };
 }
 
-/** What the last press did and what the Home waits for now; null when there is nothing to say. */
-export function machineRepairResultLine(input: Readonly<{ state: MachineRepairState; press: MachineRepairPress | null; online: boolean }>,
-    names: MachineRepairNames): string | null {
+/**
+ * What the last press did (`line`), then until when the Home waits for the server (`after`); null when there is
+ * nothing to say. While nothing else is known, the wait is the line itself.
+ */
+export function machineRepairResult(input: Readonly<{ state: MachineRepairState; press: MachineRepairPress | null; online: boolean }>,
+    names: MachineRepairNames): Readonly<{ line: string; after: string | null }> | null {
     const { state, press, online } = input;
-    if (press?.kind === 'running') return t(press.approvalPending ? 'alwaysOnLookAfter.repair.approvalPending'
-        : press.command === 'reboot' ? 'alwaysOnLookAfter.repair.rebooting' : 'alwaysOnLookAfter.repair.restarting');
-    if (press?.kind === 'refused') return machineRepairRefusalLine(press.code, names);
+    if (press?.kind === 'running') return { after: null, line: t(press.approvalPending ? 'alwaysOnLookAfter.repair.approvalPending'
+        : press.command === 'reboot' ? 'alwaysOnLookAfter.repair.rebooting' : 'alwaysOnLookAfter.repair.restarting') };
+    if (press?.kind === 'refused') return { after: null, line: machineRepairRefusalLine(press.code, names) };
     const outcome = press?.effect.outcome;
     const cleanup = press?.effect.cleanupWarning ? t('alwaysOnLookAfter.repair.cleanupLeft', { home: names.home }) : null;
-    const say = (...lines: readonly (string | null)[]) => [...lines, cleanup].filter(Boolean).join(' ') || null;
+    const back = returnLine(state, names);
+    const say = (happened: string | null, wait: typeof back = null) => {
+        // That it didn't come back is what happened; how long it still has is the quieter sentence.
+        const [line, ...after] = [[happened, wait?.overdue && wait.text].filter(Boolean).join(' '), wait?.overdue ? null : wait?.text, cleanup]
+            .filter(Boolean);
+        return line ? { line, after: after.join(' ') || null } : null;
+    };
     switch (outcome) {
         case 'ssh_unavailable': return say(t('alwaysOnLookAfter.repair.notReached', { home: names.home }));
         case 'custody_unavailable': return say(t('alwaysOnLookAfter.repair.keyUnavailable', { home: names.home }));
         // The row itself says these: the Home stopped using the access.
         case 'host_key_changed':
-        case 'authentication_failed': return say();
+        case 'authentication_failed': return say(null);
         case 'service_failed':
-        case 'service_inactive': return say(t('alwaysOnLookAfter.repair.serviceDown'), returnLine(state, names));
+        case 'service_inactive': return say(t('alwaysOnLookAfter.repair.serviceDown'), back);
     }
-    const waiting = returnLine(state, names);
-    if (!waiting && online) return outcome ? say(t('alwaysOnLookAfter.repair.backOnline', { machine: names.machine })) : null;
-    if (outcome === 'service_active') return say(t('alwaysOnLookAfter.repair.serviceRuns'), waiting);
-    if (outcome === 'dispatched') return say(t('alwaysOnLookAfter.repair.rebootSent'), waiting);
-    if (outcome === 'uncertain') return say(t('alwaysOnLookAfter.repair.unclear'), waiting);
+    if (!back && online) return outcome ? say(t('alwaysOnLookAfter.repair.backOnline', { machine: names.machine })) : null;
+    if (outcome === 'service_active') return say(t('alwaysOnLookAfter.repair.serviceRuns'), back);
+    if (outcome === 'dispatched') return say(t('alwaysOnLookAfter.repair.rebootSent'), back);
+    if (outcome === 'uncertain') return say(t('alwaysOnLookAfter.repair.unclear'), back);
     // Opened again while the Home still waits.
-    return say(state.serviceFailureConfirmed ? t('alwaysOnLookAfter.repair.serviceDown') : null, waiting);
+    return say(state.serviceFailureConfirmed ? t('alwaysOnLookAfter.repair.serviceDown') : null, back);
 }

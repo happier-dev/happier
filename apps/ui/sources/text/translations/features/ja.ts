@@ -11658,7 +11658,7 @@ const ja: typeof en = {
         dailyLimitTitle: "クラウドの日次上限に到達",
         monthlyLimitTitle: "プロバイダーの月次上限に到達",
         dailyLimitBody: "ホームのクラウドコンピューターは起動できません。稼働中のものは支払い済みの時間が終わると停止します。",
-        monthlyLimitBody: "このプロバイダーでは起動できません。他のプロバイダーでは引き続き起動できます。",
+        monthlyLimitBody: "1 つのプロバイダーで起動できなくなりました。他のプロバイダーでは引き続き起動できます。",
         ssh_host_key_changed: ({ name }: { name: string | null }) => name ? `${name} の SSH ID が変更されました` : "コンピューターの SSH ID が変更されました",
         provider_sign_in: ({ name }: { name: string | null }) => name ? `${name} のサインインを確認してください` : "プロバイダーへのサインインを確認してください",
         unmatched_provider_resource: ({ name }: { name: string | null }) => name ? `${name} にこのホームに登録されていないコンピューターがあります` : "このホームに登録されていないコンピューターがプロバイダーにあります",

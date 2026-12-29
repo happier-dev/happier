@@ -11697,7 +11697,7 @@ const pt: typeof en = {
         dailyLimitTitle: "Limite diário da nuvem atingido",
         monthlyLimitTitle: "Limite mensal do provedor",
         dailyLimitBody: "Os computadores na nuvem da Casa não iniciam. Os que estão em execução param ao fim do tempo pago.",
-        monthlyLimitBody: "Este provedor não inicia mais computadores. Os demais ainda podem.",
+        monthlyLimitBody: "Um provedor não pode iniciar computadores. Você ainda pode iniciá-los com outros provedores.",
         ssh_host_key_changed: ({ name }: { name: string | null }) => name ? `A identidade SSH de ${name} mudou` : "A identidade SSH de um computador mudou",
         provider_sign_in: ({ name }: { name: string | null }) => name ? `O início de sessão de ${name} requer atenção` : "O início de sessão num fornecedor requer atenção",
         unmatched_provider_resource: ({ name }: { name: string | null }) => name ? `${name} tem um computador que não consta nesta casa` : "Um fornecedor tem um computador que não consta nesta casa",

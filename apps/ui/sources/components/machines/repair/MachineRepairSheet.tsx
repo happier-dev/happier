@@ -71,9 +71,9 @@ function MachineRepairSheet(props: Props & CustomModalInjectedProps) {
     );
 }
 
-function sheetTitle({ mode, machineName }: SheetFacts, phase: MachineRepairSetupPhase): string {
+function sheetTitle({ mode }: SheetFacts, phase: MachineRepairSetupPhase): string {
     if (phase.kind === 'leftover') return t('alwaysOnLookAfter.repair.leftoverTitle');
-    return mode === 'remove' ? t('alwaysOnLookAfter.repair.turnOffTitle') : t('alwaysOnLookAfter.repair.setupTitle', { machine: machineName });
+    return mode === 'remove' ? t('alwaysOnLookAfter.repair.turnOffTitle') : t('alwaysOnLookAfter.repair.setupTitle');
 }
 
 function readPort(value: string): number | null {

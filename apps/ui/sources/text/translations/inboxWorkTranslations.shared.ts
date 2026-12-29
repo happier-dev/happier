@@ -80,7 +80,7 @@ export const en = {
         dailyLimitTitle: "Daily cloud limit reached",
         monthlyLimitTitle: "Monthly provider limit reached",
         dailyLimitBody: "Home cloud computers cannot start. Running computers stop when paid time ends.",
-        monthlyLimitBody: "This provider cannot start computers. Others can still start them.",
+        monthlyLimitBody: "One provider cannot start computers. You can still start them with other providers.",
         ssh_host_key_changed: ({ name }: { name: string | null }) => name ? `The SSH identity of ${name} changed` : "A computer’s SSH identity changed",
         provider_sign_in: ({ name }: { name: string | null }) => name ? `Sign-in needs attention for ${name}` : "A provider sign-in needs attention",
         unmatched_provider_resource: ({ name }: { name: string | null }) => name ? `${name} has a computer that is missing from this Home` : "A provider has a computer that is missing from this Home",

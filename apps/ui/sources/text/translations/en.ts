@@ -4895,6 +4895,7 @@ const enSettings = {
   mcpServersBindingTargetMachineTitle: 'Machine',
   mcpServersValidationFailed: 'MCP server settings are invalid.',
   mcpServersServerNotFound: 'Server not found.',
+  mcpServersOtherHome: 'This MCP server belongs to another Home. Switch to that Home to see its tools and settings.',
   mcpServersAddBinding: 'Add binding',
   mcpServersAddBindingSubtitle: 'Enable this server for machines or workspaces',
   mcpServersSaveDisabledSubtitle: 'No changes to save.',
@@ -10129,6 +10130,7 @@ const enNewSession = {
     // matters for screen-reader correctness.
     openFolderLabel: 'Show folder contents',
     emptyNewFolder: 'No matching folder. Press ↵ to use the path as typed.',
+    emptyNewFolderTouch: 'No matching folder. You can use the path as typed.',
     typedPathOnly: "Uses the path as typed.",
     favoriteAdd: 'Add to favorites',
     favoriteRemove: 'Remove from favorites',
@@ -10328,8 +10330,9 @@ const enSessionHandoff = {
     'Checking the destination before starting. Your choices are saved here.',
   targetApproval: {
     title: 'What happens at the destination',
-    sourceLabel: 'Moving from',
-    destinationLabel: 'Moving to',
+    sourceLabel: 'Source',
+    destinationLabel: 'Destination',
+    destinationMachineLabel: 'Destination machine',
     modeLabel: 'Sync mode',
     replaceTarget: ({ machine, path }: { machine: string; path: string }) =>
       `Files already in ${path} on ${machine} will be replaced by this workspace.`,
@@ -23878,8 +23881,8 @@ const enProjects = {
       subfolderMissingHint: ({ subfolder }: { subfolder: string }) => `${subfolder} wasn't found after cloning. The clone is kept: open the right folder in it with “A folder on a machine…”.`,
       destinationExists: 'A folder with that name is already there',
       destinationExistsHint: 'Nothing was cloned. Choose another folder name, or open that folder as it is with “A folder on a machine…”.',
-      copyDestinationOccupied: 'This folder isn’t empty, so nothing was copied. Choose another folder.',
-      copyDestinationAddMachine: ({ addMachine }: { addMachine: string }) => `“${addMachine}” can use this one: after you confirm, it replaces files with the same name, then keeps the folder in sync instead of copying once.`,
+      copyDestinationOccupied: 'This folder isn’t empty, so nothing was copied. To copy once, choose an empty folder.',
+      copyDestinationAddMachine: ({ addMachine }: { addMachine: string }) => `To use this folder instead, choose “${addMachine}”. After you confirm, files with the same name are replaced and the folder stays in sync.`,
       privateDestinationTitle: 'Your copy needs its own folder',
       privateDestinationReview: ({ folder }: { folder: string }) => `This machine keeps each person’s work separate, so your copy goes in ${folder}. Use this folder, then confirm with Open project.`,
       privateDestinationUse: 'Use this folder',

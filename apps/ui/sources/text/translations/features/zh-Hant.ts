@@ -11619,7 +11619,7 @@ const zhHant: typeof en = {
         dailyLimitTitle: "已達雲端電腦每日限額",
         monthlyLimitTitle: "已達供應商每月限額",
         dailyLimitBody: "家園的雲端電腦無法啟動。運作中的電腦會在付費時段結束時停止。",
-        monthlyLimitBody: "此供應商無法啟動電腦。其他供應商仍可啟動電腦。",
+        monthlyLimitBody: "有一個供應商無法啟動電腦。你仍可透過其他供應商啟動。",
         ssh_host_key_changed: ({ name }: { name: string | null }) => name ? `${name} 的 SSH 身分已變更` : "一部電腦的 SSH 身分已變更",
         provider_sign_in: ({ name }: { name: string | null }) => name ? `請檢查 ${name} 的登入狀態` : "請檢查服務供應商的登入狀態",
         unmatched_provider_resource: ({ name }: { name: string | null }) => name ? `${name} 有一部未在此家庭中登記的電腦` : "服務供應商有一部未在此家庭中登記的電腦",

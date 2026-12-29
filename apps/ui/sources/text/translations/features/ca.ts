@@ -11703,7 +11703,7 @@ const ca: typeof en = {
         dailyLimitTitle: "Límit diari del núvol assolit",
         monthlyLimitTitle: "Límit mensual del proveïdor assolit",
         dailyLimitBody: "No es poden iniciar ordinadors al núvol de la llar. Els actius s’aturen quan acaba el temps pagat.",
-        monthlyLimitBody: "Aquest proveïdor no pot iniciar ordinadors. Els altres encara poden.",
+        monthlyLimitBody: "Un proveïdor no pot iniciar ordinadors. Encara en pots iniciar amb altres proveïdors.",
         ssh_host_key_changed: ({ name }: { name: string | null }) => name ? `La identitat SSH de ${name} ha canviat` : "La identitat SSH d’un ordinador ha canviat",
         provider_sign_in: ({ name }: { name: string | null }) => name ? `Cal revisar l’inici de sessió de ${name}` : "Cal revisar l’inici de sessió amb un proveïdor",
         unmatched_provider_resource: ({ name }: { name: string | null }) => name ? `${name} té un ordinador que no consta en aquesta llar` : "Un proveïdor té un ordinador que no consta en aquesta llar",

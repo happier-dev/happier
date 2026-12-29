@@ -392,6 +392,7 @@ describe('MachineMaintenanceSection', () => {
     expect(kind()?.props.options.map((option: { id: string }) => option.id)).toEqual(['off', 'daily', 'weekly', 'once']);
 
     const savedSummary = summary();
+    const { t } = await import('@/text');
 
     // The weekly editor is open: choosing Once replaces it with the date.
     await screen.pressByTestIdAsync(`${prefix}:window-schedule`);
@@ -401,7 +402,7 @@ describe('MachineMaintenanceSection', () => {
     // It is a proposal: the weekly window stays saved and is what the page says is in force.
     expect(kind()?.props.value).toBe('once');
     expect(setCalls).toHaveLength(0);
-    expect(summary()).toBe(savedSummary);
+    expect(summary()).toBe(t('machineMaintenance.windowInEffect', { schedule: savedSummary }));
 
     // Cancel goes back to the weekly window and its days.
     await screen.pressByTestIdAsync(`${prefix}:window-editor-cancel`);

@@ -756,7 +756,14 @@ describe('PathSelectionList', () => {
         act(() => screen.tree.unmount());
     });
 
-    it('tells the person that Enter uses a typed folder that does not exist yet, instead of a bare "No matches"', async () => {
+    it.each([
+        ['Enter uses it at a keyboard', true, 'newSession.pathPicker.emptyNewFolder'],
+        ['it can be used, without a word about Enter, on touch', false, 'newSession.pathPicker.emptyNewFolderTouch'],
+    ] as const)('says for a typed folder that does not exist yet, instead of a bare "No matches", that %s', async (_case, keyboard, key) => {
+        // The device's pointer decides whether a keyboard is there; `matchMedia` is the browser's own answer.
+        vi.stubGlobal('window', Object.assign(Object.create(globalThis.window ?? null), {
+            matchMedia: () => ({ matches: keyboard, addEventListener: () => {}, removeEventListener: () => {} }),
+        }));
         // Live 2026-10-16 (PLUGVIS r2k/r2l): typing a new folder name showed only "No matches".
         listMachineFileBrowserDirectoryEntriesMock.mockResolvedValue({
             ok: true,
@@ -784,9 +791,10 @@ describe('PathSelectionList', () => {
         await flushPathSelectionDynamicResolver();
 
         const { t } = await import('@/text');
-        expect(screen.getTextContent()).toContain(t('newSession.pathPicker.emptyNewFolder'));
+        expect(screen.getTextContent()).toContain(t(key));
         expect(screen.getTextContent()).not.toContain(t('selectionList.emptyMatch'));
         act(() => screen.tree.unmount());
+        vi.unstubAllGlobals();
     });
 
     it('opens the machine path browser modal with the authored home intent as initialPath', async () => {

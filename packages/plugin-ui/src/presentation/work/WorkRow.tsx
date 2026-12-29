@@ -424,7 +424,7 @@ export type HappierWorkSummaryProps = Readonly<{
    * second line rather than cut the words that tell it from its siblings (lab `phone-P4`).
    */
   titleLines?: 1 | 2;
-  /** Let the facts wrap when they explain what a person can still do. */
+  /** Let the facts wrap when they explain what a person can still do; their tail then takes its own line beneath them. */
   wrapFacts?: boolean;
   /** Omitted inside a mounted plugin surface: the environment's theme. */
   theme?: HappierWorkTheme;
@@ -456,6 +456,8 @@ export const HappierWorkSummary = memo(function HappierWorkSummary(props: Happie
   const titleLines = stacked ? undefined : props.titleLines ?? 1;
   const hasFacts = renderableHappierFacts(props.facts).length > 0;
   const hasTail = renderableHappierFacts([props.factsTail]).length > 0;
+  // Beside a wrapped paragraph a tail would float at its first line.
+  const tailBeneath = props.wrapFacts === true && hasFacts && hasTail;
 
   if (density === 'inline') {
     // One line: the mark stands plain, the title stays whole, its facts follow and give way first, and the
@@ -559,7 +561,7 @@ export const HappierWorkSummary = memo(function HappierWorkSummary(props: Happie
         )}
       >
         {hasFacts || hasTail ? (
-          <View style={FACTS_ROW_STYLE}>
+          <View style={tailBeneath ? null : FACTS_ROW_STYLE}>
             {hasFacts ? (
               <HappierFactLine
                 role={roles.line}
@@ -573,7 +575,7 @@ export const HappierWorkSummary = memo(function HappierWorkSummary(props: Happie
             ) : null}
             {hasTail ? (
               <Text role={roles.line} style={[FACTS_TAIL_STYLE, { color: theme.colors.mutedText }]}>
-                {hasFacts ? FACT_SEPARATOR : ''}{props.factsTail}
+                {hasFacts && !tailBeneath ? FACT_SEPARATOR : ''}{props.factsTail}
               </Text>
             ) : null}
           </View>
