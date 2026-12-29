@@ -321,6 +321,9 @@ source or inherits a non-default forwarding format from the deployment, it
 pauses new certificate Accounts until an operator records the mapping through
 the impact review, even when keeping the active values.
 
+Resetting the identity source records the default, `san_email`. If that changes
+existing links, Happier shows the same review before it saves.
+
 If the deployment now uses a different source, set the former source in the
 deployment again, sign in, and record it through the review. An owner who signs
 in only by certificate needs the former source to reach the review. The review
