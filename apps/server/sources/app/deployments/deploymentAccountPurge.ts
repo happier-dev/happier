@@ -1,13 +1,15 @@
 import { recordHostedAnalyticsEnvironmentErasureInTx, type HostedAnalyticsEnvironmentScope } from './hostedAnalyticsService';
 import { DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
     PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { readAccountNameFromLegacyProfileV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
 import type { AccountErasureDeploymentBlockerV1 } from '@happier-dev/protocol/home/governance';
 import type { AccountErasurePreviewResponseV1 } from '@happier-dev/protocol/auth/accountErasureReview';
 import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import { hasDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
+import { hasDeploymentArtifactContentV1, type DeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { deploymentContentReference } from './deploymentStoredContent';
 import type { Tx } from '@/storage/inTx';
 import { publishAutomationAssignmentResidencyChangesInTx } from '@/app/automations/automationChangePublisher';
+import { readEnvironmentReceiptLinkGranteesInTx } from '@/app/artifacts/artifactSourceReaders';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { resolveProjectSourceAudiencesInTx, sourceFromRow, sourceOwner } from '@/app/projects/sources/projectSourceService';
 import { readAccountOwnedProjectSourceIdsInTx, readProjectSourceSetupIdsInTx } from '@/app/projects/sources/projectSourceQuery';
@@ -19,37 +21,44 @@ import { projectDeploymentTargetHeader } from './deploymentTargetLinkService';
 import { readDeploymentTeardownInstallationsInTx, selectLatestDeploymentTeardownFromRows, TEARDOWN_ATTEMPT_SELECT } from './deploymentTeardownProof';
 import { clearErasedAccountDeploymentEnvironmentReferencesInTx } from '@/app/automations/automationDeploymentEnvironment';
 
-/** Erasure disclosure opens only the deleting Account's shared Environment headers. */
-export async function readAccountErasurePreviewInTx(tx: Tx, accountId: string): Promise<AccountErasurePreviewResponseV1> {
-    const owned = [];
-    const ownedSources = await readAccountOwnedProjectSourceIdsInTx(tx, accountId);
-    for (const ids of portableQueryChunks({ values: ownedSources.map(row => row.id).sort(), bindingsPerValue: 1, fixedBindings: 3 })) {
-        owned.push(...await tx.projectSource.findMany({
-            where: {
-                id: { in: [...ids] },
-                NOT: { audience: { equals: [] } },
-                deploymentEnvironments: { some: { createdByAccountId: accountId, deletedAt: null } },
-            },
-            orderBy: { id: 'asc' },
-            include: { deploymentEnvironments: {
-                where: { createdByAccountId: accountId, deletedAt: null },
-                orderBy: { id: 'asc' },
-                select: { id: true, contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true },
-            } },
-        }));
+type SharedEnvironment = AccountErasurePreviewResponseV1['sharedEnvironments'][number];
+export type SharedEnvironmentPreview = 'counts' | 'details';
+type SharedSource = Readonly<{
+    source: ProjectSourceV1;
+    environments: readonly (DeploymentArtifactContentReferenceV1 & { id: string })[];
+}>;
+
+async function describeErasedSharedEnvironmentsInTx(
+    tx: Tx, accountId: string, shares: SharedSource[], mode: SharedEnvironmentPreview,
+): Promise<SharedEnvironment[]> {
+    const sourceAudiences = await resolveProjectSourceAudiencesInTx(tx, shares.map(entry => entry.source));
+    const linkAudiences = await readEnvironmentReceiptLinkGranteesInTx(tx,
+        shares.flatMap(({ environments }) => environments.map(({ id }) => id)));
+    const shared = shares.flatMap(({ source, environments }, index) => environments.flatMap(({ id, ...content }) => {
+        const members = new Set(sourceAudiences[index]);
+        for (const audience of linkAudiences.get(id)?.values() ?? []) {
+            for (const readerId of audience) members.add(readerId);
+        }
+        members.delete(accountId);
+        return members.size ? [{ environmentId: id, projectName: source.name, content, members }] : [];
+    }));
+    const names = new Map<string, string>();
+    if (mode === 'details') {
+        const memberIds = [...new Set(shared.flatMap(({ members }) => [...members]))];
+        for (const ids of portableQueryChunks({ values: memberIds, bindingsPerValue: 1 })) {
+            const members = await tx.account.findMany({ where: { id: { in: [...ids] } },
+                select: { id: true, name: true, username: true } });
+            for (const member of members) {
+                const name = readAccountNameFromLegacyProfileV1(member) ?? member.username?.trim();
+                if (name) names.set(member.id, name);
+            }
+        }
     }
-    const shared = owned.flatMap(row => {
-        const parsed = sourceFromRow(row);
-        if (!parsed.success || parsed.data.audience.length === 0) return [];
-        return [{ row, source: parsed.data }];
-    });
-    const audiences = await resolveProjectSourceAudiencesInTx(tx, shared.map(entry => entry.source));
-    return { sharedEnvironments: shared.flatMap(({ row }, index) => {
-        const memberCount = audiences[index].filter(id => id !== accountId).length;
-        if (!memberCount) return [];
-        return row.deploymentEnvironments.filter(hasDeploymentArtifactContentV1)
-            .map(({ id, ...content }) => ({ environmentId: id, memberCount, ...content }));
-    }) };
+    return shared.map(({ environmentId, projectName, content, members }) => {
+        const details = mode === 'details'
+            ? { projectName, memberNames: [...members].flatMap(id => names.get(id) ?? []).sort() } : {};
+        return { environmentId, memberCount: members.size, ...content, ...details };
+    }).sort((left, right) => left.environmentId.localeCompare(right.environmentId));
 }
 
 const refused = (reason: AccountErasureDeploymentBlockerV1['reason'], scope: Omit<AccountErasureDeploymentBlockerV1, 'reason'> = {}) =>
@@ -59,6 +68,7 @@ type PurgeDecision = ReturnType<typeof refused> | Readonly<{
     status: 'ok';
     /** The person's own targets without proof of removal. They are told about them; the deletion goes on. */
     remainingDeployments: readonly RemainingDeployment[];
+    sharedEnvironments?: SharedEnvironment[];
     retiringEnvironments: readonly HostedAnalyticsEnvironmentScope[];
     retiringEnvironmentControllerIds: readonly string[];
     retiringSetups: ReadonlyMap<string, string>;
@@ -81,6 +91,7 @@ async function forIds(values: readonly string[], mutate: (ids: string[]) => Prom
  */
 export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Readonly<{
     accountId: string; preflight?: boolean; endingTeamIds?: ReadonlySet<string>;
+    previewSharedEnvironments?: SharedEnvironmentPreview;
 }>): Promise<PurgeDecision> {
     const { accountId } = input;
     const busy = deploymentInProgressStates();
@@ -158,6 +169,7 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
         } }));
     }
     const environments: (typeof sources)[number]['deploymentEnvironments'] = [];
+    const sharedSources: SharedSource[] = [];
     const retiredEnvironmentContent: string[] = [];
     const retiredLinks: string[] = [];
     const retiredLinkPlacements: string[] = [];
@@ -177,6 +189,13 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
         const teamContinues = owner.kind === 'team' && !input.endingTeamIds?.has(owner.teamId);
         if (owner.kind === 'account' && owner.accountId === accountId) {
             environments.push(...source.deploymentEnvironments);
+            if (input.previewSharedEnvironments) {
+                const shared = source.deploymentEnvironments
+                    .filter(row => row.deletedAt === null).filter(hasDeploymentArtifactContentV1)
+                    .map(({ id, contentArtifactId, contentHeaderVersion, contentBodyVersion }) =>
+                        ({ id, contentArtifactId, contentHeaderVersion, contentBodyVersion }));
+                if (shared.length) sharedSources.push({ source: parsed.data, environments: shared });
+            }
             continue;
         }
         const setup = projectSourceSetupContentReference(parsed.data);
@@ -365,7 +384,9 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
     const admitted = { status: 'ok' as const, retiringEnvironmentControllerIds, remainingDeployments: remaining, retiringSetups, retiringDefaults,
         retiringEnvironments: environments.map(({ id, projectSourceId, telemetryEventsEnabled, telemetryMachineId }) =>
             ({ id, projectSourceId, telemetryEventsEnabled, telemetryMachineId })) };
-    if (input.preflight) return admitted;
+    if (input.preflight) return input.previewSharedEnvironments
+        ? { ...admitted, sharedEnvironments: await describeErasedSharedEnvironmentsInTx(tx, accountId, sharedSources, input.previewSharedEnvironments) }
+        : admitted;
     const retiredRowsWhere = (ids: string[]) => ({ id: { in: ids }, deletedAt: { not: null } });
     for (const [field, ids] of retiredEnvironmentMachines) {
         await forIds(ids.filter(id => !environmentSet.has(id)), chunk => tx.deploymentEnvironment.updateMany({

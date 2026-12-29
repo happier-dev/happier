@@ -169,7 +169,7 @@ import type {
   PUBLIC_ACTION_INPUT_SCHEMAS,
   SessionTranscriptGetResult,
 } from '../actionSpecs.js';
-import type { AccountErasureReviewV1 } from '../../auth/accountErasureReviewBindingV1.js';
+import type { OpenedAccountErasureReviewV1 } from '../../auth/accountErasureReviewBindingV1.js';
 import type { HomeDomainActionIdV1 } from '../homeDomainActionFamily.js';
 import type { AdmittedActionInputById } from '../actionSpecs.js';
 import type { WorkspaceActionId } from '../workspaceActionFamily.js';
@@ -4056,7 +4056,7 @@ export type ActionExecutorDeps = Readonly<{
    * availability and conflict, so a host implements reachability only.
    */
   readAccountErasureReview?: (args: Readonly<{ accountId: string; context: ActionExecutorContext }>) =>
-    Promise<AccountErasureReviewV1 | ActionExecuteFailure | null>;
+    Promise<OpenedAccountErasureReviewV1 | ActionExecuteFailure | null>;
   homeDomainAction?: (args: Readonly<{
     actionId: HomeDomainActionIdV1;
     input: unknown;

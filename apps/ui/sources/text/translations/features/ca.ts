@@ -8913,6 +8913,10 @@ const Domain_homeGovernanceTranslations = (() => {
 const en = Shared_homeGovernanceTranslations.en;
 
 const ca: typeof en = {
+    erasureNamedMembersLosingAccess: ({ names, remaining }: { names: string; remaining: number }) =>
+      `Perdran l’accés ${names}${remaining ? ` (+${remaining})` : ''}.`,
+    erasureSharedEnvironmentsMore: ({ count }: { count: number }) => `${count} altres entorns compartits se suprimiran.`,
+    erasureSharedDetailsUnavailable: "No s’han pogut comprovar tots els entorns compartits. Encara pots suprimir el teu compte.",
     erasureReviewUnavailableTitle: "No s’ha pogut comprovar què se suprimirà",
     erasureReviewUnavailable: "No s’ha pogut comprovar quins entorns compartits se suprimirien. Torna-ho a provar.",
     erasureDeploymentTarget: ({ name, platform }: { name: string; platform: string }) => `${name} s’executa a ${platform}.`,

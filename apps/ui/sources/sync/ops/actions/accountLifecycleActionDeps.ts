@@ -1,5 +1,5 @@
-import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, AccountErasurePreviewResponseV1Schema,
-    accountErasureReviewUnavailable, openAccountErasureReviewV1 } from '@happier-dev/protocol/auth/accountErasureReview';
+import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, ACCOUNT_ERASURE_SHARED_ENVIRONMENTS_DETAIL_V1, AccountErasurePreviewResponseV1Schema,
+    openAccountErasureReviewV1, type OpenedAccountErasureReviewV1 } from '@happier-dev/protocol/auth/accountErasureReview';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
@@ -21,17 +21,34 @@ import { SavedListsRemovalError } from '@/sync/domains/state/forgetStoredAccount
 import { t } from '@/text';
 import type { LazyActionAccountContext } from './actionAccountContext';
 
-export function createUiAccountErasureReviewReader(account: LazyActionAccountContext):
+export function createUiAccountErasureReviewReader(
+    account: Pick<LazyActionAccountContext, 'accountId' | 'assertCurrent' | 'request' | 'readArtifactHeaders'>,
+):
     NonNullable<ActionExecutorDeps['readAccountErasureReview']> {
     return async ({ accountId, context: { signal } }) => {
         if (accountId !== account.accountId) return null;
+        const unavailable: OpenedAccountErasureReviewV1 = {
+            sharedEnvironments: [], sharedEnvironmentDetails: { unavailable: true, environments: [] },
+        };
         try {
             account.assertCurrent();
-            const response = await account.request(ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, { signal });
+            const response = await account.request(
+                `${ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1}?detail=${ACCOUNT_ERASURE_SHARED_ENVIRONMENTS_DETAIL_V1}`, { signal },
+            );
             const preview = response.ok && AccountErasurePreviewResponseV1Schema.safeParse(await response.json());
-            if (!preview || !preview.success) return accountErasureReviewUnavailable();
-            const review = await openAccountErasureReviewV1(preview.data, async ids => {
-                const headers = await account.readArtifactHeaders(ids, { signal, fresh: true });
+            if (!preview || !preview.success) {
+                signal?.throwIfAborted();
+                account.assertCurrent();
+                return unavailable;
+            }
+            const review = await openAccountErasureReviewV1({
+                ...preview.data, sharedEnvironmentsUnavailable: preview.data.sharedEnvironmentsUnavailable ?? true,
+            }, async ids => {
+                const headers = await account.readArtifactHeaders(ids, { signal, fresh: true }).catch(() => {
+                    signal?.throwIfAborted();
+                    account.assertCurrent();
+                    return [];
+                });
                 return headers.flatMap(result => {
                     const artifact = result.status === 'fulfilled' ? result.value : null;
                     return artifact?.isDecrypted && artifact.rawHeader && typeof artifact.bodyVersion === 'number'
@@ -39,12 +56,13 @@ export function createUiAccountErasureReviewReader(account: LazyActionAccountCon
                             revision: { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion } }] : [];
                 });
             });
+            signal?.throwIfAborted();
             account.assertCurrent();
             return review;
         } catch {
             signal?.throwIfAborted();
             account.assertCurrent();
-            return accountErasureReviewUnavailable();
+            return unavailable;
         }
     };
 }

@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { ACCOUNT_ERASURE_HTTP_PATH_V1, ACCOUNT_ERASURE_STORE_CANCELLATION_WARNING_V1, AccountErasureErrorV1Schema } from "@happier-dev/protocol/auth/accountErasure";
 import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1,
     AccountErasurePreviewResponseV1Schema } from "@happier-dev/protocol/auth/accountErasureReview";
+import { DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from "@happier-dev/protocol/artifacts/deploymentArtifactKindsV1";
 
 import { auth } from "@/app/auth/auth";
 import type { Socket } from "socket.io";
@@ -371,8 +372,10 @@ describe("registerAccountErasureRoute", () => {
     });
 
     it("previews only the signed-in Account's shared Environments and counts each active reader once", async () => {
-        for (const id of ["impact-owner", "impact-reader", "impact-disabled", "foreign-owner"]) await createAccount(id);
+        for (const id of ["impact-owner", "impact-reader", "impact-link-reader", "impact-disabled", "foreign-owner"]) await createAccount(id);
         await db.account.update({ where: { id: "impact-disabled" }, data: { status: "disabled" } });
+        await db.account.update({ where: { id: "impact-reader" }, data: { name: "Ada Reader" } });
+        await db.account.update({ where: { id: "impact-link-reader" }, data: { name: "Bea Reader" } });
         const addEnvironment = async (id: string, accountId: string, audienceIds: string[], deletedAt?: Date) => {
             await db.machine.create({ data: { id, accountId, metadata: "{}" } });
             await db.artifact.create({ data: { id, accountId, header: new Uint8Array(), body: new Uint8Array(),
@@ -385,8 +388,27 @@ describe("registerAccountErasureRoute", () => {
         };
         await addEnvironment("shared", "impact-owner", ["impact-owner", "impact-disabled", "impact-reader"]);
         await addEnvironment("private", "impact-owner", []);
+        await addEnvironment("link-only", "impact-owner", []);
+        for (const environmentId of ["shared", "link-only"]) {
+            const id = `${environmentId}-link`;
+            const accountIds = environmentId === "shared" ? ["impact-reader", "impact-link-reader"] : ["impact-link-reader"];
+            await db.artifact.create({ data: { id, accountId: "impact-owner", kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
+                header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array(),
+                grants: { create: accountIds.map(accountId => ({ principalKind: "account", accountId, accessLevel: "view" })) } } });
+            await db.deploymentTargetLink.create({ data: { id, environmentId, createdByAccountId: "impact-owner",
+                role: "runtime", sourceKind: "plugin", pluginId: "happier.deploy.vercel", contributionLocalId: "runtime",
+                targetKind: "vercel", state: "deployed", contentArtifactId: id, contentHeaderVersion: 1, contentBodyVersion: 1 } });
+        }
         await addEnvironment("removed", "impact-owner", ["impact-reader"], new Date());
         await addEnvironment("foreign", "foreign-owner", ["impact-owner"]);
+        await addEnvironment("shared-secondary", "impact-owner", ["impact-reader"]);
+        const team = await db.team.create({ data: { name: "Continuing Team", memberships: { create: [
+            { accountId: "foreign-owner", role: "owner" }, { accountId: "impact-owner", role: "admin" },
+        ] } } });
+        await addEnvironment("team-shared", "foreign-owner", ["impact-reader"]);
+        await db.projectSource.update({ where: { id: "team-shared" }, data: { owner: { kind: "team", teamId: team.id } } });
+        await db.deploymentEnvironment.update({ where: { id: "team-shared" }, data: { createdByAccountId: "impact-owner" } });
+
         const disconnect = vi.fn();
         await withAuthenticatedTestApp(app => {
             app.decorate("disconnectAccountSockets", disconnect);
@@ -395,8 +417,20 @@ describe("registerAccountErasureRoute", () => {
             const response = await app.inject({ method: "GET", url: ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1,
                 headers: { "x-test-user-id": "impact-owner" } });
             expect(response.statusCode, response.body).toBe(200);
-            expect(AccountErasurePreviewResponseV1Schema.parse(response.json())).toEqual({ sharedEnvironments: [{ environmentId: "shared", contentArtifactId: "shared",
-                contentHeaderVersion: 1, contentBodyVersion: 1, memberCount: 1 }], managedResources: [], erasureBlocked: false });
+            expect(AccountErasurePreviewResponseV1Schema.parse(response.json()).sharedEnvironments).toEqual([
+                { environmentId: "link-only", contentArtifactId: "link-only", contentHeaderVersion: 1, contentBodyVersion: 1, memberCount: 1 },
+                { environmentId: "shared", contentArtifactId: "shared", contentHeaderVersion: 1, contentBodyVersion: 1, memberCount: 2 },
+                { environmentId: "shared-secondary", contentArtifactId: "shared-secondary", contentHeaderVersion: 1, contentBodyVersion: 1, memberCount: 1 },
+            ]);
+            const detailed = await app.inject({ method: "GET",
+                url: `${ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1}?detail=shared-environments-v1`,
+                headers: { "x-test-user-id": "impact-owner" } });
+            expect(detailed.statusCode, detailed.body).toBe(200);
+            expect(detailed.json()).toMatchObject({ sharedEnvironments: [
+                { environmentId: "link-only", projectName: "link-only", memberNames: ["Bea Reader"], memberCount: 1 },
+                { environmentId: "shared", projectName: "shared", memberNames: ["Ada Reader", "Bea Reader"], memberCount: 2 },
+                { environmentId: "shared-secondary", projectName: "shared-secondary", memberNames: ["Ada Reader"], memberCount: 1 },
+            ], sharedEnvironmentsUnavailable: false });
         });
         expect(disconnect).not.toHaveBeenCalled();
         expect(await db.account.findUnique({ where: { id: "impact-owner" }, select: { status: true } })).toEqual({ status: "active" });

@@ -849,7 +849,8 @@ export async function prepareApprovalRequest(params: Readonly<{
   }) ?? defaultPreview;
   const preparationFailure = readActionFailureEnvelope(customized);
   if (preparationFailure) return preparationFailure;
-  const { accountErasure: _untrustedErasure, teamArtifactCustody: _untrustedCustody, sessionStateFieldBasis: _untrustedFieldBasis, ...customizedRecord } = readRecord(customized);
+  const { accountErasure: _untrustedErasure, accountErasureSharedEnvironmentDetails: _untrustedErasureDetails,
+    teamArtifactCustody: _untrustedCustody, sessionStateFieldBasis: _untrustedFieldBasis, ...customizedRecord } = readRecord(customized);
   // The host can report a completed no-op while preparing a review.
   if (customizedRecord.ok === true && 'result' in customizedRecord) {
     return { ok: true, result: customizedRecord.result };
@@ -875,6 +876,7 @@ export async function prepareApprovalRequest(params: Readonly<{
     && typeof erasureAccountId === 'string'
     ? await params.deps.readAccountErasureReview?.({ accountId: erasureAccountId, context: params.context }) : null;
   if (accountErasure && 'ok' in accountErasure) return accountErasure;
+  const { sharedEnvironmentDetails, ...erasureBinding } = accountErasure ?? {};
   const teamArtifactCustody = params.teamArtifactCustody !== undefined ? params.teamArtifactCustody
     : await readTeamArtifactCustodyReview(params.deps, params.actionId, params.input, params.context);
   // The target's passive inspection owns setup review. Caller-provided preview
@@ -937,7 +939,8 @@ export async function prepareApprovalRequest(params: Readonly<{
     ...(computerApprovalDisplay ? { computerApprovalDisplay } : {}),
     ...(widgetPresentation ? { widgetPresentation } : {}),
     ...(setupReview ? { setupReview } : {}),
-    ...(accountErasure ? { accountErasure } : {}),
+    ...(accountErasure ? { accountErasure: erasureBinding } : {}),
+    ...(sharedEnvironmentDetails ? { accountErasureSharedEnvironmentDetails: sharedEnvironmentDetails } : {}),
     ...(teamArtifactCustody ? { teamArtifactCustody } : {}),
     ...(usageCoachRemedy ? { usageCoachRemedy } : {}),
     ...(machineAccessApprovalDisclosure(params.actionId, params.input)

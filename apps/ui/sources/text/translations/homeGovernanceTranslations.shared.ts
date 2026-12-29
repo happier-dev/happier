@@ -209,6 +209,10 @@ export const en = {
     erasureDeploymentsMayRemain: 'Deployed apps may still be running. On a computer, remove the app’s containers with Docker. At a hosting platform, delete the service there.',
     erasureSharedEnvironment: ({ name, memberCount }: { name: string; memberCount: number }) =>
         `${name} will be deleted. ${memberCount} other ${memberCount === 1 ? 'member will' : 'members will'} lose access.`,
+    erasureNamedMembersLosingAccess: ({ names, remaining }: { names: string; remaining: number }) =>
+      `${names}${remaining ? ` (+${remaining})` : ''} will lose access.`,
+    erasureSharedEnvironmentsMore: ({ count }: { count: number }) => `${count} more shared Environments will be deleted.`,
+    erasureSharedDetailsUnavailable: "Could not check every shared Environment. You can still delete your account.",
     erasureReviewUnavailableTitle: 'Could not check what will be deleted',
     erasureReviewUnavailable: 'Could not check which shared Environments would be deleted. Try again.',
     erasureDeploymentTarget: ({ name, platform }: { name: string; platform: string }) => `${name} runs on ${platform}.`,

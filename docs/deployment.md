@@ -82,12 +82,14 @@ The Account that owns the Project Source can also detach when its own placement
 Machine has been revoked. Detach releases Home's management records without
 sending a stop or removal command to that Machine.
 
-Before confirming their own Account erasure, the person sees each shared
-Environment that will be deleted and the number of other members who will lose
-access. The Home’s preview reads the Account’s shared Environments and counts
-their active audiences. The client opens the names from the selected Artifact
-headers, including for encrypted Accounts. The same typed facts are available
-in the CLI or agent’s approval preview.
+Before confirming their own Account erasure in the app, the person sees the
+Project and Environment names for the shared Environments selected by the purge.
+The review names active members who lose access and shows the remaining counts
+when either list is shortened. The app opens Environment names from the selected
+Artifact headers on the device, including for encrypted Accounts. If the review
+cannot read the full list, the app shows a warning and the person can still
+confirm. The CLI or agent’s approval preview can still show Environment names
+and affected member counts.
 
 The purge deletes the Account’s own deployment records and their access grants.
 On a continuing Team Source, author attribution alone does not block erasure.

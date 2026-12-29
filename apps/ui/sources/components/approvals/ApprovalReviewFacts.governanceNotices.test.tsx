@@ -97,6 +97,29 @@ it('keeps delete-account consequence alongside named shared environments on acco
     expect(presentation.summary).toContain(t('homeGovernance.erasureSharedEnvironment', accountErasure.sharedEnvironments[0]!));
 });
 
+it('names the affected project and members in the delete-account dialog and shortens long lists', () => {
+    const actionId = 'account.delete';
+    const actionArgs = getActionSpec(actionId).inputSchema.parse({ serverId: 'home-1', accountId: 'account-1' });
+    const sharedEnvironments = Array.from({ length: 8 }, (_, index) => ({
+        environmentId: `env-${index}`, name: `Environment ${index}`, memberCount: 8,
+    }));
+    const environments = sharedEnvironments.map(({ environmentId }) => ({
+        environmentId, projectName: 'Roadmap Project', memberNames: ['Ada Reader', 'Lin Reader', 'Mae Reader', 'Sam Reader', 'Hidden Member'],
+    }));
+    const present = (sharedEnvironments: unknown, accountErasureSharedEnvironmentDetails: unknown) =>
+        presentActionApproval({ kind: 'confirmation', actionId, actionArgs,
+            preview: { accountErasure: { sharedEnvironments }, accountErasureSharedEnvironmentDetails } }).summary;
+    const summary = present(sharedEnvironments, { environments, unavailable: false });
+    expect(summary).toContain('Roadmap Project');
+    expect(summary).toContain('Environment 0');
+    expect(summary).toContain('Ada Reader');
+    expect(summary).not.toContain('Hidden Member');
+    expect(summary).not.toContain('Environment 7');
+    expect(summary).toContain('4');
+    expect(present([], { environments: [], unavailable: true }))
+        .toContain(t('homeGovernance.erasureSharedDetailsUnavailable'));
+});
+
 it('says before account.delete which deployed apps stay and how to remove them', () => {
     const spec = getActionSpec('account.delete');
     const actionArgs = spec.inputSchema.parse({ serverId: 'home-1', accountId: 'account-1' });

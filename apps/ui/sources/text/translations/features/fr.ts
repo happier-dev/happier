@@ -8946,6 +8946,10 @@ const Domain_homeGovernanceTranslations = (() => {
 const en = Shared_homeGovernanceTranslations.en;
 
 const fr: typeof en = {
+    erasureNamedMembersLosingAccess: ({ names, remaining }: { names: string; remaining: number }) =>
+      `${names}${remaining ? ` (+${remaining})` : ''} perdront l’accès.`,
+    erasureSharedEnvironmentsMore: ({ count }: { count: number }) => `${count} autres environnements partagés seront supprimés.`,
+    erasureSharedDetailsUnavailable: "Impossible de vérifier tous les environnements partagés. Tu peux quand même supprimer ton compte.",
     erasureReviewUnavailableTitle: "Impossible de vérifier ce qui sera supprimé",
     erasureReviewUnavailable: "Impossible de vérifier quels environnements partagés seraient supprimés. Réessaie.",
     erasureDeploymentTarget: ({ name, platform }: { name: string; platform: string }) => `${name} tourne sur ${platform}.`,

@@ -59,7 +59,7 @@ import { readSessionAccessGrantsForAccountErasureInTx } from "@/app/session/acce
 import { readDiscussionAccessGrantsForAccountErasureInTx } from "@/app/discussions/accessService";
 import { resolveDiscussionAudiencesInTx } from "@/app/discussions/access";
 import { assertTeamOwnershipAllowsAccountErasureInTx } from "@/app/teams/memberships/erasurePrecondition";
-import { purgeRetiredAccountDeploymentGraphInTx } from "@/app/deployments/deploymentAccountPurge";
+import { purgeRetiredAccountDeploymentGraphInTx, type SharedEnvironmentPreview } from "@/app/deployments/deploymentAccountPurge";
 import { publishAccountTeamMembershipsChangedInTx } from "@/app/teams/teamChanges";
 import { clearSessionResponsibilitiesForAccountRemovalInTx, readSessionResponsibilityRemovalSessionIdsInTx } from "@/app/session/access/sessionResponsibilityService";
 import { getWorkflowPublicationAudienceInTx } from "@/app/workflows/workflowPublicationAudience";
@@ -842,7 +842,9 @@ export async function readManualAccountManagedResourceDependenciesInTx(tx: Tx, a
 }
 
 /** The read-only deterministic refusal checks used by both preview and retirement. */
-export async function readAccountErasureBlockingPreconditionInTx(tx: Tx, accountId: string, fence: 'read' | 'account-mutation' = 'read') {
+export async function readAccountErasureBlockingPreconditionInTx(
+    tx: Tx, accountId: string, fence: 'read' | 'account-mutation' = 'read', previewSharedEnvironments?: SharedEnvironmentPreview,
+) {
     const ownership = await assertHomeOwnershipSurvivesTransitionInTx(tx, {
         targetAccountId: accountId, removesAccount: true,
     });
@@ -855,12 +857,13 @@ export async function readAccountErasureBlockingPreconditionInTx(tx: Tx, account
     if (custodyRefusal) return { status: 'rejected' as const, code: custodyRefusal.error, items: custodyRefusal.items };
     const deploymentCleanup = await purgeRetiredAccountDeploymentGraphInTx(tx, {
         accountId, preflight: true, endingTeamIds: new Set(teamOwnership.soleOwnerTeams?.map(team => team.id)),
+        previewSharedEnvironments,
     });
     if (deploymentCleanup.status === "rejected") return deploymentCleanup;
     return { status: "ok" as const, soleOwnerTeams: teamOwnership.soleOwnerTeams ?? [],
         retiringEnvironmentControllerIds: deploymentCleanup.retiringEnvironmentControllerIds,
         deploymentContentSourceIds: [...deploymentCleanup.retiringSetups.keys(), ...deploymentCleanup.retiringDefaults.keys()],
-        remainingDeployments: deploymentCleanup.remainingDeployments };
+        remainingDeployments: deploymentCleanup.remainingDeployments, sharedEnvironments: deploymentCleanup.sharedEnvironments };
 }
 
 async function eraseAccount(input: AccountErasureRequest, invocation: "request" | "resume"): Promise<DeleteAccountForErasureResult> {

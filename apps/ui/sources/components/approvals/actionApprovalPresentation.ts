@@ -20,7 +20,7 @@ import { ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1, HOME_ACCOUNTS_DELETE_ACTION_I
 import { readShownProviderAddressChangeV1 } from '@happier-dev/protocol/providers/connections/v1';
 import { readShownDetectedProviderV1 } from '@happier-dev/protocol/providers/detection/v1';
 import { PROVIDER_CONNECTION_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
-import { AccountErasureReviewV1Schema, deploymentTargetKindLabelV1 } from '@happier-dev/protocol/auth/accountErasureReview';
+import { AccountErasureReviewV1Schema, AccountErasureSharedEnvironmentReviewV1Schema, deploymentTargetKindLabelV1 } from '@happier-dev/protocol/auth/accountErasureReview';
 import { describeTeamItemsLockedAfter } from '@/components/artifacts/teamArtifactCustodyCopy';
 import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/executor/approvalPreparation';
 import { fillApprovalPhrase } from '@happier-dev/protocol/actions/specs/approvalPhrase';
@@ -699,7 +699,27 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
             source: summarySource === `${spec.title}.` ? `${titleSource}.`
                 : translatedSummary === summarySource ? generatedSummary : translatedSummary, subject, role: roleIdentity });
     const erasure = AccountErasureReviewV1Schema.safeParse(readRecord(input.preview).accountErasure);
-    const shareLoss = erasure.success ? erasure.data.sharedEnvironments.map(row => t('homeGovernance.erasureSharedEnvironment', row)) : [];
+    const sharedEnvironments = erasure.success ? erasure.data.sharedEnvironments : [];
+    const erasureDetails = erasure.success
+        ? AccountErasureSharedEnvironmentReviewV1Schema.safeParse(readRecord(input.preview).accountErasureSharedEnvironmentDetails) : null;
+    const detailsByEnvironment = new Map(erasureDetails?.success
+        ? erasureDetails.data.environments.map(row => [row.environmentId, row]) : []);
+    const visibleEnvironments = sharedEnvironments.slice(0, 4);
+    const shareLoss = visibleEnvironments.map(({ environmentId, name, memberCount }) => {
+        const details = detailsByEnvironment.get(environmentId);
+        const environmentName = details?.projectName ? `${details.projectName} · ${name}` : name;
+        const line = t('homeGovernance.erasureSharedEnvironment', { name: environmentName, memberCount });
+        const named = details?.memberNames?.slice(0, 4) ?? [];
+        return named.length ? `${line} ${t('homeGovernance.erasureNamedMembersLosingAccess', {
+            names: named.join(', '), remaining: memberCount - named.length,
+        })}` : line;
+    });
+    if (sharedEnvironments.length > visibleEnvironments.length) {
+        shareLoss.push(t('homeGovernance.erasureSharedEnvironmentsMore', { count: sharedEnvironments.length - visibleEnvironments.length }));
+    }
+    if (erasureDetails?.success && erasureDetails.data.unavailable) {
+        shareLoss.push(t('homeGovernance.erasureSharedDetailsUnavailable'));
+    }
     const remaining = erasure.success ? erasure.data.remainingDeployments ?? [] : [];
     const erasureHomeId = input.serverId ?? input.executionOriginV1?.serverId ?? readNonEmptyString(readRecord(input.actionArgs).serverId);
     const erasureMachines = remaining.length && erasureHomeId

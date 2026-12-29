@@ -8831,6 +8831,10 @@ const Domain_homeGovernanceTranslations = (() => {
 const en = Shared_homeGovernanceTranslations.en;
 
 const zhHant: typeof en = {
+    erasureNamedMembersLosingAccess: ({ names, remaining }: { names: string; remaining: number }) =>
+      `${names}${remaining ? ` + ${remaining}` : ''}將失去存取權限。`,
+    erasureSharedEnvironmentsMore: ({ count }: { count: number }) => `另有${count}個共用環境也將被刪除。`,
+    erasureSharedDetailsUnavailable: "無法檢查所有共用環境。你仍然可以刪除帳號。",
     erasureReviewUnavailableTitle: "無法檢查將刪除的內容",
     erasureReviewUnavailable: "無法檢查將刪除哪些共用環境。請再試一次。",
     erasureDeploymentTarget: ({ name,platform }: { name: string; platform: string }) => `${name} 在 ${platform} 上執行。`,

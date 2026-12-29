@@ -8808,6 +8808,10 @@ const Domain_homeGovernanceTranslations = (() => {
 const en = Shared_homeGovernanceTranslations.en;
 
 const es: typeof en = {
+    erasureNamedMembersLosingAccess: ({ names, remaining }: { names: string; remaining: number }) =>
+      `Perderán el acceso ${names}${remaining ? ` (+${remaining})` : ''}.`,
+    erasureSharedEnvironmentsMore: ({ count }: { count: number }) => `${count} entornos compartidos más se eliminarán.`,
+    erasureSharedDetailsUnavailable: "No se pudieron comprobar todos los entornos compartidos. Aún puedes eliminar tu cuenta.",
     erasureReviewUnavailableTitle: "No se pudo comprobar qué se eliminará",
     erasureReviewUnavailable: "No se pudo comprobar qué entornos compartidos se eliminarían. Inténtalo de nuevo.",
     erasureDeploymentTarget: ({ name,platform }: { name: string; platform: string }) => `${name} se ejecuta en ${platform}.`,

@@ -4,6 +4,9 @@ import { ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1 } from '@happier-dev/protocol/
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
+import { presentActionApproval } from '@/components/approvals/actionApprovalPresentation';
+import { t } from '@/text';
+import { createUiAccountErasureReviewReader } from './accountLifecycleActionDeps';
 
 describe('Account leaving Action admission', () => {
     it('sends recovery rotation to the approving client and preserves its typed outcome', async () => {
@@ -76,6 +79,34 @@ describe('Account leaving Action admission', () => {
                 serverId: 'home-a', expectedAccountId: 'alice' })).resolves.toEqual({
             ok: true, result: { status: 'deleted', unconfirmedExternalSteps: [] },
         });
+    });
+
+    it('can confirm and delete the Account when the shared Environment list is unavailable', async () => {
+        const actionId = 'account.delete';
+        const actionArgs = { serverId: 'home-a', accountId: 'alice' };
+        const steps: string[] = [];
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            readAccountErasureReview: createUiAccountErasureReviewReader({
+                accountId: actionArgs.accountId,
+                assertCurrent: () => {},
+                request: async () => new Response(null, { status: 503 }),
+                readArtifactHeaders: async () => [],
+            }),
+            presentUserActionConfirmation: async ({ preview }) => {
+                const shown = presentActionApproval({ kind: 'confirmation', actionId, actionArgs, preview });
+                expect(shown.summary).toContain(t('homeGovernance.erasureSharedDetailsUnavailable'));
+                steps.push('confirmed');
+                return true;
+            },
+            accountLifecycleAction: async () => {
+                steps.push('deleted');
+                return { ok: true, result: { status: 'deleted', unconfirmedExternalSteps: [] } };
+            },
+        }));
+        await expect(executor.execute(actionId, actionArgs, { surface: 'ui', authority: 'present_user',
+            actionCaller: { kind: 'host' }, serverId: actionArgs.serverId, expectedAccountId: actionArgs.accountId }))
+            .resolves.toEqual({ ok: true, result: { status: 'deleted', unconfirmedExternalSteps: [] } });
+        expect(steps).toEqual(['confirmed', 'deleted']);
     });
 
     it.each(['account.credentials.forgetAll', 'account.delete', ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1])(

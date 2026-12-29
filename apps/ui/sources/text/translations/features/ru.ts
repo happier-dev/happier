@@ -8945,6 +8945,10 @@ const Domain_homeGovernanceTranslations = (() => {
 const en = Shared_homeGovernanceTranslations.en;
 
 const ru: typeof en = {
+    erasureNamedMembersLosingAccess: ({ names, remaining }: { names: string; remaining: number }) =>
+      `${names}${remaining ? ` (+${remaining})` : ''} потеряют доступ.`,
+    erasureSharedEnvironmentsMore: ({ count }: { count: number }) => `Будут удалены и другие общие окружения (${count}).`,
+    erasureSharedDetailsUnavailable: "Не удалось проверить все общие окружения. Вы всё равно можете удалить аккаунт.",
     erasureReviewUnavailableTitle: "Не удалось проверить, что будет удалено",
     erasureReviewUnavailable: "Не удалось проверить, какие общие окружения будут удалены. Попробуйте ещё раз.",
     erasureDeploymentTarget: ({ name, platform }: { name: string; platform: string }) => `${name} работает на ${platform}.`,

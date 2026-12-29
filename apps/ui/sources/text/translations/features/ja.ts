@@ -8870,6 +8870,10 @@ const Domain_homeGovernanceTranslations = (() => {
 const en = Shared_homeGovernanceTranslations.en;
 
 const ja: typeof en = {
+    erasureNamedMembersLosingAccess: ({ names, remaining }: { names: string; remaining: number }) =>
+      `${names}${remaining ? ` + ${remaining}` : ''}はアクセスできなくなります。`,
+    erasureSharedEnvironmentsMore: ({ count }: { count: number }) => `ほかに${count}件の共有環境がさらに削除されます。`,
+    erasureSharedDetailsUnavailable: "一部の共有環境を確認できませんでした。アカウントの削除は続行できます。",
     erasureReviewUnavailableTitle: "削除される内容を確認できませんでした",
     erasureReviewUnavailable: "削除される共有環境を確認できませんでした。もう一度お試しください。",
     erasureDeploymentTarget: ({ name,platform }: { name: string; platform: string }) => `${name} は ${platform} で動いています。`,

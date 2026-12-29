@@ -64,3 +64,23 @@ it('names three Production apps and two targets of one Environment apart, and su
   if ('ok' in unreadable) throw new Error('Expected a review');
   expect(unreadable.remainingDeployments?.map(row => row.name)).toEqual(['Shop', 'Blog', 'Docs', 'Docs']);
 });
+
+it('keeps readable shared Environments and store links when another Environment title cannot be opened', async () => {
+  const preview = AccountErasurePreviewResponseV1Schema.parse({
+    sharedEnvironments: ['open', 'locked'].map(id => ({
+      environmentId: id, projectName: 'Docs', memberCount: 2, memberNames: ['Ada Reader'],
+      contentArtifactId: id, contentHeaderVersion: 1, contentBodyVersion: 1,
+    })),
+    sharedEnvironmentsUnavailable: false,
+    storeCancellations: [{ store: 'play_store', url: 'https://play.google.com/store/account/subscriptions' }],
+  });
+  const review = await openAccountErasureReviewV1(preview, async () => [{
+    artifactId: 'open', revision: { headerVersion: 1, bodyVersion: 1 },
+    header: { kind: 'deployment-environment.v1', title: 'Production' },
+  }]);
+  expect(review).toEqual({
+    sharedEnvironments: [{ environmentId: 'open', name: 'Production', memberCount: 2 }],
+    sharedEnvironmentDetails: { unavailable: true, environments: [{ environmentId: 'open', projectName: 'Docs', memberNames: ['Ada Reader'] }] },
+    storeCancellations: preview.storeCancellations,
+  });
+});

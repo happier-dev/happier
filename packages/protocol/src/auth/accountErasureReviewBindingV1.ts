@@ -7,6 +7,11 @@ export const accountErasureSharedEnvironmentFieldsV1 = {
   memberCount: z.number().check(z.int(), z.positive()),
 };
 
+export const accountErasureSharedEnvironmentDetailFieldsV1 = {
+  projectName: z.optional(z.string()),
+  memberNames: z.optional(z.array(z.string())),
+};
+
 /** An app the deletion can't remove: it stays on a computer or at a hosting platform. */
 export const accountErasureRemainingDeploymentFieldsV1 = {
   environmentId: DeploymentIdentifierV1Schema,
@@ -33,6 +38,15 @@ export const AccountErasureReviewV1Schema = lazyZodSchema(() => z.strictObject({
   remainingDeployments: z.optional(z.array(z.strictObject({ ...accountErasureRemainingDeploymentFieldsV1, name: z.string() }))),
 }));
 export type AccountErasureReviewV1 = z.infer<typeof AccountErasureReviewV1Schema>;
+
+/** Detailed App disclosure is adjacent to the existing strict approval binding. */
+export const AccountErasureSharedEnvironmentReviewV1Schema = lazyZodSchema(() => z.strictObject({
+  unavailable: z.boolean(),
+  environments: z.array(z.strictObject({ environmentId: DeploymentIdentifierV1Schema, ...accountErasureSharedEnvironmentDetailFieldsV1 })),
+}));
+export type OpenedAccountErasureReviewV1 = AccountErasureReviewV1 & {
+  sharedEnvironmentDetails?: z.infer<typeof AccountErasureSharedEnvironmentReviewV1Schema>;
+};
 
 export const ACCOUNT_ERASURE_REVIEW_UNAVAILABLE_CODE = 'account_erasure_review_unavailable' as const;
 export const accountErasureReviewUnavailable = () => ({ ok: false as const,
