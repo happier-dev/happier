@@ -462,6 +462,75 @@ it('uses current Broker consent before dispatching Cloud Start, Send and Models 
     expect(homes.requestsFor(consentPath).slice(-2).map(request => request.input)).toEqual(Array(2).fill(expectedConsentInput));
 });
 
+it('opens the latest, older, and catch-up pages of a stopped Session with its own key', async () => {
+    const { EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID, EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID } =
+        await import('@happier-dev/protocol/actions/actionIds');
+    const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
+    const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+    const { admitAccountWritePolicy } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+    const { nameSessionInOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } =
+        await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
+    const secret = new Uint8Array(32).fill(61);
+    const captured = await captureEncryptedActionHome(secret, 1);
+    const contentRoot = deriveAccountContentRootV2(secret);
+    const key = new Uint8Array(32).fill(62);
+    const material = { type: 'dataKey' as const, machineKey: key };
+    const sessionId = 'stopped-guest-session';
+    const machineId = 'guest-machine';
+    const installationId = 'guest-installation';
+    const custodian = { accountId: 'host-owner' };
+    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(63));
+    const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+        suite: 'self', contentRoot, purpose: 'session', dataKey: key, randomBytes: getRandomBytes,
+    }));
+    const ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({
+        material: { type: 'contentRoot', contentRoot }, randomBytes: getRandomBytes,
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+        ownerMetadata: { v: 1, ...nameSessionInOwnerMetadataV1(sessionId, key), workspace: { machineId, path: '/work' } },
+    });
+    homes.answer(serverId, `/v2/sessions/${sessionId}`, { body: { session: {
+        ...createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: false }),
+        encryptionMode: 'e2ee', metadata: 'sealed', agentState: null, metadataLayoutVersion: 1, ownerMetadata, dataEncryptionKey,
+    } } });
+    for (const { actionId, requestId, cursor, content } of [
+        { actionId: EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID, requestId: 'latest', cursor: undefined, content: 'Latest reply' },
+        { actionId: EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID, requestId: 'older', cursor: 'older-cursor', content: 'Earlier reply' },
+        { actionId: EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID, requestId: 'catch-up', cursor: 'tail-cursor', content: 'New reply' },
+    ] as const) {
+        const root = { ...binding, actionId, requestId, target: { kind: 'session' as const, sessionId } };
+        const path = `/v1/actions/${actionId}`;
+        const input = { machineId, agentId: 'claude', source: { kind: 'runningSession' }, remoteSessionId: sessionId,
+            ...(actionId === EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID ? { direction: 'older' } : {}),
+            ...(cursor ? { cursor } : {}) };
+        homes.answer(serverId, `${path}/execution-authorization`, { select: body => {
+            const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            return { body: { v: 1, token: 'transcript-admission', installationRecipient: installationRecipientAnswerFixture(installation, installationId), binding: {
+                ...root, machineId, installationId, accountEncryptionMode: 'e2ee', custodianAccountId: custodian.accountId,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+            } } };
+        } });
+        const result = { ok: true, items: [{ content }] };
+        homes.answer(serverId, path, { select: body => {
+            const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            const request = ExternalActionRequestEnvelopeV2Schema.parse(envelope);
+            const opened = openExternalActionRequestV2({ envelope: request, binding: root, material,
+                projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
+            if (!opened?.input || !executionAuthorization || executionAuthorization.invocationTransportKey
+                || executionAuthorization.requesterAccountContext || request.invocationKeys) {
+                return { status: 400, body: { error: 'invalid_encrypted_envelope', requestId } };
+            }
+            expect(opened.input).toEqual(input);
+            return { body: prepareExternalActionResponseV2({ request, binding: root, executedMachineId: machineId, material,
+                randomBytes: getRandomBytes, execution: { ok: true, result } }).response };
+        } });
+        await expect(executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee',
+            binding: root, input, authority: 'present_user',
+            machineCustody: { accountMode: 'e2ee', sessionReceiverMachineId: machineId,
+                installationId, installationPublicKey: installation.publicKey, custodian, accessClass: 'full' },
+        })).resolves.toEqual({ ok: true, result });
+    }
+});
+
 function answerOwnedMachine() {
     const machine = { ...createPlainMachineRowFixture({ id: 'machine-1', accountId: 'owner' }), installationId: 'installation-1' };
     homes.answer(serverId, '/v1/machines/machine-1', { body: { machine } });

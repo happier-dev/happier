@@ -38,7 +38,7 @@ export type ExternalSessionTranscriptUnavailableReason =
     | 'invalid_authority_state';
 
 export type ExternalSessionTranscriptAuthority =
-    | Readonly<{ kind: 'live_agent'; sourceKey: string }>
+    | Readonly<{ kind: 'live_agent'; sourceKey: string; retainedSessionTranscript?: true }>
     | Readonly<{
         kind: 'server_partial';
         maxServerSeq: number;
@@ -79,8 +79,9 @@ export type ExternalSessionTranscriptAuthorityState = Readonly<{
 export type ExternalSessionTranscriptAuthorityInput = Readonly<{
     linked: boolean;
     ownerMetadataAvailable?: boolean;
-    /** Only the running Session can show this conversation, and it is not running. */
+    /** The runner-backed conversation's Session is stopped. */
     sessionAsleep?: boolean;
+    canReadStoppedTranscript?: boolean;
     /** `null` means reachability is not yet known and keeps the live read authoritative. */
     agentReachable: boolean | null;
     liveSourceKey: string | null;
@@ -315,7 +316,14 @@ function resolveAuthority(
     )) {
         return { kind: 'unavailable', reason: 'invalid_authority_state' };
     }
-    if (input.sessionAsleep) return { kind: 'unavailable', reason: 'session_asleep' };
+    if (input.sessionAsleep) {
+        const sourceKey = readNonEmptyString(input.liveSourceKey);
+        if (input.currentStorageState === 'machine_only' && input.canReadStoppedTranscript
+            && input.agentReachable === true && sourceKey) {
+            return { kind: 'live_agent', sourceKey: `retained:${sourceKey}`, retainedSessionTranscript: true };
+        }
+        return { kind: 'unavailable', reason: 'session_asleep' };
+    }
     if (input.linked && input.agentReachable !== false) {
         const sourceKey = readNonEmptyString(input.liveSourceKey);
         return sourceKey

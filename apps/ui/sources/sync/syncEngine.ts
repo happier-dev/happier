@@ -977,9 +977,18 @@ class ExternalSessionTranscriptRpcError extends Error {
     }
 }
 
-function projectSessionTranscriptReadFailure(error: unknown): Extract<SessionTranscriptLoadIssue, { kind: 'read_failed' }> {
+function projectExternalSessionTranscriptReadFailure(
+    failure: Readonly<{ error: string; errorCode: ExternalSessionsRpcErrorCode }>,
+): SessionTranscriptLoadIssue {
+    if (failure.errorCode === 'agent_unavailable' && failure.error === 'session_asleep') {
+        return { kind: 'authority_unavailable', reason: 'session_asleep' };
+    }
+    return { kind: 'read_failed', errorCode: failure.errorCode };
+}
+
+function projectSessionTranscriptReadFailure(error: unknown): SessionTranscriptLoadIssue {
     if (error instanceof ExternalSessionTranscriptRpcError) {
-        return { kind: 'read_failed', errorCode: error.code };
+        return projectExternalSessionTranscriptReadFailure({ error: error.message, errorCode: error.code });
     }
     if (error instanceof SessionMessagePageResponseError) {
         return {
@@ -13130,6 +13139,7 @@ class Sync {
             ownerMetadataAvailable: !externalSessionLink && session.currentStorageState === 'machine_only'
                 && readSessionOwnerMetadataView(session) !== null,
             sessionAsleep: isRunningSessionConversation(externalSessionLink) && session.active !== true,
+            canReadStoppedTranscript: machine?.isShared === true,
             // Unknown presence keeps the live read path, whose RPC returns the typed availability outcome.
             agentReachable: machineReachability === 'unknown' ? null : machineReachability === 'reachable',
             liveSourceKey: externalSessionLink
@@ -13731,6 +13741,14 @@ class Sync {
           return resolvePreferredServerIdForSessionId(sessionId);
       }
 
+      private getOutsideConversationReadOptions(sessionId: string, authority: ExternalSessionTranscriptAuthority, signal: AbortSignal | undefined) {
+          const serverId = this.getExternalSessionServerScope(sessionId);
+          if (authority.kind !== 'live_agent' || !authority.retainedSessionTranscript) return { serverId, linkedSessionId: sessionId, signal };
+          const scope = this.getAppliedTransportAccountScope();
+          return { serverId: serverId ?? scope?.serverId, linkedSessionId: sessionId, signal,
+              accountId: scope?.accountId, retainedSessionTranscript: true as const };
+      }
+
       private getExternalSessionTailCursor(sessionId: string): string | null {
           const cached = this.externalSessionTailStateBySessionId.get(sessionId);
           if (typeof cached !== 'undefined') {
@@ -13872,9 +13890,8 @@ class Sync {
           const retainedSessionId = initialSession.currentStorageState === 'machine_only'
               && deriveLinkFromHostedMetadata(readSessionOwnerMetadataView(initialSession), { requireExactSource: true })
               ? sessionId : undefined;
-          const expectedAuthorityKey = externalSessionTranscriptAuthorityKey(
-              this.resolveTranscriptAuthority(initialSession, externalSessionLink),
-          );
+          const selectedAuthority = this.resolveTranscriptAuthority(initialSession, externalSessionLink);
+          const expectedAuthorityKey = externalSessionTranscriptAuthorityKey(selectedAuthority);
           const acceptedCursor = this.getExternalSessionTailCursor(sessionId);
           const acceptedWindow = this.externalSessionTailStateBySessionId.get(sessionId);
           const prefixMessageIds = options?.mode === 'merge_latest' ? this.readExternalSessionPrefixMessageIds(sessionId) : [];
@@ -13919,13 +13936,10 @@ class Sync {
                       source: externalSessionLink.source,
                       direction,
                       ...(retainedSessionId ? { retainedSessionId } : {}),
-                  }, { serverId: this.getExternalSessionServerScope(sessionId), linkedSessionId: sessionId, signal }));
+                  }, this.getOutsideConversationReadOptions(sessionId, selectedAuthority, signal)));
                   if (!page.ok) {
                       if (shouldContinue()) {
-                          storage.getState().setSessionTranscriptLoadIssue(sessionId, {
-                              kind: 'read_failed',
-                              errorCode: page.errorCode,
-                          });
+                          storage.getState().setSessionTranscriptLoadIssue(sessionId, projectExternalSessionTranscriptReadFailure(page));
                       }
                       throw new ExternalSessionTranscriptRpcError(page);
                   }
@@ -13944,13 +13958,10 @@ class Sync {
                       remoteSessionId: externalSessionLink.remoteSessionId,
                       source: externalSessionLink.source,
                       cursor,
-                  }, { serverId: this.getExternalSessionServerScope(sessionId), linkedSessionId: sessionId, signal }));
+                  }, this.getOutsideConversationReadOptions(sessionId, selectedAuthority, signal)));
                   if (!tail.ok) {
                       if (shouldContinue()) {
-                          storage.getState().setSessionTranscriptLoadIssue(sessionId, {
-                              kind: 'read_failed',
-                              errorCode: tail.errorCode,
-                          });
+                          storage.getState().setSessionTranscriptLoadIssue(sessionId, projectExternalSessionTranscriptReadFailure(tail));
                       }
                       throw new ExternalSessionTranscriptRpcError(tail);
                   }
@@ -14108,9 +14119,8 @@ class Sync {
               const serverScopeIsCurrent = this.createServerScopeGuard();
               const initialSession = storage.getState().sessions[sessionId] ?? null;
               if (!initialSession) return false;
-              const expectedAuthorityKey = externalSessionTranscriptAuthorityKey(
-                  this.resolveTranscriptAuthority(initialSession, externalSessionLink),
-              );
+              const selectedAuthority = this.resolveTranscriptAuthority(initialSession, externalSessionLink);
+              const expectedAuthorityKey = externalSessionTranscriptAuthorityKey(selectedAuthority);
               const acceptedCursor = this.getExternalSessionTailCursor(sessionId);
               const acceptedWindow = this.externalSessionTailStateBySessionId.get(sessionId);
               const shouldContinue = () => {
@@ -14147,13 +14157,10 @@ class Sync {
                           remoteSessionId: externalSessionLink.remoteSessionId,
                           source: externalSessionLink.source,
                           cursor: nextCursor,
-                      }, { serverId: this.getExternalSessionServerScope(sessionId), linkedSessionId: sessionId, signal }));
+                      }, this.getOutsideConversationReadOptions(sessionId, selectedAuthority, signal)));
                       if (!response.ok) {
                           if (shouldContinue()) {
-                              storage.getState().setSessionTranscriptLoadIssue(sessionId, {
-                                  kind: 'read_failed',
-                                  errorCode: response.errorCode,
-                              });
+                              storage.getState().setSessionTranscriptLoadIssue(sessionId, projectExternalSessionTranscriptReadFailure(response));
                           }
                           throw new ExternalSessionTranscriptRpcError(response);
                       }
@@ -14330,13 +14337,14 @@ class Sync {
                               && deriveLinkFromHostedMetadata(readSessionOwnerMetadataView(session), { requireExactSource: true })
                               ? { retainedSessionId: params.sessionId } : {}),
                           ...(requestedLimit !== null ? { maxItems: requestedLimit } : {}),
-                      }, { serverId: this.getExternalSessionServerScope(params.sessionId), linkedSessionId: params.sessionId, signal }));
+                      }, this.getOutsideConversationReadOptions(params.sessionId, transcriptAuthority, signal)));
                       if (!shouldContinue()) {
                           return { loaded: 0, hasMore: knownHasMore ?? true, status: 'not_ready' };
                       }
 
                       if (!page.ok) {
-                          throw new Error(page.error);
+                          storage.getState().setSessionTranscriptLoadIssue(params.sessionId, projectExternalSessionTranscriptReadFailure(page));
+                          throw new ExternalSessionTranscriptRpcError(page);
                       }
 
                       // Discontinuity admission runs BEFORE normalization, row application and the

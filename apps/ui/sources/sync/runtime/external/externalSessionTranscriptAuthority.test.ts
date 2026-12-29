@@ -54,6 +54,26 @@ const acceptedPartialOperationPresentation =
     );
 
 describe('resolveExternalSessionTranscriptAuthority', () => {
+    it('serves a stopped guest transcript through the reachable installation', () => {
+        const stopped = {
+            linked: true,
+            sessionAsleep: true,
+            canReadStoppedTranscript: true,
+            liveSourceKey,
+            currentStorageState: 'machine_only',
+            acceptedThroughServerSeq: null,
+            publishedThroughServerSeq: null,
+            materializedThroughSourceAt: null,
+            transcriptShareable: null,
+            operationPresentation: null,
+            operationProgress: null,
+        } as const;
+        expect(resolveExternalSessionTranscriptAuthority({ ...stopped, agentReachable: true }))
+            .toMatchObject({ kind: 'live_agent', retainedSessionTranscript: true });
+        expect(resolveExternalSessionTranscriptAuthority({ ...stopped, agentReachable: false }))
+            .toEqual({ kind: 'unavailable', reason: 'session_asleep' });
+    });
+
     it('projects sharing from the same canonical authority decision without changing the live transcript source', () => {
         const common = {
             linked: true,

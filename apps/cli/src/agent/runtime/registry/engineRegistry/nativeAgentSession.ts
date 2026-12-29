@@ -3903,72 +3903,42 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     message: "This Session started without the project's setup steps. You can run them in Scripts." }, undefined, { awaitDelivery: false })
                     .catch(() => logger.warn('[NativeAgentSession] The line about the setup steps left out could not be written', { sessionId }));
             };
-            if (daemonOpenIdentityPublication === 'create') {
+            const openedRequest = openRequest;
+            const daemonKeepsConversation = !protectedRunner && openRequest.kind === 'create' && params.attestSessionOpen !== undefined
+                && lacksOwnerMetadataAuthority;
+            const resumedId = openRequest.kind === 'resume' && params.attestSessionOpen
+                && (protectedRunner || lacksOwnerMetadataAuthority) ? openRequest.providerSessionId : undefined;
+            const daemonObservesConversation = daemonOpenIdentityPublication === 'create' || daemonKeepsConversation || resumedId !== undefined;
+            if (daemonObservesConversation) {
                 const observeExternalIdentity = observeProviderSessionId;
                 const describeAddress = session.describeExternalTranscriptSource?.bind(session);
                 type ReportedIdentity = Readonly<{ providerSessionId: string; nativeExternalTranscriptSource?: NativeTranscriptSource }>;
-                const attestProviderIdentity = async (identity: ReportedIdentity) => {
-                    assertGenerationCurrent();
-                    await attestOpenOutcome('commit', { ...identity, awaitProviderSessionIdPersistence: true,
-                        ...(replacesProviderSessionId ? { replacesProviderSessionId } : {}) });
-                };
                 let reportedIdentity: ReportedIdentity | null = null;
-                observeProviderSessionId = (providerSessionId, nativeSessionLogPath) => {
-                    observeExternalIdentity?.(providerSessionId, nativeSessionLogPath);
-                    if (reportedIdentity && reportedIdentity.providerSessionId !== providerSessionId) return;
+                observeProviderSessionId = (providerSessionId, nativeSessionLogPath, replacedId) => {
+                    observeExternalIdentity?.(providerSessionId, nativeSessionLogPath, replacedId);
+                    const previousId = reportedIdentity?.providerSessionId ?? resumedId;
+                    if (previousId && previousId !== providerSessionId
+                        && (!resumedId || previousId !== resumedId || replacedId !== resumedId)) return;
                     const nativeExternalTranscriptSource = describeAddress?.({ providerSessionId, nativeSessionLogPath });
-                    // Some Agents learn the conversation's address only after its ID.
-                    if (reportedIdentity && (!nativeExternalTranscriptSource
+                    if (reportedIdentity?.providerSessionId === providerSessionId && (!nativeExternalTranscriptSource
                         || isDeepStrictEqual(reportedIdentity.nativeExternalTranscriptSource, nativeExternalTranscriptSource))) return;
-                    conversationOpenedHere = providerSessionId;
+                    if (providerSessionId === resumedId && !nativeExternalTranscriptSource) return;
+                    if (resumedId === undefined) conversationOpenedHere = providerSessionId;
                     const previous = reportedIdentity;
                     const next: ReportedIdentity = { providerSessionId,
                         ...(nativeExternalTranscriptSource ? { nativeExternalTranscriptSource } : {}) };
                     reportedIdentity = next;
-                    // The native runtime can announce its identity after open.
-                    // Give the daemon that fact under the existing runner attestation.
-                    const result = attestProviderIdentity(next).then(() => ({ ok: true as const }));
-                    hostRuntimeParams.observeDaemonIdentityPublication?.({ providerSessionId, result });
+                    assertGenerationCurrent();
+                    const requiresPublication = protectedRunner && providerSessionId !== resumedId;
+                    const replacesId = requiresPublication || providerSessionId !== resumedId
+                        ? resumedId ?? replacesProviderSessionId : undefined;
+                    const result = attestOpenOutcome('commit', { ...next,
+                        ...(requiresPublication ? { awaitProviderSessionIdPersistence: true as const } : {}),
+                        ...(replacesId ? { replacesProviderSessionId: replacesId } : {}) }).then(() => ({ ok: true as const }));
+                    if (requiresPublication) hostRuntimeParams.observeDaemonIdentityPublication?.({ providerSessionId, result });
                     void result.catch(() => {
                         if (reportedIdentity === next) reportedIdentity = previous;
-                        logger.warn('[NativeAgentSession] Protected native identity attestation failed', { sessionId });
-                    });
-                };
-            }
-            const openedRequest = openRequest;
-            const daemonKeepsConversation = !protectedRunner && openRequest.kind === 'create' && params.attestSessionOpen !== undefined
-                && lacksOwnerMetadataAuthority;
-            if (daemonKeepsConversation) {
-                // This runner can't save the conversation on the Session, so only the daemon's record can reopen it.
-                const observeExternalIdentity = observeProviderSessionId;
-                let reportedProviderSessionId: string | null = null;
-                observeProviderSessionId = (providerSessionId, nativeSessionLogPath) => {
-                    observeExternalIdentity?.(providerSessionId, nativeSessionLogPath);
-                    if (reportedProviderSessionId === providerSessionId) return;
-                    reportedProviderSessionId = providerSessionId;
-                    conversationOpenedHere = providerSessionId;
-                    void attestOpenOutcome('commit', { providerSessionId }).catch(() => {
-                        if (reportedProviderSessionId === providerSessionId) reportedProviderSessionId = null;
                         logger.warn('[NativeAgentSession] Native conversation could not be recorded by the daemon', { sessionId });
-                    });
-                };
-            }
-            if (openRequest.kind === 'resume' && params.attestSessionOpen
-                && (protectedRunner || lacksOwnerMetadataAuthority)) {
-                // This runner can't save that the resumed conversation went on under a new id; the daemon can.
-                const resumedId = openRequest.providerSessionId;
-                const observeExternalIdentity = observeProviderSessionId;
-                let movedTo: string | null = null;
-                observeProviderSessionId = (providerSessionId, nativeSessionLogPath, replacedId) => {
-                    observeExternalIdentity?.(providerSessionId, nativeSessionLogPath);
-                    if (replacedId !== resumedId || movedTo !== null) return;
-                    movedTo = providerSessionId;
-                    const result = attestOpenOutcome('commit', { providerSessionId, replacesProviderSessionId: resumedId,
-                        ...(protectedRunner ? { awaitProviderSessionIdPersistence: true as const } : {}) }).then(() => ({ ok: true as const }));
-                    if (protectedRunner) hostRuntimeParams.observeDaemonIdentityPublication?.({ providerSessionId, result });
-                    void result.catch(() => {
-                        movedTo = null;
-                        logger.warn('[NativeAgentSession] The conversation\'s new id could not be recorded by the daemon', { sessionId });
                     });
                 };
             }
@@ -4136,7 +4106,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 {
                     readAppliedTeamCredentialModel: () => appliedTeamCredentialModel,
                     ...(observeProviderSessionId ? { observeProviderSessionId } : {}),
-                    ...(daemonOpenIdentityPublication === 'create' || daemonKeepsConversation ? { observeProviderSessionIdOnStartup: true } : {}),
+                    ...(daemonObservesConversation ? { observeProviderSessionIdOnStartup: true } : {}),
                     scmCommandRunner: params.scmCommandRunner,
                     ...(params.scmCheckpointPhaseRunner ? { scmCheckpointPhaseRunner: params.scmCheckpointPhaseRunner } : {}),
                     ...(params.managedProviderRunServices ? { managedProviderRunServices: params.managedProviderRunServices } : {}),

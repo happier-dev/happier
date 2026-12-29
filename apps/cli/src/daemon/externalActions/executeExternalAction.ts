@@ -1,4 +1,4 @@
-import { readRestrictedSessionShellTargetV1, readSessionTargetForInstalledControllerCodecV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { readForeignRetainedSessionTranscriptTargetV1, readRestrictedSessionShellTargetV1, readSessionTargetForInstalledControllerCodecV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { isDelegatedPresetStartV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { matchesInstalledRestrictedSpawnScope } from '@/auth/restrictedMachineCredentialScope';
 import { requesterProviderConnectionReaderV1 } from '@happier-dev/protocol/providers/providerActionOwnershipV1';
@@ -288,6 +288,8 @@ type ExecuteExternalActionInput = Readonly<{
   /** Live installed-key witness; embeddings without it retain their admission verifier guard. */
   isInstallationCurrent?: () => boolean;
   verifyExecutionAuthorization?: VerifyExternalActionExecutionAuthorization;
+  openRetainedSessionKey?: (binding: ExternalActionExecutionAuthorizationBindingV1, sessionId: string, signal?: AbortSignal) =>
+    Promise<Uint8Array | undefined>;
   resolveEncryption?: ResolveExternalActionEncryption;
   prepareRequesterAccountContext?: PrepareExternalActionRequesterAccountContext;
   resolveTarget: ResolveExternalActionTarget;
@@ -444,6 +446,22 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
         ...(input.signal ? { signal: input.signal } : {}) }), input.signal);
   let rootAdmittedTarget: ExternalActionTargetV1 | undefined;
   const rootBinding = executionAuthorization?.success ? executionAuthorization.data.binding : undefined;
+  const retainedTranscript = rootBinding && accountPrincipal?.authority === 'present_user'
+    ? readForeignRetainedSessionTranscriptTargetV1(rootBinding) : undefined;
+  if (retainedTranscript && executionAuthorization?.success) {
+    const authorization = executionAuthorization.data;
+    if (authorization.requesterAccountContext || (envelope.data.v === 2 && (authorization.invocationTransportKey || envelope.data.invocationKeys))) {
+      return refuseExternalActionEnvelope(envelope.data, 'reviewed_input_unavailable');
+    }
+    const current = await verifyRootCurrentness(authorization, retainedTranscript);
+    if (input.signal?.aborted) return cancelledBeforeOpen();
+    if (!current.ok) return current.executionFailure
+      ? { kind: 'invalid_request', errorCode: current.executionFailure.errorCode,
+        ...(current.executionFailure.failureCause ? { failureCause: current.executionFailure.failureCause } : {}),
+        requestId: envelope.data.requestId }
+      : refuseExternalActionEnvelope(envelope.data, 'reviewed_input_unavailable');
+    rootAdmittedTarget = retainedTranscript;
+  }
   const requesterConfirmation = rootBinding?.workflowRequesterConfirmation;
   const pressedWorkflowStart = rootBinding !== undefined && isRestrictedWorkflowStartBindingV1(rootBinding);
   const scopedDetachedRun = rootBinding !== undefined && isScopedDetachedRunBindingV1(rootBinding);
@@ -628,6 +646,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   }
   let invocationSecret: Uint8Array | undefined;
   let invocationSessionKey: Uint8Array | undefined;
+  let retainedSessionKey: Uint8Array | undefined;
   let releaseTokenContentAccess: (() => void) | undefined;
   let releaseTokenAccountProjection: (() => void) | undefined;
   try {
@@ -663,7 +682,14 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     }
     const recipientTransport = requesterContext?.recipientTransport;
     let resolveEncryption: ResolveExternalActionEncryption | undefined;
-    if (envelopeCodecMaterial && executionAuthorization?.success) {
+    if (retainedTranscript && executionAuthorization?.success) {
+      const { binding } = executionAuthorization.data;
+      retainedSessionKey = await input.openRetainedSessionKey?.(binding, retainedTranscript.sessionId, input.signal);
+      if (input.signal?.aborted) return cancelledBeforeOpen();
+      if (!retainedSessionKey) return refuseExternalActionEnvelope(request, 'reviewed_input_unavailable');
+      const material = { type: 'dataKey' as const, machineKey: retainedSessionKey };
+      resolveEncryption = async () => ({ serverIdentityId: binding.serverIdentityId, material });
+    } else if (envelopeCodecMaterial && executionAuthorization?.success) {
       const material = envelopeCodecMaterial;
       resolveEncryption = async () => ({ serverIdentityId: executionAuthorization.data.binding.serverIdentityId, material });
     } else if (executionAuthorization?.success && (recipientTransport || executionAuthorization.data.invocationTransportKey)) {
@@ -763,7 +789,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       }); } }));
     diagnoseSessionInput('strict_envelope_open', opened ? 'opened' : 'refused');
     if (!opened) {
-      return refuseExternalActionEnvelope(request, strictOpen.phase ? `strict_open_${strictOpen.phase}` : 'strict_open_refused');
+      return refuseExternalActionEnvelope(request, retainedTranscript ? 'reviewed_input_unavailable'
+        : strictOpen.phase ? `strict_open_${strictOpen.phase}` : 'strict_open_refused');
     }
     try {
       assertExternalActionResponseSealMaterialV2(request, material);
@@ -1173,7 +1200,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   let sharedSession = false;
   trace('target_resolution.begin');
   try {
-    target = admittedControllerSession ?? signedRestartTarget ?? signedResumeTarget ?? await timeApprovalPhase('approval.external.target_resolution', () => resolveTarget({
+    target = retainedTranscript ?? admittedControllerSession ?? signedRestartTarget ?? signedResumeTarget ?? await timeApprovalPhase('approval.external.target_resolution', () => resolveTarget({
       actionId: actionId.data,
       actionInput: decodedInput,
       target: reconciliation.target,
@@ -1494,6 +1521,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   }
   if (admittedAuthorization && originalRootCurrentness) admittedAuthorization = retainVerifiedExternalActionRequester({
     authorization: admittedAuthorization, isCurrent: originalRootCurrentness,
+    ...(retainedSessionKey ? { retainedSessionKeyOpened: true } : {}),
     ...(input.ownerShareUnlisted && isRequesterOperationActionIdV1(actionId.data) ? { ownerShareUnlisted: true } : {}),
     ...(tokenStopAddress?.success ? { openedOperationCancelAddress: tokenStopAddress.data } : {}),
     ...(keepsOpenedTokenDeploymentRoot(admittedAuthorization.binding) ? { openedCiDeploymentRoot: structuredClone(decodedInput) } : {}),
@@ -2046,6 +2074,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   } finally {
     invocationSecret?.fill(0);
     invocationSessionKey?.fill(0);
+    retainedSessionKey?.fill(0);
     telemetryEnvironmentContentKey?.fill(0);
     releaseTokenAccountProjection?.();
     releaseTokenContentAccess?.();

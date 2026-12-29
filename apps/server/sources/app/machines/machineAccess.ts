@@ -741,6 +741,7 @@ export interface MachineAdmissionInput extends MachineActor, Partial<MachineOper
     requesterStart?: RequesterStartInput;
     /** Forwarded only by verified signed Action ingress from its public source scope. */
     externalSessionCloud?: true;
+    retainedSessionTranscript?: boolean;
     /** The same ingress found the request to ask only for the requester's own notification channels. */
     notificationChannelOptions?: boolean;
 }
@@ -1432,7 +1433,7 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
             && isBackgroundRunRequestV1(input.actionId));
     const requesterActionIngress = declaredAdmission === 'requester_own_work' || backgroundRun
         || !method && (declaredAdmission === 'requester_use' || declaredAdmission === 'requester_manage'
-            || input.externalSessionCloud === true || input.notificationChannelOptions === true);
+            || input.externalSessionCloud === true || input.retainedSessionTranscript === true || input.notificationChannelOptions === true);
     if (!method && declaredAdmission === 'requester_manage') requiredRole = 'manage';
     if (input.actionId && !method) {
         const actionId = SignedRootActionIdSchema.safeParse(input.actionId);

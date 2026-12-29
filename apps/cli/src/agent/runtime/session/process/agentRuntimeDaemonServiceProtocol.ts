@@ -371,7 +371,8 @@ const SessionOpenAttestOperationSchema = z.strictObject({
 ), {
   path: ['awaitProviderSessionIdPersistence'],
   message: 'Provider Session identity persistence requires a committed open with a new provider Session ID',
-}), z.refine((operation) => !operation.nativeExternalTranscriptSource || operation.awaitProviderSessionIdPersistence === true, {
+}), z.refine((operation) => !operation.nativeExternalTranscriptSource || (operation.phase === 'commit'
+  && operation.providerSessionId !== null && !operation.failure && !operation.ownerRuntimeFacts), {
   path: ['nativeExternalTranscriptSource'],
   message: 'A native conversation address requires its provider Session ID',
 }), z.refine((operation) => !operation.ownerRuntimeFacts || (

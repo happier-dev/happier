@@ -919,6 +919,38 @@ async function startSessionHere({ home, serverId, cleanups }: Home, guest: Await
   return { sessionId, key, keepRunner };
 }
 
+it('opens the kept key of a stopped encrypted Session after its owner receives Full access', async () => {
+  const fixture = await openHome();
+  const { home, serverId, ownerCredentials } = fixture;
+  const guest = await addGuest(fixture, 'e2ee');
+  const stoppedPid = 12_372;
+  const { sessionId, key } = await startSessionHere(fixture, guest, false, stoppedPid);
+  const { removeSessionMarker } = await import('../sessionRegistry');
+  await removeSessionMarker(legacyPidSessionTrackingKey(stoppedPid));
+  expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+    actorAccountId: home.accountId, machineId: home.machineId, principal: { kind: 'account', accountId: guest.accountId },
+    level: 'view', accessClass: 'full',
+  }))).toMatchObject({ kind: 'saved' });
+  const { openOwnSessionHere } = await import('../spawn/resolveRestrictedDaemonSessionAttach');
+  const read = (accountId: string) => openOwnSessionHere({ sessionId, person: { homeServerIdentityId: home.serverId,
+    attribution: { serverId, accountId, machineId: home.machineId, installationId: home.installationId } },
+    home: { token: ownerCredentials.token, serverId, serverHttpBaseUrl: home.baseUrl },
+  });
+  const opened = await read(guest.accountId);
+  expect(opened?.material.dataEncryptionKey).toEqual(new Uint8Array(key));
+  opened?.material.dataEncryptionKey.fill(0);
+  expect(await read(home.accountId)).toBeUndefined();
+
+  const identity = readInstallationIdentityIfExistsSync()!;
+  const differentEnvelope = await sealAdmittedMachineInstallationDataKeyEnvelopeV1({
+    dataKey: randomBytes(32), scope: { purpose: 'session', sessionId }, randomBytes: nacl.randomBytes,
+    installation: { homeId: home.serverId, accountId: home.accountId, machineId: home.machineId, installationId: home.installationId,
+      installationXWingPk: await readInstallationXWingPublicKey(identity) },
+  });
+  await db.accessKey.updateMany({ where: { sessionId }, data: { machineEnvelope: differentEnvelope! } });
+  expect(await read(guest.accountId)).toBeUndefined();
+}, 180_000);
+
 it.each(['running', 'stopped by itself', 'stopped by its person'] as const)("lets an encrypted guest's Agent message their other Session on this computer (%s), and nobody else's", async state => {
   const journey = await openGuestJourney('e2ee');
   const { fixture, guest, ownId, unsharedId, createExecutor } = journey;

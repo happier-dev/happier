@@ -1,6 +1,7 @@
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { processIdentityMatches } from '@happier-dev/cli-common/processInstance';
 
+import type { ExternalSessionsSource } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import type { RuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import type { AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -64,6 +65,7 @@ export async function recordTrackedRunnerAgentSessionOpenAttestation(
     /** The resumed conversation that went on under `providerSessionId`. */
     replacesProviderSessionId?: string;
     openedRuntimeDescriptor?: RuntimeDescriptorV1;
+    nativeExternalTranscriptSource?: ExternalSessionsSource;
     updateMarker?:
       typeof updateSessionMarkerAgentRuntimeSessionOpenAttestation;
     onRecorded?: (
@@ -126,6 +128,8 @@ export async function recordTrackedRunnerAgentSessionOpenAttestation(
     sessionId,
     authorityFilePath,
     attestation,
+    ...(input.tracked.scopedSessionRequester && providerSessionId && input.nativeExternalTranscriptSource && input.phase !== 'refused'
+      ? { retainedConversationTranscript: { agentId: input.retainedAgent.agentId, source: input.nativeExternalTranscriptSource } } : {}),
   });
   if (!markerUpdated) return null;
   input.tracked

@@ -1145,6 +1145,79 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
+    it.each(['plain', 'e2ee'] as const)('admits a guest’s retained transcript only on its recorded installation (%s)', async mode => {
+        const requester = await createFixture({ qualifiedPat: false });
+        const installed = await createFixture({ qualifiedPat: false });
+        const stranger = await createFixture({ qualifiedPat: false });
+        if (mode === 'e2ee') {
+            const signing = tweetnacl.sign.keyPair();
+            await db.account.update({ where: { id: requester.account.id }, data: {
+                encryptionMode: mode, publicKey: Buffer.from(signing.publicKey).toString('hex'),
+            } });
+        }
+        const homeId = await getOrCreateServerIdentityId();
+        const machineId = installed.machine.id;
+        const installationId = installed.machine.installationId!;
+        const { EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID: page, EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID: readAfter }
+            = await import('@happier-dev/protocol/actions/actionIds');
+        const sessionId = crypto.randomUUID();
+        await db.session.create({ data: {
+            id: sessionId, accountId: requester.account.id, tag: crypto.randomUUID(), encryptionMode: mode, metadata: '{}',
+            currentStorageState: 'machine_only', runtimeMachineTarget: { homeId, machineId, installationId, sessionId, accountId: requester.account.id },
+        } });
+        const principal = { kind: 'account' as const, accountId: requester.account.id };
+        const grant = (accessClass: 'full' | 'restricted', accountId = principal.accountId) => inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+            actorAccountId: installed.account.id, machineId,
+            principal: { ...principal, accountId }, level: 'admin', accessClass,
+        }));
+        expect(await grant('full')).toMatchObject({ kind: 'saved' });
+        expect(await grant('full', stranger.account.id)).toMatchObject({ kind: 'saved' });
+        const token = await auth.createToken(requester.account.id, undefined,
+            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const strangerToken = await auth.createToken(stranger.account.id, undefined,
+            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const { app } = await createApp(requester.team.id);
+        const mintTranscript = (actionId: typeof page | typeof readAfter, asStranger = false) => {
+            const requestId = crypto.randomUUID();
+            const target = { kind: 'session' as const, sessionId };
+            const input = { machineId, agentId: 'claude', remoteSessionId: sessionId, source: { kind: 'runningSession' },
+                    ...(actionId === page ? { direction: 'older' } : { cursor: 'tail' }) },
+                envelope = mode === 'e2ee' && !asStranger ? sealExternalActionRequestV2({
+                    writePolicy: 'invocation', projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                    randomBytes: tweetnacl.randomBytes, material: { type: 'dataKey', machineKey: tweetnacl.randomBytes(32) },
+                    binding: { serverIdentityId: homeId, accountId: requester.account.id, actionId, requestId, target,
+                        authentication: { kind: 'account', tokenEpoch: requester.account.tokenEpoch } }, input,
+                }) : ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target, input });
+            return app.inject({
+                method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                headers: { authorization: `Bearer ${asStranger ? strangerToken : token}` },
+                payload: { v: 1, machineId, envelope },
+            });
+        };
+        try {
+            for (const actionId of [page, readAfter]) {
+                const minted = await mintTranscript(actionId);
+                expect(minted.statusCode, minted.body).toBe(200);
+                expect(ExternalActionExecutionAuthorizationV1Schema.parse(minted.json()).binding)
+                    .toMatchObject({ accountId: requester.account.id, machineId, installationId, target: { kind: 'session', sessionId } });
+            }
+            const strangerRead = await mintTranscript(page, true);
+            expect(strangerRead.statusCode).toBeGreaterThanOrEqual(400);
+            await db.session.update({ where: { id: sessionId }, data: {
+                runtimeMachineTarget: { homeId, machineId, installationId: 'previous-installation', sessionId, accountId: requester.account.id },
+            } });
+            expect((await mintTranscript(page)).statusCode).toBe(409);
+            await db.session.update({ where: { id: sessionId }, data: {
+                runtimeMachineTarget: { homeId, machineId, installationId, sessionId, accountId: requester.account.id },
+            } });
+            expect(await grant('restricted')).toMatchObject({ kind: 'saved' });
+            expect((await mintTranscript(page)).statusCode).toBe(409);
+            expect(await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: installed.account.id, machineId, principal })))
+                .toMatchObject({ kind: 'removed' });
+            expect((await mintTranscript(page)).statusCode).toBeGreaterThanOrEqual(400);
+        } finally { await app.close(); }
+    });
+
     it.each([
         { agentId: 'cursor', cloudKind: 'cursorCloud', localKind: 'cursorHome' },
         { agentId: 'droid', cloudKind: 'droidFactoryCloud', localKind: 'droidFactoryDir' },

@@ -22,7 +22,7 @@ import type { HomeCloudModelsListSelection } from '@happier-dev/protocol/actions
 import { ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { isActionAccountScopeChangedError, isActionEffectResult } from '@/sync/domains/scope/actionAccountScopeError';
-import { readSessionTargetForInstalledControllerCodecV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { isRetainedSessionTranscriptActionIdV1, readForeignRetainedSessionTranscriptTargetV1, readSessionTargetForInstalledControllerCodecV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { isOwnSessionReviewCountActionV1 } from '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1';
 import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
 import { isMachineTerminalStreamActionIdV1, isSessionShellTargetV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
@@ -1337,6 +1337,39 @@ function isExactDetachedRunOrReview(actionId: string, input: unknown, target: Ex
         && !isActionAboutSessionV1({ actionId, input, target });
 }
 
+async function readRetainedSessionTranscriptKey(account: LazyActionAccountContext, sessionId: string, signal?: AbortSignal) {
+    return await withActionAccountRequestSignal(account, signal, async ownedSignal => {
+        const { encryption } = await account.resolveAccountEncryption(ownedSignal);
+        if (!encryption) return null;
+        const { resolveScopedSessionCryptoContext } = await import('@/sync/runtime/orchestration/serverScopedRpc/resolveScopedSessionDataKey');
+        const { sessionDataKeyAgreesWithServedOwnerMetadata } = await import('@/sync/api/session/refreshOwnSessionDataKey');
+        const { credentials, serverId, endpointUrl, accountId } = account;
+        const context = await resolveScopedSessionCryptoContext({
+            sessionId, serverId, serverUrl: endpointUrl, token: credentials.token, credentials, encryption,
+            readTransport: account.readTransport, signal: ownedSignal,
+            decryptEncryptionKey: (value, scope) => encryption.decryptEncryptionKey(value, { ...scope, serverId, accountId, signal: ownedSignal }),
+        });
+        if (context.encryptionMode !== 'e2ee' || context.viewerRole !== 'owner' || context.authoredBy !== 'account') {
+            context.sessionDataKey?.fill(0);
+            return null;
+        }
+        const { sessionDataKey } = context;
+        let admitted = false;
+        try {
+            const agrees = await sessionDataKeyAgreesWithServedOwnerMetadata({
+                ...context, envelope: context.ownerMetadata, sessionId, dataKey: sessionDataKey,
+                credentials, encryption, signal: ownedSignal,
+            });
+            account.assertCurrent();
+            ownedSignal?.throwIfAborted();
+            admitted = agrees;
+            return admitted ? sessionDataKey : null;
+        } finally {
+            if (!admitted) sessionDataKey.fill(0);
+        }
+    });
+}
+
 async function executeOriginalAccountActionTransportWithAdmission(params: OriginalAccountActionTransportParams,
     admitted?: Readonly<{ spawnInput?: SessionSpawnNewActionAuthoringInputV2; machine?: MachinePublishedRowV1;
         foregroundCreationSetup?: ManagedMachinePrivateCreationSetupV1 }>,
@@ -1378,6 +1411,10 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const retainedResource = params.resourceContinuation !== undefined || params.machineServiceLogsGeneration !== undefined
         || params.managedContinuation !== undefined;
     const foreignGuest = custody !== undefined && custody.custodian.accountId !== account.accountId;
+    const retainedTranscriptSessionId = foreignGuest && binding.target.kind === 'session'
+        && isRetainedSessionTranscriptActionIdV1(binding.actionId) ? binding.target.sessionId : undefined;
+    const retainedSessionTranscript = retainedTranscriptSessionId !== undefined;
+    if (retainedSessionTranscript && (params.invocation || params.authority !== 'present_user')) return failure('present_user_required');
     const restrictedWorkflowCandidate = binding.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
         && custody?.accessClass === 'restricted' && custody.sessionStart === 'scoped';
     const projectOpen = binding.actionId === 'projects.open' ? readWorkspaceSyncProjectOpenV1(params.input) : null;
@@ -1428,7 +1465,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         if (account.credentialAuthorityKind !== 'account' || !receivingMachineId || !('authentication' in binding)
             || binding.serverIdentityId !== account.serverIdentityId || binding.accountId !== account.accountId) return failure('admission_unavailable');
     }
-    if (!foreignSessionSpawn && !restrictedWorkflowCandidate && !scopedDetachedCandidate && (foreignGuest || params.invocation) && custody) {
+    if (!retainedSessionTranscript && !foreignSessionSpawn && !restrictedWorkflowCandidate && !scopedDetachedCandidate
+        && (foreignGuest || params.invocation) && custody) {
         if (!custody.installationPublicKey) return failure('content_unavailable');
     }
     // App producers carry native optional object members. Project them once
@@ -1624,7 +1662,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         promise.then((value) => ({ ok: true as const, value }), (error) => ({ ok: false as const, error }));
     const restrictedReadCandidate = custody?.accessClass === 'restricted'
         && (backupHistoryCarrier !== undefined || isDeploymentReadOnlyCarrierAdmissionV1(deploymentReadScope));
-    const cryptoPromise = !codecMaterial && params.accountMode === 'e2ee'
+    const cryptoPromise = !retainedSessionTranscript && !codecMaterial && params.accountMode === 'e2ee'
         ? settleRead((() => {
             // An exact build-log link can skip inventory for predecessor requests.
             // The installation's custodian and access class still determine the request key.
@@ -1762,7 +1800,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     // The Agent of a start on somebody else's computer follows this person's Off and Ask choices, so they go along.
     // Choices that can't be read don't stop the start.
     const startBringsChoices = encryptedRestrictedSpawn && foreignGuest;
-    if (!httpHeaderRevisions && (recipientTransport || selectedProviderConnection || encryptedReviewStart || startBringsChoices)) {
+    if (!retainedSessionTranscript && !httpHeaderRevisions && (recipientTransport || selectedProviderConnection || encryptedReviewStart || startBringsChoices)) {
         // Also what this device could answer without that computer.
         const settled = await attachRequesterPolicy(recipientTransport !== undefined || startBringsChoices);
         if (settled && (settled.ok || !startBringsChoices || settled.errorCode !== 'requester_account_material_unavailable')) return settled;
@@ -1775,7 +1813,13 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         params = { ...params, invocation: { ...params.invocation, selectedProviderConnection } };
     }
 
-    const material = codecMaterial ?? transportMaterial ?? accountCrypto?.material;
+    const readsEncryptedTranscript = retainedTranscriptSessionId !== undefined && params.accountMode === 'e2ee';
+    const retainedSessionKey = readsEncryptedTranscript
+        ? await readRetainedSessionTranscriptKey(account, retainedTranscriptSessionId, params.signal) : null;
+    if (readsEncryptedTranscript && !retainedSessionKey) return failure('content_unavailable');
+    const material = retainedSessionKey ? { type: 'dataKey' as const, machineKey: retainedSessionKey }
+        : codecMaterial ?? transportMaterial ?? accountCrypto?.material;
+    try {
     if (custody && !codecMaterial && !plainDeploymentRead && (custody.accountMode === 'e2ee') !== Boolean(material)) return failure('content_unavailable');
     const publicOperands = { ...operands, ...(sessionSpawnAdmission ? { sessionSpawnAdmission } : {}),
         ...(params.pluginInvocation ? { pluginInvocation: params.pluginInvocation } : {}) };
@@ -1806,8 +1850,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         }
     }
     let sealed: ExternalActionRequestEnvelopeV2 | ReturnType<typeof ExternalActionRequestEnvelopeV1Schema.parse>;
-    if (retainedRoot) sealed = retainedRoot.envelope;
-    else if (resent && material) sealed = resent.envelope;
+    if (retainedRoot && !retainedSessionKey) sealed = retainedRoot.envelope;
+    else if (resent && material && !retainedSessionKey) sealed = resent.envelope;
     else if (material) {
         try {
             sealed = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
@@ -2465,6 +2509,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 if (refused) return refused;
                 throw error;
             }
+        } else if (retainedSessionTranscript) {
+            if (!readForeignRetainedSessionTranscriptTargetV1(root)) return failure('admission_unavailable');
         } else if (plainDeploymentRead && transportMaterial && !signedForeign && !params.invocation) {
             const recipient = await readRecipient();
             if (!recipient) return failure('admission_unavailable');
@@ -2660,7 +2706,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const body = JSON.stringify(request);
     const initial = await settleSync(await issue(account, params.signal, params.onTransportIssued));
     const recovery = params.responseRecovery;
-    if (recovery && !initial.ok && isActionOutcomeUnknownErrorCodeV1(initial.errorCode)) {
+    if (recovery && !retainedSessionKey && !initial.ok && isActionOutcomeUnknownErrorCodeV1(initial.errorCode)) {
         const artifactId = deriveAccountScopedArtifactIdV1(binding.accountId, deriveApprovalRequestSourceIdFromIdentityV1({
             homeId: binding.serverIdentityId, accountId: binding.accountId, requesterId: binding.accountId,
             requestId: binding.requestId, actionId: binding.actionId, target: binding.target,
@@ -2853,6 +2899,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         if (envelope.v === 2 && material) return openExternalActionResponseV2({ envelope: payload, binding, material, request: envelope,
             onPluginChanges: changes => { if (pluginData) pluginData.changes = changes; } }) ?? failure(invalid);
         return readPlainResponse(payload, binding.actionId, envelope.requestId, invalid);
+    }
+    } finally {
+        retainedSessionKey?.fill(0);
     }
 }
 
@@ -3156,6 +3205,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     }
     // This Action would carry the person's sign-in, and that Machine runs their Sessions without it.
     if (actsOnSession && !reviewCountSession && foreignCustody && custody.sessionStart === 'scoped'
+        && !(target.kind === 'session' && isRetainedSessionTranscriptActionIdV1(params.actionId))
         && !(custody.accessClass === 'restricted' && isSessionShellTargetV1(params.actionId, target))
         && !bringsPersonSignInToFullMachineV1({ actionId: params.actionId, input: params.input, accessClass: custody.accessClass,
             credential: account.credentialAuthorityKind, authority: params.authority ?? params.invocation?.authority, caller, surface })) {

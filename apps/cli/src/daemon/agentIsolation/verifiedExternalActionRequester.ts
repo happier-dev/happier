@@ -9,6 +9,8 @@ import type { ActionOperationAddressV1Schema } from '@happier-dev/protocol/actio
 export type VerifiedExternalActionRequester = Readonly<{
     authorization: ExternalActionExecutionAuthorizationV1;
     isCurrent: () => Promise<boolean>;
+    /** The daemon opened this retained transcript request with its Session key. */
+    retainedSessionKeyOpened?: true;
     /** Original Deploy input opened by the scoped token ingress on this installation. */
     openedCiDeploymentRoot?: unknown;
     /** Exact Stop address opened and bound to this installation at ingress. */

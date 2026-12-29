@@ -13588,6 +13588,16 @@ export async function startDaemonSessionControlRuntime(
           currentServerId: params.serverId,
           get currentServerHttpBaseUrl() { return params.serverBaseUrl; },
           receivingCustody: createInstalledAccountActionCustody(params.credentials, externalActionAccountId),
+          openRetainedSessionKey: async (binding, sessionId, signal) => {
+            const { openOwnSessionHere } = await import('../spawn/resolveRestrictedDaemonSessionAttach');
+            const { serverId, serverBaseUrl, credentials } = params;
+            const opened = await openOwnSessionHere({ sessionId, signal,
+              person: { homeServerIdentityId: binding.serverIdentityId, attribution: {
+                serverId, accountId: binding.accountId, machineId: binding.machineId, installationId: binding.installationId } },
+              home: { token: credentials.token, serverId, serverHttpBaseUrl: serverBaseUrl },
+            });
+            return opened?.material.dataEncryptionKey;
+          },
           approvalAcknowledgement: createSignedRootActionApprovalAcknowledgement(),
           invokeResource: async (method, request, context) => {
             const apiMachine = params.getApiMachineForSessions();
@@ -15940,6 +15950,7 @@ export async function startDaemonSessionControlRuntime(
                 ...(operation.failure ? { failure: operation.failure } : {}),
                 request: operation.request,
                 providerSessionId: operation.providerSessionId,
+                ...(operation.nativeExternalTranscriptSource ? { nativeExternalTranscriptSource: operation.nativeExternalTranscriptSource } : {}),
                 ...(operation.replacesProviderSessionId ? { replacesProviderSessionId: operation.replacesProviderSessionId } : {}),
                 ...(operation.openedRuntimeDescriptor ? { openedRuntimeDescriptor: operation.openedRuntimeDescriptor } : {}),
                 onRecorded: (recorded, openedRuntimeDescriptor) => {
@@ -15984,7 +15995,7 @@ export async function startDaemonSessionControlRuntime(
               }
               tracked.admittedProviderBindingMetadata = undefined;
             }
-            if (attestation && operation.awaitProviderSessionIdPersistence) {
+            if (attestation && operation.awaitProviderSessionIdPersistence && !tracked.scopedSessionRequester) {
               if (!opened?.identityPersisted) {
                 return { ok: false as const, error: isPluginError(sealed)
                   ? { code: sealed.code, message: sealed.message }

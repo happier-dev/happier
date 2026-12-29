@@ -24,8 +24,8 @@ const links = new WeakMap<object, ExternalSessionLink>();
 
 /**
  * Where a Session's conversation is read when the Home doesn't keep it: on the person's own computer from the
- * computer itself. Somebody else's computer opens none of its files to a guest, and an encrypted record can't name
- * the place. There the Session itself is asked: its running Agent knows the place.
+ * computer itself. A shared computer receives the Session identity. The running Agent or the stopped Session's own
+ * retained record supplies the transcript address on that computer.
  */
 export function readSessionConversationLink(
     state: Parameters<typeof resolveServerScopedMachine>[0], session: Session,
@@ -41,7 +41,9 @@ export function readSessionConversationLink(
     if (known) return known;
     const agentId = recorded?.agentId ?? resolveAgentIdFromSessionMetadata(metadata);
     const machineId = recorded?.machineId ?? metadata.machineId?.trim();
-    if (!agentId || !machineId || !recorded && resolveVendorResumeIdFromSessionMetadata(agentId, metadata)) return null;
+    if (!agentId || !machineId) return null;
+    if (!recorded && resolveVendorResumeIdFromSessionMetadata(agentId, metadata)
+        && resolveServerScopedMachine(state, session.serverId, machineId)?.isShared !== true) return null;
     const link = { v: 1 as const, agentId, machineId, remoteSessionId: session.id, source: RUNNING_SESSION_SOURCE, linkedAtMs: session.createdAt };
     links.set(metadata, link);
     return link;
@@ -57,7 +59,7 @@ type ReadOptions = Parameters<typeof machineExternalSessionTranscriptPage>[1];
 export async function readOutsideConversationPage(
     input: ExternalSessionTranscriptPageRequest, options?: ReadOptions,
 ): Promise<ExternalSessionTranscriptPageResponse> {
-    if (!isRunningSessionConversation(input)) return await machineExternalSessionTranscriptPage(input, options);
+    if (!isRunningSessionConversation(input) || options?.retainedSessionTranscript) return await machineExternalSessionTranscriptPage(input, options);
     const { cursor, maxBytes, maxItems } = input;
     return ExternalSessionTranscriptPageResponseSchema.parse(await sessionRpcWithServerScope({
         sessionId: input.remoteSessionId, serverId: options?.serverId, method: RPC_METHODS.TRANSCRIPT_PAGE,
@@ -69,7 +71,7 @@ export async function readOutsideConversationPage(
 export async function readOutsideConversationAfter(
     input: ExternalSessionTranscriptReadAfterRequest, options?: ReadOptions,
 ): Promise<ExternalSessionTranscriptReadAfterResponse> {
-    if (!isRunningSessionConversation(input)) return await machineExternalSessionTranscriptReadAfter(input, options);
+    if (!isRunningSessionConversation(input) || options?.retainedSessionTranscript) return await machineExternalSessionTranscriptReadAfter(input, options);
     const { cursor, maxBytes, maxItems } = input;
     return ExternalSessionTranscriptReadAfterResponseSchema.parse(await sessionRpcWithServerScope({
         sessionId: input.remoteSessionId, serverId: options?.serverId, method: RPC_METHODS.TRANSCRIPT_READ_AFTER,

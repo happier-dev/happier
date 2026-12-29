@@ -13,6 +13,7 @@ import { dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import * as z from 'zod/mini';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { ExternalSessionsAgentIdSchema, ExternalSessionsSourceSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { SessionRolesV1Schema, type SessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
@@ -51,6 +52,11 @@ import { RequesterWorkAttributionStoredReadV1Schema, RequesterWorkAttributionV1S
 import type { ConnectedServiceMaterializedStateObservationBinding } from './connectedServices/materialization/materializer';
 import { isPidPlaceholderSessionId, parseSessionTrackingKey, type SessionTrackingKey } from './sessions/sessionTrackingKey';
 import type { TrackedSession } from './types';
+
+const RetainedConversationTranscriptSchema = lazyZodSchema(() => z.strictObject({
+  agentId: ExternalSessionsAgentIdSchema,
+  source: ExternalSessionsSourceSchema,
+}));
 
 const ConnectedServiceMaterializedStateObservationBindingSchema = lazyZodSchema(() => z.strictObject({
   agentId: z.string().check(z.minLength(1)),
@@ -165,6 +171,7 @@ const DaemonSessionMarkerSchema = lazyZodSchema(() => z.object({
   })),
   agentRuntimeDaemonServiceSessionOpenAttestation:
     z.optional(AgentRuntimeDaemonServiceSessionOpenAttestationV1Schema),
+  retainedConversationTranscript: z.optional(RetainedConversationTranscriptSchema),
   // Non-secret byte-retention facts for the exact live runner. Destructive
   // managed-dependency owners revalidate the marker's process identity before
   // consulting these pins; effect authority remains in the private document.
@@ -214,6 +221,7 @@ const StoppedScopedSessionSchema = lazyZodSchema(() => z.strictObject({
   memberPlacement: z.optional(RequesterWorkAttributionV1Schema),
   /** The Agent's own conversation id. */
   conversationId: z.optional(z.string().check(z.minLength(1))),
+  retainedConversationTranscript: z.optional(RetainedConversationTranscriptSchema),
   /** The person stopped it, so a message of their Agent waits for them. */
   personStoppedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
 }));
@@ -251,7 +259,9 @@ function readStoppedScopedSessionFromMarker(marker: StoredDaemonSessionMarker): 
   const memberPlacement = projectSessionMemberPlacement(marker);
   return StoppedScopedSessionSchema.parse({ v: 1, sessionId: marker.happySessionId,
     scopedSessionRequester: marker.scopedSessionRequester, ...(memberPlacement ? { memberPlacement } : {}),
-    ...recovery, respawn: writeSessionRunnerRespawnDescriptorForPersistence(recovery.respawn),
+    ...recovery, ...(marker.retainedConversationTranscript && recovery.conversationId ? {
+      retainedConversationTranscript: marker.retainedConversationTranscript,
+    } : {}), respawn: writeSessionRunnerRespawnDescriptorForPersistence(recovery.respawn),
     ...(marker.personStoppedAt === undefined ? {} : { personStoppedAt: marker.personStoppedAt }) });
 }
 
@@ -298,6 +308,20 @@ async function readStoppedSessionRecordFile(path: string): Promise<StoppedSessio
 async function readStoppedScopedSessionFile(path: string): Promise<StoppedScopedSession | null> {
   const record = await readStoppedSessionRecordFile(path);
   return record && 'scopedSessionRequester' in record ? record : null;
+}
+
+/** Private native address for an admitted requester and its exact stopped Session on this installation. */
+export async function readStoppedScopedSessionTranscript(
+  target: RequesterWorkAttributionV1 & Readonly<{ sessionId: string }>,
+  openedWithSessionKey: boolean,
+) {
+  const record = await readStoppedScopedSessionFile(stoppedSessionRecordPath(target.sessionId));
+  if (!record || record.sessionId !== target.sessionId || !record.conversationId || !record.retainedConversationTranscript) return null;
+  const { attribution, homeServerIdentityId, sessionKeyDigest } = record.scopedSessionRequester;
+  if (sessionKeyDigest && !openedWithSessionKey) return null;
+  if (homeServerIdentityId !== target.serverId || attribution.accountId !== target.accountId
+      || attribution.machineId !== target.machineId || attribution.installationId !== target.installationId) return null;
+  return { ...record.retainedConversationTranscript, remoteSessionId: record.conversationId };
 }
 
 /** What this Machine keeps of each scoped Session to run it again. A runner's marker is newer than the record of an earlier one. */
@@ -571,6 +595,7 @@ export type WriteSessionMarkerOptions = Readonly<{
   /** The held-Agent owner replaces the list itself; every other writer keeps it. */
   preserveHeldAgents?: boolean;
   preserveScopedSessionApprovalProfile?: boolean;
+  preserveConversationTranscript?: boolean;
   adoptCanonicalSessionIdFromPidPlaceholder?: boolean;
 }>;
 
@@ -872,6 +897,11 @@ async function writeSessionMarkerUnlocked(
     throw new Error('session_marker_requester_attribution_conflict');
   }
   const scopedSessionRequester = marker.scopedSessionRequester ?? existingScopedSessionRequester;
+  const keptTranscriptAttestation = options.preserveConversationTranscript !== false && existingScopedSessionRequester
+    && existingMarkerFromDisk?.retainedConversationTranscript && !marker.agentRuntimeDaemonServiceSessionOpenAttestation
+    ? existingMarkerFromDisk.agentRuntimeDaemonServiceSessionOpenAttestation : undefined;
+  const retainedConversationTranscript = marker.retainedConversationTranscript
+    ?? (keptTranscriptAttestation ? existingMarkerFromDisk?.retainedConversationTranscript : undefined);
   const keptApprovalProfile = existingScopedSessionRequester && options.preserveScopedSessionApprovalProfile !== false
     ? existingMarkerFromDisk?.respawn?.approvalProfile : undefined;
   const retainedLinuxLaunchUnit = existingMarkerFromDisk?.linuxLaunchUnit
@@ -906,6 +936,8 @@ async function writeSessionMarkerUnlocked(
     ...(marker.linuxLaunchUnit ?? retainedLinuxLaunchUnit ? { linuxLaunchUnit: marker.linuxLaunchUnit ?? retainedLinuxLaunchUnit } : {}),
     ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
     ...(scopedSessionRequester ? { scopedSessionRequester } : {}),
+    ...(retainedConversationTranscript ? { retainedConversationTranscript } : {}),
+    ...(keptTranscriptAttestation ? { agentRuntimeDaemonServiceSessionOpenAttestation: keptTranscriptAttestation } : {}),
     ...(existingScopedSessionRequester && marker.personStoppedAt === undefined && existingMarkerFromDisk?.personStoppedAt !== undefined
       ? { personStoppedAt: existingMarkerFromDisk.personStoppedAt } : {}),
     ...(preservedConnectedServiceRestartIntent
@@ -1109,6 +1141,7 @@ export async function clearSessionMarkerAgentRuntimeDaemonServicePromotionIfOwne
       const {
         agentRuntimeDaemonServiceAuthorityFilePath: _authorityFilePath,
         agentRuntimeDaemonServiceSessionOpenAttestation: _sessionOpenAttestation,
+        retainedConversationTranscript: _retainedConversationTranscript,
         materializedStateObservationBinding: _materializedStateObservationBinding,
         commandSecretCustody: _commandSecretCustody,
         happyHomeDir: _happyHomeDir,
@@ -1118,12 +1151,14 @@ export async function clearSessionMarkerAgentRuntimeDaemonServicePromotionIfOwne
       await writeSessionMarkerUnlocked(rest, {
         preserveMaterializedStateObservationBinding: false,
         preserveCommandSecretCustody: false,
+        preserveConversationTranscript: false,
       });
       return true;
     }
     const {
       agentRuntimeDaemonServiceAuthorityFilePath: _authorityFilePath,
       agentRuntimeDaemonServiceSessionOpenAttestation: _sessionOpenAttestation,
+      retainedConversationTranscript: _retainedConversationTranscript,
       runnerAgentSourceCustodyV1: _sourceCustody,
       runnerManagedDependencyRetentionV1: _retention,
       materializedStateObservationBinding: _materializedStateObservationBinding,
@@ -1137,6 +1172,7 @@ export async function clearSessionMarkerAgentRuntimeDaemonServicePromotionIfOwne
       preserveRunnerManagedDependencyRetention: false,
       preserveMaterializedStateObservationBinding: false,
       preserveCommandSecretCustody: false,
+      preserveConversationTranscript: false,
     });
     return true;
   });
@@ -1751,6 +1787,7 @@ export async function updateSessionMarkerAgentRuntimeSessionOpenAttestation(
     authorityFilePath: string;
     attestation:
       AgentRuntimeDaemonServiceSessionOpenAttestationV1;
+    retainedConversationTranscript?: z.infer<typeof RetainedConversationTranscriptSchema>;
   }>,
 ): Promise<boolean> {
   return await runWithSessionMarkerMutationLock(params.trackingKey, async () => {
@@ -1763,15 +1800,22 @@ export async function updateSessionMarkerAgentRuntimeSessionOpenAttestation(
     ) {
       return false;
     }
+    const retainedConversationTranscript = existing.scopedSessionRequester && params.attestation.providerSessionId
+      ? params.retainedConversationTranscript ?? (
+        params.attestation.providerSessionId === existing.agentRuntimeDaemonServiceSessionOpenAttestation?.providerSessionId
+          ? existing.retainedConversationTranscript : undefined)
+      : undefined;
     const {
       agentRuntimeDaemonServiceSessionOpenAttestation:
         _agentRuntimeDaemonServiceSessionOpenAttestation,
+      retainedConversationTranscript: _retainedConversationTranscript,
       happyHomeDir: _happyHomeDir,
       updatedAt: _updatedAt,
       ...rest
     } = existing;
     await writeSessionMarkerUnlocked({
       ...rest,
+      ...(retainedConversationTranscript ? { retainedConversationTranscript } : {}),
       agentRuntimeDaemonServiceSessionOpenAttestation:
         AgentRuntimeDaemonServiceSessionOpenAttestationV1Schema
           .parse(params.attestation),

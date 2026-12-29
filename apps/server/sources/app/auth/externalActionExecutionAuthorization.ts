@@ -1,7 +1,7 @@
 import { MACHINE_REPAIR_SETUP_PATH_V1, MachineRepairSetupRequestV1Schema } from '@happier-dev/protocol/machines/managed/repairCredentialV1';
 import { buildMachineRepairSetupApplyInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { isSessionShellTargetV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
-import { readForeignOwnSessionReviewCountTargetV1, readRestrictedSessionShellTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { isRetainedSessionTranscriptActionIdV1, readForeignOwnSessionReviewCountTargetV1, readForeignRetainedSessionTranscriptTargetV1, readRestrictedSessionShellTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { isWorkflowMachineVitalsReadActionIdV1 } from '@happier-dev/protocol/actions/specs/machineVitalsActionIdsV1';
 import { AutomationRunNowBodyV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
 import {
@@ -303,7 +303,7 @@ import { readDiscussionSecondOpinionModelChildV1 } from '@happier-dev/protocol/d
 import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { SessionInputSourceSessionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { readCurrentCommittedSessionInputMachineTargetForSessionInTx, readCurrentCommittedSessionInputMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
+import { readCurrentCommittedSessionInputMachineTargetForSessionInTx, readCurrentCommittedSessionInputMachineTargetInTx, readStoredSessionMachineBinding } from '@/app/session/messages/sessionInputAdmission';
 import { hasFullGuestSignInAccessInTx, readSessionRequesterSignInGrantIdInTx } from '@/app/session/secretGrants/requesterSignInGrant';
 import { resolveSessionAccessForOperation } from '@/app/session/access/sessionAccess';
 import { isSessionInputSourceCurrentInTx, readSessionMessageReplyInTx } from '@/app/session/messages/sessionMessageReply';
@@ -985,6 +985,9 @@ async function resolveExternalActionExecutionMachineAccessInTx(
         sessionActionOrigin: input.sessionActionOrigin ?? input.executionBinding?.sessionActionOrigin,
         executionBinding: input.executionBinding, sessionSpawnAdmission,
         externalSessionCloud: input.envelope && readExternalSessionCloudActionScopeV1(input.actionId, input.envelope),
+        retainedSessionTranscript: native ? readForeignRetainedSessionTranscriptTargetV1(native) !== undefined
+            : isRetainedSessionTranscriptActionIdV1(input.actionId) && input.envelope?.target?.kind === 'session'
+                && input.authentication?.authenticationAuthority === 'present_user' && !input.sessionActionOrigin,
         notificationChannelOptions: input.envelope?.v === 1 && requestsNotificationChannelOptionsV1(input.actionId, input.envelope.input),
         retainDisconnectedDiagnostic: input.retainDisconnectedDiagnostic,
         // These exact inventory reads need the live Agent. Refuse at mint before
@@ -1451,7 +1454,17 @@ export async function hasCurrentOriginalSessionActionTargetInTx(
     if (spec?.originalExecution?.sessionReceiver === 'linked_source_machine'
         && !binding.handoffAdmission && !binding.sessionActionOrigin
         && target.kind === 'session' && binding.target.kind === 'session') {
-        if (target.sessionId !== binding.target.sessionId || binding.custodianAccountId !== binding.accountId) return false;
+        if (target.sessionId !== binding.target.sessionId) return false;
+        if (binding.custodianAccountId !== binding.accountId) {
+            if (!readForeignRetainedSessionTranscriptTargetV1(binding)) return false;
+            const session = await reader.session.findFirst({
+                where: { id: target.sessionId, accountId: binding.accountId, currentStorageState: 'machine_only' },
+                select: { id: true, accountId: true, archivedAt: true, runtimeMachineTarget: true },
+            });
+            const placement = session && readStoredSessionMachineBinding(session);
+            return placement?.homeId === binding.serverIdentityId && placement.machineId === binding.machineId
+                && placement.installationId === binding.installationId;
+        }
         // Home proves Account and installation custody. The receiving daemon
         // opens the opaque link and checks its exact Machine and native record.
         return (await reader.session.findFirst({
@@ -3204,9 +3217,11 @@ async function verifyCommon(
         && binding.accountId !== binding.custodianAccountId) {
         const effectiveAccessClass = await inReadSnapshot(tx => resolveEffectiveMachineAccessClassInTx(tx,
             { machineId: binding.machineId, actorAccountId: binding.accountId }));
+        const restrictedTarget = readRestrictedTargetForAccountCustody(effectiveAccessClass, machine.accessClass);
+        if (restrictedTarget && readForeignRetainedSessionTranscriptTargetV1(binding)) return refuse('original_target');
         const refusal = readRestrictedRequesterAccountRefusalV1({
             ...binding,
-            restrictedTarget: readRestrictedTargetForAccountCustody(effectiveAccessClass, machine.accessClass),
+            restrictedTarget,
         }, 'forwarded_context');
         if (refusal) return refuseExternalActionExecutionRequest('custody_before_principal', proof, refusal);
     }

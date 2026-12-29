@@ -1,9 +1,22 @@
 import { isSessionShellTargetV1 } from './specs/machineTerminalActionIdsV1.js';
 import { readRetainedSessionActionRpcMethodV1 } from '../rpc/socketSessionAuthorization.js';
-import { ACTION_INVOKE_ACTION_ID_V1, ACTION_SPEC_GET_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, ACTION_SPEC_GET_ACTION_ID_V1, EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID, EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { isOwnSessionReviewCountActionV1 } from './contributedActionMachineAdmissionV1.js';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from './externalActionApi.js';
+
+export function isRetainedSessionTranscriptActionIdV1(actionId: string): actionId is
+    typeof EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID | typeof EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID {
+  return actionId === EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID || actionId === EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID;
+}
+
+export function readForeignRetainedSessionTranscriptTargetV1(binding: ExternalActionExecutionAuthorizationBindingV1) {
+  if (binding.target.kind === 'session' && binding.accountId !== binding.custodianAccountId
+    && isRetainedSessionTranscriptActionIdV1(binding.actionId)
+    && 'authentication' in binding && binding.authentication.kind === 'account'
+    && binding.restrictedTarget !== true && !binding.handoffAdmission
+    && isOriginalExternalActionCustody(binding) && !binding.nativeCredentialSpawnChild) return binding.target;
+}
 
 export type ExternalActionBindingAuthorityV1 = 'account_automation' | 'present_user';
 

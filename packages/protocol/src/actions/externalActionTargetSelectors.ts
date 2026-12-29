@@ -4,6 +4,7 @@ import { readSessionFollowReadSessionIdV1 } from '../sessions/follow/actions.js'
 import { SPAWN_CAPABILITIES_PREVIEW_ACTION_ID_V1 } from './sessionCapabilitiesActionIdsV1.js';
 import { resolveSpawnCapabilitiesPreviewPlacementV1 } from './specs/sessionCapabilities.js';
 import type { ExternalActionTargetV1 } from './externalActionApi.js';
+import { isRetainedSessionTranscriptActionIdV1 } from './externalActionBindingAuthority.js';
 import { callerInputSchema } from './executor/callerInput.js';
 import type { ActionExecutorContext } from './executor/types.js';
 import { isSessionComposerOptionsRequestV1 } from '../embed/embedSessionOptionsV1.js';
@@ -65,10 +66,13 @@ export function readExternalActionSessionSelectionV1(
   }
 
   const followSessionId = readSessionFollowReadSessionIdV1(actionId, input);
+  const isExactRetainedTranscript = isRetainedSessionTranscriptActionIdV1(actionId)
+    && asRecord(input.source)?.kind === 'runningSession';
   const selectors = [
     followSessionId,
     readNonEmptyString(input.sessionId),
     readNonEmptyString(input.parentSessionId),
+    isExactRetainedTranscript ? readNonEmptyString(input.remoteSessionId) : null,
   ];
   if (NESTED_SESSION_SELECTOR_ACTION_IDS.has(actionId)) {
     selectors.push(readNonEmptyString(asRecord(input.replay)?.previousSessionId));
@@ -81,8 +85,8 @@ export function readExternalActionSessionSelectionV1(
   return {
     kind: 'exact',
     target: { kind: 'session', sessionId },
-    // A Session metadata effect or composer read can bind a Session from another placement.
-    bindsEnvelopeSession: followSessionId !== null || isSessionStateFieldActionId(actionId)
+    // Machine-placed transcript paging can name an exact Happier Session.
+    bindsEnvelopeSession: followSessionId !== null || isExactRetainedTranscript || isSessionStateFieldActionId(actionId)
       || actionId === ACTION_OPTIONS_RESOLVE_ACTION_ID_V1 && isSessionComposerOptionsRequestV1(input),
   };
 }
