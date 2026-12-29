@@ -5,10 +5,15 @@ export function showRelayHostHelp(subcommand?: string): void {
     label: 'happier relay host install [--ssh <user@host>] [--mode user|system] [--channel stable|preview|dev] [--env KEY=VALUE]... [--server-binary <path>] [--lan | --expose | --host <ip>] [--preserve-active-server] [--yes] [--json]',
     description: 'Install or update a Home on this computer or over SSH',
   };
+  const goBackUsage = {
+    label: 'happier relay host install --go-back [--mode user|system] [--channel stable|preview|dev] [--yes] [--json]',
+    description: 'After an update that did not finish, put the previous version and its data back',
+  };
   const usage = subcommand === 'install'
-    ? [installUsage]
+    ? [installUsage, goBackUsage]
     : [
         installUsage,
+        goBackUsage,
         { label: 'happier relay host status [--ssh <user@host>] [--mode user|system] [--channel stable|preview|dev] [--json]', description: 'Show whether the Home is installed and running' },
         { label: 'happier relay host start|stop|restart|uninstall [--ssh <user@host>] [--mode user|system] [--channel stable|preview|dev] [--yes] [--json]', description: 'Start, stop, restart or uninstall the Home' },
       ];

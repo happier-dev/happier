@@ -15188,6 +15188,10 @@ const operationOutcome = { pt: {
         eraseOutcomeSummary: ({ removed, remaining }) => `${removed} ${removed === 1 ? 'item removido' : 'itens removidos'}`
             + (remaining > 0 ? `; ${remaining} não ${remaining === 1 ? 'pôde ser removido' : 'puderam ser removidos'}` : ''),
         eraseNotPerformed: 'Nada foi eliminado',
+        updateUnfinishedSubtitle: 'A última atualização não terminou. Tenta novamente.',
+        goBackAction: ({ version }) => `Voltar à versão ${version}`,
+        goBackSubtitle: ({ time }) => `Com os dados deste Home de ${time}`,
+        goBackConfirm: ({ time }) => `Tudo o que foi guardado neste Home desde ${time} será perdido.`,
         eraseBlockedBackupMismatch: 'Esta cópia é de outro Home.',
         eraseBlockedIdentityUnknown: 'O Happier não conseguiu confirmar que esta cópia corresponde a este Home.',
         eraseVerificationDetail: 'Verificação',

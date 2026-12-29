@@ -579,6 +579,18 @@ const PersonalHomeRuntimeControlSectionContent = React.memo(function PersonalHom
         ? t('settings.systemTaskStepDidNotFinish', { step: resolveActionLabel(control.actionFailure.kind) })
         : tLoose('common.error');
 
+    const unfinishedUpdate = control.status?.unfinishedUpdate ?? null;
+    const previousVersion = unfinishedUpdate?.previous ?? null;
+    const goBackToPreviousVersion = async (): Promise<void> => {
+        if (!previousVersion) return;
+        const title = t('personalHome.settings.goBackAction', { version: previousVersion.version });
+        if (await Modal.confirm(
+            title,
+            t('personalHome.settings.goBackConfirm', { time: formatTimestamp(previousVersion.dataFrom) }),
+            { confirmText: title, destructive: true },
+        )) await control.goBackToPreviousVersion();
+    };
+
     const canStart = !control.isUnavailable && control.status?.installed === true && control.status.service.active !== true && !isBusy;
     const canStop = !control.isUnavailable && control.status?.service.active === true && !isBusy;
     const homeLabel = props.homeLabel?.trim() || t('personalHome.settings.defaultHomeLabel');
@@ -598,7 +610,15 @@ const PersonalHomeRuntimeControlSectionContent = React.memo(function PersonalHom
         showChevron={false}
         mode="info"
     /> : null;
-    const installRow = <Item testID="settings.localRelayRuntime.installOrUpdate" title={t('personalHome.settings.installOrUpdateAction')} onPress={() => void control.installOrUpdate()} disabled={isBusy || control.isUnavailable} loading={control.runningAction === 'relay.runtime.installOrUpdate.v1'} />;
+    const installRow = <Item testID="settings.localRelayRuntime.installOrUpdate" title={t('personalHome.settings.installOrUpdateAction')} subtitle={unfinishedUpdate ? t('personalHome.settings.updateUnfinishedSubtitle') : undefined} onPress={() => void control.installOrUpdate()} disabled={isBusy || control.isUnavailable} loading={control.runningAction === 'relay.runtime.installOrUpdate.v1'} />;
+    const goBackRow = previousVersion ? <Item
+        testID="settings.localRelayRuntime.goBack"
+        title={t('personalHome.settings.goBackAction', { version: previousVersion.version })}
+        subtitle={t('personalHome.settings.goBackSubtitle', { time: formatTimestamp(previousVersion.dataFrom) })}
+        onPress={() => void goBackToPreviousVersion()}
+        disabled={isBusy || control.isUnavailable}
+        destructive
+    /> : null;
     const startRow = <Item testID="settings.localRelayRuntime.start" title={t('personalHome.settings.startAction')} onPress={() => void control.startRelay()} disabled={!canStart} loading={control.runningAction === 'relay.runtime.start.v1'} />;
     const controlErrorAnnouncement = <PoliteAccessibilityStatus
         announcement={controlErrorMessage ? `${controlErrorTitle}. ${controlErrorMessage}` : ''}
@@ -612,6 +632,7 @@ const PersonalHomeRuntimeControlSectionContent = React.memo(function PersonalHom
             {controlErrorRow}
             {startRow}
             {installRow}
+            {goBackRow}
         </ItemGroup>
         {controlErrorAnnouncement}
     </>;
@@ -782,6 +803,7 @@ const PersonalHomeRuntimeControlSectionContent = React.memo(function PersonalHom
             {versionRow}
             {controlErrorRow}
             {installRow}
+            {goBackRow}
             {startRow}
             <Item testID="settings.localRelayRuntime.stop" title={t('personalHome.settings.stopAction')} onPress={() => void control.stopRelay()} disabled={!canStop} loading={control.runningAction === 'relay.runtime.stop.v1'} />
             <Item testID="settings.personalHomeRuntime.restart" title={t('personalHome.settings.restartAction')} onPress={props.restartAction?.onPress ?? (() => { void control.restartRelay(); })} loading={props.restartAction?.loading === true || control.runningAction === 'relay.runtime.restart.v1'} disabled={disabled || props.restartAction?.disabled === true} />

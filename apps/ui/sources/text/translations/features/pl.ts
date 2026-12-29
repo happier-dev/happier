@@ -15229,6 +15229,10 @@ const operationOutcome = { pl: {
         eraseOutcomeSummary: ({ removed, remaining }) => `Usunięto ${removed} ${pluralPl(removed, 'element', 'elementy', 'elementów')}`
             + (remaining > 0 ? `; nie udało się usunąć ${remaining} ${pluralPl(remaining, 'elementu', 'elementów', 'elementów')}` : ''),
         eraseNotPerformed: 'Nic nie zostało usunięte',
+        updateUnfinishedSubtitle: 'Ostatnia aktualizacja nie została ukończona. Spróbuj ponownie.',
+        goBackAction: ({ version }) => `Wróć do wersji ${version}`,
+        goBackSubtitle: ({ time }) => `Z danymi tego Home z ${time}`,
+        goBackConfirm: ({ time }) => `Wszystko, co zapisano w tym Home od ${time}, zostanie utracone.`,
         eraseBlockedBackupMismatch: 'Ta kopia pochodzi z innego Home.',
         eraseBlockedIdentityUnknown: 'Happier nie mógł potwierdzić, że ta kopia pochodzi z tego Home.',
         eraseVerificationDetail: 'Weryfikacja',

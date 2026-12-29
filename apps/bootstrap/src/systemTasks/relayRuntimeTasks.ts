@@ -128,8 +128,9 @@ export async function installOrUpdateRelayRuntimeDefault(
     });
   }
 
-  const selected = params.selfHostRelayBinaryOverride
-    ? { command: params.selfHostRelayBinaryOverride, versionId: null }
+  // Going back runs the version that is already on this computer.
+  const selected = params.selfHostRelayBinaryOverride || params.goBackToPreviousVersion
+    ? { command: params.selfHostRelayBinaryOverride ?? '', versionId: null }
     : await ensureLocalRelayServerInstallCommand({
         processEnv: process.env,
         envVarNames: ['HAPPIER_BOOTSTRAP_SELF_HOST_SERVER_PATH'],

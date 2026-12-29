@@ -658,6 +658,52 @@ describe('PersonalHomeRuntimeControlSection Personal Home operations', () => {
         expect(screen.findByTestId(errorRow)).toBeNull();
     });
 
+    it('offers both ways on after an update that did not finish, and names what going back loses before it runs', async () => {
+        const harness = createScriptedRunnerHarness();
+        const stopped = {
+            channel: 'stable', mode: 'user', installed: true, dataPresent: true, version: '0.3.7',
+            relayUrl: 'http://127.0.0.1:43123', healthy: false,
+            purpose: { kind: 'personal-home', canonicalServerUrl: 'http://127.0.0.1:43123' },
+            anonymousSignupEnabled: false, service: { active: false, enabled: false },
+        };
+        harness.setStatusResultData({
+            ...stopped, unfinishedUpdate: { previous: { version: '0.3.6', dataFrom: '2026-12-28T10:00:00.000Z' } },
+        });
+        const screen = await renderScreen(React.createElement(PersonalHomeRuntimeControlSection, { runner: harness.runner }));
+        await settleInitialInspection(harness);
+        const goBack = 'settings.localRelayRuntime.goBack';
+        const kind = 'relay.runtime.installOrUpdate.v1';
+        await vi.waitFor(() => expect(screen.findByTestId(goBack)).not.toBeNull());
+        expect(screen.findByTestId('settings.localRelayRuntime.installOrUpdate')?.props.subtitle)
+            .toBeTruthy();
+
+        confirmRef().mockResolvedValueOnce(false);
+        await screen.pressByTestIdAsync(goBack);
+        expect(confirmRef().mock.calls.at(-1)?.[0]).toContain('0.3.6');
+        expect(confirmRef().mock.calls.at(-1)?.[1]).toContain('2026');
+        expect(harness.startedSpecs.filter((spec) => spec.kind === kind)).toHaveLength(0);
+
+        confirmRef().mockResolvedValueOnce(true);
+        await screen.pressByTestIdAsync(goBack);
+        await waitForStartedKindCount(harness, kind, 1);
+        expect(harness.specByKind(kind)?.params).toMatchObject({ goBackToPreviousVersion: true });
+    });
+
+    it('offers only another try when the Home keeps no version to go back to', async () => {
+        const harness = createScriptedRunnerHarness();
+        harness.setStatusResultData({
+            channel: 'stable', mode: 'user', installed: true, dataPresent: true, version: '0.3.7',
+            relayUrl: 'http://127.0.0.1:43123', healthy: false,
+            purpose: { kind: 'personal-home', canonicalServerUrl: 'http://127.0.0.1:43123' },
+            anonymousSignupEnabled: false, service: { active: false, enabled: false }, unfinishedUpdate: { previous: null },
+        });
+        const screen = await renderScreen(React.createElement(PersonalHomeRuntimeControlSection, { runner: harness.runner }));
+        await settleInitialInspection(harness);
+        await vi.waitFor(() => expect(screen.findByTestId('settings.localRelayRuntime.installOrUpdate')?.props.subtitle)
+            .toBeTruthy());
+        expect(screen.findByTestId('settings.localRelayRuntime.goBack')).toBeNull();
+    });
+
     it('starts a Home that does not answer on opening, and keeps the cause beside Install or update', async () => {
         const harness = createScriptedRunnerHarness();
         harness.setStatusResultData({

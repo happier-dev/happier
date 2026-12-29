@@ -15149,6 +15149,10 @@ const operationOutcome = { ja: {
         eraseOutcomeSummary: ({ removed, remaining }) => `${removed} 件を削除しました`
             + (remaining > 0 ? `。${remaining} 件は削除できませんでした` : ''),
         eraseNotPerformed: '何も削除されていません',
+        updateUnfinishedSubtitle: '前回の更新は完了しませんでした。もう一度お試しください。',
+        goBackAction: ({ version }) => `バージョン ${version} に戻す`,
+        goBackSubtitle: ({ time }) => `${time} 時点のこのHomeのデータに戻ります`,
+        goBackConfirm: ({ time }) => `${time} 以降にこのHomeに保存されたものはすべて失われます。`,
         eraseBlockedBackupMismatch: 'このバックアップは別の Home のものです。',
         eraseBlockedIdentityUnknown: 'Happier はこのバックアップがこの Home のものか確認できませんでした。',
         eraseVerificationDetail: '検証',

@@ -15089,6 +15089,10 @@ const operationOutcome = { zhHans: {
         eraseOutcomeSummary: ({ removed, remaining }) => `已删除 ${removed} 项`
             + (remaining > 0 ? `；${remaining} 项无法删除` : ''),
         eraseNotPerformed: '未删除任何内容',
+        updateUnfinishedSubtitle: '上次更新未完成。请重试。',
+        goBackAction: ({ version }) => `恢复到版本 ${version}`,
+        goBackSubtitle: ({ time }) => `使用此 Home 在 ${time} 的数据`,
+        goBackConfirm: ({ time }) => `${time} 之后保存在此 Home 中的所有内容都将丢失。`,
         eraseBlockedBackupMismatch: '此备份来自另一个 Home。',
         eraseBlockedIdentityUnknown: 'Happier 无法确认此备份属于此 Home。',
         eraseVerificationDetail: '验证',

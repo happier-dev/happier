@@ -70,7 +70,8 @@ export async function withPersonalHomeOperationAdmission<T>(params: Readonly<{
       }
       // Restore and destination relocation own their existing journal recovery. Facade operations
       // reconcile it through that owner before proceeding; raw runtime mutations must not bypass it.
-      if (request.kind === 'upgrade' || request.kind === 'uninstall') {
+      // An unfinished update owns the restore that puts its previous version back.
+      if ((request.kind === 'upgrade' && !update) || request.kind === 'uninstall') {
         const restore = await inspectPersonalHomeRestoreRecovery(current.layout);
         if (restore.status !== 'none') {
           throw new PersonalHomeOperationAdmissionError('restore_recovery_required', 'Personal Home restore recovery must complete before changing the runtime.');

@@ -781,6 +781,9 @@ export function useLocalRelayRuntimeControl(options: Readonly<{
         installOrUpdate: React.useCallback(async () => {
             await runAction('relay.runtime.installOrUpdate.v1');
         }, [runAction]),
+        goBackToPreviousVersion: React.useCallback(async () => {
+            await runAction('relay.runtime.installOrUpdate.v1', { goBackToPreviousVersion: true });
+        }, [runAction]),
         isBusy,
         isUnavailable,
         /** The install, start, restart or stop that is running now. */

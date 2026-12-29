@@ -15110,6 +15110,10 @@ const operationOutcome = { zhHant: {
         eraseOutcomeSummary: ({ removed, remaining }) => `已刪除 ${removed} 項`
             + (remaining > 0 ? `；${remaining} 項無法刪除` : ''),
         eraseNotPerformed: '未刪除任何內容',
+        updateUnfinishedSubtitle: '上次更新未完成。請重試。',
+        goBackAction: ({ version }) => `恢復到版本 ${version}`,
+        goBackSubtitle: ({ time }) => `使用此 Home 在 ${time} 的資料`,
+        goBackConfirm: ({ time }) => `${time} 之後儲存在此 Home 中的所有內容都將遺失。`,
         eraseBlockedBackupMismatch: '此備份來自另一個 Home。',
         eraseBlockedIdentityUnknown: 'Happier 無法確認此備份屬於此 Home。',
         eraseVerificationDetail: '驗證',

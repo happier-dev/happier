@@ -19,6 +19,8 @@ export type LocalRelayRuntimeTaskOptions = Readonly<{
     runtimeTarget?: Readonly<{ channel: PublicReleaseRingLabel; mode: 'user' | 'system' }>;
     purpose?: LocalRelayRuntimePurpose;
     anonymousSignupEnabled?: boolean;
+    /** Ends an unfinished Home update by putting back the version and data from before it. */
+    goBackToPreviousVersion?: true;
     expectedPersonalHomeState?: Readonly<{
         installed: boolean;
         canonicalServerUrl: string | null;
@@ -121,6 +123,7 @@ export function buildLocalRelayRuntimeSystemTaskSpec(
             ...(options.runtimeTarget ?? {}),
             ...(purpose ? { purpose } : {}),
             ...(env ? { env } : {}),
+            ...(options.goBackToPreviousVersion ? { goBackToPreviousVersion: true } : {}),
             ...(options.expectedPersonalHomeState
                 ? { expectedPersonalHomeState: options.expectedPersonalHomeState }
                 : {}),

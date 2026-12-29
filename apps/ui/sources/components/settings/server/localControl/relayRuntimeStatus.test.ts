@@ -46,4 +46,13 @@ describe('readRelayRuntimeStatusData', () => {
             },
         })))).toBeNull();
     });
+
+    it('reports an unfinished update with the version to go back to, and none from a host that reports nothing', () => {
+        const previous = { version: '0.3.6', dataFrom: '2026-12-28T10:00:00.000Z' };
+        expect(readRelayRuntimeStatusData(statusResult(statusData()))?.unfinishedUpdate).toBeNull();
+        expect(readRelayRuntimeStatusData(statusResult(statusData({ unfinishedUpdate: { previous } })))?.unfinishedUpdate)
+            .toEqual({ previous });
+        expect(readRelayRuntimeStatusData(statusResult(statusData({ unfinishedUpdate: { previous: null } })))?.unfinishedUpdate)
+            .toEqual({ previous: null });
+    });
 });

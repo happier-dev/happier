@@ -1644,6 +1644,18 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
     return { channel, defaults, version, backend, service, installed, runtimePurpose, envText, baseUrl };
   }
 
+  async function readUnfinishedPersonalHomeUpdate(layout: PersonalHomeRuntimeLayout): Promise<RelayRuntimeStatusSnapshot['unfinishedUpdate']> {
+    const { readPersonalHomeUpdateRecoveryRecord, readPreviousPersonalHomeVersion } = await import('../firstPartyRuntime/personalHome/updateRecovery.js');
+    try {
+      const record = await readPersonalHomeUpdateRecoveryRecord(layout);
+      if (!record || record.phase === 'committed') return undefined;
+      return { previous: await readPreviousPersonalHomeVersion({ layout, record }) };
+    } catch {
+      // A status read without administrator rights can't open a system Home's record; the update reports its own state.
+      return undefined;
+    }
+  }
+
   async function readLocalStatus(parsed: RelayRuntimeTaskParams): Promise<RelayRuntimeStatusSnapshot> {
     const { channel, defaults, version, backend, service, installed, runtimePurpose, envText, baseUrl } = await readLocalRelayLane(parsed);
     const healthy = service.active === true
@@ -1668,6 +1680,9 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
       platform: process.platform,
     });
     const personalHomeDataPresent = await hasMeaningfulPersonalHomeData(personalHomeLayout);
+    const unfinishedUpdate = runtimePurpose?.kind === 'personal-home'
+      ? await readUnfinishedPersonalHomeUpdate(personalHomeLayout)
+      : null;
     const personalHomeSignupPolicy = runtimePurpose?.kind === 'personal-home'
       ? readEffectivePersonalHomeSignupPolicy(envText)
       : undefined;
@@ -1695,6 +1710,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
           : personalHomeSignupPolicy === 'disabled'
             ? false
             : null,
+        ...(unfinishedUpdate ? { unfinishedUpdate } : {}),
       } : {}),
     };
   }
@@ -1916,10 +1932,10 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
     const serverBinaryPath = typeof parsed.selfHostRelayBinaryOverride === 'string'
       ? parsed.selfHostRelayBinaryOverride.trim()
       : '';
-    if (!serverBinaryPath) {
+    if (!serverBinaryPath && !parsed.goBackToPreviousVersion) {
       throw new Error('Local relay runtime install requires selfHostRelayBinaryOverride.');
     }
-    const version = deps.resolveLocalInstallVersion
+    const version = deps.resolveLocalInstallVersion && !parsed.goBackToPreviousVersion
       ? await deps.resolveLocalInstallVersion({ channel, mode, serverBinaryPath })
       : null;
     const policy = deps.localInstallPolicy ?? {};
@@ -1993,6 +2009,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
       mode,
       env: envForInstaller,
       ...(purpose ? { purpose } : {}),
+      ...(parsed.goBackToPreviousVersion ? { goBackToPreviousVersion: true } : {}),
       version,
       runServiceCommands: policy.runServiceCommands !== false,
       signal: parsed.signal,

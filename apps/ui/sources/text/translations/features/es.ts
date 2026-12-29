@@ -15089,6 +15089,10 @@ const operationOutcome = { es: {
         eraseOutcomeSummary: ({ removed, remaining }) => `Se ${removed === 1 ? 'eliminó' : 'eliminaron'} ${removed} ${removed === 1 ? 'elemento' : 'elementos'}`
             + (remaining > 0 ? `; ${remaining} no se ${remaining === 1 ? 'pudo' : 'pudieron'} eliminar` : ''),
         eraseNotPerformed: 'No se eliminó nada',
+        updateUnfinishedSubtitle: 'La última actualización no terminó. Inténtalo de nuevo.',
+        goBackAction: ({ version }) => `Volver a la versión ${version}`,
+        goBackSubtitle: ({ time }) => `Con los datos de este Home del ${time}`,
+        goBackConfirm: ({ time }) => `Se perderá todo lo guardado en este Home desde el ${time}.`,
         eraseBlockedBackupMismatch: 'Esta copia es de otro Home.',
         eraseBlockedIdentityUnknown: 'Happier no pudo confirmar que esta copia corresponde a este Home.',
         eraseVerificationDetail: 'Verificación',

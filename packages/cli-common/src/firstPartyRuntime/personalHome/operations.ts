@@ -14,6 +14,7 @@ import { preparePersonalHomeDataErase, PersonalHomeEraseError, resolvePersonalHo
 import type { PersonalHomeRuntimeLayout } from './layout.js';
 import type { PersonalHomeRestorableConfigurationV1 } from './configuration.js';
 import type { PersonalHomeAuthenticatedReadiness } from './readiness.js';
+import { readPersonalHomeUpdateRecoveryRecord } from './updateRecovery.js';
 import { withPersonalHomeOperationAdmission } from './operationAdmission.js';
 import { fingerprintMasterSecret, type PersonalHomeBackupManifestV1 } from './manifest.js';
 import type { ManagedRelayPurpose } from './personalHomeRuntimeSpec.js';
@@ -697,7 +698,10 @@ export function createPersonalHomeOperations(deps: PersonalHomeOperationsDeps): 
   const reconcileRestore = async (input: PersonalHomeOperationContext = {}): Promise<PersonalHomeRestoreFinalizationResult> => {
     // Every status read passes here. Without a restore there is nothing to take the lease for, and
     // two reads at once, or a read beside another operation, must not fail each other.
-    if (!(await personalHomeRestoreJournalExists(await deps.resolveLayout()))) return { outcome: 'none', removedPaths: [] };
+    const currentLayout = await deps.resolveLayout();
+    if (!(await personalHomeRestoreJournalExists(currentLayout))) return { outcome: 'none', removedPaths: [] };
+    // An unfinished update owns the restore that puts its previous version back.
+    if (await readPersonalHomeUpdateRecoveryRecord(currentLayout)) return { outcome: 'none', removedPaths: [] };
     return await withStableLayoutLease('inspect', input, async (layout) => await reconcileRestoreWithLease(layout), false);
   };
 

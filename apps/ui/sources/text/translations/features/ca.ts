@@ -15194,6 +15194,10 @@ const operationOutcome = { ca: {
         eraseOutcomeSummary: ({ removed, remaining }) => `${removed === 1 ? 'S’ha' : 'S’han'} suprimit ${removed} ${removed === 1 ? 'element' : 'elements'}`
             + (remaining > 0 ? `; ${remaining} no ${remaining === 1 ? 's’ha' : 's’han'} pogut suprimir` : ''),
         eraseNotPerformed: 'No s’ha suprimit res',
+        updateUnfinishedSubtitle: 'L’última actualització no ha acabat. Torna-ho a provar.',
+        goBackAction: ({ version }) => `Torna a la versió ${version}`,
+        goBackSubtitle: ({ time }) => `Amb les dades d’aquesta Home del ${time}`,
+        goBackConfirm: ({ time }) => `Es perdrà tot el que s’ha desat en aquesta Home des del ${time}.`,
         eraseBlockedBackupMismatch: 'Aquesta còpia és d’un altre Home.',
         eraseBlockedIdentityUnknown: 'Happier no ha pogut confirmar que aquesta còpia correspon a aquest Home.',
         eraseVerificationDetail: 'Verificació',

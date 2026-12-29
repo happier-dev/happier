@@ -140,8 +140,9 @@ export async function installOrUpdateRelayRuntime(
   const engine = createLocalRelayHostEngine({
     resolveLocalInstallVersion: async () => selected.versionId,
   });
-  const selected = binaryOverride
-    ? { command: binaryOverride, versionId: preparedServer?.versionId ?? null }
+  // Going back runs the version that is already on this computer.
+  const selected = binaryOverride || localParams.goBackToPreviousVersion
+    ? { command: binaryOverride ?? '', versionId: preparedServer?.versionId ?? null }
     : await ensureLocalRelayServerInstallCommand({
       processEnv: process.env,
       envVarNames: ['HAPPIER_SELF_HOST_SERVER_BINARY'],

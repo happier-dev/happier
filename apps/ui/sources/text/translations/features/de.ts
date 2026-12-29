@@ -15202,6 +15202,10 @@ const operationOutcome = { de: {
         eraseOutcomeSummary: ({ removed, remaining }) => `${removed} ${removed === 1 ? 'Element' : 'Elemente'} entfernt`
             + (remaining > 0 ? `; ${remaining} ${remaining === 1 ? 'konnte' : 'konnten'} nicht entfernt werden` : ''),
         eraseNotPerformed: 'Es wurde nichts gelöscht',
+        updateUnfinishedSubtitle: 'Die letzte Aktualisierung wurde nicht abgeschlossen. Versuche es erneut.',
+        goBackAction: ({ version }) => `Zurück zu Version ${version}`,
+        goBackSubtitle: ({ time }) => `Mit den Daten dieses Home vom ${time}`,
+        goBackConfirm: ({ time }) => `Alles, was seit ${time} in diesem Home gespeichert wurde, geht verloren.`,
         eraseBlockedBackupMismatch: 'Dieses Backup stammt von einem anderen Home.',
         eraseBlockedIdentityUnknown: 'Happier konnte nicht bestätigen, dass dieses Backup zu diesem Home gehört.',
         eraseVerificationDetail: 'Überprüfung',

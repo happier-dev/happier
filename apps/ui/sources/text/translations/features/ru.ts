@@ -15237,6 +15237,10 @@ const operationOutcome = { ru: {
         eraseOutcomeSummary: ({ removed, remaining }) => `Удалено ${removed} ${pluralRu(removed, 'элемент', 'элемента', 'элементов')}`
             + (remaining > 0 ? `; не удалось удалить ${remaining} ${pluralRu(remaining, 'элемент', 'элемента', 'элементов')}` : ''),
         eraseNotPerformed: 'Ничего не удалено',
+        updateUnfinishedSubtitle: 'Последнее обновление не завершено. Попробуйте ещё раз.',
+        goBackAction: ({ version }) => `Вернуться к версии ${version}`,
+        goBackSubtitle: ({ time }) => `С данными этого Home от ${time}`,
+        goBackConfirm: ({ time }) => `Всё, что сохранено в этом Home после ${time}, будет потеряно.`,
         eraseBlockedBackupMismatch: 'Эта резервная копия относится к другому Home.',
         eraseBlockedIdentityUnknown: 'Happier не удалось подтвердить, что эта резервная копия относится к этому Home.',
         eraseVerificationDetail: 'Проверка',
