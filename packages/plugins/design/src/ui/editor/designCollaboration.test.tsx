@@ -439,6 +439,26 @@ describe('Design collaboration', () => {
         await editor.unmount();
     });
 
+    it('keeps a plain Tell awaiting approval in the current composer', async () => {
+        const work = createPricingWork();
+        const frameId = 'pricing-page';
+        const layerId = work.frames[frameId]!.layerTree.roots[0]!;
+        const onAskAgent = vi.fn(async () => ({ accepted: false, handoff: readDesignHandoff({
+            kind: 'approval_request_created', artifactId: 'tell-approval', actionId: 'session.input.handoff',
+        }) }));
+        const editor = await mount({ work, chrome: 'touch', initialFeedback: { frameId, layerId, audience: 'agent' },
+            onAskAgent, tellsThisSession: true });
+        onTestFinished(editor.unmount);
+        const field = editor.container.querySelector('.dce-thread')!;
+        await writeNote(field, 'Review the footer.');
+        await act(async () => editor.button('Send')!.click());
+        expect(field.textContent).toContain('Waiting for approval');
+        await act(async () => editor.button('Send')!.click());
+        expect(onAskAgent).toHaveBeenCalledOnce();
+        expect(field.querySelector('textarea')?.value).toBe('Review the footer.');
+        expect(editor.button('Cancel')).toBeDefined();
+    });
+
     it('shows failed note saves and clears, and retries them for the next surface', async () => {
         const work = createPricingWork();
         const frameId = 'pricing-page';

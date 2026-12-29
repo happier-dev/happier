@@ -618,10 +618,10 @@ function designFeedbackAudience(target: DesignFeedbackTarget, inSession: boolean
     if (thread) return say('plugins.design.ui.opensASideChatAbout', 'Opens a Side Chat about this thread. It doesn’t ask for a new design.');
     return inSession ? say('plugins.design.ui.goesToThisSessionAnd', 'Goes to this session and everyone it’s shared with. It doesn’t ask for a new design.') : say('plugins.design.ui.opensADraftInA', 'Opens a draft in a new Session. It doesn’t ask for a new design.');
 }
-type DesignTellStatus = Readonly<{ tone: 'busy' | 'done' | 'waiting' | 'failed'; text: string }>;
+type DesignTellStatus = Readonly<{ tone: 'busy' | 'done' | 'waiting' | 'failed'; text: string; approvalPending?: true }>;
 function designTellStatus(result: DesignCommentSubmissionResult | undefined, inSession: boolean, inThread: boolean): DesignTellStatus | null {
     const handoff = result?.handoff;
-    if (handoff?.approvalPending) return { tone: 'waiting', text: handoff.outcome };
+    if (handoff?.approvalPending) return { tone: 'waiting', text: handoff.outcome, approvalPending: true };
     if (!result?.accepted) return handoff?.delivered ? { tone: 'waiting', text: handoff.outcome }
         : { tone: 'failed', text: `${handoff?.outcome ?? say('plugins.design.ui.couldntSendIt', 'Couldn’t send it.')} ${say('plugins.design.ui.yourNoteIsKept', 'Your note is kept.')}` };
     // Only the Session's own answer says "delivered"; a host that opened something else has already shown it.
@@ -820,6 +820,7 @@ export function DesignCommentPopover(props: {
     const inSession = props.tell?.inSession === true;
     const audience = useId();
     const [submittedStatus, setStatus] = useState<DesignTellStatus | null>(null);
+    const clearStatus = () => setStatus(current => current?.approvalPending ? current : null);
     useGrowingField(composer, draft);
     const pickerRequest = useRef<AbortController | null>(null);
     useEffect(() => () => pickerRequest.current?.abort(), [threadId]);
@@ -861,11 +862,11 @@ export function DesignCommentPopover(props: {
         ? { tone: approvalOutcome.delivered ? 'done' : 'failed', text: approvalOutcome.outcome }
         : waitingForDrawingApproval
             ? { tone: 'waiting', text: say('plugins.design.ui.waitingForApprovalBeforeIt', 'Waiting for approval before it is sent.') }
-            : submittedStatus;
+            : telling ? submittedStatus : null;
     const hasContent = Boolean(draft.trim() || drawing?.kind === 'ready' || (!telling && (pendingExpressions.length > 0 || value.standalonePost)));
     // An open thread can go to the agent as it is, without another word.
     const canSendToTarget = draftReadable && !submitting && (telling
-        ? Boolean(props.tell) && (!drawing || drawing.kind === 'ready' && !waitingForDrawingApproval)
+        ? Boolean(props.tell) && !submittedStatus?.approvalPending && (!drawing || drawing.kind === 'ready' && !waitingForDrawingApproval)
         : props.canComment);
     const canSend = canSendToTarget && (hasContent || (telling && Boolean(threadId)));
     const send = async (standalone?: DesignDraftExpression) => {
@@ -878,7 +879,7 @@ export function DesignCommentPopover(props: {
         }
         standalone ??= replay?.expression;
         setSubmitting(true);
-        setStatus(telling ? { tone: 'busy', text: threadId ? say('plugins.design.ui.openingASideChat', 'Opening a Side Chat…') : inSession && !drawing ? say('plugins.design.ui.sendingToThisSession', 'Sending to this session…') : say('plugins.design.ui.openingADraft', 'Opening a draft…') } : null);
+        if (telling) setStatus({ tone: 'busy', text: threadId ? say('plugins.design.ui.openingASideChat', 'Opening a Side Chat…') : inSession && !drawing ? say('plugins.design.ui.sendingToThisSession', 'Sending to this session…') : say('plugins.design.ui.openingADraft', 'Opening a draft…') });
         let result: DesignCommentSubmissionResult | undefined;
         let submitted = latestDraft.current;
         if (standalone && !replay && !submitted.text && !submitted.expressions?.length) {
@@ -1035,7 +1036,7 @@ export function DesignCommentPopover(props: {
     const sendLabel = telling && threadId && !hasContent ? say('plugins.design.ui.sendThisThreadToThe', 'Send this thread to the agent') : telling ? say('plugins.design.ui.send', 'Send') : say('plugins.design.ui.postComment', 'Post comment');
     const clear = telling && draft.length > 0 ? <button type="button" className="dce-btn ghost" disabled={submitting || !draftReadable} onClick={() => {
         updateDraft({ ...latestDraft.current, text: '' });
-        setStatus(null);
+        clearStatus();
         composer.current?.focus();
     }}>{say('plugins.design.ui.clear', 'Clear')}</button> : null;
     const submit = <button type="button" className={sheet ? 'dce-btn primary' : 'send'} aria-label={!sheet || telling ? say('plugins.design.ui.send', 'Send') : undefined}
@@ -1093,7 +1094,7 @@ export function DesignCommentPopover(props: {
                         setTarget(next);
                         const current = latestDraft.current;
                         if (current.text || current.expressions?.length) updateDraft(current, next);
-                        setStatus(null);
+                        clearStatus();
                     }} /> : null}
                 <p id={audience}><DesignIcon name="users" size={13} /><span>{designFeedbackAudience(target, inSession, props.thread)}</span></p>
             </div> : null}
@@ -1161,7 +1162,7 @@ export function DesignCommentPopover(props: {
                     </> : <span role="alert">{drawing.message}</span>}
                     <button type="button" className="dce-ib" disabled={submitting}
                         aria-label={say('plugins.design.ui.remove2', 'Remove {name}', { name: say('plugins.design.ui.drawing2', 'Drawing') })}
-                        onClick={() => { drawing.onRemove(); setStatus(null); }}><DesignIcon name="x" size={14} /></button>
+                        onClick={() => { drawing.onRemove(); clearStatus(); }}><DesignIcon name="x" size={14} /></button>
                 </>}
             </div> : null}
             {!props.thread?.resolved && (props.canComment || props.tell) ? <div className="compose">
@@ -1175,7 +1176,7 @@ export function DesignCommentPopover(props: {
                     aria-activedescendant={shortcodes.rows.length ? `${shortcodes.listId}-${shortcodes.activeIndex}` : undefined}
                     onChange={(event) => {
                         updateDraft({ ...value, text: event.target.value });
-                        setStatus(null);
+                        clearStatus();
                         if (!composing.current) shortcodes.update(event.currentTarget);
                     }}
                     onSelect={(event) => { if (!composing.current) shortcodes.update(event.currentTarget); }}
