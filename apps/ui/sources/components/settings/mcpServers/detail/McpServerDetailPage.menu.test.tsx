@@ -170,6 +170,7 @@ describe('saved MCP server header menu', () => {
     const current = await page();
     await waitForHomeGovernance(() => expect(current.actions()).toHaveLength(2));
     await current.actions()[1]!.onSelect();
+    expect(boundary.copy).toHaveBeenCalledExactlyOnceWith(LINK);
     expect(readPresentationNotice()).toMatchObject({ severity: 'error' });
   });
 });
