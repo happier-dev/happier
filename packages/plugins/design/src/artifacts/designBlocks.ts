@@ -319,6 +319,10 @@ function keepLocalProperties(base: DesignLayerV1, local: DesignLayerV1, next: De
     return changes;
 }
 
+export function directParameterTextIds(tree: DesignLayerTreeV1, layer: Element): string[] {
+    return layer.children.filter(child => tree.nodes[child]?.kind === 'text');
+}
+
 function slotTextNodes(tree: DesignLayerTreeV1, node: Element): string[] {
     const textIds: string[] = [];
     const pending = [...node.children].reverse();
@@ -393,12 +397,20 @@ function readTextBindings(tree: DesignLayerTreeV1, visibility: ReadonlySet<strin
 }
 
 function readTextBindingEdits(base: DesignLayerTreeV1, baselineIds: ReadonlySet<string>,
-    local: DesignLayerTreeV1, localIds: ReadonlySet<string> | undefined) {
+    local: DesignLayerTreeV1, localIds: ReadonlySet<string> | undefined, baseElementId: string, localElementId: string) {
     const edits: { sourceId: string | undefined; before: string; text: string }[] = [];
-    if (!localIds?.size) return { edits, unmatched: false };
+    if (!localIds) return { edits, removed: [], inserted: undefined, unmatched: false };
+    const baseElement = base.nodes[baseElementId];
+    const localElement = local.nodes[localElementId];
+    const baseDirect = baseElement?.kind === 'element' ? directParameterTextIds(base, baseElement) : [];
+    const localDirect = localElement?.kind === 'element' ? directParameterTextIds(local, localElement) : [];
+    // The field editor can insert direct wording in front of existing nested content.
+    const newDirect = baselineIds.size > 0 && baseDirect.length === 0 && localDirect.length === 1
+        && !Object.hasOwn(base.nodes, localDirect[0]!) ? localDirect[0] : undefined;
+    const inserted = newDirect === undefined ? undefined : local.nodes[newDirect];
     const soleLocalId = localIds.size === 1 ? localIds.values().next().value : undefined;
     // The field editor can create a text node in an empty field or after a reset.
-    const recreatedId = baselineIds.size <= 1 && soleLocalId !== undefined && !Object.hasOwn(base.nodes, soleLocalId)
+    const recreatedId = newDirect === undefined && baselineIds.size <= 1 && soleLocalId !== undefined && !Object.hasOwn(base.nodes, soleLocalId)
         ? soleLocalId : undefined;
     const sourceIds = baselineIds.size > 0 ? baselineIds : [undefined];
     for (const sourceId of sourceIds) {
@@ -409,8 +421,9 @@ function readTextBindingEdits(base: DesignLayerTreeV1, baselineIds: ReadonlySet<
         const original = before?.kind === 'text' ? before.text : '';
         if (node?.kind === 'text' && node.text !== original) edits.push({ sourceId, before: original, text: node.text });
     }
-    const unmatched = [...localIds].some(id => id !== recreatedId && !baselineIds.has(id));
-    return { edits, unmatched };
+    const removed = recreatedId === undefined ? baseDirect.filter(id => !localIds.has(id)) : [];
+    const unmatched = [...localIds].some(id => id !== recreatedId && id !== newDirect && !baselineIds.has(id));
+    return { edits, removed, inserted: inserted?.kind === 'text' ? inserted.text : undefined, unmatched };
 }
 
 function pictureBindingCounts(tree: DesignLayerTreeV1, visibility: ReadonlySet<string>) {
@@ -631,15 +644,16 @@ export function refreshDesignBlockInstance(
             const changes = [...occurrences].map(([baseElementId, baselineIds]) => {
                 const nextElementId = nextBySource.get(base.sourceIds[baseElementId] ?? '');
                 const stable = nextElementId !== undefined && nextOccurrences?.has(nextElementId) ? nextElementId : undefined;
-                const localIds = localOccurrences?.get(baseElementId) ?? (baseElementId === missingLocal[0] ? recreated?.[1] : undefined);
-                const { edits, unmatched } = readTextBindingEdits(base.tree, baselineIds, oldTree, localIds);
-                return { baseElementId, stable, baselineIds, edits, unmatched };
+                const localElementId = baseElementId === missingLocal[0] && recreated ? recreated[0] : baseElementId;
+                const localIds = localOccurrences?.get(localElementId);
+                const textEdits = readTextBindingEdits(base.tree, baselineIds, oldTree, localIds, baseElementId, localElementId);
+                return { baseElementId, stable, baselineIds, ...textEdits };
             });
             const shared = changes[0]?.edits[0]?.text;
             // A fresh tree can carry a shared edit only if every old occurrence had that edit.
             if (nextOccurrences && changes.length > 1 && shared !== undefined
-                && changes.every(({ stable, baselineIds, edits, unmatched }) => stable === undefined && baselineIds.size <= 1
-                    && !unmatched && edits.length === 1 && edits[0]!.text === shared
+                && changes.every(({ stable, baselineIds, edits, removed, inserted, unmatched }) => stable === undefined && baselineIds.size <= 1
+                    && !unmatched && removed.length === 0 && inserted === undefined && edits.length === 1 && edits[0]!.text === shared
                     && !nextBySource.has(base.sourceIds[edits[0]!.sourceId ?? ''] ?? ''))) {
                 for (const [elementId, textIds] of nextOccurrences) {
                     const id = textIds.values().next().value;
@@ -651,10 +665,14 @@ export function refreshDesignBlockInstance(
 
             // A unique explicit binding can identify a moved or replaced element.
             const moved = occurrences.size === 1 && nextOccurrences?.size === 1 ? nextOccurrences.entries().next().value : undefined;
-            for (const { baseElementId, stable, baselineIds, edits, unmatched } of changes) {
+            for (const { baseElementId, stable, baselineIds, edits, removed, inserted, unmatched } of changes) {
                 if (unmatched) droppedLocalSlots.add(key);
                 const elementId = stable ?? moved?.[0];
                 const target = stable === undefined ? moved?.[1] : nextOccurrences?.get(stable);
+                if (inserted !== undefined) {
+                    if (elementId === undefined) droppedLocalSlots.add(key);
+                    else keepText(key, elementId, undefined, inserted);
+                }
                 for (const { sourceId, before, text } of edits) {
                     if (elementId === undefined || target === undefined) {
                         droppedLocalSlots.add(key);
@@ -684,6 +702,27 @@ export function refreshDesignBlockInstance(
                     const suffix = appendedBindingText(before, next.text);
                     keepText(key, elementId, targetId, text + (/\s$/u.test(text) ? suffix.trimStart() : suffix));
                 }
+                if (removed.length === 0 || elementId === undefined || !target) continue;
+                const element = replacement.nodes[elementId];
+                if (element?.kind !== 'element') continue;
+                const directTargets = new Set(directParameterTextIds(replacement, element));
+                const discarded = new Set<string>();
+                for (const sourceId of removed) {
+                    const original = base.tree.nodes[sourceId];
+                    if (original?.kind !== 'text') continue;
+                    const stableId = nextBySource.get(base.sourceIds[sourceId] ?? '');
+                    const id = stableId ?? matchReplacementBindingText(base.tree,
+                        { elementId: baseElementId, textIds: baselineIds, sourceId, before: original.text },
+                        replacement, { elementId, textIds: target }, claimedNextIds);
+                    if (id === undefined || !directTargets.has(id) || textChanges.has(id)) continue;
+                    const next = replacement.nodes[id];
+                    if (next?.kind !== 'text' || next.text !== original.text) continue;
+                    delete replacement.nodes[id];
+                    discarded.add(id);
+                    keptLocalSlots.add(key);
+                    localChangesKept++;
+                }
+                if (discarded.size > 0) element.children = element.children.filter(id => !discarded.has(id));
             }
         }
         for (const [id, text] of textChanges) replacement.nodes[id] = { kind: 'text', text };

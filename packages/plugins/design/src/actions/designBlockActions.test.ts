@@ -928,6 +928,62 @@ it.each([
     expect(readWork('target').frames.frame!.layerTree).toEqual(before.frames.frame!.layerTree);
 });
 
+it.each([
+    ['Original <strong>sub</strong> suffix', 'removes discarded direct wording'],
+    ['<strong>sub</strong>', 'keeps inserted direct wording'],
+    ['Original <strong>sub</strong>', 'keeps edited direct wording'],
+])('Update %s (%s)', async (markup) => {
+    const { rows, seed, invoke, readWork, context } = setup();
+    const { planDesignPlacementParameterEdit } = await import('../artifacts/designParameters.js');
+    const block = { id: 'hero', title: 'Hero', revision: 1,
+        parameters: [{ key: 'badge', kind: 'text', label: 'Badge' }],
+        layerTree: importDesignHtml(`<article><p data-design-param="badge">${markup}</p></article>`) };
+    seed('system', { ...system, blocks: [block] });
+    await invoke(ids.insert, { ref: ref('target'), expectedRevision: revision, frameId: 'frame', systemRef: ref('system'), blockId: block.id });
+    const before = readWork('target');
+    const nodeId = before.frames.frame!.layerTree.roots.at(-1)!;
+    const field = before.parameters![0]!.key;
+    await designActions[DESIGN_ACTION_IDS.edit].run({ ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+        mutationId: 'edit-badge', edits: [{ frameId: 'frame',
+            operations: planDesignPlacementParameterEdit(before, 'frame', nodeId, field, 'Local').operations,
+        }] }, context);
+    const edited = readWork('target').frames.frame!.layerTree;
+    expect(serializeDesignMarkup(edited)).toContain('>Local<strong>sub</strong></p>');
+
+    const layerTree = structuredClone(block.layerTree);
+    const root = layerTree.nodes[layerTree.roots[0]!]!;
+    if (root.kind !== 'element') throw new Error('Expected the block');
+    root.styles.color = 'red';
+    seed('system', { ...system, blocks: [{ ...block, revision: 2, layerTree }] });
+    const refresh = () => invoke(ids.refresh, { ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+        placements: [{ frameId: 'frame', nodeId, systemRef: ref('system') }] });
+    const updated = await refresh();
+    const after = readWork('target').frames.frame!.layerTree;
+    expect(serializeDesignMarkup(after)).toContain('>Local<strong>sub</strong></p>');
+    expect(after.nodes[nodeId]).toMatchObject({ styles: { color: 'red' } });
+    expect(updated).toMatchObject({ droppedSlots: [] });
+
+    const nestedById = Object.entries(layerTree.nodes).find(([, node]) => node.kind === 'text' && node.text === 'sub');
+    if (!nestedById) throw new Error('Expected the nested badge');
+    const latest = structuredClone(layerTree);
+    latest.nodes[nestedById[0]] = { kind: 'text', text: 'New badge' };
+    // Update the Work read from storage again, using the baseline written by the previous Update.
+    seed('system', { ...system, blocks: [{ ...block, revision: 3, layerTree: latest }] });
+    const updatedAgain = await refresh();
+    expect(serializeDesignMarkup(readWork('target').frames.frame!.layerTree)).toContain('>Local<strong>New badge</strong></p>');
+    expect(updatedAgain).toMatchObject({ droppedSlots: [] });
+
+    const undo = async (result: unknown, mutationId: string) => {
+        const { frames } = result as { frames: { frameId: string; inverse: Parameters<typeof editDesignWorkLayers>[2] }[] };
+        await designActions[DESIGN_ACTION_IDS.edit].run({ ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+            mutationId, edits: frames.map(({ frameId, inverse }) => ({ frameId, operations: inverse })) }, context);
+    };
+    await undo(updatedAgain, 'undo-second-wording-update');
+    expect(readWork('target').frames.frame!.layerTree).toEqual(after);
+    await undo(updated, 'undo-first-wording-update');
+    expect(readWork('target').frames.frame!.layerTree).toEqual(edited);
+});
+
 it('preserves a whole-field hide on both stable occurrences after Update', async () => {
     const { rows, seed, invoke, readWork, context } = setup();
     const { planDesignPlacementParameterEdit } = await import('../artifacts/designParameters.js');

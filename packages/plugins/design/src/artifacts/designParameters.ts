@@ -3,7 +3,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { decodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import type { RenderGeometryObservationV1 } from '@happier-dev/plugin-sdk/ui/client';
 import { designFrameViewports, designViewports } from '../ui/editor/designWorkProjection.js';
-import { designBlockParameterKey, readDesignBlockBaseline, readDesignBlockProvenance } from './designBlocks.js';
+import { designBlockParameterKey, directParameterTextIds, readDesignBlockBaseline, readDesignBlockProvenance } from './designBlocks.js';
 import { DESIGN_TARGET_ATTRIBUTE, designId, isDesignCssProperty, isDesignCssValue } from './designMarkup.js';
 import { DesignParameterV1Schema, isDesignColorValue } from './designParameterSchema.js';
 import { createDesignPackageAssetV1, type DesignPackageAssetV1, type DesignPackageFontFaceV1 } from './designPackageV1.js';
@@ -204,10 +204,6 @@ export function inspectDesignParameterBindings(work: DesignWorkV1, frame: Design
         if (expected) mismatches.push({ nodeId, key, expected });
     }
     return mismatches;
-}
-
-function directParameterTextIds(tree: DesignLayerTreeV1, layer: DesignElement): string[] {
-    return layer.children.filter(child => tree.nodes[child]?.kind === 'text');
 }
 
 function layerBindingEffect(tree: DesignLayerTreeV1, layer: DesignElement, binding: Binding,
