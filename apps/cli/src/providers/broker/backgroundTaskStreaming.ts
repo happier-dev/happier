@@ -326,21 +326,27 @@ export function createBackgroundTaskStreaming(input: Readonly<{
     const { protocol, redaction } = input;
     const tools = projectTools(protocol, input.tools);
     const history: JsonObject[] = [];
-    let pendingTurn: { items: JsonObject[]; toolIds: Set<string> } | null = null;
+    let pendingTurn: { items: JsonObject[]; toolIds: Set<string>; completedResults?: JsonObject[] } | null = null;
     let sending = false;
     return async turn => {
         if (sending) throw invalidStream();
+        let next: JsonObject[];
         if ('toolResults' in turn) {
             const ids = new Set(turn.toolResults.map(result => result.id));
-            const expected = pendingTurn?.toolIds;
-            if (!expected || ids.size !== turn.toolResults.length || ids.size !== expected.size
-                || [...ids].some(id => !expected.has(id))) throw invalidStream();
+            const pending = pendingTurn;
+            if (!pending || ids.size !== turn.toolResults.length || ids.size !== pending.toolIds.size
+                || [...ids].some(id => !pending.toolIds.has(id))) throw invalidStream();
+            const results = pending.completedResults ?? projectTurnInput(protocol, turn);
+            if (!turn.repair) pending.completedResults = results;
+            next = [...pending.items, ...results];
         } else {
             turn.signal.throwIfAborted();
-            // A new utterance supersedes a tool round left incomplete by barge-in.
+            if (pendingTurn?.completedResults) {
+                history.push(...pendingTurn.items, ...pendingTurn.completedResults);
+            }
             pendingTurn = null;
+            next = projectTurnInput(protocol, turn);
         }
-        let next = [...(pendingTurn?.items ?? []), ...projectTurnInput(protocol, turn)];
         sending = true;
         try {
             turn.signal.throwIfAborted();

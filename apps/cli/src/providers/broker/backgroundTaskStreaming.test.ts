@@ -418,16 +418,25 @@ describe('Broker streaming generation', () => {
         { fixture, stop: 'before dispatch' },
         { fixture, stop: 'after result' },
         { fixture, stop: 'during the second continuation' },
-    ] as const))('keeps only completed tool pairs after Stop $stop ($fixture.protocol)', async ({ fixture, stop }) => {
+        { fixture, stop: 'after a failed POST' },
+        { fixture, stop: 'after retrying a failed POST' },
+        { fixture, stop: 'after a failed repair POST' },
+    ] as const))('keeps only completed tool pairs $stop ($fixture.protocol)', async ({ fixture, stop }) => {
         const bodies: Array<{ input?: unknown[]; messages?: unknown[] }> = [];
         const stopped = new AbortController();
         const secondRound = stop === 'during the second continuation';
+        const failedPost = stop === 'after a failed POST' || stop === 'after retrying a failed POST' || stop === 'after a failed repair POST';
         const secondCall = fixture.toolCall.map(frame => frame === '[DONE]' ? frame :
             JSON.parse(JSON.stringify(frame).replaceAll('call_1', 'call_2').replaceAll('item_1', 'item_2')));
         await withUpstream(async (req, res) => {
             const bytes: Buffer[] = [];
             for await (const chunk of req) bytes.push(chunk);
             bodies.push(JSON.parse(Buffer.concat(bytes).toString()));
+            if (failedPost && bodies.length === 2) {
+                res.writeHead(503);
+                res.end();
+                return;
+            }
             res.writeHead(200, { 'content-type': 'text/event-stream' });
             if (bodies.length === 1) res.end([...fixture.text, ...fixture.toolCall].map(sse).join(''));
             else if (secondRound && bodies.length === 2) res.end([...fixture.text, ...secondCall].map(sse).join(''));
@@ -449,6 +458,17 @@ describe('Broker streaming generation', () => {
                     signal: stopped.signal,
                     onTextDelta: () => stopped.abort(),
                 })).rejects.toMatchObject({ name: 'AbortError' });
+            } else if (failedPost) {
+                const continuation = {
+                    toolResults: [stop === 'after a failed repair POST' ? { ...result, output: '{"ok":false,"error":"invalid_parameters"}' } : result],
+                    followUpInstruction,
+                    signal,
+                    ...(stop === 'after a failed repair POST' ? { repair: true as const } : {}),
+                };
+                await expect(send(continuation)).rejects.toMatchObject({ code: 'provider_endpoint_unavailable' });
+                if (stop === 'after retrying a failed POST') {
+                    await expect(send(continuation)).resolves.toEqual({ text: 'Done.', toolCalls: [] });
+                }
             } else {
                 stopped.abort();
                 const continuation = stop === 'before dispatch'
@@ -458,11 +478,11 @@ describe('Broker streaming generation', () => {
             }
             await expect(send({ text: 'Did you do it?', signal })).resolves.toMatchObject({ text: 'Done.', toolCalls: [] });
         });
-        expect(bodies).toHaveLength(secondRound ? 4 : 2);
+        expect(bodies).toHaveLength(secondRound || stop === 'after retrying a failed POST' ? 4 : failedPost ? 3 : 2);
         const followUp = bodies.at(-1)!;
         const messages = followUp.input ?? followUp.messages;
         expect(messages?.at(-1)).toEqual({ role: 'user', content: 'Did you do it?' });
-        if (stop === 'before dispatch') {
+        if (stop === 'before dispatch' || stop === 'after a failed repair POST') {
             expect(messages).toHaveLength(1);
         } else {
             expect(followUp).toMatchObject(fixture.toolResult);
