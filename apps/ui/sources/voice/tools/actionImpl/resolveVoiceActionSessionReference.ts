@@ -3,7 +3,8 @@ import type { ActionSessionReferenceResolution } from '@happier-dev/protocol/act
 import { storage } from '@/sync/domains/state/storage';
 
 import { acquireAdmittedSessionReferenceCorpusOptions } from './admittedSessionReferenceCorpus';
-import { resolveVoiceSessionReference } from './sessionReference';
+import { normalizeVoiceSessionLookupTitle, resolveVoiceSessionReference } from './sessionReference';
+import { readVoiceSessionTitlePage } from './sessionList';
 import type { VoiceSessionCorpusOptions } from './voiceSessionRows';
 
 function normalizeId(value: unknown): string {
@@ -75,5 +76,11 @@ export async function resolveVoiceActionSessionReferenceFromAdmittedCorpus(
     if (exact.kind !== 'incomplete') return exact;
   }
   const options = await acquireAdmittedSessionReferenceCorpusOptions(state, { serverId, signal: input.signal });
-  return await resolveVoiceActionSessionReference(input, options ? { state: storage.getState(), options } : null);
+  const refreshedState = storage.getState();
+  const resolution = await resolveVoiceActionSessionReference(input, options ? { state: refreshedState, options } : null);
+  if (resolution.kind !== 'none' || options?.coverage !== 'complete' || !normalizeVoiceSessionLookupTitle(input.sessionTitle)) {
+    return resolution;
+  }
+  const sessions = readVoiceSessionTitlePage(storage.getState(), options);
+  return sessions.length > 0 ? { ...resolution, sessions } : resolution;
 }

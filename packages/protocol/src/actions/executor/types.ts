@@ -445,7 +445,7 @@ export type ActionSessionReferenceResolution =
   | Readonly<{ kind: 'unique'; address: ActionSessionAddress }>
   | Readonly<{ kind: 'ambiguous'; candidates: readonly ActionSessionReferenceCandidate[] }>
   | Readonly<{ kind: 'mismatch' }>
-  | Readonly<{ kind: 'none' }>
+  | Readonly<{ kind: 'none'; sessions?: ReadonlyArray<Readonly<{ title: string }>> }>
   | Readonly<{ kind: 'incomplete' }>;
 
 export type ActionPrepareResult =

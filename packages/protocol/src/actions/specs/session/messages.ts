@@ -28,7 +28,7 @@ import { SESSION_SEND_CLI_PROJECTION } from './sendCli.js';
 import { asProtocolZod } from '../../../plugins/actions/internalProtocolZodAdapter.js';
 import { SessionUserMessageSendMetaSchema } from '../../../sessions/userMessageRpc.js';
 import { SessionMessageModelSelectionV1Schema } from '../../../providers/selection/v1.js';
-import { VOICE_SEND_HEARD_SESSION_NAME_GUIDANCE } from '../../actionInputVoiceGuidance.js';
+import { VOICE_SEND_HEARD_SESSION_NAME_GUIDANCE, VOICE_SEND_RETURN_REPLY_GUIDANCE } from '../../actionInputVoiceGuidance.js';
 
 
 export function validateAgentIdAndBackendTargetKeySelection(
@@ -216,7 +216,7 @@ const VOICE_HELD_ITEM_DESCRIPTION = 'Attach the marked picture {"kind":"picture"
 const composerSendFields = { structuredInput: true, messageMeta: true, forgeEvidence: true, homePictureUploadIds: true } as const;
 const sessionSendMessageVoiceInputFieldsSchema = lazyZodSchema(() => z.extend(z.omit(SessionSendUserTextInputFieldsSchema, { ...pluginOnlySendFields, ...composerSendFields }), {
   reply: SessionSendUserTextInputFieldsSchema.shape.reply.check(z.describe(
-    'Use return to send the answer back later to the Session the person is in. This single call asks and sets up the return for approval. Use wait to report the answer in this Voice conversation. Use none to send without an answer. From Home, offer wait.',
+    `${VOICE_SEND_RETURN_REPLY_GUIDANCE} Return sends the answer back to the Session the person is in, with approval. Use none to send without an answer. From Home, offer wait.`,
   )),
   heldItem: z.optional(VoiceHeldItemV1Schema).check(z.describe(VOICE_HELD_ITEM_DESCRIPTION)),
   sessionTitle: z.nullable(z.string().check(z.trim(), z.minLength(1))).check(z.describe(

@@ -822,6 +822,37 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
       result: { ok: true, status: 'rejected', code: 'session_input_target_unavailable' } });
   });
 
+  it.each([false, true])('speaks the named recipient question once (same-turn retry: %s)', async (retries) => {
+    await prepareSession();
+    const question = 'Did you mean Willow Plan?';
+    const modelAnswer = `I couldn't find that Session. ${question}`;
+    queueSend('misheard-recipient', 'Check the crimson envelope.', { sessionTitle: 'willow blend', reply: 'none' });
+    if (retries) {
+      queueSend('guessed-recipient', 'Check the crimson envelope.', { reply: 'none' });
+    }
+    turns.push(streamId => [
+      { t: 'voice_output', output: { v: 1, kind: 'speech_segment', turnId: streamId, seq: 0,
+        segmentId: 'recipient-question', text: modelAnswer } },
+      finalEvent(streamId, 1, modelAnswer),
+    ]);
+
+    const spoken: string[] = [];
+    const result = await run('Tell Willow Blend to check the crimson envelope.', {
+      onOutputEvent: ({ effects }) => {
+        for (const effect of effects) if (effect.kind === 'speak') spoken.push(effect.text);
+      },
+      onAssistantTurn: ({ assistantText }) => { spoken.push(assistantText); },
+    });
+    expect(result.toolResultBatches[0]?.[0]?.result).toMatchObject({ ok: false, errorCode: 'session_not_found' });
+    if (retries) {
+      expect(result.toolResultBatches[1]?.[0]?.result)
+        .toMatchObject({ ok: false, errorCode: 'voice_tool_requires_user_input' });
+    }
+    expect(localVoicePendingEnqueue).not.toHaveBeenCalled();
+    expect(spoken).toEqual([question]);
+    expect(result.assistantTurns).toEqual([question]);
+  });
+
   it('speaks only the outcome-informed follow-up when the Home refuses a send', async () => {
     await prepareSession();
     localVoicePendingEnqueue.mockResolvedValueOnce(Response.json({

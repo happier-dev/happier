@@ -92,8 +92,13 @@ export function projectSessionReferenceFailure(
         ? 'This message was not sent. The Session list could not be read in full. Ask which Home to look in, or try again later.'
         : sessionReferenceNextStep.incomplete } };
   }
+  const sessions = resolution.sessions;
+  const noMatch = options?.voiceSend ? voiceSendAskWhichSession : sessionReferenceNextStep.none;
+  const nextStep = sessions?.length
+    ? `${options?.voiceSend ? 'This message was not sent.' : 'Nothing was done.'} If one listed title sounds like the name they said, ask if they meant that exact Session and wait. If they say yes, retry the original Action with that exact sessionTitle and the same remaining arguments. If no title is likely, ask which Session they mean.`
+    : noMatch;
   return { ok: false, errorCode: 'session_not_found', error: 'session_not_found',
-    details: { nextStep: options?.voiceSend ? voiceSendAskWhichSession : sessionReferenceNextStep.none } };
+    details: { nextStep, ...(sessions?.length ? { sessions } : {}) } };
 }
 
 export function resolveServerIdForSession(deps: ActionExecutorDeps, ctx: ActionExecutorContext, sessionId: string): string | null {

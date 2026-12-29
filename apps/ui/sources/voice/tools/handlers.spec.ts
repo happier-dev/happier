@@ -978,9 +978,12 @@ describe('voice tool handlers', () => {
         sessionTitle: 'Other summry', serverId: homeB, message: 'Please run the checks.',
       });
       const miss = String(harness.sent.find(event => event.tool_call_id === 'cross-home-miss')?.result);
-      expect(miss).toContain('session_not_found');
-      expect(miss).toContain('Ask which Session');
-      expect(miss).not.toContain('Other summary');
+      expect(JSON.parse(miss.slice(miss.indexOf('{')))).toMatchObject({
+        ok: false,
+        errorCode: 'session_not_found',
+        details: { sessions: [{ title: 'Other summary' }] },
+      });
+      expect(miss).not.toContain('S1 summary');
       harness.beginPersonTurn();
       await harness.deliverTool('cross-home-return', 'sendSessionMessage', {
         sessionTitle: 'Other summary', serverId: homeB, message: 'Please run the checks.', reply: 'return',
@@ -4212,6 +4215,53 @@ describe('voice tool handlers', () => {
     expect(sent).toMatchObject({ ok: true });
     expectVoicePendingInput('s2', 'MAPLE');
     expect(pendingEnqueue.mock.calls.every(([request]) => request.sessionId === 's2')).toBe(true);
+  });
+
+  it.each([true, false])('uses the Voice list titles to clarify an unknown recipient (sharing: %s)', async (shareSessionSummary) => {
+    const { createVoiceSpokenDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+    const { listSessionsForVoiceTool } = await import('./actionImpl/sessionList');
+    const { projectVoiceToolResultsForDelivery } = await import('@/voice/context/buildVoiceToolResultsFollowUp');
+    const voice = storage.getState().settings.voice;
+    account.replaceVoice({ ...voice, privacy: { ...voice.privacy, shareSessionSummary } });
+    retainVoiceSessionReferenceCorpus({ complete: true, addresses: [
+      { serverId: homeA, sessionId: 's2' }, { serverId: homeA, sessionId: 's1' },
+    ] });
+    const ledger = createVoiceSpokenDecisionLedger();
+    const tools = createVoiceToolHandlers({ currentSessionAddress: { serverId: homeA, sessionId: 's1' },
+      decisionLedger: ledger, resolveSessionId: explicit => explicit ?? 's1' });
+    const personTurnSeq = ledger.beginPersonTurn();
+    const input = { sessionTitle: 'Ess Two', message: 'Check the envelope.', reply: 'none' };
+    const refusal = JSON.parse(await tools.sendSessionMessage(input, { personTurnSeq, turnOrigin: 'person', effectId: 'unknown-recipient' }));
+    expect(refusal).toMatchObject({ ok: false, errorCode: 'session_not_found' });
+    const listed = await listSessionsForVoiceTool({});
+    if (!listed.ok || !('sessions' in listed)) throw new Error('Expected the Voice summary page');
+    const titles = listed.sessions.flatMap(row =>
+      'title' in row && typeof row.title === 'string' && row.title ? [{ title: row.title }] : []);
+    if (shareSessionSummary) {
+      expect(titles).toEqual(expect.arrayContaining([{ title: 'S1 summary' }, { title: 'S2 summary' }]));
+      expect(refusal.details.sessions).toEqual(titles);
+    } else {
+      expect(titles).toEqual([]);
+      expect(refusal.details).not.toHaveProperty('sessions');
+    }
+    const toolResults = [{ t: 'sendSessionMessage', args: input, result: refusal }];
+    const privacy = { shareSessionSummary, shareFilePaths: false, sharePermissionRequests: false };
+    if (shareSessionSummary) {
+      expect(projectVoiceToolResultsForDelivery(toolResults, privacy)[0]?.result)
+        .toMatchObject({ details: { sessions: titles } });
+    }
+    const [privateResult] = projectVoiceToolResultsForDelivery(toolResults, { ...privacy, shareSessionSummary: false });
+    expect(JSON.stringify(privateResult.result)).not.toContain('S2 summary');
+
+    const confirmedTitle = { ...input, sessionTitle: 'S2 summary' };
+    expect(JSON.parse(await tools.sendSessionMessage(confirmedTitle, { personTurnSeq, turnOrigin: 'person', effectId: 'too-early' })))
+      .toMatchObject({ ok: false, errorCode: 'voice_tool_requires_user_input' });
+    expect(pendingEnqueue).not.toHaveBeenCalled();
+    expect(JSON.parse(await tools.sendSessionMessage(confirmedTitle, {
+      personTurnSeq: ledger.beginPersonTurn(), turnOrigin: 'person', effectId: 'confirmed-recipient',
+    }))).toMatchObject({ ok: true, status: 'accepted' });
+    expectVoicePendingInput('s2', input.message);
+    expect(pendingEnqueue.mock.calls.map(([delivery]) => delivery.sessionId)).toEqual(['s2']);
   });
 
   it.each([

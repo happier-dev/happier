@@ -1,6 +1,7 @@
 import { VOICE_END_ACTION_ID_V1, VOICE_WATCH_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isBrowserVoiceActionIdV1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { segmentSentencesForSynthesis } from '@happier-dev/protocol/voice/speechText';
 import { decodeVoiceToolInput, resolveVoiceExecutionSpec, VOICE_ACTION_EXECUTE_TOOL_NAME } from '@/voice/tools/voiceActionExecution';
 import { isVoiceSendRecipientQuestion, readActionReadoutDisposition, readSpokenActionOutcomeOwner } from '@/voice/context/spokenActionOutcome';
 import { resolveVoiceToolResultHumanSummary } from '@/voice/context/resolveVoiceToolResultHumanSummary';
@@ -342,6 +343,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
   let totalActions = 0;
   let nextPrompt = params.userText;
   let endingReadout: string | null = null;
+  let recipientReadout: string | null = null;
   let ownerPresentsOutcome = false;
 
   try {
@@ -420,16 +422,23 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
 
       const actions = Array.isArray(response.actions) ? response.actions : [];
       totalActions += actions.length;
-      if (actions.length === 0 && !nativeSendAskedRecipient) {
-        // Action-bearing text precedes execution and cannot confirm an outcome.
-        // Only the follow-up informed by the real result is a spoken answer.
-        const assistantText = endingReadout ?? (ownerPresentsOutcome ? '' : String(response.assistantText ?? '').trim());
+      const finishTurn = async () => {
+        const modelText = String(response.assistantText ?? '').trim();
+        if (recipientReadout !== null) {
+          // A recipient refusal delegates one question, not a send or approval report.
+          const lastSentence = segmentSentencesForSynthesis(modelText).at(-1) ?? '';
+          const question = /[?？؟]$/.test(lastSentence) ? lastSentence : recipientReadout;
+          const leadingReadout = endingReadout?.replace(/[.!?。！？]?$/, '. ');
+          endingReadout = (leadingReadout ?? '') + question;
+        }
         if (!ownerPresentsOutcome || endingReadout !== null) {
+          const assistantText = endingReadout ?? modelText;
           assistantTurns.push(assistantText);
           await params.onAssistantTurn?.({ assistantText, actions, turnIndex });
         }
-        return { disposition: 'completed', assistantTurns, toolResultBatches, totalActions };
-      }
+        return { disposition: 'completed' as const, assistantTurns, toolResultBatches, totalActions };
+      };
+      if (actions.length === 0 && !nativeSendAskedRecipient) return await finishTurn();
 
       // Tool-result rounds continue the initiating turn, including its approval authority.
       const actionRun = actions.length > 0 ? await runActionsOnce(actions, effectiveTurnOrigin) : null;
@@ -437,6 +446,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
       const summaryPrefs = resolveVoiceToolResultPrivacyPrefs();
       const summarizeOutcome = (entry: LocalVoiceAgentToolResultEntry) => ({
         result: entry.result,
+        sendsMessage: resolveVoiceExecutionSpec(entry.t, entry.args)?.id === SESSION_MESSAGE_SEND_ACTION_ID_V1,
         outcome: resolveVoiceToolResultHumanSummary({
           toolName: entry.t, toolInput: entry.args, toolResult: entry.result,
           shareFilePaths: summaryPrefs.shareFilePaths, shareSessionSummary: summaryPrefs.shareSessionSummary,
@@ -445,15 +455,24 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
       });
       const outcomes = projectVoiceToolResultsForFollowUp(toolResults, summaryPrefs).map(summarizeOutcome);
       const nativeOutcomes = nativeSendAskedRecipient ? nativeSendResults.map(summarizeOutcome) : [];
-      const spokenOutcomes = [...nativeOutcomes, ...outcomes].flatMap(({ result, outcome }) => typeof outcome === 'string'
-        ? [{ text: outcome, disposition: readActionReadoutDisposition(result) }] : []);
+      const spokenOutcomes = [...nativeOutcomes, ...outcomes].flatMap(({ result, outcome, sendsMessage }) => {
+        if (typeof outcome !== 'string') return [];
+        if (sendsMessage && isVoiceSendRecipientQuestion(result)) {
+          recipientReadout ??= outcome;
+          return [];
+        }
+        if (sendsMessage && recipientReadout !== null
+          && readToolResultErrorCode(result) === 'voice_tool_requires_user_input') return [];
+        return [{ text: outcome, disposition: readActionReadoutDisposition(result) }];
+      });
       const delegatedReplyPositions = outcomes.flatMap(({ outcome }, index) =>
         outcome && typeof outcome !== 'string' && outcome.kind === 'delegated_reply' ? [index + 1] : []);
       if (actionRun) {
         toolResultBatches.push(toolResults);
         await params.onToolResults?.({ toolResults, turnIndex });
 
-        const delegatedEntireReply = endingReadout === null && spokenOutcomes.length === 0 && outcomes.length > 0
+        const delegatedEntireReply = endingReadout === null && recipientReadout === null
+          && spokenOutcomes.length === 0 && outcomes.length > 0
           && delegatedReplyPositions.length === outcomes.length;
         if (actionRun.interruptedAfterRetainedOutcome || delegatedEntireReply || toolResults.length === 0) {
           return { disposition: 'completed', assistantTurns, toolResultBatches, totalActions };
@@ -461,7 +480,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
       }
 
       let afterReadout = false;
-      ownerPresentsOutcome = endingReadout !== null;
+      ownerPresentsOutcome = endingReadout !== null || recipientReadout !== null;
       if (spokenOutcomes.length > 0) {
         const text = spokenOutcomes.map(({ text }, index) =>
           index < spokenOutcomes.length - 1 && !/[.!?。！？]$/.test(text) ? `${text}.` : text).join(' ');
@@ -478,14 +497,11 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
         }
       }
 
-      if (!actionRun) {
-        if (endingReadout !== null) {
-          assistantTurns.push(endingReadout);
-          await params.onAssistantTurn?.({ assistantText: endingReadout, actions, turnIndex });
-        }
-        return { disposition: 'completed', assistantTurns, toolResultBatches, totalActions };
-      }
+      if (!actionRun) return await finishTurn();
       nextPrompt = buildToolResultsFollowUpPrompt(toolResults, resolveVoiceToolResultPrivacyPrefs(), afterReadout);
+      if (recipientReadout !== null) {
+        nextPrompt += ' Ask the recipient question from the refusal in one short sentence and wait. Do not retry the send or report an approval.';
+      }
       if (delegatedReplyPositions.length > 0) {
         // The delegated reply has its own playback. Let the model answer the remaining results.
         if (afterReadout && outcomes.every(({ outcome }) => outcome !== null)) ownerPresentsOutcome = true;

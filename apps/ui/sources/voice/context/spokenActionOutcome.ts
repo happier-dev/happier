@@ -150,7 +150,10 @@ function describeUnsentMessage(errorCode: unknown): string {
 /** A recipient refusal with this recovery asks the person to identify the Session. */
 export function isVoiceSendRecipientQuestion(result: unknown): boolean {
   const refusal = parseActionExecuteFailure(result);
-  return record(refusal?.details)?.nextStep === voiceSendAskWhichSession;
+  const envelope = record(result);
+  const code = envelope?.ok === false ? envelope.errorCode : undefined;
+  return code === 'session_not_found' || code === 'session_id_ambiguous'
+    || record(refusal?.details)?.nextStep === voiceSendAskWhichSession;
 }
 
 /** Present the saved value/decision disposition; an accepted or pending call is not completion. */

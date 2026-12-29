@@ -1,4 +1,4 @@
-import { VOICE_SEND_HEARD_SESSION_NAME_GUIDANCE, VOICE_SPAWN_NAMED_MODEL_GUIDANCE } from '@happier-dev/protocol/actions/actionInputVoiceGuidance';
+import { VOICE_SEND_HEARD_SESSION_NAME_GUIDANCE, VOICE_SEND_RETURN_REPLY_GUIDANCE, VOICE_SPAWN_NAMED_MODEL_GUIDANCE } from '@happier-dev/protocol/actions/actionInputVoiceGuidance';
 import {
   getVoiceActionFunctionName,
   listVoiceActionBlockSpecs,
@@ -414,7 +414,8 @@ export function buildLocalVoiceAgentSystemPrompt(params?: Readonly<{
             '- Report the settled result in this turn after the function returns. approval_request_created is pending approval, not execution or success. Follow its voiceApprovalGuidance before inviting a decision. Do not wait for a separate Voice tool-results message or repeat a successful Action to obtain its result.',
             ...(actionSpecs.some(spec => spec.bindings?.voiceClientToolName === 'sendSessionMessage'
               && !params?.disabledActionIds?.includes(spec.id)) ? [
-              '- For sendSessionMessage, put the words to deliver in the string field message. For example, “Ask Monday checklist which tests failed” uses {"sessionTitle":"Monday checklist","message":"Which tests failed?","reply":"wait"} as its arguments. The App resolves sessionTitle. For “Tell it to run the tests”, use {"sessionTitle":null,"message":"Run the tests."}.',
+              `- For sendSessionMessage, put the words to deliver in the string field message. ${VOICE_SEND_RETURN_REPLY_GUIDANCE}`,
+              '- For example, “Ask Monday checklist which tests failed” uses {"sessionTitle":"Monday checklist","message":"Which tests failed?","reply":"wait"} as its arguments. The App resolves sessionTitle. For “Tell it to run the tests”, use {"sessionTitle":null,"message":"Run the tests."}.',
             ] : []),
             ...(directActionToolNames.length ? [
               '- These Actions run through the Happier Voice host. Use the Voice tools for Session creation, Session messages, app settings, and request discovery or decisions; native coding tools retain their own authority and do not gain Voice delegation.',
