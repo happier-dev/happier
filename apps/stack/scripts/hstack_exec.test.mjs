@@ -670,11 +670,57 @@ test('of several workers that fit, the one with the most room for runs is taken,
 test('a large run starts on a worker with 20 GB of free memory, 4 more than it may use', { skip }, t => {
   const { base, run } = checkout(t);
   writeFileSync(join(base, 'worker-bin/awk'), `#!/bin/sh
-case "$*" in *MemAvailable*/proc/meminfo) echo >>${base}/reads; [ "$(wc -l <${base}/reads)" -gt 1 ] && echo 64 || echo 20 ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
+case "$*" in *MemAvailable*/proc/meminfo) echo >>${base}/reads; [ "$(wc -l <${base}/reads)" -gt 1 ] && echo 64 || echo 20 ;; *MemTotal*/proc/meminfo) echo 64 ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
 `, { mode: 0o755 });
   const { stdout, stderr } = run('--worker', '--', 'echo', 'ran');
   assert.equal(stdout, 'ran\n', stderr);
   assert.doesNotMatch(stderr, /waiting/);
+});
+
+test('a worker keeps 10 GB free beyond what a run needs, and takes none while its load is far above its cores', { skip, timeout: 60_000 }, async t => {
+  const { base, repo, env, launcher } = checkout(t);
+  const has = (free, cores) => {
+    writeFileSync(join(base, 'worker-bin/awk'), `#!/bin/sh
+case "$*" in *MemAvailable*/proc/meminfo) echo ${free} ;; *MemTotal*/proc/meminfo) echo 250 ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
+`, { mode: 0o755 });
+    writeFileSync(join(base, 'worker-bin/nproc'), `#!/bin/sh\necho ${cores}\n`, { mode: 0o755 });
+  };
+  has(21, 1000);
+  const child = spawn(launcher, ['--worker', '--', 'echo', 'ran', 'a.test.mjs'], { cwd: repo, env });
+  t.after(() => child.kill());
+  let said = '';
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { said += data; });
+  const says = async text => { while (!said.includes(text)) { assert.doesNotMatch(said, /^ran/mu); await sleep(50, null, { signal: t.signal }); } };
+  await says('w: 11 GB of memory free beyond the 10 that stay free, needs 12');
+  has(22, 0);
+  await says('takes runs below 0');
+  has(22, 1000);
+  assert.deepEqual(await once(child, 'close'), [0, null], said);
+});
+
+test('two runs that start at the same moment do not count the same free memory twice', { skip, timeout: 60_000 }, async t => {
+  const { base, repo, env, launcher, worker } = checkout(t);
+  writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 3, smallPlaces: 3 }] }));
+  const places = join(worker, '.happier-stack/run/places');
+  mkdirSync(places, { recursive: true });
+  // Another run takes its place after this one has read the free memory: 13 GB are enough for one of them. The disk is what a
+  // run looks at next.
+  const df = execFileSync('sh', ['-c', 'command -v df'], { encoding: 'utf8' }).trim();
+  writeFileSync(join(base, 'worker-bin/df'), `#!/bin/sh
+[ ! -e ${base}/read ] || [ -e ${base}/other ] || { touch ${base}/other ${places}/small-3.start; flock -F ${places}/small-3 sleep 20 >/dev/null 2>&1 & sleep 0.3; }
+exec ${df} "$@"
+`, { mode: 0o755 });
+  const free = gb => writeFileSync(join(base, 'worker-bin/awk'), `#!/bin/sh
+case "$*" in *MemAvailable*/proc/meminfo) echo ${gb}; touch ${base}/read ;; *MemTotal*/proc/meminfo) echo 64 ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
+`, { mode: 0o755 });
+  free(13);
+  const child = spawn(launcher, ['--target=w', '--', 'echo', 'ran', 'a.test.mjs'], { cwd: repo, env });
+  t.after(() => child.kill());
+  let said = '';
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { said += data; });
+  while (!said.includes('too little memory')) { assert.doesNotMatch(said, /^ran/mu); await sleep(50, null, { signal: t.signal }); }
+  free(16);
+  assert.deepEqual(await once(child, 'close'), [0, null], said);
 });
 
 test('a run waits while the slice of all runs is full, also when the host has memory left', { skip, timeout: 60_000 }, async t => {
@@ -688,7 +734,7 @@ test('a run waits while the slice of all runs is full, also when the host has me
   };
   // The host has 64 GB of free memory.
   for (const bin of ['bin', 'worker-bin']) writeFileSync(join(base, bin, 'awk'), `#!/bin/bash
-case "$*" in *MemAvailable*/proc/meminfo) echo 64 ;; *) exec ${awk} "\${@/#*happier-jobs.slice/${base}/slice}" ;; esac
+case "$*" in *MemAvailable*/proc/meminfo|*MemTotal*/proc/meminfo) echo 64 ;; *) exec ${awk} "\${@/#*happier-jobs.slice/${base}/slice}" ;; esac
 `, { mode: 0o755 });
   for (const [name, value] of [['directTests', 'true'], ['directTestFreeMemory', '0']]) {
     execFileSync('git', ['config', `happier.${name}`, value], { cwd: repo });
@@ -1163,7 +1209,7 @@ test('a worker keeps memory free for the runs that have just started there', { s
   const { base, start, run, worker } = checkout(t);
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 3, smallPlaces: 3 }] }));
   const free = gb => writeFileSync(join(base, 'worker-bin/awk'), `#!/bin/sh
-case "$*" in *MemAvailable*/proc/meminfo) echo ${gb} ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
+case "$*" in *MemAvailable*/proc/meminfo) echo ${gb} ;; *MemTotal*/proc/meminfo) echo 64 ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
 `, { mode: 0o755 });
   free(25);
   const first = start('--worker', '--', 'sh', '-c', 'echo runs; sleep 6; echo ended');
