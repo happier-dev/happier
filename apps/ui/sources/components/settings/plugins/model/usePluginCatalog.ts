@@ -106,7 +106,7 @@ export function usePluginCatalogWithSources(params: PluginCatalogParams, sources
         && selected.item.summary.sourceId === listing.sourceId && selected.item.summary.itemId === itemId
         && (!version || selected.item.summary.version === version) && (!pluginId || ('listing' in selected.item.payload ? selected.item.payload.listing.pluginId : selected.item.summary.itemId) === pluginId)
         ? selected.item : null;
-    const unresolvedListing = !!listing && !sources.loading && itemId === undefined;
+    const unresolvedListing = !!listing && !sources.loading && (!source || itemId === undefined);
     const selectedSummary = React.useMemo(() => selectedItem && source && !('packageContent' in source) && selectedItem.payload.kind === 'plugin'
         ? 'listing' in selectedItem.payload && !selectedItem.summary.pluginListing ? registryPluginSummaryV1(source, selectedItem.payload.listing) : selectedItem.summary
         : null, [selectedItem, source]);

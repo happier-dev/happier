@@ -787,3 +787,31 @@ it('previews a Git link before Review and installs only from Review (Add from Gi
     expect(review).toHaveBeenCalledExactlyOnceWith(expect.any(Function));
     await screen.unmount();
 });
+
+it('sends a withdrawn listing back to Browse', async () => {
+    const { sourceId } = await setupCatalog('browse-detail-withdrawn-source');
+    discoveryRoute.pathname = '/plugins';
+    const restoreWindow = vi.spyOn((await import('react-native')).Dimensions, 'get')
+        .mockReturnValue({ width: 1440, height: 900, scale: 2, fontScale: 1 });
+    onTestFinished(() => {
+        discoveryRoute.pathname = '/';
+        discoveryRoute.reset?.();
+        restoreWindow.mockRestore();
+    });
+    const row = `settings.plugins.marketplace.entry.${sourceId}.sample.plugin`;
+    const screen = await renderSettingsView(<AppPaneProvider><PluginSettingsHomeScreen /></AppPaneProvider>);
+    const { useRegistrySourceMutations } = await import('@/registries/useRegistrySourceMutations');
+    const mutation = await renderHook(() => useRegistrySourceMutations());
+    await screen.pressByTestIdAsync('settings.plugins.management.view:discover');
+    await waitForHomeGovernance(() => expect(screen.findByTestId(row)).not.toBeNull());
+    await screen.pressByTestIdAsync(row);
+    await waitForHomeGovernance(() => expect(screen.findAll(node => node.props.testID === 'settings.plugins.listing.header'
+        && node.props.title === 'Sample Plugin').length).toBeGreaterThan(0));
+    await waitForHomeGovernance(() => expect(mutation.getCurrent().ready).toBe(true));
+    await act(async () => { await mutation.getCurrent().update({ sourceId, enabled: false }); });
+    const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+    const missing = () => screen.findAll(node => node.type === SurfaceStateCard
+        && node.props.testID === 'settings.plugins.listing.missing')[0];
+    await waitForHomeGovernance(() => expect(missing()).not.toBeNull());
+    expect(missing()?.props.action?.label).toBe('settingsPlugins.catalog.browse');
+});
