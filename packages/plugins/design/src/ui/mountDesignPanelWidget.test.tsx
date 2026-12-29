@@ -788,10 +788,12 @@ describe('mounted Design panel result', () => {
             run: { ...run(true), state: 'cancelled' },
         }), launchInput, undefined, undefined, { readInvocations });
         expect(panel.element.querySelector('[role=alert]')?.textContent).toContain('Cannot read the finished rounds');
-        expect.soft(panel.element.textContent).toContain('You stopped Keep improving during round 1');
+        expect.soft(panel.element.textContent).toContain('Keep improving stopped');
+        expect.soft(panel.element.textContent).not.toContain('during round');
         expect(panel.button('Load again')).toBeDefined();
         await act(async () => panel.button('Load again').click());
-        expect(panel.element.textContent).toContain('You stopped Keep improving during round 1');
+        expect(panel.element.textContent).toContain('Keep improving stopped');
+        expect(panel.element.textContent).not.toContain('during round');
         expect(panel.button('Load again')).toBeUndefined();
         expect(readInvocations).toHaveBeenCalledTimes(2);
     });

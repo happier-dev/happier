@@ -108,6 +108,7 @@ export function DesignImproveSheetHost({ setup, models, onClose }: Readonly<{
 export type DesignImprovementView = Readonly<{
     improve: ImproveInput;
     bestRevision: ArtifactRevisionV1;
+    lastStartedRound: number;
     rounds: readonly DesignImprovementRound[];
     /**
      * A saved round's notes: the Design comments the run published on that revision, read like Details reads them, so a
@@ -136,7 +137,8 @@ export function designImprovementVariant(view: DesignImprovementView, round: Des
     const base = { id: String(round.round), index: round.round + 1, title: roundTitle(round.round), frameId: view.improve.frameId };
     // A saved round's notes are its published comments; a rejected round published nothing, so its notes are the review's own.
     const published = round.status === 'saved' ? view.published.get(designImprovedRevisionKey(view.improve, round.revision)) ?? [] : [];
-    const retainedNotes = round.status === 'saved' && round.publicationFailure ? round.review?.notes.slice(round.publicationFailure.firstNote)
+    const retainedNotes = round.status === 'saved' && (round.publicationFailure || view.ended === 'cancelled')
+        ? round.review?.notes.slice(round.publicationFailure?.firstNote ?? round.publishedNoteCount ?? 0)
         : round.status === 'rejected' ? round.review.notes : undefined;
     const notes = [...published, ...(retainedNotes?.map((note, at) => ({ id: `retained-${at}`, ...note })) ?? [])];
     const review = 'review' in round && round.review ? {
@@ -177,15 +179,18 @@ export function designImprovementRounds(view: DesignImprovementView, name: strin
     const started = { text: say('plugins.design.ui.youStartedKeepImproving', 'You started Keep improving'), detail: `${name} · ${engines.judge ? say('plugins.design.ui.reviewedBy', '{plan}, reviewed by {judge}', { plan: upTo, judge: engines.judge }) : upTo}` };
     // A failed round ends the loop, also while its Run still waits for attention and has no terminal state.
     if (!view.ended && !reason && !(failed && !running)) {
-        const round = Math.min(running?.round ?? drawn + 1, max);
-        return { name, started, ...(onStop ? { running: {
+        const round = view.lastStartedRound;
+        return { name, started, onStop, ...(onStop && round > 0 ? { running: {
             text: engines.improve ? say('plugins.design.ui.roundOfImprovingWith', 'Round {round} of {max} · Improving with {engine}…', { round, max, engine: engines.improve })
                 : say('plugins.design.ui.roundOfImproving', 'Round {round} of {max} · Improving…', { round, max }), onStop,
         } } : {}) };
     }
     // Putting a Run away after a round failed doesn't make the failure the person's.
     const ended: DesignPanelRounds['ended'] = view.ended === 'cancelled' && !failed && !reason
-        ? { tone: 'stopped', text: say('plugins.design.ui.youStoppedKeepImprovingDuring', 'You stopped Keep improving during round {value}', { value: Math.min(drawn + 1, max) }), detail: say('plugins.design.ui.isKept', '{kept} is kept', { kept }) }
+        ? { tone: 'stopped', text: view.lastStartedRound
+            ? say('plugins.design.ui.youStoppedKeepImprovingDuring', 'You stopped Keep improving during round {value}', { value: view.lastStartedRound })
+            : say('plugins.design.ui.keepImprovingStopped', 'Keep improving stopped'),
+            detail: say('plugins.design.ui.isKept', '{kept} is kept', { kept }) }
         : failed ? { tone: 'failed', text: say('plugins.design.ui.keepImprovingStopped', 'Keep improving stopped'), detail: failed.reviewFailed
             ? engines.judge ? say('plugins.design.ui.roundCouldntBeReviewedBy', 'round {round} couldn’t be reviewed by {judge}', { round: failed.round, judge: engines.judge })
                 : say('plugins.design.ui.roundCouldntBeReviewed', 'round {round} couldn’t be reviewed', { round: failed.round }) : say('plugins.design.ui.roundCouldntBeDrawn', 'round {round} couldn’t be drawn', { round: failed.round }) }

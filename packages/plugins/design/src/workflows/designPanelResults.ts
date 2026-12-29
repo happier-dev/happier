@@ -118,7 +118,7 @@ type NotePublicationFailure = Readonly<{ reason: ImprovementFailure; firstNote: 
 type ImprovementRound = Readonly<{ round: number }> & (
     | Readonly<{ status: 'running'; startedAt: string }>
     | Readonly<{ status: 'failed'; reason: { code: string; message?: string }; reviewFailed?: true }>
-    | Readonly<{ status: 'saved'; revision: z.infer<typeof ArtifactRevisionV1Schema>; review?: z.infer<typeof designPanelImproveReviewProjection>; publicationFailure?: NotePublicationFailure }>
+    | Readonly<{ status: 'saved'; revision: z.infer<typeof ArtifactRevisionV1Schema>; review?: z.infer<typeof designPanelImproveReviewProjection>; publicationFailure?: NotePublicationFailure; publishedNoteCount?: number }>
     | Readonly<{ status: 'rejected'; baseRevision: z.infer<typeof ArtifactRevisionV1Schema>; draft: z.infer<typeof DesignWorkV1Schema>;
         review: z.infer<typeof designPanelImproveReviewProjection> }>
 );
@@ -129,6 +129,7 @@ type ImprovementFact = Readonly<{ kind: 'runFailed'; reason: ImprovementFailure 
     | Readonly<{ kind: 'draft'; draft: z.infer<typeof DesignWorkV1Schema> }>
     /** `reviewFailed`: the round was drawn, and its Judge failed. */
     | Readonly<{ kind: 'failed'; reason: ImprovementFailure; reviewFailed?: true }>
+    | Readonly<{ kind: 'publicationCompleted'; note: number }>
     | (Readonly<{ kind: 'publicationFailed' }> & NotePublicationFailure)
     | Readonly<{ kind: 'cancelled' }>
     | Readonly<{ kind: 'evaluated'; best: z.infer<typeof designPanelImproveEvaluationProjection.shape.best>; review: z.infer<typeof designPanelImproveReviewProjection> }>
@@ -160,6 +161,9 @@ export function readDesignImprovementFact(runId: string, { index, progress }: Im
         return { round, kind: 'started', startedAt: index.createdAt };
     }
     if (index.lifecycle !== 'completed') return;
+    if (blockId === designPanelPublishJudgeNoteBlockId && publication?.kind === 'iteration') {
+        return { round, kind: 'publicationCompleted', note: publication.index };
+    }
     if (blockId === DESIGN_PANEL_PREPARE_DRAFT_ID) {
         const draft = designPanelPreparedDraft.safeParse(progress.result);
         if (draft.success) return { round, kind: 'draft', draft: draft.data.draft };
@@ -180,6 +184,8 @@ export function projectDesignImprovementFacts(revision: z.infer<typeof ArtifactR
     const cancelled = new Set<number>();
     const evaluations: Extract<ImprovementFact, { kind: 'evaluated' }>[] = [];
     const failedPublications = new Map<number, NotePublicationFailure>();
+    const publishedNoteCounts = new Map<number, number>();
+    let lastStartedRound = 0;
     let bestRevision = revision;
     let saveRevision = revision;
     let failure: ImprovementFailure | undefined;
@@ -190,6 +196,7 @@ export function projectDesignImprovementFacts(revision: z.infer<typeof ArtifactR
             continue;
         }
         const { round } = fact;
+        lastStartedRound = Math.max(lastStartedRound, round);
         switch (fact.kind) {
             case 'started':
                 if (!rounds.has(round)) rounds.set(round, { round, status: 'running', startedAt: fact.startedAt });
@@ -201,6 +208,10 @@ export function projectDesignImprovementFacts(revision: z.infer<typeof ArtifactR
                 // The loop around a failed Judge fails too. The Judge's own reason is the one to show.
                 if (!fact.reviewFailed && rounds.get(round)?.status === 'failed') break;
                 rounds.set(round, { round, status: 'failed', reason: fact.reason, ...(fact.reviewFailed ? { reviewFailed: true as const } : {}) });
+                break;
+            case 'publicationCompleted':
+                // Publication is sequential and stops on failure, so this is a confirmed prefix.
+                publishedNoteCounts.set(round, Math.max(publishedNoteCounts.get(round) ?? 0, fact.note + 1));
                 break;
             case 'publicationFailed':
                 failedPublications.set(round, fact);
@@ -219,10 +230,11 @@ export function projectDesignImprovementFacts(revision: z.infer<typeof ArtifactR
         const draft = drafts.get(round);
         const publicationFailure = failedPublications.get(round);
         if (review.better) rounds.set(round, { round, status: 'saved', revision: bestRevision, review,
+            publishedNoteCount: publishedNoteCounts.get(round) ?? 0,
             ...(publicationFailure ? { publicationFailure } : {}) });
         else if (draft) rounds.set(round, { round, status: 'rejected', baseRevision: bestRevision, draft, review });
     }
-    return { bestRevision, saveRevision, ...(failure ? { failure } : {}), rounds: [...rounds.values()].filter(row => row.status !== 'running' || !cancelled.has(row.round))
+    return { bestRevision, saveRevision, lastStartedRound, ...(failure ? { failure } : {}), rounds: [...rounds.values()].filter(row => row.status !== 'running' || !cancelled.has(row.round))
         .sort((a, b) => a.round - b.round) };
 }
 

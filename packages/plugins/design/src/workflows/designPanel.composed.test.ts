@@ -135,6 +135,7 @@ it.each([
     { judge: 'save_failed', allFailed: false },
     { judge: 'improve', allFailed: false },
     { judge: 'improve_stopped', allFailed: false },
+    { judge: 'improve_stopped_publishing', allFailed: false },
     { judge: 'improve_keeps_first', allFailed: false },
     { judge: 'improve_saves_twice', allFailed: false },
     { judge: 'improve_older_version', allFailed: false },
@@ -156,6 +157,7 @@ it.each([
     let boardRunId = runId;
     const changingWidths = judge === 'setup_widths_changed';
     const publicationStopped = judge === 'publication_stopped';
+    const stoppedPublishingImprovement = judge === 'improve_stopped_publishing';
     const originalWidths = [400, 1100];
     const changedWidths = [500, 1250];
     let projectWidths = originalWidths;
@@ -193,6 +195,22 @@ it.each([
     const store = { ...journal, async commitFact(input: Parameters<typeof journal.commitFact>[0]) {
         const saved = await journal.commitFact(input);
         if (saved.blockId === 'variant' && saved.lifecycle === 'completed') await publishInvocations?.();
+        if (stoppedPublishingImprovement && saved.blockId === designPanelPublishJudgeNoteBlockId && saved.lifecycle === 'completed') {
+            const card = await openFinishedPanel(undefined, true);
+            await act(async () => card.deliver(await readInvocations()));
+            const statusBeforeStop = card.element.textContent;
+            const stop = [...card.element.querySelectorAll('button')].find(button => button.textContent === 'Stop');
+            try {
+                expect(stop).toBeDefined();
+                await act(async () => stop?.click());
+            } catch (error) {
+                arrivalAssertion = error;
+            } finally {
+                lifetime.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+                await card.close();
+            }
+            if (!statusBeforeStop?.includes('Round 1 of 3')) arrivalAssertion = new Error('The active card did not show round 1: ' + statusBeforeStop);
+        }
         if (publicationStopped && saved.blockId === designPanelPublishJudgeNoteBlockId && saved.lifecycle === 'completed') {
             lifetime.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
         }
@@ -215,7 +233,7 @@ it.each([
     const brief = briefBoundary ? `LEAVE THE PRICE UNCHANGED. ${'Review the hierarchy. '.repeat(225)} KEEP THE TERMS.` : 'Create a clearer hero';
     const guidance = `RETAIN THE FIRST LOGO. ${'Align the call to action. '.repeat(500)} CHECK THE FOOTER.`;
     const draftOnly = judge === 'improve_draft_only';
-    const improving = signedImprovement || judge === 'improve' || judge === 'improve_stopped' || judge === 'improve_save_failed'
+    const improving = signedImprovement || judge === 'improve' || judge === 'improve_stopped' || stoppedPublishingImprovement || judge === 'improve_save_failed'
         || judge === 'improve_concurrent_edit_after_rejection' || judge === 'improve_capture_denied' || judge === 'improve_note_failed' || judge === 'improve_keeps_first' || judge === 'improve_saves_twice' || judge === 'improve_older_version'
         || judge === 'improve_replay_refused' || judge === 'improve_image_requester_refused' || structureReview || draftOnly;
     const oversizedParts = judge === 'parts_oversize';
@@ -867,13 +885,13 @@ it.each([
                 roundsAtJudgeAdmission.push(projectDesignImprovementRounds({ runId, revision: target.revision,
                     invocations: invocationDetails }));
                 const better = briefBoundary ? true : judge === 'improve_keeps_first' ? round === 1
-                    : judge === 'improve_stopped' || judge === 'improve_save_failed' || judge === 'improve_saves_twice' || round === 2;
+                    : judge === 'improve_stopped' || stoppedPublishingImprovement || judge === 'improve_save_failed' || judge === 'improve_saves_twice' || round === 2;
                 const prepared = invocationDetails.find(({ progress }) => progress.invocationPath.blockId === DESIGN_PANEL_PREPARE_DRAFT_ID
                     && progress.invocationPath.scope[0]?.kind === 'iteration' && progress.invocationPath.scope[0].index === round - 1);
                 const draft = DesignWorkV1Schema.parse((prepared?.progress.result as { draft?: unknown })?.draft);
                 const nodeId = draft.frames.hero!.layerTree.roots[0]!;
                 judgeResult = {
-                    decision: briefBoundary || round === 2 ? 'done' : 'continue', better,
+                    decision: briefBoundary || stoppedPublishingImprovement || round === 2 ? 'done' : 'continue', better,
                     reason: better ? 'The new hierarchy works.' : 'The original is clearer.',
                     notes: [{ text: `Round ${round} heading`, anchor: { frameId: 'hero', nodeId } },
                         { text: guidanceOverflow ? guidance : 'Consider the overall flow', anchor: { frameId: 'hero', nodeId: 'not-in-the-draft' } }],
@@ -1083,6 +1101,11 @@ it.each([
                 return { artifactId, revision, work: variant.body, title: String(variant.header.title) };
             },
             async executeAction(id, value, options) {
+                if (stoppedPublishingImprovement && id === 'workflow.run.cancel') {
+                    expect(value).toEqual({ runId, expectedRevision: 1 });
+                    lifetime.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+                    return {};
+                }
                 if (following && id === 'workflow.run.wait') {
                     return new Promise((_resolve, reject) => {
                         options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true });
@@ -1124,9 +1147,9 @@ it.each([
                 }
                 expect(id).toBe(WORKFLOW_RUN_GET_ACTION_ID_V1);
                 return { run: { id: runId, sourceArtifactId: null, ownerAccountId: accountId, visibleTeamId: null,
-                    origin: { kind: 'direct', originSessionId }, state: following ? 'running' : publicationStopped ? 'cancelled' : 'succeeded', revision: 1, machineId: workspace.machineId,
+                    origin: { kind: 'direct', originSessionId }, state: following ? 'running' : publicationStopped || stoppedPublishingImprovement ? 'cancelled' : 'succeeded', revision: 1, machineId: workspace.machineId,
                     workflowCustodyState: following ? 'pending' : 'settled', originDeliveryAckRevision: null,
-                    availability: { pause: false, resumeBoundary: false, restoreWorkspace: false, cancel: false,
+                    availability: { pause: false, resumeBoundary: false, restoreWorkspace: false, cancel: following && stoppedPublishingImprovement,
                         inspectExecution: false, disabledReasons: [] }, attentionRequired: false, failureUnseen: false,
                     invocationAttentionRequired: false, attentionSeenFailureAt: null, createdAt: at, updatedAt: at, finishedAt: following ? null : at },
                     acceptedContext: { startedBy: 'user', source: { kind: 'catalog', ref: formatWorkflowDefinitionRefV1({
@@ -1328,6 +1351,29 @@ it.each([
                     { round: 1, status: 'failed', reason: { code: 'artifact_conflict' } },
                 ],
             });
+            return;
+        }
+        if (stoppedPublishingImprovement) {
+            await expect(outcome).resolves.toMatchObject({ state: 'cancelled' });
+            expect(improvementLaunches).toHaveLength(1);
+            expect(improvementReviews).toEqual([1]);
+            expect(improvementSaves).toHaveLength(1);
+            expect(noteThreads).toHaveLength(1);
+            const card = await openFinishedPanel();
+            expect(card.tabs().map(tab => tab.getAttribute('aria-label'))).toEqual(['As drawn', 'Round 1']);
+            await act(async () => card.tabs()[1]!.click());
+            const notes = () => card.notes().map(note => note.textContent);
+            await vi.waitFor(() => expect(notes()).toEqual([
+                expect.stringContaining('Round 1 heading'), 'Consider the overall flow',
+            ]));
+            expect(card.element.textContent).toContain('You stopped Keep improving during round 1');
+            expect(card.previewReads).toContainEqual(improvementHead);
+            await card.close();
+            discussions.resolve(noteThreads[0]!);
+            const reopened = await openFinishedPanel();
+            await act(async () => reopened.tabs()[1]!.click());
+            await vi.waitFor(() => expect(reopened.notes().map(note => note.textContent)).toEqual(['Consider the overall flow']));
+            if (arrivalAssertion) throw arrivalAssertion;
             return;
         }
         if (judge === 'improve_stopped') {

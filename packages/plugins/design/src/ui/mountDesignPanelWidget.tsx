@@ -961,7 +961,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                 render();
             });
         }
-        function renderImprovement(improve: NonNullable<typeof improvement>, { bestRevision, rounds, failure }: NonNullable<typeof improveRounds>) {
+        function renderImprovement(improve: NonNullable<typeof improvement>, { bestRevision, lastStartedRound, rounds, failure }: NonNullable<typeof improveRounds>) {
             for (const round of rounds) {
                 if ((round.status !== 'saved' && round.status !== 'rejected') || improvePreviewAttempts.has(round.round)) continue;
                 const basis = round.status === 'saved' ? round.revision : round.baseRevision;
@@ -969,7 +969,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             }
             const asDrawn = improveCandidates.get(0)?.selection.opened;
             const name = asDrawn?.work.nodes[improve.frameId]?.title || asDrawn?.title || say('plugin.design.name', 'Design');
-            const view: DesignImprovementView = { improve, bestRevision, rounds, published: improvePublished,
+            const view: DesignImprovementView = { improve, bestRevision, lastStartedRound, rounds, published: improvePublished,
                 ended: improveTerminal?.ended, failure: failure ?? improveTerminal?.failure };
             root.render(<PanelResults input={input} signal={lifetime.signal}
                 improvement={{ view, candidates: improveCandidates, focus: selectedRound, select: selectRound, name,
