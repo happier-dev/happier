@@ -48,7 +48,7 @@ import { sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessio
 import { readOrCreateInstallationIdentity, readOrCreateInstallationXWingSeed } from '../../../../cli/src/daemon/identity/store';
 import { updateMachineRegistration } from '../../../../cli/src/daemon/machineIdentity/machineRegistrationStore';
 import { runWithServerHttpBaseUrl } from '../../../../cli/src/api/client/serverHttpBaseUrl';
-import { birthPressedWorkflowStepSession, registerPressedWorkflowStepSessionPlacementRoutes } from './pressedWorkflowStepSessionPlacement.testkit';
+import { birthPressedWorkflowStepSession, registerPressedWorkflowStepSessionPlacementRoutes } from './pressedWorkflowStepSessionPlacement.composed.testkit';
 import { createCliWorkflowTriggerActions } from '../../../../cli/src/session/actions/workflowTriggers';
 import { buildWorkflowActionContext } from "../../../../cli/src/daemon/workflows/workflowActionContext";
 import { resolveExternalActionServerRequestHeaders } from "../../../../cli/src/api/externalActionExecutionAuthorization";
