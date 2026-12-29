@@ -110,6 +110,8 @@ export function startOwnerDaemonLifecycleReconciler(
       .then(() => runReconciliation())
       .catch((error) => {
         consecutiveAbsences = 0;
+        // An attempt that broke off, by a timeout for example, started nothing: without another one the daemon stays off.
+        recoveryAttempted = false;
         logger?.warn?.(
           `[local] daemon lifecycle reconciliation failed: ${error instanceof Error ? error.message : String(error)}`,
         );
