@@ -350,8 +350,8 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
     const authorized = lifetime.isCurrent();
     if (!authorized && !baseline) return <SurfaceStateCard kind="loading" title={t('common.loading')} />;
     const disabled = pending || !authorized;
-    const location = [machineName,
-        formatPathRelativeToHome(scm?.repo.rootPath ?? scope.rootPath, machineHomeDir), scm?.branch.head, path].filter(Boolean).join(' · ');
+    const checkout = [formatPathRelativeToHome(scm?.repo.rootPath ?? scope.rootPath, machineHomeDir), scm?.branch.head, path].filter(Boolean).join(' · ');
+    const location = [machineName, checkout].filter(Boolean).join(' · ');
     const reopenFileAs = (nextMode: typeof mode) => {
         setMode(nextMode);
         setBaseline(null);
@@ -417,7 +417,7 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
                 onPress: () => { void withdrawApproval(); } } } : {})} /> : null;
     const canOpenFile = file.canOpen && Boolean(seed.project.workspaceRefId);
     if (baseline && visualDocument && mode === 'visual' && !run) return <RepositoryWorkflowVisualEditor key={visualAdoption}
-        seed={seed} baseline={baseline} document={visualDocument} lifetime={lifetime} title={title} location={location}
+        seed={seed} baseline={baseline} document={visualDocument} lifetime={lifetime} title={title} location={location} checkout={checkout}
         notice={baseline.editability === undefined ? notice : <>
             {notice}
             <SurfaceStateCard size="line" kind="warning" testID="workflow-repository-legacy-read-only"
@@ -484,6 +484,8 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
     lifetime: ServerAccountScopeLifetime;
     title: string;
     location: string;
+    /** The checkout's folder, its branch and the file, for a header that names the computer itself. */
+    checkout: string;
     machineName: string | null;
     notice: React.ReactNode;
     /** The file or its triggers have edits to save. */
@@ -552,6 +554,8 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
     const triggerInputs = useWorkflowEditorSelector(draftStore, readDraftInputs);
     const stepsUnsaved = React.useRef(createWorkflowEditorReadable(props.fileDirty)).current;
     React.useEffect(() => { stepsUnsaved.set(props.fileDirty); }, [props.fileDirty, stepsUnsaved]);
+    const headerMeta = React.useMemo(() => [...(props.machineName === null ? [] : [{ key: 'machine', text: props.machineName }]),
+        { key: 'repository', text: props.checkout }], [props.checkout, props.machineName]);
     const triggerSection = {
         accountLifetime: props.lifetime, testIDPrefix: 'workflow-repository-editor', startContext: props.startContext,
         set: triggers.set, draft: triggers.draft, onChangeDraft: changeTriggers,
@@ -709,7 +713,7 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
         onChange={onChange} {...(editable ? { history: history.controls, onCommitChange: history.commit } : {})}
         machineName={props.machineName} projectTarget={props.seed.project} repositoryWorkflowRef={props.seed.workflow} repositoryBranch={props.baseline.branch} pinWorkflowId={pinWorkflowId}
         showNameField={false} selectedBlockId={selected} onSelectBlock={setSelected} onCustomizeBlock={setSelected}
-        view={view} onChangeView={setView} headerMeta={[{ key: 'repository', text: props.location }]}
+        view={view} onChangeView={setView} headerMeta={headerMeta}
         {...(canSchedule ? {
             triggersSummary: triggers.summary, triggersOff: triggers.set?.enabled === false,
             triggersSection: <WorkflowTriggerSection {...triggerSection} />,

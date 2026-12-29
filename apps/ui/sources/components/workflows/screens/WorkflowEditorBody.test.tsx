@@ -3424,6 +3424,16 @@ describe('workflow editor body', () => {
         expect(facts?.props.accessibilityLabel).not.toContain('Several agents plan side by side');
     });
 
+    it('names the computer once on the band when the host names it too', async () => {
+        const harness = await loadHarness();
+        const screen = await renderBody(harness, { onRunNow: () => {}, onSave: () => {}, saveStatus: { kind: 'saved' },
+            projectTarget: { machineId: 'machine-1', directory: '/Users/me/shop' },
+            headerMeta: [{ key: 'machine', text: 'Mac Studio' }, { key: 'repository', text: '~/shop · main' }] });
+        const label = String(screen.findByTestId('workflow-editor-header.subtitle')?.props.accessibilityLabel);
+        expect(label).toContain('~/shop · main');
+        expect(label.split('Mac Studio')).toHaveLength(2);
+    });
+
     /**
      * A shortcut, press or host intent that cannot proceed is refused audibly
      * with the same reason the page shows beside the control, and focus lands

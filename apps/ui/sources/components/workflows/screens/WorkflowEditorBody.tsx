@@ -2015,7 +2015,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const bandFacts: readonly PaneHeaderLineSegment[] = !toolBand ? [] : [
         ...(place.code === null ? [] : [place.code.kind === 'directory' ? inferProjectTitleFromPath(place.code.value) : place.code.label]),
         ...(place.machineName === null ? [] : [{ text: place.machineName, shrink: true as const }]),
-        ...(props.headerMeta ?? []).map((fact) => fact.text),
+        // The band names the computer itself, so a host's own fact doesn't say it again.
+        ...(props.headerMeta ?? []).map((fact) => fact.text).filter((text) => text !== place.machineName),
     ];
     const testRunButton = props.onTestRun === undefined ? null : (
         <View ref={props.testRunAnchorRef} collapsable={false}>
