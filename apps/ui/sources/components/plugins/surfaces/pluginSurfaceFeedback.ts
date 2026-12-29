@@ -202,6 +202,26 @@ function askComposedReviewPublication(input: unknown, rows: readonly Confirmatio
     };
 }
 
+/** A Team reads by its name: the one this App already shows, else the same authorized read as in an ordinary approval. */
+async function nameTeamOperands(rows: readonly ConfirmationOperandRow[], input: Readonly<{ isCurrent: () => boolean }>,
+    signal?: AbortSignal): Promise<readonly ConfirmationOperandRow[]> {
+    const subjects = rows.flatMap(row => [row, ...(row.entries ?? [])]).flatMap(({ reference }) =>
+        reference?.kind === 'team' ? [{ kind: 'team' as const, teamId: reference.id }] : []);
+    const scope = storage.getState().profileScope;
+    if (subjects.length === 0) return rows;
+    const [{ readSharePrincipalNames }, { sharePrincipalKey }, { getTeamSnapshot, readTeamsDirectoryRow }] = await Promise.all([
+        import('@/components/sharing/sharePrincipalNames'), import('@/components/sharing/sharePrincipalPresentation'),
+        import('@/sync/store/teams/teamsSnapshots')]);
+    const shownName = (teamId: string) => scope ? (getTeamSnapshot(scope, { serverId: scope.serverId, teamId })?.data
+        ?? readTeamsDirectoryRow(scope, teamId))?.name : undefined;
+    const unread = subjects.filter(({ teamId }) => !shownName(teamId));
+    const names = scope && unread.length > 0 ? await readSharePrincipalNames(unread, scope, signal, input.isCurrent) : undefined;
+    const name = <Member extends Pick<ConfirmationOperandRow, 'value' | 'reference'>>(member: Member): Member =>
+        member.reference?.kind !== 'team' ? member : { ...member, reference: undefined,
+            value: shownName(member.reference.id) ?? names?.get(sharePrincipalKey({ kind: 'team', teamId: member.reference.id })) ?? t('approvals.referenceNameUnavailable') };
+    return rows.map(row => ({ ...name(row), ...(row.entries ? { entries: row.entries.map(entry => entry.value === null ? entry : name({ ...entry, value: entry.value })) } : {}) }));
+}
+
 /** A question about moving a Task names it as its card does. Any other Action keeps its own reading. */
 async function readWorkItemOperandNames(projection: PluginUiProjectionModel | null | undefined,
     request: Pick<PluginActionCurrentIntentRequest<PluginProjectedActionV2>, 'action' | 'input' | 'signal'>) {
@@ -263,7 +283,12 @@ export async function preparePluginActionConfirmation(input: Readonly<{
         scoped?.dispose();
         return null;
     }
-    const rows = reviewedInput ? projectTargetActionApprovalOperandRows(reviewedInput, fields, readConfirmationText, formatOperand) : [];
+    const rows = await nameTeamOperands(reviewedInput
+        ? projectTargetActionApprovalOperandRows(reviewedInput, fields, readConfirmationText, formatOperand) : [], input, request.signal);
+    if (!input.isCurrent() || request.signal?.aborted) {
+        scoped?.dispose();
+        return null;
+    }
     // Saved content this App hasn't opened yet (a design drawn a moment ago) is read first, so the question can name it.
     const state = storage.getState();
     const unread = rows.flatMap(row => [row, ...(row.entries ?? [])]).flatMap(({ reference }) => reference?.kind === 'artifact'

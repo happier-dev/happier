@@ -181,6 +181,7 @@
   "plugins.database.connect.sectionDescription": "Share it with a Team or remove it from Happier.",
   "plugins.database.connect.provisionReadOnlyTitle": "Set up the prepared read-only database login?",
   "plugins.database.connect.provisionReadOnlyBody": "Workbench applies the database permissions for the prepared login.",
+  "plugins.database.connect.shareComputer": "Computer",
   "plugins.database.connect.shareReadOnlyTitle": "Share a read-only database login with the Team?",
   "plugins.database.connect.shareReadOnlyBody": "To set up the read-only login, Workbench lends your own database login to this computer for this request and shares only the read-only login with the Team.",
   "plugins.database.connect.teamReadOnlyProvisionUnknown": "Workbench couldn’t confirm setup for {username}. Share again to retry the same login.",

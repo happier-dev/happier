@@ -180,6 +180,7 @@
   "plugins.database.connect.sectionDescription": "Udostępnij połączenie zespołowi lub usuń je z Happier.",
   "plugins.database.connect.provisionReadOnlyTitle": "Skonfigurować przygotowany dostęp do bazy danych tylko do odczytu?",
   "plugins.database.connect.provisionReadOnlyBody": "Workbench nada przygotowanemu dostępowi uprawnienia w bazie danych.",
+  "plugins.database.connect.shareComputer": "Komputer",
   "plugins.database.connect.shareReadOnlyTitle": "Udostępnić zespołowi dostęp do bazy danych tylko do odczytu?",
   "plugins.database.connect.shareReadOnlyBody": "Aby skonfigurować dostęp tylko do odczytu, Workbench udostępnia temu komputerowi dane logowania do Twojej bazy danych na czas tego żądania, a zespołowi udostępnia tylko dane logowania z dostępem do odczytu.",
   "plugins.database.connect.teamReadOnlyProvisionUnknown": "Workbench nie mógł potwierdzić konfiguracji dla {username}. Udostępnij ponownie, aby spróbować z tym samym dostępem.",

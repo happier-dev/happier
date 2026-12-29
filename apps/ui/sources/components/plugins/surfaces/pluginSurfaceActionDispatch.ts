@@ -2240,7 +2240,8 @@ async function executeClientContributedAction(
                     surface: invocationSurface,
                     pluginId: current.action.pluginId, actionId: current.action.id, occurrenceId: current.registration.occurrenceId,
                     actionInput,
-                    ...(exactReview && personDecisionContext && !hostContext.approvedActionReplay
+                    // Native review can carry review facts in this field. A deferred replay carries its Artifact ID.
+                    ...(exactReview && personDecisionContext && !hostContext.approvedActionReplay?.artifactId
                         && (!requester || areServerAccountScopesEqual(requester, accountLifetime.scope))
                         && (!input.actionAccountLifetime || areServerAccountScopesEqual(input.actionAccountLifetime.scope, accountLifetime.scope))
                         ? {

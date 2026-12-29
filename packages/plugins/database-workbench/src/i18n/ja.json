@@ -180,6 +180,7 @@
   "plugins.database.connect.sectionDescription": "接続をチームと共有するか、Happier から削除します。",
   "plugins.database.connect.provisionReadOnlyTitle": "用意した読み取り専用のデータベースログインを設定しますか？",
   "plugins.database.connect.provisionReadOnlyBody": "Workbench が、用意したログインにデータベースの権限を適用します。",
+  "plugins.database.connect.shareComputer": "コンピューター",
   "plugins.database.connect.shareReadOnlyTitle": "読み取り専用のデータベースログインをチームと共有しますか？",
   "plugins.database.connect.shareReadOnlyBody": "Workbench は読み取り専用ログインを設定するために、今回のリクエストに限りあなたのデータベースのログイン情報をこのコンピューターに貸し出し、チームには読み取り専用ログインだけを共有します。",
   "plugins.database.connect.teamReadOnlyProvisionUnknown": "Workbench は {username} の設定を確認できませんでした。もう一度共有すると、同じログインで再試行できます。",

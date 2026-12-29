@@ -20,6 +20,8 @@ const action = {
     execution: { target: 'account', account: { artifactId: 'database-account-runtime', exportName: 'activate' }, invokingUi: true },
 } as const;
 
+const sharingComputer = { path: 'machineId', title: { key: 'plugins.database.connect.shareComputer', fallback: 'Computer' } } as const;
+
 async function reviewedConnection({ target, machineId }: ReturnType<typeof DatabaseConnectionUnshareInAppInputV1Schema.parse>,
     { ui, surface, accountScope, services, signal, invokedAtMs }: PluginAccountActionContext) {
     const capability = services.secrets.databaseReadOnlyShare;
@@ -41,6 +43,7 @@ export const shareDatabaseConnectionReadOnlyInAppAction = {
         ...readOnlyTeamShareReview.confirmation,
         title: { key: 'plugins.database.connect.shareReadOnlyTitle', fallback: 'Share a read-only database login with the Team?' },
         body: { key: 'plugins.database.connect.shareReadOnlyBody', fallback: 'To set up the read-only login, Workbench lends your own database login to this computer for this request and shares only the read-only login with the Team.' },
+        inputFields: [...readOnlyTeamShareReview.confirmation.inputFields, sharingComputer],
     },
     inputSchema: DatabaseConnectionShareReadOnlyInAppInputV1Schema,
     resultSchema: DatabaseConnectionPreparedReadOnlyResultV1Schema,
@@ -97,6 +100,7 @@ export const unshareDatabaseConnectionInAppAction = {
         title: { key: 'plugins.databaseWorkbench.text.stopSharingThisConnectionWithTheTeamQuestion', fallback: 'Stop sharing this connection with the Team?' },
         body: { key: 'plugins.database.connect.stopSharingOnComputer', fallback: 'Workbench removes Team access and lends your database login to this computer for this request to retire the read-only login.' },
         mountedReview: 'exact_input',
+        inputFields: [sharingComputer],
     },
     inputSchema: DatabaseConnectionUnshareInAppInputV1Schema,
     resultSchema: defineProtocolObject({

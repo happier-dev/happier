@@ -180,6 +180,7 @@
   "plugins.database.connect.sectionDescription": "与团队共享连接，或从 Happier 移除连接。",
   "plugins.database.connect.provisionReadOnlyTitle": "要设置已准备好的只读数据库登录账号吗？",
   "plugins.database.connect.provisionReadOnlyBody": "Workbench 会为已准备好的登录账号配置数据库权限。",
+  "plugins.database.connect.shareComputer": "计算机",
   "plugins.database.connect.shareReadOnlyTitle": "要与团队共享只读数据库登录账号吗？",
   "plugins.database.connect.shareReadOnlyBody": "为设置只读登录，Workbench 会仅在本次请求中将你的数据库登录凭据借给这台计算机，并且只向团队共享只读登录。",
   "plugins.database.connect.teamReadOnlyProvisionUnknown": "Workbench 无法确认 {username} 已设置成功。请重新共享，以使用同一个登录账号重试。",

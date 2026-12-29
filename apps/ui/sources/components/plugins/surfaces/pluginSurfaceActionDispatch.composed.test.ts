@@ -150,7 +150,7 @@ const openerMediaPicker = vi.hoisted(() => ({ getDocumentAsync: vi.fn(async () =
 vi.mock('expo-document-picker', () => openerMediaPicker);
 const newSessionNavigation = vi.hoisted(() => vi.fn());
 const nestedActionConfirmation = vi.hoisted(() => ({
-    onShow: null as null | ((confirm: () => void, cancel: () => void) => void),
+    onShow: null as null | ((confirm: () => void, cancel: () => void, dialog: string) => void),
 }));
 
 vi.mock('socket.io-client', async importOriginal => (await import('@/dev/testkit/harness/sessionOpsNetworkBoundary'))
@@ -331,7 +331,7 @@ vi.mock('@/modal', async () => {
         show: vi.fn((config: { props: { onConfirm?(): void; onCancel?(): void; onAnswer?(confirmed: boolean): void } }) => {
             const confirm = config.props.onConfirm ?? (() => config.props.onAnswer?.(true));
             const cancel = config.props.onCancel ?? (() => config.props.onAnswer?.(false));
-            if (nestedActionConfirmation.onShow) nestedActionConfirmation.onShow(confirm, cancel);
+            if (nestedActionConfirmation.onShow) nestedActionConfirmation.onShow(confirm, cancel, JSON.stringify(config));
             else queueMicrotask(cancel);
             return 'nested-action-confirmation';
         }) as never,
@@ -532,15 +532,16 @@ function publishClientActionAvailabilityFixture(
     manifest: Extract<ReturnType<typeof ingestPluginManifestV2>, { ok: true }>['manifest'],
     enabled = true,
     uiSlots: import('@happier-dev/protocol/plugins/availability').PluginReleaseFactsV1['uiSlots'] = [],
+    collectionContracts: import('@happier-dev/protocol/plugins/availability').PluginReleaseFactsV1['collectionContracts'] = [],
 ): void {
     const pluginIds = canMergePluginAccountAvailabilityRows(scope) ? [manifest.id] : undefined;
     replacePluginAccountAvailabilityProjection({ scope, pluginIds, snapshot: {
         availabilityCursor: 1, snapshots: [], materializations: [], intentReads: [{ pluginId: manifest.id, response: {
             availabilityCursor: 1, hostingCapability: { enabled: false }, packageAssets: [], uiArtifacts: [],
             intent: { pluginId: manifest.id, desiredVersion: manifest.version, enabled, offlineUiHosting: 'disabled',
-                writableCollections: [], revision: 'one' },
+                writableCollections: [...collectionContracts], revision: 'one' },
             release: { ref: { pluginId: manifest.id, version: manifest.version }, archiveDigestSha256: `sha256:${'a'.repeat(64)}`,
-                normalizedManifest: manifest, collectionContracts: [], uiSlots,
+                normalizedManifest: manifest, collectionContracts, uiSlots,
                 packageAssetArchive: { archiveDigestSha256: `sha256:${'b'.repeat(64)}`, resources: [] } },
         } }],
     } });
@@ -1060,6 +1061,215 @@ it.each(['cold', 'cold with projection replacement', 'pinned Machine mount', 'Ma
         }
         expect(waits).toBe(machineProjection || mode === 'already settled' ? 0 : 1);
         expect(releases).toBe(waits);
+    },
+);
+
+it.each([
+    ['A read-only login', 'confirm', 'collection_contract_inconsistent'],
+    ['My own login', 'confirm', 'account_mode_mismatch'],
+    ['Stop sharing', 'confirm', 'collection_contract_inconsistent'],
+    ['Stop sharing', 'own computer', 'collection_contract_inconsistent'],
+    ['A read-only login', 'changed input', 'approval_stale'],
+    ['A read-only login', 'decline', 'plugin_action_current_intent_rejected'],
+    ['A read-only login', 'bare press', 'approval_canceled'],
+] as const)(
+    'settles a guest Workbench press through the Account action path: %s (%s)',
+    async (choice, decision, errorCode) => {
+        const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/database-workbench/src/manifest');
+        const { activate } = await import('../../../../../../packages/plugins/database-workbench/src/accountRuntime');
+        const ids = await import('../../../../../../packages/plugins/database-workbench/src/actionIdsDatabaseConnections');
+        const { WORKBENCH_PAGE_VIEW_ID } = await import('../../../../../../packages/plugins/database-workbench/src/ui/surface/views');
+        const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { createMachineMetadataFixture, createPlainMachineRowFixture, createPlainSharedMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const { publishCommittedAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
+        const { createMountedPluginUiPresentationHost } = await import('./mountedPluginUiPresentationHost');
+        const { PluginUiProvider } = await import('@happier-dev/plugin-ui/advanced');
+        const { Action } = await import('@happier-dev/plugin-ui');
+        const { databaseConnections, DatabaseConnectionV1Schema } = await import('../../../../../../packages/plugins/database-workbench/src/connectionRecords');
+        const { ONE_TIME_CONNECTION_AGENT_ACCESS } = await import('../../../../../../packages/plugins/database-workbench/src/targetIdentity');
+        const { normalizePluginAccountCollectionContractV1, PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1 } = await import('@happier-dev/protocol/plugins/data/collectionsV1');
+        const { encodePluginCollectionLogicalValueV1 } = await import('@happier-dev/protocol/plugins/data/collectionLogicalCodecV1');
+        const { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1 } = await import('@happier-dev/protocol/plugins/data/collectionSharingV1');
+        const { sealOwnResourceDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
+        const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const { recordAccountStoredContentServerRequirements } = await import('@/sync/http/accountStoredContentCompatibility');
+        const { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } = await import('@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1');
+        const secret = new Uint8Array(32).fill(18);
+        const accountId = 'test-account';
+        const serverIdentityId = 'srv_pressshare_guest';
+        const machineId = 'pressshare-guest-machine';
+        const home = await network.addHome('https://pressshare-guest.test', accountId, {
+            serverIdentityId, encryptionMode: 'e2ee',
+            credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }),
+                secret: Buffer.from(secret).toString('base64url') },
+        });
+        const compatibility = { v: 1, minimumProtocolVersion: 2,
+            currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION.protocolVersion,
+            declarationTransport: 'http-header-and-socket-auth-v1' } as const;
+        const features = createRootLayoutFeaturesResponse({ capabilities: {
+            serverIdentity: { serverIdentityId }, accountStoredContentCompatibility: compatibility,
+        } });
+        const readFeatures = (path: string) => path === '/v1/features' || path === '/v1/features/authenticated' ? Response.json(features) : null;
+        network.setHttpResponder(async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            return readFeatures(path) ?? createEmptyAccountBootstrapHttpResponse(path, init);
+        });
+        onTestFinished(() => recordAccountStoredContentServerRequirements({ serverUrl: home.serverUrl, requirements: undefined }));
+        await setActiveServer({ serverId: home.id });
+        const account = await captureLazyActionAccountContext(home.id);
+        const lifetime = account.accountLifetime;
+        onTestFinished(account.dispose);
+        const machine = decision === 'own computer'
+            ? createPlainMachineRowFixture({ id: machineId, accountId })
+            : createPlainSharedMachineRowFixture({ id: machineId, custodianAccountId: 'pressshare-custodian', role: 'use' });
+        await publishMachineInventoryForTest(lifetime.scope, [{ ...machine, metadata: createMachineMetadataFixture({ displayName: 'Owner laptop' }) }]);
+
+        const pluginId = PLUGIN_MANIFEST.id;
+        const localId = choice === 'A read-only login' ? ids.DATABASE_CONNECTION_SHARE_READ_ONLY_IN_APP_ACTION_LOCAL_ID_V1
+            : choice === 'My own login' ? ids.DATABASE_CONNECTION_SHARE_LOGIN_IN_APP_ACTION_LOCAL_ID_V1
+                : ids.DATABASE_CONNECTION_UNSHARE_IN_APP_ACTION_LOCAL_ID_V1;
+        const target = { ownerAccountId: accountId, connectionId: 'guest-connection' };
+        const audience = { teamGrants: ['pressshare-team'] };
+        const input: PluginUiJsonValueV1 = choice === 'A read-only login' ? { target, machineId, audience }
+            : choice === 'My own login' ? { target, id: ids.DATABASE_CONNECTION_SHARED_SECRET_ID, purpose: ids.DATABASE_CONNECTION_SHARED_SECRET_PURPOSE, audience }
+                : { target, machineId };
+
+        const normalized = ingestPluginManifestV2(PLUGIN_MANIFEST);
+        if (!normalized.ok) throw new Error('Expected the Workbench manifest');
+        const contribution = normalized.manifest.contributes.accountCollections.find(row => row.id === databaseConnections.id);
+        if (!contribution) throw new Error('Expected the Workbench connection Collection');
+        const contract = normalizePluginAccountCollectionContractV1({ pluginId, contribution });
+        const collectionRef = { pluginId, collectionId: contract.collectionId, schemaVersion: contract.schemaVersion,
+            contractDigest: contract.contractDigest };
+        publishClientActionAvailabilityFixture(lifetime.scope, normalized.manifest, true, [], [collectionRef]);
+        onTestFinished(() => clearPluginAccountAvailabilityProjection(lifetime.scope));
+        const selected = readPluginAccountAvailability(lifetime.scope).readCurrentAccountExecution(pluginId);
+        if (selected.kind !== 'available') throw new Error('Expected Workbench Account execution');
+        const artifactGraph = PluginUiArtifactsManifestEntryV2Schema.parse({
+            ...CLIENT_ACTION_ARTIFACT_GRAPH, artifactId: 'database-account-runtime', executable: { exports: ['activate'] },
+            entry: 'react-native/database-account-runtime/entry.cjs.bundle',
+            files: CLIENT_ACTION_ARTIFACT_GRAPH.files.map(file => ({ ...file, relativePath: 'react-native/database-account-runtime/entry.cjs.bundle' })),
+        });
+        const runtime = createClientActionActivation({ pluginId, localId, accountPlacement: true, personOnly: true,
+            accountLifetime: lifetime, accountManifest: PLUGIN_MANIFEST, artifactGraph,
+            occurrenceId: selected.custodyId, accountActivate: activate, accountSourceCustody: selected.sourceCustody });
+        onTestFinished(() => runtime.composition.unload());
+        expect((await runtime.composition.reconcile([runtime.activation])).map(attempt => attempt.result)).toEqual([{ ok: true }]);
+        onTestFinished(publishCommittedAppShellPluginUiProjection(() => runtime.projection));
+        const resourceId = 'pressshare-personal-login';
+        const ref = formatSharedSavedSecretRefV1(resourceId);
+        const value = DatabaseConnectionV1Schema.parse({ ...target, label: 'Guest database', engine: 'postgres',
+            placement: 'machine', originScope: { kind: 'machine', ...lifetime.scope },
+            originMachine: { machineId, installationId: machine.installationId }, savedSecretRef: ref,
+            agentAccess: ONE_TIME_CONNECTION_AGENT_ACCESS });
+        const rowKey = new Uint8Array(32).fill(25);
+        const encoded = encodePluginCollectionLogicalValueV1({ writePolicy: null, contract,
+            isValidLogicalValue: candidate => DatabaseConnectionV1Schema.safeParse(candidate).success, value,
+            encryptionMode: 'e2ee', material: { type: 'legacy', secret }, resourceDataKey: rowKey, ownerAccountId: accountId,
+            randomBytes: length => new Uint8Array(length).fill(31) });
+        if (encoded.status !== 'encoded') throw new Error(encoded.reason);
+        const encryptedDataKey = Buffer.from(sealOwnResourceDataKeyEnvelopeV1({ purpose: 'collection', dataKey: rowKey,
+            contentRoot: deriveAccountContentRootV2(secret), randomBytes: length => new Uint8Array(length).fill(37) })).toString('base64');
+        const collectionReads: string[] = [];
+        const secretReads: string[] = [];
+        if (choice === 'My own login') {
+            const { applyTeamProjection, resetTeamsSnapshotsForTests } = await import('@/sync/store/teams/teamsSnapshots');
+            const { teamSummaryFixture } = await import('@/dev/testkit/fixtures/teamFixtures');
+            const teamId = audience.teamGrants[0]!;
+            applyTeamProjection({ scope: lifetime.scope, address: { serverId: lifetime.scope.serverId, teamId },
+                team: teamSummaryFixture({ id: teamId, name: 'Design team' }), observedAt: Date.now() });
+            onTestFinished(resetTeamsSnapshotsForTests);
+        }
+        network.setHttpResponder(async (url, init) => {
+            const route = new URL(String(url));
+            if (route.pathname === PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1) {
+                return Response.json({ access: 'writable', contract });
+            }
+            if (route.pathname === '/v1/session-access/principals/resolve') {
+                // A Team this App already shows needs no answer from here: the question opens all the same.
+                if (choice === 'My own login') return await new Promise<never>(() => {});
+                return Response.json({ v: 1, principals: [{ kind: 'team', teamId: audience.teamGrants[0], name: 'Design team' }] });
+            }
+            if (route.pathname === '/v1/plugins/data/get') {
+                collectionReads.push(String(init?.body));
+                if (choice !== 'My own login') {
+                    return Response.json({ error: 'collection_contract_inconsistent' }, { status: 409 });
+                }
+                return Response.json({ row: { rowId: target.connectionId, revision: 1,
+                    content: encoded.content, projection: encoded.projection, encryptedDataKey }, absenceEpoch: 0 });
+            }
+            if (route.pathname === PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1.grants) {
+                return Response.json({ pluginId, collectionId: contract.collectionId, ownerAccountId: accountId, rowId: target.connectionId, access: 'owner', grants: [] });
+            }
+            if (route.pathname === '/v1/account/saved-secrets/resources/materials') {
+                const id = route.searchParams.get('resourceId') ?? route.searchParams.get('resourceIds') ?? '';
+                secretReads.push(id);
+                if (id !== resourceId) return Response.json({ error: 'account_mode_mismatch' }, { status: 409 });
+                return Response.json({ resources: [{
+                    resourceId, encryptionMode: 'plain', recipientEnvelope: null,
+                    storedContent: { t: 'plain', v: { v: 1, name: 'Guest database login', kind: 'other',
+                        value: 'postgresql://writer:synthetic@database.test/guest' } },
+                    entry: { ref, source: 'shared_resource', relationship: 'owner', ownerAccountId: accountId, encryptionMode: 'plain',
+                        name: 'Guest database login', kind: 'other', revision: 1, materialStatus: 'ready',
+                        audience: { accounts: [], teams: [], groups: [] },
+                        capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+                }] });
+            }
+            return readFeatures(route.pathname) ?? createEmptyAccountBootstrapHttpResponse(route.pathname, init);
+        });
+        const executionOrigin = { serverIdentityId,
+            materializationRef: { pluginId, machineId, materializationId: 'pressshare-mounted-page' } };
+        const resolveContributedAction = createPluginUiProjectedActionResolver(runtime.projection.actionsById);
+        const hook = await renderHook(() => useBoundPluginSurfaceController({ facts: {
+            pluginId, contributionId: WORKBENCH_PAGE_VIEW_ID, surfaceId: 'guest-workbench',
+            placement: 'appSurface', platform: 'web', channel: 'internal', rendererKind: 'reactNative',
+            machineId, serverId: home.id, occurrenceId: 'pressshare-mounted-page', executionOrigin,
+            accountLifetime: lifetime, interactionEnabled: true, daemonInteractionEnabled: true,
+            pluginUiProjection: runtime.projection, resolveContributedAction,
+            actionInputSelectionFactsKey: createPluginActionInputSelectionFactsPublication().publish({ targetPluginId: pluginId }),
+        } }));
+        const controller = hook.getCurrent();
+        if (!controller.actionControls) throw new Error('Expected the mounted Workbench controls');
+        const surface = createPluginSurfaceContextFixture({ accountEncryptionMode: 'e2ee', accountScope: lifetime.scope,
+            mount: { kind: 'destination', destination: { pluginId, localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } });
+        const facade = createCanonicalPluginReactNativeHostApiAdapter({ surface, requestSurface: controller.surfaceContext,
+            requestIdPrefix: 'pressshare', installedMethods: controller.hostApi.admissionMethods, handleRequest: controller.hostApi.handleRequest });
+        onTestFinished(facade.retire);
+        const onSettled = vi.fn();
+        const confirm = vi.fn((approve: () => void, cancel: () => void, _dialog: string) =>
+            decision === 'decline' ? cancel() : approve());
+        nestedActionConfirmation.onShow = confirm;
+        onTestFinished(() => { nestedActionConfirmation.onShow = null; });
+        const screen = await renderScreen(React.createElement(PluginUiProvider, { hostApi: facade.api, context: surface,
+            presentationHost: createMountedPluginUiPresentationHost(undefined, { actionControls: controller.actionControls }),
+        }, React.createElement(Action.Control, { action: { pluginId, localId }, title: choice,
+            reviewedInput: decision === 'bare press' ? undefined : decision === 'changed input'
+                ? { ...input, target: { ...target, connectionId: 'earlier-connection' } } : input,
+            controller: { prepare: () => ({ input }), onSettled } })));
+        await vi.waitFor(() => expect(controller.actionControls!.getSnapshot()).toHaveLength(1));
+        recordAccountStoredContentServerRequirements({ serverUrl: home.serverUrl, requirements: compatibility });
+        await screen.pressByTestIdAsync(`plugin-surface-action-control:${controller.actionControls.getSnapshot()[0]!.id}`);
+        await vi.waitFor(() => expect(onSettled).toHaveBeenCalledOnce());
+        const wasAdmitted = decision === 'confirm' || decision === 'own computer';
+        expect(onSettled.mock.calls[0]?.[0]).toMatchObject({ ok: false, errorCode });
+        expect(confirm).toHaveBeenCalledTimes(decision === 'confirm' || decision === 'decline' ? 1 : 0);
+        if (decision === 'confirm') {
+            const dialog = confirm.mock.calls[0]![2];
+            if (choice !== 'Stop sharing') expect(dialog).toContain('Team: Design team');
+            if (choice !== 'My own login') expect(dialog).toContain('Computer: Owner laptop');
+            for (const id of [audience.teamGrants[0]!, machineId]) expect(dialog).not.toContain(id);
+        }
+        expect(collectionReads).toEqual(wasAdmitted ? [expect.stringContaining(target.connectionId)] : []);
+        if (choice === 'My own login') {
+            // Reviewed sharing looks up its own candidate before it opens the person's private login.
+            expect(secretReads).toHaveLength(1);
+            expect(secretReads[0]).not.toBe(resourceId);
+        } else {
+            expect(secretReads).toEqual([]);
+        }
     },
 );
 

@@ -180,6 +180,7 @@
   "plugins.database.connect.sectionDescription": "Comparteix la connexió amb un equip o elimina-la de Happier.",
   "plugins.database.connect.provisionReadOnlyTitle": "Vols configurar l’accés de només lectura a la base de dades que ja s’ha preparat?",
   "plugins.database.connect.provisionReadOnlyBody": "Workbench aplica els permisos de la base de dades a l’accés preparat.",
+  "plugins.database.connect.shareComputer": "Ordinador",
   "plugins.database.connect.shareReadOnlyTitle": "Vols compartir un accés de només lectura a la base de dades amb l’equip?",
   "plugins.database.connect.shareReadOnlyBody": "Per configurar l’accés de lectura, Workbench presta el teu accés a la base de dades a aquest ordinador per a aquesta sol·licitud i només comparteix amb l’equip l’accés de lectura.",
   "plugins.database.connect.teamReadOnlyProvisionUnknown": "Workbench no ha pogut confirmar la configuració de {username}. Torna a compartir per reintentar-ho amb el mateix accés.",

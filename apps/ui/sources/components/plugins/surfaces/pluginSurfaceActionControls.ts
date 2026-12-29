@@ -348,9 +348,11 @@ export function createPluginSurfaceActionControls(input: Readonly<{
                 effectAttempted: false, error: t('pluginRuntime.pageFromOtherComputer') };
             // The page wrote this button's words and chose what it does. On another person's computer the
             // press is not a yes to that, so the App shows the real Action first.
-            const asksFirst = !isReview && !input.isPageFromOwnComputer()
+            const ownComputer = input.isPageFromOwnComputer();
+            const asksFirst = !isReview && !ownComputer
                 && (hostId?.success ? getActionSpec(hostId.data).safety : behavior?.dangerLevel) !== 'safe';
-            const dispatch = isReview || asksFirst ? input.hostAction.execute.confirmed : input.hostAction.execute;
+            // On someone else's computer the contributed Action's own App review settles the exact operands.
+            const dispatch = (isReview && ownComputer) || asksFirst ? input.hostAction.execute.confirmed : input.hostAction.execute;
             const accountScope = input.accountLifetime?.scope;
             if (!dispatch || asksFirst && !accountScope) {
                 return { ok: false, errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required', effectAttempted: false };

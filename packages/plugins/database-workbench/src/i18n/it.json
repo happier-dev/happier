@@ -180,6 +180,7 @@
   "plugins.database.connect.sectionDescription": "Condividi la connessione con un team o rimuovila da Happier.",
   "plugins.database.connect.provisionReadOnlyTitle": "Configurare l’accesso in sola lettura al database già predisposto?",
   "plugins.database.connect.provisionReadOnlyBody": "Workbench applica le autorizzazioni del database all’accesso predisposto.",
+  "plugins.database.connect.shareComputer": "Computer",
   "plugins.database.connect.shareReadOnlyTitle": "Condividere un accesso in sola lettura al database con il team?",
   "plugins.database.connect.shareReadOnlyBody": "Per configurare l’accesso in sola lettura, Workbench presta a questo computer le tue credenziali del database per questa richiesta e condivide con il team soltanto le credenziali di sola lettura.",
   "plugins.database.connect.teamReadOnlyProvisionUnknown": "Workbench non ha potuto confermare la configurazione per {username}. Condividi di nuovo per riprovare con lo stesso accesso.",

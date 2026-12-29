@@ -180,6 +180,7 @@
   "plugins.database.connect.sectionDescription": "Partagez la connexion avec une équipe ou retirez-la de Happier.",
   "plugins.database.connect.provisionReadOnlyTitle": "Configurer l’identifiant de base de données en lecture seule préparé ?",
   "plugins.database.connect.provisionReadOnlyBody": "Workbench applique les autorisations de la base de données à l’identifiant préparé.",
+  "plugins.database.connect.shareComputer": "Ordinateur",
   "plugins.database.connect.shareReadOnlyTitle": "Partager un identifiant de base de données en lecture seule avec l’équipe ?",
   "plugins.database.connect.shareReadOnlyBody": "Pour configurer l’identifiant en lecture seule, Workbench prête tes propres identifiants de base de données à cet ordinateur le temps de cette demande, et ne partage avec l’équipe que les identifiants en lecture seule.",
   "plugins.database.connect.teamReadOnlyProvisionUnknown": "Workbench n’a pas pu confirmer la configuration de {username}. Relance le partage pour réessayer avec le même identifiant.",

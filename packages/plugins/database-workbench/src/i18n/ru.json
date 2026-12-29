@@ -180,6 +180,7 @@
   "plugins.database.connect.sectionDescription": "Поделитесь подключением с командой или удалите его из Happier.",
   "plugins.database.connect.provisionReadOnlyTitle": "Настроить подготовленный вход в базу данных с правами только на чтение?",
   "plugins.database.connect.provisionReadOnlyBody": "Workbench выдаст подготовленной учётной записи права доступа к базе данных.",
+  "plugins.database.connect.shareComputer": "Компьютер",
   "plugins.database.connect.shareReadOnlyTitle": "Предоставить команде вход в базу данных с правами только на чтение?",
   "plugins.database.connect.shareReadOnlyBody": "Для настройки входа только для чтения Workbench передаёт этому компьютеру ваши данные для входа в базу на время запроса, а команде передаёт только данные для входа с правом чтения.",
   "plugins.database.connect.teamReadOnlyProvisionUnknown": "Workbench не удалось подтвердить настройку для {username}. Предоставьте доступ ещё раз, чтобы повторить попытку с той же учётной записью.",

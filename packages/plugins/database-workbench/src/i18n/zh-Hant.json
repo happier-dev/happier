@@ -180,6 +180,7 @@
   "plugins.database.connect.sectionDescription": "與團隊分享連線，或從 Happier 移除連線。",
   "plugins.database.connect.provisionReadOnlyTitle": "要設定已準備好的唯讀資料庫登入帳號嗎？",
   "plugins.database.connect.provisionReadOnlyBody": "Workbench 會為已準備好的登入帳號設定資料庫權限。",
+  "plugins.database.connect.shareComputer": "電腦",
   "plugins.database.connect.shareReadOnlyTitle": "要與團隊分享唯讀資料庫登入帳號嗎？",
   "plugins.database.connect.shareReadOnlyBody": "為設定唯讀登入，Workbench 只會在這次請求期間把你的資料庫登入憑證借給這台電腦，並且只會與團隊分享唯讀登入。",
   "plugins.database.connect.teamReadOnlyProvisionUnknown": "Workbench 無法確認 {username} 已設定成功。請再次分享，使用同一個登入帳號重試。",
