@@ -4,6 +4,7 @@ import { usePathname, useRouter } from '@/components/appShell/workspace/destinat
 import { useUnistyles } from 'react-native-unistyles';
 
 import { isLaunchProfileV2 } from '@happier-dev/protocol/profiles/read';
+import { readBuiltInSessionPreset } from '@happier-dev/protocol/profiles/visibilityV1';
 import { ArtifactCopyRowMenu } from '@/components/artifacts/owner/ArtifactCopyRowMenu';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import type { PopoverAnchor } from '@/components/ui/popover/_types';
@@ -88,6 +89,7 @@ export const ProfileCollectionRail = React.memo(function ProfileCollectionRail()
     const selectionStore = useProfileBulkSelection();
 
     const selectedProfileId = selection.kind === 'profile' ? selection.profileId : null;
+    const detailCanRetryCatalog = selectedProfileId !== null && !readBuiltInSessionPreset(selectedProfileId);
     React.useEffect(() => {
         if (selectedProfileId) recordProfileCollectionVisit(selectedProfileId);
     }, [selectedProfileId]);
@@ -151,15 +153,14 @@ export const ProfileCollectionRail = React.memo(function ProfileCollectionRail()
             } : null}
         >
             {selection.kind === 'draft' ? <ProfileDraftRow /> : null}
-            {/* Saved profiles that never loaded are named once, above the built-in choices that still work. An open
-                profile's own page already explains the same failure and offers Retry, so the rail stays quiet then. */}
+            {/* Editable Preset detail offers its own Retry. Built-in detail opens independently of the catalog. */}
             {collection.isReadFailed ? (
                 <SurfaceStateCard
                     testID="settings.profiles.rail.readFailed"
                     size="line"
                     kind="unavailable"
                     title={t('profilesPage.listReadFailedTitle')}
-                    action={selection.kind !== 'profile' && collection.retryRead ? {
+                    action={!detailCanRetryCatalog && collection.retryRead ? {
                         label: t('common.retry'),
                         onPress: collection.retryRead,
                         testID: 'settings.profiles.rail.readFailed.retry',

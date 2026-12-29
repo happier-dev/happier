@@ -517,6 +517,31 @@ describe('Profile editor acknowledged save', () => {
         expect(save.writtenRecord()).toBeNull();
     });
 
+    it('retries a failed first Account catalog read from the rail beside a built-in Preset', async () => {
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const { profileRoute } = await import('./profileCollectionRoutes');
+        const { router } = await import('expo-router');
+        const save = await setupAcknowledgedSave({ holdInitialCatalog: true });
+        const profileId = 'builtin:work';
+        const screen = await renderScreen(
+            <DestinationInstanceHost tabId="builtin-work" ref={{ kind: 'settings', params: { pageId: `profiles/${profileId}` } }}
+                pathname={profileRoute(profileId)} navigation={router} focused visible>
+                <ProfileCollectionRail />
+                <ProfileDetailScreen target={{ kind: 'profile', profileId }} />
+            </DestinationInstanceHost>,
+        );
+        await vi.waitFor(() => expect(save.catalogRequests()).toBe(1));
+        await act(async () => { save.failCatalog(); });
+        await vi.waitFor(() => expect(screen.findByTestId('settings.profiles.rail.readFailed')).not.toBeNull());
+        expect(screen.findByTestId('settings.profiles.detail.header')).not.toBeNull();
+        expect(screen.findByTestId('settings.profiles.rail.readFailed.retry')).not.toBeNull();
+
+        save.recoverCatalog();
+        await screen.pressByTestIdAsync('settings.profiles.rail.readFailed.retry');
+        await vi.waitFor(() => expect(screen.findByTestId('settings.profiles.rail.readFailed')).toBeNull());
+        expect(screen.findByTestId('settings.profiles.detail.header')).not.toBeNull();
+    });
+
     it.each(['saved detail', 'wide collection rail'] as const)('loads the cold Account catalog for %s', async surface => {
         const profile = { ...createEmptyCustomProfile(), name: 'Research' };
         const save = await setupAcknowledgedSave({ holdInitialCatalog: true, initialRecord: {
