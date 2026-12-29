@@ -2,7 +2,7 @@ import axios from '@/api/client/credentialAxios';
 import { isAxiosError } from 'axios';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { projectUnsignedHomeAuthorizationHttpFailure, SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
-import { createHttpStatusError } from '@/api/client/httpStatusError';
+import { createHttpStatusError, readHomeGatewayPageError } from '@/api/client/httpStatusError';
 import { projectConfirmedActionHttpRefusal } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol';
 import { projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -98,6 +98,10 @@ export function createCliProjectSourceActionDeps(params: Readonly<{
       catch {
         if (response.status === 404 || response.status === 405 || response.status === 501) return failure('unsupported_action');
         if (response.status === 401 || response.status === 403) return projectUnsignedHomeAuthorizationHttpFailure(response.status);
+        if (method === 'GET') {
+          const gatewayError = readHomeGatewayPageError(response.status, response.data);
+          if (gatewayError) return { ...failure('home_unreachable'), failureCause: projectActionFailureCauseV1(gatewayError, actionId) };
+        }
         return projectConfirmedActionHttpRefusal(failure(method === 'GET' ? 'invalid_action_output' : 'outcome_unknown'), response.status, response.data);
       }
       if (method === 'GET') {

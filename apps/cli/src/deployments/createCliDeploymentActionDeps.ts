@@ -16,7 +16,7 @@ import { readDeploymentTargetLinkForHost } from './readTargetLinkForHost';
 import type { DeploymentArtifactDocumentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import axios from '@/api/client/credentialAxios';
-import { readHttpStatus } from '@/api/client/httpStatusError';
+import { readHomeGatewayPageError, readHttpStatus } from '@/api/client/httpStatusError';
 import { DEPLOYMENT_STOP_ACCEPTED_HEADER_V1, DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, type DeploymentCancelInputV1, DeploymentTargetLinkStorageInputV1Schema, DeploymentHostedDeployAdmissionInputV1Schema, DeploymentHostedRollbackAdmissionInputV1Schema, DeploymentEnvironmentCreateResultV1Schema, type DeploymentActionInputV1, type DeploymentActionOutputV1, type DeploymentEnvironmentGetResultV1, type DeploymentReceiptResultV1, type DeploymentEnvironmentCreationReviewV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentDeployInputV1Schema, DeploymentRollbackInputV1Schema, isPreparedHostedDeploymentActionV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import { DeploymentTeardownInputV1Schema, type DeploymentTeardownInputV1 } from '@happier-dev/protocol/deployments/deploymentTeardownRequestV1';
@@ -242,6 +242,10 @@ export function createCliDeploymentActionDeps(params: Readonly<{
       if (storageRefusal) return storageRefusal;
       const parsed = responseSchema.safeParse(response.data);
       if (!parsed.success && (response.status === 401 || response.status === 403)) return projectUnsignedHomeAuthorizationHttpFailure(response.status);
+      if (!parsed.success) {
+        const gatewayError = readHomeGatewayPageError(response.status, response.data);
+        if (gatewayError) return homeTransportFailure(gatewayError);
+      }
       if (!parsed.success) return failure(response.status === 404 || response.status === 405 || response.status === 501
         ? 'unsupported_action' : 'invalid_action_output');
       if (!parsed.data.ok) return parsed.data;
@@ -527,9 +531,9 @@ export function createCliDeploymentActionDeps(params: Readonly<{
         ? DeploymentEnvironmentCreateResultV1Schema : DeploymentActionOutputSchemasV1[actionId]).safeParse(responseData);
       if (!parsed.success && providerVariables) return withProviderEffect(failure('outcome_unknown'));
       if (!parsed.success && (response.status === 401 || response.status === 403)) return projectUnsignedHomeAuthorizationHttpFailure(response.status);
-      // A proxy in front of a restarting Home answers with its own page.
-      if (!parsed.success && method === 'GET' && [502, 503, 504].includes(response.status) && !isRecord(responseData)) {
-        return homeTransportFailure(Object.assign(new Error('The Home did not answer'), { status: response.status }));
+      if (!parsed.success && method === 'GET') {
+        const gatewayError = readHomeGatewayPageError(response.status, responseData);
+        if (gatewayError) return homeTransportFailure(gatewayError);
       }
       if (!parsed.success && method === 'GET' && ![404, 405, 501].includes(response.status)) {
         return deploymentOutputValidationFailure(actionId, response.status, parsed.error);

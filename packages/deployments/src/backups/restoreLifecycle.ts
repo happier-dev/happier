@@ -124,13 +124,14 @@ export type DeploymentRestoreConfirmInputV1 = RestoreCapture & Readonly<{
      * signal/execute already use that owner's forwarded job signal. */
     runProtectedStage<T>(effect: () => Promise<T>): Promise<T>;
 }>;
-type RestoreFailureCode = 'backup_required' | 'backup_failed' | 'backup_repository_missing' | 'backup_integrity_failed' | 'restore_failed'
+type RestoreFailureCode = 'backup_required' | 'backup_failed' | 'backup_repository_missing' | 'backup_source_not_running' | 'backup_integrity_failed' | 'restore_failed'
     | 'restore_snapshot_incomplete' | 'stale_input' | 'cancelled' | 'outcome_unknown' | 'unsupported_action' | 'service_admission_unavailable'
     | 'service_not_stopped';
 type RestoreNotActivatedNextAction = 'none' | 'checkServiceHealth' | 'retryFreshDatabaseRestore';
 export type DeploymentRestoreResultV1 = Readonly<{
     source: DeploymentBackupManifest | DeploymentRestoreUploadSourceV1; destination: DeploymentRestoreDestinationV1;
     safetyBackup?: DeploymentBackupRunResultV1; code?: RestoreFailureCode; nativeFailure?: DeploymentBackupNativeFailureV1;
+    missingServices?: readonly string[];
     failureCause?: ActionFailureCauseV1;
     recoveryFailureCause?: ActionFailureCauseV1;
     /** The service that could not be stopped, which is why nothing was replaced. */
@@ -159,7 +160,8 @@ function codeOf(error: unknown): RestoreFailureCode {
     if (error && typeof error === 'object' && 'code' in error) {
         const code = error.code;
         if (code === 'native_failed') return 'restore_failed';
-        if (code === 'backup_required' || code === 'backup_failed' || code === 'backup_repository_missing' || code === 'backup_integrity_failed' || code === 'restore_failed'
+        if (code === 'backup_required' || code === 'backup_failed' || code === 'backup_repository_missing' || code === 'backup_source_not_running'
+            || code === 'backup_integrity_failed' || code === 'restore_failed'
             || code === 'stale_input' || code === 'cancelled' || code === 'unsupported_action' || code === 'service_admission_unavailable'
             || code === 'service_not_stopped') return code;
     }
@@ -556,10 +558,10 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
         | [kind: Exclude<DeploymentRestoreResultV1['kind'], 'notActivated'>,
             nextAction: Exclude<DeploymentRestoreResultV1, { kind: 'restored' | 'notActivated' }>['nextAction'],
             code?: RestoreFailureCode | undefined, error?: unknown]): DeploymentRestoreResultV1 => {
-        const nativeFailure = readDeploymentBackupMaintenanceFailureEvidenceV1(error)?.nativeFailure;
+        const { nativeFailure, missingServices } = readDeploymentBackupMaintenanceFailureEvidenceV1(error) ?? {};
         const evidence = { source: prepare.source, destination, steps: steps.snapshot(),
             ...(error === undefined ? {} : { failureCause: projectActionFailureCauseV1(error, 'restore') }),
-            ...(nativeFailure ? { nativeFailure } : {}), ...readRunningService(error),
+            ...(nativeFailure ? { nativeFailure } : {}), ...(missingServices ? { missingServices } : {}), ...readRunningService(error),
             ...(safetyBackup ? { safetyBackup } : {}), ...(code ? { code } : {}) };
         if (kind === 'notActivated') return { ...evidence, kind, verified: false, nextAction };
         return kind === 'restored' ? integrity

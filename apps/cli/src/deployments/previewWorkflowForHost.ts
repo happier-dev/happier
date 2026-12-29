@@ -216,7 +216,8 @@ export async function resolvePreviewWorkflowForHost(input: PreviewWorkflowForHos
         whenBusy: 'supersede',
     });
     const pending = DeploymentBindingsPatchInputV1Schema.safeParse(unfinished?.hostedBindings);
-    const resumeHosted = hosted && resuming?.environment.runtimeTargetLinkId && (pending.success || policy.data.length === 0);
+    const resumedHostedLinkId = hosted ? resuming?.environment.runtimeTargetLinkId : undefined;
+    const resumeHosted = resumedHostedLinkId && (pending.success || policy.data.length === 0);
     if (existing?.nativeData === 'incomplete' && !resumeHosted) {
         // Provider-native lookup can run again. A Happier-managed branch may already exist.
         if (!resuming || policy.data.some(selection => selection.kind === 'managed' && selection.ownership === 'happierManaged'))
@@ -258,8 +259,9 @@ export async function resolvePreviewWorkflowForHost(input: PreviewWorkflowForHos
     // The exact-head Create owns the fork's Deploy continuation, including synchronization.
     if (fork) return { kind: 'available', definition: WorkflowDefinitionV1Schema.parse({ version: 1, blocks }) };
     let revision: WorkflowActionFieldBindingV1 = resuming ? literal(resuming.environment.revision) : result(createId, 'revision');
-    let runtimeTargetLinkId: WorkflowActionFieldBindingV1 = result(createId, 'runtimeTargetLinkId');
-    if (hosted?.source.kind === 'plugin') {
+    let runtimeTargetLinkId: WorkflowActionFieldBindingV1 = resumedHostedLinkId
+        ? literal(resumedHostedLinkId) : result(createId, 'runtimeTargetLinkId');
+    if (hosted?.source.kind === 'plugin' && !resumedHostedLinkId) {
         const linked = await input.readTargetLink({ ...templateRef, targetLinkId: hosted.id });
         const readiness = readDeploymentHostedPreviewReadinessV1(template.environment, linked.provider);
         if (readiness.kind !== 'ready') return { kind: 'refused', reason: 'needs_git_access' };

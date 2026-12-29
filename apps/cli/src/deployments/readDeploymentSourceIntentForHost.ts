@@ -229,8 +229,9 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
         if (!sourceActions.projectSourcesRead) return refuse('deployment_source_unavailable');
         const result = await sourceActions.projectSourcesRead({ serverId: host.serverId, sourceId }, request.context);
         if (!result.ok) {
-            if ('errorCode' in result && result.errorCode === 'action_forbidden') return refuseDeploymentAuthorization('home_project_source_read_forbidden', result);
-            return refuse('errorCode' in result ? result.errorCode : result.error);
+            if (!('errorCode' in result)) return refuse(result.error);
+            if (result.errorCode === 'action_forbidden') return refuseDeploymentAuthorization('home_project_source_read_forbidden', result);
+            throw createActionExecuteFailureError(result);
         }
         if (result.source.id !== sourceId) return refuse('target_mismatch');
         if (sourceRevision !== undefined && result.source.revision !== sourceRevision) return refuse('deployment_conflict');

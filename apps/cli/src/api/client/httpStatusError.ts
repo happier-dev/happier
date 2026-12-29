@@ -1,4 +1,5 @@
 import { readHttpStatus } from '@happier-dev/plugin-sdk/http';
+import { isRecord } from '@happier-dev/protocol/common/records';
 import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 export { readHttpStatus } from '@happier-dev/plugin-sdk/http';
@@ -41,6 +42,14 @@ export function createHttpStatusError(status: number, message: string, code?: st
     error.code = code;
   }
   return error;
+}
+
+/** A gateway page received in place of a Home read response. Call after decoding the Home's result. */
+export function readHomeGatewayPageError(status: number, body: unknown): HttpStatusError | undefined {
+  if ((status === 502 || status === 503 || status === 504) && !isRecord(body)) {
+    return new HttpStatusError(status, 'The Home did not answer');
+  }
+  return undefined;
 }
 
 const SERVER_REFUSAL_CODE_PATTERN = /^[A-Za-z][A-Za-z0-9_.:-]{0,127}$/u;

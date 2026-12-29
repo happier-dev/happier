@@ -5,13 +5,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { DeploymentTargetLinkProviderContentV1Schema } from '@happier-dev/protocol/plugins/contributions/v2';
 import { DeploymentEnvironmentCreateIntentInputV1Schema, DeploymentTargetLinkActionInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { readDeploymentTargetLinkSelectionConflictV1 } from '@happier-dev/protocol/deployments/targetLinkInput';
 import { AutomationStoredWorkflowDefinitionV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { WorkflowDefinitionV1Schema, type WorkflowActionFieldBindingV1, type WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows';
+import { WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { preparePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { DeploymentBindingsPatchInputV1Schema } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
-import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readWorkflowActionFieldTextEncodingV1 } from '@happier-dev/protocol/workflows/workflowActionTextV1';
 import { EnvironmentVariableBindingInputV1Schema, EnvironmentVariableBindingV1Schema } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -33,6 +35,7 @@ import type { LoadedPlugin } from '@/plugins/discovery/load/installed';
 import { evaluateWorkflowCondition, resolveWorkflowActionFieldBinding } from '@/daemon/workflows/input';
 import { readDeploymentTargetV1 } from './targets/deploymentTargetCatalog';
 import { resolvePreviewWorkflowForHost, type PreviewLifecycleEventForHost } from './previewWorkflowForHost';
+import { readPreviewUnfinishedCreationForHost } from './previewCopyReadinessForHost';
 import { readPreviewCloseWorkflowForHost } from './previewCloseWorkflowForHost';
 import { preparePreviewDomainForHost, readPreviewDomainForHost } from './previewDomainForHost';
 import { DeploymentDomainContentV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
@@ -812,40 +815,82 @@ describe('saved deployment preview Workflow composition', () => {
         expect(missing).toEqual({ kind: 'refused', reason: 'deployment_preview_provider_branch_missing' });
     });
 
-    it('retries a failed provider connection save on the existing child and data link', async () => {
+    it.each([
+        ['own server', 'connection save'],
+        ['Vercel', 'connection save'],
+        ['Vercel', 'runtime link'],
+    ] as const)('continues a %s preview after a failed %s', async (target, failedStep) => {
         const current = fixture(supabase);
         const [selection] = current.detail.content.previewTemplate!.data;
         if (selection?.kind !== 'managed') throw new Error('Expected the linked parent');
         current.detail.content.previewTemplate!.data = [{ ...selection, ownership: 'providerNative' }];
+        const runtime = createDeploymentTargetLinkHeaderV1({ id: current.detail.environment.runtimeTargetLinkId!,
+            environmentId: current.detail.environment.id, role: 'runtime', targetKind: 'vercel',
+            source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.vercel', localId: 'runtime' } },
+            machines: [], members: [] });
+        if (target === 'Vercel') current.detail.targetLinks.push(runtime);
+        const vercel = DeploymentTargetLinkProviderContentV1Schema.parse({ ...current.provider,
+            providerIdentity: { providerAccountId: 'team-one', providerResourceId: 'linked-project', providerEnvironment: 'production' },
+            providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+            repositoryAccess: { status: 'ready', repository },
+            sourceMethod: 'gitIntegration', preparedNative: { projectName: 'widgets', gitSource: { type: 'github', repoId: '123' } },
+        });
         const branch = {
             providerIdentity: { ...current.provider.providerIdentity, providerEnvironment: 'new-native-branch' },
             providerEnvironment: { kind: 'native' as const, selection: { branchId: 'new-native-branch' } },
         };
-        const child = { ...current.detail.environment, id: 'existing-preview', revision: 3, runtimeTargetLinkId: 'child-runtime' };
-        const childData = { ...current.detail.targetLinks[0]!, id: 'child-data', environmentId: child.id, revision: 2 };
+        const runtimeNotYetLinked = failedStep === 'runtime link';
+        const child = { ...current.detail.environment, id: 'existing-preview',
+            revision: runtimeNotYetLinked ? 2 : 4,
+            runtimeTargetLinkId: runtimeNotYetLinked ? undefined : 'child-runtime', purpose: 'preview' as const };
+        const childData = { ...current.detail.targetLinks[0]!, id: 'child-data', environmentId: child.id, revision: runtimeNotYetLinked ? 1 : 2 };
+        const childRuntime = target === 'Vercel'
+            ? { ...runtime, id: 'child-runtime', environmentId: child.id }
+            : createDeploymentTargetLinkHeaderV1({ id: 'child-runtime', environmentId: child.id });
+        const index = { id: 'create', runId: 'creation-run', sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0',
+            contentRevision: '0', lifecycle: 'completed', createdAt: '2026-11-10T00:00:00.000Z', updatedAt: '2026-11-10T00:00:01.000Z' };
+        const creation = WorkflowInvocationListResultV1Schema.parse({ invocations: [index], parentRevision: 1,
+            invocationDetails: [{ index, parentRevision: 1, progress: { kind: 'happier.workflow-progress.v1', blockKind: 'action',
+                invocationPath: { blockId: 'preview-create', scope: [] }, logicalInvocationRecordId: index.id, attempt: '0',
+                execution: { kind: 'action', actionId: DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, actionRequestId: 'request',
+                    localInputId: 'create', input: {}, output: { ok: true, environmentId: child.id, projectSourceId: child.projectSourceId,
+                        revision: target === 'Vercel' ? 2 : 3,
+                        ...(target === 'own server' ? { runtimeTargetLinkId: childRuntime.id } : {}),
+                        previewDataTargets: [{ templateDataTargetLinkId: selection.dataTargetLinkId,
+                            targetLinkId: childData.id, targetLinkRevision: 1 }] } } } }] });
+        const unfinished = await readPreviewUnfinishedCreationForHost({
+            content: { ...current.detail.content, previewCreationRunId: index.runId },
+        }, { readInvocations: async () => creation, readCreationState: async () => 'failed' },
+        target === 'Vercel' && !runtimeNotYetLinked ? child : undefined);
         const event = { ...current.input.event, action: 'synchronize' as const, headSha: 'b'.repeat(40) };
         const lookup = vi.fn(async () => ({ kind: 'found' as const, branch }));
         const workflow = await resolvePreviewWorkflowForHost({ ...current.input, event,
             readCurrentPullRequest: async () => event, readProviderPreviewBranch: lookup,
-            readExistingPreview: async () => ({ environment: child, targetLinks: [childData], nativeData: 'incomplete', unfinished: {
-                'preview-create': { ok: true, environmentId: child.id, revision: 1, runtimeTargetLinkId: 'child-runtime',
-                    previewDataTargets: [{ targetLinkId: childData.id, targetLinkRevision: 1 }] },
-            } }),
+            readTargetLink: async reference => reference.targetLinkId === runtime.id ? { header: runtime, provider: vercel } : current.input.readTargetLink(),
+            readExistingPreview: async () => ({ environment: child,
+                targetLinks: runtimeNotYetLinked ? [childData] : [childRuntime, childData], nativeData: 'incomplete', unfinished }),
         });
         expect(workflow.kind).toBe('available');
         if (workflow.kind !== 'available') throw new Error(workflow.reason);
         expect(lookup).toHaveBeenCalledOnce();
-        expect(workflow.definition.blocks.map(block => block.id)).toEqual([
-            'preview-data-link-0', 'preview-data-save-0', 'preview-data-bind-0', 'preview-deploy',
-        ]);
-        const link = workflow.definition.blocks[0];
-        if (link.kind !== 'action') throw new Error('Expected relink');
-        expect(await bindings(link.input, {})).toMatchObject({
-            environmentId: child.id, expectedRevision: child.revision, replacesLinkId: childData.id,
+        const first = workflow.definition.blocks[0];
+        if (first?.kind !== 'action') throw new Error('Expected a Link action');
+        const linkInput = DeploymentTargetLinkActionInputV1Schema.parse(await bindings(first.input, {}));
+        expect(readDeploymentTargetLinkSelectionConflictV1(linkInput, child, linkInput.role === 'data' ? childData : undefined)).toBeNull();
+        expect(workflow.definition.blocks.filter(block => block.id === 'preview-runtime-link')).toHaveLength(runtimeNotYetLinked ? 1 : 0);
+        const runtimeResults = runtimeNotYetLinked
+            ? { 'preview-runtime-link': { targetLinkId: childRuntime.id, revision: child.revision + 1 } } : {};
+        const link = workflow.definition.blocks.find(block => block.id === 'preview-data-link-0');
+        if (link?.kind !== 'action') throw new Error('Expected relink');
+        expect(await bindings(link.input, runtimeResults)).toMatchObject({
+            environmentId: child.id, expectedRevision: runtimeNotYetLinked ? child.revision + 1 : child.revision, replacesLinkId: childData.id,
             expectedTargetLinkRevision: childData.revision, provider: branch,
         });
-        const deploy = workflow.definition.blocks[3];
-        if (deploy.kind !== 'action' || !deploy.onlyWhen) throw new Error('Expected gated deploy');
+        const deploy = workflow.definition.blocks.find(block => block.id === 'preview-deploy');
+        if (deploy?.kind !== 'action' || !deploy.onlyWhen) throw new Error('Expected gated deploy');
+        expect(await bindings(deploy.input, runtimeResults)).toMatchObject({
+            environmentId: child.id, targetLinkId: childRuntime.id, sha: event.headSha,
+        });
         await expect(evaluateWorkflowCondition(deploy.onlyWhen, {
             inputs: {}, resolveResult: async () => ({ status: 'partial' }),
             resolveWorkspace: async () => { throw new Error('Unneeded workspace'); },

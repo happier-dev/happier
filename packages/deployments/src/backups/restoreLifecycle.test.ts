@@ -887,7 +887,8 @@ describe('exact PostgreSQL restore semantic owner', () => {
                 return backup.execute(request, source);
             } };
         const result = await confirm(native, await prepare(native, { destination: target, safetyBackup: safety }), { destination: target, safetyBackup: safety });
-        expect(result).toMatchObject(outcome === 'refuses' ? { kind: 'notActivated', nextAction: 'none' }
+        expect(result).toMatchObject(outcome === 'refuses' ? { kind: 'notActivated', nextAction: 'none',
+            code: 'backup_source_not_running', missingServices: ['db'] }
             : { kind: 'restored', safetyBackup: { kind: 'verified', missingServices: ['db-2'] } });
         expect(native.names).toEqual(['app', outcome === 'refuses' ? 'restore_stage' : 'restore_old']);
         expect(native.writersRunning).toBe(true);

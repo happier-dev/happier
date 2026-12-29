@@ -612,12 +612,14 @@ describe('settlement notice admission and arrival cost', () => {
     { scenario: 'distinct retained image', differentImage: true, displaced: false, superseded: false },
     { scenario: 'identical retained image', differentImage: false, displaced: false, superseded: false },
     { scenario: 'unhealthy replacement still running', differentImage: true, displaced: true, superseded: false },
+    { scenario: 'unhealthy replacement with zero prior releases kept', differentImage: true, displaced: true, superseded: false, retention: 0 },
     { scenario: 'newer failed attempt in history', differentImage: true, displaced: true, superseded: true },
-  ])('[DN2]: targets the retained version after a failed deploy ($scenario)', async ({ differentImage, displaced, superseded }) => {
+  ])('[DN2]: targets the retained version after a failed deploy ($scenario)', async ({ differentImage, displaced, superseded, retention }) => {
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'account-owner' })).toString('base64url')}.signature`;
     const credentials = { token, encryption: null };
     const baseUrl = 'http://dn2-settlement.test';
     const environment = createDeploymentEnvironmentDetailV1();
+    if (retention !== undefined) environment.content.retainPreviousDeployments = retention;
     const link = environment.targetLinks[0].targetLink;
     const makeReceipt = (id: string, state: 'failed' | 'succeeded', requestedAtMs: number, imageChar: string) => {
       const r = createDeploymentReceiptDetailV1();
@@ -724,8 +726,6 @@ describe('settlement notice admission and arrival cost', () => {
     await publish(request, { environment: structuredClone(environment), receipt: structuredClone(failed) },
       { environment: structuredClone(environment), receipt: structuredClone(failed) }, Promise.resolve({ kind: 'paused' }));
 
-    // Must stop on page 1 after opening only active + 1st rollback-eligible predecessor (never page 2 or the 17 older receipts).
-    expect({ pagesRead, receiptsOpened }).toEqual({ pagesRead: 1, receiptsOpened: 2 });
     const store = createCredentialedAccountArtifactStore(credentials);
     const noticeArtifact = await runWithServerHttpBaseUrl(baseUrl, () => store.read([...rows.keys()][0]!, { includeSharedAudience: false }));
     const notice = noticeArtifact && readOwnedNoticeArtifactV1(noticeArtifact, 'account-owner');
@@ -734,6 +734,8 @@ describe('settlement notice admission and arrival cost', () => {
     expect(notice.recoveryChoices ?? []).toEqual(rollbackTarget ? [
       expect.objectContaining({ actionId: 'deployments.rollback', input: expect.objectContaining({ deploymentId: rollbackTarget.deployment.id }) }),
     ] : []);
+    // At zero retention the active receipt is enough; older releases stay unopened.
+    expect({ pagesRead, receiptsOpened }).toEqual({ pagesRead: 1, receiptsOpened: retention === 0 ? 1 : 2 });
 
     if (displaced && !superseded) {
       const choice = notice.recoveryChoices?.find(choice => choice.actionId === 'deployments.rollback');

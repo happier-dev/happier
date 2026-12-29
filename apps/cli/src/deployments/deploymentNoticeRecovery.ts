@@ -34,7 +34,9 @@ export function createDeploymentNoticeRollbackHistoryStop(
     stopAfterDetail(detail: DeploymentReceiptDetailV1): boolean;
 }> {
     const retainPrevious = environment.content?.retainPreviousDeployments ?? 0;
-    const needsHistory = activeDeploymentId !== undefined && retainPrevious > 0;
+    // The recorded active release can be a recovery target even with no older releases retained.
+    const needsHistory = activeDeploymentId !== undefined && (retainPrevious > 0
+        || receipt.content.ownServer?.rollbackTarget?.deploymentId === activeDeploymentId);
     const makeTracker = () => {
         let seenActive = false;
         let seenPredecessor = false;

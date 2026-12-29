@@ -1385,6 +1385,9 @@ describe('retained Environment service recovery on first use', () => {
             expect(fixture.interruptedBuildState).toBe('failed');
             expect(fixture.interruptedContent).toMatchObject({ failure: { code: 'deployment_activation_not_observed', phase: 'activate' } });
             expect(fixture.readInterruptedActivation()).toEqual({ runningDeploymentId: null });
+            expect(fixture.readInterruptedHistory()).toMatchObject({
+                retainedRollbackTarget: { deploymentId: 'deployment-a' },
+            });
             expect(fixture.readHandle()).toBeNull();
             expect((await fixture.docker.readInvocations()).filter(call => call.args.includes('up'))).toHaveLength(1);
         } finally { await fixture.dispose(); }

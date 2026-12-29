@@ -798,6 +798,14 @@ it('names the unreachable Home when a proxy answers a read in its place', async 
         .resolves.toMatchObject({ ok: false, errorCode: 'home_unreachable', failureCause: { httpStatus: 502 } });
 });
 
+it('names the unreachable Home when a proxy answers the Environment access read', async () => {
+    vi.spyOn(axios, 'request').mockResolvedValue({ status: 502, data: '<html>Bad Gateway</html>' });
+    const deps = createCliDeploymentActionDeps({ serverHttpBaseUrl: 'https://home.test', admitAccount: async () => null,
+        resolveRequestHeaders: async () => ({}), async dispatchReceipt() { throw new Error('A read cannot dispatch'); } });
+    await expect(deps.readEnvironmentAccess({ serverId: 'home', environmentIds: ['environment'] }, {}, 'deployments.environments.get'))
+        .resolves.toMatchObject({ ok: false, errorCode: 'home_unreachable', failureCause: { httpStatus: 502 } });
+});
+
 it('types a local contract failure before transport and keeps home_unreachable for a proven Home transport failure', async () => {
     // Live: COR4B-VERCEL-1115 inspect-agent.json — an Environment read without environmentId threw a $ZodError
     // before any request and was reported as home_unreachable ("reconnect to the Home").

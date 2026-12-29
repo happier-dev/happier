@@ -312,6 +312,28 @@ it.each(['public', 'renamed', 'shallow', 'native renamed shallow', 'unpushed', '
     }
 });
 
+it.each([
+    { status: 502, data: '<html>Bad Gateway</html>', code: 'home_unreachable' },
+    { status: 503, data: { error: 'database_transaction_timeout', statusCode: 503 }, code: 'database_transaction_timeout' },
+])('reports $code from the repository Source read in the CLI', async ({ status, data, code }) => {
+    const request = vi.spyOn(axios, 'request').mockResolvedValue({ status, data });
+    const environment = createDeploymentEnvironmentDetailV1();
+    const source = await readDeploymentSourceIntentForHost({
+        request: { environment, requireWorkspace: false, context: {} },
+        host: { credentials: { token: 'fixture-only', encryption: null }, serverId: 'home', serverHttpBaseUrl: 'https://home.test',
+            machineId: 'controller', async assertAuthority() {}, async resolveRequesterIdentity() {
+                throw new Error('Provider source reads do not acquire a host workspace');
+            },
+        },
+    }).catch(error => projectDeploymentException(error));
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+        method: 'GET', url: expect.stringContaining('/v1/projects/sources/'),
+    }));
+    const result = normalizeActionExecuteResult(source);
+    if (result.ok) throw new Error('A failed Source read cannot become success');
+    expect(projectCliActionFailure(result)).toMatchObject({ code, failureCause: { httpStatus: status } });
+});
+
 it('retains the Home Source purpose refusal and recovery through the deployment and public CLI result', async () => {
     const environment = createDeploymentEnvironmentDetailV1();
     const sourceIntent: DeploymentSourceIntentV1 = createDeploymentReceiptDetailV1().content.sourceIntent;
