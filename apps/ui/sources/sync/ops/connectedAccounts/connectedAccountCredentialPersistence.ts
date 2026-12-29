@@ -12,7 +12,7 @@ import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } f
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
 import { ConnectedServiceApiError, throwConnectedServiceApiError } from '@/sync/api/account/connectedServiceApiError';
-import { getQualifiedConnectedAccountCredentialV4, getQualifiedConnectedAccountConfigurationV4 } from '@/sync/api/account/apiQualifiedConnectedAccountsV4';
+import { getQualifiedConnectedAccountCredentialV4, getQualifiedConnectedAccountConfigurationV4, listQualifiedConnectedAccountsV4 } from '@/sync/api/account/apiQualifiedConnectedAccountsV4';
 import { createUiConnectedAccountContent } from './connectedAccountContent';
 import type { SharedSavedSecretReferenceSelectionV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 
@@ -138,13 +138,21 @@ export function createUiConnectedAccountCredentialPersistence(account: LazyActio
             }
             return Object.fromEntries(Object.entries(selections).map(([fieldId, selection]) => [fieldId, read.values.get(selection.ref)!.value]));
         },
-        accounts: { async readExact(ref: QualifiedConnectedAccountRef) {
-            const record = await readCredential(ref);
-            if (!record || record.authenticationModeId === null || record.revisionSemantics !== 'revisioned') return null;
-            return { account: record.ref, authenticationModeId: record.authenticationModeId,
-                credentialRevision: record.credentialRevision, configurationRevision: record.configurationRevision,
-                providerIdentity: record.metadata.providerIdentity };
-        } },
+        accounts: {
+            async listProfiles(service: QualifiedConnectedAccountRef['service']) {
+                const { accounts } = await listQualifiedConnectedAccountsV4(account.credentials, {
+                    service, request: account.request, signal, requestPurpose: 'connected-accounts:persistence', retry: 'none',
+                });
+                return accounts;
+            },
+            async readExact(ref: QualifiedConnectedAccountRef) {
+                const record = await readCredential(ref);
+                if (!record || record.authenticationModeId === null || record.revisionSemantics !== 'revisioned') return null;
+                return { account: record.ref, authenticationModeId: record.authenticationModeId,
+                    credentialRevision: record.credentialRevision, configurationRevision: record.configurationRevision,
+                    providerIdentity: record.metadata.providerIdentity };
+            },
+        },
         async replaceConfiguration(patch: ReturnType<typeof QualifiedConnectedAccountConfigurationPatchV4Schema.parse>) {
             const response = await request('/v4/connect/qualified/configuration', 'PATCH', patch);
             if (!response.ok) await throwConnectedServiceApiError(response);

@@ -451,6 +451,23 @@ function sameService(left: PluginContributionRef, right: PluginContributionRef):
     return left.pluginId === right.pluginId && left.localId === right.localId;
 }
 
+type ProviderIdentity = NonNullable<QualifiedConnectedAccountCredentialSnapshotV4['metadata']['providerIdentity']>;
+
+function sameProviderAccount(current: ProviderIdentity | undefined, incoming: ProviderIdentity): boolean {
+    return current?.accountId === incoming.accountId
+        && (current?.organizationId ?? null) === (incoming.organizationId ?? null);
+}
+
+export function listConnectedAccountProfilesMatchingProviderIdentity(
+    profiles: readonly QualifiedConnectedAccountProfileV4[],
+    service: PluginContributionRef,
+    identity: ProviderIdentity,
+): QualifiedConnectedAccountProfileV4[] {
+    return profiles.filter(profile => sameService(profile.ref.service, service)
+        && sameProviderAccount(profile.providerIdentity, identity))
+        .sort((left, right) => left.ref.accountId.localeCompare(right.ref.accountId));
+}
+
 function snapshotSourceMatchesAdmission(
     snapshot: ConnectedAccountOAuthTransactionSnapshot | ConnectedAccountDeviceTransactionSnapshot,
     admission: ConnectedAccountAttemptModeAdmission,
@@ -571,6 +588,7 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
         settlementPhase: 'notPrepared' | 'prepared' | 'cleanupPending' | 'settled';
     }>): void;
     accounts: Readonly<{
+        listProfiles?(service: PluginContributionRef): Promise<readonly QualifiedConnectedAccountProfileV4[]>;
         findByProviderIdentity?(input: Readonly<{
             service: PluginContributionRef;
             providerIdentity: NonNullable<QualifiedConnectedAccountCredentialSnapshotV4['metadata']['providerIdentity']>;
@@ -2047,49 +2065,72 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
             await destroyAttempt(attempt, response);
             return response;
         }
-        if (!attempt.account && attempt.admission.descriptor.kind === 'manual'
-            && attempt.admission.descriptor.credentialOrigin === 'native_import'
-            && result.providerIdentity?.accountId && params.accounts.findByProviderIdentity) {
-            const existing = await params.accounts.findByProviderIdentity({
-                service: attempt.admission.service,
-                providerIdentity: result.providerIdentity,
-                stagedCredentials: attempt.credentials.snapshot(),
-            });
-            const ownershipFailure = attemptOwnershipFailure(attempt);
-            if (ownershipFailure) return ownershipFailure;
-            if (existing) {
-                if (isQualifiedConnectedAccountProfileActiveV4(existing, params.now())) {
-                    attempt.phase = 'connected';
-                    const response: AttemptResponse = { status: 'connected', attemptId: attempt.id, account: existing.ref };
-                    attempt.lastResponse = response;
-                    await destroyAttempt(attempt, response);
-                    return response;
+        const { descriptor, service, modeId } = attempt.admission;
+        const identity = result.providerIdentity;
+        const nativeImport = descriptor.kind === 'manual' && descriptor.credentialOrigin === 'native_import';
+        // The tuple must identify a person within a namespace. A workspace token can only prove the workspace.
+        // Post-authentication choices can identify different destinations even for the same provider identity.
+        const matchVerifiedIdentity = result.accountId === undefined && Boolean(identity?.organizationId)
+            && identity?.accountId !== identity?.organizationId
+            && ((descriptor.kind === 'oauthAuthorizationCode' && !descriptor.postAuthenticationFieldIds?.length)
+                || (descriptor.kind === 'manual' && descriptor.credentialOrigin === 'authentication'));
+        if (!attempt.account && identity?.accountId && (nativeImport || matchVerifiedIdentity)) {
+            try {
+                const existing = nativeImport
+                    ? await params.accounts.findByProviderIdentity?.({
+                        service, providerIdentity: identity, stagedCredentials: attempt.credentials.snapshot(),
+                    })
+                    : listConnectedAccountProfilesMatchingProviderIdentity(
+                        await params.accounts.listProfiles?.(service) ?? [], service, identity,
+                    ).find(candidate => candidate.authenticationModeId === modeId);
+                const ownershipFailure = attemptOwnershipFailure(attempt);
+                if (ownershipFailure) return ownershipFailure;
+                if (existing) {
+                    if (nativeImport && isQualifiedConnectedAccountProfileActiveV4(existing, params.now())) {
+                        attempt.phase = 'connected';
+                        const response: AttemptResponse = { status: 'connected', attemptId: attempt.id, account: existing.ref };
+                        attempt.lastResponse = response;
+                        await destroyAttempt(attempt, response);
+                        return response;
+                    }
+                    const target = await prepareReconnectTarget(existing.ref);
+                    const afterTarget = attemptOwnershipFailure(attempt);
+                    if (afterTarget) return afterTarget;
+                    if (!target || target.modeId !== attempt.admission.modeId) {
+                        const response: AttemptResponse = { status: 'conflict', attemptId: attempt.id,
+                            code: target ? 'connected_account_authentication_mode_mismatch' : 'connected_account_credential_changed' };
+                        await destroyAttempt(attempt, response);
+                        return response;
+                    }
+                    if (matchVerifiedIdentity && !sameProviderAccount(target.expectedProviderIdentity, identity)) {
+                        const response: AttemptResponse = { status: 'conflict', attemptId: attempt.id,
+                            code: 'connected_account_credential_changed' };
+                        await destroyAttempt(attempt, response);
+                        return response;
+                    }
+                    const configuration = await admitTargetConfiguration(target, attempt.admission);
+                    const afterConfiguration = attemptOwnershipFailure(attempt);
+                    if (afterConfiguration) return afterConfiguration;
+                    if (configuration.status !== 'ready') {
+                        const response: AttemptResponse = configuration.status === 'configurationRequired'
+                            ? { status: 'configurationRequired', target: configuration.target, missingFieldIds: configuration.missingFieldIds }
+                            : { status: configuration.status, attemptId: attempt.id, code: configuration.code };
+                        await destroyAttempt(attempt, response);
+                        return response;
+                    }
+                    attempt.intent = target.intent;
+                    attempt.account = target.account;
+                    attempt.expectedProviderIdentity = target.expectedProviderIdentity;
+                    attempt.expectedCredentialRevision = target.expectedCredentialRevision;
+                    attempt.expectedCredentialConfigurationRevision = target.expectedCredentialConfigurationRevision;
+                    attempt.configuration = configuration;
                 }
-                const target = await prepareReconnectTarget(existing.ref);
-                const afterTarget = attemptOwnershipFailure(attempt);
-                if (afterTarget) return afterTarget;
-                if (!target || target.modeId !== attempt.admission.modeId) {
-                    const response: AttemptResponse = { status: 'conflict', attemptId: attempt.id,
-                        code: target ? 'connected_account_authentication_mode_mismatch' : 'connected_account_credential_changed' };
-                    await destroyAttempt(attempt, response);
-                    return response;
-                }
-                const configuration = await admitTargetConfiguration(target, attempt.admission);
-                const afterConfiguration = attemptOwnershipFailure(attempt);
-                if (afterConfiguration) return afterConfiguration;
-                if (configuration.status !== 'ready') {
-                    const response: AttemptResponse = configuration.status === 'configurationRequired'
-                        ? { status: 'configurationRequired', target: configuration.target, missingFieldIds: configuration.missingFieldIds }
-                        : { status: configuration.status, attemptId: attempt.id, code: configuration.code };
-                    await destroyAttempt(attempt, response);
-                    return response;
-                }
-                attempt.intent = target.intent;
-                attempt.account = target.account;
-                attempt.expectedProviderIdentity = target.expectedProviderIdentity;
-                attempt.expectedCredentialRevision = target.expectedCredentialRevision;
-                attempt.expectedCredentialConfigurationRevision = target.expectedCredentialConfigurationRevision;
-                attempt.configuration = configuration;
+            } catch (error) {
+                const ownershipFailure = attemptOwnershipFailure(attempt);
+                if (ownershipFailure) return ownershipFailure;
+                const response = internalAttemptFailure(error, attempt.id, 'connected_account.attempt.match_account');
+                await destroyAttempt(attempt, response);
+                return response;
             }
         }
         let accountId: string;

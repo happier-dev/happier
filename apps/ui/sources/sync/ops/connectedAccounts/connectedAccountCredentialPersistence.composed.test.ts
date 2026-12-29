@@ -15,6 +15,40 @@ let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefi
 
 afterEach(async () => { await connection?.dispose(); connection = undefined; await homes.reset(); vi.restoreAllMocks(); });
 
+it('lists identity candidates only for the captured Account and service', async () => {
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { createUiConnectedAccountCredentialPersistence } = await import('./connectedAccountCredentialPersistence');
+    const { parseQualifiedConnectedAccountV4StructuredQueryValue } = await import('@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec');
+    const { QualifiedConnectedAccountServiceRefSchema } = await import('@happier-dev/protocol/connect/qualified-connected-account-projections');
+    const accountId = 'provider-identity-owner';
+    const credentials = { token: createAccountTokenForTests(accountId) };
+    const serverUrl = 'https://provider-identity-owner.test';
+    const service = { pluginId: 'happier.social', localId: 'mastodon' };
+    const profile = { ref: { service, accountId: 'selected' }, authenticationModeId: 'token',
+        status: 'connected', revisionSemantics: 'revisioned', credentialRevision: 'csr_123456789ABCDEFGHJKMNPQRST',
+        configurationReady: true, configurationRevision: null, scopes: [],
+        providerIdentity: { accountId: '123', organizationId: 'https://mastodon.example.test' } };
+    const serverId = await homes.addHome({ name: 'Identity owner', serverUrl, accountId, credentials, accountEncryptionMode: 'plain' });
+    connection = await restoreServerAccountForTest({ serverUrl, accountId, credentials,
+        configureSocket: configureConnectedServerSocketBoundary,
+        request: async (input, init) => {
+            const incoming = new URL(String(input));
+            if (incoming.pathname.startsWith('/v1/machines')) return Response.json([]);
+            if (incoming.pathname === '/v4/connect/qualified/accounts') {
+                expect(new Headers(init?.headers).get('authorization')).toBe('Bearer ' + credentials.token);
+                expect(parseQualifiedConnectedAccountV4StructuredQueryValue(
+                    QualifiedConnectedAccountServiceRefSchema, incoming.searchParams.get('service')!)).toEqual(service);
+                return Response.json({ service, accounts: [profile] });
+            }
+            return homes.request(input, init);
+        } });
+    const account = await captureLazyActionAccountContext(serverId);
+    try {
+        const persistence = createUiConnectedAccountCredentialPersistence(account);
+        expect(await persistence.accounts.listProfiles(service)).toEqual([profile]);
+    } finally { account.dispose(); }
+});
+
 it.each([['plain', 'healthy'], ['e2ee', 'healthy'], ['e2ee', 'lost-ack'], ['plain', 'conflict']] as const)('settles through the captured Account HTTP adapter (%s, %s)', async (mode, outcome) => {
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const { createUiConnectedAccountCredentialPersistence } = await import('./connectedAccountCredentialPersistence');

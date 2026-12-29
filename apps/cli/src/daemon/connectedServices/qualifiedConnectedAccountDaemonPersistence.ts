@@ -6,7 +6,7 @@ import {
   randomUUID,
 } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { createConnectedAccountCredentialSettlement, readQualifiedConnectedAccountCredentialMaterial, type AcquiredConnectedAccountCompletionObservation } from '@happier-dev/cli-common/connectedAccounts';
+import { createConnectedAccountCredentialSettlement, listConnectedAccountProfilesMatchingProviderIdentity, readQualifiedConnectedAccountCredentialMaterial, type AcquiredConnectedAccountCompletionObservation } from '@happier-dev/cli-common/connectedAccounts';
 import { promoteConnectedAccountCredentialSecrets } from '@/settings/secrets/promoteConnectedAccountCredentialSecrets';
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
@@ -663,14 +663,12 @@ export function createQualifiedConnectedAccountDaemonPersistence(
           });
       },
       accounts: Object.freeze({
+        listProfiles: (service: ExactAccount["service"]) => persistence.profiles.list(service),
         async findByProviderIdentity({ service, providerIdentity, stagedCredentials }: Parameters<NonNullable<
           ConnectedAccountDaemonPersistence['attempts']['accounts']['findByProviderIdentity']
         >>[0]) {
           const profiles = await persistence.profiles.list(service);
-          const candidates = profiles.filter(profile => sameService(profile.ref.service, service)
-            && profile.providerIdentity?.accountId === providerIdentity.accountId
-            && (profile.providerIdentity?.organizationId ?? null) === (providerIdentity.organizationId ?? null))
-            .sort((left, right) => left.ref.accountId.localeCompare(right.ref.accountId));
+          const candidates = listConnectedAccountProfilesMatchingProviderIdentity(profiles, service, providerIdentity);
           const entries = Object.entries(stagedCredentials);
           if (entries.length === 0 || candidates.length === 0) return null;
           const accountMode = await resolveAccountMode({ usage: 'fresh-authority' });

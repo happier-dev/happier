@@ -208,6 +208,87 @@ describe('createQualifiedConnectedAccountDaemonPersistence', () => {
     } finally { owner.dispose(); }
   });
 
+  it.each(['token', 'oauth'] as const)('settles another verified %s for the same provider account to the existing destination', async modeId => {
+    const providerIdentity = { accountId: '123', organizationId: 'https://mastodon.example.test' };
+    const mode = PluginConnectedAccountAuthenticationModeV2Schema.parse(modeId === 'oauth' ? {
+      id: modeId, kind: 'oauthAuthorizationCode', pkce: 'required', outcomeReconciliation: 'none',
+      callbackUrl: 'https://mastodon.example.test/oauth/callback',
+    } : {
+      id: modeId, kind: 'manual', credentialOrigin: 'authentication', outcomeReconciliation: 'none',
+      fields: [{ id: 'source', title: 'Source', schema: { type: 'string' }, secret: false }],
+    });
+    const credentials = { token: 'requesting-account', encryption: null };
+    const transactions = createQualifiedConnectedAccountAttemptTransactionAdapters({
+      credentials, getAccountEncryptionMode: async () => 'plain', getMachineId: () => 'machine-1',
+      now: () => 1_000, api: createConnectedAccountAttemptTransactionApiBoundary(), requestCurrentness: requestPlainCurrentness,
+    });
+    const profile = QualifiedConnectedAccountProfileV4Schema.parse({
+      ref: account, authenticationModeId: modeId, status: 'connected', revisionSemantics: 'revisioned',
+      credentialRevision: 'csr_0000000000000000000000', configurationReady: true,
+      configurationRevision: null, scopes: [], providerIdentity,
+    });
+    const nextRevision = 'csr_1234567890123456789012';
+    const mutateCredential = vi.fn(async ({ mutation }: Readonly<{ mutation: unknown }>) => {
+      expect(QualifiedConnectedAccountCredentialMutationV4Schema.parse(mutation)).toMatchObject({
+        ref: account, expectedCredentialRevision: profile.credentialRevision,
+        content: { t: 'plain', v: { v: 1, values: { token: 'second-verified-token' } } },
+      });
+      return { success: true as const, credentialRevision: nextRevision, configurationRevision: null };
+    });
+    const persistence = createQualifiedConnectedAccountDaemonPersistence({
+      credentials, getAccountEncryptionMode: async () => 'plain', attemptTransactions: transactions,
+      listProfiles: async ({ token, service: requested }) => {
+        expect(token).toBe(credentials.token);
+        return { service: requested, accounts: [
+          { ...profile, ref: { service, accountId: 'a-other-person' }, providerIdentity: { ...providerIdentity, accountId: '456' } },
+          { ...profile, ref: { service, accountId: 'a-other-instance' }, providerIdentity: { ...providerIdentity, organizationId: 'https://other.example.test' } },
+          profile,
+        ] };
+      },
+      readCredential: async () => QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+        ref: account, authenticationModeId: modeId, revisionSemantics: 'revisioned', credentialRevision: profile.credentialRevision,
+        configurationRevision: null, content: { t: 'plain', v: { v: 1, values: { token: 'first-verified-token' } } },
+        metadata: { providerIdentity, scopes: [] },
+      }),
+      readConfiguration: async () => null, mutateCredential, mutateConfiguration: vi.fn(),
+      mutateCredentialHealth: async () => ({ success: true as const, credentialRevision: nextRevision, configurationRevision: null }),
+      secrets: { admit: async () => undefined, has: async () => false, read: async () => null },
+    });
+    const owner = createConnectedAccountAuthenticationAttemptOwner({
+      createAttemptId: () => 'attempt-token', createAccountId: () => 'duplicate-account', now: () => 1_000,
+      accounts: persistence.attempts.accounts,
+      configuration: createConnectedAccountConfigurationOwner({ ...persistence.configuration, isRuntimeCurrent: () => true }),
+      attemptAddresses: transactions.address, oauth: transactions.oauth, settlement: persistence.attempts.settlement,
+      runtime: {
+        admit: async () => ({ service, descriptor: mode, occurrenceId: 'generation-1', sourceCustody: managedCustody() }),
+        isCurrent: () => true,
+        async invoke({ context, operation }) {
+          if (operation.kind === 'beginOAuth') {
+            return { status: 'awaitingOAuthRedirect', authorizationUrl: 'https://mastodon.example.test/oauth/authorize' };
+          }
+          await context.attemptCredentials.set('token', 'second-verified-token');
+          return { status: 'connected', providerIdentity, displayName: 'fixture', scopes: [] };
+        },
+      },
+    });
+    try {
+      const attemptId = 'attempt-token';
+      await owner.beginConnect({ service, modeId });
+      if (modeId === 'oauth') {
+        await expect(owner.read({ attemptId, waitForProviderStart: true })).resolves.toMatchObject({ status: 'awaitingOAuth' });
+        const transaction = await transactions.oauth.read!(attemptId);
+        if (!transaction) throw new Error('Expected an OAuth transaction');
+        const { callbackUrl, state } = transaction.request;
+        expect(await owner.completeOAuth({ attemptId, completion: { callbackUrl, state, code: 'fixture-code' } }))
+          .toMatchObject({ status: 'connected', account });
+      } else {
+        expect(await owner.submitManual({ attemptId, fields: { source: 'fixture' } }))
+          .toMatchObject({ status: 'connected', account });
+      }
+      expect(mutateCredential).toHaveBeenCalledOnce();
+    } finally { owner.dispose(); }
+  });
+
   it.each(['connected', 'refreshing', 'refresh_failed_retryable', 'needs_reauth', 'different', 'unknown', 'different-organization'] as const)(
     'finds an existing imported subject within its qualified service (%s)', async scenario => {
       const profile = QualifiedConnectedAccountProfileV4Schema.parse({
