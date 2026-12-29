@@ -150,6 +150,7 @@ function ReviewFileViewedFact(props: Omit<React.ComponentProps<typeof ScmFileVie
 function ReviewListDiff(props: Readonly<{
     file: ReviewListFile;
     render: ReturnType<typeof useChangedFilesReviewDiffBlockRenderer>;
+    presentationStyleOverride: ChangedFilesReviewDiffBlockProps['presentationStyleOverride'];
     onFilePress: ((file: ScmFileStatus) => void) | undefined;
 }>) {
     const { file, render, onFilePress } = props;
@@ -159,6 +160,7 @@ function ReviewListDiff(props: Readonly<{
     return <>{render(file.filePath ?? file.key, {
         isBinaryContent: file.reviewFile.isBinary === true,
         estimatedChangedLines: added + removed,
+        presentationStyleOverride: props.presentationStyleOverride,
         onOpenFile: onFilePress ? openFile : undefined,
         imageCompare: file.imageCompare,
         snapshotSignature: file.snapshotSignature,
@@ -1640,9 +1642,10 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
 
     const renderFileNotes = props.comparisonChrome?.renderFileNotes ?? null;
     const notesPlacement = props.comparisonChrome?.indexPlacement === 'rail' ? 'column' as const : 'inline' as const;
-    const renderInlineUnifiedDiff = React.useCallback<NonNullable<DiffFilesListViewProps<ReviewListFile>['renderInlineUnifiedDiff']>>(({ file }) => {
+    const renderInlineUnifiedDiff = React.useCallback<NonNullable<DiffFilesListViewProps<ReviewListFile>['renderInlineUnifiedDiff']>>(({ file, presentationStyleOverride }) => {
         const path = typeof file.filePath === 'string' ? file.filePath : String(file.key ?? '');
-        const block = <ReviewListDiff file={file} render={renderDiffBlock} onFilePress={props.evidenceOnly ? undefined : onFilePress} />;
+        const block = <ReviewListDiff file={file} render={renderDiffBlock} presentationStyleOverride={presentationStyleOverride}
+            onFilePress={props.evidenceOnly ? undefined : onFilePress} />;
         const notes = renderFileNotes ? renderFileNotes(path, notesPlacement) : null;
         if (!notes) return block;
         if (notesPlacement === 'inline') return <View>{notes}{block}</View>;
