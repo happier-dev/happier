@@ -156,6 +156,9 @@ const READABLE_COLUMN_CHARACTERS = 24;
 /** Chinese, Japanese and Korean glyphs are one em wide, against the average advance (0.6 em) the character width is taken from. */
 const WIDE_GLYPH = /[\u1100-\u11ff\u2e80-\ua4cf\uac00-\ud7af\uf900-\ufaff\uff01-\uff60]/gu;
 const WIDE_GLYPH_EXTRA = 0.7;
+/** A tabular digit is 0.65 em wide in the body font. */
+const DIGIT = /\d/gu;
+const DIGIT_EXTRA = 0.085;
 /**
  * The header is drawn at the label role's medium weight, which advances wider than the body cells the
  * character width is taken from; measured live at 14px/500 the label ran about 7% wider.
@@ -190,7 +193,8 @@ export function estimateHappierDataColumnWidths(input: HappierDataTableInput): r
       if (cell === undefined) continue;
       const reading = formatHappierDataValue(cell, input.locale);
       // The trailing percent sign advances wider than the tabular digit used by the width estimate.
-      longestCell = Math.max(longestCell, reading.length + (reading.match(WIDE_GLYPH)?.length ?? 0) * WIDE_GLYPH_EXTRA + Number(reading.endsWith('%')));
+      longestCell = Math.max(longestCell, reading.length + (reading.match(WIDE_GLYPH)?.length ?? 0) * WIDE_GLYPH_EXTRA
+        + (reading.match(DIGIT)?.length ?? 0) * DIGIT_EXTRA + Number(reading.endsWith('%')));
     }
     const width = (characters: number) => Math.ceil(Math.min(characters, READABLE_COLUMN_CHARACTERS) * input.characterWidth);
     // What a column draws beside its cells' text (a proportion bar) widens the cells, never the header label.

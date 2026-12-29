@@ -135,6 +135,12 @@ describe('shared data presentation rules', () => {
     expect(share).toBeGreaterThanOrEqual(46);
   });
 
+  it('gives ungrouped digits their tabular width, so an amount under a short label is not cut', () => {
+    // Live: a query's 29648 under "mrr" drew as "296…". A tabular digit of the body font is 0.6484 em wide.
+    const [, amounts] = estimateHappierDataColumnWidths({ columns: [{ label: 'month' }, { label: 'mrr' }], rows: [['2026-12', '29648']], characterWidth: 14 * 0.6 });
+    expect(amounts).toBeGreaterThanOrEqual(5 * 0.6484 * 14);
+  });
+
   it('gives a phrase of one-em glyphs its room, so a short Chinese phrase is not cut', () => {
     const [, shares] = estimateHappierDataColumnWidths({ columns: [{ label: 'Member' }, { label: 'Shares' }], rows: [['Sam', '\u603b\u8ba1 + \u5916\u90e8\u4f7f\u7528']], characterWidth: 14 * 0.6 });
     // Six glyphs of 14 px, and " + " between them.
