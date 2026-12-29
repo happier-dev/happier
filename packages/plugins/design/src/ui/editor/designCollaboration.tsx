@@ -700,24 +700,38 @@ export function DesignCommentPopover(props: {
     const [draftSaveFailed, setDraftSaveFailed] = useState(false);
     const [itemEncryptionMode, setItemEncryptionMode] = useState(props.itemEncryptionMode);
     const { request: draftDevice, key: draftKey } = props.draftDevice ?? {};
+    const [readAttempt, setReadAttempt] = useState(0);
+    const [draftRead, setDraftRead] = useState<Readonly<{
+        device: typeof draftDevice; key: string; attempt: number; status: 'ready' | 'failed';
+    }>>();
+    const readForScope = draftRead?.device === draftDevice && draftRead?.key === draftKey
+        && draftRead?.attempt === readAttempt ? draftRead?.status : undefined;
+    const draftReadable = !draftDevice || !draftKey || readForScope === 'ready';
     useEffect(() => {
         if (!draftDevice || !draftKey) return;
         let open = true;
-        const initial = latestDraft.current;
+        const fail = () => {
+            if (open) setDraftRead({ device: draftDevice, key: draftKey, attempt: readAttempt, status: 'failed' });
+        };
         void draftDevice({ operation: 'read', scope: 'plugin', key: draftKey }).then(result => {
-            if (!open || latestDraft.current !== initial || result.status !== 'ready' || !isRecord(result.value)) return;
-            const { text, itemEncryptionMode: retainedMode } = result.value;
-            if (typeof text !== 'string') return;
-            const restored = readFeedbackDraft(result.value, linkThread);
+            if (!open) return;
+            if (result.status !== 'ready') {
+                fail();
+                return;
+            }
+            const stored = isRecord(result.value) ? result.value : undefined;
+            const restored = readFeedbackDraft(stored, linkThread);
             if (restored.audience) setTarget(restored.audience);
+            const retainedMode = stored?.itemEncryptionMode;
             if ((restored.text || restored.expressions?.length) && (retainedMode === 'plain' || retainedMode === 'e2ee')) {
                 setItemEncryptionMode(retainedMode);
             }
             latestDraft.current = restored;
             setValue(restored);
-        }, () => {});
+            setDraftRead({ device: draftDevice, key: draftKey, attempt: readAttempt, status: 'ready' });
+        }, fail);
         return () => { open = false; };
-    }, [draftDevice, draftKey, linkThread, setTarget]);
+    }, [draftDevice, draftKey, linkThread, readAttempt, setTarget]);
     const draft = value.text;
     const pendingExpressions = value.expressions ?? [];
     const emptyDraft = { text: '', expressions: [] };
@@ -756,6 +770,7 @@ export function DesignCommentPopover(props: {
         return true;
     }
     function updateDraft(change: DesignCommentDraft, destination: DesignFeedbackTarget = target) {
+        if (!draftReadable) return;
         const previous = latestDraft.current;
         const audience = change.text || change.expressions?.length ? destination : undefined;
         const sameComment = previous.text === change.text && previous.linkReplyTo === change.linkReplyTo
@@ -808,7 +823,7 @@ export function DesignCommentPopover(props: {
     const [pickerFailed, setPickerFailed] = useState(false);
     const [submitting, setSubmitting] = useState(false);
     // Like the picker, shortcodes belong to a comment: a Session's input has no place for expressions.
-    const suggestExpressions = !telling && !props.thread?.resolved ? props.expressionHost?.suggestExpressions : undefined;
+    const suggestExpressions = draftReadable && !telling && !props.thread?.resolved ? props.expressionHost?.suggestExpressions : undefined;
     const composing = useRef(false);
     const nextCaret = useRef<number | null>(null);
     const shortcodes = useDesignCommentShortcodes({
@@ -846,7 +861,7 @@ export function DesignCommentPopover(props: {
             : submittedStatus;
     const hasContent = Boolean(draft.trim() || drawing?.kind === 'ready' || (!telling && (pendingExpressions.length > 0 || value.standalonePost)));
     // An open thread can go to the agent as it is, without another word.
-    const canSendToTarget = !submitting && (telling
+    const canSendToTarget = draftReadable && !submitting && (telling
         ? Boolean(props.tell) && (!drawing || drawing.kind === 'ready' && !waitingForDrawingApproval)
         : props.canComment);
     const canSend = canSendToTarget && (hasContent || (telling && Boolean(threadId)));
@@ -965,6 +980,7 @@ export function DesignCommentPopover(props: {
         }
     };
     const openPicker = async () => {
+        if (!draftReadable) return;
         shortcodes.dismiss();
         const from = composer.current?.selectionStart ?? draft.length;
         const to = composer.current?.selectionEnd ?? from;
@@ -991,7 +1007,7 @@ export function DesignCommentPopover(props: {
     const reactionDiscussionId = props.thread?.source === 'link' ? props.thread.reactionDiscussionId : threadId;
     const sheet = props.placement === 'sheet';
     const sendLabel = telling && threadId && !hasContent ? say('plugins.design.ui.sendThisThreadToThe', 'Send this thread to the agent') : telling ? say('plugins.design.ui.send', 'Send') : say('plugins.design.ui.postComment', 'Post comment');
-    const clear = telling && draft.length > 0 ? <button type="button" className="dce-btn ghost" disabled={submitting} onClick={() => {
+    const clear = telling && draft.length > 0 ? <button type="button" className="dce-btn ghost" disabled={submitting || !draftReadable} onClick={() => {
         updateDraft({ ...latestDraft.current, text: '' });
         setStatus(null);
         composer.current?.focus();
@@ -1044,7 +1060,7 @@ export function DesignCommentPopover(props: {
                 <button type="button" className="dce-btn ghost" onClick={props.onRefineNote}>{say('plugins.design.ui.refineWithThis', 'Refine with this')}</button>
             </div> : null}
             {props.tell && !props.thread?.resolved ? <div className="aud">
-                {props.canComment ? <Segmented name={say('plugins.design.ui.whoItsFor', 'Who it’s for')} value={target} describedBy={audience} disabled={submitting}
+                {props.canComment ? <Segmented name={say('plugins.design.ui.whoItsFor', 'Who it’s for')} value={target} describedBy={audience} disabled={submitting || !draftReadable}
                     options={[['agent', say('plugins.design.ui.tellTheAgent', 'Tell the agent')], ['comment', say('plugins.design.ui.commentOnDesign', 'Comment on design')]]}
                     onPick={next => {
                         if (next === target) return;
@@ -1058,7 +1074,7 @@ export function DesignCommentPopover(props: {
             {!telling && linkRecipients && (linkRecipients.length > 1 || (linkReplyTo && !linkRecipient)) ? (
                 <div className="aud">
                     <DesignMenu label={say('plugins.design.ui.whoItsFor', 'Who it’s for')} triggerLabel={linkRecipient?.name}
-                        triggerClassName="dce-btn ghost" disabled={submitting}
+                        triggerClassName="dce-btn ghost" disabled={submitting || !draftReadable}
                         trigger={<>{linkRecipient?.name ?? say('plugins.design.ui.whoItsFor', 'Who it’s for')} <DesignIcon name="chevD" size={14} /></>}>
                         {close => linkRecipients.map((recipient, index) => (
                             <button key={recipient.messageId} type="button" className="dce-mi2" role="menuitemradio"
@@ -1076,7 +1092,7 @@ export function DesignCommentPopover(props: {
                         <button
                             type="button"
                             className="dce-expr-chip"
-                            disabled={submitting}
+                            disabled={submitting || !draftReadable}
                             aria-label={say('plugins.design.ui.remove2', 'Remove {name}', { name: value.standalonePost.expression.label })}
                             onClick={() => {
                                 setSubmitting(true);
@@ -1091,7 +1107,7 @@ export function DesignCommentPopover(props: {
                             key={index}
                             type="button"
                             className="dce-expr-chip"
-                            disabled={submitting}
+                            disabled={submitting || !draftReadable}
                             onClick={() => updateDraft({ ...value, expressions: pendingExpressions.filter((_, i) => i !== index) })}
                         >
                             {expr.label} ×
@@ -1123,7 +1139,7 @@ export function DesignCommentPopover(props: {
                 </>}
             </div> : null}
             {!props.thread?.resolved && (props.canComment || props.tell) ? <div className="compose">
-                <textarea ref={composer} className="dce-prompt" rows={1} value={draft} readOnly={submitting} autoFocus={!props.thread}
+                <textarea ref={composer} className="dce-prompt" rows={1} value={draft} readOnly={submitting || !draftReadable} autoFocus={!props.thread}
                     aria-label={telling ? say('plugins.design.ui.feedbackForTheAgent', 'Feedback for the agent') : say('plugins.design.ui.comment', 'Comment')} aria-describedby={props.tell ? audience : undefined}
                     placeholder={telling ? say('plugins.design.ui.tellTheAgentWhatYou', 'Tell the agent what you think') : props.thread ? say('plugins.design.ui.replyOrMention', 'Reply or @mention') : say('plugins.design.ui.addAComment', 'Add a comment')}
                     role={suggestExpressions ? 'combobox' : undefined}
@@ -1146,7 +1162,7 @@ export function DesignCommentPopover(props: {
                         if (event.key === 'Escape') props.onClose();
                     }} />
                 {canAttachExpression && !telling ? (
-                    <button type="button" className="dce-ib" disabled={submitting} aria-label={say('plugins.design.ui.addExpression', 'Add expression')} title={say('plugins.design.ui.addExpression', 'Add expression')} onClick={openPicker}>
+                    <button type="button" className="dce-ib" disabled={submitting || !draftReadable} aria-label={say('plugins.design.ui.addExpression', 'Add expression')} title={say('plugins.design.ui.addExpression', 'Add expression')} onClick={openPicker}>
                         <DesignIcon name="sparkle" size={14} />
                     </button>
                 ) : null}
@@ -1154,10 +1170,14 @@ export function DesignCommentPopover(props: {
             </div> : null}
             {!telling && !props.thread?.resolved && commentMode === 'plain' && props.accountEncryptionMode === 'e2ee'
                 ? <p className="tell">{say('plugins.design.ui.plainCommentNotice', "This Design isn't encrypted, so your comment won't be either.")}</p> : null}
-            {draftSaveFailed ? <p className="tell failed" role="alert">
+            {(draftSaveFailed || readForScope === 'failed') ? <p className="tell failed" role="alert">
                 <DesignIcon name="alert" size={13} /><span>{say('plugins.design.ui.notSaved', 'Not saved')}</span>
                 <button type="button" className="dce-btn ghost" disabled={submitting}
                     onClick={() => {
+                        if (readForScope === 'failed') {
+                            setReadAttempt(attempt => attempt + 1);
+                            return;
+                        }
                         const retry = retrySettlement.current;
                         if (!retry) {
                             updateDraft({ ...latestDraft.current });

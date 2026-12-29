@@ -491,6 +491,38 @@ describe('Design collaboration', () => {
         expect(reopened.note.value).toBe('');
     });
 
+    it.each(['unavailable', 'rejected'] as const)('restores the saved note after a %s first read', async failure => {
+        const work = createPricingWork();
+        const frameId = 'pricing-page';
+        const layerId = work.frames[frameId]!.layerTree.roots[0]!;
+        let stored = { text: 'Original note', audience: 'comment', localId: 'original-comment' };
+        let first = true;
+        const request: NonNullable<PluginUiHostApi['deviceState']> = async mutation => {
+            if (mutation.operation === 'read' && first) {
+                first = false;
+                if (failure === 'rejected') throw new Error('device storage failed');
+                return { status: 'unavailable', reason: 'scope_unavailable' };
+            }
+            if (mutation.operation === 'update') stored = { ...stored, ...mutation.set };
+            return { status: 'ready', value: stored };
+        };
+        const onComment = vi.fn<NonNullable<DesignCanvasEditorProps['onComment']>>().mockResolvedValue({ accepted: false });
+        const editor = await mount({ work, chrome: 'touch', initialFeedback: { frameId, layerId, audience: 'discussion' },
+            onComment, commentDraftDevice: { request, key: 'pricing-draft' } });
+        onTestFinished(editor.unmount);
+        const field = editor.container.querySelector('.dce-thread')!;
+        expect(field.querySelector('[role=alert]')).not.toBeNull();
+        expect(field.querySelector('textarea')?.readOnly).toBe(true);
+        await writeNote(field, 'Unseen replacement');
+        expect(stored.text).toBe('Original note');
+        await act(async () => editor.button('Retry')!.click());
+        expect(field.querySelector('[role=alert]')).toBeNull();
+        expect(field.querySelector('textarea')?.value).toBe('Original note');
+        await act(async () => editor.button('Post comment')!.click());
+        expect(onComment.mock.calls[0]?.[1]).toBe('Original note');
+        expect(onComment.mock.calls[0]?.[5]).toBe('original-comment');
+    });
+
     const refusedMedia = [
         { kind: 'pack_asset', packId: 'waves', assetId: 'wave', version: '2', label: 'Wave' },
         { kind: 'linked_gif', providerId: 'klipy', vendorId: 'wave-gif', label: 'Waving', attribution: 'via KLIPY' },
