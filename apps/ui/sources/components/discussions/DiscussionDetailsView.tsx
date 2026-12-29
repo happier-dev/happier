@@ -935,7 +935,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         if (reviewedDocId) router.push(artifactViewRoute(reviewedDocId, { serverId: props.scope.serverId, thread: messageId }) as Href);
     }, [props.scope.serverId, reviewedDocId, router]);
     const anchorDocIds = React.useMemo(() => anchorDocId ? [anchorDocId] : [], [anchorDocId]);
-    const anchorDocTitle = useArtifactTitleProjections(props.scope, anchorDocIds, props.active)[0] ?? null;
+    const anchorDocTitle = useArtifactTitleProjections(props.scope, anchorDocIds, props.active, undefined, props.accountLifetime)[0] ?? null;
     const embeddedItemThread = props.composerPresentation?.panelPresentation === 'document';
     const previousTaskEntriesRef = React.useRef<readonly TriageEntryRefV1[]>([]);
     const taskEntries = React.useMemo(() => {

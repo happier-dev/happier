@@ -126,6 +126,20 @@ it('sends a comment to the Home its document link names, where the next open rea
     requests: discussions.requests.slice(sentBefore).map(request => `${request.method} ${request.serverId} ${request.path}`),
   }).toEqual({ comments: ['1'], asked: [other.serverId], requests: expect.any(Array) }), WAIT);
   const discussionId = other.thread.stored()!.discussion.id;
+  navigation.params = { discussionId, serverId: other.serverId };
+  const thread = await current.render(<DiscussionRouteScreen kind="discussion" />);
+  await vi.waitFor(() => expect(thread.getTextContent()).toContain('Notes on other-home'), WAIT);
+  expect(thread.getTextContent()).not.toContain('Notes on current-home');
+  navigation.push.mockClear();
+  await thread.pressByTestIdAsync('session-discussion-anchor');
+  const anchorUrl = new URL(String(navigation.push.mock.lastCall?.[0]), 'https://app.test');
+  expect(anchorUrl.pathname).toBe(`/artifacts/${ID}`);
+  navigation.params = { id: ID, ...Object.fromEntries(anchorUrl.searchParams) };
+  await thread.unmount();
+  const anchor = await current.render(<ArtifactDetailScreen />);
+  await vi.waitFor(() => expect(anchor.getTextContent()).toContain('Notes on other-home'), WAIT);
+  expect(anchor.getTextContent()).not.toContain('Notes on current-home');
+  await anchor.unmount();
   const replyRoute = `/v1/discussions/${discussionId}/messages`;
   discussions.answer(other.serverId, `POST ${replyRoute}`, {
     select: () => ({ status: 400, body: { error: 'discussion_encryption_mode_mismatch' } }),
