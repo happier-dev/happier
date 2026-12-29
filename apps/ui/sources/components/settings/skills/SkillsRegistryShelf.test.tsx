@@ -4,6 +4,8 @@ import { RegistryItemSummaryV1Schema } from '@happier-dev/protocol/registries';
 import { measureMountedCollections, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createSkillsSurfaceHarness } from '@/dev/testkit/harness/skillsSurfaceHarness';
+import { createPlainPromptLibraryCatalogHomeFixture } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
+import { describeRegistrySourceStatus } from '@/registries/describeRegistrySourceStatus';
 import { t } from '@/text';
 
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
@@ -85,6 +87,30 @@ function UnavailableShelf(props: Readonly<{
         shelf={{ items: props.items, sourceId: 'registry:team-playbook', loading: false, error: null, status: null,
             sourceFailures: props.sourceFailures as never, refresh: props.refresh }} />;
 }
+
+it('shows a rate-limit reset on a failed Add and keeps that row retryable', async () => {
+    const sourceId = 'builtin:skills-sh';
+    const itemId = 'fixture/skills/review';
+    const retryAt = (Math.floor(Date.now() / 1000) + 60) * 1000;
+    const home = await createPlainPromptLibraryCatalogHomeFixture('https://skills-shelf-rate-limited.test', {
+        key: 'registry-sources', value: { v: 2, sources: [], disabledSourceIds: [] },
+    }, 'updated', {
+        handleExternalRequest: async url => url.startsWith('https://api.github.com/')
+            ? new Response(null, { status: 429, headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(retryAt / 1000) } })
+            : null,
+    });
+    const item = RegistryItemSummaryV1Schema.parse({ kind: 'skill', sourceId, itemId, title: 'Review' });
+    const screen = await renderScreen(<UnavailableShelf items={[item]} sourceFailures={[]} refresh={async () => {}} />);
+    const addId = `skills.home.shelf.${itemId}.add`;
+    try {
+        await measureMountedCollections(screen);
+        await vi.waitFor(() => expect(screen.findByTestId(addId)).not.toBeNull());
+        await screen.pressByTestIdAsync(addId);
+        await vi.waitFor(() => expect(screen.getTextContent())
+            .toContain(describeRegistrySourceStatus({ state: 'rate_limited', retryAt })));
+        expect(screen.findByTestId(addId)).not.toBeNull();
+    } finally { await screen.unmount(); await home.dispose(); }
+});
 
 async function unavailableHome() {
     return createSkillsSurfaceHarness('https://skills-shelf-unavailable.test', [{ key: 'registry-sources', value: {
