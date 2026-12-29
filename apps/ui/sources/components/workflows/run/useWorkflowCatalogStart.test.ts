@@ -13,7 +13,7 @@ const steps = (definition: Parameters<typeof workflowDefinitionInvocationBlocksV
     walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition));
 
 const namedSteps = (definition: Parameters<typeof steps>[0]) =>
-    steps(definition).flatMap(step => step.kind === 'parallel' ? [step, ...step.branches] : [step]);
+    steps(definition).flatMap<Readonly<{ id: string; name?: string }>>(step => step.kind === 'parallel' ? [step, ...step.branches] : [step]);
 
 describe('built-in Workflow catalog step names', () => {
     afterEach(() => setPreferredLanguageFromSettings('en'));
