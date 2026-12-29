@@ -90,7 +90,6 @@ import { readNewSessionAutomationHandoffSeed, storeNewSessionAutomationHandoffSe
 import { readTriggerWorkflowSeed, storeTriggerWorkflowSeed } from '../triggers/triggerWorkflowSeed';
 import { WorkflowRunScreen } from './WorkflowRunScreen';
 import { createWorkflowPublicationApprovalArtifact } from '@/dev/testkit/fixtures/workflowPublicationApprovalFixture';
-import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { WorkflowEditorHostScreen, type WorkflowEditorSource } from './WorkflowEditorHostScreen';
 import { WorkflowEditorBody } from './WorkflowEditorBody';
@@ -880,7 +879,13 @@ it('renders an executing Run once for a native Start and stays quiet on unchange
     expect(commits).toBe(1);
 });
 
-it.each(['invitation', 'external'] as const)('FIX250 carries %s approval custody through Screen into one Needs-you entry per waiting invocation', async requestKind => {
+it.each([
+    { requestKind: 'invitation', host: 'page' },
+    { requestKind: 'invitation', host: 'pane' },
+    { requestKind: 'external', host: 'page' },
+] as const)('FIX250 opens each held $requestKind approval from the Run $host in one press', async ({ requestKind, host }) => {
+    const { WorkflowRunDetailRoute } = await import('@/app/(app)/workflows/runs/[runId]');
+    const { WorkflowRunPane } = await import('../run/WorkflowRunPane');
     const run = createWorkflowRunSummaryFixture({ id: routeState.runId, state: 'running',
         workflowCustodyState: 'pending', origin: { kind: 'direct' } });
     const scope = getStorage().getState().profileScope;
@@ -908,8 +913,19 @@ it.each(['invitation', 'external'] as const)('FIX250 carries %s approval custody
     });
     const beforeRows = approvalArtifacts.list();
     getStorage().setState({ isDataReady: true, artifacts: {} });
+    let modals: ReturnType<typeof useModal>['state']['modals'] = [];
+    function ReadModals() {
+        modals = useModal().state.modals;
+        return null;
+    }
     const screen = await renderRunScreen({ run, definition, invocations: indices, invocationDetails,
-        acceptedContext: { ...ACCEPTED_CONTEXT, inputs: { participants: ['first', 'second'] } } });
+        acceptedContext: { ...ACCEPTED_CONTEXT, inputs: { participants: ['first', 'second'] } },
+        wrap: () => <AppPaneProvider><ModalProvider><ReadModals />
+            {host === 'page' ? <WorkflowRunDetailRoute /> : <WorkflowRunPane
+                tabId="held-action-run" runId={run.id} serverId={scope.serverId} pathname={`/workflows/runs/${run.id}`} visible
+                navigation={{ push: routerSpy.push, replace: vi.fn(), back: routerSpy.back }} />}
+        </ModalProvider></AppPaneProvider>,
+    });
     await vi.waitFor(() => {
         const content = readContentProps();
         expect(content?.publicationRequests).toHaveLength(3);
@@ -933,9 +949,15 @@ it.each(['invitation', 'external'] as const)('FIX250 carries %s approval custody
         .toBe(readContentProps()?.invocationStructure?.get(indices[1]!.id)?.nodeId);
     expect(readContentProps()?.invocationStructure?.get(indices[1]!.id)?.occurrence).toMatchObject([{ kind: 'item', index: 1 }]);
     for (const [index, request] of requests.entries()) {
-        routerSpy.push.mockClear();
         await screen.pressByTestIdAsync(`workflow-run-needs-you-${indices[index]!.id}`);
-        expect(routerSpy.push).toHaveBeenCalledExactlyOnceWith(buildApprovalHref(request.id, scope.serverId, createWorkflowRunRoute(run.id, scope.serverId)));
+        await vi.waitFor(() => expect(screen.findByTestId('approvals.in-place')).not.toBeNull());
+        expect(modals).toContainEqual(expect.objectContaining({
+            chrome: expect.objectContaining({ testID: 'approvals.in-place.modal' }),
+            props: expect.objectContaining({ artifactId: request.id, serverId: scope.serverId }),
+        }));
+        expect(screen.findByTestId(`workflow-run-needs-you-step-${indices[index]!.id}`)).not.toBeNull();
+        await screen.pressByTestIdAsync('modal-card-close');
+        await vi.waitFor(() => expect(screen.findByTestId('approvals.in-place')).toBeNull());
     }
     // Two requests from one Action share its title; each row also names the item it belongs to, so they read apart.
     const textOf = (node: unknown): string => typeof node === 'string' ? node
@@ -2862,12 +2884,12 @@ describe('WorkflowRunScreen', () => {
             scope: { ...scope, serverId: 'foreign-home' }, requestKind: 'invitation' });
         for (const artifact of [own, other, foreign]) approvalArtifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, scope.accountId));
         getStorage().setState({ isDataReady: true, artifacts: {} });
-        const screen = await renderRunScreen({ run });
-        const href = buildApprovalHref(own.id, scope.serverId, createWorkflowRunRoute(run.id, scope.serverId));
-        await vi.waitFor(() => expect(readContentProps()?.publicationRequests).toEqual([{ artifactId: own.id, href }]));
-        routerSpy.push.mockClear();
+        const screen = await renderRunScreen({
+            run, wrap: content => <AppPaneProvider><ModalProvider>{content}</ModalProvider></AppPaneProvider>,
+        });
+        await vi.waitFor(() => expect(readContentProps()?.publicationRequests).toEqual([{ artifactId: own.id, serverId: scope.serverId }]));
         await screen.pressByTestIdAsync(`workflow-run-publication-request-${own.id}.open`);
-        expect(routerSpy.push).toHaveBeenCalledWith(href);
+        await vi.waitFor(() => expect(screen.findByTestId('approvals.in-place')).not.toBeNull());
         const request = ApprovalRequestV2Schema.parse({ ...JSON.parse(own.body!), status: 'rejected',
             decision: { kind: 'reject', decidedAtMs: 2 }, updatedAtMs: 2 });
         const settled = { ...own, headerVersion: 2, bodyVersion: 2,
@@ -2937,21 +2959,20 @@ describe('WorkflowRunScreen', () => {
         const beforeRows = approvalArtifacts.list();
         getStorage().setState({ isDataReady: true, artifacts: {} });
         getStorage().getState().applyArtifacts([own, other]);
-        const screen = await renderRunScreen({ run });
-        const href = buildApprovalHref(own.id, scope.serverId, createWorkflowRunRoute(run.id, scope.serverId));
+        const screen = await renderRunScreen({
+            run, wrap: content => <AppPaneProvider><ModalProvider>{content}</ModalProvider></AppPaneProvider>,
+        });
         if (workflowCustodyState === 'settled') {
             expect(readContentProps()?.publicationRequests).toEqual([]);
             expect(screen.findByTestId(`workflow-run-publication-request-${own.id}.open`)).toBeNull();
             return;
         }
-        expect(readContentProps()?.publicationRequests).toEqual([{ artifactId: own.id, href }]);
+        expect(readContentProps()?.publicationRequests).toEqual([{ artifactId: own.id, serverId: scope.serverId }]);
         // The row names what waits by the request's own title, as its Inbox row does, not a bare "Waiting".
         expect(screen.getTextContent()).toContain('Review result');
-        routerSpy.push.mockClear();
         await screen.pressByTestIdAsync(`workflow-run-publication-request-${own.id}.open`);
-        expect(routerSpy.push).toHaveBeenCalledTimes(1);
-        expect(routerSpy.push).toHaveBeenCalledWith(href);
-        // Navigation decides nothing: the approval inventory is untouched and still open.
+        await vi.waitFor(() => expect(screen.findByTestId('approvals.in-place')).not.toBeNull());
+        // Opening the review leaves the request pending.
         expect(approvalArtifacts.list()).toEqual(beforeRows);
         expect(screen.findByTestId(`workflow-run-publication-request-${other.id}.open`)).toBeNull();
     });

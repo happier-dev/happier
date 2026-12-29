@@ -82,6 +82,7 @@ import { subscribeVisibleWorkflowRunListInvalidation } from '@/sync/domains/work
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual, serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { Modal } from '@/modal';
+import { showApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
@@ -2982,7 +2983,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 onDelete={canDelete && isTerminalWorkflowRunState(summary.state) ? () => { void deleteRun(); } : undefined}
                 deleteBlockedByCustody={isTerminalWorkflowRunState(summary.state) && summary.workflowCustodyState === 'pending'}
                 publicationRequests={publicationRequests}
-                onOpenPublicationRequest={(href) => router.push(href as never)}
+                onOpenPublicationRequest={(request) => { showApprovalReview({ ...request, onDismissed: () => {} }); }}
                 onRunAgain={canRunAgain ? () => { void requestRunAgain(); } : undefined}
                 onRunAgainFromMenu={canStartRunningWorkflowRunAgain({ run: summary, ...replayAvailability })
                     ? () => { void requestRunAgain(); }

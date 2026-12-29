@@ -400,10 +400,10 @@ export type WorkflowRunContentProps = Readonly<{
     deleteBlockedByCustody?: boolean;
     /**
      * Approvals this Run's result publication is waiting on (`useWorkflowRunPublicationRequests`). Each
-     * opens that exact request; deciding it stays with the approval page, never with this Run.
+     * opens that exact request in the App’s approval review.
      */
     publicationRequests?: readonly WorkflowRunPublicationRequest[];
-    onOpenPublicationRequest?: (href: WorkflowRunPublicationRequest['href']) => void;
+    onOpenPublicationRequest?: (request: WorkflowRunPublicationRequest) => void;
     /**
      * True only while this mounted instance is showing the completion moment it
      * observed. Its owner is `useWorkflowCompletionMoment`, which decides the
@@ -1797,7 +1797,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                                     testID={`${testIDPrefix}-publication-request-${request.artifactId}`}
                                     artifactId={request.artifactId}
                                     serverId={props.serverId}
-                                    onOpen={() => props.onOpenPublicationRequest?.(request.href)}
+                                    onOpen={() => props.onOpenPublicationRequest?.(request)}
                                 />
                             ))}
                         </ItemGroup>
@@ -1899,7 +1899,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                                         rightElement={request && props.onOpenPublicationRequest ? (
                                             <ToolbarButton
                                                 testID={`${testIDPrefix}-needs-you-${invocation.id}`}
-                                                onPress={() => props.onOpenPublicationRequest?.(request.href)}
+                                                onPress={() => props.onOpenPublicationRequest?.(request)}
                                                 label={t('inbox.work.detail.openApproval')}
                                                 accessibilityLabel={`${t('inbox.work.detail.openApproval')}: ${step}`}
                                                 size="md"
@@ -2475,7 +2475,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             actionLabel={opensPermissionSession ? t('runs.openSession') : undefined}
             onReview={(event) => {
                 if (visiblePermissionHold !== null && props.onOpenSession) props.onOpenSession(visiblePermissionHold.sessionId);
-                else if (dockRequest && props.onOpenPublicationRequest) props.onOpenPublicationRequest(dockRequest.href);
+                else if (dockRequest && props.onOpenPublicationRequest) props.onOpenPublicationRequest(dockRequest);
                 else if (dockStep) selectInvocation(dockStep.id, event);
             }} onHeight={setDockHeightPx} primary={primaryAction === null} /> : null}
     </View>;

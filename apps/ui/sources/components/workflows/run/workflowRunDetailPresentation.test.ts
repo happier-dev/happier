@@ -31,8 +31,6 @@ import { OTHER_PERSON_MACHINE_REACH_ERROR_V1 } from '@happier-dev/protocol/actio
 import { ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
-import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
-import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 
 import {
     canOfferWorkflowInvocationReattach,
@@ -95,8 +93,7 @@ it.each([0, 1, 2])('presents the observed agent turn count in quiet History (%s)
 
 it.each(['discussion.invite', formatQualifiedPluginActionId({ pluginId: 'external.check', localId: 'check' })])('FIX250 presents each retained %s approval once, leaving publication custody in F2', actionId => {
     const waiting = ['first', 'second'].map(id => createWorkflowInvocationIndexFixture({ id, lifecycle: 'waiting_for_approval' }));
-    const requests = ['approval-a', 'approval-b', 'publication'].map(artifactId => ({ artifactId,
-        href: buildApprovalHref(artifactId, 'server-a', createWorkflowRunRoute('run-1', 'server-a')) }));
+    const requests = ['approval-a', 'approval-b', 'publication'].map(artifactId => ({ artifactId, serverId: 'server-a' }));
     const progressByInvocationId = new Map(waiting.map((invocation, index) => [invocation.id,
         WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: '0',
             logicalInvocationRecordId: invocation.id, invocationPath: { blockId: 'analyze', scope: [] },

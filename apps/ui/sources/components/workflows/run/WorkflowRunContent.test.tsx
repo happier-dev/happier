@@ -845,26 +845,28 @@ describe('WorkflowRunContent', () => {
     const screen = await renderContent({
       ...overrides,
       publicationRequests: [
-        { artifactId: 'first', href: '/inbox/approvals/first?serverId=home' },
-        { artifactId: 'second', href: '/inbox/approvals/second?serverId=home' },
+        { artifactId: 'first', serverId: 'home' },
+        { artifactId: 'second', serverId: 'home' },
       ],
       onOpenPublicationRequest: open,
     });
     expect(screen.getTextContent()).toContain('approvals.waitingForYou');
     await screen.pressByTestIdAsync('workflow-run-publication-request-second.open');
-    // Navigation only: it names exactly the pressed request and offers no way to decide it from the Run.
     expect(open).toHaveBeenCalledTimes(1);
-    expect(open).toHaveBeenCalledWith('/inbox/approvals/second?serverId=home');
+    expect(open).toHaveBeenCalledWith({ artifactId: 'second', serverId: 'home' });
   });
-  it('shows no publication request control when the Run has none to open', async () => {
-    const screen = await renderContent({ publicationRequests: [], onOpenPublicationRequest: vi.fn() });
+  it.each([
+    { publicationRequests: [], onOpenPublicationRequest: vi.fn() },
+    { publicationRequests: [{ artifactId: 'first', serverId: 'home' }], onOpenPublicationRequest: undefined },
+  ])('shows no publication request control without a request or an opener (%#)', async (props) => {
+    const screen = await renderContent(props);
     expect(screen.getTextContent()).not.toContain('inbox.work.detail.openApproval');
     expect(screen.findByTestId('workflow-run-publication-request-first')).toBeNull();
   });
   it.each([1440, 390])('opens the exact held step request after loading at width %s', async (width) => {
     viewport.window = { width, height: 900 };
     const invocation = createWorkflowInvocationIndexFixture({ id: 'held', lifecycle: 'waiting_for_approval' });
-    const request = { artifactId: 'invitation', href: '/inbox/approvals/invitation?serverId=home' as const };
+    const request = { artifactId: 'invitation', serverId: 'home' };
     const progress = WorkflowProgressEnvelopeV1Schema.parse({
       ...openedLeafProgress(invocation.id).get(invocation.id),
       execution: { kind: 'action', actionId: 'discussion.invite', actionRequestId: 'request-1', localInputId: 'input-1', input: {},
@@ -890,7 +892,7 @@ describe('WorkflowRunContent', () => {
     } else {
       await screen.pressByTestIdAsync('workflow-run-needs-you-dock-review');
     }
-    expect(open).toHaveBeenCalledExactlyOnceWith(request.href);
+    expect(open).toHaveBeenCalledExactlyOnceWith(request);
   });
   it.each([1200, 390])(
     'places source actions in the phone menu and on the wide tab row at width %s',
