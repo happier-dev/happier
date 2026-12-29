@@ -711,7 +711,9 @@ serve() { # checkout-id folder wait size places needs command...
           one=${one#./}; mkdir -p "$installed/nested/${one%/*}" && mv "$one" "$installed/nested/$one" && ln -s "$installed/nested/$one" "$one"
         done
       done)
-      (cd "$installed/files" && tr '\n' '\0' <"$list/names" | xargs -0 rm -f --; find . -type d -empty -delete)
+      # A generated file stays also when this run brought it along: without it, the others that share this installation fail.
+      (cd "$installed/files" && git init -q && git check-ignore --no-index --stdin <"$list/names" | LC_ALL=C comm -23 "$list/names" - \
+        | tr '\n' '\0' | xargs -0 rm -f --; rm -rf .git; find . -type d -empty -delete)
       touch "$installed.ok"
     fi
   fi

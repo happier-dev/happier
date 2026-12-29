@@ -1460,6 +1460,17 @@ test('a worker installs again only for what an installation reads, and keeps the
   assert.equal(installs()[0], true);
 });
 
+test('a run that brings a generated file along does not take it from those that share its installation', { skip }, t => {
+  const { run, write, base, repo } = checkout(t), made = 'packages/a/src/made.generated.js';
+  write('.gitignore', 'node_modules\n*.generated.js\n');
+  write('package.json', JSON.stringify({ name: 'root', private: true, scripts: { postinstall: `echo installed >${made}` } }));
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-qam', 'all'], { cwd: repo });
+  writeFileSync(join(base, 'made.patch'), `diff --git a/${made} b/${made}\nnew file mode 100644\n--- /dev/null\n+++ b/${made}\n@@ -0,0 +1 @@\n+sent\n`);
+  const read = (...options) => run('--target=w', ...options, '--', 'cat', made).stdout;
+  assert.equal(read(`--patch=${join(base, 'made.patch')}`), 'sent\n');
+  assert.equal(read(), 'installed\n');
+});
+
 test('an installation that fails or is broken off leaves no folder on the worker', { skip }, t => {
   const { run, write, base, worker } = checkout(t);
   const show = () => run('--target=w', '--', 'cat', 'gone.txt');
