@@ -15,7 +15,7 @@ import { normalizeAgentCatalogId, resolveAgentCatalogTitle } from '@/agents/back
 import { resolveAgentIdFromFlavor, type AgentId } from '@/agents/catalog/catalog';
 import { resolveSessionAgentActivityAttention } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import { presentSessionAgentAuthRequired } from '@/components/sessions/presentation/sessionAgentAuthRequiredPresentation';
-import { presentExecutionRunFailureSummary, presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { presentExecutionRunFailureSummary, presentProviderRuntimeRefusal, presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { t } from '@/text';
@@ -196,6 +196,9 @@ export function reviewRoundReviewerReasonWords(reason: ReviewerReason | undefine
   if (issue?.code === PAIRING_CONTENT_RELINK_REQUIRED) {
     return presentExecutionRunFailureSummary({ code: issue.code, runtimeIssueV1: issue }).summary;
   }
+  if (reason.errorCode === 'provider_endpoint_unauthorized') {
+    return t(presentProviderError(reason.errorCode).descriptionKey);
+  }
   // A runtime issue the run-failure owner names is the reviewer's own cause ("This model isn't available."). Without
   // one, the action owner's words for the code lead ("Choose another model…"), unless they are only the producer's
   // composed text, which carries the code inline and its CLI recovery (J5 N2): then a code the run-failure owner names
@@ -207,7 +210,7 @@ export function reviewRoundReviewerReasonWords(reason: ReviewerReason | undefine
   const message = reason.errorCode ? resolveActionExecutionFailureMessage({ ...reason, ok: false,
     errorCode: reason.errorCode, error: reason.error ?? reason.errorCode }, '') : null;
   if (message && message !== reason.error?.trim()) return message;
-  const codeWords = named(reason.errorCode);
+  const codeWords = named(reason.errorCode) ?? presentProviderRuntimeRefusal(issue);
   if (codeWords) return codeWords;
   if (message) return message;
   const failure = issue || reason.errorCode ? presentExecutionRunFailureSummary({ code: reason.errorCode ?? issue!.code,

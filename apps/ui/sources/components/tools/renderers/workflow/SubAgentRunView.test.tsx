@@ -252,6 +252,21 @@ describe('SubAgentRunView', () => {
         expect(collectHostText(tree).join(' ')).not.toContain('Execution failed while reviewing');
     });
 
+    it('says that the Team share does not allow the model, not only that it refused', async () => {
+        const { t } = await import('@/text');
+        const code = 'session_team_credential_binding_rejected';
+        const screen = await renderScreen(<SubAgentRunView
+            tool={{
+                name: 'SubAgentRun', state: 'error', input: { intent: 'delegate' },
+                result: { status: 'failed', summary: code, runId: 'run_1', callId: 'call_1', sidechainId: 'call_1', backendId: 'codex',
+                    error: { code, message: code, details: { reason: 'model_not_allowed' } } },
+            } as any}
+            metadata={null as any}
+            messages={[] as any}
+        />);
+        expect(collectHostText(screen.tree).join(' ')).toContain(t('session.pendingMessages.admissionRejected.modelNotGranted'));
+    });
+
     it('never shows a failed Run\'s raw SDK text or a local path', async () => {
         const raw = 'Claude Agent SDK process exited before emitting a result (exitCode=1): Error: Invalid MCP configuration:\nMCP config file not found: /tmp/happier-1000/happier-claude-mcp-config-HhARAc/payload.json';
         const screen = await renderScreen(<SubAgentRunView tool={{

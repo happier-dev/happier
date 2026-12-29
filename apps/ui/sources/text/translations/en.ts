@@ -10927,6 +10927,7 @@ const enSession = {
     providerPlanEnded: "Check whether your provider plan has ended or a payment is overdue.",
     freeModelsLimit: ({ agent }: { agent: string }) => `The free models have reached their limit. To go on, sign in or add a key for ${agent} in Settings → Agents, or choose another model.`,
     providerRefused: "The provider refused this request. Check what your plan and region allow there, or choose another model.",
+    providerRefusedStatus: ({ status }: { status: number }) => `The provider refused this request (HTTP ${status}). Try another model, or check the provider\u2019s settings.`,
     contentFlagged: "The provider flagged this message as a possible cybersecurity risk.",
     inputRejected: "This message was not accepted.",
     inputStopped: "Not sent: the turn was stopped",

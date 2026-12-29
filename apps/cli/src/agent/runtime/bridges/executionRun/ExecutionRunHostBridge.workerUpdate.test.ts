@@ -522,6 +522,25 @@ describe('execution-run retained WorkerUpdate inbox custody', () => {
       await bridge.dispose();
     }
   });
+  it('tells the parent transcript why a Team credential refused the Run', async () => {
+    const sessionId = 'parent_session';
+    const failure: NonNullable<ExecutionRunState['error']> = {
+      code: 'session_team_credential_binding_rejected', message: 'session_team_credential_binding_rejected',
+      details: { reason: 'model_not_allowed' },
+    };
+    const fixture = createFinishingRun(sessionId, { launch: { launchOrigin: { kind: 'session', sessionId } } });
+    await finishExecutionRun({ ...fixture, next: { status: 'failed', finishedAtMs: 2, error: failure },
+      toolResult: { output: { status: 'failed', error: failure } }, sendAcp: async () => {} });
+    const bridge = await createBridge();
+    try {
+      const report = await bridge.takeWorkerUpdate(sessionId, new AbortController().signal);
+      expect(report?.update.runtimeIssueV1).toMatchObject({ code: failure.code, failureCause: { providerErrorCode: 'model_not_allowed' } });
+      report?.acknowledgeAccepted();
+    } finally {
+      await bridge.dispose();
+    }
+  });
+
   it.each(['succeeded', 'failed', 'cancelled', 'timeout'] as const)('wakes the launching Session with the %s Run outcome and its resume handle', async status => {
     const sessionId = 'parent_session';
     const resumeHandle = ExecutionRunResumeHandleSchema.parse({

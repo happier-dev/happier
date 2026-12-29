@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { readProviderRuntimeRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
+import { t } from '@/text';
 import { storage } from '@/sync/domains/state/storageStore';
 import { readRuntimeIssueMessageMeta } from '../transcript/events/runtimeIssueMessage';
 import { resolveTranscriptMessageDisplayText } from '../transcript/messageDisplayText';
@@ -25,6 +27,19 @@ describe('a failed turn in the owner\'s app', () => {
         expect(row.text).toContain('Try again shortly');
         expect(presentExecutionRunFailure(runError)?.message).toBe(row.text);
         expect(presentExecutionRunFailureSummary(runError)?.summary).toBe(row.text);
+    });
+
+    it('gives a next step for an HTTP refusal that names no cause', () => {
+        const issue = SessionRuntimeIssueV1Schema.parse({
+            v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error', occurredAt: 1_000,
+            code: 'codex_app_server_turn_failed',
+            failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus: 404 },
+        });
+        const words = t('session.runtimeFailure.providerRefusedStatus', { status: 404 });
+        expect(words).toContain('HTTP 404');
+        expect(presentExecutionRunFailureSummary({ code: issue.code, runtimeIssueV1: issue }).summary).toBe(words);
+        // The command line says the same English sentence.
+        expect(readProviderRuntimeRefusalV1(issue)?.text).toBe(words);
     });
 
     it.each([

@@ -123,10 +123,10 @@ export const ReviewRoundReviewerOutcomeV1Schema = lazyZodSchema(() => z.strictOb
     failureCause: ReviewReviewerOutcomeV1Schema.shape.failureCause,
     details: ReviewReviewerOutcomeV1Schema.shape.details,
     effectAttempted: ReviewReviewerOutcomeV1Schema.shape.effectAttempted,
-    // The issue's typed failure reason (its phase and reason only, no provider text), so a reader can say the cause.
+    // The issue's typed cause and HTTP status, without native text.
     runtimeIssue: z.optional(z.strictObject({ source: SessionRuntimeIssueSourceV1Schema, code: z.string().check(z.minLength(1)),
       failureCause: z.optional(z.strictObject({ phase: SessionRuntimeFailureCauseV1Schema.shape.phase,
-        failureReason: SessionRuntimeFailureCauseV1Schema.shape.failureReason })) })),
+        failureReason: SessionRuntimeFailureCauseV1Schema.shape.failureReason, httpStatus: SessionRuntimeFailureCauseV1Schema.shape.httpStatus })) })),
     reviewOutcome: ReviewReviewerOutcomeV1Schema.shape.reviewOutcome,
     materialization: z.optional(z.enum(['partial', 'failed'])),
   })),
@@ -326,7 +326,8 @@ export function projectReviewRoundReviewerOutcomeV1(reviewerId: string, round: R
       ...(receipt.effectAttempted === undefined ? {} : { effectAttempted: receipt.effectAttempted }),
       ...(receipt.runtimeIssueV1 ? { runtimeIssue: { source: receipt.runtimeIssueV1.source, code: receipt.runtimeIssueV1.code,
         ...(receipt.runtimeIssueV1.failureCause ? { failureCause: { phase: receipt.runtimeIssueV1.failureCause.phase,
-          failureReason: receipt.runtimeIssueV1.failureCause.failureReason } } : {}) } } : {}),
+          failureReason: receipt.runtimeIssueV1.failureCause.failureReason,
+          ...(receipt.runtimeIssueV1.failureCause.httpStatus === undefined ? {} : { httpStatus: receipt.runtimeIssueV1.failureCause.httpStatus }) } } : {}) } } : {}),
       ...(receipt.reviewOutcome && receipt.reviewOutcome !== 'complete' ? { reviewOutcome: receipt.reviewOutcome } : {}),
       ...(receipt.materialization && receipt.materialization.kind !== 'complete' ? { materialization: receipt.materialization.kind } : {}),
     } } : {}),

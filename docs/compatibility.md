@@ -1323,8 +1323,9 @@ readers do not recognize that error member. Stored snapshots, authorization,
 encryption and the wire epoch are unchanged.
 
 A settled Review round can carry `failureCause` on a failed reviewer's
-`runtimeIssue`: the Run's closed failure `phase` and `failureReason`, with no
-provider text, so a Review can say that the reviewer's Agent needed sign-in.
+`runtimeIssue`: the Run's closed failure `phase` and `failureReason`, and the
+optional `httpStatus`. This lets a Review show the same Provider refusal as the
+Run while keeping native diagnostics out of the stored cause.
 The record is a strict object. An earlier 0.3 development UI, CLI or daemon
 without the field refuses the whole Review and can't start its next round, so
 matching 0.3 readers load together. Rounds saved without the field still open.

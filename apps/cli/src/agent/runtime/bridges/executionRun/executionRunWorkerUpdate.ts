@@ -3,7 +3,7 @@ import type { RetainedExecutionRunWorkerUpdate } from '@/daemon/executionRunRegi
 import type { ExecutionRunState } from './executionRunTypes';
 import { readExecutionRunWorkAuthority } from './takeExecutionRunInput';
 import { resolveWorkerUpdateFollowDeliveryV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
-import { readSessionRuntimeIssueCode, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { readSessionRuntimeFailureCause, readSessionRuntimeIssueCode, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { parseDelegateOutputV1, type DelegateOutputV1 } from '@happier-dev/protocol/messages/structured/delegateOutputV1';
 import { SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
@@ -49,11 +49,15 @@ export function composeExecutionRunWorkerUpdate(run: ExecutionRunState, terminal
   const failed = run.status === 'failed' || run.status === 'timeout';
   const failure = run.error;
   const failureCode = readSessionRuntimeIssueCode(failure?.code);
+  // A start refused before the Agent ran has no runtime issue; its typed reason travels as the cause.
+  const refusalCause = failure && !failure.runtimeIssueV1 && failure.details && 'reason' in failure.details
+    ? readSessionRuntimeFailureCause({ code: failure.code, reason: failure.details.reason }, 'client_start') : undefined;
   const runtimeIssueV1: SessionRuntimeIssueV1 | undefined = failed
     ? failure?.runtimeIssueV1 ?? {
       v: 1, scope: 'primary_session', status: 'failed', source: 'unknown',
       occurredAt: run.finishedAtMs ?? run.startedAtMs,
       code: failureCode ?? 'execution_run_failed',
+      ...(refusalCause ? { failureCause: refusalCause } : {}),
     } : undefined;
   const delegateOutput = run.structuredMeta?.kind === 'delegate_output.v1'
     ? parseDelegateOutputV1(run.structuredMeta.payload) : null;

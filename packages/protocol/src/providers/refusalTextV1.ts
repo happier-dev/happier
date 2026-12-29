@@ -1,5 +1,6 @@
 import type { ActionExecuteFailure } from '../actions/actionExecutionResult.js';
 import { isRecord } from '../inputs/inputRecords.js';
+import type { SessionRuntimeIssueV1 } from '../sessions/control/runtimeIssueV1.js';
 import { ProviderErrorCodeV1Schema, ProviderErrorV1Schema, type ProviderErrorCodeV1, type ProviderErrorV1, type ProviderRecoveryActionV1 } from './errors.js';
 
 /**
@@ -85,6 +86,53 @@ const ERROR_SUMMARIES = {
   provider_profile_migration_source_not_found: 'The source profile was not found for Provider migration.',
   provider_profile_migration_conflict: 'The Provider profile migration conflicts with current settings.',
 } as const satisfies Record<ProviderErrorCodeV1, string>;
+
+const PROVIDER_REQUEST_REFUSED = 'The provider refused this request';
+export const PROVIDER_REQUEST_REFUSED_PREVIEW = `${PROVIDER_REQUEST_REFUSED}. Check what your plan and region allow there, or choose another model.`;
+
+const RUNTIME_REFUSAL_TEXT = {
+  capacity: 'The provider is at capacity. Try again shortly.',
+  plan: 'Check whether your provider plan has ended or a payment is overdue.',
+  billing: 'The provider refused this for billing. Add credit there, or choose another model.',
+  rateLimited: 'Too many requests. Try again shortly.',
+  forbidden: PROVIDER_REQUEST_REFUSED_PREVIEW,
+  credentialRejected: ERROR_SUMMARIES.provider_endpoint_unauthorized,
+  unavailable: `${ERROR_SUMMARIES.provider_endpoint_unavailable} Try again shortly.`,
+} as const;
+
+type ProviderRuntimeRefusalFacts = Pick<SessionRuntimeIssueV1, 'source' | 'failureCause' | 'usageLimit' | 'inputRejected'>
+  & Partial<Pick<SessionRuntimeIssueV1, 'code'>>;
+
+export function isProviderRuntimeCapacityFailureV1(issue: Pick<ProviderRuntimeRefusalFacts, 'failureCause' | 'usageLimit'>): boolean {
+  return issue.usageLimit?.limitCategory === 'capacity' || issue.failureCause?.failureReason === 'capacity';
+}
+
+/** Closed wording for a runtime refusal. A status alone cannot identify the missing resource or the credential's owner. */
+export function readProviderRuntimeRefusalV1(issue: ProviderRuntimeRefusalFacts): Readonly<{
+  kind: keyof typeof RUNTIME_REFUSAL_TEXT | 'httpStatus';
+  text: string;
+}> | undefined {
+  const { code, source, failureCause: cause } = issue;
+  const known = (kind: keyof typeof RUNTIME_REFUSAL_TEXT) => ({ kind, text: RUNTIME_REFUSAL_TEXT[kind] });
+  if (isProviderRuntimeCapacityFailureV1(issue)) return known('capacity');
+  const status = cause?.httpStatus;
+  if (source === 'auth_error' && status === 401 && cause?.phase === 'authentication'
+      && cause.failureReason === 'authentication_required') {
+    return known('credentialRejected');
+  }
+  if (source !== 'agent_session_error' && source !== 'agent_status_error') {
+    return source === 'usage_limit' && status === 429 && cause?.failureReason === 'rate_limit'
+      && issue.usageLimit?.limitCategory !== 'usage_limit' ? known('rateLimited') : undefined;
+  }
+  if (cause?.failureReason === 'plan') return known('plan');
+  if (status === 402 || code === 'claude_billing_error') return known('billing');
+  if (status === 403 && cause?.providerErrorCode !== 'CyberPolicy') return known('forbidden');
+  if (status === 429) return known('rateLimited');
+  if (issue.inputRejected || cause?.failureReason === 'model_selection_invalid' || cause?.providerErrorCode === 'CyberPolicy') return undefined;
+  if (status === undefined || status < 400 || status > 599) return undefined;
+  if (status >= 500) return known('unavailable');
+  return { kind: 'httpStatus', text: `${PROVIDER_REQUEST_REFUSED} (HTTP ${status}). Try another model, or check the provider’s settings.` };
+}
 
 const RECOVERY_GUIDANCE = {
   review_features: 'Review Provider availability and try again.',

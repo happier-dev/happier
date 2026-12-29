@@ -43,6 +43,7 @@ import { formatMoment } from '@/utils/datetime/formatMoment';
 import { nowServerMs } from '@/sync/runtime/time';
 import { createProviderErrorV1, ProviderErrorCodeV1Schema, type ProviderErrorCodeV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { isPendingActivationTeamModelFailureReasonV1, type PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
+import { isProviderRuntimeCapacityFailureV1, readProviderRuntimeRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { describeAgentReadinessCause } from '@/components/sessions/model/sessionReadinessPresentation';
 import { readSessionModelTransitionFailureStatus, type SessionModelTransitionFailureStatusV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
@@ -224,7 +225,7 @@ function resolveSessionStartupFailureCause(
     if (issue?.teamCredential?.reasonCode === 'access_removed') {
         return presentSessionTeamCredentialBindingRejection(issue.teamCredential.reasonCode);
     }
-    if (needsProviderCredit(code, failureCause)) return t('session.runtimeFailure.providerCreditRequired');
+    if (needsProviderCredit(code, failureCause) && failureCause?.failureReason !== 'plan') return t('session.runtimeFailure.providerCreditRequired');
     if (code === 'update_required') return resourceStateLabel('update_required');
     if (code === 'ACP_CATALOG_UNAVAILABLE') return t('settings.acpCatalogUnavailable');
     if (code === 'machine_target_not_current') return t('session.startFailure.cause.admission_unavailable');
@@ -498,6 +499,8 @@ export function readLegacyExecutionRunFailureMessage(code: string, error: unknow
 
 export function readExecutionRunIssueReason(presented: ReturnType<typeof presentSessionRuntimeIssue>, issue: SessionRuntimeIssueV1): string | null {
     if (readSessionRuntimeIssueNativeAuthAgentId(issue)) return null;
+    const teamRefusal = readExecutionRunTeamCredentialRejection(issue.code, issue.failureCause?.providerErrorCode);
+    if (teamRefusal) return presentRunTeamCredentialRejection(teamRefusal.reason);
     const actionCause = issue.failureCause?.actionCause;
     if (issue.source === 'dependency_failure' && issue.code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING
         && actionCause && !('kind' in actionCause) && actionCause.nativeErrorReason === 'profile_program_path_missing') {
@@ -873,7 +876,7 @@ function needsProviderCredit(code: unknown, cause: SessionRuntimeIssueV1['failur
 }
 
 export function isSessionProviderCapacityFailure(issue: SessionRuntimeIssueV1): boolean {
-    return issue.usageLimit?.limitCategory === 'capacity' || issue.failureCause?.failureReason === 'capacity';
+    return isProviderRuntimeCapacityFailureV1(issue);
 }
 
 export function isSessionProviderCreditExhausted(issue: SessionRuntimeIssueV1 | null | undefined): boolean {
@@ -890,24 +893,30 @@ function presentAttachmentRefusalRecovery(issue: SessionRuntimeIssueV1 | null | 
     return refusedMedia ? t('session.rollback.rewind.refusedAttachmentRecovery') : null;
 }
 
-/** What the provider refused, from the same facts as the CLI's closed line (`presentSessionRuntimeIssueSourcePreview`). */
-function presentProviderRefusal(issue: SessionRuntimeIssueV1 | null | undefined): string | null {
+/** Localized words for the Protocol owner's closed turn refusals. */
+export function presentProviderRuntimeRefusal(issue: SessionRuntimeIssueV1 | null | undefined): string | null {
     if (isSessionProviderCreditExhausted(issue)) return t('session.runtimeFailure.providerCreditExhausted');
     const cause = issue?.failureCause;
-    if (cause?.httpStatus === 429 && cause.failureReason === 'rate_limit'
-        && (issue?.source === 'usage_limit' || issue?.source === 'agent_session_error' || issue?.source === 'agent_status_error')) {
-        return t('session.providerEndpointFailure.rateLimited');
-    }
-    if (issue?.source !== 'agent_session_error' && issue?.source !== 'agent_status_error') return null;
-    if (issue.code === CLOUD_MESSAGE_REFUSED) {
+    if ((issue?.source === 'agent_session_error' || issue?.source === 'agent_status_error') && issue.code === CLOUD_MESSAGE_REFUSED) {
         const message = t('session.startFailure.cause.cloud_message_refused');
         return cause?.httpStatus === undefined ? message : `${message} (${t('runs.runDetails.httpStatus', { status: cause.httpStatus })})`;
     }
-    if (isSessionProviderCapacityFailure(issue)) return t('session.usageLimitRecovery.overloadTitle');
-    if (needsProviderCredit(issue.code, cause)) return t('session.runtimeFailure.providerCreditRequired');
-    if (cause?.failureReason === 'plan') return t('session.runtimeFailure.providerPlanEnded');
-    if (cause?.phase === 'turn' && cause.providerErrorCode === 'CyberPolicy') return t('session.runtimeFailure.contentFlagged');
-    return cause?.httpStatus === 403 ? t('session.runtimeFailure.providerRefused') : null;
+    if ((issue?.source === 'agent_session_error' || issue?.source === 'agent_status_error')
+        && cause?.phase === 'turn' && cause.providerErrorCode === 'CyberPolicy') return t('session.runtimeFailure.contentFlagged');
+    const refusal = issue && !readSessionRuntimeIssueNativeAuthAgentId(issue) ? readProviderRuntimeRefusalV1(issue) : undefined;
+    if (!refusal) return null;
+    switch (refusal.kind) {
+        case 'capacity': return t('session.usageLimitRecovery.overloadTitle');
+        case 'plan': return t('session.runtimeFailure.providerPlanEnded');
+        case 'billing': return t('session.runtimeFailure.providerCreditRequired');
+        case 'rateLimited': return t('session.providerEndpointFailure.rateLimited');
+        case 'forbidden': return t('session.runtimeFailure.providerRefused');
+        case 'credentialRejected': return t('session.providerEndpointFailure.unauthorized');
+        case 'unavailable': return t('session.providerEndpointFailure.unavailable');
+        // The provider's own reason says more than its status.
+        case 'httpStatus': return cause?.httpStatus === undefined || cause.providerErrorMessage ? null
+            : t('session.runtimeFailure.providerRefusedStatus', { status: cause.httpStatus });
+    }
 }
 
 /** Present the typed cause, reported reset and recovery supported by the carried Connected Account context. */
@@ -966,15 +975,12 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         ? t('session.runtimeFailure.cursorPaymentMethodRequired') : null;
     const lostProviderConnection = readProviderConnectionLostPreview(issue?.code)
         ? t('session.runtimeFailure.cursorProviderConnectionReset') : null;
-    const credentialRefused = issue?.source === 'auth_error' && issue.failureCause?.phase === 'authentication'
-        && issue.failureCause.failureReason === 'authentication_required' && issue.failureCause.httpStatus === 401
-        && !readSessionRuntimeIssueNativeAuthAgentId(issue);
+    const providerRefusal = presentProviderRuntimeRefusal(issue);
+    const credentialRecovery = issue?.source === 'auth_error' ? providerRefusal : null;
     const transcriptCopy = directTranscriptCopy
-        ?? (carriedProviderCode?.success ? PROVIDER_ENDPOINT_TRANSCRIPT_COPY[carriedProviderCode.data] : undefined)
-        ?? (credentialRefused ? 'session.providerEndpointFailure.unauthorized' : undefined);
+        ?? (carriedProviderCode?.success ? PROVIDER_ENDPOINT_TRANSCRIPT_COPY[carriedProviderCode.data] : undefined);
     const turnProviderUnavailable = (issue?.failureCause?.phase === 'turn' || issue?.failureCause?.phase === 'turn_start')
         && transcriptCopy === 'session.providerEndpointFailure.unavailable' ? t(transcriptCopy) : null;
-    const credentialRecovery = credentialRefused && transcriptCopy ? t(transcriptCopy) : null;
     const nestedProviderCode = ProviderErrorCodeV1Schema.safeParse(`provider_${issue?.failureCause?.providerErrorCode}`);
     const providerRecovery = providerCode.success ? createProviderErrorV1(providerCode.data).action
         : nestedProviderCode.success ? createProviderErrorV1(nestedProviderCode.data).action : null;
@@ -1031,11 +1037,11 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         })
         : issue?.code === SESSION_HOST_LOST_TURN_ISSUE_CODE ? t('session.transcriptTurnEnd.cutOff')
         : presentSessionContinuationFailure(issue)?.message ?? credentialRecovery
-            ?? turnProviderUnavailable ?? presentSessionStartupFailureCause(issue?.code, issue ?? undefined) ?? presentProviderRefusal(issue));
+            ?? turnProviderUnavailable ?? presentSessionStartupFailureCause(issue?.code, issue ?? undefined) ?? providerRefusal);
     // The way on names what the Session lost; why the switch was refused stands before it.
     const teamAccountNotRestored = modelTransition === 'team_account_not_restored';
     const refusedBecause = teamAccountNotRestored && !withoutRestart
-        ? transcriptCopy ? t(transcriptCopy) : presentProviderRefusal(issue)
+        ? transcriptCopy ? t(transcriptCopy) : providerRefusal
             ?? (carriedProviderCode?.success ? t(presentProviderError(createProviderErrorV1(carriedProviderCode.data)).titleKey) : null)
         : null;
     const inputFailureKey = issue?.inputRejected ? getTerminalInputFailureLabelKey(issue.code) : null;
@@ -1073,7 +1079,9 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         ...(keyRefusal ? { providerKeyError: keyRefusal.error } : {}),
         summary,
         ...(requiredMcpFailure || managedStartupExit ? { transcriptNativeReasonInDetails: true } : {}),
-        transcriptSummary: teamAccountNotRestored ? null : requiredMcpFailure ?? (managedStartupExit ? localized : null) ?? keyRefusal?.message ?? unknownTurnOutcome ?? outputLimit ?? setupFailure ?? turnModelUnavailable ?? cursorBillingCause ?? lostProviderConnection ?? (transcriptCopy ? t(transcriptCopy) : inputRefusal ?? presentProviderRefusal(issue)),
+        transcriptSummary: teamAccountNotRestored ? null : requiredMcpFailure ?? (managedStartupExit ? localized : null) ?? keyRefusal?.message ?? unknownTurnOutcome ?? outputLimit ?? setupFailure ?? turnModelUnavailable ?? cursorBillingCause ?? lostProviderConnection ?? (transcriptCopy ? t(transcriptCopy) : inputRefusal ?? providerRefusal
+            // The stored line carries the bare code; these say which switch or access to look at.
+            ?? (issue && PROVIDER_REFUSAL_RECOVERIES[issue.code] === 'review_connection' ? localized : null)),
         transcriptRecovery: context?.sessionRestart === 'unavailable' ? null : presentAttachmentRefusalRecovery(issue),
         transcriptModelDetail: !rejectedTurnModel && issue?.code === 'provider_model_not_found'
             ? issue.failureCause?.providerErrorMessage ?? null : null,

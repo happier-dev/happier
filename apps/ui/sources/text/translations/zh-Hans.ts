@@ -9934,6 +9934,7 @@ export const zhHans: TranslationStructure = {
       providerPlanEnded: "请检查你在提供商处的套餐是否已结束，或是否有逾期付款。",
       freeModelsLimit: ({ agent }: { agent: string }) => `免费模型已达到使用上限。要继续，请在“设置 → 代理”中为 ${agent} 登录或添加密钥，或选择其他模型。`,
       providerRefused: "提供商拒绝了此请求。请查看你的套餐和地区在该处允许的内容，或选择其他模型。",
+      providerRefusedStatus: ({ status }: { status: number }) => `\u63d0\u4f9b\u5546\u62d2\u7edd\u4e86\u6b64\u8bf7\u6c42\uff08HTTP ${status}\uff09\u3002\u8bf7\u8bd5\u8bd5\u5176\u4ed6\u6a21\u578b\uff0c\u6216\u68c0\u67e5\u63d0\u4f9b\u5546\u7684\u8bbe\u7f6e\u3002`,
       contentFlagged: "提供商将此消息标记为可能存在网络安全风险。",
       inputRejected: "这条消息未被接受。",
       inputStopped: "未发送：当前轮次已停止",

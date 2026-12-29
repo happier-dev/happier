@@ -11,13 +11,13 @@ import {
 import { readSessionModelTransitionFailureStatus } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { INPUT_STOPPED_BEFORE_READ } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { createProviderErrorV1, ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
+import { PROVIDER_REQUEST_REFUSED_PREVIEW } from '@happier-dev/protocol/providers/refusalTextV1';
 import { classifyProviderLimitEvidence } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import { projectNativeStartupFailureCauseMessage, projectNativeTurnFailureReason } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
 import {
     INPUT_REFUSED_PREVIEW,
     INPUT_STOPPED_PREVIEW,
-    PROVIDER_REQUEST_REFUSED_PREVIEW,
     presentRefusedInput,
     SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE,
     presentNativeSessionSignInPreview,

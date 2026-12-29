@@ -5759,7 +5759,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                     requesterMachine: requesterDisclosure,
                 }), wrapText: true }
                 : startFailureLine ?? (asksForModel ? {
-                    text: t('session.startFailure.modelSelectionRequired'),
+                    text: t('session.startFailure.modelSelectionRequired'), wrapText: true,
                     action: { label: t('session.providerBinding.chooseModelAction'), onPress: openRequiredModelPicker },
                 } : null) ?? teamModelBlockLine ?? credentialDefaultsBlockLine ?? (teamCredentialModelRequirement.ready && !awaitsDefaultAgent ? agentStartBlock : null),
             requesterDisclosure }),

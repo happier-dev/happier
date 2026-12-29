@@ -8662,6 +8662,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             providerPlanEnded: "請檢查你在提供者處的方案是否已結束，或是否有逾期付款。",
             freeModelsLimit: ({ agent }: { agent: string }) => `免費模型已達到使用上限。若要繼續，請在「設定 → 代理」中為 ${agent} 登入或新增金鑰，或選擇其他模型。`,
             providerRefused: "提供者拒絕了此請求。請查看你的方案和地區在該處允許的內容，或選擇其他模型。",
+            providerRefusedStatus: ({ status }: { status: number }) => `\u63d0\u4f9b\u8005\u62d2\u7d55\u4e86\u6b64\u8acb\u6c42\uff08HTTP ${status}\uff09\u3002\u8acb\u8a66\u8a66\u5176\u4ed6\u6a21\u578b\uff0c\u6216\u6aa2\u67e5\u63d0\u4f9b\u8005\u7684\u8a2d\u5b9a\u3002`,
             contentFlagged: "提供者將這則訊息標記為可能有網路安全風險。",
             inputRejected: "這則訊息未被接受。",
             inputStopped: "未傳送：目前輪次已停止",

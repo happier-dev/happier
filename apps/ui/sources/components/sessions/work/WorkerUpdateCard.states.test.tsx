@@ -181,8 +181,8 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
         expect(card.getTextContent()).toContain(t('session.modelTransitionFailure.withoutRestart.chooseAnotherModel'));
         expect(card.getTextContent()).not.toContain(t('session.modelTransitionFailure.title'));
     });
-    it.each([['studio/none is not a valid model ID', 1], [undefined, 0]] as const)(
-        'leads a failed Run with the reason it carries (%s), else says it stopped with an error, codes only under Details', async (reason, said) => {
+    it.each(['studio/none is not a valid model ID', undefined])(
+        'leads a failed Run with the reason it carries (%s), else with the refusal and its status, codes only under Details', async reason => {
         const update: WorkerUpdateV1 = { v: 1, workerKind: 'execution_run', workerId: 'refused-model-id', ownerState: 'failed',
             wake: 'needs_you', headline: 'Background run failed', canInspect: true,
             runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', code: 'opencode_provider_session_error',
@@ -190,10 +190,10 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
                     providerErrorCode: 'provider.invalid-request', httpStatus: 400, ...(reason ? { providerErrorMessage: reason } : {}) } } };
         const card = await renderCard(update, getActiveServerSnapshot().serverId);
         const issue = card.findByTestId('worker-update-issue');
-        expect(issue?.props.children).toBe(reason ?? t('errors.agentStoppedWithError'));
-        expect(card.getTextContent().split(t('errors.agentStoppedWithError')).length - 1).toBe(1 - said);
+        expect(issue?.props.children).toBe(reason ?? t('session.runtimeFailure.providerRefusedStatus', { status: 400 }));
+        expect(card.getTextContent()).not.toContain(t('errors.agentStoppedWithError'));
         expect(card.getTextContent()).not.toContain('opencode_provider_session_error');
-        expect(card.getTextContent()).not.toContain('400');
+        if (reason) expect(card.getTextContent()).not.toContain('400');
         await card.pressByTestIdAsync('worker-update-details-toggle');
         expect(card.getTextContent()).toContain('opencode_provider_session_error');
         // Each code says what it is.
@@ -219,6 +219,19 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
                 source: 'unknown', occurredAt: 1000 } };
         const card = await renderCard(update, getActiveServerSnapshot().serverId);
         expect(card.findByTestId('worker-update-issue')?.props.children).toBe(t('errors.permissionDenied'));
+    });
+    it.each([
+        ['model_not_allowed', 'session.pendingMessages.admissionRejected.modelNotGranted'],
+        ['team_context_required', 'session.startFailure.teamCredentialBinding.runTeamContextRequired'],
+    ] as const)('says why the shared Team credential refused a Run: %s', async (reason, words) => {
+        const code = 'session_team_credential_binding_rejected';
+        const update: WorkerUpdateV1 = { v: 1, workerKind: 'execution_run', workerId: 'refused-team-model', ownerState: 'failed',
+            wake: 'needs_you', headline: 'Delegated task failed', canInspect: true,
+            runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', code, source: 'unknown', occurredAt: 1000,
+                failureCause: { code, phase: 'client_start', failureReason: 'permission_denied', providerErrorCode: reason, retryable: false } } };
+        const card = await renderCard(update, getActiveServerSnapshot().serverId);
+        expect(card.findByTestId('worker-update-issue')?.props.children).toBe(t(words));
+        expect(card.getTextContent()).not.toContain(t('approvals.failureNoReason'));
     });
     it('says that no reason was recorded when a failed Run carries no cause at all', async () => {
         const update: WorkerUpdateV1 = { v: 1, workerKind: 'execution_run', workerId: 'no-cause', ownerState: 'failed',

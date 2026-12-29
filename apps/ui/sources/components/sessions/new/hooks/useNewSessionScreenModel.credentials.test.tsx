@@ -344,6 +344,8 @@ describe('New Session selected credential launch gate', () => {
                 expect(screen.tree.findHostByTestId(send)?.props.accessibilityState?.disabled).toBe(false);
                 expect(screen.getTextContent()).toContain(t('session.startFailure.modelSelectionRequired'));
             });
+            // A phone wraps the sentence instead of cutting off what is missing.
+            expect(screen.findByTestId('agent-input-connection-status-text')?.props).toMatchObject({ numberOfLines: undefined });
             await screen.pressByTestIdAsync(send);
             const option = await vi.waitFor(() => {
                 const model = screen.findAll(node => typeof node.props.testID === 'string'

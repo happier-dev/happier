@@ -10554,6 +10554,7 @@ localTailscale: {
       providerPlanEnded: "プロバイダーのプランが終了していないか、支払いが遅れていないかを確認してください。",
       freeModelsLimit: ({ agent }: { agent: string }) => `無料モデルの利用上限に達しました。続けるには、「設定 → エージェント」で${agent}にサインインするかキーを追加するか、別のモデルを選んでください。`,
       providerRefused: "プロバイダーがこのリクエストを拒否しました。プランと地域で許可されている内容を確認するか、別のモデルを選んでください。",
+      providerRefusedStatus: ({ status }: { status: number }) => `\u30d7\u30ed\u30d0\u30a4\u30c0\u30fc\u304c\u3053\u306e\u30ea\u30af\u30a8\u30b9\u30c8\u3092\u62d2\u5426\u3057\u307e\u3057\u305f\uff08HTTP ${status}\uff09\u3002\u5225\u306e\u30e2\u30c7\u30eb\u3092\u8a66\u3059\u304b\u3001\u30d7\u30ed\u30d0\u30a4\u30c0\u30fc\u306e\u8a2d\u5b9a\u3092\u78ba\u8a8d\u3057\u3066\u304f\u3060\u3055\u3044\u3002`,
       contentFlagged: "プロバイダーがこのメッセージをサイバーセキュリティ上のリスクの可能性があると判定しました。",
       inputRejected: "このメッセージは受け付けられませんでした。",
       inputStopped: "未送信：ターンが停止されました",

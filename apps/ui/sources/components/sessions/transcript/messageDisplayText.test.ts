@@ -3,6 +3,7 @@ import { buildTrustedHostSessionInputAdmissionV1, SESSION_MESSAGE_PROVENANCE_MET
 import type { AgentTextMessage, UserTextMessage } from '@happier-dev/session-core/messages';
 import { resolveTranscriptMessageDisplayText } from './messageDisplayText';
 import { t } from '@/text';
+import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { resolveActionTitle } from '@/text/actionTitles';
 import { normalizeRawMessage } from '@happier-dev/session-core/raw';
 import { presentSessionTeamCredentialDenial } from '../presentation/sessionTeamCredentialDenialPresentation';
@@ -217,6 +218,16 @@ describe('resolveTranscriptMessageDisplayText', () => {
             .toMatch(/^Codex .+ · Sign in to Codex or choose an account for Codex\.$/u);
         expect(resolveTranscriptMessageDisplayText(agent({ meta: issueMeta('agent_session_error'), text: providerText })).text)
             .toBe(t('session.providerEndpointFailure.authRequired'));
+    });
+
+    it.each(['provider_not_enabled_on_machine', 'provider_connection_disabled'] as const)('says %s in words, without its code', code => {
+        const text = `codex turn failed: The Provider is off. (${code}) Enable the Provider.`;
+        const shown = resolveTranscriptMessageDisplayText(agent({ text, meta: { source: 'runtime', runtimeIssueV1: {
+            v: 1, scope: 'primary_session', status: 'failed', code, source: 'agent_session_error', occurredAt: 1000, agentId: 'codex',
+            sanitizedPreview: `The Provider is off. (${code}) Enable the Provider.` } } })).text;
+        const { titleKey, descriptionKey } = presentProviderError(code);
+        expect(shown).toBe(formatSessionFailureLine([t(titleKey), t(descriptionKey)]));
+        expect(shown).not.toContain(code);
     });
 
     it('shows readable markers to human readers, but retains tokens for the Markdown chip renderer', () => {
