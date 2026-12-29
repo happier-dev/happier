@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { useDestinationFocusSignal } from '@/components/appShell/workspace/destinationInstanceContext';
 import { followSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { useAppPaneContext } from '../AppPaneContext';
+import { useAppPaneContext } from '../AppPaneProvider';
 
 export function useActivePaneScope(scopeId: string, enabled = true): void {
     const dispatch = useAppPaneContext(value => value.dispatch);
