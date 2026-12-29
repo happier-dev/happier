@@ -1,6 +1,7 @@
 import { isDeploymentBrokerGrantResourceIdV1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 import { ActionFailureCauseV1Schema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DeploymentEnvironmentHeaderV1, DeploymentReceiptHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { readDeploymentHostedPreviewReadinessV1, readDeploymentManagedPreviewRuntimeV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import type { DeploymentPostgresBackupScopeV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import type { DeploymentBackupRestoreResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupRestoreV1';
 import { PrivateBrokerDeploymentEffectReviewV1Schema, type PrivateBrokerDeploymentEffectIntentV1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
@@ -613,6 +614,35 @@ export function deploymentPreviewAvailability(
   if (detail.environment.purpose === 'preview') return 'preview';
   if (detail.content?.definition.kind !== 'repository') return 'needsRepository';
   return detail.content.previewTemplate?.enabled === true ? 'on' : 'off';
+}
+
+type PreviewRuntimeUnavailable = 'branchVariablesUnsupported' | 'needsController' | 'needsGitConnection';
+type PreviewSettingsRuntime =
+  | { kind: 'ownServer' }
+  | { kind: 'vercel'; previewsAutoDeploy: boolean }
+  | { kind: 'unavailable'; reason: PreviewRuntimeUnavailable };
+
+export function readDeploymentPreviewSettingsRuntime(
+  detail: Pick<DeploymentEnvironmentReadDetailV1, 'environment' | 'runtimeTargetLink' | 'targetLinks'>,
+  targetLinkId = detail.environment.runtimeTargetLinkId ?? detail.runtimeTargetLink?.id,
+): PreviewSettingsRuntime {
+  const linked = detail.targetLinks.find(row => row.targetLink.id === targetLinkId);
+  const target = linked?.targetLink ?? (detail.runtimeTargetLink?.id === targetLinkId ? detail.runtimeTargetLink : null);
+  if (!target) return { kind: 'ownServer' };
+  const runtime = readDeploymentManagedPreviewRuntimeV1(target);
+  if (runtime === 'ownServer') return { kind: runtime };
+  if (runtime === null) return { kind: 'unavailable', reason: 'branchVariablesUnsupported' };
+  const readiness = readDeploymentHostedPreviewReadinessV1(detail.environment, linked?.content ?? undefined);
+  if (readiness.kind !== 'ready') return { kind: 'unavailable', reason: readiness.kind };
+  return { kind: runtime, previewsAutoDeploy: readiness.provider.preparedNative.previewsAutoDeploy === true };
+}
+
+export function previewRuntimeUnavailableMessage(reason: PreviewRuntimeUnavailable) {
+  switch (reason) {
+    case 'branchVariablesUnsupported': return t('projects.deployments.settingsSections.previewsBranchVariablesUnsupported');
+    case 'needsController': return t('projects.deployments.settingsSections.previewsVercelNeedsController');
+    case 'needsGitConnection': return t('projects.deployments.settingsSections.previewsVercelNeedsGitConnection');
+  }
 }
 
 export function readHostedDeploymentTarget(

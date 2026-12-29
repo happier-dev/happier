@@ -12,6 +12,7 @@ import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/clie
 import { createDeploymentArtifactForHost } from './createArtifactForHost';
 import { readDeploymentTargetLinkForHost } from './readTargetLinkForHost';
 import { readDeploymentEnvironmentContentForHost } from './readEnvironmentForHost';
+import { readDeploymentManagedPreviewRuntimeV1, vercelDeploymentPreviewBranchScopeV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import { environmentSecretMarkV1 } from '@happier-dev/protocol/deployments/environmentSecretAnchorV1';
 
 type LinkIntent = (DeploymentTargetLinkIntentInputV1 & { provider?: never; contentArtifactId?: never })
@@ -144,8 +145,23 @@ export async function prepareTargetLinkForHost(request: Readonly<{ input: LinkIn
             title = opened.title;
         }
         if (input.provider !== undefined) {
-            const existing = await readExistingTargetLink(input, current.environment.owner, context, host, next => { step = next; });
-            if (existing) return existing;
+            const { provider } = input;
+            const native = provider.providerEnvironment.selection;
+            const managed = context.authority === 'account_automation' && current.environment.purpose === 'preview'
+                && current.environment.previewTemplateEnvironmentId && input.role === 'runtime' && input.source && input.targetKind
+                && readDeploymentManagedPreviewRuntimeV1({ source: input.source, targetKind: input.targetKind }) === 'vercel';
+            if (provider.preparedNative?.managedPreviewEnvironmentId !== undefined)
+                throw createActionExecuteFailureError({ ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' });
+            if (managed) {
+                if (!provider.preparedNative?.gitSource || native.kind !== 'preview' || typeof native.gitBranch !== 'string' || !native.gitBranch
+                    || provider.providerIdentity.providerEnvironment !== vercelDeploymentPreviewBranchScopeV1(native.gitBranch))
+                    throw createActionExecuteFailureError({ ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' });
+                // Successive PRs may share a Git branch. Cleanup remains owned by each preview child.
+                content = { ...provider, preparedNative: { ...provider.preparedNative, managedPreviewEnvironmentId: current.environment.id } };
+            } else {
+                const existing = await readExistingTargetLink(input, current.environment.owner, context, host, next => { step = next; });
+                if (existing) return existing;
+            }
         }
         let secretMark: string | undefined;
         // A computer needs no mark: its secrets are sealed to it. A link that names only its target id says no source.

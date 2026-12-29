@@ -82,6 +82,8 @@ export const DeploymentTargetPreparedNativeV1Schema = lazyZodSchema(() => z.stri
     ])),
     triggerUuid: z.optional(id),
     previewId: z.optional(id),
+    previewsAutoDeploy: z.optional(z.boolean()),
+    managedPreviewEnvironmentId: z.optional(id),
     gitBranch: z.optional(ScmBranchSourceRefSchema),
     workerTag: z.optional(id),
     scriptName: z.optional(id),
@@ -259,9 +261,12 @@ export const DeploymentTargetBranchesListInputV1ProtocolSchema = projectZodProto
 export const DeploymentTargetVariablesReadInputV1Schema = lazyZodSchema(() => z.extend(DeploymentTargetDataInputV1Schema, {
     owned: z.array(DeploymentTargetOwnedVariableV1Schema),
     ownedTelemetryDestinations: z.optional(DeploymentOwnedTelemetryDestinationsV1Schema),
+    managedPreviewEnvironmentId: z.optional(id),
 }));
 export type DeploymentTargetVariablesReadInputV1 = z.infer<typeof DeploymentTargetVariablesReadInputV1Schema>;
 export const DeploymentTargetVariablesSyncInputV1Schema = lazyZodSchema(() => z.extend(DeploymentTargetVariablesReadInputV1Schema, {
+    /** The complete desired set still participates in reconciliation; these keys need no write if already owned. */
+    managedPreviewUnchangedKeys: z.optional(z.array(id)),
     desiredRevision: revision, set: z.array(EnvironmentVariableBindingV1Schema), remove: z.array(id),
     useOurs: z.array(id), keepTheirs: z.array(id),
     telemetryDestination: z.optional(z.discriminatedUnion('decision', [
@@ -287,7 +292,10 @@ export const DeploymentTargetDeployInputV1Schema = lazyZodSchema(() => z.extend(
 export const DeploymentTargetUploadDeployInputV1Schema = lazyZodSchema(() => z.extend(DeploymentTargetLifecycleInputV1Schema, {
     sourceIntent: DeploymentPlatformSourceIntentV1Schema, sourceMethod: z.literal('upload'),
 }));
-export const DeploymentTargetObserveInputV1Schema: typeof DeploymentTargetLifecycleInputV1Schema = DeploymentTargetLifecycleInputV1Schema;
+const deploymentTargetPreviewCleanupV1Schema = lazyZodSchema(() => z.strictObject({ environmentId: id }));
+export const DeploymentTargetObserveInputV1Schema = lazyZodSchema(() => z.extend(DeploymentTargetLifecycleInputV1Schema, {
+    previewCleanup: z.optional(deploymentTargetPreviewCleanupV1Schema),
+}));
 export const DeploymentTargetCancelInputV1Schema: typeof DeploymentTargetLifecycleInputV1Schema = DeploymentTargetLifecycleInputV1Schema;
 /** One visible PR reference for keyed batch native preview lookup. */
 export const DeploymentTargetFindPreviewPullRequestRefV1Schema = lazyZodSchema(() => z.strictObject({
@@ -357,6 +365,7 @@ export const DeploymentTargetFindPreviewResultV1Schema = lazyZodSchema(() => z.d
 export type DeploymentTargetFindPreviewResultV1 = z.infer<typeof DeploymentTargetFindPreviewResultV1Schema>;
 export const DeploymentTargetFindPreviewResultV1ProtocolSchema = projectZodProtocolSchema(DeploymentTargetFindPreviewResultV1Schema);
 export const DeploymentTargetTeardownInputV1Schema = lazyZodSchema(() => z.extend(DeploymentTargetLifecycleInputV1Schema, {
+    previewCleanup: z.optional(deploymentTargetPreviewCleanupV1Schema),
     ownedTelemetryDestinations: z.optional(DeploymentOwnedTelemetryDestinationsV1Schema),
 }));
 const logsInput = lazyZodSchema(() => z.extend(DeploymentTargetLifecycleInputV1Schema, {

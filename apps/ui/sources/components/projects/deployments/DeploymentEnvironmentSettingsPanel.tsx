@@ -17,7 +17,6 @@ import {
   type DeploymentReadDemandV1,
 } from '@happier-dev/deployments';
 import type { DeploymentEnvironmentHeaderV1, DeploymentTargetLinkHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { isOwnServerPreviewTargetV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import type { DeploymentBackupConfigureResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupConfigureV1';
 import { readDeploymentBackupManagedTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import type { DeploymentBackupConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
@@ -92,7 +91,7 @@ import { createDeploymentActions } from './deploymentActions';
 import { DeployOutcomeBanner, type DeploymentReviewHandle } from './DeploymentEnvironmentDetail';
 import { useDeploymentPlatformTargetTitles } from './DeploymentPlatformTargetSheet';
 import { PreviewTemplateRows } from './DeploymentPreviewTemplateRows';
-import { deploymentEnvironmentHealthPresentation, deploymentPreviewAvailability,
+import { deploymentEnvironmentHealthPresentation, deploymentPreviewAvailability, readDeploymentPreviewSettingsRuntime,
   readDeploymentRefusalRecovery } from './deploymentPresentation';
 import { DeploymentPreviewVariables } from './DeploymentPreviewVariables';
 import { useDeploymentEnvironmentPreviews } from './useDeploymentProject';
@@ -233,8 +232,9 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
     const revealHost = (id: DeploymentEnvironmentSettingsSectionV1) => props.focusSection === id ? sectionReveal.hostRef : undefined;
     const { detail, machineName } = props;
     const previewAvailability = props.previewAvailability ?? deploymentPreviewAvailability(detail);
-    // Only own-server targets support Happier PR preview creation/projection; platform targets handle previews natively.
-    const previewsSupported = !detail.runtimeTargetLink || isOwnServerPreviewTargetV1(detail.runtimeTargetLink);
+    const previewRuntime = readDeploymentPreviewSettingsRuntime(detail,
+      detail.content?.previewTemplate?.runtimeTargetLinkId);
+    const previewsSupported = previewRuntime.kind !== 'unavailable';
     const previewEnrollmentEnabled = previewsSupported && previewAvailability === 'on';
     const previewEnrollment = useWorkflowTriggerSets(previewEnrollmentEnabled && props.lifetime
       ? { deploymentPreviewEnrollment: { serverId: detail.environment.serverId, environmentId: detail.environment.id } }
@@ -650,9 +650,10 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
         </View> : null}
         {/* A stored definition's Move to repository row (above) already says previews need a repository and leads
             there: one cause, said once, with its way forward (R15-D8). */}
-        {previewsSupported
-          && !(previewAvailability === 'needsRepository' && detail.content.definition.kind === 'stored' && editing?.actions.moveToRepository && props.lifetime)
-          && (previewAvailability === 'preview' || previewAvailability === 'needsRepository' || props.lifetime || detail.content.previewTemplate) ? (
+        {!(previewsSupported && previewAvailability === 'needsRepository' && detail.content.definition.kind === 'stored'
+            && editing?.actions.moveToRepository && props.lifetime)
+          && (!previewsSupported || previewAvailability === 'preview' || previewAvailability === 'needsRepository'
+            || props.lifetime || detail.content.previewTemplate) ? (
           <View ref={revealHost('previews')} collapsable={false}>
           <ItemGroup
             testID={section('previews')}
@@ -668,6 +669,10 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
                 diagnosticCode={change.followup?.errorCode}
                 action={previewEnrollment.status === 'failed'
                   ? { label: t('common.retry'), onPress: previewEnrollment.retry } : undefined} />
+            ) : null}
+            {previewAvailability !== 'preview' && previewRuntime.kind === 'vercel' && previewRuntime.previewsAutoDeploy ? (
+              <Item testID={`${section('previews')}.automaticBuilds`} mode="info" titleLines={0}
+                title={t('projects.deployments.settingsSections.previewsVercelAutoDeploy')} />
             ) : null}
             {previewAvailability !== 'preview' ? (
               <PreviewTemplateRows

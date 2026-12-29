@@ -60,6 +60,7 @@ export const projectPrepareAction: ProjectAccountAction = {
       ...(prepared.repositoryAccess ? { repositoryAccess: prepared.repositoryAccess } : {}),
       preparedNative: { projectName: prepared.projectName, ...(prepared.gitSource ? { gitSource: prepared.gitSource } : {}),
         ...(prepared.gitBranch ? { gitBranch: prepared.gitBranch } : {}),
+        ...(prepared.previewsAutoDeploy === undefined ? {} : { previewsAutoDeploy: prepared.previewsAutoDeploy }),
         ...(prepared.reviewNotice ? { reviewNotice: prepared.reviewNotice } : {}) } });
   },
 };

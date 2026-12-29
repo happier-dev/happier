@@ -275,6 +275,12 @@ export type DeploymentSettingsTranslations = Readonly<{
   previewsDataRoleBody: string;
   previewsDataOwnUnavailable: string;
   previewsDataBranchUnavailable: string;
+  previewsBranchVariablesUnsupported: string;
+  previewsVercelNeedsController: string;
+  previewsVercelNeedsGitConnection: string;
+  previewsVercelAutoDeploy: string;
+  previewsVercelNativeDataUnavailable: string;
+  previewsVercelRequiresHostedOptions: string;
   previewsDataParentGone: string;
   previewsForks: string;
   previewsProductionTarget: string;
@@ -471,6 +477,12 @@ export const deploymentSettingsTranslations = {
     previewsDataRoleBody: "The database role previews connect as",
     previewsDataOwnUnavailable: "Its own database is set up by an agent",
     previewsDataBranchUnavailable: "Branching needs a linked database that supports it",
+    previewsBranchVariablesUnsupported: "This platform cannot set variables for individual Git branches, which Happier previews require.",
+    previewsVercelNeedsController: "Choose a controller machine to run Happier previews on the linked Vercel project.",
+    previewsVercelNeedsGitConnection: "Connect this repository to the linked Vercel project to run Happier previews there.",
+    previewsVercelAutoDeploy: "Vercel also builds this project's pull requests by itself, so each commit is built twice. You can turn that off in Vercel. Vercel’s automatic builds can use these variables, subject to its fork approval rules, and build logs can contain their values.",
+    previewsVercelNativeDataUnavailable: "Data from a local template requires previews on your own server.",
+    previewsVercelRequiresHostedOptions: "Remove the custom Domain, local data template, and fork approvals before switching to Vercel.",
     previewsDataParentGone: "The database previews branch from is gone",
     previewsForks: "Pull requests from forks don't get previews",
     previewsProductionTarget: 'Previews share the production target',

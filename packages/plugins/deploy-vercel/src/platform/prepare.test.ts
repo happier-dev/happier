@@ -10,6 +10,7 @@ it.each([
   { target: 'portable-account', gitBranch: 'feature/qa', hasProduction: false, savedEnvironment: false },
   { target: 'portable-account', gitBranch: 'feature/qa', hasProduction: true, savedEnvironment: false },
   { target: 'portable-account', gitBranch: 'feature/qa', hasProduction: false, savedEnvironment: true },
+  { target: 'portable-account', gitBranch: 'feature/qa', hasProduction: true, savedEnvironment: true, autoDeployDisabled: true },
 ] as const)('prepares exact Vercel scope through $target (branch=$gitBranch, deployments=$hasProduction, saved=$savedEnvironment)', async sample => {
   const requests: HttpRequest[] = [];
   let repositoryReadsBeforeProductionSettled = 0;
@@ -28,7 +29,9 @@ it.each([
     }
     const body = url.pathname === '/v9/projects/prj_exact'
       ? { id: 'prj_exact', accountId: 'team_exact', name: 'example-app',
-        link: { type: 'github', org: 'example', repo: 'app', repoId: 123, productionBranch: 'main' } }
+        link: { type: 'github', org: 'example', repo: 'app', repoId: 123, productionBranch: 'main' },
+        gitProviderOptions: { createDeployments: 'disabled' },
+        previewDeploymentsDisabled: 'autoDeployDisabled' in sample && sample.autoDeployDisabled }
       : url.pathname === '/v1/integrations/search-repo'
         ? { repos: [{ id: 123, provider: 'github', namespace: 'example', slug: 'app' }] }
         : { deployments: sample.hasProduction ? [{ uid: 'dpl_existing', target: 'production' }] : [],
@@ -47,6 +50,7 @@ it.each([
       providerIdentity: { providerAccountId: 'team_exact', providerResourceId: 'prj_exact', providerEnvironment: 'preview' },
       providerEnvironment, ...(sample.target === 'portable-account' ? { sourceMethod: 'gitIntegration' } : {}),
       repository: { kind: 'github', deployment: 'https://github.com', repository: 'example/app' } });
+    expect(inspection).toHaveProperty('preparedNative.previewsAutoDeploy', !('autoDeployDisabled' in sample && sample.autoDeployDisabled));
     const keepsPreview = sample.savedEnvironment || sample.hasProduction;
     expect(inspection).toMatchObject({ repositoryAccess: { status: 'ready' },
       providerEnvironment: keepsPreview ? providerEnvironment : { kind: 'native', selection: { kind: 'production' } },

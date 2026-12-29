@@ -9,7 +9,7 @@ import type { ActionExecutorContext, DeploymentTargetLinkHeaderV1 } from '@happi
 import type { DeploymentEnvironmentCreateIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { DeploymentTargetLinkProviderContentV1Schema,
     type DeploymentTargetLinkProviderContentV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
-import type { DeploymentPreviewProvenanceV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
+import { readDeploymentManagedPreviewRuntimeV1, type DeploymentPreviewProvenanceV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { DeploymentEnvironmentContentV1Schema, createOwnServerEnvironmentConfigurationV1, DeploymentOwnServerTargetLinkContentV1Schema,
@@ -96,8 +96,11 @@ export async function resolveEnvironmentCreatePreviewForHost(
             projectSourceId: input.projectSourceId }, { readTemplate: async () => template });
         const runtime = template.targetLinks.find(link => link.id === preview.runtimeTargetLinkId);
         if (!runtime || runtime.environmentId !== template.environment.id || runtime.role !== 'runtime') return refuse('target_mismatch');
-        if (template.content.definition.kind !== 'repository' || runtime.source.kind !== 'host'
-            || runtime.source.id !== 'own-server' || runtime.targetKind !== 'ownServer') return refuse('unsupported_action');
+        const placement = readDeploymentManagedPreviewRuntimeV1(runtime);
+        if (template.content.definition.kind !== 'repository' || !placement) return refuse('unsupported_action');
+        if (placement === 'vercel' && (admission.fork || input.previewCompanionOfEnvironmentId
+            || template.content.previewTemplate!.domain || template.content.previewTemplate!.data.some(selection => selection.kind === 'template')))
+            return refuse('unsupported_action');
         if (admission.fork && (input.protection !== 'nonProduction' || input.purpose !== 'preview' || input.copyFrom))
             return refuse('deployment_access_denied');
         const confirmed = !admission.fork && template.content.confirmedSecretRecipients
@@ -129,7 +132,7 @@ export async function resolveEnvironmentCreatePreviewForHost(
             name: `pr-${preview.provenance.pullRequestNumber}`, definition: { ...template.content.definition, ref: preview.headSha },
             existingTemplate: template.content.template, selections: nativeSelections, context, explicitBindings,
         }, host) : undefined;
-        const nativeTemplate = native ?? (explicitBindings.length ? {
+        const nativeTemplate = native ?? (placement === 'ownServer' && explicitBindings.length ? {
             name: `pr-${preview.provenance.pullRequestNumber}`, definition: { ...template.content.definition, ref: preview.headSha },
             data: [], preparations: [], selections: [], explicitBindings,
         } : undefined);
@@ -171,7 +174,8 @@ export async function resolveEnvironmentCreatePreviewForHost(
             definition: { from: 'repository', ref: preview.headSha,
                 ...(template.content.definition.compose === undefined ? {} : { compose: template.content.definition.compose }),
                 ...(template.content.definition.railpack === undefined ? {} : { railpack: template.content.definition.railpack }) },
-            firstTargetLink: { machines: runtime.members.map(member => ({ machineId: member.machineId, installationId: member.installationId })) },
+            firstTargetLink: placement === 'ownServer'
+                ? { machines: runtime.members.map(member => ({ machineId: member.machineId, installationId: member.installationId })) } : undefined,
             controllerMachineId,
             ...(template.environment.buildMachineId === undefined ? {} : { buildMachineId: template.environment.buildMachineId }) },
             provenance: preview.provenance, templateEnvironmentName: template.content.name, templateEnvironmentOwner: template.environment.owner,

@@ -135,7 +135,7 @@ it.each(['reviewed', 'omitted', 'approval-pending', 'approval-completed', 'pre-e
         : ['preview_logs', 'template_pg_data']);
 });
 
-it.each(['branch-created', 'app-deploy-failed'] as const)('closes a PR using the exact branch capture from its saved creation Run (%s)', async scenario => {
+it.each(['branch-created', 'app-deploy-failed', 'hosted'] as const)('closes a PR using the exact branch capture from its saved creation Run (%s)', async scenario => {
     const child = createDeploymentEnvironmentDetailV1();
     child.environment.purpose = 'preview';
     child.content.previewCreationRunId = 'creation-run';
@@ -143,6 +143,12 @@ it.each(['branch-created', 'app-deploy-failed'] as const)('closes a PR using the
     const dataLink = createDeploymentTargetLinkHeaderV1({ id: 'child-data', environmentId: child.environment.id,
         role: 'data', source: { kind: 'plugin', contribution: source }, targetKind: 'supabase', machines: [], members: [] });
     child.targetLinks.push({ targetLink: dataLink, content: {} });
+    if (scenario === 'hosted') {
+        const runtime = createDeploymentTargetLinkHeaderV1({ id: child.environment.runtimeTargetLinkId!,
+            environmentId: child.environment.id, role: 'runtime', targetKind: 'vercel',
+            source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.vercel', localId: 'runtime' } }, machines: [], members: [] });
+        child.targetLinks = [{ targetLink: runtime, content: {} }, { targetLink: dataLink, content: {} }];
+    }
     const credentialRef = { service: { pluginId: source.pluginId, localId: 'supabase' }, accountId: 'connected-A' };
     const input = { v: 1, serverId: child.environment.serverId, environmentId: child.environment.id,
         expectedRevision: 1, targetLinkId: dataLink.id, expectedTargetLinkRevision: 1, credentialRef,
@@ -179,15 +185,19 @@ it.each(['branch-created', 'app-deploy-failed'] as const)('closes a PR using the
         readEnvironment: async () => child,
         readInvocations: async ({ runId }) => { reads.push(runId); return page; } });
     expect(reads).toEqual(['creation-run']);
-    expect(definition?.blocks).toMatchObject([
+    const blocks = definition?.blocks ?? [];
+    const runtimeClose = { kind: 'action', actionId: 'deployments.teardown', input: { environmentId: { kind: 'literal', value: child.environment.id } } };
+    expect(blocks).toMatchObject([
+        ...(scenario === 'hosted' ? [runtimeClose] : []),
         { kind: 'action', actionId: 'deployments.teardown', input: {
             environmentId: { kind: 'literal', value: child.environment.id },
             targetLinkId: { kind: 'literal', value: dataLink.id },
             dataCreation: { kind: 'literal', value: { runId: 'creation-run', invocationId: index.id } },
         } },
-        { kind: 'action', actionId: 'deployments.teardown', input: { environmentId: { kind: 'literal', value: child.environment.id } } },
+        ...(scenario === 'hosted' ? [] : [runtimeClose]),
         { kind: 'action', actionId: 'deployments.environments.delete', input: { environmentId: { kind: 'literal', value: child.environment.id } } },
     ]);
+    if (scenario === 'hosted') expect(blocks[1]).toMatchObject({ onlyWhen: { kind: 'compare', right: { kind: 'literal', value: 'succeeded' } } });
     for (const block of definition?.blocks ?? []) {
         if (block.kind === 'action' && block.actionId === 'deployments.teardown') expect(block.input).not.toHaveProperty('removeEnvironment');
     }

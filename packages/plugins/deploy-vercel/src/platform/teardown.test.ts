@@ -3,6 +3,7 @@ import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugi
 import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
 import * as entry from '../index.js';
 import { activateAccount } from '../account.js';
+import { runVercelHostedDeployment } from './hostedDeployment.js';
 
 const account = { service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' }, accountId: 'fixture' };
 const input = { v: 1, serverId: 'home', environmentId: 'environment', expectedRevision: 1,
@@ -123,4 +124,128 @@ it('preserves a denied deletion and never claims absence or reads another resour
       data: { failureCause: { httpStatus: 403, errorCode: 'forbidden' } } });
     expect(requests.map(request => request.method)).toEqual(['DELETE']);
   } finally { await kit.dispose(); }
+});
+
+
+const gitBranch = 'topic/reused';
+const previewInput = {
+  ...input, environmentId: 'old-pr-environment',
+  providerIdentity: { ...input.providerIdentity, providerEnvironment: 'preview:"topic/reused"' },
+  providerEnvironment: { kind: 'native', selection: { kind: 'preview', gitBranch } },
+  previewCleanup: { environmentId: 'old-pr-environment' },
+};
+
+function withHostedCredential<T extends typeof input>({ credentialRef: _credentialRef, ...request }: T) {
+  return { ...request, credentialPrincipal: { ...request.credentialPrincipal, target: {
+    kind: 'hosted', hostedCredential: { resourceId: 'credential-fixture', resourceRevision: 1 },
+  } } };
+}
+
+it('removes old PR deployments and marked variables while preserving new PR rows on the same branch', async () => {
+  const requests: HttpRequest[] = [];
+  const deployment = (uid: string, environmentId?: string, projectId = 'prj_exact', ref = gitBranch) => ({
+    uid, projectId, target: null, gitSource: { type: 'github', ref },
+    meta: environmentId ? { happierPreviewEnvironmentId: environmentId } : {},
+  });
+  const own = previewInput.previewCleanup.environmentId;
+  const variable = (key: string, id: string, owner?: string) =>
+    ({ id, key, target: ['preview'], gitBranch, ...(owner ? { comment: `happierPreviewEnvironmentId:${owner}` } : {}) });
+  const http = createPluginHttpFixture({ async request(request) {
+    requests.push(request);
+    const url = new URL(request.url);
+    if (url.pathname === '/v7/deployments') {
+      expect(Object.fromEntries(url.searchParams)).toMatchObject({
+        projectId: 'prj_exact', branch: gitBranch, target: 'preview', 'meta-happierPreviewEnvironmentId': own,
+      });
+      return url.searchParams.get('until') === '100'
+        ? response(200, { deployments: [deployment('dpl_recovered', own), deployment('dpl_another_branch', own, 'prj_exact', 'another/branch')],
+          pagination: { count: 2, next: null, prev: 100 } })
+        : response(200, { deployments: [
+          deployment('dpl_owned', own), deployment('dpl_native'), deployment('dpl_new_pr', 'later-pr-environment'),
+          deployment('dpl_another_project', own, 'prj_other'),
+        ], pagination: { count: 4, next: 100, prev: null } });
+    }
+    if (request.method === 'DELETE' && url.pathname.startsWith('/v13/deployments/')) {
+      return response(200, { state: 'DELETED', uid: url.pathname.split('/').pop() });
+    }
+    if (url.pathname === '/v10/projects/prj_exact/env') {
+      expect(url.searchParams.get('gitBranch')).toBe(gitBranch);
+      return response(200, { envs: [
+        variable('OWNED', 'env_owned', own), variable('FOREIGN', 'env_foreign'), variable('REUSED', 'env_new', 'later-pr-environment'),
+      ] });
+    }
+    if (url.pathname === '/v9/projects/prj_exact/env/env_owned') return response(200);
+    throw new Error('Unexpected Vercel request');
+  } });
+  const io = { http, signal: new AbortController().signal, now: () => 100 };
+  await expect(runVercelHostedDeployment('teardown', withHostedCredential(previewInput), io)).resolves.toMatchObject({
+    state: 'succeeded', providerResourceAbsent: true,
+  });
+  expect(requests.map(request => [request.method, new URL(request.url).pathname])).toEqual([
+    ['GET', '/v7/deployments'], ['GET', '/v7/deployments'],
+    ['DELETE', '/v13/deployments/dpl_owned'], ['DELETE', '/v13/deployments/dpl_recovered'],
+    ['GET', '/v10/projects/prj_exact/env'], ['DELETE', '/v9/projects/prj_exact/env/env_owned'],
+  ]);
+});
+
+
+it('closes preview variables rediscovered at Vercel without saved variable rows', async () => {
+  const owner = previewInput.previewCleanup.environmentId;
+  const deleted: string[] = [];
+  const variable = (id: string, comment?: string, branch = gitBranch, target = ['preview']) =>
+    ({ id, key: id.toUpperCase(), comment, gitBranch: branch, target });
+  const ownComment = `happierPreviewEnvironmentId:${owner}`;
+  const http = createPluginHttpFixture({ async request(request) {
+    const url = new URL(request.url);
+    if (url.pathname === '/v7/deployments') return response(200, {
+      deployments: [], pagination: { count: 0, next: null, prev: null },
+    });
+    if (request.method === 'GET') return response(200, { envs: [
+      variable('lost-create', ownComment), variable('lost-update', ownComment),
+      variable('newer', 'happierPreviewEnvironmentId:newer-preview'),
+      variable('foreign'), variable('other-branch', ownComment, 'topic/other'),
+      variable('shared', ownComment, gitBranch, ['preview', 'production']),
+    ] });
+    expect(request.method).toBe('DELETE');
+    deleted.push(url.pathname.split('/').at(-1)!);
+    return response(200);
+  } });
+  const io = { http, signal: new AbortController().signal, now: () => 100 };
+  await expect(runVercelHostedDeployment('teardown', withHostedCredential({
+    ...previewInput, previewCleanup: { environmentId: owner },
+  }), io)).resolves.toMatchObject({ state: 'succeeded', providerResourceAbsent: true });
+  expect(deleted).toEqual(['lost-create', 'lost-update']);
+});
+
+it('refuses managed teardown without the exact preview branch before calling Vercel', async () => {
+  const requests: HttpRequest[] = [];
+  const http = createPluginHttpFixture({ async request(request) { requests.push(request); return response(404); } });
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http } });
+  try {
+    await expect(kit.invokeAction('teardown', { ...previewInput,
+      providerEnvironment: { kind: 'native', selection: { kind: 'preview' } },
+    })).rejects.toMatchObject({ code: 'unsupported_action' });
+    expect(requests).toEqual([]);
+  } finally { await kit.dispose(); }
+});
+
+
+it('observes hosted Preview cleanup while leaving native deployments and an unmarked variable', async () => {
+  const requests: HttpRequest[] = [];
+  const http = createPluginHttpFixture({ async request(request) {
+    requests.push(request);
+    return new URL(request.url).pathname === '/v7/deployments'
+      ? response(200, { deployments: [{ uid: 'dpl_native', projectId: 'prj_exact', target: null, meta: {} }],
+        pagination: { count: 1, next: null, prev: null } })
+      : response(200, { envs: [{ id: 'env_revised', key: 'REVISED', updatedAt: 25, target: ['preview'], gitBranch }] });
+  } });
+  const io = { http, signal: new AbortController().signal, now: () => 100 };
+  await expect(runVercelHostedDeployment('observe', withHostedCredential(previewInput), io)).resolves.toMatchObject({
+    state: 'succeeded', providerResourceAbsent: true,
+  });
+  expect(requests.map(request => request.method)).toEqual(['GET', 'GET']);
+  await expect(runVercelHostedDeployment('teardown', withHostedCredential(input), io)).rejects.toMatchObject({
+    code: 'unsupported_action',
+  });
+  expect(requests.map(request => request.method)).toEqual(['GET', 'GET']);
 });

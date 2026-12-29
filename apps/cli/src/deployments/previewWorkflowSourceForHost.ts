@@ -26,6 +26,7 @@ import { openDeploymentReceiptForHost, readDeploymentReceiptHistoryHeadersForHos
 import { resolvePreviewWorkflowForHost, type PreviewTemplateRefForHost, type PreviewWorkflowForHostInput } from './previewWorkflowForHost';
 import { readPreviewCloseWorkflowForHost } from './previewCloseWorkflowForHost';
 import { readPreviewCopyReadinessForHost, readPreviewUnfinishedCreationForHost } from './previewCopyReadinessForHost';
+import { readDeploymentManagedPreviewRuntimeV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import { preparePreviewNativeDataPlacementsForHost } from './templates/previewCreate';
 import { readPreviewDomainForHost } from './previewDomainForHost';
 import { readDeploymentDomainInventoryForHost } from './targets/ownServer/domainRouteSelection';
@@ -181,10 +182,12 @@ export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Pick<
             ]);
             if (domains && domains.kind !== 'ready') throw createActionExecuteFailureError({ ok: false, errorCode: domains.reason, error: domains.reason });
             const domain = domains?.kind === 'ready' ? domains.domains.find(domain => domain.id === existing.id) : undefined;
+            const runtime = child.targetLinks.find(link => link.id === existing.runtimeTargetLinkId);
+            const hosted = runtime && readDeploymentManagedPreviewRuntimeV1(runtime) === 'vercel';
             const ready = (await readActiveChildren()).serving.some(receipt => servesApp(receipt, existing)) || await readPreviewCopyReadinessForHost(child, { readInvocations,
-                readCreationDefinition: async runId => (await readCreationRun(runId)).definition }, companion);
+                readCreationDefinition: async runId => (await readCreationRun(runId)).definition }, companion, hosted);
             const unfinished = ready ? undefined : await readPreviewUnfinishedCreationForHost(child, { readInvocations,
-                readCreationState: async runId => (await readCreationRun(runId)).run.state });
+                readCreationState: async runId => (await readCreationRun(runId)).run.state }, hosted ? existing : undefined);
             return { environment: existing, targetLinks: child.targetLinks, bindings: child.content.bindings,
                 dataVariables: [child, companion].flatMap(row => row?.content.template?.data ?? []).flatMap(data => Object.values(data.variables ?? {})),
                 ...(domain ? { domainRevision: domain.revision } : {}),

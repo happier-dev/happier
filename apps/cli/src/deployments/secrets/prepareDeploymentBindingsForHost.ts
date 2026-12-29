@@ -9,6 +9,7 @@ import { DeploymentBindingsSetInputV1Schema, DeploymentBindingsPreparedInputV1Sc
     isManagedDeploymentDataRoleBindingPatchV1, isManagedDeploymentDataRoleBindingV1,
     isOwnServerDataRoleBindingRemovalV1, readRemovedDataRoleSecretResourcesV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentGetInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { readDeploymentManagedHostedPreviewCleanupV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import { resolveDeploymentTelemetryCapabilitiesV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
@@ -324,7 +325,7 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                 binding.purpose === 'backupDestination' && binding.managedTargetLinkId !== undefined);
             const dataRoleTargetLinkIds = [...new Set(candidate.content.bindings.filter(isManagedDeploymentDataRoleBindingV1)
                 .map(binding => binding.targetLinkId))];
-            const selectedCaptures = captureDeploymentBindingSavedSecretRevisionsV1(candidate.content.bindings);
+            let selectedCaptures = captureDeploymentBindingSavedSecretRevisionsV1(candidate.content.bindings);
             if (!request.buildMachineId && !request.environmentUpdate && 'referencedSavedSecretRevisions' in input
                 && !matchesDeploymentBindingSavedSecretCapturesV1(selectedCaptures,
                 input.referencedSavedSecretRevisions)) return refuse('deployment_invalid');
@@ -391,6 +392,16 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                         return createHash('sha256').update(bearer).digest('hex');
                     } } : {}) });
                 providerVariables = synchronized.providerVariables;
+                if ('set' in input && providerVariables.failures.length
+                    && readDeploymentManagedHostedPreviewCleanupV1(loaded.environment, platformLink, opened.content)) {
+                    // Keep the previous value for each failed write so the next push retries it.
+                    const failed = new Set(providerVariables.failures.map(failure => failure.key));
+                    candidate.content.bindings = [
+                        ...candidate.content.bindings.filter(binding => binding.purpose !== 'variable' || !failed.has(binding.name)),
+                        ...current.content.bindings.filter(binding => binding.purpose === 'variable' && failed.has(binding.name)),
+                    ];
+                    selectedCaptures = captureDeploymentBindingSavedSecretRevisionsV1(candidate.content.bindings);
+                }
                 telemetrySyncAcknowledgement = synchronized.telemetrySyncAcknowledgement;
                 completeProviderVariables = synchronized.completeProviderVariables;
                 const binding = context.externalActionExecutionAuthorization?.binding;

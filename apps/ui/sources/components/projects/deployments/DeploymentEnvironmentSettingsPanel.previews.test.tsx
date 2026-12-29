@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import type { DeploymentTargetLinkProviderContentV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { createDeploymentReadControllerV1, selectDeploymentRuntimeTargetLinkV1, type DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { t } from '@/text';
@@ -39,7 +40,15 @@ it('explains the saved secret format in Container registries', async () => {
   } finally { await screen.unmount(); }
 });
 
-it('hides the Previews settings section for platform targets that do not support PR previews while keeping it for own-server targets', async () => {
+it.each([
+  { runtime: 'own server', automaticBuilds: true, reason: null },
+  { runtime: 'Vercel', automaticBuilds: true, reason: null },
+  { runtime: 'Vercel', automaticBuilds: false, reason: null },
+  { runtime: 'Vercel', automaticBuilds: undefined, reason: null },
+  { runtime: 'Vercel without a controller', automaticBuilds: true, reason: 'needsController' },
+  { runtime: 'Vercel without Git access', automaticBuilds: undefined, reason: 'needsGitConnection' },
+  { runtime: 'Cloudflare Pages', automaticBuilds: undefined, reason: 'branchVariablesUnsupported' },
+])('shows Preview settings for $runtime with automatic builds $automaticBuilds', async ({ runtime, automaticBuilds, reason }) => {
   const serverIdentityId = `srv_${'e'.repeat(32)}`;
   const base = createDeploymentEnvironmentDetailV1({
     environment: createDeploymentEnvironmentHeaderV1({ serverId: serverIdentityId }),
@@ -61,27 +70,46 @@ it('hides the Previews settings section for platform targets that do not support
       },
     },
   };
+  const ownServer = runtime === 'own server';
+  const pages = runtime === 'Cloudflare Pages';
   const platformLink = createDeploymentTargetLinkHeaderV1({
     id: 'link-platform-1',
     environmentId: ownServerDetail.environment.id,
     role: 'runtime',
-    source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.vercel', localId: 'vercel' } },
-    targetKind: 'vercel',
+    source: { kind: 'plugin', contribution: pages
+      ? { pluginId: 'happier.deploy.cloudflare', localId: 'pages' }
+      : { pluginId: 'happier.deploy.vercel', localId: 'runtime' } },
+    targetKind: pages ? 'pages' : 'vercel',
     machines: [],
     members: [],
   });
-  const platformDetail: DeploymentEnvironmentReadDetailV1 = {
-    ...ownServerDetail,
-    environment: { ...ownServerDetail.environment, runtimeTargetLinkId: platformLink.id },
-    targetLinks: [{ targetLink: platformLink, content: {} }],
-    runtimeTargetLink: platformLink,
-    memberVersions: {},
-    secretRevisions: [],
-    builtInUrls: [],
+  const repository = ownServerDetail.content.previewTemplate.repository;
+  const credentialPlugin = pages ? 'happier.deploy.cloudflare' : 'happier.deploy.vercel';
+  const providerContent: DeploymentTargetLinkProviderContentV1 = {
+    providerIdentity: { providerAccountId: 'team-one', providerResourceId: 'acme-app', providerEnvironment: 'production' },
+    providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+    credentialPrincipal: { kind: 'account', accountId: 'owner',
+      purpose: { consumer: { pluginId: credentialPlugin, localId: 'link' }, purpose: 'deploy.manage' },
+      target: { kind: 'account', account: { service: { pluginId: credentialPlugin, localId: 'service' }, accountId: 'token' } } },
+    sourceMethod: 'gitIntegration' as const,
+    repositoryAccess: reason === 'needsGitConnection'
+      ? { status: 'needsGitAccess' as const, repository } : { status: 'ready' as const, repository },
+    preparedNative: { projectName: 'acme-app', gitSource: { type: 'github' as const, repoId: '123' },
+      ...(automaticBuilds === undefined ? {} : { previewsAutoDeploy: automaticBuilds }) },
   };
-  const ownServerReadDetail: DeploymentEnvironmentReadDetailV1 = {
+  const detail: DeploymentEnvironmentReadDetailV1 = {
     ...ownServerDetail,
-    runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(ownServerDetail) ?? null,
+    ...(ownServer ? {
+      targetLinks: [...ownServerDetail.targetLinks, { targetLink: platformLink, content: providerContent }],
+    } : {
+      environment: { ...ownServerDetail.environment, runtimeTargetLinkId: platformLink.id,
+        controllerMachineId: reason === 'needsController' ? null : ownServerDetail.environment.controllerMachineId },
+      content: { ...ownServerDetail.content, previewTemplate: {
+        ...ownServerDetail.content.previewTemplate, runtimeTargetLinkId: platformLink.id,
+      } },
+      targetLinks: [{ targetLink: platformLink, content: providerContent }],
+    }),
+    runtimeTargetLink: ownServer ? selectDeploymentRuntimeTargetLinkV1(ownServerDetail) ?? null : platformLink,
     memberVersions: {},
     secretRevisions: [],
     builtInUrls: [],
@@ -90,49 +118,37 @@ it('hides the Previews settings section for platform targets that do not support
     scope: { serverId: serverIdentityId, accountId: 'account-a', projectSourceId: ownServerDetail.environment.projectSourceId },
     transport: {
       listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
-      readEnvironment: async () => ({ ok: true, value: ownServerDetail }),
-      listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
+      readEnvironment: async () => ({ ok: true, value: detail }),
+      listHistory: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
       readReceipt: async () => ({ ok: false, failure: { code: 'not_demanded', retryable: false } }),
     },
   });
+  const screen = await renderScreen(
+    <ListPresentationProvider value="page">
+      <DeploymentEnvironmentSettingsPanel
+        detail={detail}
+        controller={controller}
+        definitionDocument={{ document: '', changed: false, change() {} }}
+        lifetime={null}
+        demand={{ mounted: false, visible: false, focused: false }}
+        machineName={id => id}
+        environmentTitle={() => null}
+      />
+    </ListPresentationProvider>,
+  );
   try {
-    const platformScreen = await renderScreen(
-      <ListPresentationProvider value="page">
-        <DeploymentEnvironmentSettingsPanel
-          detail={platformDetail}
-          controller={controller}
-          definitionDocument={{ document: '', changed: false, change() {} }}
-          lifetime={null}
-          demand={{ mounted: false, visible: false, focused: false }}
-          machineName={id => id}
-          environmentTitle={() => null}
-        />
-      </ListPresentationProvider>,
-    );
-    try {
-      expect(platformScreen.findByTestId('project-deployments.environment.settings.previews')).toBeNull();
-    } finally {
-      await platformScreen.unmount();
+    const section = 'project-deployments.environment.settings.previews';
+    expect(screen.findByTestId(section)).not.toBeNull();
+    if (reason) {
+      expect(screen.findByTestId(`${section}.template.${reason}`)).not.toBeNull();
+      expect(screen.findByTestId(`${section}.template.data`)).toBeNull();
+    } else {
+      expect(screen.findByTestId(`${section}.template.data`)).not.toBeNull();
     }
-    const ownServerScreen = await renderScreen(
-      <ListPresentationProvider value="page">
-        <DeploymentEnvironmentSettingsPanel
-          detail={ownServerReadDetail}
-          controller={controller}
-          definitionDocument={{ document: '', changed: false, change() {} }}
-          lifetime={null}
-          demand={{ mounted: false, visible: false, focused: false }}
-          machineName={id => id}
-          environmentTitle={() => null}
-        />
-      </ListPresentationProvider>,
-    );
-    try {
-      expect(ownServerScreen.findByTestId('project-deployments.environment.settings.previews')).not.toBeNull();
-    } finally {
-      await ownServerScreen.unmount();
-    }
+    const automaticHint = "Vercel also builds this project's pull requests by itself, so each commit is built twice. You can turn that off in Vercel.";
+    expect(screen.getTextContent().includes(automaticHint)).toBe(!ownServer && reason === null && automaticBuilds === true);
   } finally {
+    await screen.unmount();
     controller.retire();
   }
 });

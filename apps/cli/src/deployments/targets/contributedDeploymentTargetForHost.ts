@@ -43,6 +43,7 @@ import type { DeploymentReceiptDispatchV1 } from '../createCliDeploymentActionDe
 import type { OwnServerDeploymentTransition, OwnServerDeploymentTargetHostInput } from './ownServer/ownServerDeploymentTarget';
 import { readDeploymentSourceIntentForHost } from '../readDeploymentSourceIntentForHost';
 import { readDeploymentTargetV1 } from './deploymentTargetCatalog';
+import { readDeploymentManagedHostedPreviewCleanupV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import { admitDeploymentTargetRoleForHost, type DeploymentTargetRoleEnvironment } from './admitDeploymentTargetRoleForHost';
 import type { TargetLinkEnvironment } from '../readTargetLinkForHost';
 import { projectDeploymentException, projectDeploymentFailure as failure, projectDeploymentReceiptFailure,
@@ -417,11 +418,13 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 pluginId: source.contribution.pluginId, targetId: source.contribution.localId,
                 ...(descriptor.actions.teardown ? { teardown: true as const } : {}),
             }], row.content?.providerResourceOrigin);
+            const previewCleanup = request.reason === 'previewClosed'
+                ? readDeploymentManagedHostedPreviewCleanupV1(environment.environment, link, row.content) : undefined;
             const removal = request.providerRemoval ?? choices.defaultChoice;
-            if (!choices.choices.includes(removal)) return refuse('unsupported_action');
-            if (removal === 'delete') {
+            if (!previewCleanup && !choices.choices.includes(removal)) return refuse('unsupported_action');
+            if (previewCleanup || removal === 'delete') {
                 return await withRole(request, environment, 'teardown', async scope => {
-                    await scope.admit(scope.common, 'preparation');
+                    await scope.admit({ ...scope.common, ...(previewCleanup ? { previewCleanup } : {}) }, 'preparation');
                     const platform = readDeploymentTargetDisplayNameV1(descriptor);
                     const name = readPlatformResourceName(scope.common) ?? readPlatformResourceName(row.content ?? undefined) ?? platform;
                     const content = DeploymentProviderTeardownContentV1Schema.parse({ machines: [], images: [],
@@ -441,7 +444,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                         expectedRevision: environment.environment.revision, targetLinkId: link.id,
                         expectedTargetLinkRevision: link.revision, candidate: reference }),
                         hostReviewedChildren: { children: scope.children }, preview: normalizeStrictJsonValue({
-                            summary: 'Delete this linked resource at its provider.',
+                            summary: previewCleanup ? 'Remove this preview’s deployments and branch variables.' : 'Delete this linked resource at its provider.',
                             removal: { subject: { kind: 'platformResource', name, platform },
                                 environment: requireOpenedDeploymentEnvironmentForHost(environment).content.name, removeEnvironment: request.removeEnvironment === true },
                         }) };
@@ -462,10 +465,13 @@ export function createContributedDeploymentTargetForHost(host: Host) {
         } finally { await settleDeploymentCleanup('plugin_runtime_registry_lease', () => lease.release(), 'deployment.contributed_target.cleanup'); }
     }
 
-    async function prepareTeardownChildren(request: ScopeRequest,
+    async function prepareTeardownChildren(request: ScopeRequest & Pick<DeploymentTeardownRequestInputV1, 'reason'>,
         environment: DeploymentEnvironmentDetailV1): Promise<HostReviewedChildrenPlanV1> {
+        const row = environment.targetLinks.find(item => item.targetLink.id === request.targetLinkId);
+        const previewCleanup = request.reason === 'previewClosed' && row
+            ? readDeploymentManagedHostedPreviewCleanupV1(environment.environment, row.targetLink, row.content) : undefined;
         return withRole(request, environment, 'teardown', async scope => {
-            await scope.admit(scope.common, 'preparation');
+            await scope.admit({ ...scope.common, ...(previewCleanup ? { previewCleanup } : {}) }, 'preparation');
             return { children: scope.children };
         });
     }
@@ -647,7 +653,10 @@ export function createContributedDeploymentTargetForHost(host: Host) {
             return await withRole<HostReviewedChildrenPreparationV1>({ environmentId: request.input.environmentId,
                 targetLinkId: receipt.deployment.targetLinkId, context: request.context }, environment, 'observe', async scope => {
                 // The provider read follows the retained Receipt. The live Link revision is a separate settlement operand.
+                const previewCleanup = 'teardown' in content && content.teardown.reason === 'previewClosed'
+                    ? readDeploymentManagedHostedPreviewCleanupV1(environment.environment, row.targetLink, row.content) : undefined;
                 const input = DeploymentTargetRoleInputSchemasV1.observe.parse({ ...scope.common,
+                    ...(previewCleanup ? { previewCleanup } : {}),
                     expectedTargetLinkRevision: content.platform.targetLinkRevision,
                     deploymentId: receipt.deployment.id, expectedDeploymentRevision: receipt.deployment.revision,
                     actionOperationId: receipt.deployment.actionOperationId,
@@ -777,7 +786,10 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 const priorProviderDeploymentId = previous?.content.platform?.observation.providerDeploymentId;
                 if ((role === 'rollback' || role === 'promote') && (!previous || !priorProviderDeploymentId)) return failure('deployment_conflict');
                 const { repositoryAccess: _currentRepositoryAccess, preparedNative: _currentPreparedNative, ...common } = scope.common;
+                const previewCleanup = (role === 'teardown' || role === 'observe') && 'teardown' in content && content.teardown.reason === 'previewClosed'
+                    ? readDeploymentManagedHostedPreviewCleanupV1(environment.environment, targetLinkResult.value.targetLink, targetLinkResult.value.content) : undefined;
                 const input = DeploymentTargetRoleInputSchemasV1[role].parse(bindPlatformDeploymentReceipt({ ...common,
+                    ...(previewCleanup ? { previewCleanup } : {}),
                     ...(role === 'observe' ? { expectedTargetLinkRevision: content.platform.targetLinkRevision } : {}),
                     ...(preparedPlatform.repositoryAccess ? { repositoryAccess: preparedPlatform.repositoryAccess } : {}),
                     ...(preparedPlatform.preparedNative ? { preparedNative: preparedPlatform.preparedNative } : {}),

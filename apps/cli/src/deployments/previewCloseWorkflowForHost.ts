@@ -6,6 +6,7 @@ import type { z } from 'zod/mini';
 import { createHash } from 'node:crypto';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
+import { readDeploymentManagedPreviewRuntimeV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { readWorkflowDataCreationResult } from './targets/workflowDataCreationResult';
@@ -110,11 +111,25 @@ export async function readPreviewCloseWorkflowForHost(host: PreviewCloseWorkflow
         throw createActionExecuteFailureError({ ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' });
     for (const { child, header, nativeCleanup, captures } of candidateReads) {
         const teardownIds: string[] = [];
+        const runtime = child.targetLinks.find(row => row.targetLink.id === header.runtimeTargetLinkId)?.targetLink;
+        const hosted = runtime && readDeploymentManagedPreviewRuntimeV1(runtime) === 'vercel';
+        const addRuntimeClose = () => {
+            const id = `runtime-close-${blocks.length}`;
+            blocks.push({ kind: 'action', id, actionId: 'deployments.teardown', input: {
+                serverId: literal(header.serverId), environmentId: literal(header.id), reason: literal('previewClosed'),
+                requestKey: literal(key('preview-close', header.id)),
+                ...(nativeCleanup ? { volumes: literal(nativeCleanup.volumes), machines: literal(nativeCleanup.machines) } : {}),
+            } });
+            teardownIds.push(id);
+        };
+        if (hosted) addRuntimeClose();
         for (const capture of captures) {
             const link = child.targetLinks.find(row => row.targetLink.id === capture.targetLinkId)!.targetLink;
             const previous = teardownIds.at(-1);
             const id = `data-close-${blocks.length}`;
-            blocks.push({ kind: 'action', id, actionId: 'deployments.teardown', input: {
+            blocks.push({ kind: 'action', id, actionId: 'deployments.teardown',
+                ...(hosted && previous ? { onlyWhen: { kind: 'compare' as const, operator: 'eq' as const,
+                    left: result(previous, 'state'), right: literal('succeeded') } } : {}), input: {
                 serverId: literal(header.serverId), environmentId: literal(header.id),
                 expectedRevision: previous ? result(previous, 'revision') : literal(header.revision),
                 targetLinkId: literal(link.id), expectedTargetLinkRevision: literal(link.revision),
@@ -123,15 +138,7 @@ export async function readPreviewCloseWorkflowForHost(host: PreviewCloseWorkflow
             } });
             teardownIds.push(id);
         }
-        if (header.runtimeTargetLinkId) {
-            const id = `runtime-close-${blocks.length}`;
-            blocks.push({ kind: 'action', id, actionId: 'deployments.teardown', input: {
-                serverId: literal(header.serverId), environmentId: literal(header.id), reason: literal('previewClosed'),
-                requestKey: literal(key('preview-close', header.id)),
-                ...(nativeCleanup ? { volumes: literal(nativeCleanup.volumes), machines: literal(nativeCleanup.machines) } : {}),
-            } });
-            teardownIds.push(id);
-        }
+        if (!hosted && header.runtimeTargetLinkId) addRuntimeClose();
         if (teardownIds.length > 0) {
             // The Home already removes receiptless previews. The separate Delete
             // needs a successful receipt from every teardown.

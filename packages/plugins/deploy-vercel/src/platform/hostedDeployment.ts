@@ -15,6 +15,7 @@ const roles = {
   observe: lifecycleActions.observe,
   findPreview: lifecycleActions['find-preview'],
   cancel: lifecycleActions.cancel,
+  teardown: lifecycleActions.teardown,
   rollback: lifecycleActions.rollback,
   'variables.read': variableActions['variables-read'],
   'variables.sync': variableActions['variables-sync'],
@@ -28,8 +29,9 @@ export async function runVercelHostedDeployment(role: string, input: unknown, io
   if (!vercelHostedDeploymentSupportsRole(role)) throw new PluginError({ code: 'unsupported_action' });
   const action = roles[role];
   if (!(await validateHostedDeploymentRoleInput(action.inputSchema, input))) throw new PluginError({ code: 'invalid_input' });
-  const config = input as { operation?: string; telemetryDestination?: unknown };
-  if (config.operation === 'teardown' || config.telemetryDestination !== undefined) {
+  const config = input as { operation?: string; previewCleanup?: unknown; telemetryDestination?: unknown };
+  if (((role === 'teardown' || config.operation === 'teardown') && config.previewCleanup === undefined)
+    || config.telemetryDestination !== undefined) {
     throw new PluginError({ code: 'unsupported_action' });
   }
   return action.run(input as JsonValue, { signal: io.signal, now: io.now, services: { http: io.http } });

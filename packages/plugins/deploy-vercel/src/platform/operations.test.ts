@@ -900,3 +900,51 @@ describe('Vercel findPreview role (PF-02)', () => {
     } finally { await kit.dispose(); }
   });
 });
+
+
+it('creates an owned Preview at the exact reviewed branch and commit', async () => {
+  const branch = 'topic/pr-one';
+  const h = boundary([
+    { body: { deployments: [{ uid: 'dpl_production', target: 'production' }] } },
+    { body: { id: 'dpl_owned', readyState: 'QUEUED' } },
+  ]);
+  const input = {
+    ...preparation,
+    providerIdentity: { ...identity, providerEnvironment: 'preview:"topic/pr-one"' },
+    providerEnvironment: { kind: 'native', selection: { kind: 'preview', gitBranch: branch } } as const,
+    gitBranch: 'main', environmentId: 'environment:pr-one', managedPreviewEnvironmentId: 'environment:pr-one', sourceIntent: source,
+  };
+  expect(await provider.deployVercelCommit(input, h.context)).toMatchObject({
+    state: 'queued', providerDeploymentId: 'dpl_owned',
+  });
+  const request = h.requests.find(request => request.method === 'POST');
+  expect(JSON.parse(new TextDecoder().decode(request?.body))).toEqual({
+    name: project.name, project: project.id,
+    gitSource: { type: 'github', repoId: '123', ref: branch, sha: source.sha },
+    meta: { happierPreviewEnvironmentId: 'environment:pr-one' },
+  });
+});
+
+it('refuses managed Preview with a missing exact branch before making any Vercel request', async () => {
+  const h = boundary([]);
+  const input = {
+    ...preparation,
+    providerIdentity: { ...identity, providerEnvironment: 'preview' },
+    providerEnvironment: { kind: 'native', selection: { kind: 'preview' } } as const,
+    gitBranch: 'topic/pr-one', environmentId: 'environment:pr-one', managedPreviewEnvironmentId: 'environment:pr-one', sourceIntent: source,
+  };
+  await expect(provider.deployVercelCommit(input, h.context)).rejects.toMatchObject({ code: 'unsupported_action' });
+  expect(h.requests).toEqual([]);
+});
+
+it('finds the native run when a managed run has the same PR number and SHA', async () => {
+  const meta = { githubPrId: '42', githubCommitSha: source.sha };
+  const h = boundary([{ body: { deployments: [
+    { uid: 'dpl_owned', target: 'preview', url: 'owned.vercel.app', meta: { ...meta, happierPreviewEnvironmentId: 'environment' } },
+    { uid: 'dpl_native', target: 'preview', url: 'native.vercel.app', meta },
+  ], pagination: { count: 2, next: null, prev: null } } }]);
+  expect(await provider.findVercelPreviewDeployment({
+    providerIdentity: { ...identity, providerEnvironment: 'preview' },
+    pullRequestNumber: 42, headSha: source.sha, headBranch: 'topic/pr-one',
+  }, h.context)).toMatchObject({ kind: 'matched', providerDeploymentId: 'dpl_native' });
+});

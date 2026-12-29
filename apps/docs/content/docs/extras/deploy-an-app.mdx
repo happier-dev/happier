@@ -400,7 +400,8 @@ reviewed head commit at a time. Fork previews start without the parent
 Environment's data or secret bindings. For eligible non-fork previews, choose
 the data option your template offers, such as an empty database.
 In unreleased 0.3, choose a linked Neon or Supabase project for database
-branches in previews running on your own server. Under **Branch owner**, choose
+branches in previews running on your own server or on a linked Vercel project.
+Under **Branch owner**, choose
 **Happier creates a branch** to let Happier create and remove one branch per
 pull request. Choose **Use the provider's branch** to connect to the branch
 the provider's integration already made. Happier leaves that branch and its
@@ -417,10 +418,20 @@ saving its connection. If either connection cannot be saved, the preview
 does not deploy.
 See [Saved Secret bindings](/plugins/services/secrets) for how integrations
 carry references into a later approved operation.
-Vercel reads variables scoped to a Git branch on the next deployment. An
-automatic Git deployment can start before Happier has saved the connection.
-Cloudflare Pages sets variables for the shared Preview environment, so
-Happier cannot attach a different database branch to each Pages preview.
+In unreleased 0.3, Vercel preview templates need an Environment controller
+and a linked Vercel project with a Git connection to the repository. Happier
+sets the branch-scoped variables after saving the connection, then deploys
+the exact pull request commit to Preview in that project. Vercel can also
+build the same commit automatically, before the connection is ready. Later
+automatic builds use the saved branch variables. Vercel's fork approval rules
+apply to those builds, and build logs can contain variable values. You can
+turn off automatic pull request builds in Vercel.
+
+Vercel previews use the project's Preview URL and support database branches
+for pull requests from the same repository. Local data templates and custom
+preview Domains are available on your own server. Cloudflare Pages uses a
+shared set of Preview variables. Happier previews require per-branch
+variables on hosted platforms.
 
 In **PRs & Issues**, open the pull request to see its preview, serving commit,
 and deployment receipt. GitHub can show a successful deployment status even

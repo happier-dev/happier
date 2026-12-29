@@ -1,3 +1,4 @@
+import { readDeploymentManagedHostedPreviewCleanupV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import { sameStrictJsonValue as isDeepStrictEqual } from '@happier-dev/protocol/json/strictJsonValue';
 import { isAgentCaller } from '@happier-dev/protocol/actions/executor/callerContext';
 import { readHostReviewedChildOperationV1, isHostAdmittedReviewedChildPolicyV1, readHostAdmittedReviewedChildRoleV1,
@@ -137,6 +138,7 @@ const has = (value: object, key: PropertyKey) => Object.prototype.hasOwnProperty
 const preflightSchema = z.extend(DeploymentTargetRoleCommonInputV1Schema, {
     targetLinkId: DeploymentTargetRoleInputSchemasV1.deploy.shape.targetLinkId,
     expectedTargetLinkRevision: DeploymentTargetRoleInputSchemasV1.deploy.shape.expectedTargetLinkRevision,
+    previewCleanup: DeploymentTargetRoleInputSchemasV1.teardown.shape.previewCleanup,
 });
 type AdmittedRoleInput = DeploymentTargetRoleInputV1 | z.infer<typeof preflightSchema>;
 type PreEnvironmentDraftReadRole = 'inspect' | 'projects.list' | 'projects.provisionOptions' | 'projects.link';
@@ -354,11 +356,19 @@ export async function admitDeploymentTargetRoleForHost<Detail extends Deployment
             || !isDeepStrictEqual(retained.providerIdentity, input.providerIdentity)
             || !isDeepStrictEqual(retained.providerEnvironment, input.providerEnvironment))) return refuse('target_mismatch');
         if (!retained) assertProviderProvenance('link', content, input);
-        if (candidates.some(({ binding }) => binding.role === 'projects.delete' || binding.role === 'teardown')
+        const managedPreview = readDeploymentManagedHostedPreviewCleanupV1(environment, link, content);
+        const previewCleanup = 'previewCleanup' in input ? input.previewCleanup : undefined;
+        if (previewCleanup !== undefined && !isDeepStrictEqual(previewCleanup, managedPreview))
+            return refuse('target_mismatch', 'deployment.target.admission.preview_cleanup');
+        if (variablesRole
+            && ('managedPreviewEnvironmentId' in input ? input.managedPreviewEnvironmentId : undefined) !== managedPreview?.environmentId)
+            return refuse('target_mismatch', 'deployment.target.admission.preview_variables');
+        if (candidates.some(({ binding }) => binding.role === 'projects.delete'
+            || binding.role === 'teardown' && previewCleanup === undefined)
             && content.providerResourceOrigin !== 'created') {
             return refuse('deployment_access_denied', 'deployment.target.admission.resource_origin');
         }
-        if (variablesRole && (!('owned' in input) || !isDeepStrictEqual(content.ownedVariables ?? [], input.owned)))
+        if (variablesRole && (!('owned' in input) || !isDeepStrictEqual(managedPreview ? [] : content.ownedVariables ?? [], input.owned)))
             return refuse('deployment_access_denied', 'deployment.target.admission.owned_variables');
         if (variablesRole === 'variables.sync' && environment.runtimeTargetLinkId !== link.id) return refuse('target_mismatch');
         const telemetryDestinations = 'telemetryDestination' in input ? input.telemetryDestination?.owned

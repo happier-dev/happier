@@ -2378,7 +2378,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         if (!link) return failure('target_mismatch');
         const targetPlan = preparedTargetPlan ?? (link.role !== 'data' && link.source.kind === 'plugin'
             ? await contributedTarget.prepareTeardownChildren({ environmentId: input.environmentId,
-                targetLinkId: link.id, context }, environment) : null);
+                targetLinkId: link.id, reason: input.reason, context }, environment) : null);
         if (isActionExecuteFailure(targetPlan)) return targetPlan;
         const domainPlan = await prepareOwnServerTeardownDomainReviewedChildren(request, { serverId: host.serverId,
             storage, open, dispatch: sendChild, readEnvironment: targetHostReaders.readEnvironment,
