@@ -67,7 +67,7 @@ describe('Discussion source at actual provider preparation', () => {
       capabilities: { postMessages: true, rename: true, archive: true, restore: false, askAgent: true, sendToSession: true, manageAccess: true, leave: false },
     });
     let revoked = false;
-    let revokeAfterFirstByteRead = false;
+    let revokeAfterBlob: string | undefined;
     const demanded: string[] = [];
     http.request.mockImplementation(async request => {
       if (revoked) return { status: 403, data: { error: 'discussion_read_denied' } };
@@ -83,7 +83,7 @@ describe('Discussion source at actual provider preparation', () => {
         expect(index).toBeLessThan(3);
         expect(url.pathname).toContain(`/messages/${index === 0 ? 'ancestor' : 'question'}/`);
         demanded.push(blobId);
-        if (revokeAfterFirstByteRead) { revoked = true; revokeAfterFirstByteRead = false; }
+        if (revokeAfterBlob === blobId) { revoked = true; revokeAfterBlob = undefined; }
         return { status: 200, data: { blobId, content: await sealResourceBinaryContent(key, bytes[index]!) } };
       }
       return { status: 200, data: { discussion: summary } };
@@ -114,6 +114,8 @@ describe('Discussion source at actual provider preparation', () => {
               return { structuredInput: admitted.structuredInput, attachments: files };
             },
           } });
+        // Home admits each download. A later summary refusal must not undo those reads.
+        revokeAfterBlob = references[2]!.blobId;
         const prepared = await prepare();
         expect(prepared.requiredPrompt).toContain('ancestor.txt');
         expect(prepared.requiredPrompt).toContain('project');
@@ -154,7 +156,7 @@ describe('Discussion source at actual provider preparation', () => {
         expect(readStructuredInputPreparationFailure(failure)).toMatchObject({ code: 'discussion_attachment_preparation_unavailable', retryable: true });
         expect(demanded).toHaveLength(before);
         revoked = false;
-        revokeAfterFirstByteRead = true;
+        revokeAfterBlob = references[0]!.blobId;
         const interrupted = await prepare().catch(error => error);
         expect(readStructuredInputPreparationFailure(interrupted)).toMatchObject({ code: 'discussion_attachment_preparation_unavailable', retryable: true });
         expect(demanded).toHaveLength(before + 1);

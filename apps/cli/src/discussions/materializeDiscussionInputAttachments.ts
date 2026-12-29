@@ -63,7 +63,5 @@ export async function materializeDiscussionInputAttachments(input: Readonly<{
     },
   });
   signal.throwIfAborted();
-  const current = await input.discussion.readAttachmentContext({ discussionId: addressing.discussionId, signal });
-  if (current.mode !== key.mode || current.dataEncryptionKey !== key.dataEncryptionKey) throw unavailable();
   return projected;
 }
