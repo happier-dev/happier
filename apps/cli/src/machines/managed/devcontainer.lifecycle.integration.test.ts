@@ -7,6 +7,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createManagedNativeBootstrapIO } from '@happier-dev/cli-common/machines/managed';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { ExternalActionExecutionAuthorizationV1Schema, parseExternalActionResponseEnvelopeV1,
   readExternalActionResponseExecutionV1, serializeExternalActionResponseEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readReviewedManagedEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -56,6 +57,7 @@ import { createManagedProviderOperationAuthority } from '@/daemon/connectedServi
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createConnectedAccountRequestAuthSubjectRegistry } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { createRequesterHopAccount } from '@/testkit/auth/requesterHop';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createManagedMachineAcquisitionDriver, createManagedMachineControllerClient } from './acquire';
 import { createManagedNativeInvocation } from './reconcile';
@@ -64,7 +66,7 @@ import { runManagedMachineEnrollment } from './enrollment';
 const homeId = 'srv_public_child_lifecycle';
 const origin = 'https://managed-child.example.test';
 const controller = { machineId: 'physical-controller', installationId: 'physical-installation' };
-const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+const { credentials: { token } } = createRequesterHopAccount({ accountId: 'owner', kind: 'account', tokenEpoch: 0 });
 const descriptor = { v: 1 as const, homeServerIdentityId: homeId, canonicalServerUrl: origin, revision: 1,
   endpoints: [{ kind: 'https' as const, url: origin }] };
 const target = resolveHomeTargetFromDescriptor({ descriptor, authority: 'trusted_enrollment' });
@@ -259,6 +261,12 @@ async function lifecycleFixture(root: string, onTestFinished: (cleanup: () => vo
   });
   const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
     if (String(url).endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+    if (new URL(String(url)).pathname === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1) {
+      return { status: 200, data: AccountEncryptionCurrentnessResponseSchema.parse({
+        mode: 'plain', version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null,
+        recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
+      }) };
+    }
     throw new axios.AxiosError('not found', undefined, undefined, undefined, { status: 404, statusText: 'Not Found',
       data: {}, headers: {}, config: { headers: new axios.AxiosHeaders() } });
   });
@@ -570,8 +578,16 @@ describe('public-author Devcontainer lifecycle composition', () => {
         // representation of the moving feature source. The normal installer
         // still verifies the real published signature and archive digest.
         const released = await fetchGitHubReleaseByTag({ githubRepo: 'happier-dev/happier', tag: 'cli-v0.2.15' });
-        const releaseMetadata = JSON.stringify(released);
-        const mirror = createServer((_request, response) => { response.writeHead(200, { 'content-type': 'application/json' }); response.end(releaseMetadata); });
+        const releasesPath = '/repos/happier-dev/happier/releases';
+        const mirror = createServer((request, response) => {
+          const path = new URL(request.url ?? '/', 'http://localhost').pathname;
+          if (path === releasesPath || path === `${releasesPath}/tags/cli-v0.2.15`) {
+            response.writeHead(200, { 'content-type': 'application/json' });
+            response.end(JSON.stringify(path === releasesPath ? [released] : released));
+            return;
+          }
+          response.writeHead(404).end();
+        });
         await new Promise<void>((resolve, reject) => { mirror.once('error', reject); mirror.listen(0, '127.0.0.1', resolve); });
         onTestFinished(() => new Promise<void>((resolve, reject) => mirror.close(error => error ? reject(error) : resolve())));
         const address = mirror.address();
@@ -592,7 +608,8 @@ describe('public-author Devcontainer lifecycle composition', () => {
         const originalFetch = globalThis.fetch;
         vi.stubGlobal('fetch', async (url: Parameters<typeof fetch>[0], options?: Parameters<typeof fetch>[1]) => {
           if (String(url).startsWith(`${origin}/v1/features`)) return new Response(JSON.stringify({ features: {},
-            capabilities: { serverIdentity: { serverIdentityId: homeId } }, homeConnectionDescriptor: descriptor }),
+            capabilities: { serverIdentity: { serverIdentityId: homeId },
+              guestCli: { source: 'public-release', line: '0.2', channel: 'stable' } }, homeConnectionDescriptor: descriptor }),
           { status: 200, headers: { 'content-type': 'application/json' } });
           return originalFetch(url, options);
         });
@@ -641,13 +658,26 @@ describe('public-author Devcontainer lifecycle composition', () => {
             commands.push(command);
             if (command === 'id -un; pwd -P') return { status: 0, stdout: 'custom-user\n/work/custom\n', stderr: '' };
             if (command.startsWith('uname -s;')) return { status: 0, stdout: 'Linux\nx86_64\n/home/custom-user\n', stderr: '' };
-            if (command.startsWith('mkdir -p ')) return { status: 0, stdout: '', stderr: '' };
-            if (command.startsWith('set -eu;')) {
+            const guestCommand = command.replace(/^export HAPPIER_CLI_SKIP_INSTALL_PAYLOAD_MIGRATION=1; /u, '');
+            if (guestCommand.includes('managed_guest_cli_absent')) return { status: 0, stdout: 'managed_guest_cli_absent\n', stderr: '' };
+            if (guestCommand.includes('for version_path in ')) return { status: 0, stdout: 'current=\nprevious=\n', stderr: '' };
+            if (/^(?:umask 077; mkdir -p |mkdir -p )/u.test(guestCommand)) return { status: 0, stdout: '', stderr: '' };
+            if (/^(?:umask 077; cat -- |cat -- |chmod 600 )/u.test(guestCommand)) {
               expect(payloads.length).toBeGreaterThan(0);
+              return { status: 0, stdout: '', stderr: '' };
+            }
+            if (guestCommand.startsWith('set -eu; cleanup()') && guestCommand.includes('sha256_file')) {
+              const hash = createHash('sha256');
+              for (const payload of payloads) hash.update(payload);
+              expect(guestCommand).toContain(hash.digest('hex'));
               promoted = true;
               return { status: 0, stdout: '', stderr: '' };
             }
+            if (guestCommand.startsWith('if ! (find ') && guestCommand.includes('/bootstrap-staging/')) {
+              return { status: 0, stdout: '', stderr: '' };
+            }
             expect(promoted).toBe(true);
+            if (command.includes('command -v loginctl')) return { status: 0, stdout: 'linger_not_applicable\n', stderr: '' };
             if (command.includes("'auth' 'request'")) {
               expect(JSON.parse(input!)).toMatchObject({ managedEnrollment: admitted, homeTarget: { kind: 'descriptor', descriptor } });
               return json({ kind: 'remote_home_enrollment_pairing_request', protocolVersion: 1, publicKey, homeServerIdentityId: homeId,
@@ -663,9 +693,13 @@ describe('public-author Devcontainer lifecycle composition', () => {
               machineRegistrationState: 'server-confirmed', machineRegistered: true, machineId: 'ordinary-signed-bootstrap' } });
             if (command.includes("'service' 'list'")) return json({ ok: true, data: { services: [] } });
             if (command.includes("'service' 'install'") || command.includes("'service' 'start'")) return json({ ok: true });
-            if (command.includes("'daemon' 'status'")) return json({ daemon: { running: true }, service: { installed: true },
+            if (command.includes("'daemon' 'start'")) return json({ ok: true });
+            if (command.includes("'daemon' 'status'")) return json({ daemon: { running: true, healthy: true }, service: { installed: true },
               auth: { needsAuth: false, machineId: 'ordinary-signed-bootstrap' }, server: { activeServerId: homeId } });
-            throw new Error('Unexpected native bootstrap command');
+            const markers = ['auth', 'service', 'daemon', 'server', 'machine', 'status', 'start', 'restart', 'list',
+              'restart-sync', 'start-sync', 'setup', 'inspect', 'get', 'set', 'install', 'uninstall', 'version', 'registration', 'enroll-remote'];
+            const identified = markers.filter(marker => guestCommand.includes(`'${marker}'`));
+            throw new Error(`Unexpected native bootstrap command after ${commands.length - 1} calls (${identified.join(' ') || 'shell'})`);
           },
         } });
         expect(result).toEqual({ machineId: 'ordinary-signed-bootstrap' });
