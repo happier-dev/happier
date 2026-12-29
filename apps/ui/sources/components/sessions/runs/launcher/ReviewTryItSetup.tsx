@@ -28,20 +28,20 @@ export const ReviewTryItServices = React.memo(function ReviewTryItServices(props
         serverId: props.serverId, sessionId: props.sessionId, workspaceRoot: props.directory, scope: 'workspace' });
     const inventoryRows = selectLocalServiceInventoryPresentationRows(feeds.inventoryState);
     const encoded = React.useMemo(() => {
-        const found = new Map<string, string>();
+        const found = new Map<string, string | null>();
         for (const row of buildLocalServiceRows({ inventoryRows, sessionId: props.sessionId, scope: 'workspace',
             launchTargets: feeds.launcherState ? selectLocalServiceLaunchTargets(feeds.launcherState) : [] })) {
             if (row.internal || row.status !== 'running') continue;
             // Testers run on this Machine, so they open the service where it listens, not through a preview link.
             const url = row.target.endpointUrl ?? (row.port ? `${row.scheme === 'https' ? 'https' : 'http'}://localhost:${row.port}/` : null);
-            if (url && !found.has(url)) found.set(url, row.title);
+            if (url && !found.has(url)) found.set(url, row.appName);
         }
         return JSON.stringify([...found]);
     }, [feeds.launcherState, inventoryRows, props.sessionId]);
     const { onChange } = props;
     // Scan clocks move all the time; only another address or name is news here.
     React.useLayoutEffect(() => {
-        onChange((JSON.parse(encoded) as [string, string][]).map(([url, name]) => ({ url, name })));
+        onChange((JSON.parse(encoded) as [string, string | null][]).map(([url, name]) => ({ url, name })));
     }, [encoded, onChange]);
     React.useLayoutEffect(() => () => onChange([]), [onChange]);
     return null;

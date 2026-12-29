@@ -26,6 +26,8 @@ export type ServiceRow = Readonly<{
     id: string; // stable presentation identity; target.id retains native Action identity
     scope: ServiceRowScope; // ranking band
     title: string;
+    /** What a person calls the app: its page title, declared name or folder. Null when only its program is known. */
+    appName: string | null;
     port?: number;
     portLabel: string | null; // ":<port>" or null (single port-token authority)
     scheme: 'http' | 'https' | 'unknown' | null;
@@ -275,6 +277,16 @@ function resolveServiceRowTitle(
     return portLabel ? `localhost${portLabel}` : target.title;
 }
 
+/** A program or framework name ("node", "Vite") says how an app is served, not which app it is; its folder does. */
+function resolveAppName(target: LocalServiceLaunchTarget, inventoryRow: LocalServiceInventoryRow | undefined): string | null {
+    const presentation = isRecord(inventoryRow?.presentation) ? inventoryRow.presentation : null;
+    const classification = isRecord(inventoryRow?.classification) ? inventoryRow.classification : null;
+    const title = target.title.trim();
+    const programNames = [readString(presentation?.displayName), readString(classification?.displayName)];
+    return ADDRESS_LIKE_TITLE.test(title) || programNames.includes(title) && title !== readString(presentation?.pageTitle)
+        ? readString(presentation?.folderLabel) : title;
+}
+
 type AddressKind = LocalServiceInventoryRow['address']['kind'];
 
 /** Among one port's bindings, the address that opens on this machine wins: loopback, then any-IPv4, then any-IPv6. */
@@ -329,7 +341,7 @@ function dedupeLocalBindings(entries: readonly Readonly<{
             const named = evidence.find((entry) => !ADDRESS_LIKE_TITLE.test(entry.row.target.title.trim()));
             const internal = evidence.some((entry) => entry.row.internal);
             const row = named && named !== kept
-                ? { ...kept!.row, title: named.row.title, internal }
+                ? { ...kept!.row, title: named.row.title, appName: named.row.appName, internal }
                 : internal !== kept!.row.internal ? { ...kept!.row, internal } : kept!.row;
             const foldedBindings = group.filter((entry) => entry !== kept).map((entry) => entry.row);
             return { row: foldedBindings.length ? { ...row, foldedBindings } : row, index: kept!.index };
@@ -383,6 +395,7 @@ export function buildLocalServiceRows(input: Readonly<{
             id: input.rowIdsByTargetId?.get(target.id) ?? target.id,
             scope: resolveBand(target, input.sessionId, input.scope),
             title,
+            appName: resolveAppName(target, inventoryRow),
             ...(port !== undefined ? { port } : {}),
             portLabel,
             scheme: readScheme(inventoryRow),

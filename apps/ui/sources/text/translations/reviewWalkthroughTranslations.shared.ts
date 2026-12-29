@@ -73,6 +73,8 @@ export type ReviewWalkthroughTranslations = {
             title: string;
             who: string;
             noTesters: string;
+            testerNeeded: string;
+            defaultInstructions: string;
             addLine: string;
             addOrReview: string;
             line: (params: Readonly<{ app: string | null; address: string; signIn: string | null }>) => string;
@@ -575,6 +577,8 @@ export const en: ReviewWalkthroughTranslations = {
             title: 'Try it',
             who: 'Who tries it',
             noTesters: 'No testers yet',
+            testerNeeded: 'Choose a tester',
+            defaultInstructions: 'Try what these changes touch, and say what works and what does not.',
             addLine: 'Testers use your app and report what works',
             addOrReview: 'Try it, or another review',
             line: ({ app, address, signIn }) => `Try ${app ? `${app} on ${address}` : address}${signIn ? `, signed in as ${signIn}` : ', with no sign-in'}`,

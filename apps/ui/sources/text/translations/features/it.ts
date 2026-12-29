@@ -16556,6 +16556,8 @@ const it: ReviewWalkthroughTranslations = {
             title: 'Provalo',
             who: 'Chi lo prova',
             noTesters: 'Ancora nessun tester',
+            testerNeeded: 'Scegli un tester',
+            defaultInstructions: 'Prova ciò che queste modifiche toccano e di’ cosa funziona e cosa no.',
             addLine: 'I tester usano la tua app e riferiscono cosa funziona',
             addOrReview: 'Provalo, o un’altra revisione',
             line: ({ app, address, signIn }) => `Prova ${app ? `${app} su ${address}` : address}${signIn ? `, con l’accesso di ${signIn}` : ', senza accesso'}`,

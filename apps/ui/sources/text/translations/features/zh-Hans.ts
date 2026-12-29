@@ -16441,6 +16441,8 @@ const zhHans: ReviewWalkthroughTranslations = {
             title: '试用',
             who: '谁来试用',
             noTesters: '还没有测试者',
+            testerNeeded: '选择测试者',
+            defaultInstructions: '试用这些更改涉及的部分，并说明哪些正常、哪些有问题。',
             addLine: '测试者使用你的应用并报告哪些可用',
             addOrReview: '试用，或再审阅一次',
             line: ({ app, address, signIn }) => `试用 ${app ? `${address} 上的 ${app}` : address}${signIn ? `，以 ${signIn} 登录` : '，不登录'}`,

@@ -16581,6 +16581,8 @@ const pl: ReviewWalkthroughTranslations = {
             title: 'Wypróbuj',
             who: 'Kto próbuje',
             noTesters: 'Brak testerów',
+            testerNeeded: 'Wybierz testera',
+            defaultInstructions: 'Wypróbuj to, czego dotyczą te zmiany, i powiedz, co działa, a co nie.',
             addLine: 'Testerzy używają Twojej aplikacji i zgłaszają, co działa',
             addOrReview: 'Wypróbuj albo kolejna recenzja',
             line: ({ app, address, signIn }) => `Wypróbuj ${app ? `${app} pod ${address}` : address}${signIn ? `, zalogowano jako ${signIn}` : ', bez logowania'}`,

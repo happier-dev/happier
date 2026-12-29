@@ -165,7 +165,7 @@ import { useReviewEngineInventory } from './useReviewEngineInventory';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { ComparisonReviewFailure } from './ComparisonReviewFields';
 import { ReviewStartBody } from './ReviewStartBody';
-import type { ReviewStartSheetHead } from './reviewStartSheetChrome';
+import { reviewStartHeadWords, type ReviewStartSheetHead } from './reviewStartSheetChrome';
 import type { ReviewTryItService } from '@/components/reviews/start/ReviewTryItApp';
 import { isReviewTryItStep } from '@/components/reviews/start/reviewTryItDraft';
 import { reviewLauncherNeedsTryItApp, reviewLauncherRunsOnlyTryIt, reviewLauncherStartStepIndex, settleReviewLauncherTryItApp } from './reviewLauncherSelection';
@@ -637,6 +637,9 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const shownTryItApp = tryItServices[0]?.url ?? null;
     const reviewKind = intent !== 'review' ? null : reviewLauncherRunsOnlyTryIt(actionInput) ? 'qa' as const
         : readReviewLauncherSteps(actionInput).some(isReviewTryItStep) ? 'reviewAndTry' as const : 'review' as const;
+    // What reviewers, or testers alone, are asked when the person writes nothing.
+    const defaultReviewInstructions = t(reviewKind === 'qa' ? 'reviewWalkthrough.start.tryIt.defaultInstructions' : 'reviewWalkthrough.dialog.defaultInstructions');
+    const chooseWho = t(reviewKind === 'qa' ? 'reviewWalkthrough.start.tryIt.testerNeeded' : 'agentStart.chips.reviewerNeeded');
     const tryItBlock = reviewLauncherNeedsTryItApp(actionInput, shownTryItApp) ? t('reviewWalkthrough.start.tryIt.notReady') : null;
     const reviewStartBlock = intent !== 'review' || selectingReviewInput ? null
         // A sleeping Machine names no running app either, so its testers need the address typed.
@@ -647,7 +650,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 ? (reviewFailure ? presentActionExecutionFailure(reviewFailure).reason : reviewError) ?? t('common.requestFailed')
                 : unacceptedCost ? localizeReviewCost({ ...unacceptedCost.consent, profileId: unacceptedCost.profileId }).title
                     : tryItBlock ? tryItBlock
-                    : props.comparisonReview != null && !comparisonReview.plan.canStart ? t('agentStart.chips.reviewerNeeded') : null;
+                    : props.comparisonReview != null && !comparisonReview.plan.canStart ? chooseWho : null;
     const reviewStartBlocked = reviewStartBlock !== null;
     /**
      * A review, plan or delegated task: the first message is its instructions, started through the
@@ -1066,7 +1069,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         : capabilityRead === 'unreadable' ? t('machineAgents.unknown')
         : canLaunchExecutionRuns !== true ? t('runPage.launcher.unavailableReason')
         : null;
-    const reviewerNeeded = options.targetRequirement !== null ? t('agentStart.chips.reviewerNeeded') : null;
+    const reviewerNeeded = options.targetRequirement !== null ? chooseWho : null;
     const unavailableReason = (!usesSessionSelection && (exactSettings === null || !profileCatalogReady))
         || (props.sessionId !== null && !session) ? t('common.loading')
         : !canSendMessages || sharedSession && !usesSessionSelection ? t('errors.permissionDenied')
@@ -1387,7 +1390,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         const snapshot = readMountedComposerPresentationSnapshot({ ref: mountedComposerRef, scope: accountLifetime.scope });
         if (!snapshot) return { ok: false, code: 'stale_surface' };
         try {
-            const instructions = snapshot.text.trim() || t('reviewWalkthrough.dialog.defaultInstructions');
+            const instructions = snapshot.text.trim() || defaultReviewInstructions;
             const seed = buildReviewStartWorkflowDraftSeed({
                 input: launcher.prepareStartInput('review.start', settleReviewLauncherTryItApp(applyRememberedReviewOptions({
                     ...comparisonReview.launchInput,
@@ -1664,7 +1667,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const startFromFooter = useEventCallback(() => {
         if (!accountLifetime?.isCurrent() || !mountedComposerRef) return;
         void requestRegisteredComposerSubmit({ ref: mountedComposerRef, scope: accountLifetime.scope,
-            ...(sheetHosted ? { options: { inputTextOverride: t('reviewWalkthrough.dialog.defaultInstructions') } } : {}) });
+            ...(sheetHosted ? { options: { inputTextOverride: defaultReviewInstructions } } : {}) });
     });
     // The composer's chips live in the form's own Advanced: one Advanced, no second set. The form already asks
     // every Review field the person chooses (what, who, Focus, Then, walkthrough, narrator, keys), and each reviewer's
@@ -1680,6 +1683,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const sheetCancel = props.sheet?.onCancel;
     const sheetHeadChange = props.sheet?.onHeadChange;
     const headMachine = machine.name;
+    // A plain review's lead names the folder it reads; with testers it says what the sheet's head says.
+    const testersWords = reviewKind === 'qa' || reviewKind === 'reviewAndTry' ? reviewStartHeadWords({ kind: reviewKind, machine: headMachine }) : null;
     React.useLayoutEffect(() => { if (reviewKind) sheetHeadChange?.({ kind: reviewKind, machine: headMachine }); }, [headMachine, reviewKind, sheetHeadChange]);
     // The sheet's Machine is its footer's one chip beside Start, on every width (plan 04 Start anatomy; lab `start-sheet`).
     // A folder the person chooses, with its checkout, leads the body: the footer has room for one chip. A host's selector
@@ -1734,11 +1739,11 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                     ? { machineId, cwd: readSessionOwnerMetadataView(session)?.path ?? '' } : undefined)}
                 serverId={serverId}
                 canSendMessages={canSendMessages}
-                placeholder={intent === 'review' ? t('agentStart.placeholders.review') : undefined}
+                placeholder={reviewKind === 'qa' ? t('reviewWalkthrough.start.tryIt.whatToCheck') : intent === 'review' ? t('agentStart.placeholders.review') : undefined}
                 // Work with a name starts from a button that says it (lab `review-pane`: Start review); a plain message sends.
                 submitLabel={intent ? submitLabel : undefined}
                 submitAccessibilityLabel={submitLabel}
-                emptyInputText={intent === 'review' ? t('reviewWalkthrough.dialog.defaultInstructions') : undefined}
+                emptyInputText={intent === 'review' ? defaultReviewInstructions : undefined}
                 disabled={!editable}
                 isSendDisabled={unavailable || !editable}
                 recipient={null}
@@ -1839,8 +1844,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                     marks={leadAgentIds.length > 0 ? leadAgentIds.slice(0, 3).map((agentId) => (
                         <ExecutionRunAgentMark key={agentId} agentId={agentId} size={28} />
                     )) : crewRow ? <SessionCrewRowMark row={crewRow.row} serverId={serverId} sessionAgentId={sessionAgentId} size={28} tile /> : null}
-                    title={props.heading ?? (intent ? t(`runPage.launcher.titles.${intent}` as const) : t('agentStart.titles.conversation'))}
-                    description={intent === 'review'
+                    title={props.heading ?? (reviewKind === 'qa' && testersWords ? testersWords.title : intent ? t(`runPage.launcher.titles.${intent}` as const) : t('agentStart.titles.conversation'))}
+                    description={testersWords ? testersWords.description : intent === 'review'
                         ? t('runPage.launcher.descriptions.review', { folder: reviewFolder })
                         : crewRow?.row.job ? crewRow.row.job
                         : intent

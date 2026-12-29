@@ -14,8 +14,8 @@ import { t } from '@/text';
 
 import { formatReviewTryItAddress } from './reviewTryItDraft';
 
-/** An app that runs on the Machine now. */
-export type ReviewTryItService = Readonly<{ url: string; name: string }>;
+/** An app that runs on the Machine now; without a name its address says it. */
+export type ReviewTryItService = Readonly<{ url: string; name: string | null }>;
 export type ReviewTryItSignIn = Readonly<{ profileId: string; name: string }>;
 
 export type ReviewTryItAppProps = Readonly<{
@@ -102,7 +102,7 @@ function ReviewTryItAppFields(props: ReviewTryItAppProps & Readonly<{ service: R
   const [invalid, setInvalid] = React.useState(false);
   const typesAddress = typing || services.length === 0;
   const items = React.useMemo<readonly DropdownMenuItem[]>(() => [
-    ...services.map(entry => ({ id: entry.url, title: formatReviewTryItAddress(entry.url), subtitle: entry.name,
+    ...services.map(entry => ({ id: entry.url, title: formatReviewTryItAddress(entry.url), subtitle: entry.name ?? undefined,
       icon: <ServiceStatusDot status="running" testID={`${props.testID}:service-dot`} /> })),
     { id: OTHER_ADDRESS, title: t('reviewWalkthrough.start.tryIt.anotherAddress') },
   ], [props.testID, services]);

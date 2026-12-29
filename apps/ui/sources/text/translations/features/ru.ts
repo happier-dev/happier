@@ -16591,6 +16591,8 @@ const ru: ReviewWalkthroughTranslations = {
             title: 'Попробовать',
             who: 'Кто пробует',
             noTesters: 'Тестировщиков пока нет',
+            testerNeeded: 'Выберите тестировщика',
+            defaultInstructions: 'Проверьте в деле то, что затрагивают эти изменения, и скажите, что работает, а что нет.',
             addLine: 'Тестировщики пользуются приложением и сообщают, что работает',
             addOrReview: 'Попробовать или ещё одна проверка',
             line: ({ app, address, signIn }) => `Попробовать ${app ? `${app} на ${address}` : address}${signIn ? `, вход как ${signIn}` : ', без входа'}`,

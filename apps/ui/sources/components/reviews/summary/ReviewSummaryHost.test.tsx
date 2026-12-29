@@ -1,11 +1,12 @@
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import '@/sync/ops/actions/defaultActionExecutor';
-import { renderScreen } from '@/dev/testkit';
+import { flushHookEffects, renderScreen } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { setActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { deriveArtifactStoredKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { createPlainArtifactHttpFixture, projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { t } from '@/text';
 import { ReviewSummaryHost } from './ReviewSummaryHost';
 
@@ -44,6 +45,38 @@ it.each([false, true])('opens an embedded verdict from the addressed Review meta
         await screen.update(<ReviewSummaryHost reviewId="summary-review" scope={{ serverId, accountId: 'different-account' }} onOpenReview={open} />);
         expect(screen.getTextContent()).not.toContain(t(requestedVerdict ? 'reviewWalkthrough.detail.requestedFromYou' : 'reviewWalkthrough.detail.glanceNoFindings'));
         expect(homes.requestsFor('/v1/reviews/get')).toHaveLength(2);
+    } finally { await screen.unmount(); }
+});
+
+it('says that the app is being tried while only testers run', async () => {
+    const reviewId = 'tried-review';
+    const serverId = await homes.addHome({ serverUrl: 'https://tried-review.example', name: 'Tried', accountId: 'alice', active: true });
+    const contentArtifact = projectArtifactBoundaryReadRow(createPlainArtifactHttpFixture({
+        id: reviewId, title: 'Tried', isDecrypted: true, ownerAccountId: 'alice', access: 'owner', storageMode: 'plain',
+        header: { kind: 'review.v1', v: 1, reviewId, title: 'Tried' },
+        body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'running', startedAt: 1, finishedAt: null,
+            reviewerIds: ['step-1-reviewer-1'], tryItReviewerIds: ['step-1-reviewer-1'], runs: [] }] }),
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+    }, 'alice'));
+    let releaseRecord!: () => void;
+    const recordHeld = new Promise<void>(resolve => { releaseRecord = resolve; });
+    homes.answer(serverId, `GET /v1/artifacts/${reviewId}`, { body: contentArtifact, respondAfter: recordHeld });
+    homes.answer(serverId, 'POST /v1/reviews/get', { select: () => ({ body: {
+        review: { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct',
+            state: 'running', currentRoundOrdinal: 1, startedAt: 1, finishedAt: null, createdAt: 1, updatedAt: 1,
+            counts: { total: 0, needsDecision: 0 } },
+        human: { reviewId, roundOrdinal: 1, requests: [], verdicts: [],
+            needsYou: { reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: false,
+                requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } },
+    } }) });
+    const screen = await renderScreen(<ReviewSummaryHost reviewId={reviewId} scope={{ serverId, accountId: 'alice' }} />);
+    try {
+        await waitForHomeGovernance(() => expect(homes.requestsFor(`/v1/artifacts/${reviewId}`)).not.toHaveLength(0));
+        await flushHookEffects();
+        // Who works is still being read, so it names neither.
+        expect(screen.getTextContent()).not.toContain(t('reviewWalkthrough.detail.glanceRunning'));
+        releaseRecord();
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.testers.running')));
     } finally { await screen.unmount(); }
 });
 

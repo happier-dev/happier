@@ -16447,6 +16447,8 @@ const es: ReviewWalkthroughTranslations = {
             title: 'Probarlo',
             who: 'Quién lo prueba',
             noTesters: 'Aún no hay probadores',
+            testerNeeded: 'Elige un probador',
+            defaultInstructions: 'Prueba lo que tocan estos cambios y di qué funciona y qué no.',
             addLine: 'Los probadores usan tu app y cuentan qué funciona',
             addOrReview: 'Probarlo, u otra revisión',
             line: ({ app, address, signIn }) => `Probar ${app ? `${app} en ${address}` : address}${signIn ? `, con la sesión de ${signIn}` : ', sin iniciar sesión'}`,

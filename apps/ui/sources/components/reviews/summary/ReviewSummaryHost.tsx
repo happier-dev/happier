@@ -6,6 +6,7 @@ import { t } from '@/text';
 import { useReviewDetail } from '../useReviewDetail';
 import { ReviewReadFailure } from '../ReviewReadFailure';
 import { projectReviewGlance } from '../detail/reviewGlance';
+import { reviewRoundCrew } from '../reviewRoundReviewers';
 import { ReviewSummary, type ReviewSummaryProps } from './ReviewSummary';
 
 /** One opened embedded Review; metadata and comments keep their existing Account-bound readers. */
@@ -25,8 +26,13 @@ export function ReviewSummaryHost(props: Readonly<{
     progress?: readonly string[];
 }>): React.ReactElement {
     const detail = useReviewDetail(props.reviewId, { scope: props.scope });
-    const metadataGlance = projectReviewGlance(undefined, detail.data?.review ?? null,
-        { needsYou: detail.data?.human.needsYou, workflowFailureCode: props.workflowFailureCode,
+    // Only the opened Review says who works on it, and only a running one is named after them.
+    const running = detail.data?.review.state === 'running' ? detail.data : null;
+    useReviewDetail(props.reviewId, { scope: props.scope, enabled: running !== null, includeRecord: true });
+    const runningRound = running?.record?.rounds.find(round => round.ordinal === running.review.currentRoundOrdinal);
+    const readingCrew = running !== null && running.record === undefined && !detail.error;
+    const metadataGlance = readingCrew ? null : projectReviewGlance(undefined, detail.data?.review ?? null,
+        { ...(runningRound ? { crew: reviewRoundCrew(runningRound) } : {}), needsYou: detail.data?.human.needsYou, workflowFailureCode: props.workflowFailureCode,
             workflowTranscript: props.workflowTranscript, progress: props.progress });
     const glance = metadataGlance ?? (detail.error ? props.transcriptGlance : undefined);
     const relevantServerIds = detail.scope ? [detail.scope.serverId] : [];

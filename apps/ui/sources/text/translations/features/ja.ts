@@ -16501,6 +16501,8 @@ const ja: ReviewWalkthroughTranslations = {
             title: '試す',
             who: '試す担当',
             noTesters: 'まだテスターがいません',
+            testerNeeded: 'テスターを選んでください',
+            defaultInstructions: 'この変更が関わる部分を実際に試し、動くものと動かないものを報告してください。',
             addLine: 'テスターがアプリを使い、動作を報告します',
             addOrReview: '試す、または別のレビュー',
             line: ({ app, address, signIn }) => `${app ? `${address} の ${app}` : address} を${signIn ? `${signIn} でサインインして試す` : 'サインインなしで試す'}`,

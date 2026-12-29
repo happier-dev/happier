@@ -16548,6 +16548,8 @@ const ca: ReviewWalkthroughTranslations = {
             title: 'Prova-ho',
             who: 'Qui ho prova',
             noTesters: 'Encara no hi ha provadors',
+            testerNeeded: 'Tria un provador',
+            defaultInstructions: 'Prova el que toquen aquests canvis i digues què funciona i què no.',
             addLine: 'Els provadors fan servir la teva app i expliquen què funciona',
             addOrReview: 'Prova-ho, o una altra revisió',
             line: ({ app, address, signIn }) => `Prova ${app ? `${app} a ${address}` : address}${signIn ? `, amb la sessió de ${signIn}` : ', sense iniciar sessió'}`,

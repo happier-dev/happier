@@ -60,6 +60,7 @@ import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { ReviewTryItApp } from '@/components/reviews/start/ReviewTryItApp';
+import { ContextualStartLead } from '@/components/sessions/authoring/ContextualStartLead';
 import { snapshotSessionRolesAtSpawnV1, type SessionCrewRowV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { EMPTY_SESSION_SETUP } from '@/components/sessions/authoring/customAgent/setupAuthoringSelection';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
@@ -5052,6 +5053,21 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await act(async () => { menu.props.onSelect(kind); });
         await settle();
     };
+    it('says in its heading who works: reviewers, both, or testers alone', async () => {
+        await mount({ intent: 'review' });
+        await reviewers(['claude']);
+        await addReviewStep('try');
+        const lead = () => screen.findByType(ContextualStartLead).props;
+        expect(lead()).toMatchObject({ title: 'runPage.launcher.titles.review', description: t('reviewWalkthrough.start.tryIt.description') });
+        const menu = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'review-start-step:0:menu:list')!;
+        await act(async () => { menu.props.onSelect('remove'); });
+        await settle();
+        expect(lead().title).toBe(t('reviewWalkthrough.start.tryIt.runQa'));
+        expect(lead().description).toMatch(/^reviewWalkthrough\.start\.tryIt\.runQaDescription/);
+        expect(startFoot()).toBe(t('reviewWalkthrough.start.tryIt.testerNeeded'));
+        // What testers get when the person writes nothing is about trying, not about reading a change.
+        expect(composer().emptyInputText).toBe(t('reviewWalkthrough.start.tryIt.defaultInstructions'));
+    });
     it('keeps a Try it step and its app when the draft reopens, and starts what it shows', async () => {
         // A Session keeps its start draft; a Review started without one begins anew.
         await mount({ intent: 'review' });

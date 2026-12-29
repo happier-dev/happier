@@ -6,15 +6,21 @@ import { t } from '@/text';
 /** What the sheet's head names: reviewers, reviewers and testers, or testers alone (Run QA) on their Machine. */
 export type ReviewStartSheetHead = Readonly<{ kind: 'review' | 'reviewAndTry' | 'qa'; machine: string | null }>;
 
+/** What the start is called and does, following its steps; the sheet's head and the pane's lead both say it. */
+export function reviewStartHeadWords(head?: ReviewStartSheetHead): Readonly<{ title: string; description: string }> {
+    if (head?.kind === 'qa') return { title: t('reviewWalkthrough.start.tryIt.runQa'),
+        description: t('reviewWalkthrough.start.tryIt.runQaDescription', { machine: head.machine }) };
+    return { title: t('commandPalette.commands.startReviewRunTitle'),
+        description: t(head?.kind === 'reviewAndTry' ? 'reviewWalkthrough.start.tryIt.description' : 'reviewWalkthrough.start.sheetDescription') };
+}
+
 /**
  * The Review start is a flow sheet (DESIGN.md → Flow surfaces; Presets & Crews r16 `review-a`, `review-p`): the question
  * head with its dot band over a body that scrolls under it, as tall as the window below its top edge. Open it with
  * `webPlacement: 'top'`. A host's selector hung from its control keeps that anchored placement and its bound.
  */
 export function createReviewStartSheetChrome(anchor?: PopoverAnchor, head?: ReviewStartSheetHead): CustomModalChromeCardConfig {
-    const sheet = createAnchoredSheetChrome({
-        title: t(head?.kind === 'qa' ? 'reviewWalkthrough.start.tryIt.runQa' : 'commandPalette.commands.startReviewRunTitle'),
-        subtitle: head?.kind === 'qa' ? t('reviewWalkthrough.start.tryIt.runQaDescription', { machine: head.machine })
-            : t(head?.kind === 'reviewAndTry' ? 'reviewWalkthrough.start.tryIt.description' : 'reviewWalkthrough.start.sheetDescription'), anchor });
+    const { title, description } = reviewStartHeadWords(head);
+    const sheet = createAnchoredSheetChrome({ title, subtitle: description, anchor });
     return { ...sheet, header: 'question', bodyScroll: 'auto', ...(anchor ? {} : { dimensions: { size: 'md' } }) };
 }
