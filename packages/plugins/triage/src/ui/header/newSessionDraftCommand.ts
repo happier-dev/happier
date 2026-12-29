@@ -1,4 +1,4 @@
-import type { PluginCancellationOptions } from '@happier-dev/plugin-sdk';
+import type { JsonValue, PluginCancellationOptions } from '@happier-dev/plugin-sdk';
 import type { PluginUiHostApi, PluginUiSessionPlacementCandidateV1 } from '@happier-dev/plugin-sdk/ui';
 import type { TriageActionExecutionPlacementV1 } from '../../sessions/actionLaunch.js';
 import { selectTriageSessionPlacementV1 } from '../../sessions/newSessionAuthoring.js';
@@ -101,7 +101,7 @@ export async function requestTriageNewSessionDraft(
         const placed = placement?.directory !== undefined || placement?.directoryIntent !== undefined;
         const previous = input.previousChoice;
         const choices = previous && projectTriageNextChoiceV1(previous.settlement);
-        const previousSeed = choices
+        const previousSeed: Readonly<Record<string, JsonValue>> | null = choices
             ? placed || (placement === undefined && previous?.keepsFolder)
                 ? { existingDraft: choices }
                 : { previousAgentChoice: {
