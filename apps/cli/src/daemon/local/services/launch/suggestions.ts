@@ -313,8 +313,8 @@ export function buildLocalServiceLauncherSnapshot(
     const runTargets = input.runTargets.filter(target => matchesWorkspaceScope(target.cwd, scopePaths));
     const previews = [...input.previewResources].sort((a, b) => a.previewId.localeCompare(b.previewId));
     const inventoryEntries = [...input.inventoryEntries]
-        .filter(isLocalServiceInventoryTargetV1)
         .filter((entry) => localServiceInventoryEntryMatchesWorkspaceScope(entry, scopePaths))
+        .filter((entry) => isLocalServiceInventoryTargetV1(entry, { inWorkspaceScope: !!scopePaths?.length }))
         .sort((a, b) => a.port - b.port || a.id.localeCompare(b.id));
     const terminalUrlCandidates = [...(input.terminalUrlCandidates ?? [])].sort((a, b) => a.sourceId.localeCompare(b.sourceId));
     const workspaceFileAssetCandidates = [...(input.workspaceFileAssetCandidates ?? [])].sort((a, b) => a.assetRef.localeCompare(b.assetRef));

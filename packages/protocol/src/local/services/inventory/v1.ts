@@ -195,9 +195,10 @@ export type LocalServiceMachineSummaryV1 = z.infer<typeof LocalServiceMachineSum
 
 /** Listing a Happier-owned listener does not infer its runtime or endpoint scheme. */
 export function isLocalServiceInventoryTargetV1(entry: Readonly<{
+  address?: Pick<LocalServiceAddressV1, 'kind'>;
   classification?: unknown;
   provenance?: unknown;
-}>): boolean {
+}>, options?: Readonly<{ inWorkspaceScope: boolean }>): boolean {
   const classification = entry.classification;
   if (classification && typeof classification === 'object') {
     if (('kind' in classification && classification.kind === 'happier')
@@ -207,7 +208,9 @@ export function isLocalServiceInventoryTargetV1(entry: Readonly<{
   const provenance = entry.provenance;
   if (!provenance || typeof provenance !== 'object') return false;
   const workspace = 'workspace' in provenance ? provenance.workspace : undefined;
-  return !!workspace && typeof workspace === 'object' && 'association' in workspace && workspace.association === 'process_tree';
+  return !!workspace && typeof workspace === 'object' && 'association' in workspace
+    && (workspace.association === 'process_tree'
+      || (options?.inWorkspaceScope === true && workspace.association === 'cwd_containment' && entry.address?.kind === 'loopback'));
 }
 
 /** Shared by the daemon publication and admitted client inventory snapshots. */

@@ -186,7 +186,7 @@ export function createLocalServiceInventoryRoutes(input: Readonly<{
                     previousPrograms = programs;
                     previousFailures = failures;
                     previousEntries = entries;
-                    const listedIds = entries && new Set(entries.filter(isLocalServiceInventoryTargetV1).map(entry => entry.id));
+                    const listedIds = entries && new Set(entries.filter(entry => isLocalServiceInventoryTargetV1(entry)).map(entry => entry.id));
                     let runningCount = 0;
                     let exitedCount = 0;
                     let hasUnlistedProgram = false;
