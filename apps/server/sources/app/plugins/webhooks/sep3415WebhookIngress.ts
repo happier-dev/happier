@@ -672,6 +672,12 @@ export class Sep3415WebhookSetupError extends Error {
     }
 }
 
+function assertUsableSep3415SetupExpiry(expiresAt: string | null | undefined): void {
+    if (expiresAt && (readSep3415SubscriptionExpiryMs(expiresAt) ?? 0) <= Date.now()) {
+        throw new Sep3415WebhookSetupError("mcp_webhook_subscription_invalid");
+    }
+}
+
 function beginSep3415WebhookObservation(endpointId: string, startsAt = new Date(), updatedAt = startsAt) {
     return {
         observationTransport: "durablePush" as const, webhookEndpointId: endpointId, observationStartsAt: startsAt,
@@ -836,9 +842,7 @@ export async function setupSep3415WebhookSubscriptionV1(params: Readonly<{
             if (!grant) throw new Sep3415WebhookSetupError("mcp_webhook_subscription_invalid");
             const update = settleSep3415Renewal({ endpoint, metadata, expected: decision, grant, now, machine });
             const expiresAt = update.metadata.expiresAt;
-            if (expiresAt && (readSep3415SubscriptionExpiryMs(expiresAt) ?? 0) <= Date.now()) {
-                throw new Sep3415WebhookSetupError("mcp_webhook_subscription_invalid");
-            }
+            assertUsableSep3415SetupExpiry(expiresAt);
             if (!await updateSep3415SubscriptionPolicies([update])) throw new Sep3415WebhookSetupError("endpoint_unavailable");
             return { ...result, subscriptionId: update.metadata.subscriptionId, ...(expiresAt ? { expiresAt } : {}) };
         }
@@ -852,6 +856,7 @@ export async function setupSep3415WebhookSubscriptionV1(params: Readonly<{
         const grant = normalizeSep3415SubscriptionGrant(machine.subscription);
         if (!grant?.subscriptionId) throw new Sep3415WebhookSetupError("mcp_webhook_subscription_invalid");
         const { subscriptionId, expiresAt, cursor, truncated } = grant;
+        assertUsableSep3415SetupExpiry(expiresAt);
         const requiresMachine = params.mode === 'e2ee' || machine.requiresMachineOnlySecret;
         const storedMetadata: Sep3415StoredSubscriptionMetadataV1 = {
             v: 1, subscriptionId, callbackUrl,

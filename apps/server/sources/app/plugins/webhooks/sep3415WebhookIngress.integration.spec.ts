@@ -298,12 +298,47 @@ async function withShortGrantScheduleWorker(
     }
 }
 
+async function setupSep3415WebhookSubscriptionAt(
+    now: Date,
+    params: Parameters<typeof setupSep3415WebhookSubscriptionV1>[0],
+) {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(now);
+    try {
+        return await setupSep3415WebhookSubscriptionV1(params);
+    } finally {
+        vi.useRealTimers();
+    }
+}
+
 describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
+    it("refuses an initial grant that expires before setup settles and discards the staged route", async () => {
+        const fixture = await seedOfflineAutomationTriggerFixture();
+        const before = await db.automationTrigger.findUniqueOrThrow({ where: { id: fixture.triggerId }, select: { webhookEndpointId: true } });
+        let stagedEndpointId = "";
+        await expect(setupSep3415WebhookSubscriptionV1({
+            accountId: fixture.account.id, automationId: fixture.automation.id, triggerId: fixture.triggerId,
+            triggerRevision: 1, serverId: "linear-server", eventName: "issues.opened",
+            publicBaseUrl: "https://home.happier.example",
+            subscribe: async ({ endpointId }) => {
+                stagedEndpointId = endpointId;
+                return {
+                    subscription: { id: "expired-grant", refreshBefore: new Date().toISOString() },
+                    requiresMachineOnlySecret: false,
+                };
+            },
+        })).rejects.toMatchObject({ code: "mcp_webhook_subscription_invalid" });
+        expect(stagedEndpointId).toBeTruthy();
+        await expect(db.pluginWebhookEndpoint.findUnique({ where: { id: stagedEndpointId } })).resolves.toBeNull();
+        await expect(db.automationTrigger.findUnique({ where: { id: fixture.triggerId } })).resolves.toMatchObject(before);
+    });
+
     it.each([
         { expiry: "future", refusal: false },
         { expiry: "none", refusal: false },
         { expiry: "future", refusal: true },
-    ])("registers an ended webhook on resume (expiry: $expiry, computer refuses: $refusal)", async ({ expiry, refusal }) => {
+        { expiry: "future", refusal: false, expiredReplacement: true },
+    ])("registers an ended webhook on resume (expiry: $expiry, computer refuses: $refusal, expired replacement: $expiredReplacement)", async ({ expiry, refusal, expiredReplacement }) => {
         const source = { serverId: "linear-server", eventName: "issues.opened", delivery: "webhook" } as const;
         const fixture = await seedOfflineAutomationTriggerFixture(null, undefined, source);
         const publicBaseUrl = "https://home.happier.example";
@@ -332,7 +367,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             });
             return refusal ? { kind: "unavailable", code: "target_unavailable" } : {
                 kind: "subscribedSep3415",
-                subscription: { id: replacementGrantId, refreshBefore: null },
+                subscription: { id: replacementGrantId, refreshBefore: expiredReplacement ? new Date().toISOString() : null },
                 requiresMachineOnlySecret: true,
             };
         };
@@ -386,9 +421,11 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
                 expect(calls).toEqual([{ operationId: `${grant.endpointId}:subscribe`, publicUrl: grant.callbackUrl, sameSigningKey: true }]);
                 expect(resumed.managedSep3415Webhooks).toEqual([{ triggerId: fixture.triggerId, result: refusal
                     ? { kind: "unavailable", code: "target_unavailable" }
-                    : { kind: "webhook" } }]);
+                    : expiredReplacement
+                        ? { kind: "unavailable", code: "mcp_webhook_subscription_invalid" }
+                        : { kind: "webhook" } }]);
                 const trigger = await readWebhookTriggerFromAutomationList(app, fixture);
-                if (refusal) {
+                if (refusal || expiredReplacement) {
                     expect(trigger).toHaveProperty("webhookDeliveryAttention", "terminated");
                     expect(await readGrant(grant.endpointId)).toMatchObject({ subscriptionId: originalGrantId, expiresAt });
                     return;
@@ -420,13 +457,16 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
         const source = { serverId: "linear-server", eventName: "issues.opened", delivery: "webhook" } as const;
         const fixture = await seedOfflineAutomationTriggerFixture(null, undefined, source);
         const publicBaseUrl = "https://home.happier.example";
-        const expiresAt = new Date(Date.now() - 60_000).toISOString();
-        const refreshedExpiry = new Date(Date.now() + 300_000).toISOString();
+        const now = Date.now();
+        const expiresAt = new Date(now - 60_000).toISOString();
+        const refreshedExpiry = new Date(now + 300_000).toISOString();
         const target = { machineId: fixture.machineId, installationId: "declaring-installation", materializationId: "declaring-materialization" };
         const url = dnsFailure ? "https://mcp.internal.example/mcp" : "https://mcp.linear.example/mcp";
         const routesThroughHome = homeRefuses || dnsFailure;
         const oldHomeRenewal = { url, argumentHeaders: { "Mcp-Param-Team": "ENG" } };
         let deliveryKey: Buffer | undefined;
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(new Date(expiresAt).getTime() - 60_000);
         const grant = await setupSep3415WebhookSubscriptionV1({
             accountId: fixture.account.id, automationId: fixture.automation.id, triggerId: fixture.triggerId,
             triggerRevision: 1, ...source, publicBaseUrl, target,
@@ -440,7 +480,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
                     requiresMachineOnlySecret: !routesThroughHome,
                 };
             },
-        });
+        }).finally(() => vi.useRealTimers());
         const requests: (string | null)[] = [];
         const fetchSpy = homeRefuses ? vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
             if (String(input) !== url) throw new Error("Unexpected renewal endpoint");
@@ -1655,7 +1695,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
         const extendedExpiresAt = new Date(now.getTime() + 24 * 60 * 60_000).toISOString();
 
         let capturedSecret = "";
-        const homeSub = await setupSep3415WebhookSubscriptionV1({
+        const homeSub = await setupSep3415WebhookSubscriptionAt(now, {
             accountId: fixtureHome.account.id,
             automationId: fixtureHome.automation.id,
             triggerId: fixtureHome.triggerId,
@@ -1676,7 +1716,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
         expect(storedSource.sourceInstanceId).toMatch(/^[A-Za-z0-9_-]{43}$/u);
         expect(capturedSecret.startsWith("whsec_")).toBe(true);
 
-        const machineSub = await setupSep3415WebhookSubscriptionV1({
+        const machineSub = await setupSep3415WebhookSubscriptionAt(now, {
             accountId: fixtureMachineSecret.account.id,
             automationId: fixtureMachineSecret.automation.id,
             triggerId: fixtureMachineSecret.triggerId,
@@ -2202,14 +2242,14 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             });
             return stagedEndpoint;
         }) : undefined;
-        const endpoint = await setupSep3415WebhookSubscriptionV1({
+        const endpoint = await setupSep3415WebhookSubscriptionAt(now, {
             accountId: fixture.account.id, automationId: fixture.automation.id, triggerId: fixture.triggerId,
             triggerRevision: 1, publicBaseUrl: "https://home.happier.example",
             ...(staged ? { mode: "e2ee", existingEndpointId: staged.endpointId } : { serverId: "linear-server", eventName: "issues.opened" }),
             subscribe: async (request) => {
                 signingSecret = request.signingSecret;
                 return {
-                    subscription: { id: subscriptionId, refreshBefore: encryptionMode === "e2ee" ? null : "2024-01-01T10:01:00.000Z", cursor: "old-cursor" },
+                    subscription: { id: subscriptionId, refreshBefore: encryptionMode === "e2ee" ? null : new Date(now.getTime() + 60_000).toISOString(), cursor: "old-cursor" },
                     requiresMachineOnlySecret: false,
                 };
             },
@@ -2246,6 +2286,8 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             else expect(trigger).not.toHaveProperty("webhookTerminationReason");
             expect(response.body).not.toContain("provider-private-details");
         };
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(now);
         try {
             const gap = { type: "gap", cursor: "provider-baseline" };
             expect((await post(gap, "msg_gap_invalid", "v1,AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")).statusCode).toBe(401);
@@ -2264,7 +2306,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
                 .toHaveProperty("sep3415ReplayCursor", "later-provider-baseline");
             await expect(db.automationRun.count({ where: { automationId: fixture.automation.id } })).resolves.toBe(0);
             await readTrigger("historyGap");
-            const renewSubscription = vi.fn(async () => ({ expiresAt: "2024-01-01T10:03:00.000Z", cursor: "after-gap" }));
+            const renewSubscription = vi.fn(async () => ({ expiresAt: new Date(now.getTime() + 180_000).toISOString(), cursor: "after-gap" }));
             const sweep = () => sweepSep3415WebhookSubscriptionRenewalsV1({ batchSize: 10, now, renewSubscription });
             if (encryptionMode === "plain") {
                 await expect(sweep()).resolves.toMatchObject({ examined: 1, renewed: 1 });
@@ -2283,6 +2325,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             await expect(db.automationRun.count({ where: { automationId: fixture.automation.id } })).resolves.toBe(0);
             await readTrigger("terminated", attention === "terminated" ? undefined : attention);
         } finally {
+            vi.useRealTimers();
             await app.close();
         }
     });
@@ -2385,7 +2428,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
         // Earlier eligible endpoint rows are fresh and consume the first maintenance pages.
         for (const index of [1, 2]) {
             const fresh = await seedOfflineAutomationTriggerFixture();
-            await setupSep3415WebhookSubscriptionV1({
+            await setupSep3415WebhookSubscriptionAt(now, {
                 accountId: fresh.account.id,
                 automationId: fresh.automation.id,
                 triggerId: fresh.triggerId,
@@ -2401,7 +2444,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
         }
 
         let capturedSigningSecret = "";
-        const setup = await setupSep3415WebhookSubscriptionV1({
+        const setup = await setupSep3415WebhookSubscriptionAt(now, {
             accountId: fixture.account.id,
             automationId: fixture.automation.id,
             triggerId: fixture.triggerId,
