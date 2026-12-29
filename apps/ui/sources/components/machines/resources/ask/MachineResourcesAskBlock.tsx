@@ -9,6 +9,7 @@ import {
 } from '@/components/hub/composer/suggestions/HubComposerSuggestions';
 import { ComposerBannerCollapseProvider } from '@/components/sessions/composerBanners/ComposerBannerCollapseProvider';
 import { NewSessionScreenEntry } from '@/components/sessions/new/NewSessionScreenEntry';
+import { useNewSessionDraftDockPresentation } from '@/components/sessions/new/hooks/useNewSessionDraftPresentation';
 import { NewSessionEmbeddedHostProvider } from '@/components/sessions/new/navigation/newSessionHost';
 import { focusNewSessionComposerWhenPresented } from '@/components/sessions/new/navigation/newSessionComposerFocus';
 import { useNewSessionEmbeddedHostState } from '@/components/sessions/new/navigation/useNewSessionEmbeddedHostState';
@@ -32,6 +33,7 @@ import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/
 import { useMachineStorageSummary } from '@/sync/domains/machines/storage/useMachineStorageSummary';
 import { useMachineProcesses } from '@/sync/domains/machines/processes/useMachineProcesses';
 import { selectMachineProcessesLeftBehind } from '@/sync/domains/machines/processes/selectMachineProcessesLeftBehind';
+import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { captureActiveServerAccountScopeLifetime, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import { Modal } from '@/modal';
 import { describeMachinePresenceSummary, type MachineRuntimePresence } from '@/utils/sessions/machinePresenceLine';
@@ -140,8 +142,10 @@ const AskComposer = React.memo(function AskComposer(
   // Start session opens it), the page's own composer yields to it and the prompts fill the dock instead.
   const shell = useNewSessionShellHost();
   const docked = shell?.visible === true;
-  // Compact, the composer mounts only once asked for: the line or a chip opens it, and it stays open.
-  const [opened, setOpened] = React.useState(!props.compact);
+  const [openedByPerson, setOpenedByPerson] = React.useState(false);
+  const scope = useActiveServerAccountScope(props.serverId);
+  const { hasText } = useNewSessionDraftDockPresentation(scope, hostDraftId);
+  const opened = !props.compact || openedByPerson || hasText;
   // Pressing the line means typing next: the composer takes focus once its draft is presented (as Home's does).
   const [focusOnOpen, setFocusOnOpen] = React.useState(false);
   const open = React.useCallback(() => {
@@ -150,7 +154,7 @@ const AskComposer = React.memo(function AskComposer(
       return;
     }
     markDemanded();
-    setOpened(true);
+    setOpenedByPerson(true);
     setFocusOnOpen(true);
   }, [docked, markDemanded, shell]);
   React.useLayoutEffect(() => {
@@ -171,7 +175,7 @@ const AskComposer = React.memo(function AskComposer(
       }
       markDemanded();
       setHostParams(params);
-      setOpened(true);
+      setOpenedByPerson(true);
     },
     [docked, markDemanded, props.machineId, props.serverId, setHostParams, shell],
   );

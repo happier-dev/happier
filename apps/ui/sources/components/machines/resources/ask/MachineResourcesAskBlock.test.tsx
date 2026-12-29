@@ -621,6 +621,11 @@ it('opens the one composer in place from the Overview’s compact line or a chip
         screen.root.findAll(node => node.type === Reflect.get(HubComposerSuggestionList, 'type'))[0]!;
 
     const byLine = await render();
+    const foot = (presentation: 'compact' | 'composer') => <MachineResourcesAskBlock serverId={serverId}
+        machineId={machine.id} machineName="Laptop" presentation={presentation} />;
+    await byLine.update(foot('composer'));
+    expect.soft(composers(byLine)).toHaveLength(1);
+    await byLine.update(foot('compact'));
     // The head is one line: the title and what the agent does as its meta, not a sentence under it (lab b1 `ask`).
     const head = byLine.root.findAll(node => node.props?.title === t('machineResources.ask.title') && 'description' in node.props)[0]!;
     expect(head.props).toMatchObject({ description: t('machineResources.ask.compactDescription'), descriptionPlacement: 'inline' });
@@ -643,7 +648,19 @@ it('opens the one composer in place from the Overview’s compact line or a chip
     const host: NewSessionEmbeddedHost = byChip.root.findByType(NewSessionEmbeddedHostProvider).props.host;
     await vi.waitFor(() => expect(readNewSessionDraftFromRepository({ scope: captureActiveServerAccountScopeLifetime()!.scope,
         draftId: String(host.params.draftId) })?.input).toBe(chip.fill.text));
+    await byChip.update(foot('composer'));
+    await byChip.update(foot('compact'));
+    expect(composers(byChip)).toHaveLength(1);
     expect(host.params.machineId).toBe(machine.id);
     expect(storage.getState().sessions).toEqual({});
     await byChip.unmount();
+
+    const typed = await renderScreen(foot('composer'));
+    const input = () => typed.root.findAllByProps({ testID: 'new-session-composer-input' })
+        .find(node => typeof node.props.onChangeText === 'function' && typeof node.props.value === 'string');
+    await vi.waitFor(() => expect(Boolean(input())).toBe(true));
+    await act(async () => { input()!.props.onChangeText('Check what is using memory'); });
+    await typed.update(foot('compact'));
+    expect(input()?.props.value).toBe('Check what is using memory');
+    await typed.unmount();
 });
