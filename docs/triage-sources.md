@@ -1238,8 +1238,9 @@ requests `completed: { kindIds, sinceMs }` for task kinds whose declaration
 advertises `taskCapabilities.completedScan: true`
 on initial and continuation pages. This selects current completed membership;
 it is not an update watermark. Ordinary PRs & Issues scans omit the selection.
-GitHub extends its existing involvement queries with recently closed issues
-and projects `closed_at`; Linear filters `completedAt`, and Jira filters the
+GitHub extends its existing involvement queries with recently closed issues.
+GitLab selects recently closed issues from its existing involvement scans.
+Both project `closed_at`. Linear filters `completedAt` and Jira filters the
 native resolved date. Personal tasks read the existing Account list and its
 completion timestamps. Sources keep their scope, involvement, paging, failure
 and coverage owners. Changing the calendar boundary restarts the mounted walk

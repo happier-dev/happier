@@ -112,12 +112,16 @@ export function projectGitlabMergeRequestState(
   };
 }
 
+export const GITLAB_ISSUE_TASK_STATES = {
+  opened: { id: 'open', label: 'Open', state: { presentation: 'active', nativeLabel: 'Open' } },
+  closed: { id: 'completed', label: 'Closed', state: { presentation: 'closed', nativeLabel: 'Closed', completionReason: 'completed' } },
+} as const;
+
 export function projectGitlabIssueState(
   row: Readonly<Record<string, unknown>>,
 ): GitlabStateProjection {
   const state = readString(row.state);
-  if (state === 'opened') return { presentation: 'active', nativeLabel: 'Open' };
-  if (state === 'closed') return { presentation: 'closed', nativeLabel: 'Closed' };
+  if (state === 'opened' || state === 'closed') return GITLAB_ISSUE_TASK_STATES[state].state;
   return {
     presentation: 'unknown',
     nativeLabel: state
@@ -224,6 +228,7 @@ export function decodeGitlabRow(input: GitlabRowDecodeInput): GitlabRowDecodeRes
     : projectGitlabIssueState(row);
   const detailedMergeStatus = isMergeRequest ? readString(row.detailed_merge_status) : null;
   const sourceUpdatedAtMs = readTimestampMs(row.updated_at);
+  const completedAtMs = state.completionReason === 'completed' ? readTimestampMs(row.closed_at) : null;
   // The revision the read observed, per kind. A merge request publishes its head
   // commit, because that is the value `sources/SCM.md` §2.6 requires a merge and
   // a mark-ready to carry and the one GitLab's merge endpoint consumes as its own
@@ -288,6 +293,7 @@ export function decodeGitlabRow(input: GitlabRowDecodeInput): GitlabRowDecodeRes
       snapshot: {
         title: title.text,
         state,
+        ...(completedAtMs === null ? {} : { completedAtMs }),
         sourceUpdatedAtMs,
         nativeRevision,
         reviewRevision,
