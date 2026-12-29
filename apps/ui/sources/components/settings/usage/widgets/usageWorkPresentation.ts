@@ -1,4 +1,4 @@
-import { addUsageMeasuredTokens, aggregateUsageContributionCosts, compareUsageMeasurementsDescending, createEmptyUsageCost, createEmptyUsageTokens, createUsageCostPartitionAccumulator, resolveUsageContributionCosts, selectResolvedUsageCost, type UsageSelectedCostAccumulator } from '@happier-dev/protocol/usage/usageAggregation';
+import { addUsageMeasuredTokens, aggregateUsageContributionCosts, compareUsageMeasurementsDescending, createEmptyUsageCost, createEmptyUsageTokens, createUsageCostPartitionAccumulator, createUsageSelectedCostFold, readUsageSelectedCostOperand, resolveUsageContributionCosts } from '@happier-dev/protocol/usage/usageAggregation';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import type { UsageAnalyticsTokens } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { resolveUsageCostBasis } from '@happier-dev/protocol/usage/usageCostFacts';
@@ -19,24 +19,10 @@ import {
 } from '@happier-dev/protocol/usage/usageOutcomeAllocation';
 
 type UsageWorkAllocation = UsageWorkAllocationRef & { contribution: UsageWorkContribution };
-type UsageWorkBranchAllocation = UsageWorkAllocationGraph['branchAllocations'][number] & { contribution: UsageWorkContribution };
-type UsageWorkProjection = Omit<UsageWorkAllocationGraph, 'allocations' | 'branchAllocations'> & {
-  allocations: UsageWorkAllocation[];
-  branchAllocations: UsageWorkBranchAllocation[];
-};
-
-function readUsageWorkAllocations(work: UsageWorkAllocationGraph, contributions: readonly UsageWorkContribution[]): UsageWorkProjection {
-  // The admitted Work arrays conserve accounting order. Join bodies only for
-  // the display computation, without putting their copies on the wire.
-  return {
-    ...work,
-    allocations: work.allocations.map((row, index) => ({ ...row, contribution: contributions[index]! })),
-    branchAllocations: work.branchAllocations.map((row, index) => ({ ...row, contribution: contributions[index]! })),
-  };
-}
-
 type UsageWorkOutcome = NonNullable<UsageWorkAllocation['outcome']>;
-type UsageWorkBranch = NonNullable<UsageWorkProjection['branchAllocations'][number]['branch']>;
+type UsageWorkBranchAllocation = UsageWorkAllocationGraph['branchAllocations'][number];
+type UsageWorkBranch = NonNullable<UsageWorkBranchAllocation['branch']>;
+type SelectedCostOperand = ReturnType<typeof readUsageSelectedCostOperand>;
 
 /**
  * Display grouping of U7's canonical allocation. It never reallocates: every row sums the exact
@@ -380,11 +366,10 @@ export type UsageWorkSummary = MoneyDisplay & Readonly<{
 const sorted = (values: Iterable<string>) => [...new Set(values)].sort();
 const byAmount = <T extends { amount: number | null }>(left: T, right: T) =>
   compareUsageMeasurementsDescending(left.amount, right.amount);
-type CostPartitionAccumulator = ReturnType<typeof createUsageCostPartitionAccumulator>;
 type AmountAccumulator = {
   amount: number | null;
   contributions?: UsageWorkAllocation['contribution'][];
-  costAccumulator?: CostPartitionAccumulator;
+  costAccumulator?: ReturnType<typeof createUsageSelectedCostFold>;
   tokens?: UsageAnalyticsTokens;
   hasRows: boolean;
   moneyBasis: UsageWorkMoneyBasis | null;
@@ -393,13 +378,12 @@ type AmountAccumulator = {
 const newAmount = (): AmountAccumulator => ({ amount: 0, hasRows: false, moneyBasis: null, tokensFromParts: false });
 function accumulate(
   target: AmountAccumulator,
-  allocation: Pick<UsageWorkAllocation, 'contribution'>,
+  contribution: UsageWorkContribution,
   basis: UsageWorkAmount,
   hasReportedTotalScope: boolean,
-  admittedSelection?: UsageSelectedCostAccumulator,
+  admittedSelection?: SelectedCostOperand,
 ): void {
   target.hasRows = true;
-  const { contribution } = allocation;
   if (basis.metric !== 'cost') {
     target.tokens = target.tokens
       ? addUsageMeasuredTokens(target.tokens, contribution.tokens)
@@ -411,8 +395,8 @@ function accumulate(
     return;
   }
   const costAccumulator = target.costAccumulator
-    ?? (target.costAccumulator = createUsageCostPartitionAccumulator(createEmptyUsageCost(), basis.costBasis, createEmptyUsageCost));
-  costAccumulator.add(contribution.cost, admittedSelection);
+    ?? (target.costAccumulator = createUsageSelectedCostFold(basis.costBasis));
+  costAccumulator.addSelection(admittedSelection ?? readUsageSelectedCostOperand(contribution.cost, basis.costBasis));
 }
 
 function measureTokens(contributions: Iterable<UsageWorkAllocation['contribution']>) {
@@ -431,10 +415,9 @@ function finishAmounts(amounts: Iterable<AmountAccumulator>, basis: UsageWorkAmo
       target.tokensFromParts = measured.fromParts;
       continue;
     }
-    const cost = target.costAccumulator
-      ? target.costAccumulator.value()
-      : aggregateUsageContributionCosts(target.contributions ?? [], basis.costBasis);
-    const selected = resolveUsageCostBasis(cost, basis.costBasis);
+    const selected = target.costAccumulator
+      ? target.costAccumulator.value().selected
+      : resolveUsageCostBasis(aggregateUsageContributionCosts(target.contributions ?? [], basis.costBasis), basis.costBasis);
     target.amount = selected?.amountUsd ?? null;
     target.moneyBasis = selected ? { kind: selected.kind, currency: selected.currency } : null;
   }
@@ -472,11 +455,11 @@ const identities = (marks: Marks): UsageWorkIdentities => ({
   providers: [...marks.providers.values()].sort((a, b) => a.providerId.localeCompare(b.providerId)),
 });
 function addPart(parts: Map<string, AmountAccumulator>, sessionId: string | null,
-  allocation: Pick<UsageWorkAllocation, 'contribution'>, basis: UsageWorkAmount, hasReportedTotalScope: boolean,
-  admittedSelection?: UsageSelectedCostAccumulator): void {
+  contribution: UsageWorkContribution, basis: UsageWorkAmount, hasReportedTotalScope: boolean,
+  admittedSelection?: SelectedCostOperand): void {
   if (!sessionId) return;
   const part = parts.get(sessionId) ?? newAmount();
-  accumulate(part, allocation, basis, hasReportedTotalScope, admittedSelection);
+  accumulate(part, contribution, basis, hasReportedTotalScope, admittedSelection);
   parts.set(sessionId, part);
 }
 const sessionParts = (parts: Map<string, AmountAccumulator>): UsageWorkSessionPart[] =>
@@ -535,25 +518,21 @@ function finishOutcomeRows(rows: ReadonlyMap<string, OutcomeGroup>, basis: Usage
 type BranchGroup = Marks & { branch: UsageWorkBranch; amount: AmountAccumulator; parts: Map<string, AmountAccumulator>;
   projects: Set<string | null>; commits: Set<string>; evidence: RepositoryCheckpointCommitEvidence[];
   linkedPullRequests: Map<string, ScmPullRequestSummary> };
-function groupBranches(allocations: UsageWorkProjection['branchAllocations'], basis: UsageWorkAmount,
-  outcomeByContribution: ReadonlyMap<string, UsageWorkProjection['allocations'][number]>,
-  hasReportedTotalScope: boolean,
-  selectionByContribution?: ReadonlyMap<string, UsageSelectedCostAccumulator>,
+type WorkBranchPart = { branch: UsageWorkBranch; contribution: UsageWorkContribution; evidence: UsageWorkBranchAllocation['evidence'];
+  outcomeEvidence: UsageWorkAllocationRef['evidence']; admittedSelection?: SelectedCostOperand };
+function groupBranches(allocations: readonly WorkBranchPart[], basis: UsageWorkAmount, hasReportedTotalScope: boolean,
   anchor: (key: string | null) => string | null = key => key): UsageWorkBranchRow[] {
   const rows = new Map<string, BranchGroup>();
-  for (const allocation of allocations) {
-    if (!allocation.branch) continue;
-    const row: BranchGroup = rows.get(allocation.branch.key) ?? { ...newMarks(), branch: allocation.branch, amount: newAmount(), parts: new Map(),
+  for (const { branch, contribution, evidence, outcomeEvidence, admittedSelection } of allocations) {
+    const row: BranchGroup = rows.get(branch.key) ?? { ...newMarks(), branch, amount: newAmount(), parts: new Map(),
       projects: new Set(), commits: new Set(), evidence: [], linkedPullRequests: new Map() };
-    const admittedSelection = selectionByContribution?.get(allocation.contribution.id);
-    accumulate(row.amount, allocation, basis, hasReportedTotalScope, admittedSelection);
-    addPart(row.parts, allocation.contribution.sessionId, allocation, basis, hasReportedTotalScope, admittedSelection);
-    witness(row, allocation.contribution);
-    row.projects.add(anchor(allocation.contribution.projectKey));
-    for (const evidence of allocation.evidence) row.commits.add(evidence.commitSha);
-    row.evidence.push(...allocation.evidence);
-    const outcomeEvidence = outcomeByContribution.get(allocation.contribution.id)?.evidence;
-    if (outcomeEvidence?.length && allocation.evidence.length) {
+    accumulate(row.amount, contribution, basis, hasReportedTotalScope, admittedSelection);
+    addPart(row.parts, contribution.sessionId, contribution, basis, hasReportedTotalScope, admittedSelection);
+    witness(row, contribution);
+    row.projects.add(anchor(contribution.projectKey));
+    for (const item of evidence) row.commits.add(item.commitSha);
+    row.evidence.push(...evidence);
+    if (outcomeEvidence.length && evidence.length) {
       let branchEvidenceKeys: Set<string> | undefined;
       for (const witness of outcomeEvidence) {
         // The SCM producer supplied this graph edge. Display it without assigning any PR cost here.
@@ -561,7 +540,7 @@ function groupBranches(allocations: UsageWorkProjection['branchAllocations'], ba
           || !witness.branches?.some(branch => branch.ref === row.branch.branch.ref && branch.headSha === row.branch.branch.headSha)) continue;
         if (!branchEvidenceKeys) {
           branchEvidenceKeys = new Set();
-          for (const branchWitness of allocation.evidence) {
+          for (const branchWitness of evidence) {
             branchEvidenceKeys.add(usageWorkBranchEvidenceKey(branchWitness.commitSha, branchWitness.checkpointCommitSha, branchWitness.repositoryKey));
           }
         }
@@ -570,7 +549,7 @@ function groupBranches(allocations: UsageWorkProjection['branchAllocations'], ba
         }
       }
     }
-    rows.set(allocation.branch.key, row);
+    rows.set(branch.key, row);
   }
   for (const row of rows.values()) finishAmounts([row.amount, ...row.parts.values()], basis);
   return [...rows.values()].map((row): UsageWorkBranchRow => ({ branch: row.branch, amount: row.amount.amount,
@@ -599,7 +578,6 @@ export function summarizeUsageWork(
    */
   anchorOf?: (key: string) => string,
 ): UsageWorkSummary {
-  const work = readUsageWorkAllocations(graph, contributions);
   const hasReportedTotalScope = contributions.some(contribution => contribution.cost.reportedTotalContributionIds !== undefined);
   const anchor = (key: string | null) => key === null || !anchorOf ? key : anchorOf(key);
   const displayProjectKey = (key: string | null) => usageProjectDisplayKey(key, namedProjectKeys, anchorOf);
@@ -647,33 +625,40 @@ export function summarizeUsageWork(
   // A report over several records counts once in the total. The flow's parts add up to that total, so the report is
   // admitted over all records, never again within one part.
   const admittedCosts = basis.metric === 'cost' && hasReportedTotalScope ? resolveUsageContributionCosts(contributions, basis.costBasis) : undefined;
-  const outcomeByContribution = new Map<string, UsageWorkProjection['allocations'][number]>();
-  const selectionByContribution = basis.metric === 'cost' && !hasReportedTotalScope
-    ? new Map<string, UsageSelectedCostAccumulator>() : undefined;
-  for (const [index, row] of work.allocations.entries()) {
-    const { contribution } = row;
-    const admittedSelection = selectionByContribution
-      ? selectResolvedUsageCost(contribution.cost, basis.costBasis) : undefined;
-    if (admittedSelection) selectionByContribution!.set(contribution.id, admittedSelection);
+  const selectEachCost = basis.metric === 'cost' && !hasReportedTotalScope;
+  const branchParts: WorkBranchPart[] = [];
+  const branchesByProject = new Map<string | null, WorkBranchPart[]>();
+  for (let index = 0; index < graph.allocations.length; index++) {
+    // Both admitted graphs conserve the contribution order, including unwitnessed rows.
+    const row = graph.allocations[index]!;
+    const contribution = contributions[index]!;
+    const admittedSelection = selectEachCost ? readUsageSelectedCostOperand(contribution.cost, basis.costBasis) : undefined;
     const scopedCost = admittedCosts?.[index];
-    const scopedSelection = scopedCost && selectResolvedUsageCost(scopedCost, basis.costBasis);
+    const scopedSelection = scopedCost && readUsageSelectedCostOperand(scopedCost, basis.costBasis);
     const missing = scopedSelection ? scopedSelection.missing !== undefined
-      : admittedSelection ? !admittedSelection.available || admittedSelection.selected === null
-      : usageWorkContributionAmount(row, basis) === null;
-    outcomeByContribution.set(contribution.id, row);
-    accumulate(total, row, basis, hasReportedTotalScope, admittedSelection);
-    addPart(agentAmounts, contribution.agentId, row, basis, hasReportedTotalScope, admittedSelection);
+      : admittedSelection ? !admittedSelection.available || admittedSelection.basis === null
+      : usageWorkContributionAmount({ contribution }, basis) === null;
+    accumulate(total, contribution, basis, hasReportedTotalScope, admittedSelection);
+    addPart(agentAmounts, contribution.agentId, contribution, basis, hasReportedTotalScope, admittedSelection);
     const missingCount = missing ? readUsageContributionCount(contribution) : 0;
     if (basis.metric === 'cost') missingMoneyCount += missingCount;
     const projectKey = displayProjectKey(contribution.projectKey);
+    const branchAllocation = graph.branchAllocations[index];
+    if (branchAllocation?.branch) {
+      const part = { branch: branchAllocation.branch, contribution, evidence: branchAllocation.evidence,
+        outcomeEvidence: row.evidence, admittedSelection };
+      branchParts.push(part);
+      const parts = branchesByProject.get(projectKey) ?? [];
+      parts.push(part);
+      branchesByProject.set(projectKey, parts);
+    }
     const state = row.reason === 'allocated' && row.outcome ? readUsageWorkPullRequestState(row.outcome.pullRequest) : null;
     const projectPart = projectKey === null ? 'n' : `s${projectKey.length}:${projectKey}`;
     const agentId = contribution.agentId;
     const agentPart = agentId === null ? 'n' : `s${agentId.length}:${agentId}`;
     const flowKey = `${agentPart}|${projectPart}|${state ?? ''}`;
     const flow = flowRows.get(flowKey) ?? { agentId: contribution.agentId, projectKey, state, amount: newAmount(), missingCount: 0 };
-    accumulate(flow.amount, scopedCost ? { contribution: { ...contribution, cost: scopedCost } } : row,
-      basis, false, scopedSelection ?? admittedSelection);
+    accumulate(flow.amount, contribution, basis, false, scopedSelection ?? admittedSelection);
     flow.missingCount += missingCount;
     flowRows.set(flowKey, flow);
     const project = projectRows.get(projectKey) ?? {
@@ -689,8 +674,8 @@ export function summarizeUsageWork(
       projectKeys: new Set<string | null>(),
     };
     project.projectKeys.add(contribution.projectKey);
-    accumulate(project.amount, row, basis, hasReportedTotalScope, admittedSelection);
-    addPart(project.parts, contribution.sessionId, row, basis, hasReportedTotalScope, admittedSelection);
+    accumulate(project.amount, contribution, basis, hasReportedTotalScope, admittedSelection);
+    addPart(project.parts, contribution.sessionId, contribution, basis, hasReportedTotalScope, admittedSelection);
     if (contribution.sessionId) project.sessions.add(contribution.sessionId);
     if (contribution.machineId) project.machines.add(contribution.machineId);
     if (contribution.agentId) project.agents.add(contribution.agentId);
@@ -709,7 +694,7 @@ export function summarizeUsageWork(
         witnessed: false,
         reasons: new Set(),
       };
-      accumulate(session.amount, row, basis, hasReportedTotalScope, admittedSelection);
+      accumulate(session.amount, contribution, basis, hasReportedTotalScope, admittedSelection);
       recordSessionIdentity(session, contribution);
       if (contribution.agentId) session.agents.add(contribution.agentId);
       if (provider && providerKey && !session.providers.has(providerKey)) session.providers.set(providerKey, provider);
@@ -719,21 +704,21 @@ export function summarizeUsageWork(
       sessionRows.set(contribution.sessionId, session);
     }
     if (row.reason !== 'allocated' || !row.outcome) {
-      if (row.reason !== 'allocated') accumulate(unallocatedAmounts[row.reason], row, basis, hasReportedTotalScope, admittedSelection);
-      accumulate(unallocated, row, basis, hasReportedTotalScope, admittedSelection);
-      accumulate(project.unallocated, row, basis, hasReportedTotalScope, admittedSelection);
+      if (row.reason !== 'allocated') accumulate(unallocatedAmounts[row.reason], contribution, basis, hasReportedTotalScope, admittedSelection);
+      accumulate(unallocated, contribution, basis, hasReportedTotalScope, admittedSelection);
+      accumulate(project.unallocated, contribution, basis, hasReportedTotalScope, admittedSelection);
       continue;
     }
-    accumulate(allocated, row, basis, hasReportedTotalScope, admittedSelection);
-    accumulate(project.allocated, row, basis, hasReportedTotalScope, admittedSelection);
+    accumulate(allocated, contribution, basis, hasReportedTotalScope, admittedSelection);
+    accumulate(project.allocated, contribution, basis, hasReportedTotalScope, admittedSelection);
     const projectAnchor = anchor(contribution.projectKey);
     const outcomeKey = row.outcome.key;
     for (const rows of [outcomeRows, project.outcomes]) {
       const outcome = rows.get(outcomeKey) ?? {
         ...newMarks(), outcome: row.outcome, amount: newAmount(), parts: new Map(), projects: new Set(),
       };
-      accumulate(outcome.amount, row, basis, hasReportedTotalScope, admittedSelection);
-      addPart(outcome.parts, contribution.sessionId, row, basis, hasReportedTotalScope, admittedSelection);
+      accumulate(outcome.amount, contribution, basis, hasReportedTotalScope, admittedSelection);
+      addPart(outcome.parts, contribution.sessionId, contribution, basis, hasReportedTotalScope, admittedSelection);
       witness(outcome, contribution);
       outcome.projects.add(projectAnchor);
       rows.set(outcomeKey, outcome);
@@ -743,15 +728,6 @@ export function summarizeUsageWork(
   for (const row of flowRows.values()) finishAmounts([row.amount], basis);
   for (const row of projectRows.values()) finishAmounts([row.amount, row.allocated, row.unallocated, ...row.parts.values()], basis);
   for (const row of sessionRows.values()) finishAmounts([row.amount], basis);
-  // Partition once: each Project consumes its own branches, never the whole contribution inventory.
-  const branchesByProject = new Map<string | null, UsageWorkProjection['branchAllocations'][number][]>();
-  for (const allocation of work.branchAllocations) {
-    if (!allocation.branch) continue;
-    const key = displayProjectKey(allocation.contribution.projectKey);
-    const branches = branchesByProject.get(key) ?? [];
-    branches.push(allocation);
-    branchesByProject.set(key, branches);
-  }
   const projects = [...projectRows.entries()]
     .map(([projectKey, row]): UsageWorkProjectRow => ({
       projectKey,
@@ -769,7 +745,7 @@ export function summarizeUsageWork(
       providers: [...row.providers.values()].sort((a, b) => a.providerId.localeCompare(b.providerId)),
       outcomes: finishOutcomeRows(row.outcomes, basis),
       sessions: sessionParts(row.parts),
-      branches: groupBranches(branchesByProject.get(projectKey) ?? [], basis, outcomeByContribution, hasReportedTotalScope, selectionByContribution, anchor),
+      branches: groupBranches(branchesByProject.get(projectKey) ?? [], basis, hasReportedTotalScope, anchor),
     }))
     .sort(byAmount);
   const sessions = [...sessionRows.entries()]
@@ -799,7 +775,7 @@ export function summarizeUsageWork(
     unallocatedByReason: { missing_turn: unallocatedAmounts.missing_turn.amount, missing_evidence: unallocatedAmounts.missing_evidence.amount,
       ambiguous_outcome: unallocatedAmounts.ambiguous_outcome.amount, uncertain_writers: unallocatedAmounts.uncertain_writers.amount },
     outcomes: finishOutcomeRows(outcomeRows, basis),
-    branches: groupBranches(work.branchAllocations, basis, outcomeByContribution, hasReportedTotalScope, selectionByContribution, anchor),
+    branches: groupBranches(branchParts, basis, hasReportedTotalScope, anchor),
     projects,
     sessions,
     flow: [...flowRows.values()].map(({ amount, ...row }): UsageWorkFlowSum => ({ ...row, amount: amount.amount,
