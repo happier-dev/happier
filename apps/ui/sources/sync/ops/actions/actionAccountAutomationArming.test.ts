@@ -6,6 +6,7 @@ import { ArmedWorkflowRunMaterialV1Schema, projectWorkflowMaterializationLaunchF
 import { createHostedChannelsArmingSigningInputV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, verifyAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
+import type { DeploymentBrokerEnrollmentPackageV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import {
     attestTeamControllerArmingKeyV1, verifyRestrictedArmingDelegationV1,
@@ -306,7 +307,7 @@ describe('reviewed private Vercel inspection signer', () => {
                 providerEnvironment: { kind: 'native', selection: { kind: 'production' } } },
             accountSigningPublicKey: expected.requesterBinding.binding.mlDsa65Pk,
             wrappingKey: { keyId: 'test-wrap', publicKey: expected.requesterBinding.binding.xWingDraft11Pk }, proofLifetimeMs: 1_234,
-        };
+        } satisfies DeploymentBrokerEnrollmentPackageV1;
         const intent = { operation: 'vercel.deploy', environmentId: 'environment', targetLinkId: 'target',
             expectedTargetLinkRevision: 1, branch: 'reviewed-branch' } as const;
         const operationId = 'cee8fa9f-abc1-4ad0-9c4a-0f65a3da5ff9';

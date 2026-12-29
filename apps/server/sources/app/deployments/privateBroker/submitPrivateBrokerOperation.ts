@@ -61,7 +61,7 @@ function failedToConnect(error: unknown): boolean {
 const streamingFetchOptions = () => process.versions.bun ? { timeout: false } : {
     // Older Node fetch uses the legacy Undici dispatch handler.
     dispatcher: new Dispatcher1Wrapper(getGlobalDispatcher().compose(dispatch => (options, handler) =>
-        dispatch({ ...options, bodyTimeout: 0 }, handler))) as unknown as NonNullable<RequestInit['dispatcher']>,
+        dispatch({ ...options, bodyTimeout: 0 }, handler))),
 };
 
 /** This process authenticates only to the private transport. The worker decides broker authority. */
@@ -159,9 +159,11 @@ async function openPinnedBrokerResponse(
         return { ok: false, status: 503, body: unavailable };
     }
     try {
-        const response = await fetch(url, { method: 'POST', redirect: 'error', signal,
+        // Native fetch also consumes the runtime-specific streaming options spread into this request.
+        const init: Omit<RequestInit, 'dispatcher'> = { method: 'POST', redirect: 'error', signal,
             headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(input),
-            ...(keepResponseOpen ? streamingFetchOptions() : {}) });
+            ...(keepResponseOpen ? streamingFetchOptions() : {}) };
+        const response = await fetch(url, init);
         return { ok: true, response };
     } catch (error) {
         if (!signal.aborted && error instanceof Error && failedToConnect(error.cause ?? error)) {

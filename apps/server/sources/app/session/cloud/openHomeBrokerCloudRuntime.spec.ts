@@ -18,6 +18,37 @@ afterEach(() => {
     vi.unstubAllEnvs();
 });
 
+it('supplies diagnostic severity to the Home runtime and preserves severity sent by the Broker', async () => {
+    vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://broker.example.test');
+    vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', 'fixture');
+    const signal = new AbortController().signal;
+    const runtime = await openHomeBrokerCloudRuntime({
+        sessionId: 'cloud-session', startOperationId: 'start', starting: true, signal, readRequester: () => undefined,
+    });
+    vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(Response.json({
+            ok: true, result: { status: 'unsupported', diagnostic: { code: 'unsupported_operation' } },
+        }))
+        .mockResolvedValueOnce(Response.json({
+            ok: true, result: { status: 'unavailable', diagnostic: { code: 'stop_pending', severity: 'warning' } },
+        }));
+    try {
+        expect.soft(await runtime.send({
+            inputIds: ['input'], input: { text: 'Start' }, delivery: { kind: 'newTurn', turnId: 'turn' },
+        })).toEqual({
+            status: 'unavailable', diagnostic: { code: 'broker_signer_unavailable', severity: 'error' }, retryable: false,
+        });
+        expect.soft(await runtime.readCloudTranscript?.({ after: null, signal })).toEqual({
+            status: 'unsupported', diagnostic: { code: 'unsupported_operation', severity: 'error' },
+        });
+        expect.soft(await runtime.cancel?.({ turnId: 'turn', reason: 'user' })).toEqual({
+            status: 'unavailable', diagnostic: { code: 'stop_pending', severity: 'warning' },
+        });
+    } finally {
+        await runtime.dispose();
+    }
+});
+
 it('reports a truncated Broker line as a protocol error and publishes only the complete observation', async () => {
     vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://broker.example.test');
     vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', 'fixture');

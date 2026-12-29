@@ -3,6 +3,7 @@ import { z } from 'zod/mini';
 import { AGENT_MODELS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
 import { BrokerJobV1Schema } from '@happier-dev/protocol/broker/brokerJobV1';
+import { PluginDiagnosticDataV1Schema } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
 import { AgentSessionRuntimeEventV1Schema } from '@happier-dev/protocol/runtime';
 
 export const BROKER_SESSIONS_PATH = '/v1/broker/sessions';
@@ -28,6 +29,12 @@ export const privateBrokerSessionRequestSchema = z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('read'), ...target, after: z.nullable(z.string()), retainedTurn: z.optional(z.strictObject(turn)) }),
 ]);
 
+// Broker replies can carry a code alone. Supply severity for the Home runtime without changing the wire reply.
+export const privateBrokerSessionDiagnosticSchema = z.looseObject({
+    ...PluginDiagnosticDataV1Schema.shape,
+    severity: z._default(PluginDiagnosticDataV1Schema.shape.severity, 'error'),
+});
+
 const event = AgentSessionRuntimeEventV1Schema;
 export const privateBrokerCloudTranscriptSchema = z.strictObject({
     ok: z.literal(true),
@@ -37,7 +44,7 @@ export const privateBrokerCloudTranscriptSchema = z.strictObject({
             events: z.array(event), terminalTurn: z.optional(event),
         }),
         z.strictObject({
-            status: z.enum(['unavailable', 'unsupported']), diagnostic: z.looseObject({ code: z.string() }),
+            status: z.enum(['unavailable', 'unsupported']), diagnostic: privateBrokerSessionDiagnosticSchema,
             retryAfterMs: z.optional(z.nullable(z.number())),
         }),
     ]),

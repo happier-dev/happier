@@ -26,7 +26,7 @@ export function projectHomeCloudOpenConfiguration(
 }
 
 export function projectHomeCloudRuntimeConfiguration(
-    metadata: ReturnType<typeof projectAdmittedSessionOwnerCompatibilityViewV1>,
+    metadata: Readonly<Record<string, unknown>>,
     identity: PluginContributionIdentityV1,
     supportsCloudModelSelection: boolean,
 ) {

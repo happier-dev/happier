@@ -7,7 +7,7 @@ import { PluginError } from '@happier-dev/plugin-sdk';
 import type { AgentSessionRuntime, AgentSessionRuntimeEvent, AgentSessionSendResult } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { BrokerNdjsonProtocolError, BROKER_NDJSON_CONTENT_TYPE, readBrokerNdjson } from '@/app/deployments/privateBroker/privateBrokerNdjson';
-import { BROKER_SESSIONS_PATH, privateBrokerCloudTranscriptSchema, privateBrokerSessionAcceptedSchema, privateBrokerSessionEventSchema, privateBrokerSessionReadingSchema, type privateBrokerSessionRequestSchema } from '@/app/deployments/privateBroker/privateBrokerSessionContract';
+import { BROKER_SESSIONS_PATH, privateBrokerCloudTranscriptSchema, privateBrokerSessionAcceptedSchema, privateBrokerSessionDiagnosticSchema, privateBrokerSessionEventSchema, privateBrokerSessionReadingSchema, type privateBrokerSessionRequestSchema } from '@/app/deployments/privateBroker/privateBrokerSessionContract';
 import { openPrivateBrokerResponse, submitPrivateBrokerRequest } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 
 import type { HomeCloudRequester } from './homeCloudRequester';
@@ -16,7 +16,7 @@ type SessionRequest = z.output<typeof privateBrokerSessionRequestSchema>;
 export const HOME_BROKER_REPLY_STREAM_LOST = 'broker_reply_stream_lost';
 
 function unavailable(code = 'broker_operation_unavailable') {
-    return { status: 'unavailable' as const, diagnostic: { code }, retryable: false };
+    return { status: 'unavailable' as const, diagnostic: { code, severity: 'error' as const }, retryable: false };
 }
 
 /** Consume the Broker's response with the ordinary Home native Session subscribers. */
@@ -118,7 +118,7 @@ export async function openHomeBrokerCloudRuntime(params: Readonly<{
             return { dispose() { listeners.delete(listener); } };
         },
         dispose() { close.abort(); },
-        async updateConfiguration() { return { status: 'unsupported', diagnostic: { code: 'unsupported_operation' } }; },
+        async updateConfiguration() { return { status: 'unsupported', diagnostic: { code: 'unsupported_operation', severity: 'error' } }; },
         async send(input, options) {
             if (input.delivery.kind !== 'newTurn' || input.inputIds.length !== 1) return unavailable('unsupported_operation');
             mapInvocation = AsyncLocalStorage.snapshot();
@@ -160,7 +160,7 @@ export async function openHomeBrokerCloudRuntime(params: Readonly<{
                 ok: z.literal(true), result: z.discriminatedUnion('status', [
                     z.strictObject({ status: z.literal('requested'), turnId: z.string(), providerStopAccepted: z.optional(z.literal(true)) }),
                     z.strictObject({ status: z.enum(['notRunning', 'unavailable', 'unsupported']),
-                        diagnostic: z.optional(z.looseObject({ code: z.string() })) }),
+                        diagnostic: z.optional(privateBrokerSessionDiagnosticSchema) }),
                 ]),
             }), options?.signal);
             return result.ok ? result.result : unavailable(result.errorCode);

@@ -12,7 +12,7 @@ import { PluginError } from '@happier-dev/plugin-sdk';
 import { isPluginError } from '@happier-dev/protocol/plugins/errorPredicate';
 import { AgentSessionConfigurationSnapshotV1Schema } from '@happier-dev/protocol/runtime';
 import type { ConnectedAccountMaterialization } from '@happier-dev/cli-common/connectedAccounts';
-import type { AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentSessionOpenRequest, AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
 import { activateHomeCloudAgent } from '@/app/session/cloud/homeCloudAgentCatalog';
@@ -83,7 +83,10 @@ export function createPrivateBrokerSessions(
 
     async function openConnection(
         operationId: string, stream: ReturnType<typeof openBrokerNdjson>,
-        record: Omit<StartRecord, 'providerSessionId'> & { providerSessionId?: string },
+        record: Omit<StartRecord, 'providerSessionId' | 'configuration'> & {
+            providerSessionId?: string;
+            configuration: AgentSessionOpenRequest['configuration'];
+        },
         row: Parameters<typeof openPrivateBrokerCloudRuntime>[0]['row'],
         suppliedAgent?: Parameters<typeof openPrivateBrokerCloudRuntime>[0]['agent'],
     ) {
@@ -176,7 +179,7 @@ export function createPrivateBrokerSessions(
     return async function handle(request: FastifyRequest, reply: FastifyReply) {
         const parsed = privateBrokerSessionRequestSchema.safeParse(request.body);
         const homeId = settings.authenticatedHome(request);
-        const refuse = (result = brokerUnavailable()) => reply.code(403).send(result);
+        const refuse = (result: ReturnType<typeof brokerFailure> = brokerUnavailable()) => reply.code(403).send(result);
         if (!homeId || !parsed.success) {
             refuse();
             return reply;
@@ -234,7 +237,8 @@ export function createPrivateBrokerSessions(
             }
             const original = SessionSpawnNewHomeActionInputV2Schema.safeParse(job.input);
             const sessionId = proof.requester.sessionId;
-            if (!original.success || !sessionId || !original.data.initialInput?.text || admitted.entries.length !== 1) {
+            const prompt = original.success ? original.data.initialInput?.text : undefined;
+            if (!original.success || !sessionId || !prompt || admitted.entries.length !== 1) {
                 refuse();
                 return reply;
             }
@@ -277,7 +281,7 @@ export function createPrivateBrokerSessions(
                     const providerSessionId = selection.selection.launch.kind === 'resume' ? selection.selection.launch.providerSessionId : undefined;
                     const connection = await openConnection(operationId, stream, { ...record, providerSessionId }, entry, agent);
                     connectedHere = true;
-                    const accepted = await send(connection, operationId, original.data.initialInput!.text, input.inputId, input.turnId);
+                    const accepted = await send(connection, operationId, prompt, input.inputId, input.turnId);
                     if (!accepted.ok) return accepted;
                     const retainedId = connection.readProviderSessionId();
                     if (!retainedId) return brokerUncertain();

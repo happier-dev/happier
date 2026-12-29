@@ -606,7 +606,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
                     return { ...result, value: detail };
                 })
                 : await requestHomeDomain<DeploymentActionOutputV1, string>({ ...request, schema: DeploymentActionOutputSchemasV1[actionId] }).then(result => {
-                    if (result.ok) return targetClaim && result.value.ok && 'targetLinkId' in result.value
+                    if (result.ok) return targetClaim && 'ok' in result.value && result.value.ok && 'targetLinkId' in result.value
                         ? { ...result, value: DeploymentActionOutputSchemasV1[actionId].parse({ ...result.value, targetClaim }) } : result;
                     if (actionId !== DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 || !(includeHostedBrokerEntry || targetClaim)
                         || result.failure.httpStatus !== 400 || result.failure.code !== 'deployment_invalid') return result;

@@ -678,7 +678,7 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
                 ...(previous ? { expectedCredentialRevision: previous.credentialRevision,
                     expectedConfigurationRevision: previous.configurationRevision } : { expectedCredentialRevision: null }),
                 content: { t: 'encrypted', c: encodeBase64(new Uint8Array(64).fill(previous ? 14 : 13), 'base64') },
-                metadata: { kind: 'token', ...(ref === brokerage ? { secretLocation: 'broker' as const } : {}) },
+                metadata: { kind: 'token', scopes: [], ...(ref === brokerage ? { secretLocation: 'broker' as const } : {}) },
             });
             if (written.status !== 'written') throw new Error(`Could not persist credential: ${written.status}`);
             return written;

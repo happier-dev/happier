@@ -59,6 +59,7 @@ it('masks each Cloud Session response and log when two invocations overlap durin
                         if (await context.credentials.get('accessToken') !== renewed) {
                             throw new PluginError({ code: 'reconnect_required', effectAttempted: false });
                         }
+                        if (!context.requestId) throw new Error('Expected the invocation request ID');
                         return { kind: 'httpHeaders', headers: { authorization: headerFor(context.requestId) } };
                     },
                     refresh,

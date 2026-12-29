@@ -57,7 +57,7 @@ export function bindPrivateBrokerCloudInvocation(params: BrokerCloudInvocationIn
                 throw new PluginError({ code: 'cloud_credential_missing', effectAttempted: false });
             }
             const buildContext = (input: Parameters<HostedBrokerCredentialLifecycle['materialize']>[0]): ConnectedAccountReadContext => {
-                const readSecret = async (values: Readonly<Record<string, string>>, fieldId: string,
+                const readSecret = async (values: Parameters<HostedBrokerCredentialLifecycle['materialize']>[0]['credentialValues'], fieldId: string,
                     requested?: Readonly<{ signal?: AbortSignal }>) => {
                     (requested?.signal ?? input.signal).throwIfAborted();
                     const value = Object.hasOwn(values, fieldId) ? values[fieldId] : undefined;

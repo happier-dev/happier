@@ -94,11 +94,12 @@ export async function registerAdmittedHomeCloudPublisher(params: Omit<Parameters
                 if (event.kind === 'runtime-ended'
                     || (event.kind === 'turn-start' && event.turnId === runningTurn?.turnId)) retainedTurnReady.resolve();
             });
-            signal.addEventListener('abort', retainedTurnReady.resolve, { once: true });
-            if (signal.aborted) retainedTurnReady.resolve();
+            const onAbort = () => retainedTurnReady.resolve();
+            signal.addEventListener('abort', onAbort, { once: true });
+            if (signal.aborted) onAbort();
             void retainedTurnReady.promise.then(() => {
                 unsubscribe();
-                signal.removeEventListener('abort', retainedTurnReady.resolve);
+                signal.removeEventListener('abort', onAbort);
             });
         }
         // Only the turn itself goes to the runtime; `onlyToStop` stays in this Home.

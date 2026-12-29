@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
+import { z } from 'zod/mini';
 
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -95,7 +96,8 @@ async function openHomeAndBroker(lists: Readonly<{ home: readonly string[]; brok
             if (init?.method === 'PATCH') {
                 await vendor.onRenewed?.();
                 if (vendor.roundRenewalExpiry && response.ok) {
-                    const reply: { sandbox: { archiveAfter: string } } = await response.json();
+                    const reply = z.looseObject({ sandbox: z.looseObject({ archiveAfter: z.string() }) })
+                        .parse(await response.json());
                     const expiresAt = Math.floor(Date.parse(reply.sandbox.archiveAfter) / 1000) * 1000;
                     return Response.json({ ...reply, sandbox: { ...reply.sandbox, archiveAfter: new Date(expiresAt).toISOString() } });
                 }
