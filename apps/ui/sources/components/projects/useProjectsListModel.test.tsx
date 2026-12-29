@@ -216,6 +216,32 @@ describe('"From your sessions" (TL-A 11-08)', () => {
     });
 });
 
+it('lists a Project only a Session brought when the person picks it under Add project, and leaves plain opening alone', async () => {
+    storage.getState().applyMachines([createMachineFixture({ id: 'machine', activeAt: Date.now() })], true, { sourceServerId: serverId });
+    const key = { kind: 'workspace-ref' as const, serverId, id: 'from-session' };
+    rows = [...rows, { key, revision: 0, content: { t: 'plain', v: {
+        key, value: { id: 'from-session', serverId, machineId: 'machine', rootPath: '/from-session', projectKey: 'from-session', createdAtMs: 2 },
+    } } }];
+    const { sync } = await import('@/sync/sync');
+    expect(await sync.refreshProjectAccountRows()).toEqual({ status: 'ready' });
+    const { Modal } = await import('@/modal');
+    const hook = await renderHook(() => useProjectsListModel());
+    const listed = () => hook.getCurrent().groups.projectGroups.flatMap(group => group.items).map(item => item.id).sort();
+    try {
+        const [ref] = hook.getCurrent().groups.unlistedProjectGroups.flatMap(group => group.items);
+        expect(ref?.id).toBe('from-session');
+        await act(async () => { await hook.getCurrent().openWorkspace(ref!); });
+        expect(listed()).toEqual(['ref']);
+
+        vi.mocked(Modal.show).mockClear();
+        await act(async () => { void hook.getCurrent().addProjectToMachine('machine'); });
+        await vi.waitFor(() => expect(Modal.show).toHaveBeenCalled());
+        const picker = vi.mocked(Modal.show).mock.calls.at(-1)![0] as unknown as { props: { onOpenExistingProject(ref: unknown): void } };
+        await act(async () => { picker.props.onOpenExistingProject(ref); });
+        await vi.waitFor(() => expect(listed()).toEqual(['from-session', 'ref']));
+    } finally { await hook.unmount(); }
+});
+
 describe('PF3 real Projects model → tree cost', () => {
     async function mountTree() {
         const machine = createMachineFixture({ id: 'machine', activeAt: Date.now() });

@@ -6,6 +6,7 @@ import { openMachinePathBrowserModal } from '@/components/ui/pathBrowser/openMac
 import type { ManagedWorkspacePreparationOutcome } from '@/components/ui/pathBrowser/ManagedWorkspacePreparation';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { t } from '@/text';
 
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces';
@@ -36,7 +37,7 @@ export type AddProjectFromRemoteWorkspaceInput = Readonly<{
  * A folder in an attached workspace (remote workspaces F1, F6): the chooser prepares access, the person picks the
  * folder in the guest, and the Open page saves the Project there. The Projects "+" and Remote Hosts share it.
  */
-export function useAddProjectFromRemoteWorkspace() {
+export function useAddProjectFromRemoteWorkspace(onOpenExistingProject?: (existingRef: WorkspaceRefV1) => void) {
   const activeServer = useActiveServerSnapshot();
   const navigateToOpen = useNavigateToProjectOpen();
   const openProject = useOpenProject();
@@ -53,11 +54,11 @@ export function useAddProjectFromRemoteWorkspace() {
       const picked = await openMachinePathBrowserModal({
         title: t('files.pane.serverFolderTitle'),
         controllerMachineId: input.controllerMachineId,
-        onOpenExistingProject: (existingRef) => {
+        onOpenExistingProject: onOpenExistingProject ?? ((existingRef) => {
           void openProject(existingRef.id, {
             workspaceAddress: workspaceAddressFromRefV2(existingRef),
           });
-        },
+        }),
         prepare: {
           name: input.name,
           serverId,
@@ -95,6 +96,6 @@ export function useAddProjectFromRemoteWorkspace() {
         navigate: navigateToOpen,
       });
     },
-    [activeServer.serverId, navigateToOpen, openProject],
+    [activeServer.serverId, navigateToOpen, onOpenExistingProject, openProject],
   );
 }
