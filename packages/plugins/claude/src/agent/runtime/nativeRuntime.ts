@@ -1369,14 +1369,16 @@ export function createClaudeNativeSessionRuntimeFromOperations(
         || configuration.permissionIntent.updatedAtMs !== appliedConfiguration?.permissionIntent.updatedAtMs;
       const modelChanged = configuration.model.value !== (appliedConfiguration?.model.value ?? null)
         || configuration.model.updatedAtMs !== (appliedConfiguration?.model.updatedAtMs ?? 0);
+      // The terminal refuses a model it can't type. The SDK takes the same model again and says when it applies.
+      const repeatsModel = !unifiedPromptAcceptanceOperations;
       const providerUpdate = {
         ...(modeChanged ? { modeId: configuration.mode.value } : {}),
         ...(configuration.workspaceWrites !== undefined ? { workspaceWrites: configuration.workspaceWrites } : {}),
         ...(!permissionChanged || configuration.permissionIntent.value === null
           ? {}
           : { permissionMode: configuration.permissionIntent.value }),
-        ...(modelChanged || providerModelDescriptorChanged ? { modelId: configuration.model.value } : {}),
-        ...(nextProviderBinding && (providerModelDescriptorChanged || effectiveConfigOption)
+        ...(repeatsModel || modelChanged || providerModelDescriptorChanged ? { modelId: configuration.model.value } : {}),
+        ...(nextProviderBinding && (repeatsModel || providerModelDescriptorChanged || effectiveConfigOption)
           ? { providerBinding: nextProviderBinding }
           : {}),
         ...(effectiveConfigOption ? { configOption: effectiveConfigOption } : {}),
