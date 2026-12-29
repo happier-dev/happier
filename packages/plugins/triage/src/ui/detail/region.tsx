@@ -52,6 +52,7 @@ import { readInternalTaskDetailDataV1 } from '../../internalTasks/detailData.js'
 import { readTriageTaskClaimReleaseV1 } from '../../internalTasks/claimRelease.js';
 import { projectTriageEntrySessionLinkDisplay } from '../../sessions/entrySessionLinks.js';
 import { selectTriageSendRecipientV1 } from '../../sessions/entryStartChoices.js';
+import { useTriageLinkEntryOnly } from './useLinkEntryOnly.js';
 import { TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1 } from '@happier-dev/plugin-sdk/protocol';
 import { TRIAGE_EXACT_READ_CONTENT_WITHHELD_MESSAGE_V1 } from '../../sourceResourceFailure.js';
 import { readTriageComparisonSource } from './readComparison.js';
@@ -684,7 +685,11 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   // Asked once per started Session: a link beyond the first page of Sessions must not be read for again and again.
   React.useEffect(() => { reportSessionLinked.current(); }, [startedSessionId]);
   // A send names the Session it went to (N13), read through the host's one Session state owner.
-  const noticeSessionId = readTriageEntrySessionNoticeSessionV1(controller.phase)?.sessionId;
+  const linkOnly = useTriageLinkEntryOnly({
+    entry: props.target.kind === 'entry' ? { entryRef: props.target.entryRef, sourceInstanceId: props.target.sourceInstanceId } : null,
+    display: props.display, onLinked: props.onSessionLinked,
+  });
+  const noticeSessionId = linkOnly.outcome?.sessionId ?? readTriageEntrySessionNoticeSessionV1(controller.phase)?.sessionId;
   const noticeSessionIds = React.useMemo(() => noticeSessionId === undefined ? [] : [noticeSessionId], [noticeSessionId]);
   const noticeSessionState = useSessionStates(noticeSessionIds, { includeActivity: false }).sessions.get(noticeSessionId ?? '')?.state ?? null;
   const sessionName = noticeSessionState === null
@@ -718,6 +723,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
         onAction={onAction}
         starting={starting || reviewBusy}
         sendControl={{ prepare: prepareSend, onSettled: controller.settleAction }}
+        {...(props.workflowSubject === 'issue' ? { onLinkOnly: linkOnly.link } : {})}
         {...(props.onEditAction === undefined ? {} : { onEditAction: props.onEditAction })}
         {...(props.leading === undefined ? {} : { leading: props.leading })}
         {...(props.compact === true ? { compact: true } : {})}
@@ -813,6 +819,11 @@ function TriageEntryScopedActionRegion(props: Readonly<{
       {/* The Review form is what comes next; an unopened Session is not a problem while it waits. */}
       {controller.review !== null && sessionFailure === undefined ? null : renderEntrySessionNotice(notice, text, sessionFailure, (signIn) => { void host.openConnectedAccounts(signIn); })}
       {renderEntrySessionNotice(retainedNotice, text)}
+      {linkOnly.outcome === null ? null : linkOnly.outcome.status === 'linked' ? <Status tone="muted"
+        label={text('plugins.triage.surface.session.linkedOnly', 'Linked to {session}. Nothing was sent.', { session: sessionName })} />
+        : renderEntrySessionNotice({ tone: 'warning', labelKey: 'plugins.triage.surface.session.linkOnlyFailed',
+          label: 'This could not be linked to {session}. Try again.', labelParams: { session: sessionName },
+          ...(linkOnly.outcome.failure === undefined ? {} : { failure: linkOnly.outcome.failure }) }, text)}
       {controller.phase.kind === 'waitingForApproval' ? <PendingApprovalLine /> : null}
       {sessionFailure === undefined || (notice !== null && (notice.failureCode === undefined || notice.failureDetails !== undefined)) ? null : (
         <PullRequestFailureDetails codes={sessionFailure.codes} requestId={sessionFailure.requestId} />

@@ -1587,6 +1587,41 @@ describe('the entry action controls on the mounted detail header', () => {
         expect(document.body.textContent).not.toContain('Change not confirmed');
     }, 60_000);
 
+    it('only links the issue to a chosen Session: the link is written, nothing is sent and nothing is started', async () => {
+        const sendMessage = vi.fn((_input: unknown) => ({ status: 'accepted', localId: 'native-receipt' }));
+        const base = oneClickHarness({ sendMessage, issue: true });
+        const links: unknown[] = [];
+        let refuse = true;
+        const harness: Harness = { ...base, executeAction: async (request) => {
+            if (testkitTriageActionId(request.action) !== 'sessions/link-entry-v1') return await base.executeAction(request);
+            links.push(request.input);
+            return { v: 1, status: refuse ? 'failed' : 'linked' };
+        } };
+        const shell = await mountShell(harness);
+        await openTheRow(shell);
+
+        // Closing the picker leaves everything as it was.
+        await pressAction(shell, 'Direct fix options');
+        await pressMenuItem(shell, 'Only link it…');
+        expect(sessionPicks).toBe(1);
+        expect(links).toEqual([]);
+
+        pickedSession = { serverId: 'server-a', sessionId: 'session-picked' };
+        await pressAction(shell, 'Direct fix options');
+        await pressMenuItem(shell, 'Only link it…');
+        await expect(shell.getByText('This could not be linked to Checkout fix. Try again.')).resolves.toBeDefined();
+
+        refuse = false;
+        await pressAction(shell, 'Direct fix options');
+        await pressMenuItem(shell, 'Only link it…');
+        await expect(shell.getByText('Linked to Checkout fix. Nothing was sent.')).resolves.toBeDefined();
+        expect(links).toHaveLength(2);
+        expect(links[1]).toMatchObject({ v: 1, sessionId: 'session-picked', entryRef: ENTRY_REF });
+        expect(sendMessage).not.toHaveBeenCalled();
+        expect(base.startRequests).toEqual([]);
+        expect(newSessionSeeds).toEqual([]);
+    }, 60_000);
+
     it.each(['Start now', 'Add instructions…'] as const)('carries the %s press separately from the saved Start defaults', async press => {
         const harness = oneClickHarness();
         // An unsettled Start and an explicit Add instructions both open the ordinary composer.
