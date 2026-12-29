@@ -2390,6 +2390,7 @@ async function fetchAndApplyPendingMessagesV2Owned(
         if (!response.ok) {
             await throwPendingAccessErrorIfNeeded(response);
             storage.getState().applyPendingSnapshot(sessionId, {
+                recipient: params.recipient,
                 messages: storage.getState().sessionPending[sessionId]?.messages ?? [],
                 discarded: keepDiscardedOutsideRefreshScope(),
                 ...(!params.recipient ? { mainSnapshot: null } : {}),
@@ -2402,6 +2403,7 @@ async function fetchAndApplyPendingMessagesV2Owned(
         const parsed = parsePendingRows(json, params.outboxScope.serverId);
         if (!parsed || parsed.rows.some((row) => !isPendingMessageForRecipient(row, params.recipient))) {
             storage.getState().applyPendingSnapshot(sessionId, {
+                recipient: params.recipient,
                 messages: storage.getState().sessionPending[sessionId]?.messages ?? [],
                 discarded: keepDiscardedOutsideRefreshScope(),
                 ...(!params.recipient ? { mainSnapshot: null } : {}),
@@ -2600,6 +2602,7 @@ async function fetchAndApplyPendingMessagesV2Owned(
         applyTranscriptAccountActorMetadata(message, row);
     }
     storage.getState().applyPendingSnapshot(sessionId, {
+        recipient: params.recipient,
         messages: [
             ...(latest?.messages ?? []).filter(isOutsideRefreshScope),
             ...visible.messages.filter((message) => !takenLocalIds.includes(message.localId ?? message.id)),

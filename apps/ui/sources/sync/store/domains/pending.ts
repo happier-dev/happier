@@ -24,6 +24,7 @@ type PendingSnapshot = Readonly<{
     messages: PendingMessage[];
     discarded: DiscardedPendingMessage[];
     mainSnapshot?: SessionPending['mainSnapshot'] | null;
+    recipient?: PendingMessage['recipient'];
 }>;
 
 export type PendingDomain = {
@@ -321,13 +322,14 @@ function replacePendingBucket<S extends PendingDomain & PendingDomainDependencie
     const nextMessages = reconcilePendingMessages(previousMessages, filteredMessages);
     const nextDiscarded = reconcilePendingMessages(previousDiscarded, snapshot.discarded);
     const mainSnapshot = snapshot.mainSnapshot === undefined ? existing?.mainSnapshot : snapshot.mainSnapshot ?? undefined;
+    const readState = snapshot.recipient || !snapshot.isLoaded ? existing?.readState : undefined;
     if (
         existing
         && nextMessages === previousMessages
         && nextDiscarded === previousDiscarded
         && existing.isLoaded === snapshot.isLoaded
         && sameStrictJsonValue(existing.mainSnapshot, mainSnapshot)
-        && (existing.readState === undefined || !snapshot.isLoaded)
+        && existing.readState === readState
     ) {
         return state;
     }
@@ -338,7 +340,7 @@ function replacePendingBucket<S extends PendingDomain & PendingDomainDependencie
             discarded: nextDiscarded,
             isLoaded: snapshot.isLoaded,
             ...(mainSnapshot ? { mainSnapshot } : {}),
-            ...(!snapshot.isLoaded && existing?.readState ? { readState: existing.readState } : {}),
+            ...(readState ? { readState } : {}),
         }),
     };
 }
@@ -388,7 +390,7 @@ export function createPendingDomain<S extends PendingDomain & PendingDomainDepen
         }),
         applyPendingSnapshot: (sessionId, snapshot) => set((state) => replacePendingBucket(state, sessionId, {
             ...snapshot,
-            isLoaded: true,
+            isLoaded: snapshot.recipient ? state.sessionPending[sessionId]?.isLoaded ?? false : true,
         })),
         applyPendingMessages: (sessionId, messages) => set((state) => replacePendingBucket(state, sessionId, {
             messages,
