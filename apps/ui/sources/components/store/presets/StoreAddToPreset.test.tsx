@@ -339,6 +339,20 @@ it('reads one of two preset pages on open and keeps both pages after Load more',
     await act(async () => menu().props.onOpenChange(true));
     expect(requests()).toHaveLength(2);
     expect(items()).toContainEqual(expect.objectContaining({ id: 'preset-50' }));
+
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const { MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1 } =
+        await import('@happier-dev/protocol/machines/managed/managedMachinePresetV1');
+    const { flushHookEffects } = await import('@/dev/testkit');
+    await act(async () => menu().props.onOpenChange(false));
+    presets[0] = createPlainManagedMachinePresetFixture({ id: 'preset-0', homeId, owner: { kind: 'account', accountId },
+        name: 'Updated preset', revision: 2, setup: { scripts: [{ body: 'echo ready' }] } });
+    await act(async () => publishHomeAccountChange(serverId, [MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1],
+        { source: 'socket', changeKinds: ['account'] }));
+    await flushHookEffects();
+    expect(requests()).toHaveLength(2);
+    await act(async () => menu().props.onOpenChange(true));
+    await waitForHomeGovernance(() => expect(items()).toContainEqual(expect.objectContaining({ id: 'preset-0', title: 'Updated preset' })));
 });
 
 it('says why its presets could not be read, with Retry, instead of an empty menu', async () => {
