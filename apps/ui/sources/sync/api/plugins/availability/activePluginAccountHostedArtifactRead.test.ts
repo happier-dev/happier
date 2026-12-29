@@ -377,7 +377,7 @@ describe('active Account-hosted plugin Artifact reader', () => {
                 request: async () => Response.json(response),
                 ...(e2ee ? {
                     readAccountIdentity: e2ee.readAccountIdentity,
-                    decryptDataEncryptionKey: (value: string, dataKeyPurpose: NonNullable<Parameters<Encryption['decryptEncryptionKey']>[1]['dataKeyPurpose']>) =>
+                    decryptDataEncryptionKey: (value: string, dataKeyPurpose: 'plugin-archive' | 'artifact') =>
                         e2ee.encryption.decryptEncryptionKey(value, { dataKeyPurpose }),
                 } : {}),
             });

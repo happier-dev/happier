@@ -49,7 +49,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import type { DiscussionPostResultV1 } from '@happier-dev/protocol/discussions/actions';
 import { DISCUSSIONS_CACHE_NAMESPACE } from '@/sync/domains/discussions/discussionChangeWatch';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import type { Encryption } from '@/sync/encryption/encryption';
+import type { Encryption, EncryptionScopeInput } from '@/sync/encryption/encryption';
 import type { CryptoWorkerWorkClass } from '@/sync/encryption/nativeCryptoWorker/types';
 import { openItemShareRecord } from '@/sync/ops/teams/shareRecordTransport';
 import { createResourceDataKey, openResourceDataKey, type ResourceDataKey } from '@/sync/encryption/resourceDataKey';
@@ -271,7 +271,7 @@ async function readMutationKey(options: AdapterOptions, discussionId: string, si
 }
 
 async function openDiscussionArtifactDataKey(encryption: DiscussionAccountEncryption, envelope: string,
-    openingScope: NonNullable<Parameters<Encryption['decryptEncryptionKey']>[1]>, artifactId: string | null, kindHint?: string | null) {
+    openingScope: EncryptionScopeInput, artifactId: string | null, kindHint?: string | null) {
     for (const dataKeyPurpose of artifactDataKeyOpeningPurposesV1(kindHint)) {
         const dataKey = dataKeyPurpose === 'library-item'
             ? artifactId && await encryption.decryptEncryptionKey(envelope, { ...openingScope, dataKeyPurpose, artifactId })

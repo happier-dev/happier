@@ -3,7 +3,7 @@ import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryp
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { normalizeSessionAccessProjection } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 
-import type { Encryption, EncryptionGenerationScope, EncryptionScopeInput } from './encryption';
+import type { EncryptionGenerationScope, EncryptionScopeInput, ResourceKeyOpeningScopeInput } from './encryption';
 import { isDataKeyOpeningCancelled } from './dataKeyOpenings';
 
 /**
@@ -44,7 +44,7 @@ type SessionDataKeyRow = Readonly<{
 }>;
 
 export type SessionDataKeyHydrationEncryption = Readonly<{
-    decryptEncryptionKeys: Encryption['decryptEncryptionKeys'];
+    decryptEncryptionKeys: (envelopes: readonly string[], scope: ResourceKeyOpeningScopeInput) => Promise<Array<Uint8Array | null>>;
     getCurrentEncryptionGenerationScope?: (scope?: EncryptionScopeInput) => EncryptionGenerationScope;
     isCurrentEncryptionGenerationScope?: (scope: EncryptionGenerationScope) => boolean;
 }>;

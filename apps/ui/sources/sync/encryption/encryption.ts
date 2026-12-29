@@ -120,6 +120,8 @@ export type DataKeyOpeningScopeInput = DataKeyOpeningScope & (
     | (NonLibraryKeyOpening & Readonly<{ artifactId?: never }>)
     | Readonly<{ dataKeyPurpose: 'library-item'; artifactId: string }>
 );
+/** Opens keys that belong to no library item, one or many alike. */
+export type ResourceKeyOpeningScopeInput = DataKeyOpeningScope & NonLibraryKeyOpening;
 type DataKeyBatchOpeningScopeInput = DataKeyOpeningScope & (
     | (NonLibraryKeyOpening & Readonly<{ artifactIds?: never }>)
     | Readonly<{ dataKeyPurpose: 'library-item'; artifactIds: readonly string[] }>

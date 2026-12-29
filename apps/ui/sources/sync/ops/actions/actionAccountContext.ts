@@ -948,7 +948,8 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                     const artifact = byId.get(result.artifactId);
                     if (!artifact?.isDecrypted) relink.throwIfRefused(result.artifactId);
                     if (!artifact) throw artifactContentUnavailable();
-                    const authoredBy = artifact.rawHeader && readArtifactKeyAuthorship(artifact.id, result.artifact.dataEncryptionKey, artifact.rawHeader);
+                    const authoredBy = artifact.rawHeader && !('availability' in result.artifact)
+                        ? readArtifactKeyAuthorship(artifact.id, result.artifact.dataEncryptionKey, artifact.rawHeader) : undefined;
                     return authoredBy ? { ...artifact, authoredBy } : artifact;
                 }));
             });

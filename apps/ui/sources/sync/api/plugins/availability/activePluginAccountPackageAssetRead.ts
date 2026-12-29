@@ -1,5 +1,4 @@
 import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
-import type { ArtifactDataKeyPurposeV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { fetchAccountEncryptionIdentity } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -107,7 +106,7 @@ function defaultDependencies(): ActivePluginAccountPackageAssetReaderDependencie
                 release: authority.release,
                 ...(authority.context.credentials ? { credentials: authority.context.credentials } : {}),
                 ...(encryption ? {
-                    decryptDataEncryptionKey: (value: string, dataKeyPurpose: ArtifactDataKeyPurposeV1) =>
+                    decryptDataEncryptionKey: (value: string, dataKeyPurpose: Parameters<AccountArtifactEnvelopeKeyOpener>[1]) =>
                         encryption.decryptEncryptionKey(value, { ...scope, signal, dataKeyPurpose, workClass: 'interactive' }),
                 } : {}),
             });

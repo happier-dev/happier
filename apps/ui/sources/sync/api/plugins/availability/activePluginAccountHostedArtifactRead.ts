@@ -4,7 +4,7 @@ import { SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
-import { PLUGIN_UI_ARTIFACT_ARCHIVE_KIND_V1, resolveArtifactDataKeyPurposeV1, type ArtifactDataKeyPurposeV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { PLUGIN_UI_ARTIFACT_ARCHIVE_KIND_V1, resolveArtifactDataKeyPurposeV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { decodeBase64 } from '@/encryption/base64';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { requireOwnAccountSealRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -367,7 +367,7 @@ function defaultDependencies(): ActivePluginAccountHostedArtifactReaderDependenc
                     : {}),
                 ...(authority.context.encryption
                     ? {
-                        decryptDataEncryptionKey: (value: string, dataKeyPurpose: ArtifactDataKeyPurposeV1) =>
+                        decryptDataEncryptionKey: (value: string, dataKeyPurpose: Parameters<AccountArtifactEnvelopeKeyOpener>[1]) =>
                             authority.context.encryption!.decryptEncryptionKey(value, { ...scope, workClass: 'interactive', dataKeyPurpose }),
                     }
                     : {}),
