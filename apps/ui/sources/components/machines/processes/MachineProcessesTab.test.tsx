@@ -1399,18 +1399,22 @@ describe('MachineProcessesTab', () => {
     } finally { await screen.unmount(); }
   });
 
-  it('opens filtered to Left behind from a link (filter=leftBehind), and Show all returns the whole list', async () => {
+  it('keeps the linked Left behind filter when sorting, until Show all is pressed', async () => {
     const { parseMachineProcessesParams } = await import('./MachineProcessesTab');
     expect(parseMachineProcessesParams({ filter: 'leftBehind', sort: 'cpu' })).toEqual({ id: 'processes', sort: 'cpu', filter: 'leftBehind' });
     expect(parseMachineProcessesParams({ filter: 'other' })).toEqual({ id: 'processes' });
-    const { screen, setParams } = await mount({ params: { id: 'processes', filter: 'leftBehind' } });
+    const { screen, setParams } = await mount({ params: { id: 'processes', filter: 'leftBehind' }, followParams: true });
     const leftRows = screen.root.findAll((node) => typeof node.type === 'string' && String(node.props.testID ?? '').startsWith('machine-processes-row-l:'));
     expect(leftRows.length).toBeGreaterThan(0);
+    expect(screen.findByTestId('machine-processes-row-o:service:website')).toBeNull();
+    await act(async () => { screen.pressByTestId('machine-processes-table:sort:cpu'); });
+    expect(setParams).toHaveBeenLastCalledWith({ id: 'processes', filter: 'leftBehind', sort: 'cpu' });
     expect(screen.findByTestId('machine-processes-row-o:service:website')).toBeNull();
     await act(async () => {
       screen.pressByTestId('machine-processes-show-everything');
     });
-    expect(setParams).toHaveBeenCalledWith({ id: 'processes' });
+    expect(setParams).toHaveBeenLastCalledWith({ id: 'processes', sort: 'cpu' });
+    expect(screen.findByTestId('machine-processes-row-o:service:website')).not.toBeNull();
   });
 
   it('honors the shared Stop waiver for guest and own work without a caller confirmation', async () => {

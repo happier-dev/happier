@@ -661,9 +661,9 @@ function MachineProcessesTree(
   const onSortChange = React.useCallback(
     (key: string) => {
       if (key === 'cpu' || key === 'memory')
-        setParams({ id: 'processes', sort: key });
+        setParams({ ...props.params, sort: key });
     },
-    [setParams],
+    [props.params, setParams],
   );
   const sortProp = React.useMemo(
     () => ({
