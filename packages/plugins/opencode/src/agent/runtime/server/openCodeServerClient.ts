@@ -203,6 +203,11 @@ export type OpenCodeServerClient = Readonly<{
   sessionChildInventory(input: Readonly<{ parentSessionId: string; childSessionId?: string }>): Promise<
     readonly Readonly<{ info: unknown; status: OpenCodeNativeChildStatus | null }>[] | null
   >;
+  v2BackgroundShells?: Readonly<{
+    isMissing(shellId: string): Promise<boolean>;
+    readInbox(sessionId: string): Promise<readonly unknown[]>;
+    queueRestartNotice(sessionId: string, noticeId: string): Promise<void>;
+  }>;
   sessionMessages(input: Readonly<{ directory?: string | null; sessionId: string; signal?: AbortSignal }>): Promise<readonly unknown[]>;
   sessionMessage(input: Readonly<{ directory?: string | null; sessionId: string; messageId: string; signal?: AbortSignal }>): Promise<unknown>;
   sessionTodo(input: Readonly<{ directory?: string | null; sessionId: string }>): Promise<readonly unknown[]>;
@@ -271,6 +276,7 @@ export class OpenCodeServerHttpError extends Error {
   readonly responseBodyPreview: string | null;
   readonly missingMessage?: Readonly<{ sessionId: string; messageId: string }>;
   readonly missingSessionId?: string;
+  readonly missingShellId?: string;
 
   constructor(params: Readonly<{
     message: string;
@@ -280,6 +286,7 @@ export class OpenCodeServerHttpError extends Error {
     responseBodyPreview?: string | null;
     missingMessage?: OpenCodeServerHttpError['missingMessage'];
     missingSessionId?: string;
+    missingShellId?: string;
   }>) {
     const authFailure = params.status === 401 || params.status === 403;
     const statusLine = authFailure ? `${params.message}. ${OPEN_CODE_SERVER_PASSWORD_REFUSAL}` : params.message;
@@ -291,6 +298,7 @@ export class OpenCodeServerHttpError extends Error {
     this.responseBodyPreview = params.responseBodyPreview ?? null;
     this.missingMessage = params.missingMessage;
     this.missingSessionId = params.missingSessionId;
+    this.missingShellId = params.missingShellId;
     this.code = authFailure ? 'opencode_server_auth_failed' : 'opencode_server_request_failed';
     if (authFailure) {
       this.failureCause = {
@@ -364,6 +372,7 @@ async function readOpenCodeServerHttpError(response: OpenCodeRuntimeFetchRespons
   const body = normalizeString(await response.text().catch(() => ''));
   let missingMessage: OpenCodeServerHttpError['missingMessage'];
   let missingSessionId: string | null = null;
+  let missingShellId: string | null = null;
   if (response.status === 404 && body) {
     try {
       const error = asRecord(JSON.parse(body) as unknown);
@@ -377,6 +386,7 @@ async function readOpenCodeServerHttpError(response: OpenCodeRuntimeFetchRespons
       if (error?._tag === 'SessionNotFoundError' && sessionId) {
         missingSessionId = sessionId;
       }
+      if (error?._tag === 'ShellNotFoundError') missingShellId = readNonBlankOpaqueIdentifier(error.id);
       if (error?._tag === 'MessageNotFoundError' && sessionId && messageId) {
         missingMessage = { sessionId, messageId };
       }
@@ -391,6 +401,7 @@ async function readOpenCodeServerHttpError(response: OpenCodeRuntimeFetchRespons
     responseBodyPreview: bodyPreview,
     ...(missingMessage ? { missingMessage } : {}),
     ...(missingSessionId ? { missingSessionId } : {}),
+    ...(missingShellId ? { missingShellId } : {}),
     message: status,
   });
 }
@@ -1494,6 +1505,37 @@ export function createOpenCodeServerClient(input: Readonly<{
       );
       return isV2 ? normalizeOpenCodeV2Messages([readOpenCodeV2Data(response)], input.sessionId)[0] : response;
     },
+    ...(isV2 ? { v2BackgroundShells: {
+      async isMissing(shellId: string) {
+        try {
+          await readTimedJson(`/api/shell/${encodeURIComponent(shellId)}`, locationQuery(), lifecycleSignal);
+          return false;
+        } catch (error) {
+          if (error instanceof OpenCodeServerHttpError && error.missingShellId === shellId) return true;
+          throw error;
+        }
+      },
+      async readInbox(sessionId: string) {
+        const response = await readTimedJson(`${v2SessionPath(sessionId)}/inbox`, undefined, lifecycleSignal);
+        const items = readOpenCodeV2Data(response);
+        if (!Array.isArray(items)) throw new Error('OpenCode session inbox is invalid');
+        return items;
+      },
+      async queueRestartNotice(sessionId: string, noticeId: string) {
+        await requestJson({
+          fetch: params.fetch,
+          method: 'POST',
+          path: `${v2SessionPath(sessionId)}/synthetic`,
+          body: {
+            id: noticeId,
+            text: 'The background command you started earlier ended when OpenCode was restarted. Its result will not arrive.',
+            resume: false,
+          },
+          timeoutMs: httpTimeoutMs,
+          signal: lifecycleSignal,
+        });
+      },
+    } } : {}),
     async sessionMessages(input) {
       if (isV2) {
         // The V2 timeline is paged and ordered. `order` seeds the first page and

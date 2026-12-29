@@ -560,6 +560,12 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
       listeners.add(listener);
       publishProviderIdentity();
       if (availableCommands) publish({ kind: 'available-commands', commands: availableCommands });
+      for (const toolCallId of params.operations.readRecoveredBackgroundShellCalls?.() ?? []) {
+        listener({
+          kind: 'tool-result', sessionId: params.request.sessionId, sequence: ++sequence, emittedAtMs: Date.now(),
+          toolCallId, isError: true, output: { errorCode: 'opencode_background_shell_restarted' },
+        });
+      }
       return {
         dispose: () => {
           listeners.delete(listener);

@@ -12526,6 +12526,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
     showLessContent: "Показать меньше",
     partShown: ({ shown, total }: { shown: string; total: string }) => `Первые символы: ${shown} из ${total}`,
     showNextPart: "Показать ещё",
+    backgroundCommandRestarted: "Эта команда завершилась при перезапуске OpenCode.",
     outcome: {
       nativeHelperStopUnconfirmed: "Здесь остановлено. Субагент, возможно, ещё работает.",
       completed: "Выполнено",

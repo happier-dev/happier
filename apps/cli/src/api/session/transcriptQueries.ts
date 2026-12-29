@@ -13,11 +13,10 @@ import { SessionMessageContentSchema, type PermissionMode, type SessionMessageCo
 import { extractSemanticTranscriptItemFromDecryptedPayload } from '@/session/services/transcript/extractSemanticTranscriptItem';
 import { openSessionMessageContent, SessionMessageContentError } from '@/session/transport/encryption/sessionEncryptionContext';
 import { fetchEncryptedTranscriptMessagesPage, MAX_TRANSCRIPT_MESSAGES_PAGE_SIZE } from '@/session/replay/fetchEncryptedTranscriptMessages';
-import { loadCommittedTranscriptLocalIdBaseline, type CommittedTranscriptLocalIdBaseline, type ObserveCommittedTranscriptMeta } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
+import { loadCommittedTranscriptLocalIdBaseline, readCommittedToolLaunch, type CommittedTranscriptLocalIdBaseline, type ObserveCommittedTranscriptMeta } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
 import { HOLDER_REPLAY_METADATA_KEY } from './streamedTranscriptWriter/holderReplayCoverage';
 import { createReplayedAcpToolIdentity } from '@happier-dev/agent-session-host/acpToolIdentity';
 import { readStreamedTranscriptCheckpoint, readStreamedTranscriptSourceMessageId } from '@happier-dev/agent-session-host/streamedTranscriptSourceMessageId';
-import { isAsyncSubAgentLaunchToolResult } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 import {
   createSessionTranscriptStoredContentUnavailableError,
   resolveSessionTranscriptStoredContentUnavailableError,
@@ -94,13 +93,6 @@ export async function fetchEarliestCommittedUserMessageLocalId(
   return (await fetchEarliestCommittedUserMessage(params))?.localId ?? null;
 }
 
-function readLaunchCreatedAtMs(payload: object, sourceCreatedAt: number | undefined): number | null {
-  const content: unknown = Reflect.get(payload, 'content');
-  const data: unknown = content && typeof content === 'object' ? Reflect.get(content, 'data') : null;
-  return sourceCreatedAt !== undefined && data && typeof data === 'object' && Reflect.get(data, 'type') === 'tool-result'
-    && isAsyncSubAgentLaunchToolResult(Reflect.get(data, 'output')) ? sourceCreatedAt : null;
-}
-
 function readReplayedToolLocalId(payload: object, sessionId: string, rowSidechainId: string | null | undefined): string | null {
   const content: unknown = Reflect.get(payload, 'content');
   const data: unknown = content && typeof content === 'object' ? Reflect.get(content, 'data') : null;
@@ -150,12 +142,15 @@ export async function fetchCommittedTranscriptLocalIdBaseline(
           throw createSessionTranscriptStoredContentUnavailableError();
         }
         const replayLocalId = readReplayedToolLocalId(payload, params.sessionId, row.sidechainId);
-        const launchCreatedAtMs = readLaunchCreatedAtMs(payload, row.sourceCreatedAt);
+        const content: unknown = Reflect.get(payload, 'content');
+        const launch = readCommittedToolLaunch(
+          content && typeof content === 'object' ? Reflect.get(content, 'data') : null, row.sourceCreatedAt,
+        );
         const openStream = params.observeCommittedMeta ? readOpenHolderReplayStream(payload, row) : undefined;
         return { localId: row.localId, seq: row.seq, meta: Reflect.get(payload, 'meta'),
           ...(openStream ? { openStream } : {}),
           ...(replayLocalId ? { replayLocalId } : {}),
-          ...(launchCreatedAtMs === null ? {} : { launchCreatedAtMs }) };
+          ...(launch === undefined ? {} : { launch }) };
       }) };
     },
   });

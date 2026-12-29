@@ -39,7 +39,7 @@ const v2History = ({ info, parts }: Message) => {
   const entry = { id, time, type: role };
   if (role === 'model-switched') return { ...entry, model };
   if (role === 'idle') return { ...entry, outcome };
-  if (role === 'user') return { ...entry, text: parts.map(part => part.text).join('') };
+  if (role === 'user' || role === 'synthetic') return { ...entry, text: parts.map(part => part.text).join(''), metadata: info.metadata };
   return {
     ...entry, agent: 'build', model: v2Model(info), finish, rawFinish: finish, tokens: tokens ?? EMPTY_TOKENS, cost: 0,
     ...(error ? { error } : {}),
@@ -63,6 +63,9 @@ const apiError = (message: string, statusCode: number) => ({ name: 'APIError', d
 
 export type OpenCodeVendor = SimulatedVendor & {
   readonly inventoryRequests: readonly string[];
+  readonly syntheticPosts: readonly (Readonly<{ id: string; text: string; resume: boolean }>)[];
+  readonly modelNotices: readonly string[];
+  launchBackgroundShell(command: string): string;
   /** Hold back what the event stream still reports about a stopped turn; it is a connection of its own. */
   holdStopEvents(untilNextAssistant: Promise<void>): void;
   holdV2CancellationReportRequests(): ReadonlySet<string>;
@@ -119,6 +122,10 @@ export const withOpenCodeEngine = (
   const prompts: VendorPrompt[] = [];
   const inventoryRequests: string[] = [];
   const steers: string[] = [];
+  const syntheticPosts: { id: string; text: string; resume: boolean }[] = [];
+  const modelNotices: string[] = [];
+  const notices = new Map<string, Readonly<{ id: string; sessionID: string; type: 'synthetic'; payload: Row; time: Row; delivery: string }>>();
+  const backgroundShells = new Map<string, Readonly<{ server: Server; sessionID: string }>>();
   const conversations = new Map<string, Message[]>();
   const managedExits = new WeakMap<Server, (order: OpenCodeExitOrder) => Promise<void>>();
   const childModelRequests = new Map<string, { parentId: string; abort: AbortController; interruptible: boolean; receivedInterrupt: boolean; settlement?: Promise<void> }>();
@@ -277,6 +284,12 @@ export const withOpenCodeEngine = (
       if (!answerLost) {
         const begin = () => {
           if (v2) {
+            for (const [id, item] of notices) {
+              if (item.sessionID !== sessionID) continue;
+              notices.delete(id);
+              modelNotices.push(String(item.payload.text));
+              store(server, sessionID, { role: 'synthetic', metadata: item.payload.metadata }, [{ type: 'text', text: item.payload.text }], id);
+            }
             server.emit('session.execution.started', { sessionID });
             server.emit('session.inbox.delivered', { sessionID, inboxID: user.info.id });
           }
@@ -419,6 +432,12 @@ export const withOpenCodeEngine = (
         if (path === '/api/info' && startup?.shape !== 'preview') {
           return answer({ version, pid: process.pid, urls: [baseUrl], paths: { config: cwd } });
         }
+        if (path.startsWith('/api/shell/')) {
+          const shellID = path.split('/').at(-1)!;
+          const shell = backgroundShells.get(shellID);
+          return shell?.server === server ? answer({ location, data: { id: shellID, status: 'running' } })
+            : answer({ _tag: 'ShellNotFoundError', id: shellID, message: `Shell command not found: ${shellID}` }, 404);
+        }
         if (path === '/api/session/active') return answer({ data: Object.fromEntries([
           ...(turn ? [turn.sessionID] : []),
           ...[...childModelRequests].filter(([, child]) => !child.abort.signal.aborted).map(([id]) => id),
@@ -489,6 +508,19 @@ export const withOpenCodeEngine = (
           return prompt(server, sessionID, { id, parts: [{ type: 'text', text }],
             model: model ? { modelID: model.id, providerID: model.providerID } : V2_DEFAULT_MODEL,
             variant: model?.variant });
+        }
+        if (operation === 'inbox' && method === 'GET') {
+          return answer({ data: Array.from(notices.values()).filter(item => item.sessionID === sessionID) });
+        }
+        if (operation === 'synthetic' && method === 'POST') {
+          const { id, text, resume, description, metadata } = read<{ id: string; text: string; resume: boolean; description?: string; metadata?: Row }>();
+          syntheticPosts.push({ id, text, resume });
+          if (resume !== false) throw new Error('A restart notification must wait for the next turn');
+          const found = notices.get(id);
+          if (found) return answer({ data: found });
+          const item = { id, sessionID, type: 'synthetic' as const, payload: { text, description, metadata }, time: { created: Date.now() }, delivery: 'steer' };
+          notices.set(id, item);
+          return answer({ data: item });
         }
         if (operation === 'message' && method === 'GET') {
           if (!requestID) return answer({ data: messages.map(v2History) });
@@ -574,7 +606,7 @@ export const withOpenCodeEngine = (
       if (path === '/global/config') return answer({});
       return answer([]);
     };
-    const handle = managedServiceHandle({ baseUrl, state: () => alive ? 'healthy' : explicitlyStopped ? 'stopped' : 'failed', onDispose: () => server.stop(), request });
+    const handle = managedServiceHandle({ baseUrl, startedAtMs: Date.now(), state: () => alive ? 'healthy' : explicitlyStopped ? 'stopped' : 'failed', onDispose: () => server.stop(), request });
     return { ...handle, server, async stop() { explicitlyStopped = true; server.stop(); return { status: 'stopped' }; } };
   };
 
@@ -702,11 +734,27 @@ export const withOpenCodeEngine = (
       ...(serverMode?.startsWith('attached') ? { opencodeServerBaseUrl: baseUrl } : {}),
     },
     model: `${MODEL.providerID}/${MODEL.modelID}`, effort: 'high', effortOption: 'reasoning_effort', vendor: {
-      prompts, steers, inventoryRequests, get stops() { return stops; }, get running() { return running; },
+      prompts, steers, inventoryRequests, syntheticPosts, modelNotices, get stops() { return stops; }, get running() { return running; },
       async exitDuringAnswer(order) {
         const exit = managedExits.get(readTurn().server);
         if (!exit) throw new Error('Expected a supervised OpenCode server');
         await exit(order);
+      },
+      launchBackgroundShell(command) {
+        const running = readTurn();
+        const { sessionID, server } = running;
+        const callID = nextId('call');
+        const shellID = nextId('sh');
+        const call = { sessionID, assistantMessageID: running.assistant.info.id, id: callID };
+        const input = { command, background: true };
+        const output = `Command moved to the background (shell ID: ${shellID}).`;
+        const metadata = { status: 'running', shellID };
+        backgroundShells.set(shellID, { server, sessionID });
+        putPart(running, { type: 'tool', callID, tool: 'shell', state: { status: 'completed', input, output, metadata } });
+        server.emit('session.tool.input.started', { ...call, name: 'shell' });
+        server.emit('session.tool.called', { ...call, input, executed: false });
+        server.emit('session.tool.success', { ...call, content: [{ type: 'text', text: output }], metadata, executed: false });
+        return callID;
       },
       freeze() {
         const { server } = readTurn();

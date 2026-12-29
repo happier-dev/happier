@@ -1,6 +1,8 @@
+import { createReplayedAcpToolIdentity } from '@happier-dev/agent-session-host/acpToolIdentity';
 import {
   getSessionCommittedTranscriptLocalIds,
   loadCommittedTranscriptLocalIdBaseline,
+  readCommittedToolLaunch,
 } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
 import { ExternalActionExecutionAuthorizationV1Schema, accountSettingsParse, ingestPluginManifestV2, sealSavedSecretResourceStoredContentV1, type ExecutionRunListRequest, type ExecutionRunSendRequest, type SessionTurnMutationV1 } from '@happier-dev/protocol';
 import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
@@ -503,9 +505,19 @@ export async function openSession(
         signal: opts?.signal,
         localIds: getSessionCommittedTranscriptLocalIds(session),
         fetchPage: async () => ({
-          messages: [...closedTranscript, ...written].flatMap(row => {
+          messages: [...new Map([...closedTranscript, ...written].map(row => [readEngineRowLocalId(row), row])).values()].flatMap(row => {
             const localId = readEngineRowLocalId(row);
-            return localId ? [{ localId }] : [];
+            if (!localId) return [];
+            const body = Array.isArray(row) ? row[1] : undefined;
+            const launch = Array.isArray(row) ? readCommittedToolLaunch(body, row[2]?.createdAt) : undefined;
+            // Home also provides the replay identity of a stored native tool row.
+            if ((body?.type === 'tool-call' || body?.type === 'tool-result') && typeof body.callId === 'string' && body.callId.trim()) {
+              const ids = createReplayedAcpToolIdentity({
+                sessionId: session.sessionId, toolCallId: body.callId, sidechainId: body.sidechainId || null,
+              });
+              return [{ localId, replayLocalId: body.type === 'tool-call' ? ids.callLocalId : ids.resultLocalId, ...(launch ? { launch } : {}) }];
+            }
+            return [{ localId }];
           }),
           hasMore: false,
           nextBeforeSeq: null,
@@ -587,7 +599,6 @@ export async function openSession(
     value: opened.runtimeDescriptorV1, reason: 'reconciliation', metadataReason: 'runtime-identity-publication' });
   const identity = subscribeSessionRuntimePublicationToMetadata({ session: session as never, sessionState: state.engine, runtime: operations,
     providerSessionMetadataKey: plan.config.providerSessionMetadataKey });
-  const stopIdentityEvents = operations.subscribeRuntimeEvents(identity.observeRuntimeEvent);
   const refused = new Map<string, string>();
   // Home's boundary: this Session keeps no waiting messages of its own, so an accepted one has only its effects to settle.
   const accepted = createSessionProviderInputOutcomeBinding({ getTarget: () => homeSession?.client ?? ({ sessionId: session.sessionId,
@@ -656,7 +667,8 @@ export async function openSession(
     readConnectedServiceReplacement: homeSession?.readConnectedServiceReplacement,
     resolveFreshSessionSystemPrompt, runtimeDirectory: engine.cwd, initialResumeId: resume ?? '',
     setAbortRequestedCallback: callback => { stopTurn = callback; },
-    config: { ...base.config, formatPromptErrorMessage: error => error instanceof Error ? error.message : String(error) },
+    config: { ...base.config, publishHostRuntimeEvent: identity.observeRuntimeEvent,
+      formatPromptErrorMessage: error => error instanceof Error ? error.message : String(error) },
     deps: { ...base.deps, registerKillSessionHandlerFn: registerKillSessionHandler, cleanupBackendRunResourcesFn: cleanupBackendRunResources, registerRunnerTerminationHandlersFn: options =>
       termination = registerRunnerTerminationHandlers({ ...options, processLifecycleOwnership: 'caller', sessionExitReport: null, exit: () => undefined }) },
   });
@@ -695,7 +707,6 @@ export async function openSession(
     await vi.waitFor(() => { if (!termination) throw new Error('The Session has not started'); });
     termination!.requestTermination(event);
     await running.catch(() => undefined);
-    stopIdentityEvents();
     identity();
     modes?.dispose();
     models?.dispose();

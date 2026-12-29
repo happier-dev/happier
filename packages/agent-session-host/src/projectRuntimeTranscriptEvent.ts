@@ -31,7 +31,7 @@ import type { ACPMessageData, ACPProvider } from './sessionMessageTypes.js';
 import type { StreamedTranscriptFlushSummary, StreamedTranscriptWriter } from './streamedTranscriptWriter/index.js';
 import { hasVisibleTranscriptText } from './streamedTranscriptWriter/buildStreamedTranscriptSegmentSnapshot.js';
 import { carryHolderReplayRange, getHolderReplayCommit, type HolderReplayCommit } from './sessionHolderReplayPosition.js';
-import { getCommittedLaunchCreationTimes, getSessionCommittedTranscriptLocalIds } from './committedTranscriptLocalIdBaseline.js';
+import { getCommittedLaunchCreationTimes, getSessionCommittedTranscriptLocalIds, UNANSWERED_TOOL_RESULT_ERROR } from './committedTranscriptLocalIdBaseline.js';
 import type { CommittedTranscriptAdmission } from './transcriptPort.js';
 import {
   carriesLiveToolOutput,
@@ -315,7 +315,7 @@ export async function commitRuntimeTurnFailureMarker(params: Readonly<{
 
 /** What a call's row says when its turn ended without a result. The external effect stays open. */
 export function buildUnansweredToolResultOutput(status: 'cancelled' | 'failed') {
-  return { status, error: 'The turn ended before a tool result was received. The operation may have taken effect.' };
+  return { status, error: UNANSWERED_TOOL_RESULT_ERROR };
 }
 
 /** Calls retain correction custody until their native result arrives: a revised row keeps its first creation time. */
@@ -358,32 +358,51 @@ export function createRuntimeTranscriptProjector(): (
           // Later native results keep the same projection identity; the existing
           // transcript transport owns revision arbitration.
           const createdAtMs = call.provisionalResult?.createdAtMs ?? event.emittedAtMs;
-          const settlement = await projectRuntimeTranscriptEventNow({ ...params, toolRowCreatedAtMs: createdAtMs, event: {
-            kind: 'tool-result', sessionId: call.sessionId, turnId: call.turnId,
+          const settlementEvent = {
+            kind: 'tool-result' as const, sessionId: call.sessionId, turnId: call.turnId,
             ...(call.sidechainId ? { sidechainId: call.sidechainId } : {}),
             toolCallId: call.toolCallId, sequence: event.sequence, emittedAtMs: event.emittedAtMs,
             isError: !helperStopUnconfirmed,
             output: helperStopUnconfirmed
               ? { status: 'unknown', code: NATIVE_HELPER_STOP_UNCONFIRMED_CODE }
               : buildUnansweredToolResultOutput(event.kind === 'turn-cancelled' ? 'cancelled' : 'failed'),
-          } });
-          if (settlement.projected) call.provisionalResult = { createdAtMs, kind: 'settlement' };
+          };
+          const settlement = await projectRuntimeTranscriptEventNow({ ...params, toolRowCreatedAtMs: createdAtMs, event: settlementEvent });
+          if (settlement.projected) {
+            call.provisionalResult = { createdAtMs, kind: 'settlement' };
+            const id = buildRuntimeToolLocalId(settlementEvent, 'tool-result', params.session);
+            getCommittedLaunchCreationTimes(getSessionCommittedTranscriptLocalIds(params.session)).set(id, {
+              createdAt: createdAtMs, toolCallId: call.toolCallId,
+              ...(call.sidechainId ? { sidechainId: call.sidechainId } : {}),
+            });
+          }
         }
       }
       const pendingCall = event.kind === 'tool-call' || event.kind === 'tool-result'
         ? pendingCalls.get(buildRuntimeToolLocalId(event, 'tool-call'))
         : undefined;
       let toolRowCreatedAtMs = event.kind === 'tool-call' ? pendingCall?.createdAtMs : pendingCall?.provisionalResult?.createdAtMs;
+      let restoredToolResultLocalId: string | undefined;
       if (event.kind === 'tool-result' && !pendingCall && event.turnId === undefined) {
         // A Session-scoped launch can arrive without a matching runtime call, or be restored from Home.
         const committedLocalIds = getSessionCommittedTranscriptLocalIds(params.session);
         const resultLocalId = buildRuntimeToolLocalId(event, 'tool-result');
-        toolRowCreatedAtMs = getCommittedLaunchCreationTimes(committedLocalIds).get(resultLocalId);
+        const launches = getCommittedLaunchCreationTimes(committedLocalIds);
+        toolRowCreatedAtMs = launches.get(resultLocalId)?.createdAt;
+        if (toolRowCreatedAtMs === undefined) {
+          for (const [localId, launch] of launches) {
+            if (launch.toolCallId !== event.toolCallId || launch.sidechainId !== event.sidechainId) continue;
+            restoredToolResultLocalId = localId;
+            toolRowCreatedAtMs = launch.createdAt;
+            break;
+          }
+        }
+        // The stored row already holds its final result.
         if (toolRowCreatedAtMs === undefined && committedLocalIds.has(resultLocalId)) return { projected: true, kind: event.kind };
       }
       const result = await projectRuntimeTranscriptEventNow({ ...params,
         ...(toolRowCreatedAtMs === undefined ? {} : { toolRowCreatedAtMs }),
-      }, cancellationMarker);
+      }, cancellationMarker, restoredToolResultLocalId);
       if (result.projected && event.kind === 'tool-call' && !pendingCall) {
         const isHelper = canonicalizeGenericSubAgentToolName(event.toolName) === 'SubAgent';
         pendingCalls.set(buildRuntimeToolLocalId(event, 'tool-call'), {
@@ -404,12 +423,17 @@ export function createRuntimeTranscriptProjector(): (
           pendingCalls.delete(buildRuntimeToolLocalId(event, 'tool-call'));
           if (!pendingCall && event.turnId === undefined) {
             const committedLocalIds = getSessionCommittedTranscriptLocalIds(params.session);
-            const resultLocalId = buildRuntimeToolLocalId(event, 'tool-result');
-            const launchCreationTimes = getCommittedLaunchCreationTimes(committedLocalIds);
-            if (isLaunch) launchCreationTimes.set(resultLocalId, toolRowCreatedAtMs ?? event.emittedAtMs);
-            else {
+            const eventLocalId = buildRuntimeToolLocalId(event, 'tool-result');
+            const resultLocalId = restoredToolResultLocalId ?? eventLocalId;
+            const launches = getCommittedLaunchCreationTimes(committedLocalIds);
+            // After a restart, a shell's restart notice still gives way to its real output.
+            const isProvisional = isLaunch || isRecord(event.output) && event.output.errorCode === 'opencode_background_shell_restarted';
+            if (isProvisional) {
+              launches.set(resultLocalId, { ...launches.get(resultLocalId), createdAt: toolRowCreatedAtMs ?? event.emittedAtMs });
+            } else {
               committedLocalIds.add(resultLocalId);
-              launchCreationTimes.delete(resultLocalId);
+              committedLocalIds.add(eventLocalId);
+              launches.delete(resultLocalId);
             }
           }
         }
@@ -713,6 +737,7 @@ export function projectRuntimeTranscriptEvent(params: Readonly<{
 async function projectRuntimeTranscriptEventNow(
   params: AdmittedRuntimeTranscriptProjectionParams,
   cancellationMarker?: Promise<TerminalSourceMessageReceipt>,
+  restoredToolResultLocalId?: string,
 ): Promise<RuntimeTranscriptProjectionResult> {
   const event = params.event;
   if (event.sessionId !== params.session.sessionId) {
@@ -721,7 +746,7 @@ async function projectRuntimeTranscriptEventNow(
   const replayLocalId = params.sourceReplayLocalId;
   if ((!replayLocalId && !params.historicalSource && !params.replayCloudTranscript)
     || event.kind !== 'tool-call' && event.kind !== 'tool-result') {
-    const result = await projectRuntimeTranscriptEventContent(params, cancellationMarker);
+    const result = await projectRuntimeTranscriptEventContent(params, cancellationMarker, restoredToolResultLocalId);
     if (result.projected && (event.kind === 'tool-call' || event.kind === 'tool-result')) {
       // The source log will replay this row without its host turn.
       const replayed = createReplayedAcpToolIdentity({ ...event, sidechainId: event.sidechainId ?? null });
@@ -782,6 +807,7 @@ function contextReadingLocalId(observationId: string, context: Readonly<{ usedTo
 async function projectRuntimeTranscriptEventContent(
   params: AdmittedRuntimeTranscriptProjectionParams,
   cancellationMarker?: Promise<TerminalSourceMessageReceipt>,
+  restoredToolResultLocalId?: string,
 ): Promise<RuntimeTranscriptProjectionResult> {
   const event = params.event;
   const holderReplay = getHolderReplayCommit(event);
@@ -1071,7 +1097,7 @@ async function projectRuntimeTranscriptEventContent(
       });
       assertStreamedTranscriptFlushDurability(summaries, event.kind);
     }
-    const localId = buildRuntimeToolLocalId(event, 'tool-result', params.session);
+    const localId = restoredToolResultLocalId ?? buildRuntimeToolLocalId(event, 'tool-result', params.session);
     const createdAt = params.toolRowCreatedAtMs ?? event.emittedAtMs;
     const receipt = await commitRequiredRuntimeTranscriptMessage({
       session: params.session,

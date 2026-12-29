@@ -11980,6 +11980,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         showLessContent: 'Mostra menys',
         partShown: ({ shown, total }: { shown: string; total: string }) => `Primers ${shown} de ${total} caràcters`,
         showNextPart: "Mostra'n més",
+        backgroundCommandRestarted: "Aquesta ordre va acabar quan es va reiniciar OpenCode.",
         outcome: {
           nativeHelperStopUnconfirmed: "Aturat aquí. És possible que el subagent encara treballi.",
           completed: "Completada",

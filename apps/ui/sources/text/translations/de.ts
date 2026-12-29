@@ -12670,6 +12670,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         showLessContent: 'Weniger zeigen',
         partShown: ({ shown, total }: { shown: string; total: string }) => `Erste ${shown} von ${total} Zeichen`,
         showNextPart: "Mehr anzeigen",
+        backgroundCommandRestarted: "Dieser Befehl endete, als OpenCode neu gestartet wurde.",
         outcome: {
           nativeHelperStopUnconfirmed: "Hier gestoppt. Der Subagent arbeitet vielleicht noch.",
           completed: "Abgeschlossen",

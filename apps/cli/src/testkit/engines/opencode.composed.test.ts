@@ -174,6 +174,60 @@ it.each([['Session', openSession], ['Run', startRun]] as const)(
   }),
 );
 
+it('ends the same OpenCode background shell card after restart and queues one notice for the next turn', () => withOpenCodeV2Engine(async engine => {
+  const first = await openSession(engine, 'Start an ongoing command');
+  const notice = 'The background command you started earlier ended when OpenCode was restarted. Its result will not arrive.';
+  const readShellResults = (conversation: Awaited<ReturnType<typeof openSession>>, callId: string) =>
+    conversation.readAppTranscriptSources().rows.filter(row => row.role === 'agent'
+      && row.content.some(content => content.type === 'tool-result' && content.tool_use_id === callId));
+  const readShellCards = (conversation: Awaited<ReturnType<typeof openSession>>, callId: string) => {
+    const { rows, agentState } = conversation.readAppTranscriptSources();
+    const { messages } = reducer(createReducer(), rows, agentState, [], { mainHistoryStartLoaded: true });
+    return messages.flatMap(message => message.kind === 'tool-call' && message.tool.id === callId ? [message.tool] : []);
+  };
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    const callId = engine.vendor.launchBackgroundShell('sleep 300');
+    await engine.vendor.say('The command has started.');
+    await engine.vendor.finishTurn();
+    expect(await first.outcome()).toEqual(COMPLETED);
+    await vi.waitFor(() => expect(readShellCards(first, callId)).toHaveLength(1));
+    expect(readShellResults(first, callId)).toHaveLength(1);
+    const originalLocalId = readShellResults(first, callId)[0]?.localId;
+
+    const reopened = await first.reopen(null);
+    try {
+      await vi.waitFor(() => expect(readShellCards(reopened, callId)).toMatchObject([
+        { state: 'error', result: { errorCode: 'opencode_background_shell_restarted' } },
+      ]));
+      expect(engine.vendor.prompts).toHaveLength(1);
+      expect(engine.vendor.syntheticPosts).toMatchObject([{ text: notice, resume: false }]);
+
+      const onceMore = await reopened.reopen(null);
+      try {
+        expect(engine.vendor.prompts).toHaveLength(1);
+        await onceMore.send('What happened to the command?');
+        await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2));
+        expect(engine.vendor.modelNotices).toEqual([notice]);
+        expect(engine.vendor.syntheticPosts).toHaveLength(1);
+        await engine.vendor.say('It ended.');
+        await engine.vendor.finishTurn();
+        expect(await onceMore.outcome()).toEqual(COMPLETED);
+        expect(readShellResults(onceMore, callId).map(row => row.localId)).toEqual([originalLocalId]);
+        const final = await onceMore.reopen(null);
+        try {
+          expect(readShellResults(final, callId).map(row => row.localId)).toEqual([originalLocalId]);
+          expect(readShellCards(final, callId)).toMatchObject([
+            { state: 'error', result: { errorCode: 'opencode_background_shell_restarted' } },
+          ]);
+          expect(engine.vendor.prompts).toHaveLength(2);
+          expect(engine.vendor.syntheticPosts).toHaveLength(1);
+        } finally { await final.dispose(); }
+      } finally { await onceMore.dispose(); }
+    } finally { await reopened.dispose(); }
+  } finally { await first.dispose(); }
+}));
+
 it('settles an OpenCode V2 output limit with the partial result and accepts the next Run input', () => withOpenCodeV2Engine(async engine => {
   const run = await startRun(engine, 'First prompt');
   try {

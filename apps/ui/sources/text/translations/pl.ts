@@ -12505,6 +12505,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     showLessContent: "Pokaż mniej",
     partShown: ({ shown, total }: { shown: string; total: string }) => `Pierwsze znaki: ${shown} z ${total}`,
     showNextPart: "Pokaż więcej",
+    backgroundCommandRestarted: "To polecenie zakończyło się po ponownym uruchomieniu OpenCode.",
     outcome: {
       nativeHelperStopUnconfirmed: "Zatrzymano tutaj. Subagent może nadal pracować.",
       completed: "Zakończone",

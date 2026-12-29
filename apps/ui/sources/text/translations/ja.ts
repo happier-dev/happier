@@ -12980,6 +12980,7 @@ localTailscale: {
     showLessContent: "表示を減らす",
     partShown: ({ shown, total }: { shown: string; total: string }) => `${total} 文字中、先頭の ${shown} 文字`,
     showNextPart: "さらに表示",
+    backgroundCommandRestarted: "このコマンドは OpenCode の再起動時に終了しました。",
     outcome: {
       nativeHelperStopUnconfirmed: "ここでは停止しました。サブエージェントはまだ動いている可能性があります。",
       completed: "完了",

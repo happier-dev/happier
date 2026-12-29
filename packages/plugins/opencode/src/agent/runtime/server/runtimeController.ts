@@ -2317,15 +2317,88 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     }
   };
 
+  // Shared initial resume snapshot for recovering background commands and native children.
+  let earlierLaunchesHistory: readonly unknown[] | undefined;
+  const recoveredBackgroundShellCalls: string[] = [];
+  const restartNoticeId = (shellId: string): string => `msg_happier_background_shell_${shellId}`;
+
+  const recoverBackgroundShells = async (sessionId: string): Promise<void> => {
+    const shells = client.v2BackgroundShells;
+    const snapshot = params.readManagedServiceSnapshot?.();
+    const startedAtMs = snapshot?.mode === 'spawn' ? snapshot.startedAtMs : null;
+    if (!shells || !startedAtMs || params.scope.kind !== 'session') return;
+
+    const history = await client.sessionMessages({ sessionId, directory: params.directory });
+    if (state.disposed || state.providerSessionId !== sessionId) return;
+    earlierLaunchesHistory = history;
+    const nativeResults = new Set<string>();
+    const notices = new Set<string>();
+    const observeSynthetic = (id: unknown, metadata: unknown): void => {
+      if (typeof id === 'string') notices.add(id);
+      const record = asRecord(metadata);
+      if (record?.source === 'shell' && typeof record.shellID === 'string'
+        && (record.state === 'completed' || record.state === 'error' || record.state === 'cancelled')) {
+        nativeResults.add(record.shellID);
+      }
+    };
+    const observeHistory = (messages: readonly unknown[]): void => {
+      for (const message of messages) {
+        const info = asRecord(asRecord(message)?.info);
+        if (info?.synthetic === true) observeSynthetic(info.id, info.metadata);
+      }
+    };
+    observeHistory(history);
+
+    const earlierShells = new Map<string, string>();
+    for (const message of history) {
+      const projection = classifyOpenCodeMessageForProjection(message);
+      if (!(projection.createdAtMs > 0 && projection.createdAtMs < startedAtMs)) continue;
+      const parts = asRecord(message)?.parts;
+      for (const rawPart of Array.isArray(parts) ? parts : []) {
+        const part = readOpenCodeToolPart(rawPart);
+        if (!part || part.tool !== 'shell' || part.state.status !== 'completed') continue;
+        const metadata = asRecord(part.state.metadata);
+        const shellId = readNonBlankOpaqueIdentifier(metadata?.shellID);
+        if (metadata?.status === 'running' && shellId && !nativeResults.has(shellId)) earlierShells.set(shellId, part.callID);
+      }
+    }
+    const missing: [string, string][] = [];
+    for (const [shellId, toolCallId] of earlierShells) {
+      if (notices.has(restartNoticeId(shellId))) {
+        recoveredBackgroundShellCalls.push(toolCallId);
+      } else if (await shells.isMissing(shellId)) {
+        missing.push([shellId, toolCallId]);
+      }
+    }
+    if (!missing.length || state.disposed || state.providerSessionId !== sessionId) return;
+    // OpenCode admits the native result before releasing a settled shell.
+    for (const rawItem of await shells.readInbox(sessionId)) {
+      const item = asRecord(rawItem);
+      if (item?.type === 'synthetic') observeSynthetic(item.id, asRecord(item.payload)?.metadata);
+    }
+    for (const [shellId, toolCallId] of missing) {
+      if (state.disposed || state.providerSessionId !== sessionId) return;
+      if (nativeResults.has(shellId)) continue;
+      recoveredBackgroundShellCalls.push(toolCallId);
+      const noticeId = restartNoticeId(shellId);
+      if (!notices.has(noticeId)) {
+        await shells.queueRestartNotice(sessionId, noticeId).catch(error => {
+          params.ctx.logger.debug('[OpenCodeServer] failed to notify model of a background shell lost on restart', { error });
+        });
+      }
+    }
+  };
+
   /** When this process resumed the Session, until it has read what an earlier one launched. */
   let earlierLaunchesBeforeMs: number | null = null;
   /** A resumed Session's process knows nothing of the children its predecessor launched; their calls are in the history. */
   const restoreEarlierLaunches = async (parentSessionId: string): Promise<void> => {
     const resumedAtMs = earlierLaunchesBeforeMs;
     if (resumedAtMs === null) return;
-    const history = await client.sessionMessages({ sessionId: parentSessionId });
+    const history = earlierLaunchesHistory ?? await client.sessionMessages({ sessionId: parentSessionId });
     if (state.disposed || state.providerSessionId !== parentSessionId) return;
     earlierLaunchesBeforeMs = null;
+    earlierLaunchesHistory = undefined;
     // The message that resumed the Session can already be here: its turn is this process's own.
     const messages = history.filter(message => classifyOpenCodeMessageForProjection(message).createdAtMs < resumedAtMs);
     const lastTurnStart = messages.map(message => classifyOpenCodeMessageForProjection(message).kind).lastIndexOf('user_transcript');
@@ -3188,6 +3261,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       });
     },
     async openSession(request) {
+      earlierLaunchesHistory = undefined;
+      recoveredBackgroundShellCalls.length = 0;
       if (request.kind === 'resume') {
         // OpenCode minted this id: resume the exact session, never a re-minted one.
         state.providerSessionId = readNonBlankOpaqueIdentifier(request.providerSessionId);
@@ -3318,6 +3393,10 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       await refreshModeCatalog(request.kind === 'create');
       await refreshNativeSelection();
       await refreshCommandCatalog().catch((error: unknown) => params.ctx.logger.warn('opencode_command_catalog_read_failed', { error }));
+      if (request.kind === 'resume') {
+        await recoverBackgroundShells(state.providerSessionId).catch((error: unknown) =>
+          params.ctx.logger.warn('opencode_background_shell_recovery_failed', { error }));
+      }
       attachOpenCodeProviderEventSubscriptionIfNeeded({
         client,
         ctx: params.ctx,
@@ -3776,6 +3855,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     async listSkills(input = {}) {
       return await client.appSkills({ directory: input.directory ?? params.directory });
     },
+    readRecoveredBackgroundShellCalls: () => recoveredBackgroundShellCalls,
     readSessionIdentity() {
       return { sessionId: state.providerSessionId };
     },

@@ -12508,6 +12508,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     showLessContent: "Afficher moins",
     partShown: ({ shown, total }: { shown: string; total: string }) => `${shown} premiers caractères sur ${total}`,
     showNextPart: "Afficher plus",
+    backgroundCommandRestarted: "Cette commande s’est arrêtée au redémarrage d’OpenCode.",
     outcome: {
       nativeHelperStopUnconfirmed: "Arrêté ici. Le sous-agent travaille peut-être encore.",
       completed: "Terminé",

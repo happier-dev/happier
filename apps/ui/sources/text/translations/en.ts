@@ -13586,6 +13586,7 @@ const enSidebar = {
 
 const enToolView = {
   open: 'Open details',
+  backgroundCommandRestarted: 'This command ended when OpenCode was restarted.',
   expand: 'Expand/collapse',
   input: 'Input',
   output: 'Output',

@@ -119,6 +119,9 @@ export function readToolFailure(result: unknown, parsed = parseToolUseError(resu
     const acpReason = acpText === null ? null : withoutErrorPrefix(acpText);
     if (acpReason) return { text: acpReason, reasonOnly: true, typedReason };
     const record = asRecord(result);
+    if (record?.errorCode === 'opencode_background_shell_restarted') {
+        return { text: t('toolView.backgroundCommandRestarted'), reasonOnly: true, typedReason };
+    }
     if (!record) {
         const text = typedReason ?? (typeof result === 'string' ? withoutErrorPrefix(result.trim()) : null);
         const reasonOnly = typeof result === 'string' && !parsed.isToolUseError && typeof maybeParseJson(text) !== 'object';
