@@ -697,8 +697,8 @@ async function repositoryWithTests(t) {
   start();
   const check = await import(pathToFileURL(own));
   const entry = { failures: {} };
-  const tests = async () => {
-    await check.tests({ entry, sha: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim(), tell: () => {} });
+  const tests = async options => {
+    await check.tests({ entry, sha: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim(), tell: () => {}, ...options });
     return { ...entry, page: render({ tests: entry }, { restart: 'R' }) };
   };
   await tests(); // the first run only remembers the revision
@@ -856,7 +856,7 @@ test('a case that needs a built package did not run, and an older failure of it 
   assert.deepEqual((await tests()).failures, {});
   const without = ["ENOENT: no such file or directory, open '/a/dist/index.d.ts'", "ENOENT: no such file or directory, lstat '/a/dist'",
     "example.ts(1,30): error TS2307: Cannot find module '@happier-dev/plugin-sdk' or its type declarations.", 'Could not resolve "@happier-dev/plugin-sdk"', 'Real built SDK closure is missing storage',
-    'this browser ignored minimumFontSize (1px); use a full Chrome via HAPPIER_TEST_CHROMIUM_PATH'];
+    'this browser ignored minimumFontSize (1px); use a full Chrome via HAPPIER_TEST_CHROMIUM_PATH', 'browserType.launch: Host system is missing dependencies to run browsers.'];
   file('without', without.map((text, at) => `it('lacks ${at}', () => { throw new Error(${JSON.stringify(text)}); });`).join(' '));
   commit('test: read what a worker does not have', 'WITHOUT');
   assert.deepEqual((await tests()).failures, {});
@@ -1005,7 +1005,31 @@ test('a test file whose own command fails is named with what that command said, 
   assert.doesNotMatch(text, /secret|10\.0\.0\.7/u);
 });
 
-test('ordinary tests of many packages share six runs', async t => {
+test('a loop takes the next files while another still runs its own, and leaves those alone', async t => {
+  const { repo, write, commit, file, tests } = await repositoryWithTests(t);
+  const [seen, go] = ['seen', 'go'].map(name => JSON.stringify(join(repo, name)));
+  const body = (name, wait = '') => `import { appendFileSync, existsSync } from 'node:fs';\nit('is ${name}', async () => { appendFileSync(${seen}, '${name}\\n'); ${wait} }, 60_000);`;
+  file('slow', body('slow', `while (!existsSync(${go})) await new Promise(next => setTimeout(next, 20));`));
+  write('apps/stack/scripts/perf/entry-load.mjs', `import { appendFileSync } from 'node:fs'; appendFileSync(${seen}, 'start files\\n');`);
+  commit('test: add a slow one', 'TWO');
+  const busy = new Set();
+  const first = tests({ busy });
+  file('next', body('next'));
+  file('slow', body('slow, edited'));
+  commit('test: add the next, and edit the slow one while it runs', 'THREE');
+  const { ran } = await tests({ busy });
+  assert.deepEqual(Object.keys(ran), ['packages/a/src/next.test.ts']);
+  writeFileSync(join(repo, 'go'), '');
+  const { open } = await first;
+  const slow = 'packages/a/src/slow.test.ts';
+  assert.deepEqual([open[slow]?.reason, open[slow]?.tried, busy.size], ['waits for its turn', undefined, 0], 'the edit keeps its turn');
+  const lines = () => readFileSync(join(repo, 'seen'), 'utf8').trim().split('\n').sort();
+  assert.deepEqual(lines(), ['next', 'slow', 'start files']);
+  assert.equal((await tests({ busy })).open[slow], undefined);
+  assert.deepEqual(lines(), ['next', 'slow', 'slow, edited', 'start files', 'start files'], 'once for each revision');
+});
+
+test('ordinary tests of many packages share a run', async t => {
   const { repo, write, commit, file, tests } = await repositoryWithTests(t);
   file('one', "it('is one', () => expect(value).toBe(1));");
   write('packages/b/package.json', JSON.stringify({ name: 'b' }));
@@ -1020,7 +1044,7 @@ test('ordinary tests of many packages share six runs', async t => {
   commit('test: add one in each', 'TWO');
   const { failures, ran } = await tests();
   assert.deepEqual([Object.keys(failures), Object.keys(ran).sort()], [['packages/b/src/two.test.ts is two'], ['packages/a/src/one.test.ts', 'packages/b/src/two.test.ts', ...others]]);
-  assert.equal(readFileSync(join(repo, 'started'), 'utf8'), 'run\n'.repeat(6));
+  assert.equal(readFileSync(join(repo, 'started'), 'utf8'), 'run\n');
 });
 
 test('a round takes the tests of Runs, the last landed files and some of the oldest, the others keep their turn through a restart', async t => {
@@ -1033,7 +1057,7 @@ test('a round takes the tests of Runs, the last landed files and some of the old
   write('apps/ui/vitest.config.ts', 'export default {};\n');
   write(run, "import { it } from 'vitest';\nit('is there', () => {});\n");
   commit('test: add one of Runs', 'THREE');
-  add('early', 439);
+  add('early', 39);
   commit('test: add many', 'FOUR');
   add('late', 3);
   commit('test: add three', 'FIVE');
@@ -1042,7 +1066,7 @@ test('a round takes the tests of Runs, the last landed files and some of the old
   assert.ok(late.every(file => first.ran[file] === first.sha), 'the last landing is not behind the others');
   assert.ok(first.ran['packages/a/src/first9.test.ts'], 'the one that waits longest has its turn');
   assert.ok(first.ran[run], 'a changed test of Runs does not wait for its turn');
-  assert.equal(Object.keys(first.ran).length, 480);
+  assert.equal(Object.keys(first.ran).length, 80);
   assert.match(first.page, /^Red now: 0 type errors, 0 tests\. Waiting to be checked, red or green not known: 8 test files\.$/mu);
   assert.match(first.page, /not run: tests: 8 edited test files are waiting to be checked, [^\n]*; the oldest landed \d{4}-[^\n]* UTC/u);
   assert.match(untried(first), /^8 edited test files /u);
@@ -1050,7 +1074,7 @@ test('a round takes the tests of Runs, the last landed files and some of the old
   const kept = JSON.parse(JSON.stringify(entry));
   for (const key of Object.keys(entry)) delete entry[key];
   Object.assign(entry, kept);
-  assert.equal(Object.keys((await tests()).ran).length, 488);
+  assert.equal(Object.keys((await tests()).ran).length, 88);
 });
 
 test('ordinary tests that a time limit cut off get a run of their own with more time', async t => {
@@ -1290,12 +1314,12 @@ test('runs changed Stack and repository Node tests in the ordinary batch and ret
     assert.equal(first.open[interrupted].next, 'round');
   }
   assert.equal(first.open[integration].next, 'change');
-  assert.equal(readFileSync(join(repo, 'started'), 'utf8'), 'run\n'.repeat(3));
+  assert.equal(readFileSync(join(repo, 'started'), 'utf8'), 'run\n');
 
   const retried = await tests();
   assert.deepEqual(Object.keys(retried.failures), [`${stack} is red`]);
   assert.equal(retried.ran[unfinished], undefined);
-  assert.equal(readFileSync(join(repo, 'started'), 'utf8'), 'run\n'.repeat(4));
+  assert.equal(readFileSync(join(repo, 'started'), 'utf8'), 'run\n'.repeat(2));
   const askedAgain = readFileSync(join(repo, 'asked'), 'utf8').trim().split('\n').at(-1);
   for (const retried of [stack, cut, unfinished]) assert.ok(askedAgain.includes(retried.replace('apps/stack/', '')));
   for (const excluded of [tooling, integration]) assert.ok(!askedAgain.includes(excluded));

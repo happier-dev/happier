@@ -47,14 +47,13 @@ const APPS = [['apps/server', 'apps/ui'], ['apps/cli']];
 export const LARGE = [...APPS, ['packages/tests']]; // each group has a loop of its own
 const LONGEST = 90; // minutes for a run of several packages: what it did not begin is the next one's
 const MEASURED = '--env=CI=true --env=HAPPIER_TYPESCRIPT_CLI_MEASURE_RSS=1';
-const TEST_PLACES = 6; // runs at the same time with the ordinary tests of a round
+const TEST_PLACES = 6; // loops of the ordinary tests: each takes its next files when its own are through, not when the slowest is
 const TESTS_AT_ONCE = 20; // files in one run of Vitest, with two processes: the workers have other work
 const INTEGRATION_AT_ONCE = 5; // one such file can take nine minutes
 // Each kind has a loop of its own, so that one that waits long for its place, such as Docker, holds up no other. How many
-// files a round of it takes: new ones, a quarter of them the oldest, and repeated ones. An ordinary run gets about a hundred
-// of them: it waits behind everybody, and with 40 each the round then waited for its last run with four places empty.
+// files a round of it takes: new ones, a quarter of them the oldest, and repeated ones.
 // The contracts with the database share one run: to start and fill the database costs more than most of them.
-const KINDS = { ordinary: [480, 120], integration: [12, 3], core: [4, 1], agents: [4, 1], stress: [2, 1], database: [1000, 1000], large: [2, 3] };
+const KINDS = { ordinary: [80, 20], integration: [12, 3], core: [4, 1], agents: [4, 1], stress: [2, 1], database: [1000, 1000], large: [2, 3] };
 
 /** Runs a shell command and returns its output, also when it fails. The two streams come mixed, but only in whole lines. */
 function sh(command, { cwd = root, env, minutes = 15, onLine, signal } = {}) {
@@ -570,8 +569,9 @@ function startsLoad({ entry, sha, tell, read }, { code, reports, reason }) {
 }
 
 /** Runs edited test files, the last landed first, then red and interrupted ones again. What a round has no room for waits in
- *  `entry.open`, so a restart loses only what was running. `only` takes the tests of one of the KINDS. */
-export async function tests({ entry, sha, tell, only, patience = 30 }) {
+ *  `entry.open`, so a restart loses only what was running. `only` takes the tests of one of the KINDS, `busy` holds
+ *  what the other loops run now. */
+export async function tests({ entry, sha, tell, only, busy = new Set(), patience = 30 }) {
   if (!entry.sha) {
     Object.assign(entry, { sha, notRun: ['tests: not run yet, they start with the next change'] });
     return tell();
@@ -645,7 +645,7 @@ export async function tests({ entry, sha, tell, only, patience = 30 }) {
   };
   const large = file => Boolean(entry.open[file]?.large);
   const loopOf = file => large(file) ? 'large' : ['usual', 'node'].includes(kindOf(file)) ? 'ordinary' : kindOf(file);
-  const mine = [...new Set([...waiting, ...failed])].filter(file => !integrationNode(file) && (!only || only === loopOf(file)));
+  const mine = [...new Set([...waiting, ...failed])].filter(file => !busy.has(file) && !integrationNode(file) && (!only || only === loopOf(file)));
   const [never, again] = [mine.filter(file => entry.open[file]?.since && !entry.open[file].tried), mine.filter(file => !entry.open[file]?.since || entry.open[file].tried)];
   const [fresh, repeated] = KINDS[only ?? 'ordinary'];
   // Changed tests of Runs and engines first: most of what people do goes through them.
@@ -701,7 +701,7 @@ export async function tests({ entry, sha, tell, only, patience = 30 }) {
       // What failed did fail. Nothing else is known, not even that an earlier failure is gone.
       const lost = code === 137 ? `a part of the run was killed: ${reason}` : code === 124 ? reason : healthy ? '' : !suites.length && strays.length ? `no test ran: ${strays.map(({ text }) => cause(text)).join(' | ')}` : `no test failed, but the run did: ${reason}`;
       // A copy of the sources has no built packages, no full Chrome and no released version beside it. A case that needs one didn't run; GitHub, which has them, answers.
-      const unbuilt = /(?:Cannot find module '[^']*\/|entrypoint modules: |ENOENT: [^']*'[^']*\/)dist(?:\/|')|(?:Cannot find module '|Could not resolve ")@happier-dev\/|Real built SDK closure is missing|use a full Chrome via|require native preparation of the target artifacts|The released checkout was not found/u;
+      const unbuilt = /(?:Cannot find module '[^']*\/|entrypoint modules: |ENOENT: [^']*'[^']*\/)dist(?:\/|')|(?:Cannot find module '|Could not resolve ")@happier-dev\/|Real built SDK closure is missing|use a full Chrome via|Host system is missing dependencies to run browsers|require native preparation of the target artifacts|The released checkout was not found/u;
       // Vitest shortens the message in its report, not in what it prints: a block for each error, headed by the cases that had it.
       const blocks = output.replace(/\u001b\[[\d;]*m/gu, '').split(/^⎯+\[\d+\/\d+\]⎯$/mu);
       const heads = (block, title) => lines(block).some(line => / FAIL {2}(?:\|[^|]*\| )?(.*)$/u.exec(line)?.[1].replaceAll(' > ', ' ') === title);
@@ -745,7 +745,10 @@ export async function tests({ entry, sha, tell, only, patience = 30 }) {
   // Ordinary tests share these runs, behind the question whether the start files load, and wait like everybody. Each other group
   // has its own place and lets all others go first.
   const together = groups.filter(({ quickly }) => quickly).map(one => [one.folder, command(one), run => finish(one, run), one.group]);
-  if ((only ?? 'ordinary') === 'ordinary' && entry.startsSeen !== sha && known.has(ENTRY_LOADS)) together.unshift(['.', `node ${ENTRY_LOADS}`, run => startsLoad({ entry, sha, tell, read }, run), []]);
+  if ((only ?? 'ordinary') === 'ordinary' && entry.startsSeen !== sha && !busy.has(ENTRY_LOADS) && known.has(ENTRY_LOADS)) {
+    chosen.push(ENTRY_LOADS);
+    together.unshift(['.', `node ${ENTRY_LOADS}`, run => startsLoad({ entry, sha, tell, read }, run), []]);
+  }
   const shared = async part => {
     const argument = quote(JSON.stringify(part.map(([folder, command]) => [folder, command])));
     const { begun, reason } = await launchAll(sha, `--tests ${argument}`, { onStart: i => tell({ now: [part[i][0]] }), onEnd: (i, run) => part[i][2](run) });
@@ -762,7 +765,9 @@ export async function tests({ entry, sha, tell, only, patience = 30 }) {
       one = !one.large && noMemory(run) ? { ...one, large: true } : finish(one, run);
     }
   };
-  await Promise.all([...[...Map.groupBy(together, (_, i) => i % TEST_PLACES).values()].map(shared), ...groups.filter(({ quickly }) => !quickly).map(alone)]);
+  for (const file of chosen) busy.add(file);
+  try { await Promise.all([...together.length ? [shared(together)] : [], ...groups.filter(({ quickly }) => !quickly).map(alone)]); }
+  finally { for (const file of chosen) busy.delete(file); }
 }
 
 /** Counts what a finished run on GitHub found green at `sha`. A file that landed again after it stays open, and so do the
@@ -1146,7 +1151,8 @@ async function follow(folder) {
       await new Promise(next => setTimeout(next, Math.max(5_000, MINUTE - (Date.now() - started))));
     }
   };
-  const loops = { generated: () => remote('generated'), tests: () => Promise.all(Object.keys(KINDS).map(only => local('tests', options => tests({ ...options, only }), () => git('rev-parse', NEWEST).trim(), `tests (${only})`))),
+  const busy = new Set();
+  const loops = { generated: () => remote('generated'), tests: () => Promise.all([...Object.keys(KINDS), ...Array(TEST_PLACES - 1).fill('ordinary')].map((only, i) => local('tests', options => tests({ ...options, only, busy }), () => git('rev-parse', NEWEST).trim(), `tests (${only}${i < Object.keys(KINDS).length ? '' : ` ${i}`})`))),
     // One group that waits long for a place holds up no other.
     types: () => Promise.all([...LARGE, undefined, BUILD].map(large => local('types', options => large === BUILD ? builds(options) : types({ ...options, large }), () => {
       const sha = git('ls-remote', '--exit-code', 'origin', CURRENT).split(MARK)[0];
