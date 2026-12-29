@@ -398,7 +398,7 @@ describe('ShareSheet full presentation', () => {
         // The level is the same for everyone, so the row's one control is Remove, visible at rest.
         expect(screen.findByTestId('secret-share:document-share-level:account:bob')).toBeNull();
         await screen.pressByTestIdAsync('secret-share:document-share-remove:account:bob');
-        expect(requestRemove).toHaveBeenCalledWith({ kind: 'account', accountId: 'bob' });
+        expect(requestRemove).toHaveBeenCalledWith({ kind: 'account', accountId: 'bob' }, 'account:bob');
     });
     it('offers Retry on a failed row at rest, in place of its level, with the reason in the error tone', async () => {
         const reason = 'That did not go through. Nothing was changed.';
@@ -422,7 +422,7 @@ describe('ShareSheet full presentation', () => {
             const atRest = retries();
             expect(atRest).toBeGreaterThan(0);
             await screen.pressByTestIdAsync('share:document-share-retry:account:bob');
-            expect(retryMutation).toHaveBeenCalledWith({ kind: 'account', accountId: 'bob' });
+            expect(retryMutation).toHaveBeenCalledWith({ kind: 'account', accountId: 'bob' }, 'account:bob');
             if (rowAdapter === adapter) {
                 // Opening the row does not offer the same Retry a second time.
                 await screen.pressByTestIdAsync('share:document-share-grant-account:bob');

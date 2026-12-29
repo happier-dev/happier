@@ -1370,7 +1370,8 @@ describe('certificate browser return with a held Team invitation', () => {
             expect(await db.teamInvitation.findUnique({ where: { id: invitation.id }, select: { acceptedByAccountId: true } }))
                 .toEqual({ acceptedByAccountId: joiner.id });
             expect(await db.teamMembership.count({ where: { teamId: team.id, accountId: joiner.id, status: 'active' } })).toBe(1);
-            expect(await db.repeatKey.count({ where: { key: reference } })).toBe(0);
+            // The Account-bound reference stays, so reopening after a lost answer reads the current membership.
+            expect(await db.repeatKey.count({ where: { key: reference } })).toBe(1);
             await waitForHomeGovernance(async () => {
                 expect(bootstrapStatuses).toEqual([200]);
                 const stored = await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId: home });
