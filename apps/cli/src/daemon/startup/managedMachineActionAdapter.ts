@@ -218,8 +218,14 @@ async function withBoundDriver<T>(params: ManagedMachineActionAdapterParams, sig
                 registry: lease.registry, isCurrent: () => current, readCredentialConfigurationRevision });
         } finally {
             current = false;
-            try { if (accountRuntime) await accountRuntime.then(runtime => runtime.registry.dispose(), () => {}); }
-            finally { await lease.release(); }
+            try {
+                if (accountRuntime) await accountRuntime.then(runtime => runtime.registry.dispose(), () => {});
+            } catch {
+                try { logger.warnLocalFile('[managed] Failed to dispose the bound Account runtime'); }
+                catch { /* Logging cannot replace the Action result. */ }
+            } finally {
+                await lease.release();
+            }
         }
 }
 
