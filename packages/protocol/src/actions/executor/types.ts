@@ -710,6 +710,8 @@ export type AdmittedClientActionContext = ActionExecutorContext & Readonly<{
   authority: ActionRequiredAuthority;
 }>;
 
+type WorkflowPreparedBrowserMiss = import('../../browser/requestRules/v1.js').BrowserUnansweredRequestV1 & { serviceName: string };
+
 export type ActionExecutorContext = Readonly<{
   /** Host-local Browser ownership ends at the owning Workflow invocation settlement boundary. */
   browserRequestRulesRun?: Readonly<{
@@ -718,7 +720,11 @@ export type ActionExecutorContext = Readonly<{
       finish?: () => Promise<void>;
     };
     workspace: Readonly<{ directory: string; machineId: string }>;
-    retain: (finish: () => Promise<(import('../../browser/requestRules/v1.js').BrowserUnansweredRequestV1 & { serviceName: string }) | undefined>) => void;
+    retain: (
+      finish: () => Promise<WorkflowPreparedBrowserMiss | undefined>,
+      read: () => WorkflowPreparedBrowserMiss | undefined,
+      browserSessionId: string,
+    ) => void;
   }>;
   /** The existing Run receipt for a person's exact Review start, available to its native reviewer leaves. */
   reviewStartCostDecision?: Readonly<{

@@ -1,13 +1,14 @@
-import { BROWSER_VIEW_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { BROWSER_REQUEST_RULES_ACTION_IDS_V1, BROWSER_VIEW_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { readWorkflowBrowserDefaultFieldsV1 } from '@happier-dev/protocol/actions/specs/browser';
 import { bindBrowserSurfaceSessionIdToAccountV1, readBrowserSurfaceSessionAccountIdV1 } from '@happier-dev/protocol/browser/session/surfaceId';
+import { projectExternalActionBrowserSessionIdV1 } from '@happier-dev/protocol/actions/executor/browser';
 import { projectComparedResultValue } from '@happier-dev/protocol/execution/runs/resultContract';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { classifyWorkflowHoldV1, classifyWorkflowReviewEntryV1, isWorkflowHoldAnsweredV1, isTerminalWorkflowInvocationLifecycleV1, projectWorkflowLoopItemDisplayLabelV1, readWorkflowWorkspaceReferenceDescriptorV1, WORKFLOW_STEP_PREPARATION_FAILED, WorkflowSkippedReasonV1Schema, type WorkflowSkippedReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowAcceptedSnapshotV1, WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
-import { prepareWorkflowExecutionSeed, WorkflowExecutionSeedError } from './executionSeed';
+import { prepareWorkflowExecutionSeed, workflowCalledTestAncestors, workflowCallOwnsBrowser, WorkflowExecutionSeedError } from './executionSeed';
 import { projectWorkflowWaitMetadataV1, workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1, workflowRootHandlerStartV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { listWorkflowActionFieldReferencesV1, readWorkflowActionFieldTextEncodingV1 } from '@happier-dev/protocol/workflows/workflowActionTextV1';
 import { readWorkflowActionOutputSchemaV1 } from '@happier-dev/protocol/actions/actionCatalog';
@@ -24,6 +25,9 @@ import { createWorkflowAuthoredOccurrenceLocatorV1 } from '@happier-dev/protocol
 import { isWorkflowNotSetUpCodeV1, WORKFLOW_NOT_SET_UP, WORKFLOW_TESTS_FAILED } from '@happier-dev/protocol/workflows/workflowOperationErrorCodeV1';
 import { readWorkflowStartReviewedProfiles, type WorkflowStartReviewedProfile } from '@happier-dev/protocol/actions/executor/workflowRunApproval';
 import type { SessionInputAttention } from '@/session/services/sessionInputAttention';
+import {
+  BROWSER_REQUEST_UNANSWERED, browserMissFailure, settlePreparedBrowserRules, type RetainedWorkflowBrowserRules,
+} from '../browser/sidecar/requestRulesOwner';
 import { logger } from '@/ui/logger';
 import { resolveWorkflowStepResultContractV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowAuthoredInputV1, WorkflowAuthoredProducerRef, WorkflowBlock, WorkflowAcceptedAuthorizationV1, WorkflowCheckpointEnvelopeV1, WorkflowDefinitionV1, WorkflowMaterializedLeafV1, WorkflowFinalResultV1, WorkflowInvocationLifecycleV1, WorkflowRunInvocationIndexV1, WorkflowContainerProgressV1, WorkflowContainerResultSelectorV1, WorkflowInvocationFrameV1, WorkflowLoopSourceSelectionV1, WorkflowLoopOutcomeV1, WorkflowRunExecutionTargetV1, WorkflowProgressEnvelopeV1, WorkflowUsageV1, WorkflowStep, WorkflowWaitLeafV1, WorkflowActionLeafV1, WorkflowNestedLeafV1, WorkflowStepExecutionSelection, WorkflowValueReference, WorkflowWorkspaceDescriptorV1, WorkflowWorkspaceProgressV1, WorkflowWorkspaceResolutionV1 } from '@happier-dev/protocol/workflows';
@@ -1088,8 +1092,9 @@ function persistedFailure(record: WorkflowCoordinatorInvocation, automationCause
       }
       // A scheduled database refusal proves the provider was never invoked.
       if (code === PAID_AUTOMATIC_WORK_REQUIRES_PERSON || code === 'referenced_step_did_not_run' || code === 'workflow_input_too_large'
+        || code === BROWSER_REQUEST_UNANSWERED || code === BROWSER_REQUEST_RULES_UNSUPPORTED
         || (record.blockKind === 'action' && code === 'code_step_timeout')) {
-        return new WorkflowLeafFailure('failed', code, true);
+        return new WorkflowLeafFailure('failed', code, true, undefined, record.reasonMessage);
       }
       if (code === 'invalid_reference_scope' || code === 'missing_reference') {
         return new WorkflowLeafFailure('failed', code);
@@ -1384,6 +1389,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
         ? { observedAgentTurns: turnObservation.ids.size } : {};
       let settlePurposeFailure: ((facts: WorkflowPurposeFailureFacts) => ReturnType<typeof readWorkflowPurposeFailure>) | undefined;
       const browserRun = createWorkflowBrowserRun(runId);
+      const dispatchedBrowserSets = new Set<string>();
       try {
         const seed = executionSeed ? await prepareWorkflowExecutionSeed({ executionSeed, runId, definition: authoredDefinition,
           frozenChildren, inputs, triggerEventValues, store: trackedStore, invocationKey: workflowInvocationKey }) : undefined;
@@ -1438,7 +1444,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
               holds.track(() => deps.onInvocationSettled!(input)) } : {}),
             ...(deps.onReviewEntered ? { onReviewEntered: (input: Parameters<NonNullable<typeof deps.onReviewEntered>>[0]) => holds.track(() => deps.onReviewEntered!(input)) } : {}),
             allocateInvocationRecordId: deps.allocateInvocationRecordId ?? randomUUID },
-          settlesCaughtFailures: false, admissionGate: new KeyedAdmissionGate(), signal, holds, turnObservation, browserRun,
+          settlesCaughtFailures: false, admissionGate: new KeyedAdmissionGate(), signal, holds, turnObservation, browserRun, dispatchedBrowserSets,
         } satisfies ExecutionContext, holds.controller.signal);
         // Failed/stopped containers may never revisit their children. Recover
         // those committed leaf publications before traversing the frontier.
@@ -1456,6 +1462,9 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           await Promise.all(retained.map((invocation) => settleRetainedActionObservation(context, invocation)));
         }
         if (definition.purpose) settlePurposeFailure = facts => readWorkflowPurposeFailure(context, root, facts);
+        else if (hasBrowserPreparation(context)) {
+          settlePurposeFailure = async facts => facts.browserFailure ?? await readRecordedBrowserMiss(context, root);
+        }
         if (cancelCleanup) {
           const reason = await unwindCancelledWorkflow(root, context);
           const browserFailure = await settlePreparedBrowsers(browserRun);
@@ -1643,8 +1652,10 @@ type ExecutionContext = Readonly<{
   hasApprovedOperation?: boolean;
   signal?: AbortSignal;
   inCancelCleanup?: boolean;
+  inWorkflowHandler?: boolean;
   settlesCaughtFailures: boolean;
   browserRun: ReturnType<typeof createWorkflowBrowserRun>;
+  dispatchedBrowserSets: Set<string>;
   admissionGate: KeyedAdmissionGate;
   reviewEngineAdmissionReads?: () => NonNullable<ActionExecutorContext['reviewEngineAdmissionReads']>;
   holds: WorkflowReviewHolds;
@@ -1658,7 +1669,8 @@ type WorkflowBrowserActionContext = NonNullable<ActionExecutorContext['browserRe
 
 function createWorkflowBrowserRun(invocationId: string) {
   const automatic: NonNullable<WorkflowBrowserActionContext['automaticBrowser']> = { pendingOpens: new Set() };
-  return { invocationId, automatic, rulesFinishes: new Set<Parameters<WorkflowBrowserActionContext['retain']>[0]>() };
+  const rulesFinishes: RetainedWorkflowBrowserRules = new Map();
+  return { invocationId, automatic, rulesFinishes };
 }
 
 async function settlePreparedBrowsers(browser: ExecutionContext['browserRun']) {
@@ -1669,20 +1681,19 @@ async function settlePreparedBrowsers(browser: ExecutionContext['browserRun']) {
     try { await finish(); }
     catch { logger.warn('[workflows] Automatic Browser cleanup failed.'); }
   }
-  const finishes = [...browser.rulesFinishes];
-  browser.rulesFinishes.clear();
-  const misses = await Promise.all(finishes.map(async finishRules => {
-    try { return await finishRules(); }
-    catch {
-      logger.warn('[workflows] Prepared Browser cleanup failed.');
-      return undefined;
-    }
-  }));
-  const miss = misses.find(entry => entry !== undefined);
-  return miss ? {
-    reason: 'browser_request_unanswered',
-    reasonMessage: miss.serviceName + ' · ' + miss.method + ' ' + miss.address,
-  } : undefined;
+  return settlePreparedBrowserRules(browser.rulesFinishes);
+}
+
+const BROWSER_REQUEST_RULES_UNSUPPORTED = 'browser_request_rules_unsupported';
+
+async function readUnrecordedBrowserMiss(context: ExecutionContext, frame: Frame, browserSessionId?: string) {
+  if (context.inWorkflowHandler || context.inCancelCleanup || context.signal?.aborted) return undefined;
+  for (const entry of context.browserRun.rulesFinishes.values()) {
+    if (browserSessionId && entry.browserSessionId !== browserSessionId) continue;
+    const failure = browserMissFailure(entry.read());
+    if (failure && !await readRecordedBrowserMiss(context, frame, failure.reasonMessage)) return failure;
+  }
+  return undefined;
 }
 
 type WorkflowPurposeFailureFacts = Readonly<{
@@ -1723,10 +1734,13 @@ async function reconcileAdmissionRefusal(context: ExecutionContext): Promise<voi
 
 /** A row under a replaced attempt is historical even when its own slot has no replacement. */
 async function* currentWorkflowRows(
-  context: ExecutionContext, lifecycle: 'failed' | 'completed', ownerKey?: string,
+  context: ExecutionContext, lifecycle: 'failed' | 'completed', ownerKey?: string, includePriorBrowserMisses = false,
 ) {
-  if (lifecycle === 'failed' && await context.deps.store.hasRecordedFailure?.() === false) return;
-  for (const occurrence of await context.deps.store.listByLifecycle({ runId: context.runId, lifecycles: [lifecycle] })) {
+  if (lifecycle === 'failed' && !includePriorBrowserMisses && await context.deps.store.hasRecordedFailure?.() === false) return;
+  const lifecycles = includePriorBrowserMisses ? [lifecycle, 'superseded' as const] : [lifecycle];
+  for (const occurrence of await context.deps.store.listByLifecycle({ runId: context.runId, lifecycles })) {
+    const priorBrowserMiss = occurrence.lifecycle === 'superseded';
+    if (priorBrowserMiss && occurrence.reason !== BROWSER_REQUEST_UNANSWERED) continue;
     let row: WorkflowCoordinatorInvocation | undefined = occurrence;
     let underOwner = ownerKey === undefined;
     let insideFailedSetup = false;
@@ -1734,7 +1748,8 @@ async function* currentWorkflowRows(
       if (row.memberOrdinal === undefined) break;
       const selected = await context.deps.store.readCurrent({ runId: context.runId, blockId: row.blockId,
         scope: row.path.scope, memberOrdinal: row.memberOrdinal, ...(row.parentKey ? { parentKey: row.parentKey } : {}) });
-      if (selected?.recordId !== row.recordId) break;
+      if (!selected || (selected.recordId !== row.recordId && !(priorBrowserMiss && row === occurrence
+        && (selected.logicalInvocationRecordId ?? selected.recordId) === (row.logicalInvocationRecordId ?? row.recordId)))) break;
       if (row.parentKey === ownerKey) underOwner = true;
       if (row !== occurrence && row.blockKind === 'group' && row.lifecycle === 'failed'
         && row.reason === WORKFLOW_NOT_SET_UP) insideFailedSetup = true;
@@ -1742,6 +1757,60 @@ async function* currentWorkflowRows(
     }
     if (underOwner && (row === undefined || row.blockId === '$root')) yield { occurrence, insideFailedSetup };
   }
+}
+
+function hasBrowserPreparation(context: ExecutionContext) {
+  return context.materializedLeaves.some(candidate => candidate.actionId === BROWSER_REQUEST_RULES_ACTION_IDS_V1.set);
+}
+
+async function readRecordedBrowserMiss(context: ExecutionContext, frame: Frame, message?: string) {
+  const invocationId = context.browserRun.invocationId;
+  const owner = invocationId === context.runId ? undefined : await context.deps.store.readByLogicalInvocation(invocationId);
+  const ownScopeLength = owner ? owner.path.scope.length + 1 : 0;
+  for await (const { occurrence } of currentWorkflowRows(context, 'failed', owner?.key, true)) {
+    if (occurrence.reason !== BROWSER_REQUEST_UNANSWERED || (occurrence.blockKind === 'workflow' && occurrence.container)
+      || (message !== undefined && message !== occurrence.reasonMessage)
+      || workflowCalledTestAncestors(occurrence.path, frame.resultContext.definition, context.frozenChildren).some(path => path.scope.length >= ownScopeLength)) continue;
+    return { reason: BROWSER_REQUEST_UNANSWERED, reasonMessage: occurrence.reasonMessage };
+  }
+  return undefined;
+}
+
+async function hasReleasedBrowserPreparation(context: ExecutionContext, frame: Frame, browserSessionId: string): Promise<boolean> {
+  if (context.turnObservation.fromStart && !context.seed) return false;
+  const locate = createWorkflowAuthoredOccurrenceLocatorV1(frame.resultContext.definition, context.frozenChildren);
+  async function belongsToSettledTest(occurrence: WorkflowCoordinatorInvocation) {
+    const tests = workflowCalledTestAncestors(occurrence.path, frame.resultContext.definition, context.frozenChildren);
+    if (!tests.length) return false;
+    if (tests.some(path => isTerminalWorkflowInvocationLifecycleV1(context.seed?.readSeeded(path)?.lifecycle ?? 'pending'))) return true;
+    for (let key = occurrence.parentKey; key; ) {
+      const row = await context.deps.store.read(key);
+      if (!row) break;
+      if (row.recordId !== context.browserRun.invocationId && isTerminalWorkflowInvocationLifecycleV1(row.lifecycle)
+        && tests.some(path => sameStrictJsonValue(row.path, path))) return true;
+      key = row.parentKey;
+    }
+    return false;
+  }
+  let latest: { occurrence: WorkflowCoordinatorInvocation; clear: boolean } | undefined;
+  for await (const { occurrence } of currentWorkflowRows(context, 'completed')) {
+    if (occurrence.execution?.kind !== 'action' || occurrence.execution.actionId !== BROWSER_REQUEST_RULES_ACTION_IDS_V1.set
+      || projectExternalActionBrowserSessionIdV1(occurrence.execution.actionId, occurrence.execution.input) !== browserSessionId
+      || await belongsToSettledTest(occurrence)) continue;
+    const newer = !latest || (occurrence.sequence !== undefined && latest.occurrence.sequence !== undefined
+      ? BigInt(occurrence.sequence) > BigInt(latest.occurrence.sequence)
+      : occurrence.acceptedAtMs >= latest.occurrence.acceptedAtMs);
+    if (newer) latest = { occurrence, clear: occurrence.execution.input.rules === null };
+  }
+  if (latest) return !latest.clear && !context.dispatchedBrowserSets.has(latest.occurrence.recordId);
+  // The replay prefix never dispatches its Browser effects.
+  for (const occurrence of context.seed?.seededInvocations() ?? []) {
+    if (occurrence.lifecycle !== 'completed' || occurrence.blockKind !== 'action' || context.seed?.isMock(occurrence.recordId)) continue;
+    const authored = locate(occurrence.path);
+    if (authored?.block.kind === 'action' && authored.block.actionId === BROWSER_REQUEST_RULES_ACTION_IDS_V1.set
+      && !await belongsToSettledTest(occurrence)) return true;
+  }
+  return false;
 }
 
 async function hasCurrentWorkflowFailure(context: ExecutionContext): Promise<boolean> {
@@ -1752,9 +1821,13 @@ async function hasCurrentWorkflowFailure(context: ExecutionContext): Promise<boo
 async function readWorkflowPurposeFailure(context: ExecutionContext, frame: Frame, facts: WorkflowPurposeFailureFacts = {}) {
   const { thrownCode, browserFailure, ownerKey = frame.structuralKey } = facts;
   const failed = { ...browserFailure, reason: WORKFLOW_TESTS_FAILED };
+  const ownsBrowser = frame.scope.length === 0 || frame.conversationOwnerKey === context.browserRun.invocationId;
+  const recordedMiss = ownsBrowser && hasBrowserPreparation(context) ? await readRecordedBrowserMiss(context, frame) : undefined;
+  if (context.definition.purpose === 'test' && recordedMiss) return recordedMiss;
   if (thrownCode && !isWorkflowNotSetUpCodeV1(thrownCode)) return failed;
-  let setupFailed = thrownCode !== undefined || browserFailure !== undefined;
-  let reasonMessage = browserFailure?.reasonMessage;
+  const ownMiss = browserFailure ?? recordedMiss;
+  let setupFailed = thrownCode !== undefined || ownMiss !== undefined;
+  let reasonMessage = ownMiss?.reasonMessage;
   const locate = createWorkflowAuthoredOccurrenceLocatorV1(frame.resultContext.definition, context.frozenChildren);
   for await (const { occurrence, insideFailedSetup } of currentWorkflowRows(context, 'failed', ownerKey)) {
     if (occurrence.blockId === '$root' || locate(occurrence.path)?.inCleanup) continue;
@@ -1765,7 +1838,7 @@ async function readWorkflowPurposeFailure(context: ExecutionContext, frame: Fram
     else return failed;
   }
   return setupFailed ? {
-    reason: browserFailure?.reason ?? WORKFLOW_NOT_SET_UP,
+    reason: ownMiss?.reason ?? WORKFLOW_NOT_SET_UP,
     ...(reasonMessage === undefined ? {} : { reasonMessage }),
   } : undefined;
 }
@@ -2299,7 +2372,7 @@ async function executeWorkflowHandlerBlocks(
 ): Promise<void> {
   const handlerFrame: Frame = { ...frame, readsPriorOutcomes: true };
   for (let index = start; index < end; index++) {
-    await executeSequenceBlock(blocks, index, frame.scope, handlerFrame, context, parentKey);
+    await executeSequenceBlock(blocks, index, frame.scope, handlerFrame, { ...context, inWorkflowHandler: true }, parentKey);
   }
   if (handlerFrame.collectedFailures) frame.collectedFailures = true;
 }
@@ -2508,7 +2581,7 @@ async function recordFailedLeaf(
   if (!isTerminalWorkflowInvocationLifecycleV1(row.lifecycle)) {
     await context.deps.store.commitFact({ key: row.key, lifecycle: 'failed', ...failure });
   }
-  return new WorkflowLeafFailure('failed', failure.reason, true);
+  return new WorkflowLeafFailure('failed', failure.reason, true, undefined, failure.reasonMessage);
 }
 
 function runsAfterWorkflowFailure(block: WorkflowBlock | undefined): boolean {
@@ -2634,9 +2707,19 @@ async function executeBlock(
   }
   if (current?.lifecycle === 'completed' && current.containerResult) return;
   const execute = async (bodyContext: ExecutionContext) => {
-    if (current?.lifecycle === 'failed' && context.seed?.isSeeded(current.recordId)) {
+    if (current?.lifecycle === 'failed' && (current.reason === BROWSER_REQUEST_UNANSWERED || context.seed?.isSeeded(current.recordId))) {
       if (!current.reason) throw new WorkflowExecutionSeedError('workflow_seed_cut_invalid');
-      throw new WorkflowLeafFailure('failed', current.reason, true);
+      throw new WorkflowLeafFailure('failed', current.reason, true, undefined,
+        current.reason === BROWSER_REQUEST_UNANSWERED ? current.reasonMessage : undefined);
+    }
+    if (isWorkflowBlockUnstarted(current) && !runsAfterWorkflowFailure(block)
+      && !(block.kind === 'workflow'
+        && workflowCallOwnsBrowser(bodyContext.definition.purpose, bodyContext.frozenChildren[block.workflowRef]?.purpose))) {
+      const miss = await readUnrecordedBrowserMiss(bodyContext, frame);
+      if (miss) {
+        assertWorkflowAbortSignal(bodyContext);
+        throw await recordFailedLeaf(block, scope, bodyContext, parentKey, memberOrdinal, miss);
+      }
     }
     await executeBlockBody(block, scope, frame, bodyContext, parentKey, memberOrdinal, alwaysCleanupFollows, current, supplementalInputValues);
   };
@@ -3245,7 +3328,7 @@ function isTransientWorkflowFailure(row: WorkflowCoordinatorInvocation): boolean
   // An approval is settled by its own owner, including a refusal or a failed
   // approved execution. It cannot authorize a replacement.
   if (row.execution?.kind === 'action' && ActionApprovalRequestCreatedResultSchema.safeParse(row.execution.output).success) return false;
-  if (row.reason === 'code_step_timeout') return true;
+  if (row.reason === 'code_step_timeout' || row.reason === BROWSER_REQUEST_UNANSWERED) return true;
   const { kind } = classifyServerEndpointError({
     code: row.failureCause?.errorCode ?? row.reason,
     status: row.failureCause?.httpStatus,
@@ -4078,7 +4161,10 @@ async function executeActionBlock(
       ...(effectSignal ? { signal: effectSignal } : {}) })), actionRequestId,
       browserRequestRulesRun: { workspace: actionWorkspace,
         ...(ownsBrowserOpen ? { automaticBrowser: context.browserRun.automatic } : {}),
-        retain: finish => { context.browserRun.rulesFinishes.add(finish); } },
+        retain: (finish, read, browserSessionId) => {
+          context.dispatchedBrowserSets.add(invocationRecordId);
+          context.browserRun.rulesFinishes.set(invocationRecordId, { finish, read, browserSessionId });
+        } },
       ...(context.deps.settleActionObservation && actionId === REPORTS_BOARD_DIGEST_ACTION_ID_V1
         ? { retainBoardDigestSourceUsage: (usage: Promise<WorkflowPaidWorkSourceV1 | undefined>) => { boardSourceReceipts.push(usage); } } : {}),
       ...(reviewVerification ? { reviewVerification } : {}),
@@ -4247,6 +4333,14 @@ async function executeActionBlock(
     }
     await context.deps.waitForNewWorkAdmission?.(context.signal);
     assertWorkflowAbortSignal(context);
+    const browserSessionId = actionId === BROWSER_REQUEST_RULES_ACTION_IDS_V1.set
+      || actionId === BROWSER_REQUEST_RULES_ACTION_IDS_V1.read
+      ? undefined : projectExternalActionBrowserSessionIdV1(actionId, input);
+    if (browserSessionId && hasBrowserPreparation(context)) {
+      const released = await hasReleasedBrowserPreparation(context, frame, browserSessionId);
+      assertWorkflowAbortSignal(context);
+      if (released) return await fail(BROWSER_REQUEST_RULES_UNSUPPORTED, 'failed', true);
+    }
     stepAdmissionWitness = (!context.inCancelCleanup && row.lifecycle === 'admitting'
       ? context.deps.resolveActionStepWitness?.({ recordId: row.recordId, context: actionContext })
       : undefined) ?? (context.hasApprovedOperation === false
@@ -4428,6 +4522,15 @@ async function executeActionBlock(
       ...(completed.failureCause === undefined ? {} : { failureCause: completed.failureCause }) });
   }
   assertWorkflowAbortSignal(context);
+  const settledBrowserId = row.execution?.kind === 'action' && completed.kind !== 'cancelled'
+    ? projectExternalActionBrowserSessionIdV1(actionId, row.execution.input) : undefined;
+  if (settledBrowserId && !runsAfterWorkflowFailure(leaf)) {
+    const miss = await readUnrecordedBrowserMiss(context, frame, settledBrowserId);
+    if (miss) {
+      assertWorkflowAbortSignal(context);
+      return await fail(miss.reason, 'failed', true, undefined, undefined, miss.reasonMessage);
+    }
+  }
   const completionConsent = completed.kind === 'failed'
     ? readWorkflowProjectSetupConsentHold(actionId, completed.value) : null;
   if (completionConsent && row.execution?.kind === 'action') {
@@ -4653,7 +4756,7 @@ async function executeWorkflowBlock(
   const child = freezeWorkflowLoopLimitsV1(authoredChild, childInputs);
   if (!child) throw new WorkflowInputResolutionError('invalid_input');
   const childPurpose = child.purpose ?? (context.definition.purpose ? 'test' : undefined);
-  const ownBrowser = child.purpose === 'test' || context.definition.purpose === 'suite';
+  const ownBrowser = workflowCallOwnsBrowser(context.definition.purpose, child.purpose);
   const childScope = [...scope, { kind: 'workflow' as const, blockId: leaf.id }];
   await ensureAndCommitContainer(leaf, scope, context, parentKey, memberOrdinal, async (key) => {
     const row = await context.deps.store.read(key);
@@ -4703,7 +4806,7 @@ async function executeWorkflowBlock(
       }
       throw error;
     }
-    if (childPurpose && (browserFailure || childFrame.collectedFailures || nextBlockOrdinal > 0)) {
+    if (childPurpose && (browserFailure || childFrame.collectedFailures || nextBlockOrdinal > 0 || (ownBrowser && hasBrowserPreparation(childContext)))) {
       const failure = await readWorkflowPurposeFailure(childContext, childFrame, { browserFailure });
       if (failure) throw new WorkflowLeafFailure('failed', failure.reason, true, undefined, failure.reasonMessage);
     }
@@ -4815,6 +4918,12 @@ async function executeStepBlock(
     && existing.lifecycle !== 'pending'
     && existing.lifecycle !== 'waiting_for_capacity'
     && !heldBeforeOriginInput;
+  const existingSessionId = conversationBinding.kind === 'existing_session' ? conversationBinding.sessionId
+    : conversationBinding.kind === 'origin_session' ? context.originSessionId : undefined;
+  if (!rejoining && existingSessionId && hasBrowserPreparation(context) && await hasReleasedBrowserPreparation(context, frame, existingSessionId)) {
+    assertWorkflowAbortSignal(context);
+    throw await recordFailedLeaf(step, scope, context, parentKey, memberOrdinal, { reason: BROWSER_REQUEST_RULES_UNSUPPORTED });
+  }
   const intent = existing ?? {
     key, recordId: context.deps.allocateInvocationRecordId(), acceptedAtMs: Date.now(), runId: context.runId, blockId: step.id, memberOrdinal, ...(parentKey ? { parentKey } : {}),
     path, blockKind: 'step' as const, attempt: 0, lifecycle: 'pending' as const, resultContract: step.result,

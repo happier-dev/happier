@@ -1,6 +1,7 @@
+import { logger } from '@/ui/logger';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { parseActionExecuteFailure, projectActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { ActionExecuteFailure, BrowserRequestRulesV1, BrowserUnansweredRequestV1 } from '@happier-dev/protocol';
+import type { ActionExecuteFailure, ActionExecutorContext, BrowserRequestRulesV1 } from '@happier-dev/protocol';
 import { createPreparedBrowserRequests, materializeBrowserRequestRules, type PreparedBrowserRequests } from './preparedRequests';
 
 export type BrowserRequestRulesOwner = ReturnType<typeof createBrowserRequestRulesOwner>;
@@ -9,12 +10,16 @@ export function createBrowserRequestRulesOwner(input: {
     isOpen: (browserSessionId: string) => boolean;
     stop: (browserSessionId: string) => Promise<void>;
 }) {
-    const policies = new Map<string, PreparedBrowserRequests>();
+    const policies = new Map<string, PreparedBrowserRequests | ReturnType<PreparedBrowserRequests['read']>>();
+    function active(browserSessionId: string): PreparedBrowserRequests | undefined {
+        const entry = policies.get(browserSessionId);
+        return entry && 'read' in entry ? entry : undefined;
+    }
     const fail = (code: string): ActionExecuteFailure => ({ ok: false, errorCode: code, error: code });
     return {
         async set(browserSessionId: string, rules: BrowserRequestRulesV1 | null, options: {
             readRecording: (path: string) => Promise<Uint8Array>;
-            retainForRun?: (finish: () => Promise<(BrowserUnansweredRequestV1 & { serviceName: string }) | undefined>) => void;
+            retainForRun?: NonNullable<ActionExecutorContext['browserRequestRulesRun']>['retain'];
             signal?: AbortSignal;
         }) {
             if (input.isOpen(browserSessionId)) return fail('browser_request_rules_browser_open');
@@ -36,23 +41,58 @@ export function createBrowserRequestRulesOwner(input: {
             if (input.isOpen(browserSessionId)) return fail('browser_request_rules_browser_open');
             const policy = createPreparedBrowserRequests(materialized);
             policies.set(browserSessionId, policy);
-            options.retainForRun?.(async () => {
-                if (policies.get(browserSessionId) === policy) await input.stop(browserSessionId);
+            const readMiss = () => {
                 const missed = policy.read().unanswered[0];
                 const service = missed && materialized.services.find(entry => entry.id === missed.serviceId);
                 return service && { ...missed, serviceName: service.name };
-            });
+            };
+            options.retainForRun?.(async () => {
+                if (active(browserSessionId) === policy) {
+                    try {
+                        await input.stop(browserSessionId);
+                    } finally {
+                        if (active(browserSessionId) === policy) policies.set(browserSessionId, policy.read());
+                    }
+                }
+                return readMiss();
+            }, readMiss, browserSessionId);
             return { ok: true as const };
         },
         read(browserSessionId: string) {
-            return policies.get(browserSessionId)?.read() ?? { services: [], unanswered: [] };
+            const entry = policies.get(browserSessionId);
+            return entry && 'read' in entry ? entry.read() : entry ?? { services: [], unanswered: [] };
         },
         sealed(browserSessionId: string) {
-            const policy = policies.get(browserSessionId);
+            const policy = active(browserSessionId);
             return policy?.hasSealedOrigins ? policy : undefined;
         },
         remove(browserSessionId: string) {
             policies.delete(browserSessionId);
         },
     };
+}
+
+export type RetainedWorkflowBrowserRules = Map<string, {
+  finish: RetainPreparedBrowser[0];
+  read: RetainPreparedBrowser[1];
+  browserSessionId: RetainPreparedBrowser[2];
+}>;
+type RetainPreparedBrowser = Parameters<NonNullable<ActionExecutorContext['browserRequestRulesRun']>['retain']>;
+export const BROWSER_REQUEST_UNANSWERED = 'browser_request_unanswered';
+
+export function browserMissFailure(miss: Awaited<ReturnType<RetainPreparedBrowser[0]>>) {
+  return miss && { reason: BROWSER_REQUEST_UNANSWERED, reasonMessage: miss.serviceName + ' · ' + miss.method + ' ' + miss.address };
+}
+
+export async function settlePreparedBrowserRules(retained: RetainedWorkflowBrowserRules) {
+  const finishes = [...retained.values()];
+  retained.clear();
+  const misses = await Promise.all(finishes.map(async ({ finish, read }) => {
+    try { return await finish(); }
+    catch {
+      logger.warn('[workflows] Prepared Browser cleanup failed.');
+      return read();
+    }
+  }));
+  return browserMissFailure(misses.find(miss => miss !== undefined));
 }

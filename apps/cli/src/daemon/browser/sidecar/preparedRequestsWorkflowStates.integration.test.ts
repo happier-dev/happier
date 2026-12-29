@@ -1,0 +1,611 @@
+import { randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import { createActionExecutor, type RuntimeActionExecuteArgs } from '@happier-dev/protocol/actions';
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { BROWSER_REQUEST_RULES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { readWorkflowTestOutcomeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+
+import { createWorkflowCoordinator, workflowInvocationKey } from '../../workflows/coordinator';
+import { buildWorkflowActionContext } from '../../workflows/workflowActionContext';
+import { createInMemoryWorkflowCoordinatorStore } from '../../workflows/workflowCoordinator.testkit';
+
+import { createBrowserDaemonRuntimeActionExecutor } from '../actions/runtimeActionExecutor';
+import { createBrowserDaemonControlBroker } from '../control/broker';
+import { createBrowserDaemonControlRoutes } from '../control/routes';
+import { createBrowserProfileStore } from '../profiles/store';
+import { createBrowserStoragePartitionOwner } from '../storage/partitions';
+import { createBrowserSidecarLaunchOwnerControlAdapterFactory } from './launchOwner';
+import { createProductBrowserSidecarControlAdapterFactory } from './productSource';
+
+
+function actionContext(surface: 'agent' | 'cli', browserRequestRulesRun?: RuntimeActionExecuteArgs['context']['browserRequestRulesRun']) {
+  return { surface, browserRequestRulesRun };
+}
+
+describe.skipIf(!process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME)('prepared Browser actions across Workflow dispatches', () => {
+  async function setup() {
+    const root = await mkdtemp(join(tmpdir(), 'happier-probe-'));
+    vi.stubEnv('HAPPIER_MANAGED_TOOLS_ROOT', process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME);
+    const leaked: string[] = [];
+    const sealed = createServer((q, r) => { leaked.push(q.url ?? ''); r.end('real service'); });
+    sealed.listen(0, '0.0.0.0'); await once(sealed, 'listening');
+    const address = 'http://localhost:' + (sealed.address() as AddressInfo).port;
+    const profileStore = createBrowserProfileStore({ storageRootDirectory: root, partitionOwner: createBrowserStoragePartitionOwner({ storageRootDirectory: root }) });
+    let chromium: ReturnType<typeof spawn> | undefined;
+    const startRuntime = () => createProductBrowserSidecarControlAdapterFactory({ profileStore,
+      createLaunchOwnerFactory: options => createBrowserSidecarLaunchOwnerControlAdapterFactory({ ...options,
+        spawnProcess: (file, args) => {
+          chromium = spawn(file, [...args, '--no-sandbox'], { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'] });
+          return chromium;
+        } }),
+    })({ machineId: 'machine' });
+    const start = async () => {
+      const runtime = await startRuntime();
+      if (!runtime.ok || !runtime.requestRules) throw new Error('Managed Chromium and its request rules are required');
+      const broker = createBrowserDaemonControlBroker();
+      broker.registerAdapter(runtime.adapter);
+      const control = createBrowserDaemonControlRoutes({ broker, requestRules: runtime.requestRules });
+      return { runtime: { ...runtime, requestRules: runtime.requestRules }, execute: createBrowserDaemonRuntimeActionExecutor({ control, featureGate: { isEnabled: () => true, refresh: async () => {} } }) };
+    };
+    let { runtime, execute } = await start();
+    const rules = { v: 1, services: [{ id: 'outside', name: 'Payments', mode: 'answers', origins: [address], answers: [
+      { method: 'GET', path: '/page', status: 200, headers: { 'content-type': 'text/html' }, body: { encoding: 'utf8', data: '<link rel="icon" href="data:,">prepared' } },
+    ] }] };
+    const workspace = { machineId: 'machine', directory: root, checkoutRootPath: root };
+    const open = (commandId = 'open', viewId = 'v') => ({ kind: 'openView', commandId, browserSessionId: 'b', viewId, platform: 'web', engineOverride: 'managed',
+      target: { kind: 'externalUrl', targetId: 'p', url: address + '/page' } });
+    const leaf = (id: string, actionId: string, input: Record<string, unknown>): any => ({ id, kind: 'action', actionId,
+      input: Object.fromEntries(Object.entries(input).map(([k, value]) => [k, { kind: 'literal', value }])) });
+    const set = leaf('prepare', BROWSER_REQUEST_RULES_ACTION_IDS_V1.set, { browserSessionId: 'b', rules });
+    const wait = { kind: 'wait', id: 'ask', document: { text: 'Go on?', references: [], attachments: [] } } as any;
+    const msg = (id: string) => leaf(id, 'session.message.send', { sessionId: 'd', reply: 'none', message: id });
+    const sent: string[] = [];
+    const store = createInMemoryWorkflowCoordinatorStore();
+    async function requestMissing(browserSessionId: string, viewId: string, path: string) {
+      await readBody(browserSessionId, viewId, 'prepared');
+      const capture = runtime.contextCapture!;
+      const page = capture.resolvePageHandle({ browserSessionId, viewId })!;
+      await capture.transport.dispatchPageCommand({ ...page, method: 'Runtime.evaluate', params: {
+        expression: `fetch(${JSON.stringify(path + '?secret=hidden')}).catch(() => undefined)`, awaitPromise: true,
+      } });
+      expect(runtime.requestRules.read(browserSessionId).unanswered).toContainEqual(
+        expect.objectContaining({ method: 'GET', address: address + path }),
+      );
+    }
+    const missesOnList: string[] = [];
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), runtimeActionExecute: async (args: RuntimeActionExecuteArgs) => {
+      if (missesOnList.length && args.actionId === 'browser.view.list') {
+        const { browserSessionId } = args.input as { browserSessionId: string };
+        const [view] = runtime.adapter.listViews?.(browserSessionId) ?? [];
+        await requestMissing(browserSessionId, view!.viewId, missesOnList.shift()!);
+      }
+      return execute(args);
+    },
+      sessionSendMessage: async (a: any) => { sent.push(a.message);
+        // Emulate the Session transport's terminal refusal for the sibling's failing check.
+        if (a.message === 'alwaysFailed') return { ok: false, errorCode: 'test_check_failed', error: 'Check failed' };
+        return { status: 'accepted', localId: 'm' }; } } as any);
+    let verifyMiss = false;
+    const agentInputs: string[] = [];
+    const coordinator = (s = store) => createWorkflowCoordinator({ store: s, browserAccountId: 'workflow-requester',
+      onInvocationSettled: async ({ invocation }) => {
+        if (verifyMiss && invocation.blockId === 'firstOpen') {
+          expect(invocation.lifecycle).toBe('completed');
+          await requestMissing('b', 'v', '/missing-image');
+        }
+      }, resolveWorkspace: async () => ({ ok: true, workspace }),
+      executeStep: async params => {
+        await params.beforeInputAdmission();
+        if (params.conversationBinding.kind !== 'existing_session') throw new Error('Expected the frozen existing Session');
+        const sessionId = params.conversationBinding.sessionId;
+        agentInputs.push(sessionId);
+        await params.onInputAccepted({ kind: 'session', sessionId, localInputId: 'agent-input' });
+        const result = await execute({ actionId: 'browser.view.open', context: actionContext('agent'),
+          input: { ...open('agent-open', 'agent-view'), browserSessionId: sessionId } });
+        expect(result).toMatchObject({ status: 'dispatched' });
+        await vi.waitFor(() => expect(leaked).toContain('/page'), { timeout: 8000 });
+        return { kind: 'completed', result: 'opened' };
+      },
+      action: { executor, buildContext: async params => ({ ...buildWorkflowActionContext(params),
+        actionsSettings: setActionApprovalOverride({ settings: normalizeActionsSettingsV1(undefined), actionId: 'browser.view.open', surface: 'agent', approvalRequired: false }) }),
+        observeRun: async () => { throw new Error('none'); } } });
+    const childRef = randomUUID();
+    const accept = async (definition: any, child?: any, sibling?: { id: string; definition: any }) => {
+      const a = await materializeWorkflowAcceptedSnapshotV1({ definition,
+        context: { source: { kind: 'inline' }, inputs: {}, machineId: 'machine', executionTarget: { kind: 'session' }, workspaceTarget: { project: workspace }, authorization: { principal: { kind: 'host' } } } as any,
+        admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true, readWorkflowDefinition: async (ref: any) => sibling && ref.artifactId === sibling.id
+            ? { definition: sibling.definition, sourceKey: sibling.id } : child ? { definition: child, sourceKey: childRef } : null,
+          resolveSessionTarget: async (sessionId: any) => ({ address: { serverId: 'home', sessionId }, machineId: 'machine' }),
+          readActionContract: async (id: any) => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) } as any });
+      if (!a.ok) throw new Error(JSON.stringify(a.error));
+      return a.snapshot;
+    };
+    const answer = async () => { const row = store.list().find(r => r.blockId === 'ask')!;
+      await store.commitFact({ key: row.key, lifecycle: 'completed', review: { decision: { kind: 'use_result', requestedFromContentRevision: '0' } } } as any); };
+    const def = (blocks: any[], more = {}) => ({ version: 1, defaults: {}, inputs: [], blocks, ...more });
+    const rows = () => store.list().map(r => [r.blockId, r.lifecycle, r.reason]);
+    const readBody = async (browserSessionId: string, viewId: string, expected: string) => {
+      await vi.waitFor(async () => {
+        const capture = runtime.contextCapture!;
+        const page = capture.resolvePageHandle({ browserSessionId, viewId });
+        expect(page).toBeDefined();
+        expect(await capture.transport.dispatchPageCommand({ ...page!, method: 'Runtime.evaluate',
+          params: { expression: 'document.body?.textContent', returnByValue: true },
+        })).toMatchObject({ result: { value: expected } });
+      });
+    };
+    const crashChromium = async () => {
+      if (!chromium?.pid) throw new Error('The fixture has no Chromium PID');
+      const exited = once(chromium, 'exit');
+      process.kill(chromium.pid, 'SIGKILL');
+      await exited;
+    };
+    return { agentInputs, crashChromium, missDuringNextList: (path = '/missing-image') => { missesOnList.push(path); }, readBody, expectMissBeforeQuestion: () => { verifyMiss = true; }, leaked, get execute() { return execute; }, get runtime() { return runtime; }, rules, open, set, wait, msg, leaf, sent, store, coordinator, accept, answer, def, rows, childRef, address,
+      restart: async () => { await runtime.dispose?.(); ({ runtime, execute } = await start()); },
+      close: async () => { await runtime.dispose?.(); await new Promise<void>(r => sealed.close(() => r())); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); } };
+  }
+
+  const act = (t: Awaited<ReturnType<typeof setup>>, actionId: string, input: unknown) =>
+    t.execute({ actionId: ActionIdSchema.parse(actionId), context: actionContext('cli'), input } as Parameters<typeof t.execute>[0]);
+
+  it.each(['last-page close', 'Chromium exit'])('keeps prepared answers over %s and retires them at Run finish', async exit => {
+    const t = await setup();
+    try {
+      const finishes: Array<() => Promise<unknown>> = [];
+      expect(await t.execute({ actionId: BROWSER_REQUEST_RULES_ACTION_IDS_V1.set, input: { browserSessionId: 'b', rules: t.rules },
+        context: actionContext('cli', { workspace: { machineId: 'machine', directory: '/tmp' },
+          retain: finish => { finishes.push(finish); } }) })).toMatchObject({ ok: true });
+      const rejectPersonal = await t.execute({ actionId: 'browser.view.open', context: actionContext('cli'),
+        input: { ...t.open(), engineOverride: 'userBrowser' } });
+      expect(rejectPersonal).toMatchObject({ status: 'failed', error: { code: 'browser_request_rules_unsupported' } });
+      const first = await act(t, 'browser.view.open', t.open());
+      expect(first).toMatchObject({ status: 'dispatched' });
+      await t.readBody('b', 'v', 'prepared');
+      if (exit === 'Chromium exit') await t.crashChromium();
+      else await act(t, 'browser.view.close', { kind: 'closeView', commandId: 'close', browserSessionId: 'b', viewId: 'v' });
+      const reopened = await act(t, 'browser.view.open', t.open('again', 'v2'));
+      expect(reopened).toMatchObject({ status: 'dispatched' });
+      await t.readBody('b', 'v2', 'prepared');
+      expect(t.leaked).toEqual([]);
+      expect(finishes).toHaveLength(1);
+      await finishes[0]!();
+      expect(t.runtime.requestRules.read('b').services).toHaveLength(1);
+      expect(t.runtime.requestRules.sealed('b')).toBeUndefined();
+      const unprepared = await t.execute({ actionId: 'browser.view.open', context: actionContext('agent'),
+        input: t.open('unprepared', 'v3') });
+      expect(unprepared).toMatchObject({ status: 'dispatched' });
+      await t.readBody('b', 'v3', 'real service');
+      expect(t.leaked).toContain('/page');
+      await t.runtime.stopSession?.('b');
+      expect(t.runtime.requestRules.read('b')).toEqual({ services: [], unanswered: [] });
+    } finally { await t.close(); }
+  });
+
+  it.each(['same runtime', 'restarted runtime', 'ordinary child'])('refuses an open after a question with preparations from a prior dispatch (%s)', async kind => {
+    const t = await setup();
+    try {
+      const firstBlock = kind === 'ordinary child' ? { kind: 'workflow', id: 'nested', workflowRef: t.childRef, input: {} } : t.set;
+      const snap = await t.accept(t.def([firstBlock, t.wait, t.leaf('open', 'browser.view.open', t.open())],
+        { ...(kind === 'ordinary child' ? {} : { purpose: 'test' }), alwaysAtEnd: [t.msg('cleanup')] }), kind === 'ordinary child' ? t.def([t.set]) : undefined);
+      const run = { ...snap, runId: randomUUID(), observesRunFromStart: true } as any;
+      expect((await t.coordinator().run(run)).state).toBe('waiting_for_review');
+      if (kind === 'restarted runtime') await t.restart();
+      await t.answer();
+      const result = await t.coordinator().run({ ...run, observesRunFromStart: false });
+      expect({ result, open: t.store.list().find(row => row.blockId === 'open')?.reason, leaked: t.leaked, sent: t.sent })
+        .toMatchObject({ result: { state: 'failed' }, open: 'browser_request_rules_unsupported', leaked: [], sent: ['cleanup'] });
+    } finally { await t.close(); }
+  });
+
+  it.each([
+    { purpose: 'suite' as const, question: 'none' },
+    { purpose: undefined, question: 'none' },
+    { purpose: 'suite' as const, question: 'before Set' },
+    { purpose: 'suite' as const, question: 'after Set' },
+  ])('uses the caller’s prepared Browser in a called test ($purpose, question: $question)', async ({ purpose, question }) => {
+    const t = await setup();
+    try {
+      const called = { kind: 'workflow', id: 'calledTest', workflowRef: t.childRef, input: {} };
+      const child = t.def([t.leaf('open', 'browser.view.open', t.open())], { purpose: 'test' });
+      const parent = t.def([
+        ...(question === 'before Set' ? [t.wait] : []),
+        t.set,
+        ...(question === 'after Set' ? [t.wait] : []),
+        called,
+      ], { ...(purpose ? { purpose } : {}), alwaysAtEnd: [t.msg('cleanup')] });
+      const run = { ...await t.accept(parent, child), runId: randomUUID(), observesRunFromStart: true };
+      let result = await t.coordinator().run(run);
+      if (question !== 'none') {
+        expect(result).toMatchObject({ state: 'waiting_for_review' });
+        await t.restart();
+        await t.answer();
+        result = await t.coordinator().run({ ...run, observesRunFromStart: false });
+      }
+      const open = t.store.list().find(row => row.blockId === 'open');
+      if (question === 'after Set') {
+        expect(open).toMatchObject({ lifecycle: 'failed', reason: 'browser_request_rules_unsupported' });
+        expect(result).toMatchObject({ state: 'failed', reason: 'workflow_not_set_up' });
+      } else {
+        expect(open).toMatchObject({ lifecycle: 'completed', result: { status: 'dispatched' } });
+        expect(result).toMatchObject({ state: 'succeeded' });
+      }
+      expect(t.leaked).toEqual([]);
+      expect(t.sent).toEqual(['cleanup']);
+    } finally { await t.close(); }
+  });
+
+  it('reads no completed rows per Browser step on the first dispatch', async () => {
+    const t = await setup();
+    try {
+      const reads = { lists: 0, rows: 0 };
+      const store = {
+        ...t.store,
+        listByLifecycle: async (request: Parameters<typeof t.store.listByLifecycle>[0]) => {
+          const rows = await t.store.listByLifecycle(request);
+          reads.lists++;
+          reads.rows += rows.length;
+          return rows;
+        },
+      };
+      const steps = Array.from({ length: 20 }, (_, i) =>
+        t.leaf('list' + i, 'browser.view.list', { browserSessionId: 'b' }));
+      const definition = t.def([t.set, t.leaf('open', 'browser.view.open', t.open()), ...steps]);
+      const run = { ...await t.accept(definition), runId: randomUUID(), observesRunFromStart: true };
+      expect(await t.coordinator(store).run(run)).toMatchObject({ state: 'succeeded' });
+      expect(t.store.list().filter(row => row.blockId.startsWith('list') && row.lifecycle === 'completed')).toHaveLength(20);
+      expect(reads.rows).toBe(0);
+      expect(reads.lists).toBeLessThanOrEqual(3);
+      expect(t.leaked).toEqual([]);
+    } finally { await t.close(); }
+  });
+
+  it.each(['ordinary', 'test', 'end steps', 'explicit clear', 'different Browser', 'miss before question'])('resumes with %s', async kind => {
+    const t = await setup();
+    try {
+      const open = t.open();
+      if (kind === 'miss before question') t.expectMissBeforeQuestion();
+      const alsoOpen = kind === 'different Browser' || kind === 'explicit clear';
+      const main = alsoOpen ? [t.set] : [t.set, t.leaf('firstOpen', 'browser.view.open', open)];
+      if (kind === 'explicit clear') main.push(t.leaf('clear', BROWSER_REQUEST_RULES_ACTION_IDS_V1.set, { browserSessionId: 'b', rules: null }));
+      const body = alsoOpen
+        ? [...main, t.wait, t.leaf('afterOpen', 'browser.view.open', { ...open, browserSessionId: kind === 'different Browser' ? 'other' : 'b' })]
+        : kind === 'end steps' ? main : [...main, t.wait,
+          ...(kind === 'ordinary' || kind === 'test' ? [t.msg('afterQuestion')] : [])];
+      const definition = t.def(body, {
+        ...(kind === 'test' || kind === 'miss before question' ? { purpose: 'test' } : {}),
+        alwaysAtEnd: [...(kind === 'end steps' ? [t.wait] : []), t.msg('cleanup')],
+      });
+      const run = { ...await t.accept(definition), runId: randomUUID(), observesRunFromStart: true } as any;
+      let result = await t.coordinator().run(run);
+      if (kind !== 'miss before question') {
+        expect(result.state).toBe('waiting_for_review');
+        await t.answer();
+        result = await t.coordinator().run({ ...run, observesRunFromStart: false });
+      }
+      expect.soft(t.sent).toEqual(kind === 'ordinary' || kind === 'test' ? ['afterQuestion', 'cleanup'] : ['cleanup']);
+      if (kind === 'miss before question') {
+        expect(t.store.list().find(row => row.blockId === 'firstOpen')).toMatchObject({ lifecycle: 'completed' });
+        expect(t.store.list().find(row => row.blockId === 'ask')).toMatchObject({
+          lifecycle: 'failed', reason: 'browser_request_unanswered',
+        });
+        expect({ result, leaked: t.leaked }).toMatchObject({
+          result: { state: 'failed', reason: 'browser_request_unanswered', reasonMessage: 'Payments · GET ' + t.address + '/missing-image' }, leaked: [],
+        });
+      } else {
+        expect(result).toMatchObject({ state: 'succeeded' });
+        if (alsoOpen) {
+          expect(t.store.list().find(row => row.blockId === 'afterOpen')).toMatchObject({
+            lifecycle: 'completed', result: { status: 'dispatched' },
+          });
+        } else expect(t.leaked).toEqual([]);
+      }
+    } finally { await t.close(); }
+  });
+  function automaticBrowserActions(t: Awaited<ReturnType<typeof setup>>) {
+    const { browserSessionId, viewId, commandId, ...open } = t.open();
+    return {
+      set: t.leaf('prepare', BROWSER_REQUEST_RULES_ACTION_IDS_V1.set, { rules: t.rules }),
+      open: t.leaf('open', 'browser.view.open', open),
+      reopen: t.leaf('reopen', 'browser.view.open', open),
+      list: t.leaf('observe', 'browser.view.list', {}),
+    };
+  }
+
+  it.each(['question before open', 'wait after open', 'ordinary helper'])(
+    'guards automatically addressed prepared Browsers across a dispatch (%s)', async kind => {
+      const t = await setup();
+      try {
+        const browser = automaticBrowserActions(t);
+        const prepare = kind === 'ordinary helper'
+          ? { kind: 'workflow', id: 'helper', workflowRef: t.childRef, input: {} }
+          : browser.set;
+        const body = kind === 'wait after open'
+          ? [prepare, browser.open, t.wait, browser.reopen] : [prepare, t.wait, browser.open];
+        const run = { ...await t.accept(t.def(body, { purpose: 'test', alwaysAtEnd: [t.msg('cleanup')] }),
+          kind === 'ordinary helper' ? t.def([browser.set]) : undefined), runId: randomUUID(), observesRunFromStart: true };
+        expect(await t.coordinator().run(run)).toMatchObject({ state: 'waiting_for_review' });
+        const setup = t.store.list().find(row => row.blockId === 'prepare')!;
+        expect(setup.execution).toMatchObject({ kind: 'action', input: { browserSessionId: expect.stringContaining(run.runId) } });
+        if (kind === 'wait after open') {
+          if (setup.execution?.kind !== 'action') throw new Error('Expected persisted Set operands');
+          expect(await t.runtime.adapter.listViews!(String(setup.execution.input.browserSessionId))).toEqual([]);
+          expect(t.store.list().find(row => row.blockId === 'open')?.lifecycle).toBe('completed');
+        }
+        await t.answer();
+        const result = await t.coordinator().run({ ...run, observesRunFromStart: false });
+        expect(result).toMatchObject({ state: 'failed', reason: 'workflow_not_set_up' });
+        expect(t.store.list().find(row => row.blockId === (kind === 'wait after open' ? 'reopen' : 'open'))).toMatchObject({
+          lifecycle: 'failed', reason: 'browser_request_rules_unsupported',
+        });
+        expect(t.leaked).toEqual([]);
+        expect(t.sent).toEqual(['cleanup']);
+      } finally { await t.close(); }
+    },
+  );
+
+  it('gives each automatically addressed data row its own Browser and missing-answer verdict', async () => {
+    const t = await setup();
+    try {
+      const browser = automaticBrowserActions(t);
+      t.missDuringNextList('/left');
+      t.missDuringNextList('/right');
+      const child = t.def([browser.set, browser.open, browser.list], { purpose: 'test', alwaysAtEnd: [t.msg('cleanup')] });
+      const definition = t.def([{ kind: 'loop', id: 'matrix', repetition: { kind: 'count', count: { kind: 'literal', value: 2 } },
+        body: [{ kind: 'workflow', id: 'member', workflowRef: t.childRef, input: {}, onFailure: { then: 'continue' } }] }], { purpose: 'suite' });
+      const run = { ...await t.accept(definition, child), runId: randomUUID(), observesRunFromStart: true };
+      expect(await t.coordinator().run(run)).toMatchObject({ state: 'failed', reason: 'workflow_not_set_up' });
+      const setups = t.store.list().filter(row => row.blockId === 'prepare');
+      const ids = setups.map(row => row.execution?.kind === 'action' && row.execution.input.browserSessionId);
+      expect(ids).toEqual([expect.any(String), expect.any(String)]);
+      expect(new Set(ids).size).toBe(2);
+      const members = t.store.list().filter(row => row.blockId === 'member');
+      const rows = await Promise.all(members.map(row => t.store.readInvocationBindingRow(row.recordId)));
+      expect(rows.map(row => readWorkflowTestOutcomeV1([row!]))).toEqual(['not_set_up', 'not_set_up']);
+      expect(rows.map(row => row!.progress.reason)).toEqual(['/left', '/right'].map(path => ({
+        code: 'browser_request_unanswered', message: 'Payments · GET ' + t.address + path,
+      })));
+      expect(t.leaked).toEqual([]);
+      expect(t.sent).toEqual(['cleanup', 'cleanup']);
+    } finally { await t.close(); }
+  });
+
+  it('settles a missing Browser answer before running the later failing check', async () => {
+    const t = await setup();
+    try {
+      t.missDuringNextList();
+      const definition = t.def([t.set, t.leaf('firstOpen', 'browser.view.open', t.open()),
+        t.leaf('observe', 'browser.view.list', { browserSessionId: 'b' }), t.msg('alwaysFailed')], {
+        purpose: 'test', alwaysAtEnd: [t.msg('cleanup')],
+      });
+      const result = await t.coordinator().run({ ...await t.accept(definition), runId: randomUUID(), observesRunFromStart: true });
+      expect(result).toMatchObject({ state: 'failed', reason: 'browser_request_unanswered',
+        reasonMessage: 'Payments · GET ' + t.address + '/missing-image' });
+      expect(t.store.list().find(row => row.blockId === 'alwaysFailed')).toBeUndefined();
+      expect(t.sent).toEqual(['cleanup']);
+      expect(t.leaked).toEqual([]);
+    } finally { await t.close(); }
+  });
+
+  it.each([
+    { boundary: 'end steps', miss: false }, { boundary: 'end steps', miss: true },
+    { boundary: 'suite child', miss: false }, { boundary: 'suite child', miss: true },
+  ])('settles $boundary after a deliberate Browser request (miss: $miss)', async ({ boundary, miss }) => {
+    const t = await setup();
+    try {
+      if (miss) t.missDuringNextList();
+      const inSuite = boundary === 'suite child';
+      const child = t.def([t.set, t.leaf('firstOpen', 'browser.view.open', t.open()),
+        t.leaf('observe', 'browser.view.list', { browserSessionId: 'b' }), ...(inSuite ? [t.wait] : [])], {
+        purpose: 'test',
+        alwaysAtEnd: [...(inSuite ? [] : [t.wait]), t.msg('cleanup')],
+      });
+      const sibling = { id: randomUUID(), definition: t.def([t.msg('sibling-ran')], { purpose: 'test' }) };
+      const definition = inSuite ? t.def([
+        { kind: 'workflow', id: 'awaitedTest', workflowRef: t.childRef, input: {}, onFailure: { then: 'continue' } },
+        { kind: 'workflow', id: 'siblingTest', workflowRef: sibling.id, input: {} },
+      ], { purpose: 'suite' }) : child;
+      const snapshot = await t.accept(definition, inSuite ? child : undefined, inSuite ? sibling : undefined);
+      const run = { ...snapshot, runId: randomUUID(), observesRunFromStart: true };
+      let result = await t.coordinator().run(run);
+      if (!inSuite || !miss) {
+        expect(result).toMatchObject({ state: 'waiting_for_review' });
+        await t.restart();
+        await t.answer();
+        result = await t.coordinator().run({ ...run, observesRunFromStart: false });
+      } else {
+        expect(t.store.list().find(row => row.blockId === 'ask')).toBeUndefined();
+      }
+      expect(t.sent).toEqual(inSuite ? ['cleanup', 'sibling-ran'] : ['cleanup']);
+      expect(t.leaked).toEqual([]);
+      const expected = { reason: 'browser_request_unanswered', reasonMessage: 'Payments · GET ' + t.address + '/missing-image' };
+      if (inSuite) {
+        expect(t.store.list().find(row => row.blockId === 'siblingTest')).toMatchObject({ lifecycle: 'completed' });
+        expect(t.store.list().find(row => row.blockId === 'awaitedTest')).toMatchObject(miss
+          ? { lifecycle: 'failed', ...expected } : { lifecycle: 'completed' });
+      } else {
+        expect(result).toMatchObject(miss ? { state: 'failed', ...expected } : { state: 'succeeded' });
+      }
+    } finally { await t.close(); }
+  });
+
+  it.each([false, true])('refuses a released Browser before asking an Agent in its Session (prepared: %s)', async prepared => {
+    const t = await setup();
+    try {
+      const sessionId = 'b';
+      const agent = {
+        kind: 'step', id: 'agent', document: { text: 'Open the page', references: [], attachments: [] },
+        input: [], result: { kind: 'text' },
+        execution: { conversation: { kind: 'existing_session', sessionId, machineId: 'machine' } },
+      };
+      const definition = t.def([...(prepared ? [t.set] : []), t.wait, agent], {
+        defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } }, alwaysAtEnd: [t.msg('cleanup')],
+      });
+      const run = { ...await t.accept(definition), runId: randomUUID(), observesRunFromStart: true } as any;
+      expect((await t.coordinator().run(run)).state).toBe('waiting_for_review');
+      await t.restart();
+      await t.answer();
+      const result = await t.coordinator().run({ ...run, observesRunFromStart: false });
+      if (prepared) {
+        expect({ result, asked: t.agentInputs, leaked: t.leaked, sent: t.sent }).toMatchObject({
+          result: { state: 'failed', reason: 'browser_request_rules_unsupported' }, asked: [], leaked: [], sent: ['cleanup'],
+        });
+      } else {
+        expect(t.agentInputs).toEqual([sessionId]);
+        expect(t.leaked).toContain('/page');
+        expect(result.state).toBe('succeeded');
+      }
+    } finally { await t.close(); }
+  });
+
+  const handlingCases = ['failure steps', 'continue', 'retry', 'clean'] as const;
+  const handledSuites = handlingCases.flatMap(handling => [false, true].flatMap(question =>
+    [false, true].map(reversed => ({ handling, question, reversed }))));
+  it.each(handledSuites)('attributes $handling to its called test (question: $question, reversed: $reversed)', async ({ handling, question, reversed }) => {
+    const t = await setup();
+    try {
+      const miss = handling !== 'clean';
+      if (miss) t.missDuringNextList();
+      const automaticallyAddressed = handling === 'retry';
+      const automatic = automaticBrowserActions(t);
+      const observed = automaticallyAddressed ? automatic.list : t.leaf('observe', 'browser.view.list', { browserSessionId: 'b' });
+      if (handling === 'retry') observed.retry = { maxAttempts: 2, allowSideEffects: true };
+      else if (handling !== 'clean') {
+        observed.onFailure = { then: 'continue', ...(handling === 'failure steps' ? { steps: [t.msg('handleMiss')] } : {}) };
+      }
+      const child = t.def([...(automaticallyAddressed ? [automatic.set, automatic.open] : [t.set, t.leaf('firstOpen', 'browser.view.open', t.open())]), observed,
+        ...(question ? [t.wait] : [])], { purpose: 'test', alwaysAtEnd: [t.msg('cleanup')] });
+      const redRef = randomUUID();
+      const red = t.def([t.msg('alwaysFailed')], { purpose: 'test' });
+      const called = [
+        { kind: 'workflow', id: 'checkedTest', workflowRef: t.childRef, input: {}, onFailure: { then: 'continue' } },
+        { kind: 'workflow', id: 'redTest', workflowRef: redRef, input: {}, onFailure: { then: 'continue' } },
+      ];
+      const definition = t.def(reversed ? called.reverse() : called, { purpose: 'suite' });
+      const run = { ...await t.accept(definition, child, { id: redRef, definition: red }), runId: randomUUID(), observesRunFromStart: true };
+      let result = await t.coordinator().run(run);
+      if (question) {
+        expect(result.state).toBe('waiting_for_review');
+        expect(t.store.list().find(row => row.blockId === 'ask')).toMatchObject({ lifecycle: 'waiting_for_review' });
+        await t.restart();
+        await t.answer();
+        result = await t.coordinator().run({ ...run, observesRunFromStart: false });
+      }
+      const stored = async (blockId: string) => {
+        const row = t.store.list().find(row => row.blockId === blockId)!;
+        return (await t.store.readInvocationBindingRow(row.recordId))!;
+      };
+      const checked = await stored('checkedTest');
+      const failed = await stored('redTest');
+      expect(result).toMatchObject({ state: 'failed', reason: 'workflow_tests_failed' });
+      expect(readWorkflowTestOutcomeV1([checked])).toBe(miss ? 'not_set_up' : 'passed');
+      expect(readWorkflowTestOutcomeV1([failed])).toBe('failed');
+      if (miss) expect(checked.progress.reason).toMatchObject({
+        code: 'browser_request_unanswered', message: 'Payments · GET ' + t.address + '/missing-image',
+      });
+      const observedRows = t.store.list().filter(row => row.blockId === 'observe');
+      if (handling === 'retry') expect(observedRows).toMatchObject([
+        { attempt: 0, lifecycle: 'superseded', reason: 'browser_request_unanswered' },
+        { attempt: 1, lifecycle: 'completed' },
+      ]);
+      else expect(observedRows).toMatchObject(miss
+        ? [{ lifecycle: 'failed', reason: 'browser_request_unanswered' }] : [{ lifecycle: 'completed' }]);
+      const own = handling === 'failure steps' ? ['handleMiss', 'cleanup'] : ['cleanup'];
+      expect(t.sent).toEqual(reversed ? ['alwaysFailed', ...own] : [...own, 'alwaysFailed']);
+      expect(t.leaked).toEqual([]);
+    } finally { await t.close(); }
+  });
+
+  it('uses the next called test’s own setup when replaying past a settled test', async () => {
+    const t = await setup();
+    try {
+      const peerRef = randomUUID();
+      const first = t.def([t.set, t.leaf('firstOpen', 'browser.view.open', t.open())], { purpose: 'test' });
+      const second = t.def([t.msg('secondCheck'), t.leaf('nextOpen', 'browser.view.open', { ...t.open(), browserSessionId: 'other' })], { purpose: 'test' });
+      const definition = t.def([
+        { kind: 'workflow', id: 'firstTest', workflowRef: t.childRef, input: {} },
+        { kind: 'workflow', id: 'nextTest', workflowRef: peerRef, input: {} },
+      ], { purpose: 'suite' });
+      const snapshot = await t.accept(definition, first, { id: peerRef, definition: second });
+      const runId = randomUUID();
+      expect(await t.coordinator().run({ ...snapshot, runId, observesRunFromStart: true })).toMatchObject({ state: 'succeeded' });
+      const rootKey = workflowInvocationKey({ runId, blockId: '$root', scope: [], attempt: 0 });
+      const facts = await Promise.all([...new Set([rootKey, ...t.store.list().map(row => row.recordId)])].map(async id => {
+        const { index, progress } = (await t.store.readInvocationBindingRow(id))!;
+        const { attempt, blockKind, invocationPath, frame, container, result } = progress;
+        return { index, progress: { attempt, blockKind, invocationPath, frame, container, result } };
+      }));
+      const start = facts.find(fact => fact.progress.invocationPath.blockId === 'nextOpen')!;
+      await t.restart();
+      const target = createInMemoryWorkflowCoordinatorStore();
+      const replay = await t.coordinator(target).run({ ...snapshot, runId: randomUUID(), observesRunFromStart: true,
+        executionSeed: { kind: 'replay', fromOccurrencePath: start.progress.invocationPath,
+          source: { seededFromRunId: runId, definition, frozenChildren: snapshot.frozenChildren, inputs: {}, facts, sourceAttemptId: start.index.id } } });
+      expect(replay).toMatchObject({ state: 'succeeded' });
+      expect(target.list().find(row => row.blockId === 'nextOpen')).toMatchObject({ lifecycle: 'completed' });
+    } finally { await t.close(); }
+  });
+
+  it.each([false, true])('pauses before open then resumes (service restarted: %s)', async restart => {
+    const t = await setup();
+    try {
+      let pause = true;
+      const store = {
+        ...t.store,
+        readControl: async () => pause && t.store.list().some(row => row.blockId === 'prepare' && row.lifecycle === 'completed')
+          ? 'pause_requested' as const : 'running' as const,
+        ensureIntent: async (intent: Parameters<typeof t.store.ensureIntent>[0]) => {
+          if (pause && intent.blockId === 'open') throw new Error('Run admission refused while paused');
+          return await t.store.ensureIntent(intent);
+        },
+      };
+      const run = { ...await t.accept(t.def([t.set, t.leaf('open', 'browser.view.open', t.open())],
+        { purpose: 'test', alwaysAtEnd: [t.msg('cleanup')] })), runId: randomUUID(), observesRunFromStart: true };
+      expect(await t.coordinator(store).run(run)).toMatchObject({ state: 'paused' });
+      expect(t.store.list().some(row => row.blockId === 'open')).toBe(false);
+      if (restart) await t.restart();
+      pause = false;
+      const resumed = await t.coordinator(store).run({ ...run, observesRunFromStart: false });
+      expect({ resumed, open: t.store.list().find(row => row.blockId === 'open')?.reason, leaked: t.leaked, sent: t.sent })
+        .toMatchObject({ resumed: { state: 'failed' }, open: 'browser_request_rules_unsupported', leaked: [], sent: ['cleanup'] });
+    } finally { await t.close(); }
+  });
+
+  it.each([false, true])('does not execute a seeded Set on replay (service restarted: %s)', async restart => {
+    const t = await setup();
+    try {
+      const definition = t.def([t.set, t.leaf('open', 'browser.view.open', t.open())]);
+      const snapshot = await t.accept(definition);
+      const runId = randomUUID();
+      expect(await t.coordinator().run({ ...snapshot, runId, observesRunFromStart: true })).toMatchObject({ state: 'succeeded' });
+      expect(t.leaked).toEqual([]);
+      const rootKey = workflowInvocationKey({ runId, blockId: '$root', scope: [], attempt: 0 });
+      const facts = await Promise.all([...new Set([rootKey, ...t.store.list().map(row => row.recordId)])].map(async id => {
+        const { index, progress } = (await t.store.readInvocationBindingRow(id))!;
+        const { attempt, blockKind, invocationPath, frame, container, result } = progress;
+        return { index, progress: { attempt, blockKind, invocationPath, frame, container, result } };
+      }));
+      if (restart) await t.restart();
+      const target = createInMemoryWorkflowCoordinatorStore();
+      const replay = await t.coordinator(target).run({ ...snapshot, runId: randomUUID(), observesRunFromStart: true,
+        executionSeed: { kind: 'replay', fromOccurrencePath: { blockId: 'open', scope: [] },
+          source: { seededFromRunId: runId, definition, frozenChildren: {}, inputs: {}, facts,
+            sourceAttemptId: facts.find(fact => fact.progress.invocationPath.blockId === 'open')!.index.id } } });
+      const open = target.list().find(row => row.blockId === 'open');
+      if (restart && open?.lifecycle === 'completed') await t.readBody('b', 'v', 'real service');
+      expect({ replay, open: open?.reason, leaked: t.leaked })
+        .toMatchObject({ replay: { state: 'failed' }, open: 'browser_request_rules_unsupported', leaked: [] });
+    } finally { await t.close(); }
+  });
+});

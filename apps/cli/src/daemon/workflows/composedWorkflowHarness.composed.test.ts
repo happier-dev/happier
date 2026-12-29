@@ -6005,7 +6005,7 @@ it.each(['mixed', 'setup only', 'loop', 'parallel', 'shared', 'thrown', 'standal
       await storage.execute({ operation: 'transition', runId, parentAttempt: 1, expectedRevision: storage.run().revision,
         state: 'claimed', checkpointEnvelope: storage.checkpointEnvelope()! });
     }
-    const reason = scenario === 'shared' || scenario === 'standalone' ? 'browser_request_unanswered'
+    const reason = ['shared', 'standalone', 'thrown'].includes(scenario) ? 'browser_request_unanswered'
       : scenario === 'setup only' || scenario === 'loop' || scenario === 'parallel' ? 'workflow_not_set_up' : 'workflow_tests_failed';
     const state = scenario === 'cancelled' || scenario === 'stopped' ? 'cancelled' : 'failed';
     const result = await run(scenario === 'cancelled' ? { attempt: 1 } : scenario === 'stopped' ? { signal: stop.signal } : undefined);
@@ -6019,6 +6019,14 @@ it.each(['mixed', 'setup only', 'loop', 'parallel', 'shared', 'thrown', 'standal
       await expect.soft(owner.execute({ actionId: 'workflow.run.invocations.get', input: { runId, invocationId: root.id }, context }))
         .resolves.toMatchObject({ invocation: { index: { lifecycle: state }, progress: {
           reason: { code: reason, ...(scenario === 'cancelled' ? {} : { message }) },
+        } } });
+    }
+    if (scenario === 'thrown') {
+      expect.soft(sessionInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text))).toEqual(['shared-request']);
+      const row = rowFor(storage, 'red-check')!;
+      await expect.soft(owner.execute({ actionId: 'workflow.run.invocations.get', input: { runId, invocationId: row.id }, context }))
+        .resolves.toMatchObject({ invocation: { index: { lifecycle: 'failed' }, progress: {
+          reason: { code: 'browser_request_unanswered', message },
         } } });
     }
     const members = scenario === 'loop' ? [

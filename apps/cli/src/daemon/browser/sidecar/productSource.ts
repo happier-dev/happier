@@ -626,9 +626,12 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                 },
             },
             stopSession: async browserSessionId => {
-                await sessions.get(browserSessionId)?.stop();
+                try {
+                    await sessions.get(browserSessionId)?.stop();
+                } finally {
+                    requestRules.remove(browserSessionId);
+                }
                 sessions.delete(browserSessionId);
-                requestRules.remove(browserSessionId);
                 await profileStore.forgetSessionPage(browserSessionId);
             },
             readResourceTargets,

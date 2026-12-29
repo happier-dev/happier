@@ -17,6 +17,28 @@ type Address = WorkflowInvocationPathV1;
 type Inputs = Readonly<Record<string, WorkflowJsonValue>>;
 const rootPath: Address = { blockId: '$root', scope: [] };
 
+export function workflowCallOwnsBrowser(caller: WorkflowDefinitionV1['purpose'], child: WorkflowDefinitionV1['purpose']) {
+  return child === 'test' || caller === 'suite';
+}
+
+export function workflowCalledTestAncestors(
+  path: Address, definition: WorkflowDefinitionV1, children: Readonly<Record<string, WorkflowDefinitionV1>>,
+) {
+  const tests: Address[] = [];
+  let purpose = definition.purpose;
+  const locate = createWorkflowAuthoredOccurrenceLocatorV1(definition, children);
+  path.scope.forEach((marker, index) => {
+    if (marker.kind !== 'workflow') return;
+    const callPath = { blockId: marker.blockId, scope: path.scope.slice(0, index) };
+    const call = locate(callPath)?.block;
+    if (call?.kind !== 'workflow') return;
+    const childPurpose = children[call.workflowRef]?.purpose;
+    if (workflowCallOwnsBrowser(purpose, childPurpose)) tests.push(callPath);
+    purpose = childPurpose ?? (purpose ? 'test' : undefined);
+  });
+  return tests;
+}
+
 export class WorkflowExecutionSeedError extends Error {
   constructor(readonly code: 'workflow_seed_cut_invalid' | 'workflow_seed_input_changed' | 'workflow_seed_custody_unavailable') {
     super(code);
@@ -350,6 +372,7 @@ export async function prepareWorkflowExecutionSeed(params: Readonly<{
     isSeeded: (recordId: string) => seededRows.has(recordId),
     isMock: (recordId: string) => mockRows.has(recordId),
     readSeeded: (path: Address) => rowsByPath.get(keyOf(path)),
+    seededInvocations: () => rowsByPath.values(),
     readMock: (path: Address) => {
       const key = keyOf(path);
       return mocks.has(key) ? rowsByPath.get(key) : undefined;
