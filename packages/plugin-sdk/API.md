@@ -3421,6 +3421,7 @@
 | `./protocol` | `resolveLaunchProfilePlacementDirectoryIntentV1` | value | any |
 | `./protocol` | `selectCurrentPreviewEnvironmentsV1` | value | any |
 | `./protocol` | `selectPublicTelemetryCollectorDomainV1` | value | any |
+| `./protocol` | `startsOnlyPreviewDatabase` | value | any |
 | `./protocol` | `tryReadGitHubChannelRepositoryCredentialSelectionV1` | value | any |
 | `./providers` | `ANTHROPIC_NATIVE_CREDENTIAL_TRANSPORTS_V1` | value | any |
 | `./providers` | `AgentProviderRequirementsV1` | type | any |

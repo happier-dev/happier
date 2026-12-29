@@ -2633,6 +2633,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.failure.database_shared_login_password_missing": "Diese geteilte Verbindung hat kein Passwort. Bitte den Eigentümer, eine Anmeldung mit Passwort zu teilen.",
   "plugins.database.failure.database_statistics_manage_required": "Nur wer diese Umgebung verwaltet, kann die Datenbankstatistiken einschalten.",
   "plugins.database.failure.database_target_unavailable": "Diese Datenbank ist nicht verfügbar. Prüfe ihre Verbindung und ihren Rechner und versuche es erneut.",
+  "plugins.database.failure.database_target_unavailable.wrongMachine": "Diese Datenbank ist auf einem anderen Computer gespeichert. Die Sitzung muss dort laufen.",
+  "plugins.database.failure.database_target_unavailable.wrongMachineNamed": "Diese Datenbank ist auf {machine} gespeichert. Die Sitzung muss dort laufen.",
   "plugins.database.failure.database_team_login_not_disabled": "Die schreibgeschützte Anmeldung des Teams funktioniert in der Datenbank weiterhin. Beende das Teilen erneut, sobald die Datenbank erreichbar ist und deine Anmeldung Rollen ändern darf.",
   "plugins.database.failure.deployment_target_role_unavailable": "Die Datenbank dieses Deployments ist nicht verfügbar.",
   "plugins.database.failure.read_role_invalid": "Die gespeicherte Leseanmeldung konnte nicht verwendet werden, also prüfe sie oder wähle eine andere Leseanmeldung.",
