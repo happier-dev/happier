@@ -684,13 +684,18 @@ describe('WorkflowStartPicker plugin workflows', () => {
     artifactReadStatus = null;
     const reads = () => home.requests.filter((request) => request.path === '/v1/artifacts' && request.method !== 'POST').length;
     const before = reads();
-    const retried = new AbortController();
-    void settle(retried.signal);
+    const { SelectionListSectionFailure } = await import('@/components/ui/selectionList/selectionListSectionFailure');
+    const failed = await settle();
+    if (typeof failed !== 'object' || !('error' in failed) || !(failed.error instanceof SelectionListSectionFailure)) {
+      throw new Error('missing_library_failure');
+    }
+    const retry = failed.error.onRetry;
+    if (!retry) throw new Error('missing_library_retry');
+    await act(async () => retry());
     await vi.waitFor(async () => {
       await act(async () => { await Promise.resolve(); });
       expect(reads()).toBeGreaterThan(before);
     }, { timeout: 20_000 });
-    retried.abort();
     await vi.waitFor(async () => {
       await act(async () => { await Promise.resolve(); });
       expect(await settle()).toMatchObject({ value: { options: [], emptyHint: t('workflows.destination.libraryEmpty') } });

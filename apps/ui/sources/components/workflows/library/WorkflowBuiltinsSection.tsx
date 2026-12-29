@@ -18,7 +18,8 @@ import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { createWorkflowDefinitionRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { t, tLoose } from '@/text';
 import { useWorkflowExistingSessionOptions } from '../screens/useWorkflowExistingSessionOptions';
-import { resolveWorkflowSessionChoice, WORKFLOW_SESSION_RETRY_ITEM_ID, workflowSessionMenuState } from '../presentation/workflowSessionChoice';
+import { resolveWorkflowSessionChoice, workflowSessionMenuState } from '../presentation/workflowSessionChoice';
+import { WorkflowSessionRetry } from '../presentation/WorkflowSessionRetry';
 import { workflowSessionOptionRow } from '../presentation/workflowSessionOptionRow';
 import { WorkflowBuiltinMark } from '../presentation/WorkflowBuiltinMark';
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
@@ -125,25 +126,25 @@ export function WorkflowBuiltinSessionButton(props: Readonly<{ entry: BuiltinWor
     const { existingSessions, sessionOptionsStatus, retrySessionOptions } = useWorkflowExistingSessionOptions({
         serverId: scope?.serverId ?? null, machineId: null, enabled: open });
     const menu = React.useMemo(() => {
-        if (!open) return { items: EMPTY_BUILTIN_MENU_ITEMS, emptyLabel: undefined as string | undefined };
+        if (!open) return { items: EMPTY_BUILTIN_MENU_ITEMS };
         const sessions = scope === null ? [] : existingSessions;
         const state = workflowSessionMenuState(resolveWorkflowSessionChoice(sessionOptionsStatus, sessions.length > 0),
             t('workflows.conversation.noSessionsYet'));
         return {
-            items: [...state.leadingItems, ...sessions.map((session) => ({ id: session.sessionId, title: session.label, ...workflowSessionOptionRow(session) }))],
-            emptyLabel: state.emptyLabel,
+            items: sessions.map((session) => ({ id: session.sessionId, title: session.label, ...workflowSessionOptionRow(session) })),
+            ...state,
         };
     }, [existingSessions, open, scope, sessionOptionsStatus]);
     return <DropdownMenu open={open} onOpenChange={setOpen} search searchPlaceholder={t('sessionsList.searchSessionsPlaceholder')}
         items={menu.items}
         {...(menu.emptyLabel === undefined ? {} : { emptyLabel: menu.emptyLabel })}
+        {...(menu.retryItem ? { footer: <WorkflowSessionRetry item={menu.retryItem} onRetry={retrySessionOptions} /> } : {})}
         // Session names are long; the chooser takes the width they need, not the button's.
         matchTriggerWidth={false} popoverAccessibilityLabel={t('workflows.conversation.chooseExistingSession')}
         trigger={({ toggle }) => <RoundButton testID={props.testID} size="small" display={props.primary ? 'default' : 'secondary'} title={t('workflows.examples.chooseSession')} onPress={toggle} />}
         selectedId={null}
         closeOnSelect={false}
         onSelect={(sessionId) => {
-            if (sessionId === WORKFLOW_SESSION_RETRY_ITEM_ID) { retrySessionOptions(); return; }
             if (!scope || accountLifetime === null || accountLifetime && !accountLifetime.isCurrent()
                 || !existingSessions.some((session) => session.sessionId === sessionId)) return;
             setOpen(false);

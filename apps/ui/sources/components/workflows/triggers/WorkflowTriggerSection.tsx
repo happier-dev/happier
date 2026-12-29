@@ -403,7 +403,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
         // Read once there is a trigger, or one is about to be added.
         target: rows.length > 0 || pending.length > 0 || catalogDemanded ? runsOn : null,
         // A save arms only a set that is on; a set that is off says nothing keeps its access.
-        off: props.set?.enabled === false || !rows.some(row => row.enabled),
+        off: !rows.some(row => row.effectiveEnabled),
         arming: props.draft.context?.project === undefined ? props.set?.arming : undefined,
         outdated: props.set?.armedWorkflowOutdated,
         kept: props.set ?? undefined,

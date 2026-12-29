@@ -10,12 +10,14 @@ export class SelectionListSectionFailure extends Error {
     readonly hint: string;
     readonly causeKey: string | undefined;
     readonly retryable: boolean;
+    readonly onRetry: (() => void) | undefined;
 
-    constructor(input: Readonly<{ hint: string; causeKey?: string; retryable?: boolean }>) {
+    constructor(input: Readonly<{ hint: string; causeKey?: string; retryable?: boolean; onRetry?: () => void }>) {
         super(input.hint);
         this.name = 'SelectionListSectionFailure';
         this.hint = input.hint;
         this.causeKey = input.causeKey;
         this.retryable = input.retryable !== false;
+        this.onRetry = input.onRetry;
     }
 }

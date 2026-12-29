@@ -291,7 +291,7 @@ export function editWorkflowTriggerDraft(draft: WorkflowTriggerDraft, edit: Work
 export type WorkflowTriggerRowModel = (
     | Readonly<{ kind: 'saved'; key: string; triggerId: AutomationTriggerId; trigger: ScheduleCarrier; schedule: WorkflowScheduleTrigger | null; enabled: boolean; changed: boolean }>
     | Readonly<{ kind: 'new'; key: string; clientId: string; trigger: ScheduleCarrier; schedule: WorkflowScheduleTrigger | null; enabled: boolean }>
-) & Readonly<{ payloadSchema: PluginJsonSchemaV2 | null }>;
+) & Readonly<{ effectiveEnabled: boolean; payloadSchema: PluginJsonSchemaV2 | null }>;
 
 export type WorkflowScheduleTrigger = Extract<AutomationTriggerDefinition, Readonly<{ kind: 'schedule' }>>;
 
@@ -304,6 +304,7 @@ function readSchedule(trigger: ScheduleCarrier): WorkflowScheduleTrigger | null 
 export function projectWorkflowTriggerRows(set: WorkflowTriggerSetV1 | null, draft: WorkflowTriggerDraft): readonly WorkflowTriggerRowModel[] {
     const rows: WorkflowTriggerRowModel[] = [];
     const removedIds = draft.removes.length > 0 ? new Set(draft.removes) : null;
+    const setEnabled = set?.enabled !== false;
     for (const saved of set?.triggers ?? []) {
         if (removedIds?.has(saved.id)) continue;
         const update = draft.updates[saved.id];
@@ -318,6 +319,7 @@ export function projectWorkflowTriggerRows(set: WorkflowTriggerSetV1 | null, dra
                     ? saved.payloadSchema ?? null : null,
             schedule: readSchedule(source),
             enabled: update?.enabled ?? saved.enabled,
+            effectiveEnabled: setEnabled && (update?.enabled ?? saved.enabled),
             changed: update !== undefined,
         });
     }
@@ -330,6 +332,7 @@ export function projectWorkflowTriggerRows(set: WorkflowTriggerSetV1 | null, dra
             payloadSchema: add.payloadSchema ?? null,
             schedule: readSchedule(add.trigger),
             enabled: add.trigger.enabled,
+            effectiveEnabled: setEnabled && add.trigger.enabled,
         });
     }
     return rows;

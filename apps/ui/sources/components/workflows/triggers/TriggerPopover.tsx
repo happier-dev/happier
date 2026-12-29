@@ -1360,7 +1360,7 @@ function RunsInRows(props: Readonly<{
                     onOpenChange={setSessionOpen}
                     title={t('workflows.triggers.then.session')}
                     listsNames
-                    items={[...sessionMenu.leadingItems, ...(stored === null ? [] : [stored]),
+                    items={[...(sessionMenu.retryItem ? [sessionMenu.retryItem] : []), ...(stored === null ? [] : [stored]),
                         ...existingSessions.map((option) => ({ id: option.sessionId, title: option.label, ...workflowSessionOptionRow(option) }))]}
                     {...(sessionMenu.emptyLabel === undefined ? {} : { emptyLabel: sessionMenu.emptyLabel })}
                     selectedId={props.runsIn.sessionId}

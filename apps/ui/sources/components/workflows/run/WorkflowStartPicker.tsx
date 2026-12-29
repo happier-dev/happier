@@ -165,7 +165,6 @@ export function WorkflowStartPicker(props: WorkflowStartPickerProps): React.Reac
     // Retry, or the empty sentence. A Retry on that line re-reads the library, never only this section.
     const libraryRef = React.useRef(library);
     libraryRef.current = library;
-    const shownFailureRef = React.useRef<typeof library.failure>(null);
     const libraryPhase = library.definitions.length > 0 ? 'rows' : library.status;
     const [selectionFailure, setSelectionFailure] = React.useState<string | null>(null);
     // One mounted picker's highlighted/chosen read, shared when a click follows a pending preview.
@@ -254,13 +253,7 @@ export function WorkflowStartPicker(props: WorkflowStartPickerProps): React.Reac
                     if (lifetime === null || !lifetime.isCurrent()) return { options: [] };
                     const current = libraryRef.current;
                     if (current.definitions.length === 0 && current.status === 'failed' && current.failure) {
-                        if (shownFailureRef.current !== current.failure) {
-                            shownFailureRef.current = current.failure;
-                            throw new SelectionListSectionFailure({ hint: current.failure.message });
-                        }
-                        // Retry pressed on the failure line already shown: read the library again.
-                        current.retry();
-                        return untilAborted(signal);
+                        throw new SelectionListSectionFailure({ hint: current.failure.message, onRetry: current.retry });
                     }
                     if (current.definitions.length === 0 && current.status !== 'loaded') return untilAborted(signal);
                     if (current.definitions.length === 0) return { options: [], emptyHint: t('workflows.destination.libraryEmpty') };

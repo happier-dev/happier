@@ -8,6 +8,7 @@ import {
   selectWorkflowAnnouncement,
   type WorkflowAnnouncement,
   type WorkflowAnnouncementState,
+  type WorkflowStructuralEdit,
 } from './workflowAnnouncementSelection';
 
 /**
@@ -57,7 +58,7 @@ export function formatWorkflowAnnouncement(
       });
     case 'removed':
       return t('workflows.a11y.removed', {
-        block: resolveBlockLabel(announcement.blockId),
+        block: announcement.label ?? resolveBlockLabel(announcement.blockId),
         total: announcement.total,
       });
     case 'reordered':
@@ -103,6 +104,7 @@ export function useWorkflowAnnouncements(params: Readonly<{
   state: WorkflowAnnouncementState;
   resolveBlockLabel: (blockId: string) => string;
   enabled?: boolean;
+  takeStructuralEdit?: () => WorkflowStructuralEdit | undefined;
 }>): void {
   const previousRef = React.useRef<WorkflowAnnouncementState>(EMPTY_WORKFLOW_ANNOUNCEMENT_STATE);
   /**
@@ -118,7 +120,7 @@ export function useWorkflowAnnouncements(params: Readonly<{
   const resolveLabelRef = React.useRef(params.resolveBlockLabel);
   const resolveBlockLabel = params.resolveBlockLabel;
   const enabled = params.enabled ?? true;
-  const state = params.state;
+  const { state, takeStructuralEdit } = params;
 
   React.useEffect(() => {
     const previous = previousRef.current;
@@ -127,12 +129,13 @@ export function useWorkflowAnnouncements(params: Readonly<{
     previousRef.current = state;
     resolveLabelRef.current = resolveBlockLabel;
     baselineObservedRef.current = true;
+    const edit = previous.blockIds === state.blockIds ? undefined : takeStructuralEdit?.();
     if (!hadBaseline || !enabled) return;
-    const announcement = selectWorkflowAnnouncement(previous, state);
+    const announcement = selectWorkflowAnnouncement(previous, state, edit);
     if (announcement === null) return;
     // Removal resolves against the last committed document, where the block
     // still exists. All other transitions read the current canonical labels.
     announceAccessibilityMessage(formatWorkflowAnnouncement(announcement,
       announcement.kind === 'removed' ? previousLabel : resolveBlockLabel));
-  }, [enabled, state, resolveBlockLabel]);
+  }, [enabled, state, resolveBlockLabel, takeStructuralEdit]);
 }

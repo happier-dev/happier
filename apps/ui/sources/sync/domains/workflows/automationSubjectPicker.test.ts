@@ -41,7 +41,9 @@ describe('automation subject picker read ownership', () => {
     it('preserves a Project key and incomplete incumbent coverage without substituting its App id', () => {
         expect(projectAutomationSubjectPickerActionPage({ kind: { kind: 'project' }, serverId: 'home-a', result: {
             items: [{ project: { serverId: 'home-a', projectKey: 'opaque-project-key' }, sourceId: 'different-app-id',
-                label: 'Checkout', rootPath: '/repo' }], truncated: true, coverage: 'partial',
+                label: 'Checkout', rootPath: '/repo' },
+            { project: { serverId: 'home-a', projectKey: 'opaque-project-key' }, label: 'Second checkout', rootPath: '/other/repo' }],
+            truncated: true, coverage: 'partial',
         } })).toEqual({ items: [{ label: 'Checkout', subject: { kind: 'project', serverId: 'home-a', projectKey: 'opaque-project-key' } }],
             nextCursor: null, coverage: 'partial' });
     });

@@ -215,12 +215,12 @@ function readWorkflowNextRunPhrase(
  * each with its default: the marks, the trigger and the run strip show, the rest are opt-in (Next run, owner 11-19).
  */
 export const WORKFLOW_ROW_DETAILS = Object.freeze([
-  { id: 'icons', defaultOn: true },
+  { id: 'icons', defaultOn: true, card: true },
   { id: 'trigger', defaultOn: true },
   { id: 'steps', defaultOn: false },
   { id: 'lastRun', defaultOn: false },
   { id: 'nextRun', defaultOn: false },
-  { id: 'recentRuns', defaultOn: true },
+  { id: 'recentRuns', defaultOn: true, card: true },
 ] as const);
 export type WorkflowRowDetailId = (typeof WORKFLOW_ROW_DETAILS)[number]['id'];
 export type WorkflowRowDetails = Readonly<Record<WorkflowRowDetailId, boolean>>;
@@ -255,6 +255,14 @@ export function workflowRowDetailChoices(
     ...WORKFLOW_ROW_DETAILS.map(detail => ({ id: detail.id, title: workflowRowDetailTitle(detail.id), on: resolved[detail.id] })),
     ...pluginDetails.map(detail => ({ id: detail.id, title: detail.title, on: stored?.[detail.id] === true })),
   ];
+}
+
+export function workflowCardDetailChoices(
+  stored: Readonly<Record<string, boolean>> | undefined,
+): readonly RowDetailChoice[] {
+  return WORKFLOW_ROW_DETAILS.flatMap(detail => 'card' in detail
+    ? [{ id: detail.id, title: workflowRowDetailTitle(detail.id), on: stored?.[detail.id] ?? detail.defaultOn }]
+    : []);
 }
 
 /**

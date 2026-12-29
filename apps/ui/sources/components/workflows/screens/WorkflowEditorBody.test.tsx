@@ -4780,6 +4780,35 @@ describe('workflow editor body', () => {
         expect(draft.finalOutput).toMatchObject({ producer: { blockId: 'implement' } });
     });
 
+    it.each([
+        { step: 'first', action: 'remove', announcement: 'removed', title: 'Review the report' },
+        { step: 'first', action: 'moveDown', announcement: 'reordered', title: 'Review the report' },
+        { step: 'second', action: 'moveUp', announcement: 'reordered', title: 'Publish the report' },
+    ])('announces the named step for $step $action', async ({ step, action, announcement, title }) => {
+        const harness = await loadHarness();
+        const initial = harness.setWorkflowDefaultField(harness.createWorkflowEditorDraft({ draftId: 'structural-announcements', name: 'Report',
+            blocks: [{ kind: 'step', id: 'first', name: 'Review the report',
+                document: { text: 'Read it', references: [], attachments: [] }, input: [], result: { kind: 'text' } },
+            { kind: 'step', id: 'second', name: 'Publish the report',
+                document: { text: 'Send it', references: [], attachments: [] }, input: [], result: { kind: 'text' } }],
+        }), 'agentTarget', AGENT_TARGET);
+        function ControlledBody() {
+            const [draft, setDraft] = React.useState(initial);
+            return <harness.WorkflowEditorBody draft={draft} onChange={setDraft}
+                machineName="Mac Studio" composerScope={MACHINE_COMPOSER_SCOPE}
+                selectedBlockId={null} onSelectBlock={() => {}} onCustomizeBlock={() => {}}
+                view="steps" onChangeView={() => {}} />;
+        }
+        const screen = await renderScreen(<ControlledBody />);
+        await screen.pressByTestIdAsync(`workflow-editor-step-${step}-actions`);
+        announcementWrites.mockClear();
+        await screen.pressByTestIdAsync(`workflow-editor-step-${step}-actions-${action}`);
+        await vi.waitFor(() => {
+            expect(readAnnouncements().filter(message => message.includes(`workflows.a11y.${announcement}`)))
+                .toEqual([expect.stringContaining(title)]);
+        });
+    });
+
     it('announces the first blocking validation issue exactly once', async () => {
         const harness = await loadHarness();
         let changeDraft: React.Dispatch<React.SetStateAction<WorkflowEditorDraft>> = () => {};

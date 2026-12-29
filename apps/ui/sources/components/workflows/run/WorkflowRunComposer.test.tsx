@@ -816,6 +816,36 @@ describe('workflow composer admission', () => {
         expect(targets?.props.accessibilityLabel)
             .toContain(t('workflows.start.targetsSessions'));
     });
+    it('reviews the Role Background target used by admission for an unbound step', async () => {
+        const definition = createWorkflowDefinitionFixture({ defaults: { roleId: 'builder' } });
+        const onRun = vi.fn<React.ComponentProps<typeof WorkflowRunComposer>['onRun']>();
+        function Start() {
+            const [roleOverrides, onChangeRoleOverrides] = React.useState<NonNullable<React.ComponentProps<typeof WorkflowRunComposer>['roleOverrides']>>([
+                { roleId: 'builder', engine: { agentTargetKey: 'agent:happier.agent.claude/claude' } },
+            ]);
+            return <WorkflowRunComposer inputs={[]} values={{}} definition={definition} roleOverrides={roleOverrides}
+                onChangeRoleOverrides={onChangeRoleOverrides} onChangeValues={() => {}} onRun={onRun} onCancel={() => {}} />;
+        }
+        const screen = await renderScreen(<Start />);
+        await screen.pressByTestIdAsync('workflow-run-inputs-roles-chip');
+        await screen.pressByTestIdAsync('workflow-run-inputs-role-builder-target:background_run');
+        await screen.pressByTestIdAsync('workflow-run-inputs-roles-chip');
+        expect(screen.findByTestId('workflow-run-inputs-targets-chip')?.props.accessibilityLabel)
+            .toContain(t('workflows.start.targetsBackground'));
+        await screen.pressByTestIdAsync('workflow-run-inputs-run');
+        const [inputs, roleOverrides] = onRun.mock.calls[0]!;
+        const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition, roleOverrides,
+            roleSelection: { defaultEngine: { agentTargetKey: 'agent:happier.agent.claude/claude' } },
+            admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true },
+            context: { source: { kind: 'catalog', ref: 'builtin:plan-with-a-panel', version: 1 },
+                inputs: inputs ?? {}, machineId: 'machine-1', executionTarget: { kind: 'session' },
+                workspaceTarget: { project: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } },
+                origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+        });
+        expect(accepted).toMatchObject({ ok: true, snapshot: { materializedLeaves: [expect.objectContaining({
+            executionTarget: { kind: 'detached_run' },
+        })] } });
+    });
     it('submits an accepted repeat with frozen root roles and nested step targets', async () => {
         const role = resolveRoleSelectionV1({ roleId: 'builder', runOverrides: [{ roleId: 'builder', workspaceWrites: 'deny' }] });
         if (!role.ok) throw new Error('invalid_role_fixture');

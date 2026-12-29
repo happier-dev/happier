@@ -406,9 +406,6 @@ export function WorkflowRunComposer(
   const prefix = props.testIDPrefix ?? 'workflow-run-inputs';
   const notice = props.notice ?? (props.testRun ? t('workflows.testRun.notice') : undefined);
   const acceptedRepeat = props.materializedLeaves !== undefined;
-  const targetReview = React.useMemo(() => projectWorkflowRunTargetReview({
-    definition: props.definition, materializedLeaves: props.materializedLeaves,
-  }), [props.definition, props.materializedLeaves]);
   // Replay admission validates the immutable accepted bindings, not today's authored defaults or catalog.
   const definitionIssue = React.useMemo(() => {
     if (acceptedRepeat) return null;
@@ -546,6 +543,15 @@ export function WorkflowRunComposer(
     } : undefined,
   });
   const startRoleOverrides = roles.startOverrides;
+  const targetReview = React.useMemo(() => projectWorkflowRunTargetReview({
+    definition: reviewedDefinition, materializedLeaves: props.materializedLeaves, executionTarget: reviewedExecutionTarget,
+    roleSelection: roles.catalog.status === 'ready' ? {
+      workflowRoles: reviewedDefinition?.roles, runOverrides: startRoleOverrides,
+      settingsRoles: Object.fromEntries(roles.catalog.entries.map(entry => [entry.roleId, entry.role])),
+      settingsOverrides: Object.fromEntries(roles.catalog.entries.flatMap(entry =>
+        entry.override ? [[entry.roleId, entry.override] as const] : [])),
+    } : undefined,
+  }), [reviewedDefinition, props.materializedLeaves, reviewedExecutionTarget, roles.catalog, startRoleOverrides]);
   const [localRawTextValues, setLocalRawTextValues] = React.useState<
     Readonly<Record<string, string>>
   >({});

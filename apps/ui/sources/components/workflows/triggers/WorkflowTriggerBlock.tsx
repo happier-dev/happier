@@ -1142,7 +1142,7 @@ function SessionEventTrackRows(
   ] : [
     { id: back, title: t('common.back') },
     ...(browse === 'session'
-      ? [...sessionMenu.leadingItems, ...sessionItems]
+      ? [...(sessionMenu.retryItem ? [sessionMenu.retryItem] : []), ...sessionItems]
       : resources.status === 'error' || accountReadFailed
         ? [{ id: retry, title: t('common.retry'), subtitle: t('common.requestFailed') }]
         : resources.status === 'ready'

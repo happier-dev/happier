@@ -43,6 +43,7 @@ let previousState = storage.getState();
 let home: Awaited<ReturnType<typeof serveActionHomes>>;
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
 let artifactAccountId: string | null = null;
+let failedRead: 'list' | 'body' | null = null;
 let holdBodyRead: Promise<void> | null = null;
 const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => artifactAccountId, encryptionMode: 'plain' });
 const ids = ['00000000-0000-4000-8000-000000000101', '00000000-0000-4000-8000-000000000102'];
@@ -57,6 +58,7 @@ beforeEach(async () => {
     previousState = storage.getState();
     artifacts.clear();
     holdBodyRead = null;
+    failedRead = null;
     machineRpc.mockReset();
     machineRpc.mockResolvedValue({ protocolVersion: 1, projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1 }) });
     connection = await restoreServerAccountForTest({ serverUrl: 'http://workflow-picker-reads.test', accountId: 'workflow-picker-reads-account' });
@@ -67,6 +69,12 @@ beforeEach(async () => {
             if (request.path === '/v1/account/project-rows/list') return Response.json(ProjectAccountRowListResponseV1Schema.parse({ status: 'listed', rows: [], coverage: 'complete' }));
             if (request.path === '/v3/automations/query') return Response.json({ automations: [], nextCursor: null });
             if (request.path === '/v1/artifacts' || request.path.startsWith('/v1/artifacts/')) {
+                if ((failedRead === 'list' && request.method === 'GET' && request.path === '/v1/artifacts')
+                    || (failedRead === 'body' && ((request.method === 'POST' && request.path === '/v1/artifacts/read'
+                        && Reflect.get(request.body as object, 'projection') !== 'headers')
+                        || (request.method === 'GET' && /^\/v1\/artifacts\/[^/]+$/.test(request.path))))) {
+                    return Response.json({ error: 'storage_unavailable' }, { status: 503 });
+                }
                 if ((request.method === 'POST' && request.path === '/v1/artifacts/read'
                     && Reflect.get(request.body as object, 'projection') !== 'headers')
                     || request.method === 'GET' && /^\/v1\/artifacts\/[^/]+$/.test(request.path)) await holdBodyRead;
@@ -132,6 +140,46 @@ describe('WorkflowStartPicker demanded saved definition reads', () => {
             accessibilityLiveRegion: 'assertive',
             role: 'alert',
             'aria-live': 'assertive',
+        });
+    });
+
+    it('retries an unavailable exact definition without presenting it as missing', async () => {
+        const { WorkflowStartDetailsBody } = await import('./WorkflowStartDetails');
+        failedRead = 'body';
+        const screen = await renderScreen(<WorkflowStartDetailsBody accountLifetime={captureActiveServerAccountScopeLifetime()}
+            source={{ kind: 'saved', definitionId: ids[0]!, revision: { headerVersion: 1, bodyVersion: 1 } }}
+            project={null} onStarted={vi.fn()} />);
+        await vi.waitFor(() => expect(screen.findHostByTestId('details-surface-fallback-renderer-error')).not.toBeNull());
+        const beforeRetry = bodyReads().length;
+        failedRead = null;
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        const failure = screen.findAllByType(SurfaceStateCard).find(card => card.props.testID === 'details-surface-fallback-renderer-error')!;
+        await act(async () => failure.props.action.onPress());
+        await vi.waitFor(() => {
+            expect(bodyReads().length).toBeGreaterThan(beforeRetry);
+            expect(screen.findHostByTestId('details-surface-fallback-renderer-error')).toBeNull();
+        });
+    });
+
+    it('does not retry the failed library when searching built-in patterns', async () => {
+        failedRead = 'list';
+        const listReads = () => home.requests.filter(request => request.method === 'GET' && request.path === '/v1/artifacts').length;
+        const screen = await renderScreen(<WorkflowStartPicker maxHeight={600} onSelectReference={vi.fn()} onRequestClose={vi.fn()} />);
+        const retryId = 'selection-list:section:library:error:retry';
+        await vi.waitFor(() => expect(screen.findByTestId(retryId)).not.toBeNull());
+        const failedRequests = listReads();
+        expect(failedRequests).toBeGreaterThan(0);
+        const input = screen.findByTestId('selection-list:header:input')!;
+        for (const query of ['p', 'plan']) {
+            await act(async () => input.props.onChangeText(query));
+        }
+        await vi.waitFor(() => expect(screen.findByTestId(retryId)).not.toBeNull());
+        expect(listReads()).toBe(failedRequests);
+        failedRead = null;
+        await screen.pressByTestIdAsync(retryId);
+        await vi.waitFor(() => {
+            expect(listReads()).toBeGreaterThan(failedRequests);
+            expect(screen.findByTestId(retryId)).toBeNull();
         });
     });
 

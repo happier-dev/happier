@@ -36,7 +36,7 @@ export type WorkflowApprovalReading =
 /** Run now, and each trigger that is on, as it stands in the editor. */
 export function readWorkflowApprovalStarts(set: WorkflowTriggerSetV1 | null, draft: WorkflowTriggerDraft): readonly WorkflowApprovalStart[] {
     const triggerSet = set?.context;
-    return [{}, ...projectWorkflowTriggerRows(set, draft).filter((row) => row.enabled).map(({ trigger }): WorkflowApprovalStart => ({
+    return [{}, ...projectWorkflowTriggerRows(set, draft).filter((row) => row.effectiveEnabled).map(({ trigger }): WorkflowApprovalStart => ({
         ...(triggerSet === undefined ? {} : { triggerSet }),
         ...('defaultApprovalProfileId' in trigger && trigger.defaultApprovalProfileId !== undefined ? { trigger: trigger.defaultApprovalProfileId } : {}),
         ...('approvalProfileUnavailable' in trigger && trigger.approvalProfileUnavailable ? { triggerUnread: true as const } : {}),

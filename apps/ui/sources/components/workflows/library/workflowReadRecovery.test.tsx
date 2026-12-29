@@ -31,7 +31,7 @@ const { useWorkflowTestRunPresentation } = await import('../editor/useWorkflowTe
 const { useWorkflowRunInvocationHistory } = await import('../run/useWorkflowRunInvocationHistory');
 const { useActiveServerAccountScopeLifetime } = await import('@/sync/domains/state/storage');
 const { useWorkflowInlineRunInvocations } = await import('../run/useWorkflowInlineRunControls');
-const { createWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+const { createWorkflowDefinition, updateWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
 const route = '/v3/automations/runs/workflow-storage';
 let serverId: string;
 const sourceArtifactId = '00000000-0000-4000-8000-000000000001';
@@ -165,7 +165,7 @@ describe('Workflow sibling read recovery', () => {
 
     it('replaces retired grant visibility and saved-reference reads together', async () => {
         const definition = createWorkflowDefinitionFixture({ blocks: [{ kind: 'wait', id: 'wait', document: { text: 'Continue', references: [], attachments: [] } }] });
-        await createWorkflowDefinition({ definitionId: sourceArtifactId, definition, metadata: { title: 'Saved' } });
+        const saved = await createWorkflowDefinition({ definitionId: sourceArtifactId, definition, metadata: { title: 'Saved' } });
         const hook = await renderHook(() => ({
             reference: useWorkflowReferenceDefinition(sourceArtifactId),
             visibility: useWorkflowRunVisibility(sourceArtifactId),
@@ -174,9 +174,100 @@ describe('Workflow sibling read recovery', () => {
             expect(hook.getCurrent().reference.definition).toEqual(definition);
             expect(hook.getCurrent().visibility.status).toBe('ready');
         });
+        const { WorkflowNestedWorkflowBlockEditor } = await import('../editor/WorkflowNestedWorkflowBlockEditor');
+        const { buildWorkflowEditorDraftFromDefinition } = await import('@/sync/domains/workflows/workflowAuthoring');
+        const { createWorkflowDefinitionActions } = await import('@happier-dev/protocol/actions');
+        const { createWorkflowAccountRunActionOwner } = await import('@happier-dev/protocol/actions/executor/workflowRunActions');
+        const { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } =
+            await import('@happier-dev/protocol/workflows/workflowStoredContentV1');
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { formatWorkflowDefinitionRefV1 } = await import('@happier-dev/protocol/workflows/workflowDefinitionRefV1');
+        const { resolveWorkflowDefinitionRefV1 } = await import('@happier-dev/protocol/workflows/workflowDefinitionResolverV1');
+        const { resolveAbsolutePath } = await import('@/utils/path/pathUtils');
+        const parentId = '00000000-0000-4000-8000-000000000003';
+        const call: React.ComponentProps<typeof WorkflowNestedWorkflowBlockEditor>['block'] = {
+            kind: 'workflow', id: 'call', workflowRef: sourceArtifactId, input: {},
+        };
+        const parent = createWorkflowDefinitionFixture({ blocks: [call] });
+        const draft = buildWorkflowEditorDraftFromDefinition({ draftId: parentId, name: 'Parent', definition: parent });
+        let savedBlock = call;
+        function ParentEditor() {
+            const [block, setBlock] = React.useState(call);
+            return <WorkflowNestedWorkflowBlockEditor block={block} draft={draft} ordinal={1} total={1} selected
+                actions={[]} onSelect={() => {}} onChangeBlock={next => { savedBlock = next; setBlock(next); }}
+                testIDPrefix="parent" heading={false} />;
+        }
+        const screen = await renderScreen(<ParentEditor />);
+        const inputId = 'parent-workflow-call-input-childRequest';
+        expect(screen.findHostByTestId(`${inputId}-set`)).toBeNull();
+        const updated = createWorkflowDefinitionFixture({ ...definition,
+            inputs: [{ name: 'childRequest', valueType: 'string', required: true }] });
+        await act(async () => {
+            await updateWorkflowDefinition({ definitionId: sourceArtifactId, expectedRevision: saved.revision,
+                definition: updated, metadata: { title: 'Saved' } });
+            publishHomeAccountChange(serverId, [sourceArtifactId], { workflowDefinitionsAffect: true, changeKinds: ['artifact'] });
+        });
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId(`${inputId}-set`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${inputId}-set`);
+        await act(async () => screen.changeTextByTestId(`${inputId}-input-0-literal`, 'Review staging'));
+        const savedParent = await createWorkflowDefinition({ definitionId: parentId,
+            definition: { ...parent, blocks: [savedBlock] }, metadata: { title: draft.name } });
+
+        const accountId = 'recovery-account';
+        const captured = await captureLazyActionAccountContext(serverId);
+        try {
+            const definitions = createWorkflowDefinitionActions({ artifactStore: captured.workflowArtifacts,
+                encodeListCursor: captured.encodeArtifactListCursor,
+                assertDefinitionWriteAllowed: () => { throw new Error('Run start cannot change the saved Workflow'); } });
+            const witness = { mode: 'plain' as const, version: 1, contentKeyFingerprint: null };
+            const project = { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' };
+            const run = createWorkflowRunSummaryFixture({ id: runId, sourceArtifactId: parentId,
+                ownerAccountId: accountId, machineId: project.machineId, state: 'queued', origin: { kind: 'direct' } });
+            let acceptedEnvelope: string | undefined;
+            const owner = createWorkflowAccountRunActionOwner({ definitions, resolveAccountId: async () => accountId,
+                resolveEncryption: async () => ({ kind: 'available', witness }), normalizeAbsolutePath: resolveAbsolutePath,
+                randomBytes: () => { throw new Error('A plain Account has no Run keys'); },
+                prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project } }),
+                resolveMaterializationContext: async () => ({ effects: {
+                    resolveTargetAvailability: async () => true,
+                    readWorkflowDefinition: async ref => {
+                        const sourceKey = formatWorkflowDefinitionRefV1(ref);
+                        const source = await resolveWorkflowDefinitionRefV1(sourceKey, {
+                            readArtifact: definitionId => definitions.get({ definitionId }),
+                        });
+                        return source ? { ...source, sourceKey } : null;
+                    },
+                } }),
+                storage: { execute: async operation => {
+                    if (operation.operation === 'get') {
+                        throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+                    }
+                    if (operation.operation === 'admit') {
+                        acceptedEnvelope = String(operation.acceptedEnvelope);
+                        return { kind: 'created', run };
+                    }
+                    throw new Error(`Unexpected Run storage operation: ${operation.operation}`);
+                } },
+            });
+            await owner.execute({ actionId: 'workflow.run.start',
+                input: { runId, source: { kind: 'saved', definitionId: parentId, revision: savedParent.revision } },
+                context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default',
+                    externalActionTarget: { kind: 'machine', machineId: project.machineId, project } },
+            });
+            expect(acceptedEnvelope).toBeDefined();
+            const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+                binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
+                envelope: parseWorkflowStoredContentEnvelopeV1(acceptedEnvelope!) });
+            expect(opened).toMatchObject({ kind: 'available', content: {
+                authoredDefinition: { blocks: [{ id: 'call', input: { childRequest: { kind: 'literal', value: 'Review staging' } } }] },
+                frozenChildren: { [sourceArtifactId]: { inputs: updated.inputs } },
+            } });
+        } finally {
+            captured.dispose();
+        }
         await act(async () => retireActiveServerAccountScopeLifetime());
         await waitForHomeGovernance(() => {
-            expect(hook.getCurrent().reference.definition).toEqual(definition);
+            expect(hook.getCurrent().reference.definition).toEqual(updated);
             expect(hook.getCurrent().visibility.status).toBe('ready');
         });
     });

@@ -13,6 +13,7 @@ import { projectSessionOrganizationSections } from '@/sync/domains/session/organ
 import { getStorage, useStorage } from '@/sync/domains/state/storageStore';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { fetchAndApplySessionOrganizationSnapshot } from '@/sync/ops/sessionOrganization/fetchSessionOrganizationSnapshot';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -175,7 +176,7 @@ export function useWorkflowSections(focused: boolean, lifetime: ServerAccountSco
     const sections = React.useMemo(() => serverId === null || foldersById === null
         ? []
         : projectSessionOrganizationSections(serverId, { foldersById }), [serverId, foldersById]);
-    const { executeValue } = useMountedActionExecution(lifetime?.scope);
+    const { executeForPresentation, executeValue } = useMountedActionExecution(lifetime?.scope);
     const assignmentFor = React.useCallback((id: string) => assignments === undefined ? undefined
         : Object.hasOwn(assignments, id) ? assignments[id] ?? null : null, [assignments]);
     const moveWorkflow = useEventCallback(async (id: string, sourceLabel: string) => {
@@ -205,7 +206,15 @@ export function useWorkflowSections(focused: boolean, lifetime: ServerAccountSco
             }),
         });
         if (selected === undefined || !lifetime.isCurrent()) return;
-        await executeValue('session.folder.set', { entityKind: 'workflow', entityId: id, folderId: selected?.sectionId ?? null });
+        const outcome = await executeForPresentation('session.folder.set', {
+            entityKind: 'workflow', entityId: id, folderId: selected?.sectionId ?? null,
+        });
+        if (outcome && !outcome.ok) {
+            alertActionExecutionFailure(outcome, {
+                closedCodesOnly: true,
+                fallbackMessage: t(outcome.errorCode === 'invalid-request' ? 'entityDragDrop.reasons.gone' : 'common.requestFailed'),
+            });
+        }
     });
     const [, move] = useHappyAction(moveWorkflow);
     // "New section" from the View menu (scene 8): the same naming prompt and Action the move's own "New section" uses.

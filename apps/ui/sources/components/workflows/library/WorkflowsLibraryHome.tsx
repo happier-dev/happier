@@ -62,7 +62,7 @@ import {
 } from './workflowLibraryReads';
 import { WorkflowRunStripView } from './WorkflowRunStripView';
 import { readCollectionPluginDetails, useCollectionListExtensions } from '@/components/ui/lists/collection/useCollectionListExtensions';
-import { buildWorkflowLibraryCard, buildWorkflowLibraryFields, readWorkflowLibraryRowFacts, readWorkflowLibraryRowMarks, readWorkflowLineThree, resolveWorkflowRowDetails, workflowLibraryExtensionFacts, workflowRowDetailChoices,
+import { buildWorkflowLibraryCard, buildWorkflowLibraryFields, readWorkflowLibraryRowFacts, readWorkflowLibraryRowMarks, readWorkflowLineThree, resolveWorkflowRowDetails, workflowLibraryExtensionFacts, workflowCardDetailChoices,
     WorkflowLibraryStateWord, readWorkflowLibraryLineTrigger, type WorkflowLibraryRowFacts } from './workflowLibraryCells';
 import { WorkflowMarks } from '../presentation/WorkflowMarks';
 import { WorkflowListExtensionDemand, WORKFLOWS_COLLECTION_ID } from './WorkflowListExtensionDemand';
@@ -490,7 +490,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
                                 loading={libraryLoading}
                                 empty={empty}
                             />
-                            <WorkflowLibraryFreshness library={library} hasRows={library.definitions.length > 0} sourceSummaries={libraryView.sourceSummaries} />
+                            <WorkflowLibraryFreshness library={library} hasRows={library.definitions.length > 0} sourceSummaries={libraryView.sourceSummaries} hasHomeStatus={columnListsBuiltins} />
                             {accountFailed ? <SurfaceFreshnessLine testID="workflows-home:account-failed" tone="warning"
                                 reason={t('workflows.triggers.section.accountLoadFailed')}
                                 action={{ label: t('workflows.triggers.popover.tryAgain'), onPress: libraryView.accountWorkflows.retry }} /> : null}
@@ -589,7 +589,7 @@ function WorkflowsHomeToolbar(props: WorkflowsHomeSpaceHeaderBandProps & Readonl
                     afterColumns={props.newSectionOption}
                 /> : <CollectionColumnsMenuTrigger testID="workflows-home:view" trigger="labelled" label={t('workflows.destination.columns.view')}>
                     {props.groupOptions}
-                    <WorkflowsViewRowDetails choices={workflowRowDetailChoices(display.details, props.pluginDetails)} onChange={display.setDetail}
+                    <WorkflowsViewRowDetails choices={workflowCardDetailChoices(display.details)} onChange={display.setDetail}
                         testIDPrefix="workflows-home:view:detail" />
                     {props.newSectionOption}
                 </CollectionColumnsMenuTrigger>}

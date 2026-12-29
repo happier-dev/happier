@@ -5,7 +5,8 @@ import { getWorkflowDefinition } from '@/sync/domains/workflows/workflowDefiniti
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { useWorkflowPluginSource } from '../library/workflowLibraryReads';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { affectsSelectedWorkflowDefinition, useWorkflowPluginSource } from '../library/workflowLibraryReads';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
 import { formatWorkflowDefinitionLibraryTitle } from './workflowProblemPresentation';
@@ -32,6 +33,13 @@ export function useWorkflowReferenceDefinition(ref: string | null, libraryEnable
         ref: string; scopeKey: string; definition: WorkflowDefinitionV1 | null; title: string | null; failed: boolean;
         lifetime: ActiveServerAccountScopeLifetime;
     }> | null>(null);
+    const retry = React.useCallback(() => setAttempt((current) => current + 1), []);
+    React.useEffect(() => {
+        if (!libraryEnabled || artifactId === null || !lifetime?.isCurrent()) return;
+        return subscribeHomeAccountChange(event => {
+            if (affectsSelectedWorkflowDefinition(event, lifetime, artifactId)) retry();
+        });
+    }, [artifactId, libraryEnabled, lifetime, retry]);
     React.useEffect(() => {
         if (!libraryEnabled || artifactId === null || scopeKey === null || lifetime === null) return;
         const controller = new AbortController();
@@ -48,7 +56,6 @@ export function useWorkflowReferenceDefinition(ref: string | null, libraryEnable
         });
         return () => controller.abort();
     }, [artifactId, attempt, libraryEnabled, lifetime, scopeKey, accountLifetime]);
-    const retry = React.useCallback(() => setAttempt((current) => current + 1), []);
     if (ref === null) return { definition: null, title: null, status: 'idle', retry };
     if (reference?.kind === 'builtin') {
         const definition = resolveBuiltinWorkflowDefinitionV1(reference.id)?.definition ?? null;

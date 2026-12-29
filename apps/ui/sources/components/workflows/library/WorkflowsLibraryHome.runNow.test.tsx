@@ -166,3 +166,150 @@ it('opens a built-in at its own Start', async () => {
     expect(router.spies.push).not.toHaveBeenCalled();
     expect(starts()).toEqual([]);
 });
+
+it('uses late recent placement from the addressed Home until Where is edited', async () => {
+    const { getBuiltinWorkflowCatalogV1 } = await import('@happier-dev/protocol/workflows/builtins/catalog');
+    const { createDeferred } = await import('@/dev/testkit');
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    const { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } =
+        await import('@/sync/domains/scope/serverCredentialAccountScope');
+    const { WorkflowAccountLifetimeProvider } = await import('../workflowAccountScope');
+    const { readWorkflowCatalogEntry, useWorkflowCatalogStart } = await import('../run/useWorkflowCatalogStart');
+    const focused = getActiveServerSnapshot().serverId;
+    const serverId = await home.addHome({ name: 'Other Home', serverUrl: 'https://other-catalog.test', accountId: 'account-b', active: false });
+    expect(getActiveServerSnapshot().serverId).toBe(focused);
+    const resolution = await resolveServerCredentialAccountScope(serverId);
+    if (resolution.kind !== 'bound') throw new Error('Other Home must have a bound Account');
+    const lifetime = captureServerCredentialAccountScopeLifetime(resolution);
+    const held = createDeferred<void>();
+    const memoryRoute = '/v1/account/authoring-memory';
+    home.answer(serverId, `GET ${memoryRoute}`, { respondAfter: held.promise, body: { rows: [
+        { key: 'recentMachinePaths', revision: 1, content: { t: 'plain', v: [{ machineId: 'secondary-machine', path: '/recent' }] } },
+    ] } });
+    const machine = createMachineFixture({ id: 'secondary-machine', activeAt: Date.now() });
+    await publishMachineInventoryForTest(lifetime.scope, [machine]);
+    const entry = readWorkflowCatalogEntry(getBuiltinWorkflowCatalogV1().find(item => item.id === 'builtin:plan-with-a-panel')!);
+    let untouched!: ReturnType<typeof useWorkflowCatalogStart>;
+    let edited!: ReturnType<typeof useWorkflowCatalogStart>;
+    function CatalogStarts() {
+        untouched = useWorkflowCatalogStart({ entry, serverId, open: false, onClose: () => {} });
+        edited = useWorkflowCatalogStart({ entry, serverId, open: true, onClose: () => {} });
+        return <>{edited.review}</>;
+    }
+    const screen = await renderScreen(<WorkflowAccountLifetimeProvider value={lifetime}><CatalogStarts /></WorkflowAccountLifetimeProvider>, { wrapper: Wrapper });
+    try {
+        await waitForHomeGovernance(() => expect(home.requests.some(request => request.serverId === serverId && request.path === memoryRoute)).toBe(true));
+        const composer = screen.findByType(WorkflowRunComposer);
+        const manual = { machineId: machine.id, directory: '/selected' };
+        await act(async () => { composer.props.startPlacement.onChange(manual); });
+        expect(edited.target).toEqual(manual);
+        await act(async () => { held.resolve(); });
+        await waitForHomeGovernance(() => expect(untouched.target).toMatchObject({ machineId: machine.id, directory: '/recent' }));
+        expect(edited.target).toEqual(manual);
+    } finally {
+        held.resolve();
+    }
+});
+
+it('explains a Workflow move refused because the selected folder disappeared', async () => {
+    const { Modal } = await import('@/modal');
+    const { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } =
+        await import('@/sync/domains/scope/serverCredentialAccountScope');
+    const { useWorkflowSections } = await import('./useWorkflowSections');
+    const serverId = getActiveServerSnapshot().serverId;
+    const owner = await resolveServerCredentialAccountScope(serverId);
+    if (owner.kind !== 'bound') throw new Error('Home must have a bound Account');
+    const lifetime = captureServerCredentialAccountScopeLifetime(owner);
+    const folderId = 'release';
+    storage.getState().applySessionOrganizationSnapshot(serverId, {
+        schemaVersion: 1, version: 1, folders: [{
+            folderId, folderKey: folderId, parentFolderId: null, parentFolderKey: null, archivedAt: null, sortKey: null,
+            createdAt: 1, updatedAt: 1, display: { t: 'plain', v: { name: 'Release', icon: null } },
+        }],
+        folderAssignments: [], pins: [], tags: [], tagAssignments: [], orderEntries: [], labels: [], entityFolderAssignments: [],
+    }, { entityKind: 'workflow', includeFolders: true, includeAllFolderAssignments: true });
+    const ids = [WITH_INPUT];
+    let sections!: ReturnType<typeof useWorkflowSections>;
+    function WorkflowMove() {
+        sections = useWorkflowSections(false, lifetime, ids);
+        return null;
+    }
+    const alert = vi.spyOn(Modal, 'alert');
+    try {
+        const screen = await renderScreen(<WorkflowMove />, { wrapper: Wrapper });
+        expect(sections.assignmentFor(WITH_INPUT)).toBeNull();
+        await act(async () => { sections.move(WITH_INPUT, 'Release check'); });
+        const folderOption = 'session-folder-selection:root:option:session.section.move:section:release';
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId(folderOption)).not.toBeNull());
+        let attempted = false;
+        home.answer(serverId, 'POST /v2/session-organization/batch', { select: input => {
+            expect(input).toMatchObject({ sessionIds: [WITH_INPUT], op: { kind: 'folder', request: { entityKind: 'workflow', folderId } } });
+            attempted = true;
+            return { body: { results: [{ sessionId: WITH_INPUT, ok: false, error: 'invalid-request' }] } };
+        } });
+        await screen.pressByTestIdAsync(folderOption);
+        await waitForHomeGovernance(() => expect(alert).toHaveBeenCalled());
+        expect(attempted).toBe(true);
+        const [, reason, buttons] = alert.mock.lastCall!;
+        expect(reason).toBe('entityDragDrop.reasons.gone');
+        const details = buttons?.find(button => button.text === 'approvals.technicalDetails');
+        expect(details?.onPress).toBeDefined();
+        await act(async () => { details?.onPress?.(); });
+        expect(alert.mock.lastCall?.[1]).toContain('invalid-request');
+        expect(alert.mock.lastCall?.[1]).toMatch(/approvals\.failureTechnicalLabels\.requestId: [0-9a-f-]{36}/);
+    } finally {
+        alert.mockRestore();
+    }
+});
+
+it('keeps Session retry available with an unmatched search', async () => {
+    const { getBuiltinWorkflowCatalogV1 } = await import('@happier-dev/protocol/workflows/builtins/catalog');
+    const { CompactSearchField } = await import('@/components/ui/forms/CompactSearchField');
+    const { WorkflowBuiltinSessionButton } = await import('./WorkflowBuiltinsSection');
+    const { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } =
+        await import('@/sync/domains/scope/serverCredentialAccountScope');
+    const { WorkflowAccountLifetimeProvider } = await import('../workflowAccountScope');
+    const { serveAccountHomes } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+    const { createEmptyAccountBootstrapHttpResponse } = await import('@/dev/testkit/fixtures/accountBootstrapHttpBoundary');
+    const route = '/v2/sessions/archived';
+    const empty = { sessions: [], nextCursor: null, hasNext: false };
+    let failing = false;
+    const served = await serveAccountHomes({
+        homes: [{ key: 'chooser', serverUrl: 'https://session-chooser.test',
+            accountId: 'session-chooser-account', currentAccount: true }],
+        route: request => {
+            if (request.path === route && failing) return Response.json({ error: 'unavailable' }, { status: 503 });
+            if (['/v2/sessions', '/v2/sessions/active', route].includes(request.path)) return Response.json(empty);
+            return createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined;
+        },
+    });
+    try {
+        const serverId = served.homes.chooser!.id;
+        const owner = await resolveServerCredentialAccountScope(serverId);
+        if (owner.kind !== 'bound') throw new Error('Home must have a bound Account');
+        const lifetime = captureServerCredentialAccountScopeLifetime(owner);
+        const reads = () => served.requests.filter(request => request.path === route).length;
+        storage.setState({ isDataReady: true, sessions: {}, sessionListRowsByServerId: {} });
+        const builtin = getBuiltinWorkflowCatalogV1().find(item => item.id === 'builtin:keep-going')!;
+        const screen = await renderScreen(<WorkflowAccountLifetimeProvider value={lifetime}>
+            <WorkflowBuiltinSessionButton testID="choose-session" entry={builtin} />
+        </WorkflowAccountLifetimeProvider>, { wrapper: Wrapper });
+        const beforeOpen = reads();
+        failing = true;
+        await screen.pressByTestIdAsync('choose-session');
+        await waitForHomeGovernance(() => expect(reads()).toBeGreaterThan(beforeOpen));
+        const retryLabel = 'workflows.conversation.retryLoadingSessions';
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(retryLabel));
+        await act(async () => { screen.findByType(CompactSearchField).props.onChangeText('no-such-session'); });
+        expect(screen.getTextContent()).toContain(retryLabel);
+        const beforeRetry = reads();
+        failing = false;
+        await screen.pressByTestIdAsync('workflow-session-choice:retry-action');
+        await waitForHomeGovernance(() => expect(reads()).toBeGreaterThan(beforeRetry));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).not.toContain(retryLabel));
+        expect(screen.findByType(CompactSearchField).props.value).toBe('no-such-session');
+        await screen.unmount();
+    } finally {
+        await served.dispose();
+    }
+});

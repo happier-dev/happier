@@ -59,10 +59,16 @@ export function useWorkflowCatalogStart(params: Readonly<{
     const [focusedLifetime] = React.useState(captureActiveServerAccountScopeLifetime);
     const lifetime = accountLifetime === undefined ? focusedLifetime : accountLifetime;
     const serverId = accountLifetime?.scope.serverId ?? params.serverId;
-    const [target, setTarget] = React.useState<WorkflowAuthoringTarget | null>(() => {
+    const resolveTarget = (candidates: Parameters<typeof resolveContextualWorkflowProjectTarget>[0]['machines']) => {
+        const contextual = resolveContextualWorkflowProjectTarget({ machines: candidates, recentMachinePaths,
+            scope: lifetime?.isCurrent() ? lifetime.scope : null });
+        const seed = takeWorkflowReviewDirectory(entry.definition, {});
+        return contextual && seed.directory !== undefined ? { ...contextual, directory: seed.directory } : contextual;
+    };
+    const [initialMachines] = React.useState(() => {
         const state = getStorage().getState();
         const activeServerId = getActiveServerSnapshot().serverId;
-        const initialMachines = selectVisibleMachineInventory(
+        return selectVisibleMachineInventory(
             serverId
                 ? resolveServerScopedMachines({
                     serverId,
@@ -73,11 +79,14 @@ export function useWorkflowCatalogStart(params: Readonly<{
                 }) ?? []
                 : Object.values(state.machines),
         );
-        const target = resolveContextualWorkflowProjectTarget({ machines: initialMachines, recentMachinePaths,
-            scope: lifetime?.isCurrent() ? lifetime.scope : null });
-        const seed = takeWorkflowReviewDirectory(entry.definition, {});
-        return target && seed.directory !== undefined ? { ...target, directory: seed.directory } : target;
     });
+    // Undefined until a person chooses; null once they have cleared it.
+    const [chosenTarget, setTarget] = React.useState<WorkflowAuthoringTarget | null>();
+    // Another Home's computers and recent folders can arrive after the sheet opened. They count until a person chooses.
+    const target = React.useMemo(
+        () => chosenTarget !== undefined ? chosenTarget : resolveTarget(machines) ?? resolveTarget(initialMachines),
+        [chosenTarget, entry.definition, initialMachines, lifetime, machines, recentMachinePaths],
+    );
     const review = useWorkflowStartReview({
         open, onClose: params.onClose, anchorRef: params.anchorRef,
         // Neither the catalog page nor a list can change where it runs: only the sheet can, so it always waits for Start.

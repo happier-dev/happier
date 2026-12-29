@@ -321,6 +321,23 @@ describe('WorkflowsColumn', () => {
             expect(routerPush).toHaveBeenCalledWith('/workflows');
         } finally { await screen.unmount(); }
     });
+    it('restores Definitions in the focused column on Back from Events and Runs', async () => {
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const column = () => <DestinationInstanceHost tabId="workflow" ref={{ kind: 'workflows', params: {} }}
+            pathname={routeState.pathname} focused visible navigation={{ push: routerPush, replace: () => {}, back: () => {} }}>
+            <WorkflowsColumn /></DestinationInstanceHost>;
+        const screen = await renderScreen(column(), { wrapper: TestAuth });
+        for (const view of ['events', 'runs'] as const) {
+            await pressView(screen, view);
+            expect(routerPush).toHaveBeenLastCalledWith(`/workflows/${view}`);
+            routeState.pathname = `/workflows/${view}`;
+            await screen.update(column());
+            expect(screen.findHostByTestId(`workflows-column:view:${view}`)?.props.accessibilityState).toMatchObject({ selected: true });
+            routeState.pathname = '/workflows';
+            await screen.update(column());
+            expect(screen.findHostByTestId('workflows-column:view:definitions')?.props.accessibilityState).toMatchObject({ selected: true });
+        }
+    });
     it('titles the column Events while it lists events (bxw Scene 2 `events-event`)', async () => {
         routeState.pathname = '/workflows/events/observed-session';
         const screen = await renderScreen(<WorkflowsColumn surface="plane" />, { wrapper: TestAuth });
@@ -399,6 +416,10 @@ describe('WorkflowsColumn', () => {
             expect(screen.findHostByTestId('workflows-search')).not.toBeNull();
             // The bar's "+" is the page's add.
             expect(bar.action?.label).toBe(t('workflows.destination.addAccessibility'));
+            await screen.pressByTestIdAsync('workflows-phone:view');
+            await screen.pressByTestIdAsync('workflows-phone:view:settings');
+            expect(routerPush).toHaveBeenLastCalledWith('/workflows/settings');
+            expect(screen.findHostByTestId('workflows-phone:view:settings')).toBeNull();
         }
     });
     it.each([false, true])('reveals the Workflow filter search anchor from retained Runs (page=%s)', async page => {
@@ -1140,6 +1161,30 @@ describe('WorkflowsColumn', () => {
         }
     });
 
+    it('offers only the row details rendered by Workflow cards', async () => {
+        const { WorkflowsLibraryHome } = await import('../library/WorkflowsLibraryHome');
+        const screen = await renderScreen(<WorkflowsLibraryHome />, { wrapper: TestAuth });
+        await screen.pressByTestIdAsync('workflows-home:view');
+        for (const column of ['steps', 'trigger']) {
+            const id = `workflows-home:view.column:${column}`;
+            const checked = () => {
+                const props = screen.findHostByTestId(id)?.props;
+                return props?.['aria-checked'] ?? props?.accessibilityState?.checked;
+            };
+            const before = checked();
+            expect(typeof before).toBe('boolean');
+            await screen.pressByTestIdAsync(id);
+            await vi.waitFor(() => expect(checked()).toBe(!before));
+        }
+        await screen.pressByTestIdAsync('workflows-home:view');
+        await screen.pressByTestIdAsync('workflows-home:presentation:grid');
+        await screen.pressByTestIdAsync('workflows-home:view');
+        expect(screen.findHostByTestId('workflows-home:view:detail:icons')).not.toBeNull();
+        expect(screen.findHostByTestId('workflows-home:view:detail:recentRuns')).not.toBeNull();
+        expect(screen.findHostByTestId('workflows-home:view:detail:steps')).toBeNull();
+        expect(screen.findHostByTestId('workflows-home:view:detail:trigger')).toBeNull();
+    });
+
     it.each(['column', 'home'] as const)('keeps a library storage refusal visible in the %s', async surface => {
         answerLists();
         let denied = false;
@@ -1173,7 +1218,7 @@ describe('WorkflowsColumn', () => {
         expect(notice()?.props.action).toBeUndefined();
     });
 
-    it.each(['column', 'home'] as const)('discloses a failed saved-library refresh alongside retained rows and recovers through Retry in the %s', async surface => {
+    it.each(['column', 'home', 'phone'] as const)('discloses a failed saved-library refresh alongside retained rows and recovers through Retry in the %s', async surface => {
         const answer = executeMock.getMockImplementation()!;
         let title = 'Retained workflow';
         executeMock.mockImplementation((actionId: string, input: Record<string, unknown>) => actionId === 'workflow.definition.list'
@@ -1194,16 +1239,23 @@ describe('WorkflowsColumn', () => {
             return http.request(url, init);
         });
         const { WorkflowsLibraryHome } = await import('../library/WorkflowsLibraryHome');
-        const screen = await renderScreen(surface === 'column' ? <WorkflowsColumn /> : <WorkflowsLibraryHome />,
+        const { WorkflowsDestinationIndex } = await import('../library/WorkflowsDestinationIndex');
+        phoneWindow.on = surface === 'phone';
+        const screen = await renderScreen(surface === 'phone' ? <WorkflowsDestinationIndex /> : surface === 'column' ? <WorkflowsColumn /> : <WorkflowsLibraryHome />,
             { wrapper: TestAuth });
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Retained workflow'));
         expect(screen.findHostByTestId('workflow-library:refresh-failed')).toBeNull();
+        if (surface === 'phone') {
+            await act(async () => storage.setState({ socketStatus: 'error', endpointStatus: 'offline', endpointReason: null }));
+        }
         failLibrary = true;
         const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
         await act(async () => publishHomeAccountChange(http.serverId, undefined, { changeKinds: ['artifact'] }));
         await vi.waitFor(() => expect(screen.findHostByTestId('workflow-library:refresh-failed')).not.toBeNull());
         expect(screen.getTextContent()).toContain('Retained workflow');
         expect(screen.findHostByTestId('home-unreachable')).toBeNull();
+        expect(screen.findHostByTestId('workflow-library:refresh-failed-action')).not.toBeNull();
+        if (surface === 'phone') return;
         failLibrary = false;
         title = 'Refreshed workflow';
         await screen.pressByTestIdAsync('workflow-library:refresh-failed-action');

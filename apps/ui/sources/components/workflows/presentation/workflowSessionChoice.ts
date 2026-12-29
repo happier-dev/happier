@@ -44,36 +44,32 @@ export const WORKFLOW_SESSION_RETRY_ITEM_ID = 'workflow-session-choice:retry';
 
 /**
  * A menu that lists the Sessions themselves (built-ins, examples): loading and empty are its quiet
- * empty line; a failed read leads with one row that says what happened and offers Try again beneath it, above whatever
- * the menu already knows.
+ * empty line. A failed read offers retry alongside whatever the menu already knows.
  */
 export function workflowSessionMenuState(
   choice: WorkflowSessionChoice,
   emptyLabel: string,
 ): Readonly<{
   emptyLabel?: string;
-  leadingItems: readonly DropdownMenuItem[];
+  retryItem?: Readonly<{ id: typeof WORKFLOW_SESSION_RETRY_ITEM_ID; title: string; subtitle: string }>;
 }> {
   switch (choice) {
     case 'offered':
-      return { leadingItems: [] };
+      return {};
     case 'loading':
       return {
         emptyLabel: t('workflows.conversation.sessionsLoading'),
-        leadingItems: [],
       };
     case 'empty':
-      return { emptyLabel, leadingItems: [] };
+      return { emptyLabel };
     case 'failed':
       return {
         emptyLabel,
-        leadingItems: [
-          {
-            id: WORKFLOW_SESSION_RETRY_ITEM_ID,
-            title: t('workflows.conversation.sessionsFailed'),
-            subtitle: t('workflows.conversation.retryLoadingSessions'),
-          },
-        ],
+        retryItem: {
+          id: WORKFLOW_SESSION_RETRY_ITEM_ID,
+          title: t('workflows.conversation.sessionsFailed'),
+          subtitle: t('workflows.conversation.retryLoadingSessions'),
+        },
       };
   }
 }

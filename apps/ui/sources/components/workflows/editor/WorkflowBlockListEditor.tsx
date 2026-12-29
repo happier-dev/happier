@@ -164,11 +164,7 @@ export type WorkflowBlockListEditorProps = Readonly<{
    * including through its own recursion — and never caches a document itself.
    */
   composerCustody: WorkflowAuthoringComposerCustody;
-  onChange: (
-    next: WorkflowEditorDraft,
-    label?: string,
-    committed?: boolean,
-  ) => void;
+  onChange: WorkflowBlockEditActionContext['onChange'];
   onCommitChange?: () => void;
   onCopyBlockYaml?: (block: WorkflowBlock) => void;
   onSelect: (blockId: string | null) => void;
@@ -833,19 +829,24 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
     actions.push(duplicateWorkflowBlockAction(editContext, block));
     const copyBlockYaml = row.owner.current.onCopyBlockYaml;
     if (copyBlockYaml) actions.push(copyWorkflowBlockYamlAction(copyBlockYaml, block));
+    const move = (direction: Parameters<typeof moveWorkflowBlock>[2]) => {
+      const current = readDraft();
+      const next = moveWorkflowBlock(current, block.id, direction);
+      if (next !== current) onChange(next, undefined, undefined, { kind: 'reordered', blockId: block.id });
+    };
     if (index > 0) {
       actions.push({
         id: 'moveUp',
         label: t('workflows.editor.moveUp'),
         onSelect: () =>
-          onChange(moveWorkflowBlock(readDraft(), block.id, 'up')),
+          move('up'),
       });
       if (holdsSteps(blocks[index - 1])) {
         actions.push({
           id: 'moveIn',
           label: t('workflows.editor.moveIn'),
           onSelect: () =>
-            onChange(moveWorkflowBlock(readDraft(), block.id, 'in')),
+            move('in'),
         });
       }
     }
@@ -854,7 +855,7 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
         id: 'moveDown',
         label: t('workflows.editor.moveDown'),
         onSelect: () =>
-          onChange(moveWorkflowBlock(readDraft(), block.id, 'down')),
+          move('down'),
       });
     }
     if (workflowListOwnerId(list) !== undefined) {
@@ -862,7 +863,7 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
         id: 'moveOut',
         label: t('workflows.editor.moveOut'),
         onSelect: () =>
-          onChange(moveWorkflowBlock(readDraft(), block.id, 'out')),
+          move('out'),
       });
     }
     actions.push(...addWorkflowFailureStepsActions(editContext, block));

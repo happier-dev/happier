@@ -1,4 +1,4 @@
-import { AutomationSubjectV1Schema, type AutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
+import { automationSubjectKeyV1, AutomationSubjectV1Schema, type AutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { DatabaseTargetsListResultV1Schema, type DatabaseTargetsListInputV1 } from '@happier-dev/plugin-sdk/database';
 import { DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
@@ -78,12 +78,16 @@ export function projectAutomationSubjectPickerActionPage(input: Readonly<{
             if (coverage !== 'complete' && coverage !== 'partial' && coverage !== 'unknown') {
                 throw new Error('Expected Project coverage');
             }
-            return { items: page.items.map(raw => {
+            const seen = new Set<string>();
+            return { items: page.items.flatMap(raw => {
                 const item = readRecord(raw);
                 const project = readRecord(item.project);
                 const subject = AutomationSubjectV1Schema.parse({ kind: 'project',
                     serverId: project.serverId, projectKey: project.projectKey });
-                return { subject, label: readNonEmptyString(item.label) ?? readNonEmptyString(item.rootPath) ?? String(project.projectKey) };
+                const key = automationSubjectKeyV1(subject);
+                if (seen.has(key)) return [];
+                seen.add(key);
+                return [{ subject, label: readNonEmptyString(item.label) ?? readNonEmptyString(item.rootPath) ?? String(project.projectKey) }];
             }), nextCursor: null, coverage };
         }
         case 'machine': {

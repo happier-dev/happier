@@ -17,7 +17,7 @@ import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAcc
 import { t, tLoose } from '@/text';
 import { affectsSelectedWorkflowDefinition, useWorkflowPluginSource } from '../library/workflowLibraryReads';
 import { repositoryWorkflowTitle } from '../presentation/repositoryWorkflowPresentation';
-import { resolveWorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
+import { resolveWorkflowProblemPresentation, type WorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
 import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
 import { WorkflowRunComposer } from './WorkflowRunComposer';
 import { useWorkflowComposerStart } from './useWorkflowComposerStart';
@@ -36,9 +36,9 @@ function useSelectedDefinition(source: WorkflowStartSource, accountLifetime: Sta
     const builtin = source.kind === 'catalog' ? BUILTIN_WORKFLOW_CATALOG_V1.find(entry => entry.id === source.workflow) : undefined;
     const [attempt, retry] = React.useReducer((value: number) => value + 1, 0);
     const requestKey = JSON.stringify([source, attempt, source.kind === 'repo' ? project : null]);
-    const [read, setRead] = React.useState<Readonly<{ key: string; selection: WorkflowStartSelection | null; failed: boolean; reason?: string }> | null>(null);
+    const [read, setRead] = React.useState<Readonly<{ key: string; selection: WorkflowStartSelection | null; problem?: WorkflowProblemPresentation }> | null>(null);
     const readNotCurrent = React.useRef(true);
-    readNotCurrent.current = read?.key !== requestKey || read.failed;
+    readNotCurrent.current = read?.key !== requestKey || read.problem !== undefined;
     React.useEffect(() => {
         if (source.kind !== 'saved' || !accountLifetime?.isCurrent()) return;
         return subscribeHomeAccountChange(event => {
@@ -58,11 +58,11 @@ function useSelectedDefinition(source: WorkflowStartSource, accountLifetime: Sta
         }));
         void loaded.then(selection => {
             if (controller.signal.aborted) return;
-            setRead(current => ({ key: requestKey, failed: false,
+            setRead(current => ({ key: requestKey,
                 selection: sameStrictJsonValue(current?.selection, selection, { omitUndefinedObjectMembers: true }) ? current!.selection : selection }));
         }).catch(error => {
-            if (!controller.signal.aborted) setRead({ key: requestKey, selection: null, failed: true,
-                reason: resolveWorkflowProblemPresentation(error).message });
+            if (!controller.signal.aborted) setRead({ key: requestKey, selection: null,
+                problem: resolveWorkflowProblemPresentation(error) });
         });
         return () => { controller.abort(); retirement.dispose(); };
     }, [accountLifetime, project, requestKey, source]);
@@ -74,9 +74,11 @@ function useSelectedDefinition(source: WorkflowStartSource, accountLifetime: Sta
             source: { kind: 'catalog', workflow: plugin.source.workflow, pluginVersion: plugin.source.version } };
         return read?.key === requestKey ? read.selection : null;
     }, [builtin, plugin.source, read, requestKey, source]);
-    return { selection, reason: read?.key === requestKey ? read.reason : undefined,
-        failed: source.kind !== 'catalog' ? (source.kind === 'repo' && !project) || (read?.key === requestKey && read.failed)
-        : !builtin && (plugin.status === 'failed' || plugin.status === 'missing'),
+    const problem = source.kind === 'catalog'
+        ? (!builtin && plugin.status === 'failed' ? resolveWorkflowProblemPresentation(plugin.failure) : undefined)
+        : read?.key === requestKey ? read.problem : undefined;
+    return { selection, problem, missing: problem?.missingDefinition === true
+        || (source.kind === 'catalog' && !builtin && plugin.status === 'missing'),
     retry: source.kind !== 'catalog' ? retry : plugin.retry };
 }
 
@@ -136,10 +138,11 @@ function WorkflowStartDetailsBodyForAccount(props: StartParams & Readonly<{
             ) : <>
                 {/* A host that must be placed first (a Discussion's Where) keeps its control, on the Start's own edge, while nothing can start. */}
                 {props.children ? <View style={[columnStyle, styles.fallbackPlacement]}>{props.children}</View> : null}
-                <DetailsSurfaceFallback status={read.failed || lifetime === null ? 'missing' : props.placementUnavailable ? 'stale' : 'pending'}
-                    explanation={!read.failed && lifetime ? props.placementUnavailable : undefined}
-                    reason={read.reason}
-                    {...(read.failed ? { onRetry: read.retry } : {})} />
+                <DetailsSurfaceFallback status={read.missing ? 'missing' : read.problem ? 'renderer-error'
+                    : props.placementUnavailable || lifetime === null ? 'stale' : 'pending'}
+                    explanation={read.problem?.message ?? props.placementUnavailable}
+                    reason={read.problem?.code}
+                    {...(read.problem?.repair === 'retry' || read.problem?.repair === 'refresh' ? { onRetry: read.retry } : {})} />
             </>}
         </View>
     </WorkflowAccountLifetimeProvider>;

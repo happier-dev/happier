@@ -162,7 +162,8 @@ export function CollectionColumnsMenuButton(
 export function CollectionColumnsMenuTrigger(
   props: Readonly<{
     testID: string;
-    children: React.ReactNode;
+    /** Content that opens another page takes the function form and closes the menu as it leaves. */
+    children: React.ReactNode | ((close: () => void) => React.ReactNode);
     initiallyOpen?: boolean;
     label?: string;
     trigger?: 'icon' | 'labelled';
@@ -228,7 +229,7 @@ export function CollectionColumnsMenuTrigger(
         >
           {({ maxHeight }) => (
             <FloatingOverlay maxHeight={maxHeight} surfaceChrome="theme">
-              {props.children}
+              {typeof props.children === 'function' ? props.children(() => setOpen(false)) : props.children}
             </FloatingOverlay>
           )}
         </Popover>

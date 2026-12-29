@@ -112,11 +112,7 @@ type Props = Readonly<{
   draftStore: WorkflowEditorDraftStore;
   projection: WorkflowFlowProjection;
   definition: WorkflowDefinitionV1;
-  onChange: (
-    next: WorkflowEditorDraft,
-    label?: string,
-    committed?: boolean,
-  ) => void;
+  onChange: WorkflowBlockEditActionContext['onChange'];
   onCommitChange?: () => void;
   /** The page's in-place Undo for a removal: the same owner the List reports its removals to. */
   onBlockRemoved?: (removal: WorkflowBlockRemoval) => void;
@@ -304,7 +300,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
     setRenaming(blockId);
   });
   const readDraftForMenu = useEventCallback(() => draftStore.get());
-  const changeFromMenu = useEventCallback((next: WorkflowEditorDraft, label?: string) => onChange(next, label));
+  const changeFromMenu: Props['onChange'] = useEventCallback((...change) => onChange(...change));
   const selectFromMenu = useEventCallback((blockId: string | null) => onSelectBlock(blockId));
   const reportRemoval = useEventCallback((removal: WorkflowBlockRemoval) => props.onBlockRemoved?.(removal));
   const cardEdit = React.useMemo((): WorkflowCanvasCardEdit => ({

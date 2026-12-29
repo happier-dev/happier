@@ -97,7 +97,8 @@ import {
     resolveSessionAuthoringRuntimeDescriptorAvailability,
 } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 
-import { EMPTY_WORKFLOW_ANNOUNCEMENT_STATE } from '../accessibility/workflowAnnouncementSelection';
+import type { WorkflowBlockEditActionContext } from '../editor/workflowBlockEditActions';
+import { EMPTY_WORKFLOW_ANNOUNCEMENT_STATE, type WorkflowStructuralEdit } from '../accessibility/workflowAnnouncementSelection';
 import { announceWorkflowCommandRefused, useWorkflowAnnouncements } from '../accessibility/useWorkflowAnnouncements';
 import { WorkflowBlockListEditor, type WorkflowDocumentPresentation } from '../editor/WorkflowBlockListEditor';
 import { useWorkflowEditorComposerCustody } from '../editor/useWorkflowEditorComposerCustody';
@@ -1072,7 +1073,14 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         ...(props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime }),
     });
     const readActionInputHints = (actionId: string) => findWorkflowActionSpec(actionId, actionCatalog.specs, { authored: true })?.inputHints;
-    const onChange: WorkflowEditorBodyProps['onChange'] = useEventCallback((next, label, committed) => {
+    const structuralEdit = React.useRef<WorkflowStructuralEdit | undefined>(undefined);
+    const takeStructuralEdit = React.useCallback(() => {
+        const edit = structuralEdit.current;
+        structuralEdit.current = undefined;
+        return edit;
+    }, []);
+    const onChange: WorkflowBlockEditActionContext['onChange'] = useEventCallback((next, label, committed, edit) => {
+        if (edit !== undefined) structuralEdit.current = edit;
         props.onChange(completeWorkflowActionInputs(next, readActionInputHints, readDraft()), label, committed);
     });
     const completeOpenedDraft = useEventCallback(() => {
@@ -1243,6 +1251,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 : { code: blockingIssue.code, blockId: blockingIssueBlockId, reason: commandFacts.blockingIssueText ?? '' },
         }), [blockIds, blockingIssue, blockingIssueBlockId, commandFacts.blockingIssueText, props.selectedBlockId]),
         resolveBlockLabel,
+        takeStructuralEdit,
     });
 
     // Eligibility is enforced at the handler, not only on the pressable, so a
