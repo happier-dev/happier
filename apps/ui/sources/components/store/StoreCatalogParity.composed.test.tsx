@@ -680,7 +680,49 @@ it('opens a Store Bot copy against its exact Community source', async () => {
     const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources',
         value: { v: 2, disabledSourceIds: [], sources: [{ id: sourceId, title: 'Catalog', url: sourceUrl,
             format: 'happier-catalog', kinds: ['botTemplate'], enabled: true, addedAt: 1 }] } }] });
+    const { createSessionFixture, createPlainSessionByIdResponseFixture, createSessionOwnerViewerFixture }
+        = await import('@/dev/testkit/fixtures/sessionFixtures');
+    const { createCompactSessionListRowFixture, createSessionReadBatchFetchBoundary }
+        = await import('@/dev/testkit/harness/sessionReadBatchHttpBoundary');
+    const { buildScopedSessionRouteHref } = await import('@/hooks/session/sessionRouteServerScope');
+    const { invalidateSessionListQueryHome } = await import('@/sync/domains/session/listing/sessionListQueryInvalidation');
+    const { t } = await import('@/text');
+    const { SessionListQueryResponseV1Schema } = await import('@happier-dev/protocol/sessions/listing/response');
+    const servedBots = new Map<string, ReturnType<typeof createPlainSessionByIdResponseFixture>>();
+    let rows: ReturnType<typeof SessionListQueryResponseV1Schema.parse>['sessions'] = [];
+    const saveBots = (...bots: ReturnType<typeof createSessionFixture>[]) => {
+        servedBots.clear();
+        rows = bots.map(bot => {
+            const response = createPlainSessionByIdResponseFixture(bot);
+            servedBots.set(`/v2/sessions/${bot.id}`, response);
+            return { ...createCompactSessionListRowFixture(response.session), viewer: createSessionOwnerViewerFixture(bot),
+                responsibleAccountId: null, responsibleAccount: null, effectiveAccess: response.session.effectiveAccess! };
+        });
+        SessionListQueryResponseV1Schema.parse({ sessions: rows, nextCursor: null, hasNext: false,
+            attentionNextCursor: null, attentionHasNext: false });
+    };
+    let snapshotReads = 0;
+    const refresh = createDeferred<void>();
+    onTestFinished(() => refresh.resolve());
+    const readSessions = createSessionReadBatchFetchBoundary(async input => {
+        const bot = servedBots.get(new URL(String(input)).pathname);
+        return bot ? Response.json(bot) : null;
+    });
     const fixture = await createArtifactInventoryDemandHarness({ handleRequest: async (url, init) => {
+        const path = url.pathname;
+        if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse({
+            features: { sessions: { enabled: true, filteredListing: { enabled: true } } },
+        }));
+        if (path === '/v2/sessions/query') return Response.json({
+            sessions: rows,
+            nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
+        });
+        if (path === '/v2/sessions/read-batch') {
+            snapshotReads += 1;
+            if (snapshotReads > 1) await refresh.promise;
+            return await readSessions(url.href, init);
+        }
+        if (servedBots.has(path)) return await readSessions(url.href, init);
         if (url.pathname !== '/v1/community-index/listings/garden-bot/versions/1') return catalog.handle(url.pathname + url.search, init);
         return Response.json({
             fetchedAt: 1,
@@ -698,10 +740,11 @@ it('opens a Store Bot copy against its exact Community source', async () => {
     });
     forgetInventory();
     const open = vi.fn();
+    const renderListing = () => renderScreen(<StoreListingBody reference={{ type: 'registryItem', kind: 'botTemplate', ...source }}
+        presentation="pane" onClose={() => {}} onOpen={open} />);
     const useListing = async () => {
         const expectedOpens = open.mock.calls.length + 1;
-        const screen = await renderScreen(<StoreListingBody reference={{ type: 'registryItem', kind: 'botTemplate', ...source }}
-            presentation="pane" onClose={() => {}} onOpen={open} />);
+        const screen = await renderListing();
         const primary = 'store.botTemplate:primary';
         await waitForHomeGovernance(() => {
             const button = screen.findByTestId(primary);
@@ -734,6 +777,70 @@ it('opens a Store Bot copy against its exact Community source', async () => {
         source: { kind: 'registry', registryItem: source },
         serverId: recipient.scope.serverId,
     });
+
+    const bot = createSessionFixture({ id: 'my-garden-bot', encryptionMode: 'plain' });
+    const fromRelease = (sessionId: string, version: string) => createSessionFixture({ ...bot, id: sessionId,
+        metadata: { ...bot.metadata!, name: sessionId, bot: { kind: 'bot' }, work: { templateInstance: {
+            v: 2, source: { kind: 'registry', registryItem: { ...source, version } },
+            acceptedVersion: '1.0.0', acceptedBase: { serverId: recipient.scope.serverId, artifactId: 'accepted-base' },
+            installedRole: { id: 'garden-role', revision: { headerVersion: 1, bodyVersion: 1 } },
+            installedPreset: { id: 'garden-preset', revision: 1 }, skillIds: {}, mcpServerIds: {}, follow: true,
+        } } },
+    });
+    const matchingCopy = fromRelease(bot.id, source.version);
+    const differentRelease = fromRelease('different-release-bot', '2');
+    saveBots(matchingCopy, differentRelease);
+    await invalidateSessionListQueryHome(recipient.scope.serverId);
+    forgetInventory();
+    const listing = await renderListing();
+    const primary = 'store.botTemplate:primary';
+    const expectOpen = () => {
+        expect(listing.getTextContent()).toContain(t('botTemplates.yourCopy'));
+        expect(listing.getTextContent()).toContain(t('common.open'));
+        expect(listing.findByTestId(primary)?.props.accessibilityState?.disabled).not.toBe(true);
+    };
+    await waitForHomeGovernance(expectOpen);
+    expect(snapshotReads).toBe(1);
+
+    const { readSessionListRowsForServerId } = await import('@/sync/domains/session/listing/sessionListRowStateLookup');
+    const readBotRow = () => readSessionListRowsForServerId(storage.getState().sessionListBotRowsByServerId,
+        recipient.scope.serverId)?.[bot.id];
+    const row = readBotRow();
+    if (!row) throw new Error('Expected the saved Bot in the roster');
+    const metadataVersion = row.metadataVersion + 1;
+    await act(async () => {
+        storage.getState().applyServerScopedSessionListRows(recipient.scope.serverId,
+            [{ ...row, seq: row.seq + 1, metadataVersion }], { source: 'rowOnly', mode: 'append' });
+    });
+    await flushHookEffects();
+    expect(readBotRow()?.metadataVersion).toBe(metadataVersion);
+    expect(snapshotReads).toBe(1);
+    expectOpen();
+    await listing.pressByTestIdAsync(primary);
+    expect(open.mock.lastCall).toEqual([buildScopedSessionRouteHref({ sessionId: bot.id, serverId: recipient.scope.serverId })]);
+
+    const anotherCopy = fromRelease('my-second-garden-bot', source.version);
+    saveBots({ ...matchingCopy, metadataVersion }, differentRelease, anotherCopy);
+    await act(async () => { await invalidateSessionListQueryHome(recipient.scope.serverId); });
+    await waitForHomeGovernance(() => expect(snapshotReads).toBe(2));
+    expectOpen();
+    await listing.pressByTestIdAsync(primary);
+    expect(open.mock.lastCall).toEqual([buildScopedSessionRouteHref({ sessionId: bot.id, serverId: recipient.scope.serverId })]);
+    await act(async () => { refresh.resolve(); });
+    await flushHookEffects();
+    await listing.pressByTestIdAsync(primary);
+    const { props: chooser } = dialogs.show.mock.lastCall?.[0] as unknown as {
+        props: import('@/components/sessions/selection/SessionChooserModal').SessionChooserModalProps;
+    };
+    expect(chooser.testID).toBe('store.botTemplate:copies');
+    const page = await chooser.readPage!.read(null, new AbortController().signal);
+    expect(page.rows.map(row => row.address.sessionId).sort()).toEqual([bot.id, anotherCopy.id].sort());
+    const selected = page.rows.find(row => row.address.sessionId === anotherCopy.id)!;
+    await chooser.onSelectSession(selected.address);
+    expect(open.mock.lastCall).toEqual([buildScopedSessionRouteHref(selected.address)]);
+    expect(snapshotReads).toBe(2);
+    await listing.unmount();
+    expect(boundary.list().map(row => row.id)).toEqual([copy.id]);
 });
 
 it('opens a Store Workflow without an Agent as a draft, keeps its source once saved, and keeps the chosen Agent on update', async () => {

@@ -66,6 +66,7 @@ import { promptCollectionItemHref } from '@/components/settings/prompts/collecti
 import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginAppPageRoutePath';
 import { createWorkflowDefinitionRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { useHeldStoreCopy } from './community/useHeldStoreCopy';
+import { openStoreBotCopy, useStoreBotCopies } from './community/storeBotCopies';
 import { StoreAssetPackInstalled } from './StoreAssetPackInstalled';
 import { storeKindWord } from './catalog/storeKindCopy';
 import { StoreListingByline, StoreListingLikeButton } from './community/StoreListingByline';
@@ -171,12 +172,13 @@ type StoreArtifactListingContent = Readonly<{
         destination: StorePublishDestination | undefined, onRecorded: () => void) => Promise<void>;
 }>;
 
-function StoreArtifactListing({ kind, reference, openRoute, children, content }: Readonly<{
+function StoreArtifactListing({ kind, reference, openRoute, children, content, presented = true }: Readonly<{
     kind: 'designTemplate' | 'designSystem' | 'asset' | 'workflow' | Wave2CommunityArtifactKindV1;
     reference: Extract<MarketplaceCatalogReferenceV1, { type: 'registryItem' }>;
     openRoute: (href: Href) => void;
     children: (state: RegistryListingState) => React.ReactNode;
     content?: StoreArtifactListingContent;
+    presented?: boolean;
 }>): React.ReactNode {
     const reportTarget = useCommunityReportTarget(reference.sourceId);
     const read = useRegistryItem({ kind, sourceId: reference.sourceId, itemId: reference.itemId,
@@ -184,6 +186,13 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
         ...(reportTarget ? { creatorProfile: true } : {}),
         ...(reportTarget ? { listingDetails: true } : {}) });
     const recipient = useActiveServerAccountScope();
+    const botSource = React.useMemo(() => {
+        const item = read.item;
+        return presented && item?.payload.kind === 'botTemplate' ? {
+            sourceId: item.summary.sourceId, itemId: item.summary.itemId, version: item.payload.version,
+        } : null;
+    }, [presented, read.item]);
+    const { copies: botCopies, resolving: botCopiesResolving, retry: retryBotCopies } = useStoreBotCopies(recipient, botSource);
     const source = useRegistrySourceDescriptor(reference.sourceId);
     const sourceTitle = source?.title;
     const storeScope = useAccountSettingsScope(!!reportTarget);
@@ -298,16 +307,19 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
                 return null;
             };
             const canAddSeparateCopy = editorArtifactKind !== null && opensHeldCopy && isAdoptableStoreArtifact(payload);
-            const copyReadFailure = !heldCopy && retryCopy ? t('artifacts.browser.loadFailedTitle') : null;
+            const hasBotCopy = botCopies.length > 0;
+            const retry = retryBotCopies ?? (!hasBotCopy && !heldCopy ? retryCopy : null);
+            const copyReadFailure = retry ? t('artifacts.browser.loadFailedTitle') : null;
             return {
-                provenance: <Text variant="meta" style={styles.consequence}>{copyReadFailure ?? (heldCopy
+                provenance: <Text variant="meta" style={styles.consequence}>{copyReadFailure ?? (hasBotCopy
+                    ? t('botTemplates.yourCopy') : heldCopy
                     ? opensHeldCopy ? `${t('capabilities.store.added')} · ${t('capabilities.store.community.mine.versionLabel', { version: heldCopy.version })}`
                         : t('capabilities.store.community.listing.updatesCopy', { version: heldCopy.version }) : content?.hint ?? t(payload.kind === 'asset'
                     ? 'capabilities.store.community.listing.useAddsPack' : payload.kind === 'workflow'
                         ? STORE_WORKFLOW_SETUP_MESSAGE[workflowSetup] : 'capabilities.store.community.listing.useCopies'))}</Text>,
                 ...(engagement.like || canAddSeparateCopy || copyReadFailure ? { secondary: <>
-                    {copyReadFailure && retryCopy ? <RoundButton testID={`store.${kind}:retry-copy`} display="secondary"
-                        title={t('common.retry')} onPress={retryCopy} /> : null}
+                    {retry ? <RoundButton testID={`store.${kind}:retry-copy`} display="secondary"
+                        title={t('common.retry')} onPress={retry} /> : null}
                     {canAddSeparateCopy ? <RoundButton testID={`store.${kind}.duplicate`} display="secondary"
                         title={t('capabilities.store.community.listing.addSeparateCopy')} titleNumberOfLines="complete" action={async () => {
                             try { await adopt(); }
@@ -317,9 +329,13 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
                 </> } : {}),
                 primary: {
                     ...(copyReadFailure ? { disabledReason: copyReadFailure }
-                        : updatePending || (copyResolving && !heldCopy) ? { disabledReason: t('common.loading') } : {}),
-                    label: content?.actionLabel ?? t(!heldCopy ? 'common.use' : opensHeldCopy ? 'common.open' : 'common.update'),
-                    onPress: !content && heldCopy && opensHeldCopy ? async () => {
+                        : botCopiesResolving || (!hasBotCopy && (updatePending || copyResolving && !heldCopy))
+                            ? { disabledReason: t('common.loading') } : {}),
+                    label: content?.actionLabel ?? t(hasBotCopy || opensHeldCopy ? 'common.open' : heldCopy ? 'common.update' : 'common.use'),
+                    onPress: hasBotCopy ? async () => {
+                        openStoreBotCopy(botCopies, recipient, openRoute);
+                        return null;
+                    } : !content && heldCopy && opensHeldCopy ? async () => {
                         if (payload.kind === 'workflow') {
                             openRoute(createWorkflowDefinitionRoute(heldCopy.artifactId, recipient.serverId));
                         } else if (payload.kind === 'prompt') {
@@ -341,7 +357,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
                 },
             };
         } } : {}),
-    }), [content, copyResolving, editorArtifactKind, engagement, heldCopy, kind, likeInFooter, listingKey, openRoute, opensHeldCopy, packAdded, packCopy, recipient, destination, refreshListing, reportTarget, retryCopy, sourceTitle, updatePending]);
+    }), [botCopies, botCopiesResolving, content, copyResolving, editorArtifactKind, engagement, heldCopy, kind, likeInFooter, listingKey, openRoute, opensHeldCopy, packAdded, packCopy, recipient, destination, refreshListing, reportTarget, retryBotCopies, retryCopy, sourceTitle, updatePending]);
     return children({ config, item: read.item, resolving: read.loading, error: read.error, status: read.status, refresh: read.refresh });
 }
 
@@ -470,7 +486,7 @@ export function StoreArtifactKindListing(props: RegistryListingProps) {
     const openRoute = useOpenStoreListingRoute(props);
     if (kind !== 'designSystem' && kind !== 'asset' && kind !== 'designTemplate' && kind !== 'workflow'
         && !isWave2CommunityArtifactKindV1(kind)) return children({ kind: 'unavailable' });
-    return <StoreArtifactListing kind={kind} reference={reference} openRoute={openRoute}>
+    return <StoreArtifactListing kind={kind} reference={reference} openRoute={openRoute} presented={props.presented}>
         {state => children({ kind, ...state })}
     </StoreArtifactListing>;
 }
