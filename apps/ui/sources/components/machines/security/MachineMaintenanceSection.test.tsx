@@ -65,6 +65,7 @@ const { MachineMaintenanceSection } = await import('./MachineMaintenanceSection'
 const { SegmentedChoiceItem } = await import('@/components/ui/lists/SegmentedChoiceItem');
 const { Item } = await import('@/components/ui/lists/Item');
 const { LocalTimeField, WeekdaysField } = await import('@/components/ui/dateTime/LocalScheduleFields');
+const { LocalDateTimeEditor } = await import('@/components/ui/dateTime/LocalDateTimeEditor');
 const { ScheduleTimeZoneField } = await import('@/components/workflows/triggers/ScheduleTimeZoneField');
 
 const MACHINE_ID = 'shop-prod';
@@ -156,6 +157,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   standardCleanup();
   await served?.dispose();
   served = undefined;
@@ -316,6 +318,84 @@ describe('MachineMaintenanceSection', () => {
     await screen.unmount();
     const reopened = await open();
     await vi.waitFor(() => expect(kind(reopened)?.props.value).toBe('daily'));
+  });
+
+  it('makes a one-time window by its own time zone, keeps it after reopening and goes back to weekly', async () => {
+    // 23:30 on 29 December in Los Angeles, already the 30th in UTC and in the zone of most devices.
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-12-30T07:30:00Z') });
+    const times = { startTime: '02:00', endTime: '04:00', timeZone: 'America/Los_Angeles' };
+    storedPolicy = { ...DEFAULT_MACHINE_MAINTENANCE_POLICY_V1, window: { v: 1, schedule: { kind: 'weekly', daysOfWeek: ['sun'], ...times } } };
+    const open = () => renderScreen(
+      <MachineMaintenanceSection serverId={serverId} machineId={MACHINE_ID} machineName="shop-prod" canManage={true} />,
+    );
+    let screen = await open();
+    const kind = () => findTestInstanceByTypeWithProps(screen, SegmentedChoiceItem, { testID: `${prefix}:window-kind` });
+    const date = () => findTestInstanceByTypeWithProps(screen, LocalDateTimeEditor, { testIDPrefix: `${prefix}:window-editor-once` });
+    const time = (part: 'start' | 'end') => findTestInstanceByTypeWithProps(screen, LocalTimeField, { testID: `${prefix}:window-editor-${part}` });
+    const past = () => screen.findAllByTestId(`${prefix}:window-editor-once-past`).length > 0;
+    const summary = () => findTestInstanceByTypeWithProps(screen, Item, { testID: `${prefix}:window-schedule` })?.props.subtitle;
+    const weekly = storedPolicy.window;
+    const onceWindow = (day: string) => ({ v: 1, schedule: { kind: 'once', date: day, ...times } });
+    await vi.waitFor(() => expect(kind()?.props.value).toBe('weekly'), { timeout: 5000 });
+    expect(kind()?.props.options.map((option: { id: string }) => option.id)).toEqual(['off', 'daily', 'weekly', 'once']);
+
+    const savedSummary = summary();
+
+    // The weekly editor is open: choosing Once replaces it with the date.
+    await screen.pressByTestIdAsync(`${prefix}:window-schedule`);
+    await React.act(async () => kind()?.props.onChange('once'));
+    await vi.waitFor(() => expect(date()?.props.value.date).toBe('2026-12-30'), { timeout: 5000 });
+    expect(past()).toBe(false);
+    // It is a proposal: the weekly window stays saved and is what the page says is in force.
+    expect(kind()?.props.value).toBe('once');
+    expect(setCalls).toHaveLength(0);
+    expect(summary()).toBe(savedSummary);
+
+    // Cancel goes back to the weekly window and its days.
+    await screen.pressByTestIdAsync(`${prefix}:window-editor-cancel`);
+    expect(kind()?.props.value).toBe('weekly');
+    await screen.pressByTestIdAsync(`${prefix}:window-schedule`);
+    await vi.waitFor(() => expect(date()).toBeFalsy());
+    expect(findTestInstanceByTypeWithProps(screen, WeekdaysField, { testID: `${prefix}:window-editor-days` })?.props.days).toEqual(['sun']);
+    expect(setCalls).toHaveLength(0);
+    expect(storedPolicy.window).toEqual(weekly);
+    await React.act(async () => kind()?.props.onChange('once'));
+    await vi.waitFor(() => expect(date()?.props.value.date).toBe('2026-12-30'), { timeout: 5000 });
+
+    // The 29th at 02:00 is over in Los Angeles: one sentence, nothing saved.
+    await React.act(async () => date()?.props.onChange({ date: '2026-12-29', time: '02:00' }));
+    expect(past()).toBe(true);
+    await screen.pressByTestIdAsync(`${prefix}:window-editor-save`);
+    expect(setCalls).toHaveLength(0);
+    // The same day over midnight is still running, so it can be saved.
+    await React.act(async () => time('start')?.props.onChange('23:00'));
+    expect(past()).toBe(false);
+    await React.act(async () => time('start')?.props.onChange('02:00'));
+    await React.act(async () => date()?.props.onChange({ date: '2027-01-09', time: '02:00' }));
+
+    // A change made elsewhere arrives while the date is still a draft.
+    storedPolicy = { ...storedPolicy, grants: { ...storedPolicy.grants, reboot: 'automatic' } };
+    await React.act(async () => {
+      publishHomeAccountChange(serverId, [MACHINE_ID], { changeKinds: ['machine'], feedPageConsumed: true });
+    });
+    await vi.waitFor(() => expect(findTestInstanceByTypeWithProps(screen, SegmentedChoiceItem, { testID: `${prefix}:grant-reboot` })?.props.value)
+      .toBe('automatic'), { timeout: 5000 });
+    expect(date()?.props.value.date).toBe('2027-01-09');
+    await screen.pressByTestIdAsync(`${prefix}:window-editor-save`);
+    await vi.waitFor(() => expect(storedPolicy.window).toEqual(onceWindow('2027-01-09')), { timeout: 5000 });
+    expect(setCalls).toHaveLength(1);
+
+    await screen.unmount();
+    screen = await open();
+    await vi.waitFor(() => expect(kind()?.props.value).toBe('once'), { timeout: 5000 });
+    await screen.pressByTestIdAsync(`${prefix}:window-schedule`);
+    expect(date()?.props.value.date).toBe('2027-01-09');
+    await React.act(async () => kind()?.props.onChange('weekly'));
+    await vi.waitFor(() => expect(storedPolicy.window).toEqual({ v: 1, schedule: { kind: 'weekly', daysOfWeek: ['sun'], ...times } }), { timeout: 5000 });
+    await vi.waitFor(() => expect(kind()?.props).toMatchObject({ value: 'weekly', disabled: false }), { timeout: 5000 });
+    await screen.pressByTestIdAsync(`${prefix}:window-schedule`);
+    await vi.waitFor(() => expect(date()).toBeFalsy());
+    expect(findTestInstanceByTypeWithProps(screen, WeekdaysField, { testID: `${prefix}:window-editor-days` })?.props.days).toEqual(['sun']);
   });
 
   it('saves edited days, times and time zone as one change', async () => {

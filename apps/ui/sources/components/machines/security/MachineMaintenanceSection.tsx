@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { HappierValidationMessage } from '@happier-dev/plugin-ui/presentation';
 import {
   MACHINE_MAINTENANCE_GET_ACTION_ID_V1,
   MACHINE_MAINTENANCE_SET_ACTION_ID_V1,
@@ -11,10 +12,13 @@ import {
   type MachineMaintenancePolicyModeV1,
   type MachineMaintenancePolicyV1,
   type MachineMaintenanceSetInputV1,
+  evaluateMaintenanceWindowV1,
   type MaintenanceWindowV1,
 } from '@happier-dev/protocol/machines/maintenanceWindowV1';
 
+import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { LocalDateTimeEditor } from '@/components/ui/dateTime/LocalDateTimeEditor';
 import { LocalTimeField, useWeekdayLabels, WeekdaysField } from '@/components/ui/dateTime/LocalScheduleFields';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
@@ -33,7 +37,7 @@ import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExe
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { t } from '@/text';
-import { readCachedDeviceTimeZone } from '@/utils/datetime/cachedIntlFormatters';
+import { formatCalendarDate, readCachedDeviceTimeZone } from '@/utils/datetime/cachedIntlFormatters';
 
 type WindowKindChoice = 'off' | MaintenanceWindowV1['schedule']['kind'];
 
@@ -66,8 +70,25 @@ function readWindowKind(window: MaintenanceWindowV1 | null): WindowKindChoice {
   return window?.schedule.kind ?? 'off';
 }
 
+/** The next day this window can still start on, by the clock of its own time zone. */
+function readNextStartDate(schedule: Readonly<{ startTime: string; endTime: string; timeZone: string }>): string {
+  const { localDate, localTime } = evaluateMaintenanceWindowV1({ v: 1, schedule: { kind: 'daily', ...schedule } }, Date.now());
+  if (localTime < schedule.startTime) return localDate;
+  const next = new Date(`${localDate}T00:00:00Z`);
+  next.setUTCDate(next.getUTCDate() + 1);
+  return next.toISOString().slice(0, 10);
+}
+
+/** Whether a one-time window is over, by the clock of its own time zone. One that is running isn't. */
+function hasOncePassed(window: MaintenanceWindowV1): boolean {
+  const { schedule } = window;
+  if (schedule.kind !== 'once') return false;
+  const now = evaluateMaintenanceWindowV1(window, Date.now());
+  return !now.inWindow && `${now.localDate} ${now.localTime}` >= `${schedule.date} ${schedule.startTime}`;
+}
+
 function buildWindowForChoice(
-  choice: Exclude<WindowKindChoice, 'once'>,
+  choice: WindowKindChoice,
   current: MaintenanceWindowV1 | null,
 ): MaintenanceWindowV1 | null {
   if (choice === 'off') return null;
@@ -84,6 +105,9 @@ function buildWindowForChoice(
       schedule: { kind: 'weekly', daysOfWeek: [...daysOfWeek], startTime, endTime, timeZone },
     };
   }
+  if (choice === 'once') {
+    return { v: 1, schedule: { kind: 'once', date: readNextStartDate({ startTime, endTime, timeZone }), startTime, endTime, timeZone } };
+  }
   return {
     v: 1,
     schedule: { kind: 'daily', startTime, endTime, timeZone },
@@ -97,12 +121,12 @@ function describeWindowSchedule(window: MaintenanceWindowV1, weekdays: ReturnTyp
     return `${weekdays.filter(({ day }) => schedule.daysOfWeek.includes(day)).map(({ title }) => title).join(', ')} · ${timeRange}`;
   }
   if (schedule.kind === 'once') {
-    return `${schedule.date} · ${timeRange}`;
+    return `${formatCalendarDate(new Date(`${schedule.date}T12:00:00`))} · ${timeRange}`;
   }
   return timeRange;
 }
 
-/** The days, times and time zone of the window; a draft until it is saved. */
+/** The day or days, times and time zone of the window; a draft until it is saved. */
 function MaintenanceWindowEditor(props: Readonly<{
   initial: MaintenanceWindowV1;
   testIDPrefix: string;
@@ -112,20 +136,48 @@ function MaintenanceWindowEditor(props: Readonly<{
   const [draft, setDraft] = React.useState(props.initial.schedule);
   const [submitted, setSubmitted] = React.useState(false);
   const [pending, setPending] = React.useState(false);
+  const { theme } = useUnistyles();
+  const fieldTheme = usePluginUiTheme(theme);
   const prefix = props.testIDPrefix;
   const parsed = MaintenanceWindowV1Schema.safeParse({ v: 1, schedule: draft });
-  const invalid = (field: 'startTime' | 'endTime') =>
+  const invalid = (field: 'date' | 'startTime' | 'endTime') =>
     submitted && !parsed.success && parsed.error.issues.some((issue) => issue.path.at(-1) === field);
+  const passed = parsed.success && hasOncePassed(parsed.data);
   const save = async () => {
     setSubmitted(true);
-    if (!parsed.success || pending) return;
+    if (!parsed.success || pending || hasOncePassed(parsed.data)) return;
     setPending(true);
     try { await props.onSave(parsed.data); }
     finally { setPending(false); }
   };
   return (
     <>
-      {draft.kind === 'once' ? null : (
+      {draft.kind === 'once' ? (
+        <SectionContentRow>
+          <View style={styles.date}>
+            <LocalDateTimeEditor
+              parts="date"
+              testIDPrefix={`${prefix}-once`}
+              value={{ date: draft.date, time: draft.startTime }}
+              disabled={pending}
+              labels={{
+                date: t('sessionsList.reminders.dateLabel'),
+                time: t('sessionsList.reminders.timeLabel'),
+                pastInstant: t('sessionsList.reminders.futureTimeRequired'),
+              }}
+              onChange={({ date }) => setDraft((current) => current.kind === 'once' ? { ...current, date } : current)}
+            />
+            {passed || invalid('date') ? (
+              <HappierValidationMessage
+                testID={`${prefix}-once-past`}
+                message={t('sessionsList.reminders.futureTimeRequired')}
+                theme={fieldTheme}
+                accessibilityLiveRegion="polite"
+              />
+            ) : null}
+          </View>
+        </SectionContentRow>
+      ) : (
         <WeekdaysField
           testID={`${prefix}-days`}
           days={draft.kind === 'weekly' ? draft.daysOfWeek : []}
@@ -216,6 +268,9 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
       : null;
   const [state, setState] = React.useState<MaintenanceState>(INITIAL_STATE);
   const [editing, setEditing] = React.useState(false);
+  // "Once" needs a date the person chose, so it is only a proposal in the editor until they save it.
+  const [onceProposal, setOnceProposal] = React.useState<Readonly<{ targetKey: string | null; window: MaintenanceWindowV1 | null }> | null>(null);
+  const proposedOnce = onceProposal?.targetKey === targetKey ? onceProposal.window : null;
   const weekdays = useWeekdayLabels();
   const [reloadToken, bumpReload] = React.useReducer((value: number) => value + 1, 0);
   const effectiveState = state.targetKey === targetKey ? state : INITIAL_STATE;
@@ -421,14 +476,26 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
     [binding, props.canManage, props.machineId, targetKey],
   );
 
+  const closeEditor = React.useCallback(() => {
+    setEditing(false);
+    setOnceProposal(null);
+  }, []);
+
   const handleWindowKind = React.useCallback(
-    (choice: WindowKindChoice) => {
+    (kind: WindowKindChoice) => {
       const current = latestPolicy.current;
-      if (!current || choice === 'once' || choice === readWindowKind(current.window)) return;
-      setEditing(false);
-      void persist({ window: buildWindowForChoice(choice, current.window) });
+      if (!current) return;
+      const saved = kind === readWindowKind(current.window);
+      if (saved && !proposedOnce) return;
+      if (kind === 'once' && !saved) {
+        setOnceProposal({ targetKey, window: buildWindowForChoice(kind, current.window) });
+        setEditing(true);
+        return;
+      }
+      closeEditor();
+      if (!saved) void persist({ window: buildWindowForChoice(kind, current.window) });
     },
-    [persist],
+    [closeEditor, persist, proposedOnce, targetKey],
   );
 
   const handleGrant = React.useCallback(
@@ -440,15 +507,14 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
     [persist],
   );
 
-  const hasOnceWindow = effectiveState.policy?.window?.schedule.kind === 'once';
   const windowOptions = React.useMemo(
     (): ReadonlyArray<SegmentedChoiceOption<WindowKindChoice>> => [
       { id: 'off', label: t('machineMaintenance.windowOff') },
       { id: 'daily', label: t('machineMaintenance.windowDaily') },
       { id: 'weekly', label: t('machineMaintenance.windowWeekly') },
-      ...(hasOnceWindow ? [{ id: 'once' as const, label: t('bugReports.composer.frequencySeverity.frequency.once') }] : []),
+      { id: 'once', label: t('bugReports.composer.frequencySeverity.frequency.once') },
     ],
-    [hasOnceWindow],
+    [],
   );
 
   const grantOptions = React.useMemo(
@@ -481,7 +547,8 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
   }
 
   const disabled = !props.canManage || effectiveState.loading || effectiveState.saving;
-  const windowKind = readWindowKind(effectiveState.policy.window);
+  const savedWindow = effectiveState.policy.window;
+  const editedWindow = proposedOnce ?? savedWindow;
 
   return (
     <ItemGroup
@@ -494,32 +561,34 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
         testIDPrefix={`${testID}:window-kind-choice`}
         title={t('machineMaintenance.windowTitle')}
         options={windowOptions}
-        value={windowKind}
+        value={readWindowKind(editedWindow)}
         disabled={disabled}
         onChange={handleWindowKind}
       />
-      {effectiveState.policy.window ? (
+      {editedWindow ? (
         <ExpandableItem
           expanded={editing && !effectiveState.loading && props.canManage}
-          onExpandedChange={setEditing}
+          onExpandedChange={(expanded) => expanded ? setEditing(true) : closeEditor()}
           header={({ headerProps }) => (
             <Item
               {...headerProps}
               disabled={disabled}
               testID={`${testID}:window-schedule`}
               title={t('machineMaintenance.windowScheduleTitle')}
-              subtitle={describeWindowSchedule(effectiveState.policy!.window!, weekdays)}
+              // What is in force, also while another window is only proposed.
+              subtitle={savedWindow ? describeWindowSchedule(savedWindow, weekdays) : t('machineMaintenance.windowOff')}
             />
           )}
         >
           <MaintenanceWindowEditor
-            key={targetKey}
+            // Each opening starts from the window itself, also while the last editor is still closing.
+            key={`${targetKey}:${proposedOnce ? 'proposal' : editing ? 'saved' : 'closed'}`}
             testIDPrefix={`${testID}:window-editor`}
-            initial={effectiveState.policy.window}
-            onCancel={() => setEditing(false)}
+            initial={editedWindow}
+            onCancel={closeEditor}
             onSave={async (window) => {
               const saved = await persist({ window });
-              if (saved) setEditing(false);
+              if (saved) closeEditor();
               return saved;
             }}
           />
@@ -550,5 +619,6 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
 });
 
 const styles = StyleSheet.create((theme) => ({
+  date: { gap: theme.space.s4 },
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8, alignItems: 'center' },
 }));
