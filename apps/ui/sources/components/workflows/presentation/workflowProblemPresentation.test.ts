@@ -638,6 +638,14 @@ describe('workflowProblemPresentation', () => {
         expect(presentation.accessibilitySemantics).toBe('status');
     });
 
+    it.each([
+        ['workflow_seed_cut_invalid', 'workflows.problem.replayEarlierStepChanged'],
+        ['workflow_seed_input_changed', 'workflows.problem.replayValueChanged'],
+        ['workflow_seed_custody_unavailable', 'workflows.problem.replayStepNotContinuable'],
+    ])('says why a Run from a chosen step could not reuse the earlier ones (%s)', (errorCode, message) => {
+        expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode })).toMatchObject({ message });
+    });
+
     it('explains an Event declaration mismatch with its watcher recovery instead of a storage retry', () => {
         const failure = normalizeWorkflowActionThrownError(Object.assign(new Error('private diagnostics'), {
             code: 'event_contribution_not_current',

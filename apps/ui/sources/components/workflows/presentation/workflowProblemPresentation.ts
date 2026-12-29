@@ -716,6 +716,13 @@ export function describeWorkflowResultContractFailure(code: string | undefined):
     return code === 'invalid_result_contract' ? t('workflows.recovery.stepAnswerWrongFormat') : null;
 }
 
+/** Why a Run started from a chosen step can't reuse what came before it, and what helps. */
+const REPLAY_REFUSAL_COPY: Readonly<Partial<Record<string, TranslationKeyNoParams>>> = {
+    workflow_seed_cut_invalid: 'workflows.problem.replayEarlierStepChanged',
+    workflow_seed_input_changed: 'workflows.problem.replayValueChanged',
+    workflow_seed_custody_unavailable: 'workflows.problem.replayStepNotContinuable',
+};
+
 /** Worker replies can carry either a known Run cause or ordinary result text. */
 export function describeKnownWorkflowRunFailure(
     code: string, recordedMessage?: string, machineLabel?: string | null,
@@ -751,6 +758,8 @@ export function describeKnownWorkflowRunFailure(
     if (code === WORKFLOW_RUN_REQUESTER_MACHINE_ACCESS_REDUCED_V1) return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.requesterMachineAccessReduced',
     });
+    const replayRefusal = REPLAY_REFUSAL_COPY[code];
+    if (replayRefusal) return present(null, { ...GENERIC_RUN_FAILURE, messageKey: replayRefusal });
     if (code === 'credential_scope_denied') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.recovery.starterAccessEnded',
     });
