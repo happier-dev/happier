@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statfsSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { once } from 'node:events';
 import { dirname, join } from 'node:path';
@@ -668,13 +668,15 @@ test('a program keeps one line of its own in the note others share, for as long 
 
 test('ends a generator that runs while the disk falls below the floor', { skip }, t => {
   const { repo, write, start } = repository(t);
-  write('scripts/landed/generated.mjs', `import { execFile } from 'node:child_process';
-    export const writeGenerated = () => new Promise(done => execFile('sh', ['-c', 'fallocate -l 1G node_modules/big && sleep 50'], done));\n`);
+  write('scripts/landed/generated.mjs', `import { execFile } from 'node:child_process'; import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module';
+    export const writeGenerated = () => new Promise(done => {
+      fs.statfsSync = () => ({ bavail: 0, bsize: 1 }); syncBuiltinESMExports();
+      execFile('sleep', ['50'], done);
+    });\n`);
   start();
-  const { bavail, bsize } = statfsSync(repo);
   // A long state, as generated files make it: the step has to finish sending it before it stops.
   writeFileSync(join(repo, '../state.json'), JSON.stringify({ generated: { failures: {}, notes: ['x'.repeat(5e6)] } }));
-  const run = spawnSync(process.execPath, ['scripts/landed/check.mjs', '--step', 'generated'], { cwd: repo, encoding: 'utf8', maxBuffer: 2 ** 30, env: { ...process.env, LANDED_DISK: String((bavail * bsize) / 2 ** 30 - 0.5) } });
+  const run = spawnSync(process.execPath, ['scripts/landed/check.mjs', '--step', 'generated'], { cwd: repo, encoding: 'utf8', maxBuffer: 2 ** 30, env: { ...process.env, LANDED_DISK: '1' } });
   const { generated } = JSON.parse(run.stdout.trim().split('\n').at(-1)).state;
   assert.match(generated.stopped, /^stopped: disk/u);
   assert.equal(generated.sha, undefined, 'the next round makes them');
