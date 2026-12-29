@@ -45,7 +45,15 @@ vi.mock('expo-router', async () => {
     nativeRoute.resetParams = expo.resetParams;
     return expo.module;
 });
+// The test renderer has no measured viewport. Render the real diff rows with the recycler boundary.
+vi.mock('@legendapp/list/react-native', async importOriginal => {
+    const { createCapturingLegendListMock } = await import('@/dev/testkit/mocks/legendList');
+    return createCapturingLegendListMock({ original: await importOriginal<Record<string, unknown>>() }).module;
+});
 installAppPaneScopeHostCommonModuleMocks();
+const { Pressable } = await import('react-native');
+const { RetainedPanelSurface } = await import('@/components/ui/panels/RetainedPanelSurface');
+const { ScmStashDetailsCore } = await import('@/components/workspaces/scm/stash/ScmStashDetailsCore');
 const { renderScreen } = await import('@/dev/testkit/render/renderScreen');
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
 const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
@@ -74,18 +82,18 @@ function ProjectResourceProbe(_props: Readonly<{
     selectPage: () => void;
 }>) { return null; }
 
-function Body(props: Readonly<{ onDismiss?: () => void; workspaceRef?: WorkspaceRefV1 | null }> = {}) {
+function Body(props: Readonly<{ onDismiss?: () => void; workspaceRef?: WorkspaceRefV1 | null; nativeBack?: boolean }> = {}) {
     const pane = useAppPaneScope(useDestinationPaneScopeId(buildProjectPaneScopeId('project-a')));
     const actions = useProjectRouteActions({ workspaceRef: { id: 'project-a', serverId: 'home-a', machineId: 'machine-a',
         rootPath: '/repo', label: 'Project', createdAtMs: 1, lastOpenedAtMs: null },
         activeRootPath: '/repo/feature', activeWorktreeId: 'checkout-a', pane });
-    const resourcePending = Boolean(useProjectInitialResource(pane, props.workspaceRef === undefined ? acceptedRef : props.workspaceRef));
+    const { resourcePending, backToStash } = useProjectInitialResource(pane, props.workspaceRef === undefined ? acceptedRef : props.workspaceRef);
     useFullscreenDetailsRouteController({ resetKey: pane.scopeId, enabled: Boolean(props.onDismiss), isFocused: true,
         hydrated: true, detailsIsOpen: pane.scopeState?.details.isOpen ?? false,
         hasDetails: Boolean(pane.scopeState?.details.tabs.length), keepRouteWhenEmpty: resourcePending,
         onDismissRoute: props.onDismiss ?? (() => {}), onCloseDetails: pane.closeDetails });
     const params = useDestinationParams<{ initialFile?: string }>();
-    return React.createElement(ProjectResourceProbe, { scopeId: pane.scopeId, tabs: pane.scopeState?.details.tabs ?? [],
+    const probe = React.createElement(ProjectResourceProbe, { scopeId: pane.scopeId, tabs: pane.scopeState?.details.tabs ?? [],
         detailsIsOpen: pane.scopeState?.details.isOpen ?? false, hide: pane.closeDetails,
         activeFile: pane.scopeState?.details.activeTabKey ?? null,
         tabState: pane.scopeState?.details.tabState ?? {},
@@ -104,6 +112,7 @@ function Body(props: Readonly<{ onDismiss?: () => void; workspaceRef?: Workspace
         selectPreviewFile: () => pane.openDetailsTab(createWorkspaceFileDetailsTab('src/current.ts'), { intent: 'preview' }),
         closeCurrent: () => pane.closeDetailsTab('file:src/current.ts'),
         selectPage: () => actions.navigateToSegment({ segment: 'changes' }) });
+    return props.nativeBack ? <><ProjectPhoneHeader beforeBack={backToStash} onBack={pane.closeDetails} />{probe}</> : probe;
 }
 
 function ReopenHarness(props: Readonly<{ raw?: boolean }> = {}) {
@@ -136,13 +145,38 @@ function ReopenHarness(props: Readonly<{ raw?: boolean }> = {}) {
     </DestinationInstanceHost></AppPaneProvider>;
 }
 
-function ProjectPhoneHeader() {
+function ProjectPhoneHeader(props: Readonly<{ beforeBack?: () => boolean; onBack?: () => void }> = {}) {
     const { headerLeft } = useProjectRouteHeaderOptions({ workspaceRef: acceptedRef, testIdPrefix: 'project',
-        showWorktreesButton: false, onOpenTerminal: () => {} });
+        showWorktreesButton: false, onOpenTerminal: () => {}, ...props });
     return typeof headerLeft === 'function' ? headerLeft() : null;
 }
 
-function ProjectFileHistoryHarness({ pageId, pinned }: Readonly<{ pageId: 'overview' | 'code'; pinned: boolean }>) {
+const stashAdapter = {
+    list: async () => ({ success: true, stashes: [{ stashRef: 'stash@{0}', stashOid: 'a'.repeat(40), kind: 'branch' as const, branch: 'main' }] }),
+    show: async () => ({ success: true, diff: [
+        'diff --git a/old.txt b/alpha.txt', 'similarity index 100%',
+        'rename from old.txt', 'rename to alpha.txt', '',
+    ].join('\n') }),
+    pop: async () => ({ success: true }),
+    drop: async () => ({ success: true }),
+    apply: async () => ({ success: true }),
+};
+
+function ProjectStashEntry({ openFile }: Readonly<{ openFile: (path: string) => void }>) {
+    const pane = useAppPaneScope(useDestinationPaneScopeId(buildProjectPaneScopeId(acceptedRef.id)));
+    const details = pane.scopeState?.details;
+    return <>
+        <Pressable testID="project-open-stash" onPress={() => pane.openDetailsTab({
+            key: 'scmStash', kind: 'scmStash', title: 'Stash', resource: { kind: 'scmStash' },
+        }, { intent: 'pinned' })} />
+        {details?.isOpen && details.tabs.some(tab => tab.kind === 'scmStash') &&
+            <RetainedPanelSurface isActive={details.activeTabKey === 'scmStash'} mode="flow">
+                <ScmStashDetailsCore adapter={stashAdapter} scopeResetKey="project-a" onOpenFile={openFile} />
+            </RetainedPanelSurface>}
+    </>;
+}
+
+function ProjectFileHistoryHarness({ pageId, pinned, stash }: Readonly<{ stash?: boolean; pageId: 'overview' | 'code' | 'changes'; pinned: boolean }>) {
     const [state, setState] = React.useState(() => createWorkspaceState({ id: 'a', pinned: false, preview: false,
         target: { kind: 'project', params: { workspaceRefId: 'project-a', serverId: 'home-a', pageId } } }));
     const current = React.useRef(state);
@@ -158,22 +192,48 @@ function ProjectFileHistoryHarness({ pageId, pinned }: Readonly<{ pageId: 'overv
     const destinationNavigation = React.useMemo<DestinationNavigation>(() => ({
         push: href => { navigation.openHref(resolveHref(href), { tabId: 'a' }); },
         replace: href => { navigation.openHref(resolveHref(href), { tabId: 'a', replace: true }); },
-        setParams: params => { navigation.setParams('a', params); },
+        setParams: (params, history) => { navigation.setParams('a', params, history); },
         canGoBack: () => navigation.canGoBack,
         back: () => { navigation.step(-1); },
     }), [navigation]);
-    const file = buildProjectRouteHref({ workspaceRefId: acceptedRef.id, serverId: acceptedRef.serverId, segment: 'code',
+    const fileHref = (path: string) => buildProjectRouteHref({ workspaceRefId: acceptedRef.id, serverId: acceptedRef.serverId, segment: 'code',
         activeRootPath: acceptedRef.rootPath, defaultRootPath: acceptedRef.rootPath,
-        initialResource: { kind: 'file', path: 'alpha.txt', openAs: pinned ? 'pinned' : 'preview' } });
+        initialResource: { kind: 'file', path, openAs: pinned ? 'pinned' : 'preview' } });
     return <AppPaneProvider><DestinationInstanceHost tabId="a" phone
         ref={state.tabs.a.target} pathname={window.location.pathname} focused visible navigation={destinationNavigation}>
         <ProjectPhoneHeader />
         <Body />
-        {React.createElement('OpenProjectFile', { open: () => destinationNavigation.push(file) })}
+        {stash && <ProjectStashEntry openFile={path => destinationNavigation.push(fileHref(path))} />}
+        {React.createElement('OpenProjectFile', { open: () => destinationNavigation.push(fileHref('alpha.txt')) })}
     </DestinationInstanceHost></AppPaneProvider>;
 }
 
 describe('project initial resource admission', () => {
+    it('returns from a Project stash file to the stash and then Changes on phone', async () => {
+        installAppPaneScopeHostCommonModuleMocks({ getDimensions: () => ({ width: 390, height: 844 }) });
+        onTestFinished(() => installAppPaneScopeHostCommonModuleMocks());
+        const { installBrowserRuntimeForTests } = await import('@/dev/testkit/harness/browserRuntimeHarness');
+        const browser = await installBrowserRuntimeForTests({ url: 'https://happier.test/projects/project-a/changes?serverId=home-a' });
+        onTestFinished(() => browser.restore());
+        const screen = await renderScreen(<ProjectFileHistoryHarness pageId="changes" pinned={false} stash />);
+        const probe = () => screen.root.findByType(ProjectResourceProbe).props;
+        await screen.pressByTestIdAsync('project-open-stash');
+        await vi.waitFor(() => expect(probe()).toMatchObject({ activeFile: 'scmStash', detailsIsOpen: true }));
+        expect(new URL(window.location.href).searchParams.get('details')).toBe('scmStash');
+        await vi.waitFor(() => expect(screen.findHostByTestId('diff-files-open:alpha.txt::0')).not.toBeNull());
+        const stashPanel = screen.findHostByTestId('scm-stash-details-header');
+        expect(stashPanel).not.toBeNull();
+        await screen.pressByTestIdAsync('diff-files-open:alpha.txt::0');
+        expect(probe()).toMatchObject({ activeFile: 'file:alpha.txt', detailsIsOpen: true });
+        await screen.pressByTestIdAsync('project-back');
+        expect(probe()).toMatchObject({ activeFile: 'scmStash', detailsIsOpen: true });
+        expect(screen.findHostByTestId('scm-stash-details-header')).toBe(stashPanel);
+        expect(screen.findHostByTestId('diff-files-open:alpha.txt::0')).not.toBeNull();
+        await screen.pressByTestIdAsync('project-back');
+        expect(probe().detailsIsOpen).toBe(false);
+        expect(window.location.pathname).toBe('/projects/project-a/changes');
+    });
+
     it.each([
         { pageId: 'overview', pinned: false },
         { pageId: 'code', pinned: false },
@@ -279,6 +339,34 @@ describe('project initial resource admission', () => {
         nativeRoute.routes = [changes, code];
         nativeRoute.index = 1;
         await screen.update(view('code', ['changes', 'code']));
+        expect(probe().detailsIsOpen).toBe(false);
+    });
+
+    it('uses the native Project Back button to uncover its stash before closing Details', async () => {
+        installAppPaneScopeHostCommonModuleMocks({ getPlatformOS: () => 'android', getDimensions: () => ({ width: 393, height: 873 }) });
+        onTestFinished(() => {
+            nativeRoute.routes = [];
+            nativeRoute.index = 0;
+            nativeRoute.resetParams();
+            nativeRoute.setParams.mockClear();
+            installAppPaneScopeHostCommonModuleMocks();
+        });
+        const address = { workspaceRefId: 'project-a', serverId: 'home-a' };
+        const stash = { key: 'stash', name: 'changes', params: { ...address, details: 'scmStash' } };
+        const file = { key: 'file', name: 'code', params: {
+            ...address, initialFile: 'alpha.txt', __projectFileBackTo: stash.key,
+        } };
+        nativeRoute.routes = [stash, file];
+        nativeRoute.index = 1;
+        const screen = await renderScreen(<AppPaneProvider><Body nativeBack /></AppPaneProvider>);
+        const probe = () => screen.root.findByType(ProjectResourceProbe).props;
+        expect(probe()).toMatchObject({ activeFile: 'file:alpha.txt', detailsIsOpen: true });
+        await screen.pressByTestIdAsync('project-back');
+        expect(nativeRoute.routes[nativeRoute.index]).toBe(stash);
+        expect(probe()).toMatchObject({ activeFile: 'file:alpha.txt', detailsIsOpen: true });
+        await screen.update(<AppPaneProvider><Body nativeBack /></AppPaneProvider>);
+        expect(probe()).toMatchObject({ activeFile: 'scmStash', detailsIsOpen: true });
+        await screen.pressByTestIdAsync('project-back');
         expect(probe().detailsIsOpen).toBe(false);
     });
 

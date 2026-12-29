@@ -22,6 +22,7 @@ export function useProjectRouteHeaderOptions(params: Readonly<{
     showWorktreesButton: boolean;
     showWorkspaceExperienceButton?: boolean;
     workspaceExperienceToggleA11yLabel?: string;
+    beforeBack?: () => boolean;
     onBack?: () => void;
     onToggleWorkspaceExperience?: () => void;
     onToggleWorktrees?: () => void;
@@ -45,10 +46,11 @@ export function useProjectRouteHeaderOptions(params: Readonly<{
     const barHoldsTools = useDetailBottomBarPresented('project');
     const navigationRef = React.useRef(navigation);
     navigationRef.current = navigation;
-    const onBack = params.onBack;
+    const { beforeBack, onBack } = params;
     const phoneHead = phoneBar ? params.phoneHead : undefined;
 
     const handleBack = React.useCallback(() => {
+        if (beforeBack?.()) return;
         if (onBack) {
             onBack();
             return;
@@ -58,7 +60,7 @@ export function useProjectRouteHeaderOptions(params: Readonly<{
             navigation: navigationRef.current,
             fallbackHref: '/projects',
         });
-    }, [onBack, routerRef]);
+    }, [beforeBack, onBack, routerRef]);
 
     return React.useMemo(() => ({
         headerShown: true,

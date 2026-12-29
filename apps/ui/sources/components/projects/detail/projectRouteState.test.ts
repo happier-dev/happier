@@ -3,7 +3,7 @@ import { PluginUiNewSessionSeedV1Schema } from '@happier-dev/protocol/plugins/ui
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { resolveRepoWorktreeSelection } from '@/components/workspaces/scm/worktrees/resolveRepoWorktreeSelection';
 import { PROJECT_PAGES } from '@/components/workspaceCockpit/project/projectPages';
-import { buildProjectNewSessionOrigin, buildProjectNewSessionSeed, buildProjectRouteHref, readProjectAttachedDashboardSelection, readProjectCodeRouteLocation, readProjectFileRouteTarget, readProjectRouteCheckoutRootPath, readProjectRouteWorktreeSelection, readProjectTerminalRouteTarget, resolveProjectOpenHref, resolveProjectRouteHeaderTitle, resolveProjectAuthoringReturn, readProjectSessionAuthoringOrigin } from './projectRouteState';
+import { buildProjectNewSessionOrigin, buildProjectNewSessionSeed, buildProjectRouteHref, readProjectAttachedDashboardSelection, readProjectCodeRouteLocation, readProjectFileRouteTarget, readProjectRouteCheckoutRootPath, readProjectRouteWorktreeSelection, readProjectPaneRouteTarget, resolveProjectOpenHref, resolveProjectRouteHeaderTitle, resolveProjectAuthoringReturn, readProjectSessionAuthoringOrigin } from './projectRouteState';
 
 const workspaceRef: WorkspaceRefV1 = { id: 'wr_1', serverId: 'home-a', machineId: 'machine-a',
     rootPath: '/repo', label: 'Project Alpha', createdAtMs: 1, lastOpenedAtMs: null };
@@ -18,7 +18,7 @@ describe('project route state', () => {
         });
         const params = Object.fromEntries(new URL(href, 'https://happier.test').searchParams);
         expect(params).toMatchObject({ serverId: workspaceRef.serverId, worktreeId: 'feature-checkout' });
-        expect(readProjectTerminalRouteTarget(params)).toEqual(terminal);
+        expect(readProjectPaneRouteTarget(params)).toEqual(terminal);
     });
     it.each(PROJECT_PAGES)('creates and restores a New Session origin from the %s page', page => {
         const scope = { serverId: workspaceRef.serverId, accountId: 'account-a' };

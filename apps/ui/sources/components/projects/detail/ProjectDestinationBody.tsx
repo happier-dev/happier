@@ -51,7 +51,7 @@ export const ProjectDestinationBody = React.memo(() => {
     const scopeId = useDestinationPaneScopeId(buildProjectPaneScopeId(workspaceRefId, workspaceRef?.serverId ?? serverId));
     const pane = useAppPaneScope(scopeId, () => null);
     const paneContext = React.useContext(AppPaneContext);
-    const resourcePending = useProjectInitialResource(pane, workspaceRef);
+    const { resourcePending, backToStash } = useProjectInitialResource(pane, workspaceRef);
     const { activeRootPath: persistedActiveRootPath, worktreeId: persistedWorktreeId } = useProjectSelectionUiState(preferenceKeys);
     const fallbackRootPath = workspaceRef?.rootPath ?? readProjectRouteStringParam(params.activeRootPath) ?? '';
     const selectionInput = {
@@ -123,6 +123,7 @@ export const ProjectDestinationBody = React.memo(() => {
         activeRootPath,
         testIdPrefix: 'project-header',
         showWorktreesButton: true,
+        beforeBack: backToStash,
         ...(pageBack ? { onBack: pageBack } : {}),
         ...(pageHead ? { phoneHead } : {}),
         onToggleWorktrees: () => actions.replaceOverviewVisibility({ visible: !showWorktrees }),
