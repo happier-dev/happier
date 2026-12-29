@@ -17,6 +17,17 @@ vi.mock('react-native', async () => {
     return createReactNativeWebMock({ Image: createMeasuredImageMock({ width: 800, height: 600 }) });
 });
 
+// Select the actual native renderer and stand in only for the native WebView bridge.
+vi.mock('@/components/stream/renderers/AvccWebCodecsRenderer', () =>
+    import('@/components/stream/renderers/AvccWebCodecsRenderer.native'));
+vi.mock('react-native-webview', async () => {
+    const React = await import('react');
+    return { WebView: React.forwardRef((props: object, ref) => {
+        React.useImperativeHandle(ref, () => ({ postMessage() {} }), []);
+        return React.createElement('WebView', props);
+    }) };
+});
+
 // Install HTTP/Socket.IO before loading the actual mount, relay and admission graph.
 const network = await installSessionOpsNetworkBoundary();
 const { PluginLiveStreamViewer } = await import('./PluginLiveStreamViewer');
@@ -32,11 +43,12 @@ afterEach(async () => {
 });
 afterAll(async () => { await network.dispose(); });
 
-it('keeps an admitted plugin picture through socket reconnect and clears it when the physical mount retires', async () => {
+it.each(['socket reconnect', 'native decoder exit'] as const)('recovers an admitted plugin picture after %s', async (interruption) => {
+    const native = interruption === 'native decoder exit';
     network.resetRequests();
     const home = await network.addHome('https://plugin-live-viewer.test', 'plugin-viewer-account');
     const source = { sourceId: 'host-screen', sourceOccurrenceId: 'screen-1', streamFamily: 'screen',
-        supportedCodecs: ['image.mjpeg'], requiresApproval: false };
+        supportedCodecs: [native ? 'h264.avcc' : 'image.mjpeg'], requiresApproval: false };
     const active = new Map<string, string>();
     const starts: Array<{ streamId: string; viewerSocketId: string }> = [];
     let reconnectAllowed = true;
@@ -106,6 +118,10 @@ it('keeps an admitted plugin picture through socket reconnect and clears it when
     const account = await renderHook(() => useServerCredentialAccountScopeBinding(home.id));
     let controller: ReturnType<typeof createBoundPluginSurfaceController> | undefined;
     let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+    if (native) {
+        vi.stubGlobal('VideoDecoder', class {});
+        vi.stubGlobal('EncodedVideoChunk', class {});
+    }
     try {
         await vi.waitFor(async () => { await flushHookEffects(); expect(account.getCurrent().binding?.isCurrent()).toBe(true); });
         const pluginId = 'acme.viewer';
@@ -135,10 +151,12 @@ it('keeps an admitted plugin picture through socket reconnect and clears it when
                 http: network.httpRequests.map(request => new URL(request.url).pathname) })).toHaveLength(1);
         });
         const deliverFrame = async (admission: (typeof starts)[number], timestampMs: number, expectDisplayed = true) => {
+            const avcc = [0, 0, 0, 5, 1, 1, 0x64, 0, 0x28, 0, 0, 0, 2, 2, 0x65];
             const frame = await sealMachineLiveStreamEnvelopeV1({ v: 1, sourceMachineId: 'machine-1', targetMachineId: 'machine-1',
                 viewerSocketId: admission.viewerSocketId, message: { kind: 'frame', frame: { v: 1, streamId: admission.streamId,
                     sequence: 1, timestampMs, payloadKind: 'image_keyframe', payloadEncoding: 'binary_base64',
-                    payloadBase64: 'AQID', payloadSizeBytes: 3 } } }, { mode: 'plain' });
+                    ...(native ? { codecId: 'h264.avcc' as const, payloadBase64: btoa(String.fromCharCode(...avcc)), payloadSizeBytes: avcc.length }
+                        : { payloadBase64: 'AQID', payloadSizeBytes: 3 }) } } }, { mode: 'plain' });
             if (!frame.ok) throw new Error(frame.code);
             await act(async () => {
                 for (const socket of network.socketBoundaries) socket.trigger(MACHINE_LIVE_STREAM_SOCKET_EVENT, frame.value);
@@ -146,6 +164,23 @@ it('keeps an admitted plugin picture through socket reconnect and clears it when
             await flushHookEffects();
             if (expectDisplayed) await vi.waitFor(async () => { await flushHookEffects(); expect(player().lastFrameAtMs).toBe(timestampMs); });
         };
+        if (native) {
+            const view = () => screen!.root.findByType('WebView');
+            const decoded = () => act(async () => view().props.onMessage({ nativeEvent: { data: JSON.stringify({ v: 1, type: 'decoded', payload: {} }) } }));
+            await deliverFrame(starts[0]!, 1000, false);
+            await vi.waitFor(() => expect(view()).toBeDefined());
+            await act(async () => view().props.onContentProcessDidTerminate());
+            await vi.waitFor(async () => { await flushHookEffects(); expect(starts).toHaveLength(2); });
+            expect(active.size).toBe(1);
+            await deliverFrame(starts[1]!, 2000, false);
+            expect(player().phase).not.toBe('playing');
+            await decoded();
+            expect(player()).toMatchObject({ phase: 'playing', lastFrameAtMs: 2000 });
+            await act(async () => view().props.onError());
+            expect(player()).toMatchObject({ phase: 'error', diagnostic: { reasonCode: 'webcodecs_webview_load_failed' } });
+            expect(starts).toHaveLength(2);
+            return;
+        }
         await deliverFrame(starts[0]!, 1000);
         expect(player().phase).toBe('playing');
         const heldPicture = picture();
@@ -178,5 +213,6 @@ it('keeps an admitted plugin picture through socket reconnect and clears it when
         await screen?.unmount();
         controller?.dispose();
         await account.unmount();
+        if (native) vi.unstubAllGlobals();
     }
 });
