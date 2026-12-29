@@ -353,6 +353,55 @@ describe('useSessionCallerHostedHtmlRuntime', () => {
         detach();
     });
 
+    it('returns typed read and watch refusals to the same guest after its Resource is removed', async () => {
+        const resource = { pluginId: 'acme.preview', localId: 'status' };
+        const digest = `sha256:${'a'.repeat(64)}`;
+        const projection = {
+            ...EMPTY_PLUGIN_UI_PROJECTION, generation: 1,
+            installedPackagesById: { 'acme.preview': {
+                id: 'acme.preview', displayName: 'Preview', enabled: true, occurrenceId: 'occurrence-1',
+                source: { kind: 'localPath' as const, locator: 'acme.preview' },
+            } },
+            resourcesById: { 'acme.preview/status': {
+                id: 'status', pluginId: 'acme.preview', resourceKind: 'config' as const, path: 'status.json',
+                digest, contentType: 'application/json', scope: 'session' as const,
+            } },
+        };
+        const transport = await import('@/sync/ops/machineContributionRegistryProjection');
+        const read = vi.spyOn(transport, 'machinePluginUiResourceRead').mockResolvedValue({
+            supported: true, result: { ok: true, resource, kind: 'config', contentType: 'application/json', digest, bytesBase64: 'e30=' },
+        });
+        const capabilities = { hostMethods: ['readResource', 'watchResource'], resources: [resource] };
+        const surface = (pluginUiProjection: SessionPluginRuntimeState['pluginUiProjection']) =>
+            <CallerSurface runtime={{ ...pluginRuntime, pluginUiProjection }} value="resource" requestedCapabilities={capabilities} />;
+        const screen = await renderScreen(surface(projection));
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('physical-caller-frame')).not.toBeNull());
+            const guest = readFrame(frames.at(-1)!);
+            const document = screen.findByTestId('physical-caller-frame')!.props.document;
+            let sequence = 1;
+            const send = (payload: Record<string, PluginUiJsonValueV1>) => guest.send({ version: 1, identity: guest.identity,
+                sequence: ++sequence, kind: 'hostApi', payload: { wireVersion: 1, identity: guest.identity, ...payload } });
+            await act(async () => {
+                await guest.send({ version: 1, identity: guest.identity, sequence, kind: 'ready', payload: { ready: true } });
+                await send({ kind: 'negotiate', apiRange: '^1.0.0' });
+                expect(await send({ kind: 'request', requestId: 'before', method: 'readResource', payload: { resource } }))
+                    .toMatchObject({ kind: 'result', payload: { kind: 'result', result: { bytesBase64: 'e30=' } } });
+            });
+            await screen.update(surface({ ...projection, generation: 2, resourcesById: {} }));
+            expect(screen.findByTestId('physical-caller-frame')!.props.document).toBe(document);
+            expect(readFrame(frames.at(-1)!).identity).toEqual(guest.identity);
+            const refusal = { kind: 'result', payload: { kind: 'error', error: { code: 'unavailable', diagnostics: [{ code: 'plugin_resource_not_found', severity: 'error' }] } } };
+            expect.soft(await send({ kind: 'request', requestId: 'after', method: 'readResource', payload: { resource } })).toMatchObject(refusal);
+            expect.soft(await send({ kind: 'subscribe', requestId: 'after-watch', method: 'watchResource',
+                subscriptionId: 'status-watch', payload: { resource } })).toMatchObject(refusal);
+            expect(read).toHaveBeenCalledTimes(1);
+        } finally {
+            read.mockRestore();
+            await screen.unmount();
+        }
+    });
+
     it('pauses host calls while keeping the same frame and resumes without replaying them', async () => {
         const screen = await renderScreen(<CallerSurface runtime={pluginRuntime} value="frame"
             requestedCapabilities={{ hostMethods: ['context', 'watchContext', 'notify'] }} />);
