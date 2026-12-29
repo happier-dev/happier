@@ -1391,7 +1391,8 @@ it.each(['Design', 'Workflow', 'refused', 'viewer', 'plain'] as const)(
         await click('side-chat-switcher-new');
       } else await h.open();
 
-      const carriesRecord = scenario === 'Design' || scenario === 'Workflow';
+      // A chat claimed by another window, or by this one before a reload, still opens: the record goes along.
+      const carriesRecord = scenario === 'Design' || scenario === 'Workflow' || scenario === 'refused';
       await vi.waitFor(() => expect(h.editor()).toBeTruthy());
       const draftId = h.draftId();
       const originalDraft = h.draft(draftId);
@@ -1406,8 +1407,8 @@ it.each(['Design', 'Workflow', 'refused', 'viewer', 'plain'] as const)(
       expect(saved.composerAttachments[0]).toEqual(previousAttachment);
 
       if (carriesRecord) {
-        const id = scenario === 'Design' ? lifecycleRecord.id : initialWorkflow.id;
-        const label = scenario === 'Design' ? 'Release' : 'Release checklist';
+        const id = scenario === 'Workflow' ? initialWorkflow.id : lifecycleRecord.id;
+        const label = scenario === 'Workflow' ? 'Release checklist' : 'Release';
         const structuredInput = buildComposerSnapshotStructuredInputMetaOverrides({
           text: saved.text, references: [], attachments: saved.composerAttachments,
         });

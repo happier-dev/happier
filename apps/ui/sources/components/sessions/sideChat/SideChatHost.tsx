@@ -983,7 +983,7 @@ function OpenSideChatSwitcher(props: Readonly<{
     const openFromUi = React.useCallback(async (target: SideChatTarget, record?: CurrentUiContextRecordRef) => {
         const execute = await loadFrontDoorActionExecute();
         const result = await openSideChatFromUi(execute, target, { expectedAccountId: scope.accountId }, record);
-        if (result.status === 'applied' && recordDraft && !record) {
+        if (isSideChatOpenPresented(result) && recordDraft && !record) {
             const [{ readNewSessionDraftProjectionFromRepository }, {
                 isCurrentUiContextAttachment, resolveCurrentUiContextAttachmentSeed,
             }] = await Promise.all([
