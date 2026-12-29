@@ -50,6 +50,14 @@ Update everything on the same day, the Home first, then the app and every comput
 Don't work with 0.2 and 0.3 mixed: a computer on 0.3 can't be added to a 0.2 Home,
 and a message to a background Run can stay waiting.
 
+A computer still on 0.2 can go offline as soon as the Home runs 0.3. Update it with
+`happier self update`, or with npm if you installed it that way. It comes back as the
+same computer, with its sessions. If its background service still runs the old
+version afterwards, run `happier service restart`.
+
+If your Account isn't encrypted, the app asks once whether that is right. If you
+never turned encryption on, just continue.
+
 A Home with a public `http://` address needs HTTPS before you upgrade:
 [configure your reverse proxy](/self-hosting/quickstart#3-configure-your-reverse-proxy)
 or use [Tailscale](#optional-expose-a-relay-securely-with-tailscale), then select the
