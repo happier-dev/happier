@@ -228,6 +228,17 @@ it.skipIf(process.platform === 'win32').each([
       expect(notices).toEqual([refusal.message, refusal.message]);
       await second.quit();
       expect(prompts).toEqual(['First terminal turn', 'Terminal after bridge loss', 'App turn', 'Resumed terminal turn']);
+
+      // A prepared terminal that never starts has no writer to retire.
+      expect(await runtime.prepareTerminalPresentation!({ modelSelection: null }))
+        .toMatchObject({ kind: 'provider_attach' });
+      expect(await runtime.send({
+        inputIds: ['app-recovery-input'],
+        input: { text: 'App turn after failed terminal launch' },
+        delivery: { kind: 'newTurn', turnId: 'app-recovery-turn' },
+      })).toMatchObject({ status: 'admitted' });
+      await vi.waitFor(async () => expect((await readMessages()).slice(-2))
+        .toEqual(['App turn after failed terminal launch', 'Answer 5']), { timeout: 8_000 });
     } finally {
       for (const child of children) child.stdin.end();
       await runtime?.dispose('runtime_recovery');

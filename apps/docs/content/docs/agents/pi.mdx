@@ -49,7 +49,8 @@ message in the App, keep the original terminal open. Run
 `happier attach <session-id>` from another terminal on the same machine, then
 continue in the original window. Quitting Pi in the foreground ends the
 Session. If the App says Pi is still open in the terminal, close Pi there
-before sending your waiting message.
+before sending your waiting message. If the terminal closes before Pi connects
+to Happier, you can continue the conversation by sending a message in the App.
 
 Pi uses your configured agent directory in both views. Happier uses its own
 view with a connected sign-in or when you start without a terminal.

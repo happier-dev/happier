@@ -88,13 +88,12 @@ export async function createPiTerminalBridge(params: Readonly<{
       return true;
     },
     assertWriterRetired(notice?: string) {
+      if (writer === null) return;
       // A reused PID can keep this conversation waiting until it is reopened.
-      if (writer !== null) {
-        try {
-          process.kill(writer.pid, 0);
-        } catch (error) {
-          if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ESRCH') return;
-        }
+      try {
+        process.kill(writer.pid, 0);
+      } catch (error) {
+        if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ESRCH') return;
       }
       throw new PiTerminalWriterOpenError(notice);
     },
