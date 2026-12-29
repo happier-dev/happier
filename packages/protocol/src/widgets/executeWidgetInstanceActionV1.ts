@@ -341,7 +341,7 @@ export async function executeWidgetInstanceActionV1(
         { serverId: catalog.boundSession.serverId, accountId: surface.accountId, owner: surface.owner, ...(surface.artifactId ? { artifactId: surface.artifactId } : {}) }, context);
       if (!boundScope.ok) return boundScope;
     }
-    const source = await deps.widgetCatalog.list(surface, context, context.signal, catalog.boundSession);
+    const source = await deps.widgetCatalog.list(surface, context, context.signal, catalog.boundSession, admission.read ?? undefined);
     const failed = ActionExecuteFailureSchema.safeParse(source);
     if (failed.success) return failed.data;
     if (!Array.isArray(source)) return failure('invalid_action_output');

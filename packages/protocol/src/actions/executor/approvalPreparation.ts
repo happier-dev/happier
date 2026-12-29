@@ -795,7 +795,7 @@ export async function prepareApprovalRequest(params: Readonly<{
         // A known widget's exact Action must not await unrelated library
         // inventory (which can be yielding to background bootstrap).
         const entries = !knownWidgetName && instance.success && params.deps.widgetCatalog
-          ? await params.deps.widgetCatalog.list(surface, params.context, params.context.signal) : null;
+          ? await params.deps.widgetCatalog.list(surface, params.context, params.context.signal, undefined, admitted.read ?? undefined) : null;
         const catalog = entries && !('ok' in entries) ? entries : null;
         const widgetName = knownWidgetName || (instance.success
           ? catalog?.find(entry => isSameWidgetDefinitionV1(entry.definition, instance.data.definition))?.title : undefined);

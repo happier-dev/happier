@@ -282,16 +282,25 @@ describe('CLI Board Actions through the Artifact owner', () => {
         expect(homeCreates).toBe(1);
         expect(await executor.execute('widgets.item.size.set', { ref: homeRef, size: 'full' }, context)).toMatchObject({ ok: true });
         expect(await executor.execute('widgets.item.frame.set', { ref: homeRef, frameStyle: 'plain' }, context)).toMatchObject({ ok: true });
+        const beforeHomeCatalog = get.mock.calls.length;
+        expect(await executor.execute('widgets.catalog.list', { surface: home }, context)).toMatchObject({
+            ok: true, result: { entries: expect.arrayContaining([
+                expect.objectContaining({ definition: homeInstance.definition, instanceCount: 1 }),
+            ]) },
+        });
+        expect(get.mock.calls.slice(beforeHomeCatalog).filter(([url]) => new URL(url).pathname === `/v1/artifacts/${homeArtifactId}`)).toHaveLength(1);
         const movedHome = await executor.execute('widgets.item.move', { ref: homeRef, to: { surface, index: 0 } }, context);
         expect(movedHome, JSON.stringify(movedHome))
             .toMatchObject({ ok: true, result: { status: 'moved' } });
         expect(await executor.execute('widgets.item.list', { surface }, context)).toMatchObject({ ok: true, result: { instances: [
             { instance: homeInstance, size: 'full', frameStyle: 'plain' }, { instance, size: 'full' },
         ] } });
+        const beforePlacedCatalog = get.mock.calls.length;
         expect(await executor.execute('widgets.catalog.list', { surface }, context)).toMatchObject({ ok: true, result: { entries: expect.arrayContaining([
             expect.objectContaining({ definition: homeInstance.definition, instanceCount: 2 }),
             expect.objectContaining({ definition: { kind: 'artifact', artifactId: '4fe1998b-c5c2-497e-8e3c-8610d7e9ef6c' }, instanceCount: 0 }),
         ]) } });
+        expect(get.mock.calls.slice(beforePlacedCatalog).filter(([url]) => new URL(url).pathname === `/v1/artifacts/${surface.owner.boardId}`)).toHaveLength(1);
         const areaInstance = { ...homeInstance, id: 'area-copy', bindings: { ...homeInstance.bindings,
             filter: { kind: 'context', slot: 'filter' },
         } } as const;

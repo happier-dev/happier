@@ -89,7 +89,7 @@ import type { MachinePresetHttpActionIdV1, MachinePresetActionInputV1 } from '..
 import type { AgentStartContextV1, AgentStartSessionCallerV1 } from '../../account/settings/admitAgentStartV1.js';
 import type { HomeHubLayoutActionId } from '../specs/homeHub.js';
 import type { HomeHubArtifactPortV1 } from '../../home/homeHubArtifactV1.js';
-import type { WidgetActionSurfacePortV1, WidgetActionInputResolverV1, WidgetCatalogSourceEntryV1, WidgetInstanceActionIdV1 } from '../../widgets/actionsV1.js';
+import type { WidgetActionSurfacePortV1, WidgetActionInputResolverV1, WidgetCatalogSourceEntryV1, WidgetInstanceActionIdV1, WidgetSurfaceReadV1 } from '../../widgets/actionsV1.js';
 import type { WidgetInstanceRefV1, WidgetSurfaceRefV1 } from '../../widgets/widgetInstanceV1.js';
 import type { WidgetDefinitionActionDepsV1 } from '../../widgets/definitionActionsV1.js';
 import type { WidgetLayoutFragmentActionDepsV1 } from '../../widgets/fragmentActionsV1.js';
@@ -2124,7 +2124,8 @@ export type ActionExecutorDeps = Readonly<{
   widgetCatalog?: Readonly<{
     /** Admitted page/area display metadata. Never participates in target selection or access. */
     describeSurface?(surface: WidgetSurfaceRefV1, context: ActionExecutorContext, signal?: AbortSignal): Promise<Readonly<{ pageName?: string; areaName?: string }> | null>;
-    list(surface: WidgetSurfaceRefV1, context: ActionExecutorContext, signal?: AbortSignal, boundSession?: Readonly<{ serverId: string; sessionId: string }>): Promise<readonly WidgetCatalogSourceEntryV1[] | ActionExecuteFailure>;
+    list(surface: WidgetSurfaceRefV1, context: ActionExecutorContext, signal?: AbortSignal, boundSession?: Readonly<{ serverId: string; sessionId: string }>,
+      admittedSurfaceRead?: WidgetSurfaceReadV1): Promise<readonly WidgetCatalogSourceEntryV1[] | ActionExecuteFailure>;
     /** The admitted catalogue calls this Account reader only for an offer that needs saved-Check presence. */
     readSavedCheckPresence?(context: ActionExecutorContext, signal?: AbortSignal): Promise<import('../../deployments/savedCheckPresenceV1.js').SavedCheckPresenceV1>;
     /** Exact declaration metadata, without saved placements or Account definition inventory reads. */
