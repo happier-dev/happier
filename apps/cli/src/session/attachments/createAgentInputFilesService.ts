@@ -32,7 +32,8 @@ export function createAgentInputFilesService(params: Readonly<{
             const workflowImage = input.kind === 'image' ? params.readVerifiedWorkflowImage?.(input) : null;
             if (workflowImage) return workflowImage;
             if (input.kind === 'image' && (params.acceptInlineVoiceImages
-                || input.provenance?.kind === SESSION_ATTACHMENT_UPLOAD_STRUCTURED_INPUT_PROVENANCE_KIND)
+                || (typeof input.provenance === 'object' && input.provenance && 'kind' in input.provenance
+                    && input.provenance.kind === SESSION_ATTACHMENT_UPLOAD_STRUCTURED_INPUT_PROVENANCE_KIND))
                 && input.mimeType && input.url?.startsWith(`data:${input.mimeType};base64,`)) {
                 const base64 = input.url.slice(input.url.indexOf(',') + 1);
                 const byteCount = Buffer.byteLength(base64, 'base64');
