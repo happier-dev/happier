@@ -813,7 +813,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     let reading = false;
     let invalidated = false;
     let summaryInvalidated = false;
-    let readAll = discussion.readAtChange !== discussionChanges;
+    let readOnOpen = discussion.readAtChange !== discussionChanges;
 
     const refresh = async (readSummary = false) => {
       if (!active()) return;
@@ -823,13 +823,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const checkSummary = summaryInvalidated;
       summaryInvalidated = false;
       const change = discussionChanges;
-      let afterSeq = readAll ? undefined : discussion.throughSeq;
-      if (afterSeq !== undefined) {
-        // A decision updates the proposal in place. The host watch does not identify changed rows.
-        for (const { row } of discussion.messages.values()) {
-          if (row.docEditProposalDispositionV1?.state === 'open') afterSeq = Math.min(afterSeq, row.seq - 1);
-        }
-      }
+      let readAll = readOnOpen;
       try {
         if (checkSummary) {
           const summary = DiscussionDetailsResultV1Schema.parse(await input.executeAction('discussion.get', { discussionId }, { signal }));
@@ -843,10 +837,18 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             finishThreadResolution(discussionId);
             return;
           }
+          // A generic observation with no identified summary transition can include edits to retained replies.
+          readAll ||= discussion.resolved === resolved && !capabilitiesChanged;
           if (discussion.resolved !== resolved || capabilitiesChanged) {
             discussion.resolved = resolved;
             projected = undefined;
             render();
+          }
+        }
+        let afterSeq = readAll ? undefined : discussion.throughSeq;
+        if (afterSeq !== undefined) {
+          for (const { row } of discussion.messages.values()) {
+            if (row.docEditProposalDispositionV1?.state === 'open') afterSeq = Math.min(afterSeq, row.seq - 1);
           }
         }
         const order = ++messageOrder;
@@ -856,7 +858,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         let changed = false;
         for (const message of result.messages) changed = storeMessage(discussion, message, order) || changed;
         discussion.throughSeq = Math.max(discussion.throughSeq ?? 0, result.throughSeq);
-        if (readAll) { readAll = false; discussion.readAtChange = change; }
+        if (readAll) { readOnOpen = false; discussion.readAtChange = change; }
         if (changed) { projectDiscussion(discussion); render(); }
       } catch (error) {
         const message = await refusalText(error, say('plugins.design.ui.thisDiscussionCouldNotBe', 'This discussion could not be opened.'));
