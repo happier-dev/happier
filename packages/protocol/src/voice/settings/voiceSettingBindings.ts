@@ -56,7 +56,8 @@ type ScalarPaths<T> = {
     [K in keyof T & string]: T[K] extends string | number | boolean | null | undefined ? K
         : T[K] extends Readonly<Record<string, unknown>> ? `${K}.${ScalarPaths<T[K]>}` : never;
 }[keyof T & string];
-type VoicePreferencePath = ScalarPaths<Omit<VoiceSettings, 'providers' | 'credentialBindings'>>;
+// Each device keeps its own sharing defaults; the Account fields only give it a first value.
+type VoicePreferencePath = Exclude<ScalarPaths<Omit<VoiceSettings, 'providers' | 'credentialBindings'>>, 'visual.summonShare' | 'visual.defaultAccess'>;
 export type LocalConversationPreferencePath = Exclude<ScalarPaths<VoiceLocalConversationSettings>,
     | 'agent.agentId' | 'agent.agentTargetKey'
     | 'agent.agentIdentity.pluginId' | 'agent.agentIdentity.localId' | `agent.connectedServices.${string}`>;

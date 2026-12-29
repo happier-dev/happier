@@ -142,6 +142,7 @@ export const VOICE_DEFAULT_ACCESS_CHOICES = ['see', 'use'] as const;
 export const VOICE_OBSERVATION_MODE_CHOICES = ['auto', 'turn_snapshot', 'live_watch'] as const;
 
 const VoiceVisualSettingsSchema = z.strictObject({
+  // Sharing defaults live on each device now. An Account's earlier choice stays readable as its first value.
   summonShare: z._default(z.enum(VOICE_SUMMON_SHARE_CHOICES), 'none'),
   defaultAccess: z._default(z.enum(VOICE_DEFAULT_ACCESS_CHOICES), 'see'),
   observationMode: z._default(z.enum(VOICE_OBSERVATION_MODE_CHOICES), 'auto'),

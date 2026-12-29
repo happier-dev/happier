@@ -1,6 +1,6 @@
 import type { Settings } from '@/sync/domains/settings/settings';
 import { SETTING_VALUE_UNAVAILABLE } from '@/components/settings/catalog/settingDeclarations';
-import { voiceSettingsOwner } from '@/sync/domains/settings/voiceSettings';
+import { resolveVoiceVisualPreferences, voiceSettingsOwner, VOICE_DEFAULT_ACCESS_CHOICES, VOICE_SUMMON_SHARE_CHOICES, VOICE_VISUAL_DEFAULTS } from '@/sync/domains/settings/voiceSettings';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
 import { captureConversationLanguagePreferenceOwner } from './language/conversationLanguage';
 import { createVoiceSettingBindingsV1 } from '@happier-dev/protocol/voice/settings/voiceSettingBindings';
@@ -45,4 +45,22 @@ export const { voiceConversationsModeBinding, voiceAgentEffortBinding, voiceServ
  resolveDictationNeuralExecution: requestedExecution => resolveLocalNeuralExecutionPolicy({ requestedExecution }).preferredExecution,
  captureLanguageOwner: (providerId, capturedRegistry) => captureConversationLanguagePreferenceOwner(providerId, capturedRegistry as VoiceProviderRegistry),
 });
+/** What sharing starts with belongs to this device; the Account's earlier choice is only read. */
+export function voiceShareDefaultBinding(field: 'summonShare' | 'defaultAccess') {
+    const read: Extract<SettingStorageBinding, { kind: 'localOwner' }>['read'] = async (local, context) =>
+        resolveVoiceVisualPreferences(local, (await context?.readSettings?.())?.voice.visual ?? VOICE_VISUAL_DEFAULTS)[field];
+    const choice = <T extends string>(choices: readonly T[], value: unknown) => choices.find(option => option === value);
+    return {
+        scope: 'local', kind: 'localOwner', access: 'read_write',
+        allowedValues: field === 'summonShare' ? VOICE_SUMMON_SHARE_CHOICES : VOICE_DEFAULT_ACCESS_CHOICES,
+        resetValue: VOICE_VISUAL_DEFAULTS[field],
+        read,
+        parse: value => {
+            const parsed = field === 'summonShare' ? choice(VOICE_SUMMON_SHARE_CHOICES, value) : choice(VOICE_DEFAULT_ACCESS_CHOICES, value);
+            return parsed === undefined ? { success: false } : { success: true, value: parsed };
+        },
+        commit: (_local, value, writeLocal) => writeLocal(field === 'summonShare'
+            ? { voiceSummonShare: choice(VOICE_SUMMON_SHARE_CHOICES, value) } : { voiceDefaultAccess: choice(VOICE_DEFAULT_ACCESS_CHOICES, value) }),
+    } satisfies SettingStorageBinding;
+}
 export type { LocalConversationPreferencePath } from '@happier-dev/protocol/voice/settings/voiceSettingBindings';

@@ -1,4 +1,5 @@
 import React from 'react';
+import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -13,12 +14,27 @@ import {
 import { t } from '@/text';
 import { isVoiceVisualFeatureAvailable } from '@/voice/visual/registerVoiceVisualFeature';
 
+import { storage } from '@/sync/domains/state/storage';
+
 import { VoiceVisualSettingsSection } from './VoiceVisualSettingsSection';
+
+const host = vi.hoisted(() => ({ kind: null as 'tauri' | 'electron' | null, platform: null as 'macos' | 'windows' | null }));
+vi.mock('@/utils/platform/desktopHost', async importOriginal => (await import('@/dev/testkit/mocks/desktopHost')).createDesktopHostModuleMock({
+  importOriginal,
+  overrides: {
+    isDesktopHost: () => host.kind !== null,
+    desktopHostKind: () => host.kind,
+    desktopHostPlatform: () => host.platform,
+  },
+}));
 
 let screen: RenderScreenResult | null = null;
 afterEach(async () => {
   await screen?.unmount();
   screen = null;
+  host.kind = null;
+  host.platform = null;
+  storage.getState().applyLocalSettings({ voicePointOnScreenEnabled: false });
 });
 
 function voiceWith(visual: Partial<VoiceSettings['visual']>): VoiceSettings {
@@ -75,6 +91,24 @@ describe('VoiceVisualSettingsSection', () => {
     const sharing = text.indexOf(t('settingsVoice.visual.sharingTitle'));
     expect(observation).toBeGreaterThanOrEqual(0);
     expect(sharing).toBeGreaterThan(observation);
+  });
+
+  it.for([
+    ['tauri', 'macos', true],
+    ['tauri', 'windows', false],
+    ['electron', 'macos', false],
+    [null, null, false],
+  ] as const)('offers Point with the cursor on %s/%s only where the App can do it: %s', async ([kind, platform, offered], { skip }) => {
+    if (!(await isVoiceVisualFeatureAvailable())) return skip();
+    host.kind = kind;
+    host.platform = platform;
+    const rendered = await renderSection(voiceWith({}));
+    const toggle = () => rendered.findByTestId('settings.voice.visual.pointOnScreen');
+    expect(toggle() !== null).toBe(offered);
+    if (!offered) return;
+    expect(toggle()!.props.value).toBe(false);
+    await act(async () => { storage.getState().applyLocalSettings({ voicePointOnScreenEnabled: true }); });
+    expect(toggle()!.props.value).toBe(true);
   });
 
   it.for([

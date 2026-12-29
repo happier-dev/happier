@@ -234,7 +234,7 @@ describe('BundledConversationSettingsSection', () => {
   }
   function config() { return account.settings.voice.providers[providerId]?.config; }
 
-  it('persists all three visual defaults from the mounted Conversations settings', async ({ skip }) => {
+  it('keeps sharing defaults on this device and visual observation on the Account from the mounted Conversations settings', async ({ skip }) => {
     const { VoiceConversationsSettingsScreen } = await import('@/voice/settings/screens/VoiceConversationsSettingsScreen');
     const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
     const { registerVoiceVisualFeature } = await import('@/voice/visual/registerVoiceVisualFeature');
@@ -244,28 +244,30 @@ describe('BundledConversationSettingsSection', () => {
     });
     lookup.abort();
     if (!optional.available) return skip();
-    account.replaceVoice(voiceSettingsParse({}));
+    account.replaceVoice(voiceSettingsParse({ visual: { summonShare: 'front_window' } }));
+    disposals.push(() => storage.getState().applyLocalSettings({ voiceSummonShare: null, voiceDefaultAccess: null }));
     const screen = await render(account.settings.voice,
       <InjectedAuthProvider credentials={account.credentials}><VoiceConversationsSettingsScreen /></InjectedAuthProvider>);
     await flushHookEffects();
     expect(screen.getTextContent()).toContain('When you summon Happier');
-    expect(screen.getTextContent()).toContain('Nothing shared');
+    expect(screen.getTextContent()).toContain('Window in front');
     expect(screen.getTextContent()).toContain('See only');
     expect(screen.getTextContent()).toContain('Automatic');
 
     await screen.pressByTestIdAsync('settings.voice.visual.summonShare');
     await flushHookEffects({ frames: 1 });
     await screen.pressByTestIdAsync('settings.voice.visual.summonShare:whole_display');
-    await waitForTestEvent(account.subscribe, () => expect(account.persistedSettings.voice.visual.summonShare).toBe('whole_display'));
+    await waitForTestEvent(storage.subscribe, () => expect(storage.getState().localSettings.voiceSummonShare).toBe('whole_display'));
+    expect(screen.getTextContent()).toContain('Whole display');
 
     await screen.pressByTestIdAsync('settings.voice.visual.defaultAccess:use');
-    await waitForTestEvent(account.subscribe, () => expect(account.persistedSettings.voice.visual.defaultAccess).toBe('use'));
+    await waitForTestEvent(storage.subscribe, () => expect(storage.getState().localSettings.voiceDefaultAccess).toBe('use'));
 
     await screen.pressByTestIdAsync('settings.voice.visual.observationMode');
     await flushHookEffects({ frames: 1 });
     await screen.pressByTestIdAsync('settings.voice.visual.observationMode:turn_snapshot');
     await waitForTestEvent(account.subscribe, () => expect(account.persistedSettings.voice.visual).toEqual({
-      summonShare: 'whole_display', defaultAccess: 'use', observationMode: 'turn_snapshot',
+      summonShare: 'front_window', defaultAccess: 'see', observationMode: 'turn_snapshot',
     }));
     await screen.unmount();
   });

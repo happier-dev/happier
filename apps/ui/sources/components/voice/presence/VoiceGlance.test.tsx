@@ -742,9 +742,11 @@ describe('Global Voice Computer summon', () => {
         const previous = storage.getState();
         const scope = { serverId: 'visual-home', accountId: 'visual-person' };
         try {
+            // This device's own choice decides over the one another device left on the Account.
             storage.setState(state => ({ profileScope: scope, settingsScope: scope,
+                localSettings: { ...state.localSettings, voiceSummonShare: summonShare },
                 settings: { ...state.settings, voice: { ...state.settings.voice,
-                    visual: { ...state.settings.voice.visual, summonShare },
+                    visual: { ...state.settings.voice.visual, summonShare: 'whole_display' },
                 } },
             }));
             setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'voice-1', status: 'connected', mode: 'idle', canStop: true },
@@ -766,7 +768,7 @@ describe('Global Voice Computer summon', () => {
             await screen?.unmount();
             screen = null;
             resetVoiceSessionStoreForTests();
-            storage.setState({ settings: previous.settings, profileScope: previous.profileScope, settingsScope: previous.settingsScope });
+            storage.setState({ settings: previous.settings, localSettings: previous.localSettings, profileScope: previous.profileScope, settingsScope: previous.settingsScope });
         }
     });
 

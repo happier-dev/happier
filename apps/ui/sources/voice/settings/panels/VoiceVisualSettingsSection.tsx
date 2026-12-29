@@ -1,18 +1,23 @@
 import * as React from 'react';
 import { VOICE_DEFAULT_ACCESS_CHOICES, VOICE_OBSERVATION_MODE_CHOICES, VOICE_SUMMON_SHARE_CHOICES } from '@happier-dev/protocol/voice/settings/voiceSettings';
 
-import { SettingAnchor } from '@/components/settings/shell/SettingRow';
+import { settingRendersOnHost } from '@/components/settings/catalog/settingDeclarations';
+import { useSettingActionWriter } from '@/components/settings/catalog/useSettingActionWriter';
+import { SettingAnchor, SettingRow } from '@/components/settings/shell/SettingRow';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { Switch } from '@/components/ui/forms/Switch';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
-import type { VoiceSettings } from '@/sync/domains/settings/voiceSettings';
+import { resolveVoiceVisualPreferences, type VoiceSettings } from '@/sync/domains/settings/voiceSettings';
+import { useLocalSettingMutable } from '@/sync/store/hooks';
+import { useLocalSetting } from '@/sync/store/settingsReadHooks';
 import { t } from '@/text';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { isVoiceVisualFeatureAvailable, readSettledVoiceVisualFeatureAvailability } from '@/voice/visual/registerVoiceVisualFeature';
 
 import { VOICE_CONVERSATIONS_SETTINGS } from '../voiceSettingsDeclarations';
 
-const { summonShare, defaultAccess, observationMode } = VOICE_CONVERSATIONS_SETTINGS.settings;
-type Visual = VoiceSettings['visual'];
+const { summonShare, defaultAccess, pointOnScreen, observationMode } = VOICE_CONVERSATIONS_SETTINGS.settings;
 
 // Every choice says what it means, so the trigger keeps one subtitle line whichever is chosen.
 const SUMMON_SHARE_NOTE_KEYS = {
@@ -35,6 +40,10 @@ export function VoiceVisualSettingsSection({ voice, setVoice, popoverBoundaryRef
 }>) {
     const [available, setAvailable] = React.useState(() => readSettledVoiceVisualFeatureAvailability() === true);
     const [open, setOpen] = React.useState<'summonShare' | 'observationMode' | null>(null);
+    const writeSetting = useSettingActionWriter();
+    const voiceSummonShare = useLocalSetting('voiceSummonShare');
+    const voiceDefaultAccess = useLocalSetting('voiceDefaultAccess');
+    const [pointOnScreenEnabled, setPointOnScreenEnabled] = useLocalSettingMutable('voicePointOnScreenEnabled');
     React.useEffect(() => {
         if (readSettledVoiceVisualFeatureAvailability() !== undefined) return;
         let mounted = true;
@@ -45,9 +54,7 @@ export function VoiceVisualSettingsSection({ voice, setVoice, popoverBoundaryRef
     }, []);
     if (!available) return null;
 
-    function update<K extends keyof Visual>(key: K, value: Visual[K]) {
-        setVoice({ ...voice, visual: { ...voice.visual, [key]: value } });
-    }
+    const visual = resolveVoiceVisualPreferences({ voiceSummonShare, voiceDefaultAccess }, voice.visual);
 
     return <>
         <ItemGroup title={t('settingsVoice.visual.observationTitle')} description={t('settingsVoice.visual.observationDescription')}>
@@ -58,7 +65,7 @@ export function VoiceVisualSettingsSection({ voice, setVoice, popoverBoundaryRef
                     onOpenChange={next => setOpen(next ? 'observationMode' : null)}
                     variant="selectable"
                     search={false}
-                    selectedId={voice.visual.observationMode}
+                    selectedId={visual.observationMode}
                     matchTriggerWidth
                     connectToTrigger
                     rowKind="item"
@@ -73,7 +80,7 @@ export function VoiceVisualSettingsSection({ voice, setVoice, popoverBoundaryRef
                     onSelect={id => {
                         setOpen(null);
                         const next = VOICE_OBSERVATION_MODE_CHOICES.find(option => option === id);
-                        if (next) update('observationMode', next);
+                        if (next) setVoice({ ...voice, visual: { ...voice.visual, observationMode: next } });
                     }}
                 />
             </SettingAnchor>
@@ -86,7 +93,7 @@ export function VoiceVisualSettingsSection({ voice, setVoice, popoverBoundaryRef
                     onOpenChange={next => setOpen(next ? 'summonShare' : null)}
                     variant="selectable"
                     search={false}
-                    selectedId={voice.visual.summonShare}
+                    selectedId={visual.summonShare}
                     matchTriggerWidth
                     connectToTrigger
                     rowKind="item"
@@ -101,7 +108,7 @@ export function VoiceVisualSettingsSection({ voice, setVoice, popoverBoundaryRef
                     onSelect={id => {
                         setOpen(null);
                         const next = VOICE_SUMMON_SHARE_CHOICES.find(option => option === id);
-                        if (next) update('summonShare', next);
+                        if (next) fireAndForget(writeSetting(summonShare, next), { tag: 'settings.voice.visual.summonShare' });
                     }}
                 />
             </SettingAnchor>
@@ -109,15 +116,25 @@ export function VoiceVisualSettingsSection({ voice, setVoice, popoverBoundaryRef
                 <SegmentedChoiceItem
                     title={t(defaultAccess.titleKey)}
                     testIDPrefix="settings.voice.visual.defaultAccess"
-                    value={voice.visual.defaultAccess}
+                    value={visual.defaultAccess}
                     options={VOICE_DEFAULT_ACCESS_CHOICES.map(id => ({
                         id,
                         label: t(`settingsVoice.visual.${id}`),
                         description: t(id === 'see' ? 'settingsVoice.visual.seeNote' : 'settingsVoice.visual.useNote'),
                     }))}
-                    onChange={next => update('defaultAccess', next)}
+                    onChange={next => fireAndForget(writeSetting(defaultAccess, next), { tag: 'settings.voice.visual.defaultAccess' })}
                 />
             </SettingAnchor>
+            {settingRendersOnHost(pointOnScreen) ? <SettingRow
+                setting={pointOnScreen}
+                subtitleLines={0}
+                rightElement={<Switch
+                    testID="settings.voice.visual.pointOnScreen"
+                    accessibilityLabel={t(pointOnScreen.titleKey)}
+                    value={pointOnScreenEnabled}
+                    onValueChange={setPointOnScreenEnabled}
+                />}
+            /> : null}
         </ItemGroup>
     </>;
 }

@@ -2947,6 +2947,35 @@ describe('declared settings owner', () => {
             .toMatchObject({ errorCode: 'invalid_setting_value' });
         expect(owner.local().voiceHoldToTalkEnabled).toBe(true);
     });
+    it('keeps what Voice shares by default on each device, starting from the choice the Account already had', async () => {
+        const { voice: _derivedVoice, ...accountDefaults } = settingsDefaults;
+        const account = settingsParse({ ...accountDefaults, voiceSettingsV1: { ...settingsDefaults.voice,
+            visual: { ...settingsDefaults.voice.visual, summonShare: 'active_browser_tab', defaultAccess: 'use' } } });
+        const laptop = createOwner(undefined, true, true, account);
+        const desk = createOwner(undefined, true, true, account);
+        const summon = 'voiceConversations.summonShare';
+        const access = 'voiceConversations.defaultAccess';
+        const read = (owner: typeof laptop, anchor: string) => owner.action({ actionId: 'settings.get', input: { anchor } });
+        for (const owner of [laptop, desk]) {
+            expect(await read(owner, summon)).toEqual({ anchor: summon, value: 'active_browser_tab' });
+            expect(await read(owner, access)).toEqual({ anchor: access, value: 'use' });
+        }
+
+        expect(await laptop.action({ actionId: 'settings.set', input: { anchor: summon, value: 'whole_display' } }))
+            .toEqual({ anchor: summon, value: 'whole_display' });
+        expect(await desk.action({ actionId: 'settings.set', input: { anchor: access, value: 'see' } }))
+            .toEqual({ anchor: access, value: 'see' });
+        expect([await read(laptop, summon), await read(laptop, access)]).toMatchObject([{ value: 'whole_display' }, { value: 'use' }]);
+        expect([await read(desk, summon), await read(desk, access)]).toMatchObject([{ value: 'active_browser_tab' }, { value: 'see' }]);
+        // Nothing went to the Account, so no other device moves.
+        expect(laptop.account()).toEqual(account);
+        expect(desk.account()).toEqual(account);
+
+        expect(await laptop.action({ actionId: 'settings.reset', input: { anchor: summon } })).toMatchObject({ value: 'none' });
+        expect(await read(laptop, summon)).toMatchObject({ value: 'none' });
+        expect(await laptop.action({ actionId: 'settings.set', input: { anchor: summon, value: 'everything' } }))
+            .toMatchObject({ errorCode: 'invalid_setting_value' });
+    });
     it.each([null, 'fixture.unknown/conversation'])('does not advertise or write a reply-language selector for unsupported service %s', async (providerId) => {
         const { voice: _derivedVoice, ...accountDefaults } = settingsDefaults;
         const initial = settingsParse({ ...accountDefaults, voiceSettingsV1: { ...settingsDefaults.voice, providerId, assistantLanguage: 'fr' } });

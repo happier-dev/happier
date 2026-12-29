@@ -1,6 +1,7 @@
 import { z } from 'zod/mini';
 import { PetDeviceOverrideV1Schema } from '@happier-dev/protocol/pets/selection';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { VOICE_DEFAULT_ACCESS_CHOICES, VOICE_SUMMON_SHARE_CHOICES } from '@happier-dev/protocol/voice/settings/voiceSettings';
 
 import {
     AttentionDeviceOverridesV1Schema,
@@ -185,6 +186,28 @@ export const ACTIVITY_SURFACE_LOCAL_SETTING_DEFINITIONS = {
         schema: z.catch(z.boolean(), false),
         default: false,
         description: 'Opt into one-turn hold-to-talk on this device',
+        storageScope: 'local',
+        analytics: { trackCurrentState: true, trackChanges: true, valueKind: 'boolean', privacy: 'safe', identityScope: 'device_user' },
+    },
+    // Null until this device chooses; the Account's earlier choice is its first value.
+    voiceSummonShare: {
+        schema: z.catch(z.nullable(z.enum(VOICE_SUMMON_SHARE_CHOICES)), null),
+        default: null,
+        description: 'What a Voice summon offers to share from this device',
+        storageScope: 'local',
+        analytics: { trackCurrentState: true, trackChanges: true, valueKind: 'enum', privacy: 'safe', identityScope: 'device_user' },
+    },
+    voiceDefaultAccess: {
+        schema: z.catch(z.nullable(z.enum(VOICE_DEFAULT_ACCESS_CHOICES)), null),
+        default: null,
+        description: 'Whether Voice sharing starts as see or use on this device',
+        storageScope: 'local',
+        analytics: { trackCurrentState: true, trackChanges: true, valueKind: 'enum', privacy: 'safe', identityScope: 'device_user' },
+    },
+    voicePointOnScreenEnabled: {
+        schema: z.catch(z.boolean(), false),
+        default: false,
+        description: 'Show Voice marks on the shared window itself on this Mac',
         storageScope: 'local',
         analytics: { trackCurrentState: true, trackChanges: true, valueKind: 'boolean', privacy: 'safe', identityScope: 'device_user' },
     },

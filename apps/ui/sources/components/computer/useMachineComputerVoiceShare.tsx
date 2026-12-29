@@ -13,6 +13,7 @@ import { Modal } from '@/modal';
 import { createComputerControlClient, subscribeToComputerSourceRetirement, type ComputerActionExecute, type ComputerMachinePersonScope } from '@/sync/domains/computer/computerControlClient';
 import { readProductionMachineRpcLocalMachineId } from '@/sync/domains/machines/peer/mediation/rpc/productionRoute';
 import { readServerAccountScopeOwnerLifetime, areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useLocalSetting } from '@/sync/store/settingsReadHooks';
 import { t } from '@/text';
 import { desktopHostKind, desktopHostPlatform } from '@/utils/platform/desktopHost';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -86,6 +87,8 @@ export function useMachineComputerVoiceShare(input: Readonly<{
     const watchStream = active && watchingRegion ? regionWatch?.readStream(active) : null;
     const nativeHere = !!active && desktopHostKind() === 'tauri' && desktopHostPlatform() === 'macos'
         && readProductionMachineRpcLocalMachineId(accountLifetime.scope.serverId) === scope.machineId;
+    // On this Mac the marks reach the window itself only after this device opted in.
+    const pointsOnScreen = useLocalSetting('voicePointOnScreenEnabled') && nativeHere;
     const nativePicture = React.useMemo(() => {
         let current: ComputerScreenPicture | null = null;
         const listeners = new Set<() => void>();
@@ -105,10 +108,10 @@ export function useMachineComputerVoiceShare(input: Readonly<{
     const nativeReady = React.useSyncExternalStore(nativePicture.subscribe, nativePicture.available, nativePicture.available);
     const guidedPictureId = guidance?.marks.length ? picture?.id : null;
     const [presentation, setPresentation] = React.useState<GuidancePresentation | null>(null);
-    const currentPresentation = nativeReady && nativeHere && presentation?.binding === active
+    const currentPresentation = nativeReady && pointsOnScreen && presentation?.binding === active
         && presentation?.pictureId === guidedPictureId ? presentation : null;
     React.useEffect(() => {
-        if (!feature || !active || !nativeHere || !nativeReady || !guidedPictureId) return;
+        if (!feature || !active || !pointsOnScreen || !nativeReady || !guidedPictureId) return;
         const lifetime = new AbortController();
         const publish = (state: GuidancePresentation['state']) => {
             if (!lifetime.signal.aborted && !active.signal.aborted) {
@@ -139,7 +142,7 @@ export function useMachineComputerVoiceShare(input: Readonly<{
             }
         })();
         return () => lifetime.abort();
-    }, [active, feature, guidedPictureId, nativeHere, nativePicture, nativeReady]);
+    }, [active, feature, guidedPictureId, pointsOnScreen, nativePicture, nativeReady]);
     const nativeState = currentPresentation?.state;
     const nativeHandle = nativeState && 'handle' in nativeState ? nativeState.handle : null;
     const nativeRefusal = nativeState && 'code' in nativeState ? nativeState.code : null;
@@ -276,7 +279,7 @@ export function useMachineComputerVoiceShare(input: Readonly<{
                     <RoundButton size="small" display="secondary" testID="computer-voice-guidance-draw"
                         title={t('files.annotate.tools.freehand')} onPress={() => void setGuidanceMode('draw')} />
                 </> : null}
-                {guidedPictureId && (!nativeHere || !nativeReady || nativeRefusal) ? <SurfaceStateCard
+                {guidedPictureId && (!nativeHere || (pointsOnScreen && (!nativeReady || nativeRefusal))) ? <SurfaceStateCard
                     kind="unavailable" size="line" testID="computer-voice-guidance-fallback"
                     title={t(nativeHere ? 'voicePresence.nativeGuidance.viewerFallback' : 'voicePresence.nativeGuidance.localMacOnly')}
                     diagnosticCode={nativeRefusal} /> : null}

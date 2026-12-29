@@ -8,7 +8,7 @@ import type { SettingsDeclarationOperationInputV1} from '@happier-dev/protocol/a
 import type { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 
 import type { TranslationKeyNoParams } from '@/text';
-import { desktopHostKind, isDesktopHost } from '@/utils/platform/desktopHost';
+import { desktopHostKind, desktopHostPlatform, isDesktopHost } from '@/utils/platform/desktopHost';
 
 import type { SETTINGS_ROUTES } from './routes';
 import type { SettingsPageId } from './types';
@@ -224,6 +224,7 @@ export const settingsHosts = {
     desktop: (host) => host.desktop,
     /** The Tauri shell in particular (asked of the desktop host only when a row needs it). */
     tauriDesktop: (host) => host.desktop && desktopHostKind() === 'tauri',
+    macTauriDesktop: (host) => host.desktop && desktopHostKind() === 'tauri' && desktopHostPlatform() === 'macos',
     iosOrDesktop: (host) => host.os === 'ios' || host.desktop,
 } satisfies Readonly<Record<string, SettingsHostPredicate>>;
 
