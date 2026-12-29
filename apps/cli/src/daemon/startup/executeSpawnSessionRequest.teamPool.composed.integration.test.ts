@@ -544,6 +544,7 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
           } });
           return { ok: true, result: AgentModelsProbeObservationSchema.parse({ agentId: sourceAgentId, source: 'dynamic',
             availableModels: [{ id: 'gpt-5.6-luna', name: 'gpt-5.6-luna', ...(uiAuthoring === true ? {
+              capabilities: { reasoningControls: 'supported' },
               modelOptions: [{ id: 'reasoning_effort', name: 'Thinking', type: 'select', currentValue: 'high',
                 options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }] }],
             } : {}) }], supportsFreeform: false }) };
