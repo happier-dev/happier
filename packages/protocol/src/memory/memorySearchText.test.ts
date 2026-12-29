@@ -10,6 +10,13 @@ describe('memory search snippets', () => {
     expect(createMemorySearchSnippet(text, '会議録', 24)).toContain('先の話題');
   });
 
+  it('gives the same excerpt from plain text as from text with other characters, across Windows line breaks', () => {
+    const plain = `${'first line\r\n'.repeat(40)}Deploy the shop${' later'.repeat(40)}`;
+    const snippet = createMemorySearchSnippet(plain, 'deploy THE shop', 30);
+    expect(snippet).toBe('…rst line\r\nDeploy the shop late…');
+    expect(createMemorySearchSnippet(`${plain} é`, 'deploy THE shop', 30)).toBe(snippet);
+  });
+
   it('falls back to code-point segmentation when Hermes omits Intl.Segmenter', () => {
     const original = Intl.Segmenter;
     Object.defineProperty(Intl, 'Segmenter', { configurable: true, value: undefined });
