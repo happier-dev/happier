@@ -29,7 +29,7 @@ import type { HomeOwnerClaimRequestV1 } from '@/app/home/governance/claimHomeOwn
 import { initializeSessionSystemRecordsProtocolV1Activation } from '@/app/session/systemRecords/sessionSystemRecordProtocolContract';
 import type { startSqliteWalCheckpointWorker } from '@/storage/sqliteWalCheckpoint';
 import { initializeServerLogging, log } from '@/utils/logging/log';
-import { awaitShutdown, onShutdown } from '@/utils/process/shutdown';
+import { awaitShutdown, onShutdown, shutdownSignal } from '@/utils/process/shutdown';
 import { setHappyHomeReleaseRing } from '@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel';
 import { readServerGuestCliChannel } from '@/app/runtime/serverRelease';
 import { isPersonalHomeRuntimePurpose } from '@/app/runtime/personalHomeRuntimePurpose';
