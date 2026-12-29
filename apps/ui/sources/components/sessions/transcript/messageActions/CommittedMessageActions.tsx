@@ -32,7 +32,7 @@ import { SessionMessageReactionsStrip } from '../reactions/SessionMessageReactio
 import { buildMessageRouteId, parseStableSessionMessageRouteId } from '@happier-dev/session-core/messages';
 import { TRANSCRIPT_MESSAGE_CURSOR_ACTION_COMMANDS, isTranscriptMessageCursorActionId, registerTranscriptMessageCursorActions, type TranscriptMessageCursorAction } from '../messageCursor/transcriptMessageCursorStore';
 
-type Props = Omit<CommittedMessageActionInput, 'openSavePrompt' | 'openSaveDecision' | 'openReaction'> & Readonly<{
+type Props = Omit<CommittedMessageActionInput, 'openSavePrompt' | 'openSaveDecision' | 'openReaction' | 'openReactors'> & Readonly<{
     showActions: boolean;
     showPinAction: boolean;
     timestampText: string | null;
@@ -85,6 +85,7 @@ export function CommittedMessageActions(props: Props) {
     const [saveOpen, setSaveOpen] = React.useState(false);
     const [quickReactOpen, setQuickReactOpen] = React.useState(false);
     const [reactPickerOpen, setReactPickerOpen] = React.useState(false);
+    const [reactorsAction, setReactorsAction] = React.useState<Readonly<{ open: () => void }> | null>(null);
     const [savedArtifactId, setSavedArtifactId] = React.useState<string | null>(null);
     const [decisionSeedSource, setDecisionSeedSource] = React.useState<SessionMessageRefV1 | null>(null);
     const [decisionSaved, setDecisionSaved] = React.useState(false);
@@ -92,6 +93,7 @@ export function CommittedMessageActions(props: Props) {
         isSelectionMode, observeReadAloudReadiness, setReadAloudReadiness } = useCommittedMessageActions({
         ...props, openSavePrompt: () => setSaveOpen(true), openSaveDecision: setDecisionSeedSource,
         openReaction: reactableMessageId === null ? undefined : () => setQuickReactOpen(open => !open),
+        openReactors: reactorsAction?.open,
     }, { rowVisible: props.showActions, menuVisible: menuOpen });
     React.useEffect(() => { setSaveOpen(false); setMenuOpen(false); setSavedArtifactId(null); setDecisionSeedSource(null); setDecisionSaved(false); }, [props.message.id]);
     React.useEffect(() => { setQuickReactOpen(false); setReactPickerOpen(false); }, [reactionViewer, reactableMessageId]);
@@ -245,6 +247,7 @@ export function CommittedMessageActions(props: Props) {
         reactPickerOpen={reactableMessageId !== null && reactPickerOpen}
         onOpenReactPicker={() => setReactPickerOpen(true)}
         onCloseReactPicker={() => setReactPickerOpen(false)}
+        onReactorsActionChange={setReactorsAction}
         reactionAnchorRef={Platform.OS === 'web' ? reactionAnchorRef : anchorRef}
     /> : null;
     const contents = <>

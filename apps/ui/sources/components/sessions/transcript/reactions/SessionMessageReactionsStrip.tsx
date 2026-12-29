@@ -50,6 +50,7 @@ export function SessionMessageReactionsStrip(props: Readonly<{
     onOpenReactPicker?: () => void;
     onCloseReactPicker?: () => void;
     reactionAnchorRef?: React.RefObject<View | null>;
+    onReactorsActionChange?: (action: Readonly<{ open: () => void }> | null) => void;
 }>): React.ReactElement | null {
     const { reactions, availability } = useSessionMessageReactions(props.viewerScope, props.sessionId, props.messageId);
     const {
@@ -64,6 +65,7 @@ export function SessionMessageReactionsStrip(props: Readonly<{
         onOpenReactPicker,
         onCloseReactPicker,
         reactionAnchorRef,
+        onReactorsActionChange,
     } = props;
     const [replacementToken, setReplacementToken] = React.useState<string | null>(null);
     const showQuickPopover = quickReactOpen && reactionAnchorRef !== undefined && onCloseQuickReact !== undefined;
@@ -91,10 +93,17 @@ export function SessionMessageReactionsStrip(props: Readonly<{
     const pickReaction = React.useCallback((reaction: MessageReactionV1) => {
         if (!readOnly) void toggle(reaction);
     }, [readOnly, toggle]);
-    // Who reacted opens on a long press or right click, as in a Discussion; its profile reads mount only while open.
+    // Pills and the message menu open the same list. Its profile reads mount only while open.
     const [reactorsTab, setReactorsTab] = React.useState<Readonly<{ key: string | null }> | null>(null);
     const reactorsAnchorRef = React.useRef<View | null>(null);
-    const openReactors = React.useCallback((key: string) => setReactorsTab({ key }), []);
+    const openReactors = React.useCallback((key: string | null) => setReactorsTab({ key }), []);
+    const reactorsLifetime = pills.length > 0 ? pickerLifetime : null;
+    const canOpenReactors = reactorsLifetime !== null;
+    React.useLayoutEffect(() => {
+        if (!canOpenReactors || !onReactorsActionChange) return;
+        onReactorsActionChange({ open: () => openReactors(null) });
+        return () => onReactorsActionChange(null);
+    }, [canOpenReactors, onReactorsActionChange, openReactors]);
     const closeReactors = React.useCallback(() => setReactorsTab(null), []);
     const openReplacementPicker = React.useCallback((token: string) => {
         setReactorsTab(null);
@@ -123,14 +132,14 @@ export function SessionMessageReactionsStrip(props: Readonly<{
                 </View>
             ) : null}
             {unavailable ? <StatusPill variant="neutral" labelVariant="phrase" label={t('session.access.unavailable')} /> : null}
-            {reactorsTab && pickerLifetime && pills.length > 0 ? (
+            {reactorsTab && reactorsLifetime ? (
                 <SessionMessageReactorList
                     testID={`session-message-reactors:${messageId}`}
                     anchorRef={reactorsAnchorRef}
                     pills={pills}
                     initialKey={reactorsTab.key}
                     viewerAccountId={viewerAccountId}
-                    binding={pickerLifetime}
+                    binding={reactorsLifetime}
                     resolveAssetUri={resolveAssetUri}
                     onToggle={readOnly ? undefined : pickReaction}
                     onReplace={readOnly || busy ? undefined : openReplacementPicker}

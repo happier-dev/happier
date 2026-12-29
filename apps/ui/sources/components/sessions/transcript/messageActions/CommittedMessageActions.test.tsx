@@ -17,6 +17,8 @@ vi.mock('react-native', async () => {
 });
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
+vi.mock('@/components/ui/popover/Popover', async (importOriginal) =>
+    (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 // Home fixtures can reach React Native too: configure its native boundary before importing them.
@@ -34,7 +36,7 @@ const featuresClient = await import('@/sync/api/capabilities/serverFeaturesClien
 const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
 const { CommittedMessageActions } = await import('./CommittedMessageActions');
 const { AppSessionTranscriptSourceProvider } = await import('../source/appSessionTranscriptSource');
-const { MessageQuickReactionPopover } = await import('../reactions/MessageReactionPopovers');
+const { MessageQuickReactionPopover, MessageReactionPickerPopover } = await import('../reactions/MessageReactionPopovers');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { createPluginMessageActionHost, PluginMessageActionHostProvider } = await import('./PluginMessageActions');
@@ -827,6 +829,54 @@ describe('Committed message reactions', () => {
         });
         expect(home.requests.filter((request) => request.path.includes('/reactions')).map((request) => [request.method, request.path]))
             .toEqual([['PUT', reactionsPath]]);
+    });
+
+    it('opens the reactors from the Session More menu and lets the viewer change their reaction', async () => {
+        platformState.os = 'web';
+        const homeUrl = 'https://committed-reactions.test';
+        serverId = await home.addHome({ serverUrl: homeUrl, name: 'Reaction test', accountId: 'account-a' });
+        credentials = await TokenStorage.getCredentialsForServerUrl(homeUrl);
+        getStorage().setState({ profileScope: { serverId, accountId: 'account-a' } });
+        const { readSessionMessageReactions, setSessionMessageReactions } = await import('@/sync/api/session/sessionMessageReactions');
+        const { deriveMessageReactionEqualityTokenV1 } = await import('@happier-dev/protocol/expressions/reactionEqualityV1');
+        const { createPlainSessionByIdResponseFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        home.answer(serverId, '/v2/sessions/s1', { body: createPlainSessionByIdResponseFixture(createSessionFixture({ id: 's1', encryptionMode: 'plain' })) });
+        const lifetime = await reactionLifetime();
+        const features = createRootLayoutFeaturesResponse({ features: { sessions: { reactions: { enabled: true } } } });
+        home.answer(serverId, '/v1/features', { body: features });
+        home.answer(serverId, '/v1/features/authenticated', { body: features });
+        await featuresClient.getServerFeaturesSnapshot({ serverId, force: true });
+        const fact = (actorId: string, value: typeof reaction | { kind: 'unicode'; emoji: '👎' }) => ({
+            actorId, reaction: value,
+            equalityToken: deriveMessageReactionEqualityTokenV1({ targetKind: 'session_message', targetId: 'srv-m1', actorId }, value, null),
+        });
+        const initial = fact('account-a', reaction);
+        const other = fact('account-b', reaction);
+        const replacement = fact('account-a', { kind: 'unicode', emoji: '👎' });
+        setSessionMessageReactions(lifetime, 's1', 'srv-m1', [initial, other]);
+        const path = '/v1/sessions/s1/messages/srv-m1/reactions';
+        home.answer(serverId, path, { body: { facts: [other, replacement].map(({ reaction, ...fact }) => ({
+            targetKind: 'session_message', targetId: 'srv-m1', ...fact, encryptedPayload: { t: 'plain', v: reaction },
+        })), wakeStatus: 'queued' } });
+
+        const screen = await renderScreen(element('user-text', {}, false, 'local-row-1', false, 'Useful prompt', false, false, undefined, undefined, 'srv-m1', true, 'srv-m1', true));
+        await screen.pressByTestIdAsync('plugin-message-actions-overflow');
+        await vi.waitFor(() => expect(overflowItems(screen)).toContainEqual(expect.objectContaining({
+            id: 'reactions', title: 'committedMessageActions.reactions',
+        })));
+        await act(async () => { overflow(screen)!.props.onSelect('reactions'); });
+        expect(screen.findHostByTestId('session-message-reactors:srv-m1:actor:account-a')).not.toBeNull();
+        expect(screen.findHostByTestId('session-message-reactors:srv-m1:actor:account-b')).not.toBeNull();
+        await screen.pressByTestIdAsync('session-message-reactors:srv-m1:replace:unicode:👍');
+        expect(screen.findHostByTestId('expression-picker-search')).not.toBeNull();
+        const picker = screen.findByType(MessageReactionPickerPopover);
+        expect(picker.props.testID).toBe('session-message-replace-picker:srv-m1');
+        // Deliver the picker selection. Its virtualized choices are exercised by the DOM picker suite.
+        await act(async () => { picker.props.onPick(replacement.reaction); });
+        await vi.waitFor(() => expect(readSessionMessageReactions(lifetime.scope, 's1', 'srv-m1')).toEqual([other, replacement]));
+        expect(home.requestsFor(path)).toEqual([expect.objectContaining({ method: 'PUT', input: expect.objectContaining({
+            replacesEqualityToken: initial.equalityToken,
+        }) })]);
     });
 
     it('offers no reaction strip for a row the server has not committed', async () => {

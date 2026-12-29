@@ -36,11 +36,12 @@ import { primeWebAudioPlayback } from '@/voice/output/webAudioContext';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useOptionalSessionTranscriptSource } from '../source/SessionTranscriptSourceContext';
+import { MESSAGE_REACTORS_ACTION } from '../reactions/messageReactorPresentation';
 
 const executeSpeechAction = createFrontDoorUiActionExecutor();
 export const ShowTurnStepsContext = React.createContext<(() => void) | null>(null);
 
-export type CommittedMessageActionId = 'copy' | 'fork' | 'rollback' | 'select' | 'pin' | 'savePrompt' | 'plugins' | 'makeRepeatable' | 'secondOpinion' | 'discuss' | 'saveDecision' | 'readAloud' | 'react' | 'showSteps';
+export type CommittedMessageActionId = 'copy' | 'fork' | 'rollback' | 'select' | 'pin' | 'savePrompt' | 'plugins' | 'makeRepeatable' | 'secondOpinion' | 'discuss' | 'saveDecision' | 'readAloud' | 'react' | typeof MESSAGE_REACTORS_ACTION.id | 'showSteps';
 /**
  * Where an action shows on a revealed row: the few a person reaches for on most answers stay visible
  * (owner 05: copy, select, undo, and Read aloud while it can speak; a pin while the message is pinned);
@@ -80,6 +81,7 @@ export type CommittedMessageActionInput = Readonly<{
     onToggleMessagePin?: (pin: PersistedSessionMessagePinV1) => void;
     openSavePrompt: () => void;
     openReaction?: () => void;
+    openReactors?: () => void;
     /** Opens the Save as decision sheet for this exact committed message (C6). */
     openSaveDecision?: (source: SessionMessageRefV1) => void;
     /** The L7 presentation owner opens a prepared draft; entry never grants or asks. */
@@ -240,6 +242,8 @@ export function useCommittedMessageActions(input: CommittedMessageActionInput, p
             accessibilityHint: t('workflows.authoring.repeatableDescription'), onPress: () => makeRepeatable?.openRepeatable() },
         { id: 'react', placement: 'row', available: input.openReaction !== undefined,
             icon: 'smiley', title: t('committedMessageActions.react'), onPress: () => input.openReaction?.() },
+        { id: MESSAGE_REACTORS_ACTION.id, placement: 'overflow', available: input.openReactors !== undefined,
+            icon: MESSAGE_REACTORS_ACTION.icon, title: t(MESSAGE_REACTORS_ACTION.titleKey), onPress: () => input.openReactors?.() },
         { id: 'plugins', placement: 'overflow', available: settings.transcriptMessagePluginActionsEnabled !== false,
             icon: 'dots-three', title: t('common.moreActions'), onPress: () => undefined,
             menuItems: pluginActions.menuActions.map((action) => ({ id: `plugin:${action.qualifiedActionId}`, title: action.title })) },

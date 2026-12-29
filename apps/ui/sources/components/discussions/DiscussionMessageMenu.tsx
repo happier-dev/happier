@@ -8,6 +8,7 @@ import {
 } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
+import { MESSAGE_REACTORS_ACTION } from '@/components/sessions/transcript/reactions/messageReactorPresentation';
 
 export type DiscussionMessageMenuItemId = 'reply' | 'react' | 'reactions' | 'send' | 'saveDecision' | 'select';
 
@@ -64,10 +65,10 @@ export function DiscussionMessageMenu(
       ...(props.reactions
         ? [
             {
-              id: 'reactions',
+              id: MESSAGE_REACTORS_ACTION.id,
               testID: `session-discussion-message-menu-${props.messageId}:reactions`,
-              title: t('committedMessageActions.reactions'),
-              icon: <Icon name="users" size={ICON_SIZE.xs} color={iconColor} />,
+              title: t(MESSAGE_REACTORS_ACTION.titleKey),
+              icon: <Icon name={MESSAGE_REACTORS_ACTION.icon} size={ICON_SIZE.xs} color={iconColor} />,
             },
           ]
         : []),
