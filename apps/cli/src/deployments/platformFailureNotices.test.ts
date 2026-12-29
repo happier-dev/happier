@@ -53,7 +53,7 @@ describe('generic receipt outcomes through the private C1 owner', () => {
 
     it('rejects a mismatched current link principal before any notice write', async () => {
         const f = createPlatformFailureNoticeFixture();
-        f.changeEnvironment(value => ({ ...value, targetLinks: value.targetLinks.map(row => ({ ...row, content: row.content && {
+        f.changeEnvironment(value => ({ ...value, targetLinks: value.targetLinks.map((row): typeof row => ({ ...row, content: row.content && {
             ...row.content, credentialPrincipal: { ...f.credentialPrincipal, accountId: 'other' } } })) }));
         await expect(f.consume()).rejects.toMatchObject({ code: 'target_mismatch' });
         expect(f.writes).not.toHaveBeenCalled();
@@ -61,7 +61,7 @@ describe('generic receipt outcomes through the private C1 owner', () => {
 
     it('accepts the same current credential principal in a null-prototype JSON carrier', async () => {
         const f = createPlatformFailureNoticeFixture();
-        f.changeEnvironment(value => ({ ...value, targetLinks: value.targetLinks.map(row => ({ ...row, content: row.content && {
+        f.changeEnvironment(value => ({ ...value, targetLinks: value.targetLinks.map((row): typeof row => ({ ...row, content: row.content && {
             ...row.content, credentialPrincipal: Object.setPrototypeOf({ ...f.credentialPrincipal }, null) } })) }));
         expect(await f.consume()).toMatchObject({ kind: 'consumed', changed: true });
         expect(f.rows.size).toBe(1);
@@ -79,7 +79,7 @@ describe('generic receipt outcomes through the private C1 owner', () => {
     it('uses the current non-production classification for a configured link', async () => {
         const f = createPlatformFailureNoticeFixture();
         f.changeEnvironment(value => ({ ...value, environment: { ...value.environment, protection: 'nonProduction' },
-            targetLinks: value.targetLinks.map(row => ({ ...row, targetLink: { ...row.targetLink, state: 'configured' } })) }));
+            targetLinks: value.targetLinks.map((row): typeof row => ({ ...row, targetLink: { ...row.targetLink, state: 'configured' } })) }));
         const event = f.observation('failed', 100);
         await f.consume(event);
         expect(decodePlainArtifactStoredContent(String([...f.rows.values()][0]!.header))).toMatchObject({ type: 'update', healthPhase: 'open' });
