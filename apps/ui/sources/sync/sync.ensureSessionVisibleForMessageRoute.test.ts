@@ -2071,7 +2071,16 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
         const expected = hasUpdate
             ? { status: 'ready', recap: { source: 'worker_update', body: 'The runbook is ready.', workerSessionId: 'worker' } }
             : { status: 'empty', recap: null };
-        await expect(recap()).resolves.toMatchObject({ ok: true, result: expected });
+        const result = await recap();
+        expect(result).toMatchObject({ ok: true, result: expected });
+        if (hasUpdate) {
+            const { projectVoiceToolResultsForDelivery } = await import('@/voice/context/buildVoiceToolResultsFollowUp');
+            const args = { actionId: 'session.activity.get', input: { sessionId, view: 'recap' } } as const;
+            const [delivered] = projectVoiceToolResultsForDelivery([{ t: 'action_execute', args, result }], {
+                shareFilePaths: false, shareSessionSummary: true, sharePermissionRequests: false,
+            });
+            expect(delivered.result).toMatchObject({ summary: expect.stringMatching(/recent.*older/i) });
+        }
         expect(bodyReads).toBe(1);
         expect(storage.getState().sessionMessages[sessionId]).toBeUndefined();
 
@@ -2083,6 +2092,36 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
         const readsAfterOpening = bodyReads;
         await expect(recap()).resolves.toMatchObject({ ok: true, result: expected });
         expect(bodyReads).toBe(readsAfterOpening);
+    });
+
+    it('tells Voice when an empty recap only covers recent transcript messages', async () => {
+        const home = await upsertServerProfile({ serverUrl: 'https://bounded-recap.example.test', name: 'Bounded recap' });
+        await setActiveServerId(home.id, { scope: 'device' });
+        await applySelectedHomeForSessionListTest();
+        const sessionId = 'bounded-recap';
+        const row = createPlainSessionByIdResponseFixture(createSessionFixture({
+            id: sessionId, seq: 101,
+        }, { memoryEnabled: false }));
+        requestMock.mockImplementation(async (path: string) => {
+            if (path.split('?')[0] === `/v2/sessions/${sessionId}`) return Response.json(row);
+            if (path.split('?')[0] !== `/v1/sessions/${sessionId}/messages`) return undefined;
+            return Response.json({
+                messages: Array.from({ length: 100 }, (_, i) => ({
+                    id: `message-${i + 2}`, seq: i + 2, localId: null, sidechainId: null, createdAt: i + 2, updatedAt: i + 2,
+                    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'A recent message' } } },
+                })),
+                hasMore: true, nextBeforeSeq: 2, nextAfterSeq: null,
+            });
+        });
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const { projectVoiceToolResultsForDelivery } = await import('@/voice/context/buildVoiceToolResultsFollowUp');
+        const args = { actionId: 'session.activity.get', input: { sessionId, view: 'recap' } } as const;
+        const result = await createDefaultActionExecutor().execute(args.actionId, args.input, { surface: 'ui', serverId: home.id });
+        expect(result).toMatchObject({ ok: true, result: { status: 'empty' } });
+        const [delivered] = projectVoiceToolResultsForDelivery([{ t: 'action_execute', args, result }], {
+            shareFilePaths: false, shareSessionSummary: true, sharePermissionRequests: false,
+        });
+        expect(delivered.result).toMatchObject({ summary: expect.stringMatching(/recent.*older/i) });
     });
 
     it('settles a cancelled cold recap while its transcript read waits', async () => {

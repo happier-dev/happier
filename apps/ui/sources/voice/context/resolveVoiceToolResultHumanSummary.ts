@@ -10,6 +10,7 @@ import {
     SESSION_TARGET_PRIMARY_SET_ACTION_ID_V1,
     SESSION_TARGET_TRACKED_SET_ACTION_ID_V1,
 } from '@happier-dev/protocol/actions/actionIds';
+import { SessionRecapActionResultV1Schema } from '@happier-dev/protocol/sessions/awareness/action';
 import { INBOX_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/appShellActionIdsV1';
 import { resolveOpenRequestOutcome, resolveSpokenActionOutcome, type SpokenActionOutcome } from './spokenActionOutcome';
 import { redactVoicePathLikeString } from '@/voice/shared/redactVoicePathLikeData';
@@ -223,6 +224,13 @@ export function resolveVoiceToolResultHumanSummary(params: VoiceToolResultSummar
     if (explicitSummary && !params.outcomeOnly) {
         if (!shareSessionSummary) return null;
         return maybeRedact(explicitSummary, shareFilePaths);
+    }
+
+    if (shareSessionSummary && result.view === 'recap') {
+        const recap = SessionRecapActionResultV1Schema.safeParse(result);
+        if (recap.success && (recap.data.status === 'empty' || recap.data.recap?.source === 'worker_update')) {
+            return 'This recap covers recent transcript messages only. Older messages are outside its scope.';
+        }
     }
 
     switch (actionId) {
