@@ -389,6 +389,12 @@ export function connectFreshVercelThroughDeploymentUi(params: Readonly<{
     providerFetch: typeof globalThis.fetch;
 }>): Promise<import('@happier-dev/protocol/connect/qualified-connected-account-persistence').QualifiedConnectedAccountRef>;
 
+export function withUiSessionSpawnNew<T>(
+    signIn: Pick<Parameters<typeof submitUiSessionSpawnNew>[0], 'serverUrl' | 'addressAnchorUrl' | 'accountSecret'>,
+    run: (submit: (params: Omit<Parameters<typeof submitUiSessionSpawnNew>[0], 'serverUrl' | 'addressAnchorUrl' | 'accountSecret'>)
+        => ReturnType<typeof submitUiSessionSpawnNew>) => Promise<T>,
+): Promise<T>;
+
 export function submitUiSessionSpawnNew(params: Readonly<{
     serverUrl: string;
     addressAnchorUrl?: string;
@@ -396,7 +402,7 @@ export function submitUiSessionSpawnNew(params: Readonly<{
     input: import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2').SessionSpawnNewInputV2;
     machineHomeDir: string;
     userAttemptId: string;
-}>): Promise<ActionExecuteResult>;
+}>): Promise<import('../../sync/ops/actions/sessionSpawnNewAction').SessionSpawnNewActionResult>;
 
 export function createAccountOutputFixture(params: Readonly<{
     serverId: string; homeId: string; baseUrl: string; ownerToken: string; ownerAccountId: string;

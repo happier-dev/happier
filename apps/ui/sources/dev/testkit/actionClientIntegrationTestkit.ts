@@ -1053,22 +1053,34 @@ export async function mountUiTriageDispatchComposer(input: Parameters<typeof imp
     return await (await import('./triageComposeJourneyTestkit')).mountUiTriageDispatchComposer(input);
 }
 
-export async function submitUiSessionSpawnNew(params: Readonly<{
-    serverUrl: string;
-    addressAnchorUrl?: string;
-    accountSecret: Uint8Array;
+type UiSessionSpawnNewSubmission = Readonly<{
     input: import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2').SessionSpawnNewInputV2;
     machineHomeDir: string;
     userAttemptId: string;
-}>) {
+}>;
+
+export async function submitUiSessionSpawnNew(params: UiPersonSignIn & UiSessionSpawnNewSubmission) {
+    return await withUiSessionSpawnNew(params, submit => submit(params));
+}
+
+export async function withUiSessionSpawnNew<T>(
+    signIn: UiPersonSignIn,
+    run: (submit: (params: UiSessionSpawnNewSubmission) => Promise<import('@/sync/ops/actions/sessionSpawnNewAction').SessionSpawnNewActionResult>) => Promise<T>,
+): Promise<T> {
     const [{ getActiveServerAccountScope }, {
         buildManualSessionCreationKey, completeManualSessionSpawnNewActionCustody, executeManualSessionSpawnNewAction,
-    }] = await Promise.all([
+        projectManualSessionSpawnOperationResult,
+    }, { awaitManualSessionSpawnOperation }] = await Promise.all([
         import('@/sync/domains/scope/activeServerAccountScope'),
         import('@/sync/ops/actions/sessionSpawnNewAction'),
+        import('@/sync/domains/session/spawn/manualSessionSpawnOperation'),
     ]);
-    const ui = await connectUiPersonActionClient(params);
+    const ui = await connectUiPersonActionClient(signIn);
     try {
+        return await run(submit);
+    } finally { await ui.close(); }
+
+    async function submit(params: UiSessionSpawnNewSubmission) {
         const scope = getActiveServerAccountScope();
         if (!scope) throw new Error('New Session Account scope unavailable');
         const result = await executeManualSessionSpawnNewAction({
@@ -1079,7 +1091,15 @@ export async function submitUiSessionSpawnNew(params: Readonly<{
             scope, machineHomeDir: params.machineHomeDir, userAttemptId: params.userAttemptId,
         });
         if (result.status !== 'executed') throw new Error(`New Session submission: ${result.reason}`);
-        await completeManualSessionSpawnNewActionCustody(result.custody);
-        return result.action;
-    } finally { await ui.close(); }
+        let action = result.action;
+        if (action.ok && action.result.type === 'pending' && action.result.outcome === 'accepted') {
+            const operation = await awaitManualSessionSpawnOperation(scope, params.userAttemptId,
+                new AbortController().signal, params.input.executionTarget.machineId);
+            if (operation) action = 'type' in operation
+                ? { ok: true, result: operation }
+                : projectManualSessionSpawnOperationResult(operation, { ...params.input.executionTarget, serverId: scope.serverId });
+        }
+        if (!action.ok || action.result.type !== 'pending') await completeManualSessionSpawnNewActionCustody(result.custody);
+        return action;
+    }
 }

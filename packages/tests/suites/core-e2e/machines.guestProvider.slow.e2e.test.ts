@@ -5,9 +5,10 @@ import { readdir, readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { expect, it, onTestFinished } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { installPersonFirstUseAnswerBoundary } from '@happier-tests/ui-action-client';
 import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { formatLegacyConfiguredAcpAgentId } from '@happier-dev/protocol/backends/targets/compat/customAcp';
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -15,6 +16,7 @@ import { ProviderConnectionIdSchema, normalizeCustomProviderTemplateV1 } from '@
 import { DaemonProviderConnectionsDescribeResponseV1Schema, DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { SessionAgentTransitionSelectionV1 } from '@happier-dev/protocol/sessions/agentTransition';
+import { deriveScopedStartSessionIdV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
@@ -63,7 +65,7 @@ async function filesContaining(directory: string, value: string) {
   return found.filter(path => path !== null);
 }
 
-async function exerciseGuestProvider(mode: 'plain' | 'encrypted', exerciseSwitch = false) {
+async function exerciseGuestProvider(mode: 'plain' | 'encrypted', journey: 'start-publication' | 'switch' | 'provider' = 'provider') {
   const plain = mode === 'plain';
   const testDir = createRunDirs({ runLabel: 'core' }).testDir(`guest-provider-${randomUUID()}`);
   const workspace = await createTempDirHandle({ prefix: 'guest-provider-' });
@@ -141,7 +143,7 @@ async function exerciseGuestProvider(mode: 'plain' | 'encrypted', exerciseSwitch
     expect(JSON.stringify(invocation).split(sha256(key))).toHaveLength(2);
     return { ...invocation, invocationId: invocation.invocationId };
   };
-  if (!plain) {
+  if (journey === 'start-publication') {
     const zai = ProviderConnectionIdSchema.parse('pc_guest_zai');
     const execute = guest.executeAsPerson;
     expect(await settle(execute('providers.connections.create_contribution', {
@@ -159,33 +161,90 @@ async function exerciseGuestProvider(mode: 'plain' | 'encrypted', exerciseSwitch
     expect(await settle(execute('projects.open', { ...machine.target,
       source: { kind: 'folder', path: machine.workspaceDir }, materialization: { kind: 'attach' } }), 'Open the folder as the guest\'s Project'))
       .toMatchObject({ kind: 'opened' });
-    const prompt = 'Start immediately with my GLM-4.7';
-    const { submitUiSessionSpawnNew } = await import('@happier-tests/ui-action-client');
-    const action = await submitUiSessionSpawnNew({
-      serverUrl: fixture.actionServerApiUrl, addressAnchorUrl: fixture.server.baseUrl,
-      accountSecret: guest.auth.accountSigningSeed, machineHomeDir: machine.homeDir,
-      userAttemptId: `new-session-attempt-${randomUUID()}`,
-      input: { executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
-        agentTarget: AGENT, permissionMode: 'read-only', approvalProfileId: null,
-        modelSelection: { v: 2, updatedAt: Date.now(), ref: glmRef },
-        connectedServices: { v: 2, bindingsByServiceId: {} }, terminal: { mode: 'plain' },
-        initialInput: { text: prompt } },
-    });
-    if (!action.ok) throw new Error(`Manual Z.AI start refused: ${action.errorCode}`);
-    const started = SessionSpawnNewActionResultV1Schema.parse(action.result);
-    if (started.type !== 'success') throw new Error(`Manual Z.AI start returned ${started.type}`);
-    const { sessionId } = started;
-    expect(started.initialInput?.status).toMatch(/^(accepted|alreadyAccepted)$/);
-    const invocation = await waitForFakeClaudeInvocation(vendor.logPath,
-      candidate => candidate.mode === 'sdk' && candidate.argv.includes(glm.ref.modelId));
-    if (!invocation.invocationId) throw new Error('Missing Claude invocation for GLM-4.7');
-    expect(JSON.stringify(invocation).split(sha256(key))).toHaveLength(2);
-    await waitForFakeClaudeUserText(vendor.logPath, text => text.includes(prompt), { invocationId: invocation.invocationId });
-    await fixture.assertSessionAgentOutput(guest, sessionId);
+    const { withUiSessionSpawnNew } = await import('@happier-tests/ui-action-client');
+    const seenInvocations = new Set<string>();
+    for (const scenario of ['publication Retry', 'control', 'automatic recovery', 'explicit Retry'] as const) {
+      const prompt = `Start immediately with my GLM-4.7: ${scenario}`;
+      const userAttemptId = `new-session-attempt-${randomUUID()}`;
+      const birthId = deriveScopedStartSessionIdV1({ homeId: fixture.serverId, accountId: accountIdOf(guest), machineId, requestId: userAttemptId });
+      let spawnPosts = 0;
+      let droppedReply = false;
+      let refusedLookup = false;
+      let accessKeyPosts = 0;
+      const signIn = { serverUrl: fixture.actionServerApiUrl, addressAnchorUrl: fixture.server.baseUrl,
+        accountSecret: guest.auth.accountSigningSeed };
+      const fetch = globalThis.fetch.bind(globalThis);
+      const fault = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        const url = input instanceof Request ? input.url : String(input);
+        const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+        if (scenario === 'explicit Retry' && droppedReply && !refusedLookup
+          && url.endsWith(`/v2/sessions/${encodeURIComponent(birthId)}`) && method === 'GET') {
+          refusedLookup = true;
+          throw new TypeError('fetch failed');
+        }
+        if (url.endsWith(`/v1/access-keys/${encodeURIComponent(birthId)}/${encodeURIComponent(machineId)}`) && method === 'POST') {
+          accessKeyPosts++;
+          if (scenario === 'publication Retry' && accessKeyPosts === 1) {
+            expect(droppedReply).toBe(true);
+            throw new TypeError('fetch failed');
+          }
+        }
+        const response = await fetch(input, init);
+        if (url.endsWith(`/v1/actions/${SESSION_SPAWN_NEW_ACTION_ID_V1}`) && method === 'POST') {
+          spawnPosts++;
+          if (scenario !== 'control' && !droppedReply && response.ok) {
+            await response.arrayBuffer();
+            droppedReply = true;
+            throw new TypeError('fetch failed');
+          }
+        }
+        return response;
+      });
+      const action = await (async () => {
+        try {
+          return await withUiSessionSpawnNew(signIn, async submit => {
+            const submission = {
+              machineHomeDir: machine.homeDir, userAttemptId,
+              input: { executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
+                agentTarget: AGENT, permissionMode: 'read-only', approvalProfileId: null,
+                modelSelection: { v: 2, updatedAt: Date.now(), ref: glmRef },
+                connectedServices: { v: 2, bindingsByServiceId: {} }, terminal: { mode: 'plain' },
+                initialInput: { text: prompt } },
+            } satisfies Parameters<typeof submit>[0];
+            const first = await submit(submission);
+            expect(droppedReply, scenario).toBe(scenario !== 'control');
+            if (scenario !== 'explicit Retry' && scenario !== 'publication Retry') return first;
+            if (scenario === 'explicit Retry') expect(refusedLookup).toBe(true);
+            if (scenario === 'publication Retry') expect(accessKeyPosts).toBe(1);
+            expect(first).toMatchObject({ ok: true, result: { type: 'pending', outcome: 'unknown' } });
+            expect((await fetchSessionV2(fixture.server.baseUrl, guest.auth.token, birthId)).id).toBe(birthId);
+            return await submit(submission);
+          });
+        } finally {
+          fault.mockRestore();
+        }
+      })();
+      if (!action.ok) throw new Error(`${scenario}: Manual Z.AI start refused: ${action.errorCode}`);
+      if (action.result.type !== 'success') throw new Error(`${scenario}: Manual Z.AI start returned ${JSON.stringify(action.result)}`);
+      expect(spawnPosts, scenario).toBe(1);
+      expect(accessKeyPosts, scenario).toBe(scenario === 'publication Retry' ? 2 : 1);
+      const { sessionId } = action.result;
+      expect(sessionId).toBe(birthId);
+      expect(action.result.initialInput.status).toMatch(/^(accepted|alreadyAccepted)$/);
+      const invocation = await waitForFakeClaudeInvocation(vendor.logPath,
+        candidate => candidate.mode === 'sdk' && candidate.argv.includes(glm.ref.modelId)
+          && typeof candidate.invocationId === 'string' && !seenInvocations.has(candidate.invocationId));
+      if (!invocation.invocationId) throw new Error('Missing Claude invocation for GLM-4.7');
+      seenInvocations.add(invocation.invocationId);
+      expect(JSON.stringify(invocation).split(sha256(key))).toHaveLength(2);
+      await waitForFakeClaudeUserText(vendor.logPath, text => text.includes(prompt), { invocationId: invocation.invocationId });
+      await fixture.assertSessionAgentOutput(guest, sessionId);
+      await settle(execute('session.stop', { sessionId }), 'Stop GLM-4.7');
+    }
     expect((await listConnections(owner)).some(connection => connection.connectionId === zai)).toBe(false);
     expect(await filesContaining(testDir, key)).toEqual([]);
     expect(fixture.requestProxy!.upgradedMessages().some(message => message.includes(key))).toBe(false);
-    await settle(execute('session.stop', { sessionId }), 'Stop GLM-4.7');
+    return;
   }
 
   const send = async (execute: Person['executeAsPerson'], sessionId: string, message: string) =>
@@ -228,7 +287,7 @@ async function exerciseGuestProvider(mode: 'plain' | 'encrypted', exerciseSwitch
       { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: 'Session stops at Home' });
   };
 
-  if (exerciseSwitch) {
+  if (journey === 'switch') {
     const own = await createOwnAcpAgent(join(testDir, 'switch-agents'));
     const guestDefinition = own.backend('guest', { t: 'literal', v: 'guest-switch-key' });
     const ownerDefinition = own.backend('owner', { t: 'literal', v: 'owner-switch-key' });
@@ -443,4 +502,6 @@ async function exerciseGuestProvider(mode: 'plain' | 'encrypted', exerciseSwitch
 
 it.each(['plain', 'encrypted'] as const)('uses a guest\'s own Provider on a computer shared with them (%s)', mode => exerciseGuestProvider(mode));
 
-it('switches Agents with a guest’s own Provider on a shared computer (plain)', () => exerciseGuestProvider('plain', true));
+it('recovers encrypted guest Start publication on a shared computer', () => exerciseGuestProvider('encrypted', 'start-publication'));
+
+it('switches Agents with a guest’s own Provider on a shared computer (plain)', () => exerciseGuestProvider('plain', 'switch'));

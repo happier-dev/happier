@@ -691,11 +691,11 @@ describe('executeSessionSpawnNewAction tracking', () => {
                 createdSessionId: 'session-created',
             },
         });
-        expect(frontDoorExecute).toHaveBeenCalledWith('session.spawn_new', projectSessionSpawnNewActionAuthoringInputV2(manualInput), {
+        expect(frontDoorExecute).toHaveBeenCalledWith('session.spawn_new', projectSessionSpawnNewActionAuthoringInputV2(manualInput), expect.objectContaining({
             surface: 'ui',
             actionRequestId: userAttemptId,
             expectedAccountId: 'account-1',
-        });
+        }));
 
         if (first.status !== 'executed') throw new Error('expected executed manual action');
         await expect(completeManualSessionSpawnNewActionCustody(first.custody)).resolves.toBe(true);

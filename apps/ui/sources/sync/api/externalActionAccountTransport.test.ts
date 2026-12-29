@@ -1651,7 +1651,7 @@ describe('captured Account Action response decoding', () => {
         } });
     }
 
-    it.each(['approval, Restricted access', 'approval, Full access', 'caller', 'caller with an opened Project', 'composer', 'composer, Full access', 'caller, Full access without a custodian signature', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'Team pick', 'refused Team pick', 'lost Team pick reply', 'Team model', 'Team model, unfinished Account upgrade', 'Team model whose key can\'t be opened', 'brokered Team model', 'own connected account', 'own connected account, Restricted access', 'changed Role, Restricted access', 'unchanged Role, Restricted access', 'own connected account that needs a new sign-in', 'refused sign-in for the Machine', 'moved Session', 'another Session than the moved one', 'foreground Cloud Computer Setup', 'foreground Cloud Computer Setup with a changed secret'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
+    it.each(['approval, Restricted access', 'approval, Full access', 'caller', 'caller with an opened Project', 'composer', 'composer, Full access', 'caller, Full access without a custodian signature', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'Team pick', 'refused Team pick', 'lost Team pick reply', 'Team model', 'Team model, unfinished Account upgrade', 'Team model whose key can\'t be opened', 'brokered Team model', 'own connected account', 'own connected account, Restricted access', 'changed Role, Restricted access', 'unchanged Role, Restricted access', 'own connected account that needs a new sign-in', 'refused sign-in for the Machine', 'moved Session', 'another Session than the moved one', 'foreground Cloud Computer Setup', 'foreground Cloud Computer Setup with a changed secret', 'sign-out before lost Start reply', 'lost Start reply for a different window’s birth', 'confirmed-miss resend for a different window’s birth'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
         const changedSecret = caller === 'foreground Cloud Computer Setup with a changed secret';
         const foreground = caller === 'foreground Cloud Computer Setup' || changedSecret;
         const unfinishedUpgrade = caller === 'unfinished Account upgrade' || caller === 'Team model, unfinished Account upgrade';
@@ -1758,7 +1758,13 @@ describe('captured Account Action response decoding', () => {
                     ...(withoutCustodianSignature ? { accessClass: 'full' } : { installationBinding, custodianRecipient,
                         ...(foreground ? { accessClass: 'restricted' } : {}) }) } } };
         } });
-        const sessionId = 'accepted-encrypted-birth';
+        const signedOutBeforeReply = caller === 'sign-out before lost Start reply';
+        const birthInAnotherWindow = caller === 'lost Start reply for a different window’s birth';
+        const resendAfterMiss = caller === 'confirmed-miss resend for a different window’s birth';
+        const recoveringStart = signedOutBeforeReply || birthInAnotherWindow || resendAfterMiss;
+        const { deriveScopedStartSessionIdV1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1');
+        const sessionId = recoveringStart ? deriveScopedStartSessionIdV1({ homeId, accountId: root.accountId, machineId,
+            requestId: root.requestId }) : 'accepted-encrypted-birth';
         let rolesInBox: unknown;
         homes.answer(serverId, `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', rows: [], coverage: 'complete' } });
         const project = caller === 'caller with an opened Project' ? await answerOwnProject(machineId, '/tmp', { PROJECT_TOKEN: 'own-project-value' }, requesterSecret) : undefined;
@@ -1846,6 +1852,7 @@ describe('captured Account Action response decoding', () => {
                 reviewedFirstInput = { request: openedRequest, invocation: opened.invocation,
                     creationTag: envelope.sessionSpawnFirstInputCreationTag };
             }
+            if (recoveringStart && (!resendAfterMiss || homes.requestsFor(actionPath).length === 1)) return { status: 502 };
             return { body: prepareExternalActionResponseV2({ request: envelope, binding: root, executedMachineId: machineId,
                 material: opened.material, randomBytes: getRandomBytes, execution: { ok: true,
                     result: { type: 'pending', outcome: 'accepted', retryWithSameCreationKey: true, sessionId } } }).response };
@@ -1974,6 +1981,13 @@ describe('captured Account Action response decoding', () => {
         const cancelsCaller = caller === 'caller cancellation';
         if (refusedSignIn) setRuntimeFetch(async (input, init) => String(input).endsWith(ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1)
             ? Response.json({ error: 'present_user_required' }, { status: 403 }) : await homes.request(input, init));
+        if (signedOutBeforeReply) setRuntimeFetch(async (input, init) => {
+            const response = await homes.request(input, init);
+            if (String(input) === `${captured.endpointUrl}${actionPath}` && init?.method === 'POST') {
+                await TokenStorage.removeCredentialsForServerUrl(captured.endpointUrl, { serverId });
+            }
+            return response;
+        });
         if (retiresAccount || cancelsCaller) setRuntimeFetch(async (input, init) => {
             const response = await homes.request(input, init);
             if (String(input) === `${captured.endpointUrl}${accessPath}` && init?.method === 'POST') {
@@ -2036,8 +2050,31 @@ describe('captured Account Action response decoding', () => {
                     header: { v: 1, kind: 'prompt_doc.v2', title: 'Session instructions' },
                     body: JSON.stringify({ v: 1, createdAtMs: 1, updatedAtMs: 1, markdown: 'Record which checks ran.' }) });
             }
-            const result = executeOriginalAccountMachineAction({ account: captured, actionId: root.actionId, requestId: root.requestId,
+            const attempt = { scope: captured.accountLifetime.scope, machineId, targetFingerprint: 'restricted-target',
+                userAttemptId: root.requestId, nonce: 'retained-nonce', firstTurnLocalId: 'original-input' };
+            const { readManualSpawnPublication } = await import('@/sync/domains/session/spawn/manualSpawnPublication');
+            const sessionPath = `/v2/sessions/${sessionId}`;
+            async function readCommittedSession(account: NonNullable<typeof captured>) {
+                const response = await account.request(sessionPath);
+                const row = await response.json() as { session: { id: string; dataEncryptionKey: string } };
+                account.assertCurrent();
+                if (response.status === 404) return null;
+                return row.session;
+            }
+            if (birthInAnotherWindow || resendAfterMiss) {
+                const { sealOwnResourceDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
+                const otherOwnerWrap = encodeBase64(await sealOwnResourceDataKeyEnvelopeV1({ purpose: 'session',
+                    contentRoot: deriveAccountContentRootV2(requesterSecret), dataKey: new Uint8Array(32).fill(91), randomBytes: getRandomBytes }));
+                homes.answer(serverId, `GET ${sessionPath}`, { select: () =>
+                    resendAfterMiss && homes.requestsFor(actionPath).length === 1
+                        ? { status: 404, body: { error: 'Session not found' } }
+                        : { body: { session: { id: sessionId, dataEncryptionKey: otherOwnerWrap } } },
+                });
+            }
+            const executeStart = (beforeDispatch: boolean) => executeOriginalAccountMachineAction({
+                account: captured, actionId: root.actionId, requestId: root.requestId,
                 authority: 'present_user', machineId, restrictedSpawnBeforeActionSelection: beforeRules, signal: cancellation.signal,
+                ...(recoveringStart ? { recoverScopedSessionStart: { attempt, beforeDispatch, readCommittedSession } } : {}),
                 ...(foreground ? { foregroundCreationSetup } : {}),
                 ...(moves ? { movesSession: { sessionId, sourceMachineId: 'machine-own', dataKey: movedKey, recap: { maxSeedChars: 9000 }, leave: async () => 0, onSecretsSent } } : {}),
                 ...(crewStart ? { invocation: { caller: { kind: 'host' as const }, surface: 'ui' as const, authority: 'present_user' as const,
@@ -2060,6 +2097,7 @@ describe('captured Account Action response decoding', () => {
                     ...(ownAccount ? { connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
                         source: 'connected', selection: 'profile', profileId: 'own-account' } } } } : {}),
                 })), ...(composer ? { observeSessionCommit: true } : {}) } });
+            const result = executeStart(false);
             if (caller === 'refused Team pick') {
                 const refusal = await result;
                 expect(refusal).toMatchObject({ ok: false, errorCode: 'team_credential_access_removed',
@@ -2099,6 +2137,27 @@ describe('captured Account Action response decoding', () => {
                 expect(sessionDataKey).toBeUndefined();
             } else if (cancelsCaller) {
                 await expect(result).rejects.toMatchObject({ name: 'AbortError' });
+            } else if (signedOutBeforeReply) {
+                await expect(result).resolves.toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
+                expect(readManualSpawnPublication(attempt)).toBeUndefined();
+                expect(homes.requestsFor(accessPath)).toHaveLength(0);
+                return;
+            } else if (birthInAnotherWindow || resendAfterMiss) {
+                let outcome = await result;
+                if (resendAfterMiss) {
+                    expect(outcome).toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
+                    expect(homes.requestsFor(sessionPath)).toHaveLength(1);
+                    outcome = await executeStart(true);
+                    const starts = homes.requestsFor(actionPath);
+                    expect(starts).toHaveLength(2);
+                    expect(starts[1]?.input).toEqual(starts[0]?.input);
+                }
+                expect(homes.requestsFor(accessPath)).toHaveLength(0);
+                expect(homes.requestsFor(grantPath)).toHaveLength(0);
+                expect(homes.requestsFor(sessionPath), JSON.stringify(outcome)).toHaveLength(resendAfterMiss ? 3 : 1);
+                expect(readManualSpawnPublication(attempt)).toBeUndefined();
+                expect(outcome).toMatchObject({ ok: true, result: { type: 'pending', outcome: 'accepted', sessionId } });
+                return;
             } else {
                 const outcome = await result;
                 expect(outcome, JSON.stringify({ outcome, requests: homes.requests.map(request => request.path) })).toMatchObject(retiresAccount

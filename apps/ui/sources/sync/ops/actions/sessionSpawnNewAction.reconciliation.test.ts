@@ -1,3 +1,10 @@
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import tweetnacl from 'tweetnacl';
+import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { prepareExternalActionResponseV2, projectExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { ACTION_OPERATION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
+import { openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSessionFixture } from '@/dev/testkit';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
@@ -95,7 +102,8 @@ afterEach(async () => {
 });
 
 describe('manual Start acknowledgement reconciliation', () => {
-    it('finds a guest Start committed on another person’s computer after reload without another dispatch', async () => {
+    it.each(['unreadable', 'expired without input receipt', 'expired with input receipt'] as const)(
+        'reconciles a proven guest Start after reload when its operation is %s', async operation => {
         const credentials = { token: createAccountTokenForTests('original-account', { currentAccount: true }),
             secret: encodeBase64(new Uint8Array(32).fill(17), 'base64url') };
         serverId = await http.addHome({ name: 'Encrypted Start Home', serverUrl: 'https://scoped-start-reconcile.test',
@@ -118,7 +126,7 @@ describe('manual Start acknowledgement reconciliation', () => {
             access: { ...row.access, role: 'use', resourceMode: 'e2ee', effectiveAccessClass: 'restricted', sessionStart: 'scoped' },
         } });
         const sessionId = scopedSessionId;
-        const input = { ...authoredInput(), directory: { kind: 'managed' as const }, initialInput: undefined };
+        const input = { ...authoredInput(), directory: { kind: 'managed' as const } };
         const submit = () => executeManualSessionSpawnNewAction(input, { surface: 'ui', actionRequestId: userAttemptId }, {
             scope: { serverId, accountId: 'original-account' }, machineHomeDir: '/home/tester', userAttemptId,
             seedNonce: 'original-spawn-nonce',
@@ -142,9 +150,49 @@ describe('manual Start acknowledgement reconciliation', () => {
         const detail = V2SessionByIdResponseSchema.parse(await response.json());
         http.answer(serverId, `/v2/sessions/${encodeURIComponent(sessionId)}`,
             { body: { session: { ...detail.session, ownerAccountId: 'original-account' } } });
-        await expect(submit()).resolves.toMatchObject({ action: { ok: true, result: {
-            type: 'success', disposition: 'rejoined', sessionId, initialInput: { status: 'notRequested' },
-        } } });
+        const actionId = ACTION_OPERATION_LIST_ACTION_ID_V1;
+        const mintPath = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
+        if (operation === 'unreadable') {
+            http.answer(serverId, mintPath, { status: 503, body: { error: 'unavailable' } });
+            await expect(submit()).resolves.toMatchObject({ action: { ok: true, result: {
+                type: 'pending', outcome: 'unknown', retryWithSameCreationKey: true,
+            } } });
+            expect(http.requestsFor(mintPath)).toHaveLength(1);
+        } else {
+            const installationId = 'installed-controller';
+            const homeId = 'srv_start_reconcile';
+            const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+            http.answer(serverId, mintPath, { select: raw => {
+                const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(raw);
+                return { body: { v: 1, token: 'operation-read-proof',
+                    installationRecipient: installationRecipientAnswerFixture(installation, installationId), binding: {
+                        accountId: 'original-account', authentication: { kind: 'account', tokenEpoch: 0 },
+                        serverIdentityId: homeId, machineId: row.id, installationId, custodianAccountId: 'computer-owner',
+                        actionId, requestId: envelope.requestId, target: envelope.target, accountEncryptionMode: 'e2ee',
+                        requesterOperationRead: true, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                    } } };
+            } });
+            http.answer(serverId, `/v1/actions/${actionId}`, { select: raw => {
+                const { envelope: request, executionAuthorization: authorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(raw);
+                if (request.v !== 2 || !authorization) throw new Error('Expected the requester operation codec');
+                const material = openManagedControllerActionCodecV1({ authorization, machineId: row.id, installationId,
+                    serverIdentityId: homeId, installationXWing: installationXWingFixture(installation.secretKey) });
+                if (!material) throw new Error('Cannot open the operation read on the fixture installation');
+                return { body: prepareExternalActionResponseV2({ request, material, randomBytes: tweetnacl.randomBytes,
+                    binding: projectExternalActionEncryptionBindingV2(authorization.binding), executedMachineId: row.id,
+                    execution: { ok: true, result: { items: [], nextCursor: null } } }).response };
+            } });
+            const hasReceipt = operation === 'expired with input receipt';
+            const message = SessionMessageV1Schema.parse({ id: 'guest-first-message', seq: 1, localId: firstTurnLocalId,
+                messageRole: 'user', content: { t: 'encrypted', c: 'ciphertext' }, createdAt: 1, updatedAt: 1 });
+            http.answer(serverId, `/v2/sessions/${sessionId}/messages/by-local-id/${encodeURIComponent(firstTurnLocalId)}`,
+                hasReceipt ? { body: { message } } : { status: 404, body: {} });
+            await expect(submit()).resolves.toMatchObject({ custody: { createdSessionId: sessionId }, action: { ok: true, result: {
+                type: 'success', disposition: 'rejoined', sessionId,
+                initialInput: { status: hasReceipt ? 'alreadyAccepted' : 'outcomeUnknown', localId: firstTurnLocalId },
+            } } });
+            expect(http.requestsFor(`/v1/actions/${actionId}`)).toHaveLength(1);
+        }
         expect(http.requestsFor('/v1/actions/session.spawn_new/execution-authorization')).toHaveLength(0);
     });
 

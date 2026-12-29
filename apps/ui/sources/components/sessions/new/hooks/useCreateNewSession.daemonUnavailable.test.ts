@@ -2346,22 +2346,25 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     const draftId = 'reload-retry-draft';
     writeNewSessionDraft({ scope: draftScope, draftId, patch: { text: 'Reload retry' }, materializationIntent: 'userEdit' });
     sessionSpawnNewActionBoundarySpy.mockResolvedValue({ type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' });
-    const paramsFor = (launchUserAttemptId: string | null) => createRetryParams(storageState.settings, {
+    const paramsFor = (launchUserAttemptId: string | null, prompt: string) => createRetryParams(storageState.settings, {
       draftId,
-      promptStore: createNewSessionPromptStore('Reload retry'),
+      promptStore: createNewSessionPromptStore(prompt),
       launchUserAttemptId,
     });
 
-    const firstHook = await renderHook(() => useCreateNewSession(paramsFor(null)));
+    const firstHook = await renderHook(() => useCreateNewSession(paramsFor(null, 'Reload retry')));
     await act(async () => { await firstHook.getCurrent().handleCreateSession(); });
     await flushHookEffects({ cycles: 8, turns: 4 });
     await firstHook.unmount();
 
     vi.setSystemTime(new Date('2026-02-05T00:10:00.000Z'));
-    const persistedAttemptId = getSessionDraftSnapshot(draftScope, { kind: 'newSession', draftId })
-      ?.localSupplement.launchUserAttemptId ?? null;
+    const persisted = getSessionDraftSnapshot(draftScope, { kind: 'newSession', draftId });
+    const persistedAttemptId = persisted?.localSupplement.launchUserAttemptId ?? null;
     expect(persistedAttemptId).toBeTruthy();
-    const reloadedHook = await renderHook(() => useCreateNewSession(paramsFor(persistedAttemptId)));
+    const persistedText = readDraftComposerText(persisted);
+    expect(persistedText).toBe('Reload retry');
+    if (persistedText === undefined) throw new Error('Missing reloaded draft text');
+    const reloadedHook = await renderHook(() => useCreateNewSession(paramsFor(persistedAttemptId, persistedText)));
     await act(async () => { await reloadedHook.getCurrent().handleCreateSession(); });
     await flushHookEffects({ cycles: 8, turns: 4 });
     await reloadedHook.unmount();

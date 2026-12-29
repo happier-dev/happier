@@ -160,6 +160,7 @@ import { WORKFLOW_PROJECT_FILES_COPY_SOURCE_OFFLINE_V1 } from '@happier-dev/prot
 import { prepareUiManagedWorkflowPlacement } from '@/sync/api/machines/managedPresetAcquireOrigin';
 import { readMachineInstallationPublicKey } from '@/sync/domains/machines/machineInstallationPublicKey';
 import { resolveFreshMachineAdministrationExecutionTarget } from '@/sync/domains/machines/administration/useTargetSelection';
+import { readManualSpawnPublication, retainManualSpawnPublication, type ManualSpawnCommittedSession } from '@/sync/domains/session/spawn/manualSpawnPublication';
 import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { captureServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -207,7 +208,11 @@ type MachineCustody = Readonly<{
 type HostResourceFrameReceiver = (value: unknown) => void;
 
 /** One persisted manual Start can read its prior birth using this exact request's Account. */
-export type RecoverScopedSessionStart = (account: LazyActionAccountContext) => Promise<ActionExecuteResult | null>;
+export type RecoverScopedSessionStart = Readonly<{
+    attempt: Parameters<typeof readManualSpawnPublication>[0] & Readonly<{ firstTurnLocalId: string }>;
+    beforeDispatch: boolean;
+    readCommittedSession(account: LazyActionAccountContext): Promise<ManualSpawnCommittedSession | null>;
+}>;
 /** The retained authored Setup of this App's Cloud Computer Start. */
 export type ForegroundManagedCreationSetup = Readonly<{
     homeId: string;
@@ -1402,6 +1407,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     };
     let spawnAuthorization: ExternalActionExecutionAuthorizationV1 | undefined;
     let restrictedSessionDataKey: Uint8Array | undefined;
+    let restrictedSessionBirth: RestrictedSessionBirthV1 | undefined;
     const lentConnectedServices: RestrictedSpawnSelectedGrantV1[] = [];
     const teamPicks: NonNullable<ReturnType<typeof readRestrictedSpawnTeamSelectionV1>> = [];
     const invalid = params.invalidResponseCode ?? 'invalid_action_output';
@@ -1432,9 +1438,23 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         return failure(modeMismatch ? 'account_encryption_mode_mismatch' : 'target_unavailable');
     }
     if (params.copiesSession && !encryptedRestrictedSpawn) return failure('target_unavailable');
-    if (encryptedRestrictedSpawn && params.recoverScopedSessionStart) {
-        const recovered = await params.recoverScopedSessionStart(account);
-        if (recovered) return recovered;
+    const scopedStartRecovery = encryptedRestrictedSpawn ? params.recoverScopedSessionStart : undefined;
+    if (scopedStartRecovery) {
+        const resume = readManualSpawnPublication(scopedStartRecovery.attempt);
+        if (resume || scopedStartRecovery.beforeDispatch) {
+            let session: ManualSpawnCommittedSession | null;
+            try {
+                session = await scopedStartRecovery.readCommittedSession(account);
+            } catch {
+                return failure('outcome_unknown');
+            }
+            if (resume) return resume(account, session, params.signal);
+            if (session) return acceptedScopedStart(session.id);
+        }
+    }
+
+    function acceptedScopedStart(sessionId: string): ActionExecuteResult {
+        return { ok: true, result: { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted', sessionId } };
     }
     // Home inventory selects framing. Its execution authorization and verified installation control handover.
     const scopedDetachedCandidate = custody?.sessionStart === 'scoped'
@@ -2051,7 +2071,6 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             }
         }
         const { installationRecipient, ...signedAuthorization } = authorization.data;
-        let restrictedSessionBirth: RestrictedSessionBirthV1 | undefined;
         let restrictedReviewBirth: Parameters<typeof sealManagedControllerActionCodecV1>[0]['restrictedReviewBirth'];
         let reviewRunner: Pick<Parameters<typeof sealManagedControllerActionCodecV1>[0], 'reviewRoles' | 'runSignIns'> | undefined;
         let roundRoles: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['reviewRoles'];
@@ -2717,7 +2736,41 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const retainsEffectReceipt = isActionEffectResult(getActionSpec(ActionIdSchema.parse(binding.actionId)).sideEffectClass);
     const path = `/v1/actions/${binding.actionId}`;
     const body = JSON.stringify(request);
+    const ownerWrap = restrictedSessionBirth?.dataEncryptionKey;
+    // The issuing credential owns recovery even if its reply arrives after retirement.
+    const scopedStartLifetime = scopedStartRecovery && ownerWrap ? captureServerCredentialAccountScopeLifetime({
+        kind: 'bound',
+        scope: account.accountLifetime.scope,
+        credentialKey: resolveAuthCredentialsScopeKey(account.credentials),
+    }) : undefined;
     const initial = await settleSync(await issue(account, params.signal, params.onTransportIssued));
+    if (scopedStartRecovery && scopedStartLifetime && !initial.ok && initial.effectAttempted !== false
+        && isActionOutcomeUnknownErrorCodeV1(initial.errorCode)) {
+        if (!scopedStartLifetime.isCurrent()) return initial;
+        let publishing: Promise<ActionExecuteResult> | undefined;
+        const resume = (current: LazyActionAccountContext, session: ManualSpawnCommittedSession | null, signal?: AbortSignal): Promise<ActionExecuteResult> => {
+            // After a confirmed miss, resend the original sealed request and look up any accepted birth.
+            publishing ??= (session
+                ? publishAcceptedSpawn(acceptedScopedStart(session.id), current, signal, async () => session)
+                : issue(current, signal, undefined, scopedStartRecovery.readCommittedSession))
+                .then(result => {
+                    if (!signal?.aborted && (result.ok || !isActionOutcomeUnknownErrorCodeV1(result.errorCode))) release();
+                    return result;
+                }).finally(() => { publishing = undefined; });
+            return publishing;
+        };
+        const release = retainManualSpawnPublication(scopedStartRecovery.attempt, scopedStartLifetime, resume);
+        let session: ManualSpawnCommittedSession | null;
+        try {
+            session = await scopedStartRecovery.readCommittedSession(account);
+        } catch {
+            return initial;
+        }
+        // Publish our accepted birth before the startup operation is joined.
+        if (session && readManualSpawnPublication(scopedStartRecovery.attempt) === resume) {
+            return resume(account, session, params.signal);
+        }
+    }
     const recovery = params.responseRecovery;
     if (recovery && !retainedSessionKey && !initial.ok && isActionOutcomeUnknownErrorCodeV1(initial.errorCode)) {
         const artifactId = deriveAccountScopedArtifactIdV1(binding.accountId, deriveApprovalRequestSourceIdFromIdentityV1({
@@ -2746,13 +2799,29 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     }
     return initial;
 
-    async function publishAcceptedSpawn(result: ActionExecuteResult, current: LazyActionAccountContext, signal?: AbortSignal): Promise<ActionExecuteResult> {
+    async function publishAcceptedSpawn(
+        result: ActionExecuteResult,
+        current: LazyActionAccountContext,
+        signal?: AbortSignal,
+        readCommittedSession?: RecoverScopedSessionStart['readCommittedSession'],
+    ): Promise<ActionExecuteResult> {
         const authorization = spawnAuthorization;
         const installation = authorization?.installationRecipient;
         if (!authorization || !installation || !result.ok) return result;
         const receipt = SessionSpawnNewResultV1Schema.safeParse(result.result);
         if (!receipt.success || receipt.data.type !== 'pending' || receipt.data.outcome !== 'accepted' || !receipt.data.sessionId) return result;
         const { sessionId } = receipt.data;
+        if (readCommittedSession) {
+            let session: ManualSpawnCommittedSession | null;
+            try {
+                session = await readCommittedSession(current);
+            } catch {
+                return failure('outcome_unknown');
+            }
+            if (session?.id !== sessionId) return failure('outcome_unknown');
+            // Another window committed this Session with its own key. Join its Start.
+            if (session.dataEncryptionKey !== ownerWrap) return result;
+        }
         try {
             await withActionAccountRequestSignal(current, signal, async publishSignal => {
                 current.assertCurrent();
@@ -2809,7 +2878,12 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         }
     }
 
-    async function issue(current: LazyActionAccountContext, signal?: AbortSignal, onIssued?: () => void): Promise<ActionExecuteResult> {
+    async function issue(
+        current: LazyActionAccountContext,
+        signal?: AbortSignal,
+        onIssued?: () => void,
+        readCommittedSession?: RecoverScopedSessionStart['readCommittedSession'],
+    ): Promise<ActionExecuteResult> {
         const init = { method: 'POST', headers, body, signal };
         let issued = false;
         // After the approved reset is sent, Cancel Wait detaches only the waiting screen.
@@ -2862,7 +2936,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             const folder = params.invocation?.requesterPolicy?.projectRows?.workspaceRefs.find(ref => ref.id === workspaceRefId);
             if (folder) return applyRepositoryWorkflowCatalogConsentOnDevice(current, folder, result, signal);
         }
-        return publishAcceptedSpawn(result, current, signal);
+        return publishAcceptedSpawn(result, current, signal, readCommittedSession);
     }
 
     async function readResponse(response: Response): Promise<ActionExecuteResult> {
