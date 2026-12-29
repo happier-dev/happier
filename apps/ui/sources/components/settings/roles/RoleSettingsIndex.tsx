@@ -10,6 +10,7 @@ import { ItemAddRow } from '@/components/ui/lists/ItemAddRow';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { CollectionLandingState } from '@/components/ui/lists/collection/CollectionLandingState';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -39,18 +40,19 @@ const RoleCollectionLanding = React.memo(function RoleCollectionLanding() {
         lastVisited: readLastVisitedRoleId(),
     });
     if (!landingId) {
+        const status = catalog.readFailed ? 'failed' : catalog.status;
         return (
             <CollectionLandingState
                 testID="settings.roles.landing"
-                kind={catalog.status === 'ready' ? 'empty' : catalog.status === 'failed' ? 'error' : 'loading'}
-                title={catalog.status === 'ready' ? t('roles.rail.empty')
-                    : catalog.status === 'failed' ? t('roles.settings.loadFailed') : t('common.loading')}
-                reason={catalog.status === 'ready' ? t('roles.settings.description') : undefined}
-                action={catalog.status === 'ready' ? {
+                kind={status === 'ready' ? 'empty' : status === 'failed' ? 'error' : 'loading'}
+                title={status === 'ready' ? t('roles.rail.empty')
+                    : status === 'failed' ? t('roles.settings.loadFailed') : t('common.loading')}
+                reason={status === 'ready' ? t('roles.settings.description') : undefined}
+                action={status === 'ready' ? {
                     label: t('roles.settings.newRole'),
                     shortcutCommandId: 'session.new',
                     onPress: addRole,
-                } : catalog.status === 'failed' ? { label: t('common.retry'), onPress: catalog.refresh } : undefined}
+                } : status === 'failed' ? { label: t('common.retry'), onPress: catalog.refresh } : undefined}
             />
         );
     }
@@ -69,6 +71,10 @@ const RoleCollectionPage = React.memo(function RoleCollectionPage() {
         <ItemList testID="settings.roles.page">
             {phone ? <SettingsPageHeader description={t('roles.settings.description')} /> : null}
             {picker ? <ItemGroup surface="none">{picker}</ItemGroup> : null}
+            {catalog.readFailed && groups.length > 0 ? (
+                <SurfaceFreshnessLine testID="settings.roles.page.failed" tone="warning"
+                    reason={t('roles.settings.loadFailed')} action={{ label: t('common.retry'), onPress: catalog.refresh }} />
+            ) : null}
             <RoleCollectionList groups={groups} allEntries={catalog.entries} presentation="page"
                 onOpen={roleId => openRoleCollectionHref(router, roleRoute(roleId), false, 'RoleCollectionPage.open')} />
             {migratedNames.length > 0 ? (
@@ -80,12 +86,12 @@ const RoleCollectionPage = React.memo(function RoleCollectionPage() {
                     mode="info"
                 />
             ) : null}
-            {catalog.status !== 'ready' && groups.length === 0 ? (
+            {groups.length === 0 && (catalog.readFailed || catalog.status === 'loading') ? (
                 <SurfaceStateCard
-                    testID={catalog.status === 'loading' ? 'settings.roles.page.loading' : 'settings.roles.page.failed'}
-                    kind={catalog.status === 'loading' ? 'loading' : 'error'}
-                    title={catalog.status === 'loading' ? t('common.loading') : t('roles.settings.loadFailed')}
-                    action={catalog.status === 'failed' ? { label: t('common.retry'), onPress: catalog.refresh } : undefined}
+                    testID={catalog.readFailed ? 'settings.roles.page.failed' : 'settings.roles.page.loading'}
+                    kind={catalog.readFailed ? 'error' : 'loading'}
+                    title={catalog.readFailed ? t('roles.settings.loadFailed') : t('common.loading')}
+                    action={catalog.readFailed ? { label: t('common.retry'), onPress: catalog.refresh } : undefined}
                 />
             ) : null}
             <ItemGroup>

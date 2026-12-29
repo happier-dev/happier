@@ -21,6 +21,8 @@ import type { WorkflowRoleV1 } from '@happier-dev/protocol/prompts/roles/rolesV1
 export type RoleCatalogState = Readonly<{
     status: 'loading' | 'ready' | 'failed';
     entries: ReadonlyArray<RoleCatalogEntry>;
+    /** The latest read failed, even when the catalog still has usable entries. */
+    readFailed: boolean;
     choicesComplete: boolean;
     refresh: () => void;
 }>;
@@ -175,12 +177,14 @@ function useRoleCatalogSelection<T>(select: (entries: ReadonlyArray<RoleCatalogE
 
 export function useRoleCatalog(serverId?: string | null, addressed?: ServerAccountScopeLifetime, active = true): RoleCatalogState {
     const { selection: entries, status, refresh, scopeKey, subscribeCatalog } = useRoleCatalogSelection(selectEntries, true, serverId, active, addressed);
-    const readChoicesComplete = React.useCallback(() => {
+    const readOutcome = React.useCallback(() => {
         const snapshot = lastKnownByScope.get(scopeKey)?.snapshot;
-        return status === 'ready' && !snapshot?.failed && snapshot?.choicesComplete === true;
+        if (status === 'failed' || snapshot?.failed) return 'failed';
+        return status === 'ready' && snapshot?.choicesComplete === true ? 'complete' : null;
     }, [scopeKey, status]);
-    const choicesComplete = React.useSyncExternalStore(subscribeCatalog, readChoicesComplete, readChoicesComplete);
-    return React.useMemo(() => ({ entries, status, refresh, choicesComplete }), [entries, status, refresh, choicesComplete]);
+    const outcome = React.useSyncExternalStore(subscribeCatalog, readOutcome, readOutcome);
+    return React.useMemo(() => ({ entries, status, refresh, readFailed: outcome === 'failed', choicesComplete: outcome === 'complete' }),
+        [entries, status, refresh, outcome]);
 }
 
 /** Detail reads subscribe to the exact Role; cross-Role consumers use the same projection separately. */
