@@ -404,6 +404,7 @@ type RepoImport = Readonly<{
     automaticLayerIds?: 'fresh';
     authoredText?: (id: string, text: string, source: string) => void;
     compactFrame?: () => void;
+    resolveTextStyles?: (tree: DesignLayerTreeV1) => ReadonlyMap<string, DesignStylesV1> | undefined;
 }>;
 
 /** The importer names an unmarked layer after its place in the file, so after a change in front of it the name means another layer. */
@@ -449,6 +450,14 @@ class DesignRepoParser extends Parser {
             this.issue(this.html.lastIndexOf('</', start), `Unmatched closing tag ${name}.`);
         }
     }
+
+    override onend(): void {
+        this.impliedClose = undefined;
+        super.onend();
+        // Tokenization can consume the whole file even when the parser closes open layers at EOF.
+        if (this.impliedClose) this.issue(this.startIndex, `Missing closing tag </${this.impliedClose}>.`);
+        else if (this.startIndex < this.html.length) this.issue(this.startIndex, 'Unsupported tag markup.');
+    }
 }
 
 class WrappedDesignRepoParser extends DesignRepoParser {
@@ -476,8 +485,6 @@ function parseDesignRepoDocument(html: string, wrapped: boolean, issue: RepoImpo
         },
     }), options, html, issue);
     parser.end(html);
-    // The parser advances startIndex past consumed markup, including whitespace it emits as text.
-    if (parser.startIndex < html.length) issue(parser.startIndex, 'Unsupported tag markup.');
     return handler.root;
 }
 
@@ -546,17 +553,17 @@ export function importDesignHtml(html: string, options?: MarkupImport): DesignLa
     const recordAuthoredText = (id: string, text: string, source: string) => {
         if (repo?.authoredText && /[\r\n]/u.test(source)) repo.authoredText(id, text, source);
     };
-    const isInlineNeighbor = (node: (typeof roots)[number] | null): boolean => {
-        if (node?.type === 'comment' && node.data.startsWith(repoTextPrefix)) node = node.next;
-        if (node?.type === 'text') return /[^\t\n\f\r ]/u.test(node.data);
-        if (node?.type !== 'tag') return false;
-        const inlineStyle = node.attribs.style;
-        const display = inlineStyle && readDesignCssDeclarations(inlineStyle)?.display;
-        return display ? /^inline(?:$|[-\t ])/u.test(repoCssKeyword(display)) : inlineHtmlTags.has(node.name);
-    };
-    const pending = [{ siblings: roots, output: tree.roots, namespace: 'html' as 'html' | 'svg', preservesBreaks: framePreservesBreaks }];
+    type RepoGap = { node: Extract<(typeof roots)[number], { type: 'text' }>; source: string }
+        & ({ index: number } | { id: string; layout: number });
+    type Group = { siblings: typeof roots; output: string[]; namespace: 'html' | 'svg';
+        parentId?: string; depth: number; ancestors?: Group; gaps?: RepoGap[]; preservesBreaks?: boolean };
+    const layerIds = repoDocument ? new WeakMap<(typeof roots)[number], string>() : undefined;
+    const groups: Group[] = [];
+    const pending: Group[] = [{ siblings: roots, output: tree.roots, namespace: 'html', depth: 1 }];
     while (pending.length) {
-        const { siblings, output, namespace, preservesBreaks } = pending.pop()!;
+        const group = pending.pop()!;
+        const { siblings, output, namespace } = group;
+        if (repoDocument) groups.push(group);
         const remaining = [...siblings].reverse();
         while (remaining.length) {
             const node = remaining.pop()!;
@@ -573,8 +580,9 @@ export function importDesignHtml(html: string, options?: MarkupImport): DesignLa
                     // The serializer's marker starts on its own indented line.
                     const layout = /^ +$/u.test(repoLinePrefix(node.startIndex))
                         ? /\r?\n[\t ]*$/u.exec(source)?.[0].length ?? 0 : 0;
-                    text = layout ? next.data.slice(0, -layout) : next.data;
-                    recordAuthoredText(id, text, layout ? source.slice(0, -layout) : source);
+                    text = next.data;
+                    if (layout) (group.gaps ??= []).push({ node: next, source, id, layout });
+                    else recordAuthoredText(id, text, source);
                     remaining.pop();
                 }
                 tree.nodes[id] = { kind: 'text', text };
@@ -596,10 +604,8 @@ export function importDesignHtml(html: string, options?: MarkupImport): DesignLa
             if (node.type === 'text') {
                 const source = repo ? repoSourceText(node) : '';
                 if (repoDocument && /^[\t \r\n\f]+$/u.test(source) && /[\r\n]/u.test(source)) {
-                    // The serializer puts standalone tags on their own indented lines, even in pre.
-                    if (/^\r?\n[\t ]*$/u.test(source)
-                        && /^[\t ]+<[^<>]+>$/u.test(repoLinePrefix(node.startIndex))) continue;
-                    if (!preservesBreaks && (namespace !== 'html' || !isInlineNeighbor(node.prev) || !isInlineNeighbor(node.next))) continue;
+                    (group.gaps ??= []).push({ node, source, index: output.length });
+                    continue;
                 }
                 const id = reserveId(node);
                 recordAuthoredText(id, node.data, source);
@@ -662,10 +668,66 @@ export function importDesignHtml(html: string, options?: MarkupImport): DesignLa
                 const children: string[] = [];
                 tree.nodes[id] = { kind: 'element', namespace: childNamespace, tag, attributes, styles, children,
                     ...(assetId === undefined ? {} : { assetId }) };
-                pending.push({ siblings: node.children, output: children, namespace: childNamespace,
-                    preservesBreaks: Boolean(repoDocument) && repoPreservesBreaks(styles['white-space'], preservesBreaks,
-                        childNamespace === 'html' && tag === 'pre') });
+                layerIds?.set(node, id);
+                if (node.children.length) pending.push({ siblings: node.children, output: children, namespace: childNamespace,
+                    parentId: id, ancestors: group, depth: group.depth + 1 });
                 output.push(id);
+            }
+        }
+    }
+    if (groups.some(group => group.gaps)) {
+        const resolved = repo?.resolveTextStyles?.(tree);
+        const element = (id: string | undefined) => {
+            const node = id === undefined ? undefined : tree.nodes[id];
+            return node?.kind === 'element' ? node : undefined;
+        };
+        const style = (id: string | undefined, property: string) => id === undefined ? undefined
+            : resolved?.get(id)?.[property] ?? element(id)?.styles[property];
+        const isInlineNeighbor = (node: (typeof roots)[number] | null): boolean => {
+            if (node?.type === 'comment' && node.data.startsWith(repoTextPrefix)) node = node.next;
+            if (node?.type === 'text') return /[^\t\n\f\r ]/u.test(node.data);
+            if (node?.type !== 'tag') return false;
+            const display = style(layerIds?.get(node), 'display');
+            return display ? /^inline(?:$|[-\t ])/u.test(repoCssKeyword(display)) : inlineHtmlTags.has(node.name);
+        };
+        for (const group of groups) {
+            const { parentId, ancestors, siblings, namespace, depth, output, gaps } = group;
+            group.preservesBreaks = parentId === undefined ? framePreservesBreaks
+                : repoPreservesBreaks(style(parentId, 'white-space'), ancestors?.preservesBreaks ?? false,
+                    namespace === 'html' && element(parentId)?.tag === 'pre');
+            if (!gaps) continue;
+            // A stylesheet edit can change the style of an existing pretty-printed frame. Recognize its
+            // named child lines before interpreting indentation as text under the new style.
+            const formatted = siblings[0]?.type === 'text' && /^\r?\n *$/u.test(repoSourceText(siblings[0]))
+                && siblings.every(node => {
+                    if (node.type === 'text') return node.prev?.type === 'comment' && node.prev.data.startsWith(repoTextPrefix)
+                        || /^\r?\n *$/u.test(repoSourceText(node));
+                    const prefix = repoLinePrefix(node.startIndex);
+                    return prefix.length === depth * 2 && /^ +$/u.test(prefix) && (node.type === 'tag'
+                        ? Object.hasOwn(node.attribs, layerIdAttribute) : node.type === 'comment' && node.data.startsWith(repoTextPrefix));
+                });
+            let cursor = 0;
+            const merged: string[] = [];
+            for (const gap of gaps) {
+                if ('id' in gap) {
+                    const trim = !group.preservesBreaks || formatted ? gap.layout : 0;
+                    const text = trim ? gap.node.data.slice(0, -trim) : gap.node.data;
+                    tree.nodes[gap.id] = { kind: 'text', text };
+                    recordAuthoredText(gap.id, text, trim ? gap.source.slice(0, -trim) : gap.source);
+                    continue;
+                }
+                if (formatted || !group.preservesBreaks && (namespace !== 'html'
+                    || !isInlineNeighbor(gap.node.prev) || !isInlineNeighbor(gap.node.next))) continue;
+                const id = reserveId(gap.node);
+                recordAuthoredText(id, gap.node.data, gap.source);
+                tree.nodes[id] = { kind: 'text', text: gap.node.data };
+                while (cursor < gap.index) merged.push(output[cursor++]!);
+                merged.push(id);
+            }
+            if (merged.length) {
+                while (cursor < output.length) merged.push(output[cursor++]!);
+                output.length = merged.length;
+                for (let index = 0; index < merged.length; index++) output[index] = merged[index]!;
             }
         }
     }

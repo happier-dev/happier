@@ -23,7 +23,7 @@ import {
     type DesignRepoMarkupConfirmation, type DesignRepoRef, type DesignRepoSaveBasis,
 } from './designRepoContracts.js';
 import { DesignPreferencesSchema, readOpenedDesignBaseWidths, readOpenedDesignBreakpoints, type OpenedDesignBreakpointBasis } from './designWorkBreakpoints.js';
-import { designId, sameDesignLayerTree } from '../artifacts/designMarkup.js';
+import { designId } from '../artifacts/designMarkup.js';
 import { decodeDesignImageAsset, DesignPickedImageV1Schema, DesignUploadedImageV1Schema, type DesignPickedImageV1 } from '../artifacts/designMediaImport.js';
 import { designWorkDocument, prepareDesignImageWork, prepareDesignRepoDraftCopy, type DesignWorkCreation } from '../artifacts/designWorkCreation.js';
 import { DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1, mergeDesignWorkMedia, type DesignPackageReadOptionsV1 } from '../artifacts/designPackageV1.js';
@@ -36,7 +36,7 @@ import { prepareDesignFrameCopy } from '../artifacts/designFrameCopy.js';
 import { decodeDesignSystemContent, openDesignSystemSnapshot } from '../artifacts/projectDesignPrompt.js';
 import { deepestIssue,
     DesignFrameV1Schema, DesignLayerEditBatchV1Schema, DesignViewportV1Schema,
-    DesignParametersV1Schema, DesignWorkV1Schema, advanceDesignFrameRevisions, assertDesignFrameReplacementPreservesLocks, designLayerEditRequiresWorkRevision, editDesignWorkLayers, readDesignFrame, restoreDesignWork,
+    DesignParametersV1Schema, DesignWorkV1Schema, advanceDesignFrameRevisions, assertDesignFrameWritePreservesLocks, designLayerEditRequiresWorkRevision, editDesignWorkLayers, readDesignFrame, restoreDesignWork,
     setDesignWorkModeTokens, setDesignWorkPages, setDesignWorkViewports, type DesignLayerEditV1, type DesignWorkV1,
 } from '../artifacts/designWorkV1.js';
 import {
@@ -655,8 +655,6 @@ export async function writeDesignFrame(input: z.output<typeof putDesignFrameInpu
     }
     const id = input.frame.frameId;
     const previous = work.nodes[id];
-    const previousFrame = work.frames[id];
-    if (previousFrame) assertDesignFrameReplacementPreservesLocks(previousFrame.layerTree, input.frame.layerTree);
     if (previous && previous.kind !== 'frame') fail('design_invalid_edit', 'The Design node is already used by another page.');
     if (!previous) {
         const parent = input.parentId == null ? null : work.nodes[input.parentId];
@@ -664,8 +662,11 @@ export async function writeDesignFrame(input: z.output<typeof putDesignFrameInpu
         (parent?.children ?? work.roots).push(id);
     }
     work.nodes[id] = { kind: 'frame', title: input.title, children: previous?.children ?? [] };
-    const frameRevision = Math.max(nextWorkRevision(basis), (work.frames[id]?.frameRevision ?? 0) + 1);
-    work.frames[id] = { ...input.frame, frameRevision };
+    const previousFrame = work.frames[id];
+    const frameRevision = Math.max(nextWorkRevision(basis), (previousFrame?.frameRevision ?? 0) + 1);
+    const frame = { ...input.frame, frameRevision };
+    if (previousFrame) assertDesignFrameWritePreservesLocks(previousFrame, frame);
+    work.frames[id] = frame;
     checkScene?.(work);
     if ('artifact' in basis) return { ...await save(context, basis, work), frameRevision };
     return save(context, basis, work);
@@ -1070,11 +1071,9 @@ export const designActions = {
     ]), true, async (input, context) => {
         if ('draft' in input) {
             const basis = await readMutation(context, input);
-            for (const [id, { layerTree }] of Object.entries(input.draft.frames)) {
-                const current = basis.work.frames[id]?.layerTree;
-                if (current && !sameDesignLayerTree(current, layerTree)) {
-                    assertDesignFrameReplacementPreservesLocks(current, layerTree);
-                }
+            for (const [id, frame] of Object.entries(input.draft.frames)) {
+                const current = basis.work.frames[id];
+                if (current) assertDesignFrameWritePreservesLocks(current, frame);
             }
             const media = input.media && decodeDesignRepoActionMedia(input.media);
             return save(context, basis, input.draft, undefined, media);

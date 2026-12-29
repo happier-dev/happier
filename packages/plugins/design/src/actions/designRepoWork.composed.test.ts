@@ -607,6 +607,64 @@ it.each([
     }
 });
 
+it.each([
+    {
+        example: 'leading literal in pre-wrap', attributes: ' style="white-space:pre-wrap"',
+        content: '\n<span>A</span>', expected: '\nA',
+    },
+    {
+        example: 'trailing LF after an indented text marker in pre', attributes: ' style="white-space:pre"',
+        content: '<span>A</span>\n  <!--design-text:"B"-->B\n', expected: 'A\n  B\n',
+    },
+    {
+        example: 'literal breaks around a span in stylesheet pre', attributes: ' class="code"',
+        stylesheet: '.code { white-space: pre; }', content: '\n<span>A</span>\n', expected: '\nA\n',
+    },
+    {
+        example: 'literal gap between divs in stylesheet pre', attributes: ' class="code"',
+        stylesheet: '.code { white-space: pre; }', content: '<div>A</div>\n  <div>B</div>', expected: 'A\n  B',
+    },
+    {
+        example: 'separator between stylesheet inline divs', attributes: '',
+        stylesheet: '.item { display: inline; }', content: '<div class="item">A</div>\n<div class="item">B</div>', expected: 'A\nB',
+    },
+])('keeps $example at first open and after two unrelated checkout edits', async ({ attributes, stylesheet, content, expected }) => {
+    const { port, writes } = await checkout();
+    const { file, stylesheetFile } = (await seed(port)).frames.Frame!;
+    const path = join(root, folder, file);
+    const cssPath = join(root, folder, stylesheetFile!);
+    if (stylesheet) await writeFile(cssPath, stylesheet);
+    const source = `<div data-design-repo-frame="">\n  <div data-node-id="code"${attributes}>${content}</div>\n`
+        + '  <h1><!--design-text:"title"-->hello</h1>\n</div>\n';
+    await writeFile(path, source);
+    writes.length = 0;
+
+    const codeText = ({ work }: Awaited<ReturnType<typeof openDesignRepoWork>>) => {
+        const { nodes } = work.frames.Frame!.layerTree;
+        const text = (id: string): string => {
+            const node = nodes[id]!;
+            return node.kind === 'text' ? node.text : node.children.map(text).join('');
+        };
+        return text('code');
+    };
+    let opened = await openDesignRepoWork(port, ref);
+    expect(opened.diagnostics).toEqual([]);
+    expect.soft(codeText(opened)).toBe(expected);
+    for (const title of ['First change', 'Second change']) {
+        const receipt = await editDesignRepoFrame(port, { ref, repoSaveBasis: opened.repoSaveBasis, edit: {
+            frameId: 'Frame', expectedFrameRevision: opened.work.frames.Frame!.frameRevision,
+            operations: [{ op: 'set_text', nodeId: 'title', text: title }],
+        } }, async () => ({ breakpoints: [1200, 360], personalBreakpoints: [] }));
+        opened = await openDesignRepoWork(port, ref);
+        expect(opened.diagnostics).toEqual([]);
+        expect(opened.work.frames.Frame!.frameRevision).toBe(receipt.frameRevisions.Frame);
+        expect.soft(codeText(opened)).toBe(expected);
+        expect(await readFile(path, 'utf8')).toContain(title);
+    }
+    expect(writes).toEqual([folder + file, folder + file]);
+    if (stylesheet) await expect(readFile(cssPath, 'utf8')).resolves.toBe(stylesheet);
+});
+
 it.each([false, true])('reports disagreeing picture bindings before replacing the file (src first: %s)', async srcFirst => {
     const { port } = await checkout();
     const second = createDesignPackageAssetV1('image/png', Uint8Array.of(42));
@@ -1198,6 +1256,8 @@ it.each([
     ['<div data-design-repo-frame="">\n<p class="a" class="b">Hand</p>\n<p>Change me</p>\n</div>', 2],
     ['<div data-design-repo-frame="">\n<section><p>Hand</p>\n</aside>\n<h1>Change me</h1>\n</div>', 3],
     ['<div data-design-repo-frame="">\n<section><p>Hand</p>\n<h1>Change me</h1>\n</div>', 4, 'Missing closing tag </section>.'],
+    ['<div data-design-repo-frame="">\n<section><p>Hand</p>\n<h1 data-node-id="body">Change me</h1>\n', 4, 'Missing closing tag </section>.'],
+    ['<h1>Change me</h1>\n<div><span>Hand\n', 3, 'Missing closing tag </span>.'],
 ] as const)('reports checkout markup that the parser drops before an edit: %s', async (markup, line, message?) => {
     const { port } = await checkout();
     const file = (await seed(port)).frames.Frame!.file;
@@ -1220,6 +1280,7 @@ it.each([
 it.each([
     '<div data-design-repo-frame=""><section><p>Hand</p></section><h1>Change me</h1><br><hr /></div>',
     '<p>Hand<p>Change me<br><hr>',
+    '<p>Hand</p><p>Change me'
 ])('opens and saves supported checkout markup without confirmation: %s', async markup => {
     const { port } = await checkout();
     const path = join(root, folder, (await seed(port)).frames.Frame!.file);

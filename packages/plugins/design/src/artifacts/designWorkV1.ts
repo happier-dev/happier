@@ -664,8 +664,9 @@ function assertDesignLayerUnlocked(tree: DesignLayerTreeV1, id: string, changesC
 }
 
 /** A whole-frame write cannot remove or change layers that direct editing protects. */
-export function assertDesignFrameReplacementPreservesLocks(before: DesignLayerTreeV1, after: DesignLayerTreeV1) {
-    const locks = designLayerLocks(before);
+export function assertDesignFrameReplacementPreservesLocks(
+    before: DesignLayerTreeV1, after: DesignLayerTreeV1, locks = designLayerLocks(before),
+) {
     if (!locks.size) return;
     const lockedDescendants = new Map<string, string>();
     for (const [id, lock] of locks) {
@@ -709,6 +710,33 @@ export function assertDesignFrameReplacementPreservesLocks(before: DesignLayerTr
             last = index;
         }
     }
+}
+
+function assertDesignStylesheetPreservesLocks(
+    before: DesignFrameV1, after: DesignFrameV1, locks?: ReadonlyMap<string, DesignLayerLock>,
+) {
+    if (before.stylesheet === after.stylesheet) return;
+    const lockedLayers = locks ?? designLayerLocks(before.layerTree);
+    if (!lockedLayers.size) return;
+    const beforeStyles = inlineDesignCascade(before);
+    const afterStyles = inlineDesignCascade(after);
+    for (const [id, lock] of lockedLayers) {
+        const previous = beforeStyles.get(id);
+        const replacement = afterStyles.get(id);
+        if (previous && replacement && !sameDesignInlineStyles(previous, replacement)) {
+            assertDesignLockAllows(lock, id, false);
+        }
+    }
+}
+
+/** A frame write protects both its locked layers and the styles authored for them. */
+export function assertDesignFrameWritePreservesLocks(before: DesignFrameV1, after: DesignFrameV1) {
+    const locks = designLayerLocks(before.layerTree);
+    if (!locks.size) return;
+    if (!sameDesignLayerTree(before.layerTree, after.layerTree)) {
+        assertDesignFrameReplacementPreservesLocks(before.layerTree, after.layerTree, locks);
+    }
+    assertDesignStylesheetPreservesLocks(before, after, locks);
 }
 
 type DesignLayerEditForLock = Pick<Extract<DesignLayerEditV1, { op: 'set_attributes' }>, 'op' | 'attributes'>
@@ -913,6 +941,10 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
             case 'set_stylesheet': {
                 const parsed = DesignStylesheetV1Schema.safeParse(edit.stylesheet);
                 if (!parsed.success) invalidEdit('The stylesheet is invalid.');
+                if (!allowLocked) {
+                    const current = { ...frame, stylesheet, layerTree: tree };
+                    assertDesignStylesheetPreservesLocks(current, { ...current, stylesheet: parsed.data });
+                }
                 inverse.push([{ ...edit, stylesheet }]);
                 stylesheet = parsed.data;
                 break;

@@ -118,6 +118,7 @@ it.each([
     { judge: 'large_seed', allFailed: false },
     { judge: 'large_candidates', allFailed: false },
     { judge: 'large_mixed_candidates', allFailed: false },
+    { judge: 'large_mixed_candidates_reversed', allFailed: false },
     { judge: 'large_captured_candidates', allFailed: false },
     { judge: 'partial_notes', allFailed: false },
     { judge: 'activity_notes', allFailed: false },
@@ -228,7 +229,8 @@ it.each([
     const largeSeed = judge === 'large_seed';
     const omittedWithUnreadable = judge === 'omitted_with_unreadable';
     const oneUnreadable = judge === 'one_unreadable' || judge === 'invalid_with_unreadable' || omittedWithUnreadable;
-    const mixedCandidates = judge === 'large_mixed_candidates';
+    const mixedCandidates = judge === 'large_mixed_candidates' || judge === 'large_mixed_candidates_reversed';
+    const unpicturedIndex = judge === 'large_mixed_candidates_reversed' ? 1 : 0;
     const twoStructuralCandidates = judge === 'large_candidates' || mixedCandidates || oneUnreadable;
     const savedRevision = { headerVersion: signedHome || largeSeed ? 1 : 2, bodyVersion: 1 };
     const sandboxUnavailable = judge === 'improve_sandbox_unavailable';
@@ -425,7 +427,7 @@ it.each([
                         expect(frames).toMatchObject([{ viewport: { width: viewerWidthOnly ? 511 : 390, height: 844 }, operation: { kind: 'screenshot' } }]);
                         if (sandboxUnavailable) return { ok: false, errorCode: 'sandbox_unavailable' };
                         if (structureReview || (draftOnly && !(input && typeof input === 'object' && 'draftScene' in input)) || judge === 'retained' || publicationStopped
-                            || (mixedCandidates ? saved.get(openedFrame!.artifactId)?.header.title === 'Clearer hero 0' : twoStructuralCandidates)) {
+                            || (mixedCandidates ? saved.get(openedFrame!.artifactId)?.header.title === `Clearer hero ${unpicturedIndex}` : twoStructuralCandidates)) {
                             return { ok: false, errorCode: 'design_renderer_unavailable' };
                         }
                         if (judge === 'rendered') await observeBatch(captureBatch);
@@ -781,7 +783,8 @@ it.each([
                 nativeJudgeInputs.push(value);
                 consumedWorkflowImageCount = undefined;
                 try {
-                    if (judge === 'rendered') {
+                    if (judge === 'rendered' || mixedCandidates) {
+                        getActionSpec('execution.run.start').inputSchema.parse(value);
                         const started = await startRenderedJudge(value, readExecutionRunWorkflowObservationSink(context.executionRunWorkflowObservationSink));
                         return { ok: true, result: started };
                     }
@@ -806,7 +809,7 @@ it.each([
                 return { ok: true, result: { runId: 'run-native-judge', callId: 'call-judge', sidechainId: 'sidechain-judge' } };
             }
             if (id !== 'execution.run.get' || !judgeLocalInputId) throw new Error(`Unexpected Judge effect ${id}`);
-            if (judge === 'rendered') {
+            if (judge === 'rendered' || mixedCandidates) {
                 const { runId, waitForInputId } = getActionSpec('execution.run.get').inputSchema.parse(value);
                 if (waitForInputId) await judgeInputsSettled.get(runId);
                 const run = runs.get(runId);
@@ -928,7 +931,6 @@ it.each([
                     const visible = [...saved.keys()].filter(artifactId => params.input.text.includes(artifactId));
                     if (judge === 'large_candidates') throw new Error('The Judge was asked to review oversized structure without images');
                     if (mixedCandidates) {
-                        expect(params.input.text.includes('Candidate 0 content 329')).toBe(true);
                         expect(params.input.imageInputs).toHaveLength(1);
                     }
                     expect(visible).toEqual(oneUnreadable ? [...saved.keys()].slice(1) : [...saved.keys()]);
@@ -1849,11 +1851,22 @@ ${disclosure}` : text;
                 if (judge === 'one_unreadable' && variant.artifactId === [...saved.keys()][0]) return [];
                 const row = summary.variants.find(row => row.status === 'completed' && row.results.variant.variant.artifactId === variant.artifactId);
                 return [{ variant, variantIndex: row?.index,
-                    basis: mixedCandidates && row?.index === 1 ? 'rendered' : 'structure', notes: [] }];
+                    basis: mixedCandidates && row?.index !== unpicturedIndex ? 'rendered' : 'structure', notes: [] }];
             });
             expect(summary.critique).toMatchObject(judge === 'one_unreadable'
                 ? { status: 'failed', reviews, unreviewed: [summary.variants.find(row => row.status === 'completed' && row.results.variant.variant.artifactId === candidates[0]!.variant.artifactId)?.index] }
                 : { status: 'completed', reviews });
+            if (mixedCandidates) {
+                const providerText = judgeProviderImages.flatMap(block =>
+                    block && typeof block === 'object' && 'text' in block && typeof block.text === 'string' ? [block.text] : [],
+                ).join('\n');
+                for (let index = 0; index < 330; index++) {
+                    expect(providerText).toContain(`Candidate ${unpicturedIndex} content ${index}`);
+                }
+                expect(judgeProviderImages.filter(block => (block as { type?: string }).type === 'image'))
+                    .toEqual([...screenshots.values()].map(bytes =>
+                        expect.objectContaining({ type: 'image', data: bytes.toString('base64') })));
+            }
         } else if (rendered || retained || arriving) {
             const publishedText = (text: string) => retained ? `${text}
 

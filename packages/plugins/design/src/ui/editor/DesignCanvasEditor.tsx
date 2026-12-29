@@ -779,8 +779,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     : JSON.stringify([pageId, playing ? playFrameId : nodeId ?? pageId, modeForFrame()]);
   useEffect(() => { markupDrafts.open(markupScene); }, [markupDrafts, markupScene]);
   const readMarkup = useCallback(() => markupDrafts.get(markupScene), [markupDrafts, markupScene]);
-  const { strokes, note: markNote, view: markView, failure: markupFailure, approvalPending: markupApprovalPending } =
-    useSyncExternalStore(markupDrafts.subscribe, readMarkup, readMarkup);
+  const markupDraft = useSyncExternalStore(markupDrafts.subscribe, readMarkup, readMarkup);
+  const { strokes, note: markNote, view: markView, failure: markupFailure, approvalPending: markupApprovalPending } = markupDraft;
   const { onSettleMarkupApproval: settleMarkupApproval, onMarkupApprovalOutcome } = props;
   useEffect(() => {
     if (!markupApprovalPending || !settleMarkupApproval) return;
@@ -1796,12 +1796,10 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         try {
           if (await markupDrafts.adoptPendingHandoff(markupScene)) return;
           const result = await sendMarkup(strokes, markNote, saved =>
-            captureDesignMarkup(document, saved, placements, strokes, markView ?? { modeOverride, appearance: props.appearance }));
-          markupDrafts.recordHandoff(markupScene, result);
-        } catch (error) {
-          markupDrafts.edit(markupScene, { set: { failure: errorMessage(error, say('plugins.design.ui.theMarkupCouldNotBe', 'The markup could not be sent.')) } });
-        }
-        finally { setMarkupSending(false); }
+            captureDesignMarkup(document, saved, placements, strokes, markView ?? { modeOverride, appearance: props.appearance }))
+            .catch(error => ({ delivered: false, outcome: errorMessage(error, say('plugins.design.ui.theMarkupCouldNotBe', 'The markup could not be sent.')) }));
+          await markupDrafts.recordHandoff(markupScene, markupDraft, result, onMarkupApprovalOutcome);
+        } finally { setMarkupSending(false); }
       })}
     />
   ) : null;

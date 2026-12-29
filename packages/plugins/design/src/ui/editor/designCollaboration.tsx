@@ -767,10 +767,14 @@ export function DesignCommentPopover(props: {
     }
     async function clearStandalonePost(expectedId = latestDraft.current.standalonePost?.localId) {
         const kept = await readStoredDraft();
-        if (kept.standalonePost?.localId !== expectedId) return true;
-        const saved = await writeStandalonePost(undefined);
-        if (saved && saved.status !== 'ready') return false;
-        showDraft({ ...latestDraft.current, standalonePost: undefined });
+        if (kept.standalonePost) {
+            if (kept.standalonePost.localId !== expectedId) return true;
+            const saved = await writeStandalonePost(undefined);
+            if (saved && saved.status !== 'ready') return false;
+        }
+        if (latestDraft.current.standalonePost?.localId === expectedId) {
+            showDraft({ ...latestDraft.current, standalonePost: undefined });
+        }
         return true;
     }
     function updateDraft(change: DesignCommentDraft, destination: DesignFeedbackTarget = target) {
@@ -785,10 +789,11 @@ export function DesignCommentPopover(props: {
             standalonePost: previous.standalonePost,
             outcomeUnknown: sameComment ? previous.outcomeUnknown : undefined,
         };
-        retrySettlement.current = undefined;
+        // Edits to the note can supersede its settlement, but the standalone retry has its own identity.
+        if (!next.standalonePost) retrySettlement.current = undefined;
         showDraft(next);
         void writeDraft(next)?.then(
-            result => { if (latestDraft.current === next) setDraftSaveFailed(result.status !== 'ready'); },
+            result => { if (latestDraft.current === next) setDraftSaveFailed(result.status !== 'ready' || Boolean(retrySettlement.current)); },
             () => { if (latestDraft.current === next) setDraftSaveFailed(true); },
         );
     }
@@ -820,7 +825,7 @@ export function DesignCommentPopover(props: {
     const composer = useRef<HTMLTextAreaElement | null>(null);
     const telling = target === 'agent';
     const linkRecipients = props.thread?.linkReplyRecipients;
-    const linkReplyTo = value.linkReplyTo;
+    const linkReplyTo = value.standalonePost ? value.standalonePost.linkReplyTo : value.linkReplyTo;
     const linkRecipient = linkReplyTo ? linkRecipients?.find(recipient => recipient.messageId === linkReplyTo) : linkRecipients?.[0];
     const commentMode = props.thread ? props.thread.encryptionMode : itemEncryptionMode;
     const inSession = props.tell?.inSession === true;
@@ -898,7 +903,7 @@ export function DesignCommentPopover(props: {
             const localId = replay?.localId ?? ((!standalone && submitted.localId) || globalThis.crypto.randomUUID());
             const commentTarget = replay ? replay.commentTarget : telling || linkThread ? undefined
                 : (!standalone ? submitted.commentTarget : undefined) ?? props.readCommentTarget?.();
-            const recipient = replay ? replay.linkReplyTo : linkReplyTo;
+            const recipient = replay ? replay.linkReplyTo : submitted.linkReplyTo;
             const mode = replay ? replay.itemEncryptionMode : props.thread ? undefined : itemEncryptionMode;
             if (standalone) post = replay ?? { expression: standalone, localId, commentTarget, linkReplyTo: recipient, itemEncryptionMode: mode };
             if (!telling) {
@@ -973,12 +978,13 @@ export function DesignCommentPopover(props: {
                 });
             } else if (post && result?.outcomeUnknown && !replay) {
                 await settleDraft(async () => {
-                    const kept = await readStoredDraft();
+                    const kept = await readStoredDraft().catch(() => undefined);
+                    // The active composer can replay the original submission even when the device cannot keep it yet.
+                    showDraft({ ...latestDraft.current, standalonePost: kept?.standalonePost ?? post });
+                    if (!kept) return false;
                     if (kept.standalonePost) return true;
                     const saved = await writeStandalonePost(post);
-                    if (saved && saved.status !== 'ready') return false;
-                    showDraft({ ...latestDraft.current, standalonePost: post });
-                    return true;
+                    return !saved || saved.status === 'ready';
                 });
             } else if (!telling && standalone && !replay) {
                 const restored: FeedbackDraft = { ...submitted, expressions: [...(submitted.expressions ?? []), standalone], audience: 'comment', localId: undefined, commentTarget: undefined };
@@ -1111,7 +1117,7 @@ export function DesignCommentPopover(props: {
             {!telling && linkRecipients && (linkRecipients.length > 1 || (linkReplyTo && !linkRecipient)) ? (
                 <div className="aud">
                     <DesignMenu label={say('plugins.design.ui.whoItsFor', 'Who it’s for')} triggerLabel={linkRecipient?.name}
-                        triggerClassName="dce-btn ghost" disabled={submitting || !draftReadable}
+                        triggerClassName="dce-btn ghost" disabled={submitting || !draftReadable || Boolean(value.standalonePost)}
                         trigger={<>{linkRecipient?.name ?? say('plugins.design.ui.whoItsFor', 'Who it’s for')} <DesignIcon name="chevD" size={14} /></>}>
                         {close => linkRecipients.map((recipient, index) => (
                             <button key={recipient.messageId} type="button" className="dce-mi2" role="menuitemradio"

@@ -6,7 +6,7 @@ import type { ArtifactRevisionV1, CanvasNodeRefV1 } from '@happier-dev/plugin-sd
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { z } from 'zod/v4';
 
-import { designMarkupApprovalInbox, type DesignHandoff } from '../designMessages.js';
+import { designMarkupApprovalInbox, readDesignHandoff, type DesignHandoff } from '../designMessages.js';
 import type { DesignMarkupStroke } from './designEditorParts.js';
 import { say } from '../designText.js';
 
@@ -95,8 +95,9 @@ function markupHandoffEdit(result: DesignHandoff): MarkupEdit {
       : result.failure ? { cause: result.failure, message: result.outcome } : result.outcome } };
 }
 
-export function recordDesignMarkupHandoff(device: DesignDraftDevice, scene: string, result: DesignHandoff) {
-  return persistMarkupEdit(device, scene, markupHandoffEdit(result));
+export function sameDesignMarkupDrawing(left: MarkupDraft, right: MarkupDraft) {
+  return left.note === right.note && JSON.stringify(left.strokes) === JSON.stringify(right.strokes)
+    && JSON.stringify(left.view) === JSON.stringify(right.view);
 }
 
 export async function readDesignMarkupDraft(device: DesignDraftDevice, scene: string): Promise<MarkupDraft> {
@@ -109,6 +110,22 @@ export async function readDesignMarkupDraft(device: DesignDraftDevice, scene: st
     // Earlier drafts recorded a lock without its Ask identity. Retain the
     // marks and give the person a safe recovery with an Inbox check.
     failure: approvalPending === true ? say('plugins.design.ui.checkInboxForTheEarlier', 'Check Inbox for the earlier request before retrying.') : draft.failure };
+}
+
+/** Apply an initial handoff answer only to the drawing allowed to receive it. */
+export async function reconcileDesignMarkupHandoff(device: DesignDraftDevice | undefined, scene: string,
+  submitted: MarkupDraft, handoff: DesignHandoff, beforeSend: MarkupDraft = submitted) {
+  const current = device && await readDesignMarkupDraft(device, scene).catch(() => undefined);
+  const matchesSubmitted = current !== undefined && sameDesignMarkupDrawing(current, submitted);
+  if (current && (current.approvalPending || (!matchesSubmitted && !sameDesignMarkupDrawing(current, beforeSend)))) {
+    return { draft: current, matched: false, saveFailed: false };
+  }
+  const edit = markupHandoffEdit(handoff);
+  const draft = applyEdit(submitted, edit);
+  // The card can send an attached drawing while Details has a different drawing already saved.
+  if (!device || !matchesSubmitted) return { draft, matched: true, saveFailed: Boolean(device && !current) };
+  const saved = await persistMarkupEdit(device, scene, edit).catch(() => undefined);
+  return { draft, matched: true, saveFailed: saved?.status !== 'ready' };
 }
 
 type MarkupApprovalObservation = Readonly<{ settled: boolean; handoff: DesignHandoff }>;
@@ -154,11 +171,14 @@ export function createDesignMarkupDrafts(device: DesignDraftDevice | undefined, 
     return entry;
   }
 
-  function editDraft(scene: string, edit: MarkupEdit) {
-    const entry = open(scene);
+  function projectEdit(entry: SceneDraft, edit: MarkupEdit) {
     entry.duringRead?.push(edit);
     entry.value = applyEdit(entry.value, edit);
     changed();
+  }
+
+  function editDraft(scene: string, edit: MarkupEdit) {
+    projectEdit(open(scene), edit);
     if (!device) return;
     void persistMarkupEdit(device, scene, edit).then(result => {
       if (result.status !== 'ready') onSaveFailure();
@@ -181,8 +201,11 @@ export function createDesignMarkupDrafts(device: DesignDraftDevice | undefined, 
       changed();
       return true;
     },
-    recordHandoff(scene: string, result: DesignHandoff) {
-      editDraft(scene, markupHandoffEdit(result));
+    async recordHandoff(scene: string, submitted: MarkupDraft, handoff: DesignHandoff, presentOutcome?: (message: string) => void) {
+      const { draft, matched, saveFailed } = await reconcileDesignMarkupHandoff(device, scene, submitted, handoff);
+      if (saveFailed) onSaveFailure();
+      projectEdit(open(scene), { set: { approvalPending: draft.approvalPending, failure: draft.failure } });
+      if (!matched && draft.approvalPending) presentOutcome?.(readDesignHandoff(draft.approvalPending).outcome);
     },
     async settleApproval(scene: string, receipt: ActionApprovalRequestCreatedResult,
       observation: MarkupApprovalObservation | undefined, signal: AbortSignal,
@@ -202,10 +225,7 @@ export function createDesignMarkupDrafts(device: DesignDraftDevice | undefined, 
       const set = !result ? { failure: observationFailure() }
         : { approvalPending: result.draft.approvalPending, failure: result.draft.failure };
       // The result only owns approval fields. Keep strokes and notes edited in this view.
-      const edit = { set };
-      entry.duringRead?.push(edit);
-      entry.value = applyEdit(entry.value, edit);
-      changed();
+      projectEdit(entry, { set });
       if (result?.matched && !result.saveFailed && observation?.settled) presentOutcome?.(observation.handoff.outcome);
     },
     edit: editDraft,

@@ -4,7 +4,7 @@ import { createPortablePathCollisionRegistry, isPortableRelativePath } from '@ha
 import { z } from 'zod/v4';
 
 import type { DesignRepoMarkupDiagnostic } from '../actions/designRepoContracts.js';
-import { escapeDesignMarkupText, serializeDesignAttributes, serializeDesignInlineStyles } from './designCode.js';
+import { escapeDesignMarkupText, inlineDesignCascade, serializeDesignAttributes, serializeDesignInlineStyles } from './designCode.js';
 import { designId, designRepoMarkup, importDesignHtml, readDesignRepoStylesheet, repoPreservesBreaks, type DesignStylesV1 } from './designMarkup.js';
 import { DesignPackageFontFacesV1Schema } from './designPackageV1.js';
 import { DesignWorkV1Schema, type DesignFrameV1, type DesignWorkV1 } from './designWorkV1.js';
@@ -187,6 +187,16 @@ export function decodeDesignRepoFrame(entry: FrameEntry, html: Uint8Array, css?:
     const layout = preserveAuthoredText ? {
         authoredText: new Map<string, { text: string; source: string }>(), compact: false,
     } : undefined;
+    const cssPath = entry.stylesheetFile;
+    const stylesheetFile = css && cssPath ? readText(cssPath, css) : undefined;
+    let stylesheet: string | undefined;
+    const readStylesheet = () => stylesheet ??= stylesheetFile && cssPath
+        ? readDesignRepoStylesheet(stylesheetFile.source, (line, message) => {
+            diagnostics.push({ code: 'unsupported_markup', file: cssPath, frameId: entry.id, line, message });
+        }) : '';
+    const identity = { frameId: entry.id, frameRevision: computeRepoFrameRevision(html, css),
+        ...(entry.viewportId === undefined ? {} : { viewportId: entry.viewportId }),
+        ...(entry.modeId === undefined ? {} : { modeId: entry.modeId }) };
     let styles: DesignStylesV1 = {};
     let sourceLine: ReturnType<typeof sourceLineAt> | undefined;
     const layerTree = importDesignHtml(markup.source, { repo: {
@@ -195,19 +205,18 @@ export function decodeDesignRepoFrame(entry: FrameEntry, html: Uint8Array, css?:
             diagnostics.push({ code: 'unsupported_markup', file: entry.file, frameId: entry.id, line: sourceLine(offset), message });
         },
         frameStyles(value) { styles = value; },
+        resolveTextStyles(layerTree) {
+            const stylesheet = readStylesheet();
+            if (/\b(?:display|white-space)\s*:/iu.test(stylesheet)) {
+                return inlineDesignCascade({ ...identity, layerTree, styles, stylesheet });
+            }
+        },
         ...(layout && {
             authoredText(id, text, source) { layout.authoredText.set(id, { text, source }); },
             compactFrame() { layout.compact = true; },
         }),
     } });
-    const cssPath = entry.stylesheetFile;
-    const stylesheetFile = css && cssPath ? readText(cssPath, css) : undefined;
-    const stylesheet = stylesheetFile && cssPath ? readDesignRepoStylesheet(stylesheetFile.source, (line, message) => {
-        diagnostics.push({ code: 'unsupported_markup', file: cssPath, frameId: entry.id, line, message });
-    }) : '';
-    const frame: DesignFrameV1 = { frameId: entry.id, frameRevision: computeRepoFrameRevision(html, css),
-        ...(entry.viewportId === undefined ? {} : { viewportId: entry.viewportId }),
-        ...(entry.modeId === undefined ? {} : { modeId: entry.modeId }), layerTree, styles, stylesheet };
+    const frame: DesignFrameV1 = { ...identity, layerTree, styles, stylesheet: readStylesheet() };
     return { frame, diagnostics, layout, eol: { html: markup.eol, ...(stylesheetFile ? { css: stylesheetFile.eol } : {}) } };
 }
 

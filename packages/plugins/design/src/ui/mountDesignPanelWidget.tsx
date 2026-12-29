@@ -466,7 +466,13 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
             const read = draft.read();
             latestRead = read;
             void read.then(value => {
-                if (retired || !value || latestRead !== read || written !== draftWrites.current) return;
+                if (retired || latestRead !== read || written !== draftWrites.current) return;
+                if (!value) {
+                    // The visible picks are the edit base until the shared draft can be read again.
+                    written.baseParts ??= latestMixParts.current;
+                    return;
+                }
+                delete written.baseParts;
                 reconcileDraft(value);
             });
         }
@@ -491,7 +497,7 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
     }
 
     async function saveDraft(change: Parameters<DesignPanelMixDraft['update']>[0], {
-        onSaved, onRetry, baseParts,
+        onSaved, onRetry, baseParts = draftWrites.current.baseParts,
     }: { onSaved?: () => void; onRetry?: () => Promise<void>; baseParts?: readonly DesignMixPart[] } = {}) {
         if (draft) {
             // Keep the optimistic selection visible until the person can recover a refused write.
@@ -511,7 +517,7 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
                 return;
             }
             write.unsettled = false;
-            delete write.baseParts;
+            if (change.parts) delete write.baseParts;
         }
         onSaved?.();
     }
@@ -522,7 +528,11 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
         if (!baseParts) return;
         const parts = latestMixParts.current;
         const current = await draft?.read();
-        if (signal.aborted || !current || written !== draftWrites.current || parts !== latestMixParts.current) return;
+        if (signal.aborted || written !== draftWrites.current || parts !== latestMixParts.current) return;
+        if (!current) {
+            showDraftRetry(reconcilePartEdit);
+            return;
+        }
         // Apply only the local additions and removals to the choices saved in either view.
         const before = new Set(baseParts.map(designMixPartKey));
         const after = new Set(parts.map(designMixPartKey));
@@ -551,8 +561,10 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
         const baseParts = write.baseParts ?? latestMixParts.current;
         latestMixParts.current = parts;
         setMixParts(parts);
-        if (write.baseParts && !write.pending) void reconcilePartEdit();
-        else void saveDraft({ selecting: true, parts }, { baseParts, onRetry: reconcilePartEdit });
+        if (write.baseParts && !write.pending) {
+            draftWrites.current = { unsettled: true, baseParts };
+            void reconcilePartEdit();
+        } else void saveDraft({ selecting: true, parts }, { baseParts, onRetry: reconcilePartEdit });
     }
 
     function removePart(part: DesignMixPart) {
@@ -561,8 +573,9 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
         setRefusal(undefined);
     }
 
-    function clearSelection(onSaved?: () => void, onRetry?: () => Promise<void>) {
-        return saveDraft({ selecting: false, parts: [] }, { onRetry, onSaved() {
+    function clearSelection(onSaved?: () => void, onRetry?: () => Promise<void>,
+        baseParts = draftWrites.current.baseParts ?? latestMixParts.current) {
+        return saveDraft({ selecting: false, parts: [] }, { baseParts, onRetry, onSaved() {
             setMixOpen(false);
             latestMixParts.current = [];
             setMixParts([]);
@@ -583,12 +596,12 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
         const base = failedBase ?? written.baseParts;
         const retry = () => clearCurrentSelection(parts, onSaved, base);
         if (!current) {
-            draftWrites.current = { unsettled: true, onRetry: retry };
+            draftWrites.current = { unsettled: true, baseParts: base ?? parts, onRetry: retry };
             showDraftRetry(retry);
             return;
         }
         if (current.selecting && (sameMixParts(current.parts, parts) || (base && sameMixParts(current.parts, base)))) {
-            await clearSelection(onSaved, retry);
+            await clearSelection(onSaved, retry, current.parts);
         } else {
             draftWrites.current = { unsettled: false };
             setDraftNotice(undefined);

@@ -14,7 +14,7 @@ import { buildDesignCommentParts, DESIGN_COLLABORATION_CSS, DesignCommentPopover
   type DesignCommentExpressionHost, type DesignCommentInput, type DesignCommentSubmissionResult, type DesignCommentThread, type DesignTellDrawing } from './editor/designCollaboration.js';
 import { DESIGN_EDITOR_CSS } from './editor/designEditorCss.js';
 import { DesignIcon } from './editor/designIcons.js';
-import { designFeedbackDraftKey, designFeedbackDraftTarget, designMarkupDraftKey, designPanelMarkupScene, readDesignMarkupDraft, reconcileDesignMarkupApproval, recordDesignMarkupHandoff, type DesignDraftDevice } from './editor/designMarkupDrafts.js';
+import { designFeedbackDraftKey, designFeedbackDraftTarget, designMarkupDraftKey, designPanelMarkupScene, readDesignMarkupDraft, reconcileDesignMarkupApproval, reconcileDesignMarkupHandoff, sameDesignMarkupDrawing, type DesignDraftDevice } from './editor/designMarkupDrafts.js';
 import { captureDesignMarkup, observeDesignMarkupApproval, sendDesignMarkup, type SavedMarkupScene, type WaitForDesignMarkupApproval } from './editor/designMarkupHandoff.js';
 import { designFramePlacements, designLayerName } from './editor/designWorkProjection.js';
 import { DesignStylesheet } from './DesignStylesheet.js';
@@ -105,11 +105,6 @@ type AttachedDrawing = Readonly<{
   approvalOutcome?: DesignHandoff;
 }>;
 
-function sameDrawing(left: AttachedDrawing['draft'], right: AttachedDrawing['draft']) {
-  return left.note === right.note && JSON.stringify(left.strokes) === JSON.stringify(right.strokes)
-    && JSON.stringify(left.view) === JSON.stringify(right.view);
-}
-
 function drawingLoadFailure(error: unknown) {
   return { error: errorMessage(error, say('plugins.design.ui.theMarkupCouldNotBe', 'The markup could not be sent.')) };
 }
@@ -174,7 +169,7 @@ export function DesignFeedbackSheet(props: Readonly<{
         && current.device === device && current.draft.approvalPending === receipt ? update(current) : current);
     };
     const reconcileDraft = async (draft: AttachedDrawing['draft'], approvalOutcome?: DesignHandoff, saveFailed?: boolean) => {
-      if (!sameDrawing(draft, submittedDraft)) {
+      if (!sameDesignMarkupDrawing(draft, submittedDraft)) {
         const loaded = await loadDrawing(subject, device, scene, draft).catch(drawingLoadFailure);
         updateDrawing(() => loaded);
         return;
@@ -231,20 +226,14 @@ export function DesignFeedbackSheet(props: Readonly<{
         note: [drawing.draft.note.trim(), note].filter(Boolean).join('\n\n'), strokes: drawing.draft.strokes, image: drawing.image,
         redesignSessionId: props.sessionId,
       }, signal, props.presentFailure);
-      const current = await readDesignMarkupDraft(drawing.device, drawing.scene).catch(() => undefined);
-      const matchesSubmitted = current && sameDrawing(current, drawing.draft);
-      if (current && !matchesSubmitted && !sameDrawing(current, latest)) {
-        const replacement = await loadDrawing(subject, drawing.device, drawing.scene, current).catch(drawingLoadFailure);
-        setDrawing(replacement);
+      const { draft: current, matched, saveFailed } = await reconcileDesignMarkupHandoff(drawing.device, drawing.scene, drawing.draft, handoff, latest);
+      if (!matched) {
+        setDrawing(sameDesignMarkupDrawing(current, drawing.draft)
+          ? { ...drawing, draft: current, approvalOutcome: undefined }
+          : await loadDrawing(subject, drawing.device, drawing.scene, current).catch(drawingLoadFailure));
         return { accepted: false };
       }
-      // When Details already had another drawing at Send, the card shows the result for its
-      // attached drawing and Details keeps its own draft.
-      const saved = matchesSubmitted
-        ? await recordDesignMarkupHandoff(drawing.device, drawing.scene, handoff).catch(() => undefined) : undefined;
-      setDrawing({ ...drawing, draft: { ...drawing.draft, approvalPending: handoff.approvalPending ?? null },
-        approvalOutcome: handoff.approvalPending ? undefined : handoff,
-        saveFailed: !current || Boolean(matchesSubmitted && saved?.status !== 'ready') });
+      setDrawing({ ...drawing, draft: current, approvalOutcome: current.approvalPending ? undefined : handoff, saveFailed });
       return { accepted: false, handoff };
     }
     if (!note) return { accepted: false };

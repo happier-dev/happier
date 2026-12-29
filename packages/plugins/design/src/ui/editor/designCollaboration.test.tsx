@@ -713,6 +713,104 @@ describe('Design collaboration', () => {
             expect(onComment).toHaveBeenCalledOnce();
         });
 
+    it.each(['write', 'read'] as const)('replays a lost sticker after a failed device %s without posting its companion note', async failure => {
+        const work = createPricingWork();
+        const frameId = 'pricing-page';
+        const layerId = layerIdByName(work, frameId, 'Start a Team');
+        const sticker = refusedMedia[0];
+        let stored = { text: '' };
+        let fail = false;
+        const request: NonNullable<PluginUiHostApi['deviceState']> = async mutation => {
+            if (fail && (failure === 'read' ? mutation.operation === 'read'
+                : mutation.operation === 'update' && Boolean(mutation.set.standalonePost))) {
+                fail = false;
+                return { status: 'unavailable', reason: 'scope_unavailable' };
+            }
+            if (mutation.operation === 'update') stored = { ...stored, ...mutation.set };
+            return { status: 'ready', value: stored };
+        };
+        const onComment = vi.fn<NonNullable<DesignCanvasEditorProps['onComment']>>()
+            .mockImplementationOnce(async () => {
+                fail = true;
+                return { accepted: false, outcomeUnknown: true };
+            })
+            .mockResolvedValue({ accepted: true });
+        const editor = await mount({ work, chrome: 'touch', initialFeedback: { frameId, layerId, audience: 'discussion' },
+            onComment, commentDraftDevice: { request, key: 'pricing-draft' },
+            expressionHost: { openExpressionPicker: async () => ({ kind: 'compose', delivery: 'send', choice: sticker }) } });
+        onTestFinished(editor.unmount);
+        const field = editor.container.querySelector('.dce-thread')!;
+        const text = 'Keep this note aside';
+        await writeNote(field, text);
+        await act(async () => editor.button('Add expression')!.click());
+        expect(onComment.mock.calls[0]?.[1]).toEqual({ text: '', expressions: [expect.objectContaining(sticker)] });
+        expect(field.querySelector('[role=alert]')).not.toBeNull();
+
+        await act(async () => editor.button('Post comment')!.click());
+        expect(onComment.mock.calls[1]).toEqual(onComment.mock.calls[0]);
+        expect(field.querySelector('textarea')?.value).toBe(text);
+        expect(stored.text).toBe(text);
+        expect(editor.button('Remove Wave')).toBeUndefined();
+        expect(field.querySelector('[role=alert]')).toBeNull();
+    });
+
+    it('shows the original guest on a pending sticker retry until it settles', async () => {
+        const work = createPricingWork();
+        const frameId = 'pricing-page';
+        const layerId = layerIdByName(work, frameId, 'Start a Team');
+        const guest = (id: string, name: string) => ({
+            id, createdAt: 1, hidden: false, author: 'guest' as const,
+            content: { parts: [{ t: 'text' as const, text: 'Looks good' }], publicReview: { name, pin: { frameId, nodeId: layerId } } },
+        });
+        const first = guest('first-guest', 'Alex');
+        const second = guest('second-guest', 'Bella');
+        const comments = projectDesignLinkReview([first, { ...second, replyTo: first.id }],
+            { artifactId: 'work-1', shareId: 'share-1' }, work);
+        let stored = { text: '' };
+        const request: NonNullable<PluginUiHostApi['deviceState']> = async mutation => {
+            if (mutation.operation === 'update') stored = { ...stored, ...mutation.set };
+            return { status: 'ready', value: stored };
+        };
+        const onComment = vi.fn<NonNullable<DesignCanvasEditorProps['onComment']>>()
+            .mockResolvedValueOnce({ accepted: false, outcomeUnknown: true })
+            .mockResolvedValue({ accepted: true });
+        const editor = await mount({ work, chrome: 'touch', comments, initialSelection: null, onComment,
+            commentDraftDevice: { request, key: 'pricing-draft' },
+            expressionHost: { openExpressionPicker: async () => ({ kind: 'compose', delivery: 'send', choice: refusedMedia[0] }) } });
+        onTestFinished(editor.unmount);
+        const pin = editor.container.querySelector<HTMLButtonElement>('.dce-pin')!;
+        const thread = () => editor.container.querySelector('.dce-thread')!;
+        const recipient = () => thread().querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!;
+        const choose = async (name: string) => {
+            await act(async () => recipient().click());
+            const option = [...thread().querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
+                .find(item => item.textContent?.trim() === name);
+            await act(async () => option?.click());
+        };
+
+        await act(async () => pin.click());
+        await choose('Bella');
+        expect(recipient().getAttribute('aria-label')).toBe('Bella');
+        const text = 'Notes for later';
+        await writeNote(thread(), text);
+        await act(async () => editor.button('Add expression')!.click());
+        expect(onComment.mock.calls[0]?.[4]).toBe(second.id);
+        await choose('Alex');
+        await act(async () => editor.button('Cancel')!.click());
+        await act(async () => pin.click());
+
+        const displayedGuest = recipient().getAttribute('aria-label');
+        await act(async () => editor.button('Post comment')!.click());
+        expect({ displayedGuest, retry: onComment.mock.calls[1] }).toEqual({ displayedGuest: 'Bella', retry: onComment.mock.calls[0] });
+        expect(thread().querySelector('textarea')?.value).toBe(text);
+
+        await choose('Alex');
+        expect(recipient().getAttribute('aria-label')).toBe('Alex');
+        await act(async () => editor.button('Post comment')!.click());
+        expect(onComment.mock.calls[2]?.[1]).toBe(text);
+        expect(onComment.mock.calls[2]?.[4]).toBeUndefined();
+    });
+
     it('keeps the existing reply when a sticker retry opens its thread', async () => {
         const work = createPricingWork();
         const frameId = 'pricing-page';
