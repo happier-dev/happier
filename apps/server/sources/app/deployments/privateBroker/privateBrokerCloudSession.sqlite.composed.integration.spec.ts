@@ -8,7 +8,10 @@ import {
 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionIdsV1';
 import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
-import { HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_WITHDRAW_ENTRY_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import {
+    HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_WITHDRAW_ENTRY_PATH_V1,
+    SignedBrokerPressV1Schema, computeBrokerEntryDigestV1, createBrokerEntrySigningInputV1, readBrokerEntryHeaderV1,
+} from '@happier-dev/protocol/broker/brokerJobV1';
 import { HOME_BROKER_PERMISSIONS_PATH_V1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import {
     TeamCredentialBrokerPermissionPreparationV1Schema,
@@ -17,6 +20,15 @@ import {
     teamCredentialDirectMaterialPathV1,
 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends';
+import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import {
+    createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1,
+    projectAdmittedSessionOwnerCompatibilityViewV1, SESSION_METADATA_LAYOUT_VERSION_V1,
+} from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import {
+    applyAcpConfigOptionIntentSessionMetadata, applyAcpSessionModeIntentSessionMetadata, applyModelIntentSessionMetadata,
+} from '@happier-dev/agents/session/state/metadataWriters';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -30,9 +42,12 @@ import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerE
 import { registerHomeSessionInputPictureRoutes } from '@/app/api/routes/session/registerHomeSessionInputPictureRoutes';
 import { registerHomeBrokerRoutes } from '@/app/api/routes/deployments/registerHomeBrokerRoutes';
 import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
+import { sessionRoutes } from '@/app/api/routes/session/sessionRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { readAdmittedHomeCloudOwnerMetadata } from '@/app/session/cloud/homeCloudOwnerMetadata';
+import { updateSessionMetadataEnvelopeTuple } from '@/app/session/sessionWriteService';
 import { createHomeCloudPublisherHost } from '@/app/session/cloud/createHomeCloudPublisherHost';
 import { startHomeCloudPublisherHost } from '@/app/session/cloud/startHomeCloudPublisherHost';
 import { sendWorkflowHomeOriginInput } from '@/app/workflows/sendWorkflowHomeOriginInput';
@@ -46,10 +61,11 @@ import { createAccountTokenForTests, createLightSqliteHarness } from '@/testkit/
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '../../../../../ui/sources/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '../../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '../../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness';
-import { prepareInstalledBrokerEntry, prepareInstalledBrokerPress, prepareInstalledBrokerWithdrawal } from '../../../../../ui/sources/sync/ops/actions/actionAccountAutomationArming';
+import { prepareInstalledBrokerEntry, prepareInstalledBrokerPress, prepareInstalledBrokerWithdrawal, signInstalledPrivateBrokerProof } from '../../../../../ui/sources/sync/ops/actions/actionAccountAutomationArming';
 import { prepareInstalledBrokerPermission } from '../../../../../ui/sources/sync/ops/actions/actionBrokerSchedulePermission';
 import { createBrokerTestDatabase } from './privateBroker.testFixture';
 import { BROKER_SESSIONS_PATH } from './privateBrokerSessionContract';
+import { connectPrivateBrokerStore } from './privateBrokerStore';
 import { createPrivateDeploymentBroker } from './privateDeploymentBroker';
 
 vi.mock('socket.io-client', async original =>
@@ -70,8 +86,14 @@ it.each(['plain', 'e2ee'] as const)('requires current Allow for a signed Broker 
 it('delivers signed pictures on Start and on a waiting Send', () =>
     exerciseBrokerCloudSession('e2ee', { pictures: true }));
 
-async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: { verifyAllow?: true; outageOnly?: true; pictures?: true }) {
+it('delivers the Session selection signed by the App on Send through the Broker', () =>
+    exerciseBrokerCloudSession('e2ee', { sessionChoice: true }));
+
+async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
+    verifyAllow?: true; outageOnly?: true; pictures?: true; sessionChoice?: true;
+}) {
     const outageOnly = options?.outageOnly === true;
+    const uncertainChoiceText = 'Cursor received this message but its receipt was lost';
     const origin = 'https://cloud-broker.example.test';
     const submitToken = randomBytes(32).toString('base64url');
     const home = await createLightSqliteHarness({ initAuth: true, initEncrypt: true, initFiles: options?.pictures, tempDirPrefix: 'broker-cloud-session-', env: {
@@ -106,7 +128,7 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: { ve
             const authority = { homeId, accountId, isCurrent: () => true, credentials, encryptionMode: mode };
             const homeOrigin = 'https://cloud-home.example.test';
             const ref = { service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' }, accountId: 'broker-cursor' };
-            const selected = await prepareInstalledBrokerEntry(authority, {
+            let selected = await prepareInstalledBrokerEntry(authority, {
                 brokerId, wrappingKey: { keyId, publicKey: encodeBase64(publicKey, 'base64url') },
                 entry: { entryId: randomUUID(), entryVersion: 1, authenticationModeId: 'api-key', destination: null, ref, settings: {} },
                 secret: { credentialValues: { apiKey: 'cursor-private-boundary-key' }, configurationValues: {} },
@@ -141,7 +163,16 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: { ve
                     expect(url.origin).toBe('https://api.cursor.com');
                     providerPaths.push(url.pathname);
                     expect(new Headers(init?.headers).get('authorization')).toBe(`Basic ${Buffer.from('cursor-private-boundary-key:').toString('base64')}`);
-                    if (url.pathname === '/v1/models') return Response.json({ items: [{ id: 'broker-model', displayName: 'Broker Model' }] });
+                    if (url.pathname === '/v1/models') return Response.json({ items: (options?.sessionChoice && posts.length > 0
+                        ? [['broker-model', 'Broker Model'], ['second-model', 'Second Model']]
+                        : [['broker-model', 'Broker Model']]).map(([id, displayName]) => ({ id, displayName,
+                        ...(options?.sessionChoice ? {
+                            parameters: [{ id: PROVIDER_REASONING_EFFORT_OPTION_ID, values: ['low', 'high'].map(value => ({ value })) }],
+                            variants: ['low', 'high'].map(value => ({
+                                params: [{ id: PROVIDER_REASONING_EFFORT_OPTION_ID, value }],
+                            })),
+                        } : {}),
+                    })) });
                     if (url.pathname === '/v1/environments/broker-fixture') return Response.json({ id: 'broker-fixture', name: 'Broker fixture' });
                     if (url.pathname === '/v1/agents' && init?.method === 'POST') {
                         const payload: { prompt: { text: string } } = await new Response(init.body).json();
@@ -167,6 +198,7 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: { ve
                             return Response.json({ run: { id: 'run-54', agentId: providerSessionId, status: 'CREATING' } });
                         }
                         posts.push(payload);
+                        if (payload.prompt.text === uncertainChoiceText) return Response.json({});
                         return Response.json({ run: { id: `run-${posts.length}`, agentId: providerSessionId, status: 'CREATING' } });
                     }
                     if (url.pathname.endsWith('/usage')) return Response.json({ runs: [] });
@@ -178,9 +210,9 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: { ve
                     }
                     if (url.pathname.endsWith('/stream')) {
                         const frame = (type: string, value: unknown) => 'event: ' + type + '\ndata: ' + JSON.stringify(value) + '\n\n';
-                        const release = outageOnly || options?.pictures ? heldRecoveryReplies.get(runId ?? '')
+                        const release = outageOnly || options?.pictures || options?.sessionChoice ? heldRecoveryReplies.get(runId ?? '')
                             : runId === 'run-3' ? releaseThirdReply.promise : undefined;
-                        if (release || (!outageOnly && (runId === 'run-4' || runId === 'run-51' || runId === 'run-52' || runId === 'run-54'))) return new Response(new ReadableStream({
+                        if (release || (!outageOnly && !options?.sessionChoice && (runId === 'run-4' || runId === 'run-51' || runId === 'run-52' || runId === 'run-54'))) return new Response(new ReadableStream({
                             start(controller) {
                                 const signal = init?.signal;
                                 if (signal?.aborted) controller.error(signal.reason);
@@ -232,10 +264,12 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: { ve
             let address = await broker.app.listen({ host: '127.0.0.1', port: 0 });
             const disconnectStartedReply = new AbortController();
             let failedAttaches = 0;
-            const traffic: Array<{ path: string; status: number; failure?: string }> = [];
+            const traffic: Array<{ kind?: string; path: string; status: number; failure?: string }> = [];
             const brokerStopRequests: string[] = [];
             const brokerStopReplies: unknown[] = [];
             let startTurnId: string | undefined;
+            let checkAppSelectionSignature = false;
+            let checkBrokerSelectionDigest = false;
             let corruptNextPicture = false;
             let corruptedPictureResponse: unknown;
             const relay = vi.spyOn(globalThis, 'fetch').mockImplementation(async (target, init) => {
@@ -248,6 +282,16 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: { ve
                     : init?.signal;
                 if (request?.kind === 'start') startTurnId = request.turnId;
                 if (request?.kind === 'stop') brokerStopRequests.push(request.sessionId);
+                if (checkBrokerSelectionDigest && request?.kind === 'send' && request.sessionSelection) {
+                    checkBrokerSelectionDigest = false;
+                    const { sessionSelection: _selection, ...withoutSelection } = request;
+                    const count = posts.length;
+                    const refused = await priorFetch(new URL(url.pathname + url.search, address), {
+                        ...init, body: JSON.stringify(withoutSelection), signal,
+                    });
+                    expect(await refused.json()).toMatchObject({ ok: false, errorCode: 'broker_operation_unavailable' });
+                    expect(posts).toHaveLength(count);
+                }
                 let body = init?.body;
                 const willCorruptPicture = corruptNextPicture && url.pathname === BROKER_SESSIONS_PATH
                     && new Headers(init?.headers).get('content-type') === 'application/octet-stream';
@@ -265,7 +309,7 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: { ve
                 });
                 if (willCorruptPicture) corruptedPictureResponse = await response.clone().json();
                 if (request?.kind === 'stop') brokerStopReplies.push(await response.clone().json());
-                traffic.push({ path: url.pathname, status: response.status, ...(response.ok ? {} : { failure: await response.clone().text() }) });
+                traffic.push({ kind: request?.kind, path: url.pathname, status: response.status, ...(response.ok ? {} : { failure: await response.clone().text() }) });
                 if (response.headers.get('content-type')?.startsWith('application/x-ndjson')) {
                     const stream = response.clone().body!;
                     void (async () => {
@@ -293,6 +337,8 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: { ve
                 registerSavedSecretResourceRoutes(app);
                 const sendPath = `/v1/actions/${SESSION_MESSAGE_SEND_ACTION_ID_V1}`;
                 const receivedSends: unknown[] = [];
+                const pendingEdits: unknown[] = [];
+                let sendHome = app;
                 app.addHook('preHandler', async request => {
                     if (request.url === sendPath) receivedSends.push(request.body);
                 });
@@ -306,12 +352,31 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: { ve
                         credentials: deviceCredentials, configureSocket: configureConnectedServerSocketBoundary,
                         async request(input, init) {
                             const url = new URL(String(input));
-                            if (url.pathname !== '/v4/connect/qualified/credential'
+                            const modelListRoute = options?.sessionChoice && url.pathname === `/v1/actions/${AGENT_MODELS_LIST_ACTION_ID_V1}`;
+                            const sessionRoute = options?.sessionChoice && /^\/v[1-5]\/sessions(?:\/|$)/.test(url.pathname);
+                            if (url.pathname !== '/v4/connect/qualified/credential' && url.pathname !== sendPath && !sessionRoute && !modelListRoute
                                 && url.pathname !== HOME_BROKER_PERMISSIONS_PATH_V1
                                 && !url.pathname.startsWith('/v1/teams/')
                                 && !url.pathname.startsWith('/v1/account/saved-secrets/resources')) return homes.request(input, init);
-                            const response = await app.inject({
-                                method: (init?.method ?? 'GET') as 'GET' | 'POST' | 'PUT',
+                            if (url.pathname === sendPath && checkAppSelectionSignature) {
+                                checkAppSelectionSignature = false;
+                                const altered = JSON.parse(String(init?.body));
+                                expect(altered.input.sessionSelection.mode.value).toBe('agent');
+                                altered.input.sessionSelection.mode.value = 'plan';
+                                const count = posts.length;
+                                const refused = await sendHome.inject({
+                                    method: 'POST', url: sendPath, headers: Object.fromEntries(new Headers(init?.headers)), payload: altered,
+                                });
+                                expect(refused.json(), refused.body).toMatchObject({
+                                    execution: { ok: false, errorCode: 'broker_operation_unavailable' },
+                                });
+                                expect(posts).toHaveLength(count);
+                            }
+                            if (sessionRoute && init?.method === 'PATCH' && /\/pending\/[^/]+$/.test(url.pathname)) {
+                                pendingEdits.push(JSON.parse(String(init.body)));
+                            }
+                            const response = await (url.pathname === sendPath || sessionRoute ? sendHome : app).inject({
+                                method: (init?.method ?? 'GET') as 'GET' | 'POST' | 'PUT' | 'PATCH',
                                 url: url.pathname + url.search,
                                 headers: Object.fromEntries(new Headers(init?.headers)),
                                 ...(init?.body ? { payload: String(init.body) } : {}),
@@ -325,7 +390,7 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: { ve
                 }
                 const [{ captureLazyActionAccountContext }, { createUiConnectedAccountCredentialPersistence },
                     { prepareSavedSecretResourceCreateInContext, updateSavedSecretResourceInContext },
-                    { readHomeCloudDisclosureRefusal }] = await Promise.all([
+                    { readHomeCloudDisclosureRefusal, executeAccountHomeCloudAction }] = await Promise.all([
                     import('../../../../../ui/sources/sync/ops/actions/actionAccountContext'),
                     import('../../../../../ui/sources/sync/ops/connectedAccounts/connectedAccountCredentialPersistence'),
                     import('../../../../../ui/sources/sync/ops/settings/savedSecretResourceOperations'),
@@ -351,14 +416,35 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: { ve
                     }
                 }
                 const headers = { authorization: `Bearer ${token}` };
-                const enrolled = await app.inject({ method: 'POST', url: HOME_BROKER_ENTRIES_PATH_V1, headers, payload: selected.enrollment });
-                expect(enrolled.statusCode, enrolled.body).toBe(201);
+                if (options?.sessionChoice) {
+                    // Start with the enrolled result. Cloud Send uses its real App custody and signer.
+                    const { sealedSecret } = selected.enrollment;
+                    const entry = { ...selected.signedEntry.entry, completion: {
+                        stateDigest: encodeBase64(randomBytes(32), 'base64url'), callbackUrl: origin + '/oauth/callback',
+                    } };
+                    const signature = await signInstalledPrivateBrokerProof(authority, entry.ownerSigningPublicKey, createBrokerEntrySigningInputV1(entry));
+                    if (!signature) throw new Error('Expected the App to sign the enrolled entry');
+                    const signedEntry = { entry, signature };
+                    const entryDigest = computeBrokerEntryDigestV1(entry);
+                    const store = await connectPrivateBrokerStore(storage.url);
+                    try {
+                        expect(await store.enrollEntry(readBrokerEntryHeaderV1(entry), sealedSecret, entryDigest)).toBe(true);
+                    } finally {
+                        await store.close();
+                    }
+                    selected = { signedEntry, entryDigest, enrollment: { ...signedEntry, sealedSecret } };
+                } else {
+                    const enrolled = await app.inject({ method: 'POST', url: HOME_BROKER_ENTRIES_PATH_V1, headers, payload: selected.enrollment });
+                    expect(enrolled.statusCode, enrolled.body).toBe(201);
+                }
                 const { entry } = selected.enrollment;
                 device = await restoreDevice(credentials);
                 const firstApp = await captureLazyActionAccountContext(device.serverId);
                 const persistence = createUiConnectedAccountCredentialPersistence(firstApp);
                 // This manually enrolled test key has no OAuth completion.
-                const credentialContent = { v: 1, signedEntry: selected.signedEntry, entryDigest: selected.entryDigest };
+                const credentialContent = { v: 1, signedEntry: selected.signedEntry, entryDigest: selected.entryDigest,
+                    ...(options?.sessionChoice ? { completion: { accountId: ref.accountId, displayName: null } } : {}),
+                };
                 const written = await persistence.mutateCredential({
                     ref, authenticationModeId: entry.authenticationModeId, expectedCredentialRevision: null,
                     content: await persistence.content.seal('credential', undefined, credentialContent),
@@ -436,7 +522,7 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: { ve
                 const input = {
                     agentTarget: { kind: 'agent', identity: { pluginId: ref.service.pluginId, localId: 'cursor' } },
                     directory: { kind: 'managed' }, sessionPlacement: { kind: 'home' },
-                    configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+                    configuration: { mode: { value: options?.sessionChoice ? 'plan' : null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
                         permissionIntent: { value: 'yolo', updatedAtMs: 1 }, options: {},
                         providerEnvironment: { selection: { savedEnvironmentId: 'broker-fixture' } } },
                     connectedServices: { v: 2, bindingsByServiceId: {
@@ -472,8 +558,9 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: { ve
                 expect(enrolledSuccessor.statusCode, enrolledSuccessor.body).toBe(201);
                 // Supply the persisted same-identity replacement made by Unit 1's OAuth completion.
                 // This Cursor boundary fixture uses a manual key, so it has no OAuth callback.
-                await storage.database.query(
-                    'UPDATE broker_credential_binding SET replaced_by_digest = $2, envelope = NULL WHERE entry_digest = $1',
+                if (!options?.sessionChoice) await storage.database.query(
+                    `UPDATE broker_credential_binding SET target = '{"kind":"entry","oauth":"replaced"}', replaced_by_digest = $2, envelope = NULL
+                     WHERE entry_digest = $1`,
                     [selected.entryDigest, successor.entryDigest],
                 );
                 if (options?.pictures) {
@@ -607,6 +694,205 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: { ve
                 expect(startReceipt.rows).toEqual([expect.objectContaining({ result: expect.objectContaining({
                     result: expect.objectContaining({ entryDigest: selected.entryDigest }),
                 }) })]);
+                if (options?.sessionChoice) {
+                    const config = await import('../../../../../ui/sources/sync/runtime/appConfig');
+                    const pin = vi.spyOn(config, 'loadAppConfig').mockReturnValue({ ...config.loadAppConfig(), happierCloudBrokerPin: {
+                        v: 1, brokerId, homeId, homeOrigin, proofLifetimeMs,
+                        wrappingKey: { keyId, publicKey: encodeBase64(publicKey, 'base64url') },
+                        callbackUrl: origin + '/oauth/callback', appCallbackUrl: homeOrigin + '/oauth/callback',
+                    } });
+                    const readMetadata = () => readAdmittedHomeCloudOwnerMetadata({ sessionId, ownerAccountId: accountId });
+                    const projectMetadata = (current: Awaited<ReturnType<typeof readMetadata>>) =>
+                        projectAdmittedSessionOwnerCompatibilityViewV1({
+                            sharedMetadata: current.admittedSharedMetadata, ownerMetadata: current.ownerEnvelope.v,
+                        });
+                    async function choose(nextMode: string, effort: 'low' | 'high', modelId = 'broker-model', includeHidden = false) {
+                        const current = await readMetadata();
+                        const updatedAt = Date.now();
+                        const model = applyModelIntentSessionMetadata(projectMetadata(current), {
+                            selection: { providerConnectionId: null, modelId, agentTargetKey: buildBackendTargetKeyV2(input.agentTarget) },
+                            updatedAt,
+                        });
+                        const metadata = applyAcpConfigOptionIntentSessionMetadata(
+                            applyAcpSessionModeIntentSessionMetadata(model, { modeId: nextMode, updatedAt }),
+                            { configId: PROVIDER_REASONING_EFFORT_OPTION_ID, value: effort, updatedAt },
+                        );
+                        const next = createSessionOwnerMetadataV1({ metadata: includeHidden
+                            ? applyAcpConfigOptionIntentSessionMetadata(metadata, { configId: 'unoffered-option', value: 'injected', updatedAt })
+                            : metadata }, 'stored');
+                        expect(next).toMatchObject({ ok: true });
+                        if (!next.ok) throw new Error('Expected valid Session selection metadata');
+                        const committed = await updateSessionMetadataEnvelopeTuple({
+                            mode: 'owner', actorUserId: accountId, sessionId, metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
+                            expectedOwnerMetadata: current.ownerEnvelope, ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(next.ownerMetadata),
+                            sharedMetadata: current.sharedMetadata, agentState: current.agentState,
+                        });
+                        expect(committed).toMatchObject({ ok: true });
+                    }
+                    async function sendChoice(account: DeviceAccount, message: string, localId = randomUUID()) {
+                        const current = await readMetadata();
+                        const input = { sessionId, localId, message };
+                        const result = await executeAccountHomeCloudAction({
+                            account, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, requestId: localId, sessionEncryptionMode: 'plain',
+                            ownerMetadata: current.ownerEnvelope.v, sessionMetadata: projectMetadata(current), personAuthoredInApp: true,
+                            input,
+                        });
+                        expect(result, JSON.stringify({ traffic, providerPaths, observations })).toMatchObject({ ok: true });
+                    }
+                    async function waitForReply(run: number) {
+                        await vi.waitFor(async () => expect(await readTranscript(), JSON.stringify({ traffic, providerPaths }))
+                            .toContain('reply from Broker for run-' + run), { timeout: 5000 });
+                    }
+                    function expectPrompt(message: string, nextMode: string, effort: 'low' | 'high', modelId = 'broker-model') {
+                        expect(posts).toContainEqual(expect.objectContaining({
+                            mode: nextMode, prompt: { text: message },
+                            model: { id: modelId, params: [{ id: PROVIDER_REASONING_EFFORT_OPTION_ID, value: effort }] },
+                        }));
+                    }
+                    const release = Promise.withResolvers<void>();
+                    let otherApp: DeviceAccount | undefined;
+                    let closeRestartedHome: (() => Promise<void>) | undefined;
+                    try {
+                        await vi.waitFor(async () => expect((await readMetadata()).ownerEnvelope.v.runtime?.sessionModesV2)
+                            .toMatchObject({ availableModes: expect.arrayContaining([expect.objectContaining({ id: 'agent' })]) }));
+                        await choose('plan', 'low');
+                        await choose('agent', 'high', 'second-model');
+                        heldRecoveryReplies.set('run-2', release.promise);
+                        checkAppSelectionSignature = true;
+                        checkBrokerSelectionDigest = true;
+                        await sendChoice(firstApp, 'Send after two changes');
+                        await vi.waitFor(async () => expect(providerPaths, JSON.stringify({
+                            traffic, posts, pending: await db.sessionPendingMessage.findMany({
+                                where: { sessionId }, select: { deliveryState: true, deliveryFailure: true },
+                            }),
+                        })).toContain(`/v1/agents/${providerSessionId}/runs/run-2/stream`), { timeout: 5000 });
+                        expectPrompt('Send after two changes', 'agent', 'high', 'second-model');
+                        expect(checkAppSelectionSignature).toBe(false);
+                        expect(checkBrokerSelectionDigest).toBe(false);
+
+                        await choose('plan', 'low');
+                        await sendChoice(firstApp, 'Queue a new choice during the reply');
+                        expect(posts).toHaveLength(2);
+                        await choose('agent', 'high');
+                        release.resolve();
+                        await waitForReply(3);
+                        expectPrompt('Queue a new choice during the reply', 'plan', 'low');
+                        await vi.waitFor(async () => expect((await readMetadata()).ownerEnvelope.v.runtime?.sessionModesV2)
+                            .toMatchObject({ currentModeId: 'plan' }));
+                        await choose('plan', 'low');
+
+                        firstApp.dispose();
+                        await device.dispose();
+                        device = await restoreDevice(credentials);
+                        otherApp = await captureLazyActionAccountContext(device.serverId);
+                        const reopened = providerPaths.length;
+                        await sendChoice(otherApp, 'Send after reopening the App');
+                        await waitForReply(4);
+                        expectPrompt('Send after reopening the App', 'plan', 'low');
+                        // The reopened App reuses the saved choice after verifying its options against the catalog.
+                        expect(providerPaths.slice(reopened)).toEqual([
+                            '/v1/models', `/v1/agents/${providerSessionId}/runs`, `/v1/agents/${providerSessionId}/runs/run-4/stream`,
+                        ]);
+
+                        otherApp.dispose();
+                        await device.dispose();
+                        const secondToken = await createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user', signIn: 'new' });
+                        expect(secondToken).not.toBe(token);
+                        device = await restoreDevice({ ...credentials, token: secondToken });
+                        otherApp = await captureLazyActionAccountContext(device.serverId);
+                        await sendChoice(otherApp, 'Send from a second device');
+                        await waitForReply(5);
+                        expectPrompt('Send from a second device', 'plan', 'low');
+
+                        await publisher.close();
+                        sendHome = createAuthenticatedTestApp({ authentication: 'real' });
+                        const restarted = startHomeCloudPublisherHost(sendHome, createSessionPublisherPresence());
+                        closeRestartedHome = async () => { await restarted.close(); await sendHome.close(); };
+                        registerExternalActionRoutes(sendHome, { dispatch: async () => { throw new Error('Cloud must execute from its Home'); } });
+                        sessionRoutes(sendHome);
+                        sessionPendingRoutes(sendHome);
+                        sendHome.addHook('preHandler', async request => {
+                            if (request.url === sendPath) receivedSends.push(request.body);
+                        });
+                        await choose('agent', 'high');
+                        await sendChoice(otherApp, 'Send after Home restart');
+                        await waitForReply(6);
+                        expectPrompt('Send after Home restart', 'agent', 'high');
+
+                        const localId = randomUUID();
+                        await choose('plan', 'high', 'unavailable-model');
+                        const text = 'Retry this refused message without editing its text';
+                        await sendChoice(otherApp, text, localId);
+                        await vi.waitFor(async () => expect(await db.sessionPendingMessage.findFirst({
+                            where: { sessionId, localId }, select: { deliveryState: true, deliveryFailure: true },
+                        })).toMatchObject({
+                            deliveryState: 'blocked', deliveryFailure: { code: 'cursor_cloud_model_unavailable' },
+                        }));
+                        expect(providerPaths.filter(path => path.endsWith('/runs'))).toHaveLength(5);
+                        expect(posts).toHaveLength(6);
+                        const original = SignedBrokerPressV1Schema.parse(
+                            (receivedSends.at(-1) as { brokerPress: unknown }).brokerPress,
+                        );
+                        const [{ createUiPendingSendNowAction }, { sync }, { storage }, { readDirectPendingDeliveryAction }] = await Promise.all([
+                            import('../../../../../ui/sources/sync/ops/actions/pendingSendNow'),
+                            import('../../../../../ui/sources/sync/sync'),
+                            import('../../../../../ui/sources/sync/domains/state/storage'),
+                            import('../../../../../ui/sources/components/sessions/pending/pendingMessageVisualState'),
+                        ]);
+                        const pressSendNow = createUiPendingSendNowAction(otherApp, async () => {
+                            throw new Error('The active Cloud row offers Send now');
+                        });
+                        await choose('agent', 'low', 'broker-model', true);
+                        await sync.fetchPendingMessages(sessionId, otherApp.accountLifetime.scope, undefined, {
+                            invalidateSnapshot: true, accountLifetime: otherApp.accountLifetime,
+                        });
+                        const pending = storage.getState().sessionPending[sessionId]?.messages.find(row => row.localId === localId);
+                        if (!pending) throw new Error('The App must see the refused Pending message');
+                        expect(pending).toMatchObject({ source: 'server_pending', pendingDeliveryStatus: 'blocked',
+                            pendingDeliveryBlockedReason: 'provider_unavailable_before_acceptance' });
+                        expect(readDirectPendingDeliveryAction(pending)).not.toBeNull();
+                        const delivery = await pressSendNow({ sessionId, localId, deliveryIntent: 'interrupt_and_send',
+                            context: { surface: 'ui', authority: 'present_user', defaultSessionId: sessionId,
+                                serverId: otherApp.serverId, expectedAccountId: accountId } });
+                        expect(pendingEdits, JSON.stringify(delivery)).toHaveLength(1);
+                        await vi.waitFor(async () => {
+                            const queued = await db.sessionPendingMessage.findFirst({ where: { sessionId, localId },
+                                select: { deliveryState: true, deliveryBlockedReason: true, deliveryFailure: true, requestedAction: true } });
+                            expect(posts.slice(6), JSON.stringify({ delivery, queued })).toHaveLength(1);
+                        }, { timeout: 5000 });
+                        expectPrompt(text, 'agent', 'low');
+                        await waitForReply(7);
+                        expect(await db.sessionPendingMessage.count({ where: { sessionId, localId } })).toBe(0);
+                        const retry = pendingEdits[0] as { brokerPress: unknown; sessionSelection: { options: unknown } };
+                        const signed = SignedBrokerPressV1Schema.parse(retry.brokerPress);
+                        expect(signed.request.operationId).not.toBe(original.request.operationId);
+                        expect(signed.signature).not.toBe(original.signature);
+                        expect(retry.sessionSelection.options).toEqual({
+                            [PROVIDER_REASONING_EFFORT_OPTION_ID]: { value: 'low', updatedAtMs: expect.any(Number) },
+                        });
+
+                        const uncertainId = randomUUID();
+                        await sendChoice(otherApp, uncertainChoiceText, uncertainId);
+                        await vi.waitFor(async () => expect(await db.sessionPendingMessage.findFirst({
+                            where: { sessionId, localId: uncertainId },
+                        })).toMatchObject({ deliveryState: 'blocked', deliveryBlockedReason: 'delivery_outcome_uncertain' }));
+                        await sync.fetchPendingMessages(sessionId, otherApp.accountLifetime.scope, undefined, {
+                            invalidateSnapshot: true, accountLifetime: otherApp.accountLifetime,
+                        });
+                        const uncertain = storage.getState().sessionPending[sessionId]?.messages.find(row => row.localId === uncertainId);
+                        if (!uncertain) throw new Error('The App must see the uncertain Pending message');
+                        expect(readDirectPendingDeliveryAction(uncertain)).toBeNull();
+                        expect(posts.filter(post => (post as { prompt: { text: string } }).prompt.text === uncertainChoiceText)).toHaveLength(1);
+                        expect(pendingEdits).toHaveLength(1);
+                    } finally {
+                        release.resolve();
+                        firstApp.dispose();
+                        otherApp?.dispose();
+                        await closeRestartedHome?.();
+                        pin.mockRestore();
+                    }
+                    return;
+                }
                 if (options?.verifyAllow) {
                     await publisher.close();
                     expect(await db.session.findUnique({ where: { id: sessionId }, select: { active: true } })).toEqual({ active: false });

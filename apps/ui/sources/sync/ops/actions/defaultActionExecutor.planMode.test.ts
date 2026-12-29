@@ -5173,27 +5173,40 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(outgoing).toEqual([]);
   });
 
-  it('presents the existing refusal when a private Broker cannot apply a Session choice', async () => {
+  it('saves private Broker mode, model, and effort choices in the Home Session', async () => {
     const sessionId = 'broker-mode';
     const catalog = modes('cursor', 'plan', ['plan', 'agent']);
-    const read = installSession(sessionId, { flavor: 'cursor', sessionModesV1: catalog });
-    const session = storage.getState().sessions[sessionId]!;
-    const ownerMetadata = { v: 1 as const, runtime: {
+    const metadata = { path: '/repo', host: 'tester.local', flavor: 'cursor' };
+    const initial = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true, metadata });
+    if (initial.ownerMetadata.t !== 'plain') throw new Error('Unreadable owner metadata');
+    const ownerMetadata = { ...initial.ownerMetadata.v, runtime: {
       cloudBrokerStartOperationId: 'hosted-operation', sessionModesV2: { ...catalog, v: 2 as const },
     } };
+    const read = installSession(sessionId, metadata, serverId, 1, {
+      ...initial, runtimePlacement: { kind: 'home' }, ownerMetadata: { t: 'plain', v: ownerMetadata },
+    });
+    const session = storage.getState().sessions[sessionId]!;
     storage.setState({ sessions: { ...storage.getState().sessions, [sessionId]: {
       ...session, runtimePlacement: { kind: 'home' }, [SESSION_OWNER_METADATA_PROJECTION]: {
         kind: 'owner', ownerMetadataEnvelope: { t: 'plain', v: ownerMetadata }, ownerMetadata,
       },
     } } });
     const executor = createDefaultActionExecutor();
-    const refusal = { ok: false, errorCode: 'unsupported' };
-    expect(await executor.execute('session.mode.set', { sessionId, modeId: 'agent' }, context())).toMatchObject(refusal);
-    expect(await executor.execute('session.model.set', { sessionId, modelId: 'claude-4', providerConnectionId: null }, context()))
-      .toMatchObject(refusal);
-    expect(await executor.execute(SESSION_CONFIG_OPTION_SET_ACTION_ID_V1,
-      { sessionId, configId: 'reasoning_effort', valueId: 'high' }, context())).toMatchObject(refusal);
-    expect(read().metadataLayoutVersion).toBe(0);
+    const mode = await executor.execute('session.mode.set', { sessionId, modeId: 'agent' }, context());
+    const model = await executor.execute('session.model.set', { sessionId, modelId: 'claude-4', providerConnectionId: null }, context());
+    const effort = await executor.execute(SESSION_CONFIG_OPTION_SET_ACTION_ID_V1,
+      { sessionId, configId: 'reasoning_effort', valueId: 'high' }, context());
+    expect({ mode, model, effort }).toMatchObject({
+      mode: { ok: true },
+      model: { ok: true, result: { status: 'intent_updated' } },
+      effort: { ok: true, result: { metadataVersion: read().metadataVersion } },
+    });
+    const envelope = SessionOwnerMetadataEnvelopeV1Schema.parse(read().ownerMetadata);
+    if (envelope.t !== 'plain') throw new Error('Unreadable owner metadata');
+    const view = projectSessionOwnerCompatibilityViewV1({ sharedMetadata: JSON.parse(read().metadata), ownerMetadata: envelope.v });
+    expect(view.acpSessionModeOverrideV1 ?? view.sessionModeOverrideV1).toMatchObject({ modeId: 'agent' });
+    expect(view.modelSelectionIntentV1?.selection).toMatchObject({ modelId: 'claude-4' });
+    expect(view.sessionConfigOptionOverridesV1?.overrides).toMatchObject({ reasoning_effort: { value: 'high' } });
     expect(outgoing).toEqual([]);
   });
 

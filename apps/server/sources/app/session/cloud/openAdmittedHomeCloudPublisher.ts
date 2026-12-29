@@ -1,3 +1,4 @@
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 import { createNativeAgentSessionPublications } from '@happier-dev/agent-session-host/nativeAgentSessionPublications';
@@ -123,6 +124,7 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
                     sessionId: authority.sessionId, startOperationId: brokerStartOperationId, signal,
                     starting: prepared.startingOnBroker,
                     readRequester: () => brokerInvocation?.getStore()?.requester,
+                    publishModeObservation: metadataPublication.publishModeObservation,
                     readPictureBytes: () => brokerInvocation?.getStore()?.readPictureBytes,
                 }) } : {}),
                 publications,
@@ -178,6 +180,9 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
             if (params.resumedStopRequestId) {
                 await metadataPublication.clearStopHold(params.resumedStopRequestId).catch(params.reportCleanupFailure);
             }
+            if (brokerStartOperationId && agent.capabilities.cloudModes && !metadata.ownerEnvelope.v.runtime?.sessionModesV2) {
+                metadataPublication.publishModeObservation({ modes: agent.capabilities.cloudModes });
+            }
             const openedRuntime = runtime;
             const openedPublication = binding;
             return {
@@ -210,7 +215,15 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
                     });
                 },
                 permissionCeiling: options.configuration.permissionIntent.value ?? 'default',
-                async readDispatchSelection() {
+                async readDispatchSelection(admission?: HomeCloudRequester['brokerSendAdmission']) {
+                    if (brokerStartOperationId) {
+                        const sessionSelection = admission?.sessionSelection;
+                        const modelId = sessionSelection?.model.value;
+                        const modelRef = modelId ? {
+                            source: 'native' as const, modelId, agentTargetKey: buildBackendTargetKeyV2({ kind: 'agent', identity: contribution }),
+                        } : 'automatic' as const;
+                        return { modelRef: sessionSelection ? modelRef : _modelRef, sessionSelection };
+                    }
                     const current = await readAdmittedHomeCloudOwnerMetadata({
                         sessionId: authority.sessionId, ownerAccountId: authority.accountId,
                     });

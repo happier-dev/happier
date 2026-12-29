@@ -39,6 +39,7 @@ export async function dispatchSessionMessages(inv: Pick<CoreInvocation, 'actionI
   sessionMessageSendAdmission: Extract<SessionMessageSendAdmission, { ok: true }>;
   dispatchFacts: DispatchFacts;
   acceptsHomePictureUploadIds?: true;
+  acceptsBrokerSessionSelection?: boolean;
 }>): Promise<ActionExecuteResult | null> {
   const { actionId, deps, parsed, ctx, sessionMessageSendAdmission, data, dispatchFacts } = inv;
   if (actionId === SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1) {
@@ -60,6 +61,7 @@ export async function dispatchSessionMessages(inv: Pick<CoreInvocation, 'actionI
           const sendInput = parsed.data as AdmittedActionInputById['session.message.send'];
           const uploadIds = 'homePictureUploadIds' in sendInput ? sendInput.homePictureUploadIds : undefined;
           if (!deps.sessionSendMessage
+            || ('sessionSelection' in sendInput && sendInput.sessionSelection && !inv.acceptsBrokerSessionSelection)
             || (uploadIds && !inv.acceptsHomePictureUploadIds && !deps.ownsStagedSessionPictureUploadIds?.(uploadIds))) {
             return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
           }

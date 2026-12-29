@@ -18,6 +18,7 @@ import { parsePreflightModelListFromProbeModelsResult } from '@/sync/domains/mod
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import { invokeAgentInventoryProbeAction } from './actions/agentInventoryActionDeps';
 import type { MachineCapabilitiesInvokeResult } from './capabilities';
+import type { LazyActionAccountContext } from './actions/actionAccountContext';
 import { SpawnFailureV1Schema, type SpawnFailureV1 } from '@happier-dev/protocol/machines/processes/spawnFailureV1';
 import type { ProbedResourceFailure } from '@/sync/runtime/probedResources/createPersistentProbedResourceCache';
 import { AgentModelsProbeObservationSchema, CLOUD_MODEL_CATALOG_NOT_PUBLISHED, readCapabilityInvokeFailure } from '@happier-dev/protocol/capabilities';
@@ -65,6 +66,7 @@ export async function discoverHomeCloudModels(params: Readonly<{
     scope: ServerAccountScope;
     selection: HomeCloudModelsListSelection;
     signal: AbortSignal;
+    account?: LazyActionAccountContext;
 }>): Promise<DynamicModelProbeCacheEntry | null> {
     return await discoverModelsWithTransport({ ...params, revalidate: true, capabilityParams: {} }, async signal => {
         const { executeAccountHomeCloudModelsList } = await import('@/sync/api/externalActionAccountTransport');

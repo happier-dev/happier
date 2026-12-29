@@ -17,6 +17,7 @@ import { publishSessionAfterCommit } from '@/app/session/publishSessionAfterComm
 
 import type { dispatchAdmittedHomeCloudPendingTurn } from './dispatchAdmittedHomeCloudPendingTurn';
 import type { openAdmittedHomeCloudPublisher } from './openAdmittedHomeCloudPublisher';
+import { homeCloudPendingRequester } from '@/app/session/pending/homeCloudPendingRequester';
 import { prepareProtectedHomeCloudPendingTurn } from './prepareProtectedHomeCloudPendingTurn';
 
 type DispatchTurn = (params: Pick<Parameters<typeof dispatchAdmittedHomeCloudPendingTurn>[0],
@@ -55,7 +56,7 @@ export async function drainHomeCloudPendingInputs(params: Readonly<{
             if (!result.ok) throw new PluginError({ code: result.error, effectAttempted: false });
             continue;
         }
-        const { modelRef, sessionSelection } = await params.readDispatchSelection();
+        const { modelRef, sessionSelection } = await params.readDispatchSelection(claim[homeCloudPendingRequester]?.brokerSendAdmission);
         const turn = prepareProtectedHomeCloudPendingTurn(claim, params.readPermissionCeiling(), modelRef);
         const result = await settlePendingInputAdmission({
             ...target, localId, decision: turn.kind === 'admit'

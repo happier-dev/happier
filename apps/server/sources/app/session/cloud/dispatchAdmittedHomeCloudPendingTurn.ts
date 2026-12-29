@@ -82,7 +82,9 @@ export async function dispatchAdmittedHomeCloudPendingTurn(params: Readonly<{
             : Promise.resolve(null));
     await opened.runAdmittedEffect(turn.requester, signal, async () => {
         signal.throwIfAborted();
-        const configuration = await runtime.updateSessionRuntimeConfig({ sessionSelection: params.sessionSelection });
+        const configuration = params.sessionSelection
+            ? await runtime.updateSessionRuntimeConfig({ sessionSelection: params.sessionSelection })
+            : undefined;
         if (configuration && configuration.status !== 'applied') {
             await persistHomeCloudProviderInputOutcome({
                 publisher, reportPublicationFailure, awaitTurnBegin: async () => {},

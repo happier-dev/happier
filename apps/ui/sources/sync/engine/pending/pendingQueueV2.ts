@@ -6,6 +6,7 @@ import type { SessionPendingWithdrawReasonV1 } from '@happier-dev/protocol/sessi
 import { SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1, SessionMessageNotDeliveredV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { readSessionMessageByLocalId } from '@/sync/api/session/readSessionMessageByLocalId';
 import { isApprovalResultLocalIdV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import type { AgentSessionSelectionV1 } from '@happier-dev/protocol/runtime';
 import type { SignedBrokerPressV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { ActionFailureCauseV1Schema, createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { loadAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
@@ -3462,7 +3463,9 @@ export async function updatePendingMessageV2(params: {
     structuredInput?: RawIngressStructuredInputV1 | HappierStructuredInputV1;
     /** Opaque daemon-produced staged-media handles; the canonical writer returns them only after PATCH acceptance. */
     preparedComposerAdmission?: PreparedPendingComposerAdmission;
-    prepareBrokerPress?: (localId: string, text: string) => Promise<SignedBrokerPressV1 | undefined>;
+    prepareBrokerPress?: (localId: string, text: string, homePictureUploadIds?: readonly string[]) => Promise<{
+        brokerPress: SignedBrokerPressV1; sessionSelection?: AgentSessionSelectionV1;
+    } | undefined>;
     encryption: PendingQueueUpdateEncryption | null;
     wakeProofCredentials?: AuthCredentials | null;
     fetchArtifactWithBody?: (artifactId: string) => Promise<DecryptedArtifact | null>;
@@ -3620,12 +3623,13 @@ export async function updatePendingMessageV2(params: {
         const beforePatch = (await findPendingOutboxMessage(sessionId, localId, params.outboxScope));
         await assertCurrent();
         if (beforePatch?.operation === 'cancel') throw new Error('Pending cancellation is outstanding');
-        const brokerPress = params.prepareBrokerPress ? await params.prepareBrokerPress(localId, text) : undefined;
-        if (brokerPress) await assertCurrent();
+        const pictureIds = HomePictureUploadIdsV1Schema.safeParse(storedRecord.meta?.[HOME_PICTURE_UPLOAD_IDS_META_KEY]);
+        const brokerInput = await params.prepareBrokerPress?.(localId, text, pictureIds.data);
+        if (brokerInput) await assertCurrent();
         const response = await request(pendingMessagePath(sessionId, localId, recipient), {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(brokerPress ? { ...writeBody, brokerPress } : writeBody),
+            body: JSON.stringify({ ...writeBody, ...brokerInput }),
         });
         if (!response.ok) {
             const rejection = await readPendingAdmissionRejectionError(response);

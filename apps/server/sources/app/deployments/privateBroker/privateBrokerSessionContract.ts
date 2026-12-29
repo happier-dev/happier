@@ -5,7 +5,7 @@ import { PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/acti
 import { BrokerJobV1Schema } from '@happier-dev/protocol/broker/brokerJobV1';
 import { PluginDiagnosticDataV1Schema } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
 import { HomePictureUploadIdsV1Schema } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
-import { AgentSessionRuntimeEventV1Schema } from '@happier-dev/protocol/runtime';
+import { AgentSessionRuntimeEventV1Schema, AgentSessionSelectionV1Schema } from '@happier-dev/protocol/runtime';
 
 export const BROKER_SESSIONS_PATH = '/v1/broker/sessions';
 
@@ -13,7 +13,9 @@ const id = z.string().check(z.minLength(1));
 const target = { startOperationId: id, sessionId: id };
 const turn = { turnId: id, agentTurnId: id };
 
-export const privateBrokerSendAdmissionSchema = z.strictObject({ operationId: z.uuid(), pressDigest: id });
+const sendProof = { operationId: z.uuid(), pressDigest: id };
+const sessionSelection = z.optional(AgentSessionSelectionV1Schema);
+export const privateBrokerSendAdmissionSchema = z.strictObject({ ...sendProof, sessionSelection });
 export type PrivateBrokerSendAdmission = z.output<typeof privateBrokerSendAdmissionSchema>;
 export const privateBrokerSendAdmittedSchema = z.strictObject({ ok: z.literal(true), result: privateBrokerSendAdmissionSchema });
 
@@ -22,7 +24,7 @@ export const privateBrokerSessionRequestSchema = z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('start'), job: BrokerJobV1Schema, turnId: id, inputId: id }),
     z.strictObject({ kind: z.literal('attach'), ...target }),
     z.strictObject({ kind: z.literal('admit-send'), ...target, job: BrokerJobV1Schema }),
-    z.strictObject({ kind: z.literal('send'), ...target, admission: privateBrokerSendAdmissionSchema, localId: id,
+    z.strictObject({ kind: z.literal('send'), ...target, admission: z.strictObject(sendProof), localId: id, sessionSelection,
         message: z.string(), turnId: id, homePictureUploadIds: z.optional(HomePictureUploadIdsV1Schema) }),
     z.strictObject({ kind: z.literal('stop'), ...target, turnId: id }),
     z.strictObject({ kind: z.literal('take-up'), ...target, turn: z.strictObject({
@@ -59,3 +61,12 @@ export const privateBrokerModelInventorySchema = z.strictObject({
     ok: z.literal(true), result: PUBLIC_ACTION_OUTPUT_SCHEMAS[AGENT_MODELS_LIST_ACTION_ID_V1],
 });
 export const privateBrokerSessionAcceptedSchema = z.strictObject({ ok: z.literal(true), result: z.literal('admitted') });
+export const privateBrokerSessionSendAcceptedSchema = z.strictObject({
+    ...privateBrokerSessionAcceptedSchema.shape,
+    modeObservation: z.optional(z.strictObject({
+        observedAt: z.optional(z.number()),
+        modes: z.nullable(z.array(z.strictObject({ id, name: z.string(), description: z.optional(z.string()) }))),
+        currentModeId: z.optional(z.nullable(id)),
+    })),
+});
+export const privateBrokerSessionConfigurationRefusalSchema = z.strictObject({ diagnostic: privateBrokerSessionDiagnosticSchema });

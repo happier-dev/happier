@@ -123,7 +123,7 @@ export async function openPrivateBrokerCloudRuntime(params: Omit<BrokerCloudInvo
     try {
         const runtime = await run(() => openNativeAgentSessionUntilAbort(() => agent.sessions.open(request, context), signal));
         return {
-            runtime, run,
+            runtime, run, modesSource: publications.modesSource,
             protect: services.protectProviderObservation,
             async close() {
                 publications.dispose();

@@ -44,6 +44,7 @@ export async function executeAdmittedHomeCloudSend(params: Readonly<{
         sessionMessageSendAdmission: admission,
         dispatchFacts: { executionRunStartDispatched: false, dispatchedPluginSessionInputLocalId: null },
         acceptsHomePictureUploadIds: true,
+        acceptsBrokerSessionSelection: brokerStartOperationId !== undefined,
         deps: {
             async sessionSendMessage(send) {
                 // Home admits ordinary composer input for its primary Session.

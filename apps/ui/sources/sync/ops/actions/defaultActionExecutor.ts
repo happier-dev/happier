@@ -1895,8 +1895,6 @@ function deferActionPort<T>(create: () => T): () => T {
   };
   const modelNotSaved = { ok: false, errorCode: SESSION_MODEL_NOT_SAVED_V1, error: SESSION_MODEL_NOT_SAVED_V1 } as const;
   const unsupportedSessionSelection = { ok: false, errorCode: 'unsupported', error: 'unsupported' } as const;
-  const isPrivateBrokerSession = (session: Session | undefined) =>
-    session?.[SESSION_OWNER_METADATA_PROJECTION]?.ownerMetadata.runtime?.cloudBrokerStartOperationId !== undefined;
   const saveConfigOptionIntent: NonNullable<ActionExecutorDeps['sessionConfigOptionIntentSet']> = async ({ serverId, ...request }) => {
     const committed: { metadataVersion?: number } = {};
     await publishUiSessionStateFieldToMetadata({
@@ -4616,7 +4614,7 @@ function deferActionPort<T>(create: () => T): () => T {
           ...(resumed.effectAttempted === undefined ? {} : { effectAttempted: resumed.effectAttempted }) };
       }
       return { type: 'retry_scheduled' };
-    }) : undefined,
+    }, opts?.admittedClientActionId !== undefined) : undefined,
     sessionPendingRequeue: async ({ sessionId, localId, targetExecutionRunId, context }) => {
       if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       accountContext.assertCurrent();
@@ -6300,7 +6298,6 @@ function deferActionPort<T>(create: () => T): () => T {
       }
     },
     sessionModeSet: async ({ sessionId, modeId, context }) => {
-      if (isPrivateBrokerSession(storage.getState().sessions[sessionId])) return unsupportedSessionSelection;
       await publishAcpSessionModeOverrideToMetadata({
         sessionId,
         modeId,
@@ -6315,7 +6312,6 @@ function deferActionPort<T>(create: () => T): () => T {
     sessionConfigOptionIntentSet: async (request, context) => {
       const session = storage.getState().sessions[request.sessionId];
       if (session?.runtimePlacement?.kind !== 'home' || request.configId === SESSION_CONTEXT_USAGE_REFRESH_OPTION_ID) return null;
-      if (isPrivateBrokerSession(session)) return unsupportedSessionSelection;
       return saveConfigOptionIntent(request, context);
     },
     sessionConfigOptionSet: async ({ machineId, serverId, ...request }, context) => {
@@ -6376,7 +6372,6 @@ function deferActionPort<T>(create: () => T): () => T {
       if (!session) {
         return { ok: false, errorCode: 'session_not_found', error: 'session_not_found' };
       }
-      if (isPrivateBrokerSession(session)) return unsupportedSessionSelection;
       const target = resolveSessionModelActionTarget(session);
       if (target === SESSION_MODEL_CHOICE_BY_OWNER_V1) return sessionModelChoiceByOwnerRefusal;
 

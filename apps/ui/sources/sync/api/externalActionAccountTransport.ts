@@ -43,6 +43,17 @@ import { projectRestrictedSpawnPublicationFailureV1, publishRestrictedSpawnSessi
     loadInstallationKeysV1, loadInstallationRecipientV1, readAuthorizationRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { createSessionOwnerMetadataV1, nameSessionInOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import type { SessionSentSecretsV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import {
+    readAcpConfigOptionOverridesFromMetadata, readAcpSessionModeIntentFromMetadata,
+    readModelIntentUpdatedAtFromMetadata, resolveSessionModelSelectionFromMetadata,
+} from '@happier-dev/agents/session/state/metadataReaders';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends';
+import { projectComposerOptionsInputV1 } from '@happier-dev/protocol/embed';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { readDynamicModelProbeCache, isDynamicModelProbeCacheFresh } from '@/sync/domains/models/dynamicModelProbeCache';
+import { buildDynamicModelProbeCacheKey } from '@/sync/domains/models/dynamicModelProbeCacheKey';
+import { computeOfferedModelOptionControls, getModelOptionsForSession, readSessionOptionValues } from '@/sync/domains/models/modelOptions';
+import { AgentSessionSelectionV1Schema, type AgentSessionSelectionV1 } from '@happier-dev/protocol/runtime';
 import { buildScopedSessionBirthMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
@@ -1063,9 +1074,10 @@ export async function executeAccountHomeCloudModelsList(params: Readonly<{
     scope: ServerAccountScope;
     selection: HomeCloudModelsListSelection;
     signal: AbortSignal;
+    account?: LazyActionAccountContext;
 }>): Promise<ActionExecuteResult> {
     const { scope, selection, signal } = params;
-    const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
+    const account = params.account ?? await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
     const actionId = AGENT_MODELS_LIST_ACTION_ID_V1;
     const requestId = randomUUID();
     try {
@@ -1092,7 +1104,7 @@ export async function executeAccountHomeCloudModelsList(params: Readonly<{
             && refusal.data.requestId !== requestId) return failure('invalid_action_output');
         return projectExternalActionHttpFailureV1(refusal.data);
     } finally {
-        account.dispose();
+        if (!params.account) account.dispose();
     }
 }
 
@@ -1182,6 +1194,62 @@ function readRetainedHomeCloudCredentialSelection(metadata: SessionOwnerMetadata
     return agentTarget ? { agentTarget, connectedServices: metadata.connectedServices?.connectedServices } : null;
 }
 
+/** The same hosted catalog identity used by the Session's model picker and Send. */
+export function readHomeCloudSessionModelDiscovery(ownerMetadata: SessionOwnerMetadataV1, scope: ServerAccountScope) {
+    if (!ownerMetadata.runtime?.cloudBrokerStartOperationId) return undefined;
+    const selection = readRetainedHomeCloudCredentialSelection(ownerMetadata);
+    if (!selection?.connectedServices) return undefined;
+    const agentId = resolveHomeCloudBundledAgentId(selection.agentTarget.identity);
+    const ref = readHomeCloudCredentialRef(selection);
+    if (!agentId || !ref) return undefined;
+    const serviceKey = buildQualifiedPluginContributionKey(ref.service);
+    const targetKey = buildBackendTargetKeyV2(selection.agentTarget);
+    const connectedAccountId = ref.accountId;
+    const cacheKey = buildDynamicModelProbeCacheKey({
+        machineId: null, targetKey, serverId: scope.serverId, providerConnectionId: null,
+        homeCloud: { accountId: scope.accountId, connectedAccountId, serviceKey },
+    });
+    if (!cacheKey) return undefined;
+    return {
+        scope, agentId, targetKey, cacheKey, serviceKey, connectedAccountId,
+        selection: { agentTarget: selection.agentTarget, connectedServices: selection.connectedServices },
+    };
+}
+
+async function readHomeCloudSendOptions(
+    account: LazyActionAccountContext,
+    ownerMetadata: SessionOwnerMetadataV1,
+    metadata: Readonly<Record<string, unknown>>,
+    modelId: string,
+    signal?: AbortSignal,
+): Promise<AgentSessionSelectionV1['options']> {
+    const overrides = readAcpConfigOptionOverridesFromMetadata(metadata)?.overrides;
+    if (!overrides || Object.keys(overrides).length === 0) return {};
+    const discovery = readHomeCloudSessionModelDiscovery(ownerMetadata, account.accountLifetime.scope);
+    if (!discovery) return {};
+    const currentSignal = signal ?? new AbortController().signal;
+    const cached = readDynamicModelProbeCache(discovery.cacheKey);
+    const { discoverHomeCloudModels } = await import('@/sync/ops/modelDiscovery');
+    const catalog = isDynamicModelProbeCacheFresh(cached) && cached?.kind === 'success'
+        ? cached : await discoverHomeCloudModels({ ...discovery, account, signal: currentSignal });
+    account.assertCurrent();
+    currentSignal.throwIfAborted();
+    if (catalog?.kind !== 'success' || catalog.errorUpdatedAt !== undefined || catalog.value.unavailable) return {};
+    // The Home can write Session metadata. Use it for values and timestamps only.
+    const modelOptions = getModelOptionsForSession(discovery.agentId, null, {
+        preflight: catalog.value, preflightTargetKey: discovery.targetKey, currentTargetKey: discovery.targetKey,
+        connectedAccountSelected: true, selectedModelId: modelId,
+    });
+    const controls = computeOfferedModelOptionControls({
+        providerId: discovery.agentId, modelOptions, modelId, optionValues: readSessionOptionValues(projectComposerOptionsInputV1(metadata)),
+    });
+    return Object.fromEntries((controls ?? []).flatMap(({ option, disabled, requestedValue }) => {
+        const saved = overrides[option.id];
+        return !disabled && requestedValue !== undefined && saved
+            ? [[option.id, { value: requestedValue, updatedAtMs: saved.updatedAt }]] : [];
+    }));
+}
+
 async function readHomeCloudPressSigner(params: Readonly<{
     account: LazyActionAccountContext;
     actionId: typeof AGENT_MODELS_LIST_ACTION_ID_V1 | typeof SESSION_SPAWN_NEW_ACTION_ID_V1 | typeof SESSION_MESSAGE_SEND_ACTION_ID_V1;
@@ -1248,24 +1316,42 @@ export async function prepareHomeCloudSendPress(params: Readonly<{
     input: ReturnType<typeof projectNativeJsonValueForTransport>;
     sessionId: string;
     ownerMetadata?: SessionOwnerMetadataV1;
+    sessionMetadata?: Readonly<Record<string, unknown>> | null;
     personAuthoredInApp?: boolean;
     context?: ActionExecutorContext;
     signal?: AbortSignal;
-}>): Promise<ActionExecuteFailure | { ok: true; press?: BrokerJobV1['press'] }> {
+}>): Promise<ActionExecuteFailure | { ok: true; press?: BrokerJobV1['press']; signedInput?: typeof params.input; sessionSelection?: AgentSessionSelectionV1 }> {
     const { account, input, sessionId, ownerMetadata, personAuthoredInApp, context, signal } = params;
     if (!ownerMetadata?.runtime?.cloudBrokerStartOperationId) return { ok: true };
     const signerUnavailable = { ...failure('broker_signer_unavailable'), effectAttempted: false };
     if (!personAuthoredInApp || account.credentialAuthorityKind !== 'account') return signerUnavailable;
     const selection = readRetainedHomeCloudCredentialSelection(ownerMetadata);
     const ref = selection ? readHomeCloudCredentialRef(selection) : null;
+    const metadata = params.sessionMetadata;
+    let sessionSelection: AgentSessionSelectionV1 | undefined;
+    if (selection && metadata) {
+        const mode = readAcpSessionModeIntentFromMetadata(metadata);
+        const model = resolveSessionModelSelectionFromMetadata(metadata, buildBackendTargetKeyV2(selection.agentTarget));
+        const options = model ? await readHomeCloudSendOptions(account, ownerMetadata, metadata, model.ref.modelId, signal) : {};
+        const modelUpdatedAt = model?.updatedAt ?? readModelIntentUpdatedAtFromMetadata(metadata);
+        if (mode || model || modelUpdatedAt > 0) {
+            sessionSelection = AgentSessionSelectionV1Schema.parse({
+                mode: { value: mode?.modeId ?? null, updatedAtMs: mode?.updatedAt ?? 0 },
+                model: model ? { value: model.ref.modelId, updatedAtMs: model.updatedAt, selectionSource: 'explicit' }
+                    : { value: null, updatedAtMs: modelUpdatedAt },
+                options,
+            });
+        }
+    }
+    const signedInput = sessionSelection ? projectNativeJsonValueForTransport({ ...readRecord(input), sessionSelection }) : input;
     const signed = await signHomeCloudPress({
-        account, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, input, ref, signal, sessionId, requiresBroker: true,
+        account, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, input: signedInput, ref, signal, sessionId, requiresBroker: true,
     });
     if (signed.kind !== 'signed') return signerUnavailable;
     const refusal = await readHomeCloudDisclosureRefusal({
         account, ref, context, signal, brokerCredentialRevision: signed.credentialRevision,
     });
-    return refusal ?? { ok: true, press: signed.press };
+    return refusal ?? { ok: true, press: signed.press, signedInput, sessionSelection };
 }
 
 /** A person sends a Cloud Action to the addressed Home with the original Account authority. */
@@ -1280,7 +1366,7 @@ export async function executeAccountHomeCloudAction(params: Readonly<{
         input: SessionSpawnNewHomeActionInputV2 }
     | { actionId: typeof SESSION_MESSAGE_SEND_ACTION_ID_V1 | typeof SESSION_OPEN_ACTION_ID_V1 | typeof SESSION_STOP_ACTION_ID_V1;
         input: Readonly<{ sessionId: string }>; sessionEncryptionMode: 'plain' | 'e2ee' | undefined;
-        ownerMetadata?: SessionOwnerMetadataV1; personAuthoredInApp?: boolean }
+        ownerMetadata?: SessionOwnerMetadataV1; sessionMetadata?: Readonly<Record<string, unknown>> | null; personAuthoredInApp?: boolean }
 )): Promise<ActionExecuteResult> {
     const { account, actionId, context, requestId, signal, pictureSubmission } = params;
     account.assertCurrent();
@@ -1341,10 +1427,11 @@ export async function executeAccountHomeCloudAction(params: Readonly<{
         } else if (params.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
             const prepared = await prepareHomeCloudSendPress({
                 account, input, sessionId: params.input.sessionId, ownerMetadata: params.ownerMetadata,
-                personAuthoredInApp: params.personAuthoredInApp, context, signal,
+                sessionMetadata: params.sessionMetadata, personAuthoredInApp: params.personAuthoredInApp, context, signal,
             });
             if (!prepared.ok) return prepared;
             brokerPress = prepared.press;
+            if (prepared.signedInput !== undefined) input = prepared.signedInput;
         }
         account.assertCurrent();
         signal?.throwIfAborted();

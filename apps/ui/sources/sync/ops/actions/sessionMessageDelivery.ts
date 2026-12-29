@@ -61,7 +61,7 @@ export function projectSessionMessageTarget({ session, target }: Awaited<ReturnT
   const processFingerprint = metadata?.hostProcessInstanceFingerprint;
   const machineId = resolveSessionMessageMachineId(session, target);
   return { sessionId: session.id, machineId, replacementContinuation: session.replacementContinuation, runtimePlacement: session.runtimePlacement, encryptionMode: session.encryptionMode, archived: session.archivedAt != null,
-    stopped: session.active === false, start: session[SESSION_OWNER_METADATA_PROJECTION],
+    stopped: session.active === false, start: session[SESSION_OWNER_METADATA_PROJECTION], metadata,
     stopHold: metadata ? readSessionExplicitStopV1FromMetadata(metadata) : null,
     isRecipient: isSessionAccessRecipient(session.access, session.accessLevel),
     hostOccurrence: [metadata?.hostPid ?? null, typeof processStartTime === 'number' ? processStartTime : null,
@@ -211,7 +211,7 @@ export function createSessionMessageDelivery(params: Readonly<{
         await pictureSubmission?.onSendPrepared?.(input);
         const execution = await executeAccountHomeCloudAction({
           account, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, input: { ...input, sessionId },
-          sessionEncryptionMode: target.encryptionMode, ownerMetadata: target.start?.ownerMetadata, personAuthoredInApp,
+          sessionEncryptionMode: target.encryptionMode, ownerMetadata: target.start?.ownerMetadata, sessionMetadata: target.metadata, personAuthoredInApp,
           requestId: actionContext.actionRequestId ?? randomUUID(),
           context: { ...actionContext, actionCaller: args.actionCaller ?? actionContext.actionCaller }, signal,
         });

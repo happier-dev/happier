@@ -6,6 +6,9 @@ import { hasSessionMessageAtHome } from '@/sync/api/session/sessionMessageInvoca
 import { isPendingMessageInDelivery } from '@/sync/domains/pending/pendingTranscriptProjection';
 import { resolvePendingMutationIdentity } from '@/sync/engine/pending/pendingQueueV2';
 import { sync } from '@/sync/sync';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { preparePendingCloudInputPress } from './pendingEdit';
 import type { LazyActionAccountContext } from './actionAccountContext';
 
 /** Retained input and confirmed provider-direct cleanup have one Action owner. */
@@ -13,6 +16,7 @@ export function createUiPendingSendNowAction(
     account: LazyActionAccountContext,
     deliverHeldOriginal: (input: Parameters<NonNullable<ActionExecutorDeps['sessionPendingSendNow']>>[0],
         target: NonNullable<Awaited<ReturnType<typeof resolvePendingMutationIdentity>>['target']>) => Promise<unknown>,
+    forwarded?: boolean,
 ): NonNullable<ActionExecutorDeps['sessionPendingSendNow']> {
     return async input => {
         account.assertCurrent();
@@ -50,14 +54,36 @@ export function createUiPendingSendNowAction(
         }
         const owner = { serverId: account.serverId, accountLifetime: account.accountLifetime,
             ...(input.targetExecutionRunId ? { targetExecutionRunId: input.targetExecutionRunId } : {}) };
+        const retained = target;
+        const canReauthorize = explainsMainSessionRefusal && !forwarded
+            && (input.context.approvedActionReplay?.origin?.caller.kind ?? 'host') === 'host'
+            && retained.source === 'server_pending' && !('discardedAt' in retained)
+            && retained.recipient?.kind !== 'execution_run' && retained.pendingDeliveryStatus === 'blocked'
+            && (retained.pendingDeliveryBlockedReason === PROVIDER_REJECTED_BEFORE_ACCEPTANCE
+                || retained.pendingDeliveryBlockedReason === 'provider_unavailable_before_acceptance');
         let result: Awaited<ReturnType<typeof sync.sendPendingMessageNow>>;
         try {
             if (input.deliveryIntent === 'deliver_and_resume') return await deliverHeldOriginal(input, target);
             result = await sync.sendPendingMessageNow(input.sessionId, {
                 localId, createdAt: target.createdAt, rawRecord: target.rawRecord, text: target.text,
                 displayText: target.displayText, deliveryIntent: input.deliveryIntent,
-            }, owner);
+            }, {
+                ...owner,
+                ...(canReauthorize ? { prepareRetainedInput: async session => {
+                    const prepareBrokerPress = preparePendingCloudInputPress({
+                        account, session, context: input.context, signal: input.context.signal,
+                        personAuthoredInApp: true, isCurrent,
+                    });
+                    if (prepareBrokerPress) {
+                        await sync.updatePendingMessage(session.id, localId, retained.text, undefined, {
+                            ...owner, session, prepareBrokerPress,
+                        });
+                    }
+                } } : {}),
+            });
         } catch (error) {
+            const refusal = parseActionExecuteFailure(error);
+            if (refusal) return refusal;
             const code = readRecord(error).code;
             // The Home matched the exact retained input to a provider-accepted transcript entry.
             if (code === 'already-sent') return { type: 'committed', persistence: 'transcript_committed' };

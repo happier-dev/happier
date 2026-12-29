@@ -12,6 +12,7 @@ import { RuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metada
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { isPluginError } from '@happier-dev/protocol/plugins/errorPredicate';
 import { AgentSessionConfigurationSnapshotV1Schema } from '@happier-dev/protocol/runtime';
+import type { AgentSessionSelectionV1 } from '@happier-dev/protocol/runtime';
 import type { AgentSessionOpenRequest, AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
@@ -28,7 +29,7 @@ import { openBrokerNdjson } from './privateBrokerNdjson';
 import type { createBrokerEntryRenewal } from './privateBrokerEntryRenewal';
 import { createPrivateBrokerCloudSend } from './privateBrokerCloudSend';
 import { bindPrivateBrokerCloudInvocation, openPrivateBrokerCloudRuntime, reportBrokerCloudCleanupFailure } from './openPrivateBrokerCloudRuntime';
-import { privateBrokerSessionAcceptedSchema, privateBrokerSessionEventSchema, privateBrokerSessionReadingSchema, privateBrokerSessionRequestSchema } from './privateBrokerSessionContract';
+import { privateBrokerSessionDiagnosticSchema, privateBrokerSessionEventSchema, privateBrokerSessionReadingSchema, privateBrokerSessionRequestSchema, privateBrokerSessionSendAcceptedSchema } from './privateBrokerSessionContract';
 import type { admitBrokerPress, readBrokerSignedPressDigest, registerPrivateBrokerJobRoutes } from './privateBrokerJobs';
 import { brokerFailure, brokerUnavailable, brokerUncertain, runConsumedPrivateBrokerOperation } from './runPrivateBrokerOperation';
 
@@ -58,6 +59,7 @@ export function createPrivateBrokerSessions(
 ) {
     type Connection = Pick<StartRecord, 'homeId' | 'sessionId'> & {
         opened: Opened;
+        configuration: NonNullable<AgentSessionOpenRequest['configuration']>;
         signal: AbortSignal;
         close(): void;
         readProviderSessionId(): string | undefined;
@@ -124,7 +126,7 @@ export function createPrivateBrokerSessions(
         open.get(operationId)?.close();
         const connection: Connection = {
             homeId: record.homeId, sessionId: record.sessionId, opened, signal: stream.signal, close: stream.abort,
-            readProviderSessionId: () => providerSessionId,
+            readProviderSessionId: () => providerSessionId, configuration: record.configuration,
         };
         open.set(operationId, connection);
         const { cloudTranscriptReadingIntervalMs: intervalMs, cloudTranscriptReadingSpacingMs: spacingMs } = opened.runtime;
@@ -148,25 +150,46 @@ export function createPrivateBrokerSessions(
     }
 
     async function send(
-        { opened, signal }: Connection, operationId: string,
+        { opened, signal, configuration }: Connection, operationId: string,
         prompt: string, inputId: string, turnId: string,
         pictures: Extract<Awaited<ReturnType<typeof readPrivateBrokerSessionPictures>>, { ok: true }>,
         row?: BrokerEntryRow,
+        sessionSelection?: AgentSessionSelectionV1,
     ) {
-        const outcome = Promise.withResolvers<z.output<typeof privateBrokerSessionAcceptedSchema> | ReturnType<typeof brokerFailure>>();
+        const outcome = Promise.withResolvers<z.output<typeof privateBrokerSessionSendAcceptedSchema> | ReturnType<typeof brokerFailure>>();
         const input: AgentSessionSendRequest = { inputIds: [inputId], input: {
             text: prompt, ...(pictures.structuredInput ? { structuredInput: pictures.structuredInput } : {}),
         }, delivery: { kind: 'newTurn', turnId } };
         const subscribe = opened.runtime.watch(event => {
             if (!('inputIds' in event) || !event.inputIds.includes(inputId)) return;
-            if (event.kind === 'input-accepted') outcome.resolve({ ok: true, result: 'admitted' });
+            if (event.kind === 'input-accepted') queueMicrotask(() => {
+                // The runtime can publish the accepted mode with the input custody event.
+                const accepted = { ok: true, result: 'admitted' } as const;
+                try {
+                    const modeObservation = sessionSelection ? opened.protect(opened.modesSource.read()) : undefined;
+                    const observation = privateBrokerSessionSendAcceptedSchema.safeParse({ ...accepted, modeObservation });
+                    outcome.resolve(observation.success ? observation.data : accepted);
+                } catch {
+                    outcome.resolve(accepted);
+                }
+            });
             if (event.kind === 'input-rejected') outcome.resolve(brokerFailure(event.diagnostic.code));
         });
         const lost = () => outcome.resolve(brokerUncertain());
         signal.addEventListener('abort', lost, { once: true });
-        void opened.run(() => opened.runtime.send(input, { signal }), signal, operationId, row, pictures.readVerifiedImage).then(result => {
-            outcome.resolve(result.status === 'admitted' ? brokerUncertain() : brokerFailure(result.diagnostic.code));
-        }, error => outcome.resolve(failure(error)));
+        void opened.run(async () => {
+            if (sessionSelection) {
+                const update = await opened.runtime.updateConfiguration?.({ ...configuration, ...sessionSelection }, { signal });
+                if (!update || 'diagnostic' in update) {
+                    const diagnostic = privateBrokerSessionDiagnosticSchema.parse(opened.protect(
+                        update?.diagnostic ?? { code: 'unsupported_operation', severity: 'error' },
+                    ));
+                    return { ...brokerFailure(diagnostic.code), effectAttempted: false, details: { diagnostic } };
+                }
+            }
+            const result = await opened.runtime.send(input, { signal });
+            return result.status === 'admitted' ? brokerUncertain() : brokerFailure(result.diagnostic.code);
+        }, signal, operationId, row, pictures.readVerifiedImage).then(outcome.resolve, error => outcome.resolve(failure(error)));
         try { return await outcome.promise; }
         finally {
             signal.removeEventListener('abort', lost);
@@ -345,7 +368,7 @@ export function createPrivateBrokerSessions(
                     if (!retained.ok) return retained;
                     const pictures = await readPrivateBrokerSessionPictures(input.homePictureUploadIds, body, retained.record.identity);
                     if (!pictures.ok) return pictures;
-                    return await send(connection, operationId, message, localId, turnId, pictures, retained.row);
+                    return await send(connection, operationId, message, localId, turnId, pictures, retained.row, input.sessionSelection);
                 },
             }));
             return reply;

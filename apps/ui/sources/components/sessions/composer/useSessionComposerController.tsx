@@ -205,6 +205,7 @@ import { type Metadata } from "@happier-dev/session-core/state";
 import { sessionUsesCloudRuntime } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { resolveWorkspacePathBasenameV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { readHomeCloudSessionModelDiscovery } from '@/sync/api/externalActionAccountTransport';
 import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from "@/sync/domains/session/readSessionOwnerMetadataView";
 import { registerSessionPendingMessageEdit } from "@/sync/domains/session/humanPresence/sessionHumanPresenceRuntime";
 import { usePendingMessageEditDrainHold } from "./usePendingMessageEditDrainHold";
@@ -266,7 +267,7 @@ import { SESSION_PROVIDER_LIMITS_SETTINGS } from "@/components/settings/session/
 import { useMountedActionExecution } from "@/components/approvals/useMountedActionExecution";
 import { isSessionLocallyAttached } from "@/sync/domains/session/control/sessionLocalControl";
 import { resolveSessionNativeGoalOwner } from "@/sync/domains/session/control/sessionGoalExecutionCapabilities";
-import { computeSessionModelConfigOptionControls, getModelOptionsForSession, isModelSelectableForSession, readSessionOptionValues, resolveCanonicalNativeModelSelectionRef, resolveSessionModelLabel } from "@/sync/domains/models/modelOptions";
+import { computeOfferedModelOptionControls, computeSessionModelConfigOptionControls, getModelOptionsForSession, isModelSelectableForSession, readSessionOptionValues, resolveCanonicalNativeModelSelectionRef, resolveSessionModelLabel } from "@/sync/domains/models/modelOptions";
 import { isArmedModelOnlySessionChange } from "@/providers/session/resolveSessionRoutePresentation";
 import { readArmedRouteContinuationLabel } from "@/components/sessions/agentInput/components/agentContinuationSubmitPresentation";
 import { resolveSessionModelSelectionDisposition } from "@/sync/domains/models/resolveSessionModelSelectionDisposition";
@@ -4853,17 +4854,24 @@ export function useSessionComposerController({
             : undefined
     ), [boundProviderModel, declarationContext, existingSessionHiddenNativeModelKeys, existingSessionNativeModels, existingSessionSelectedModelRef,
         providerAgentTargetKey, providerModelProjection.data, providerModelProjection.status, providersFeatureEnabled]);
+    const cloudOwnerMetadata = session[SESSION_OWNER_METADATA_PROJECTION]?.ownerMetadata;
+    const cloudModelDiscovery = React.useMemo(() => cloudOwnerMetadata && sessionAccountScope
+        ? readHomeCloudSessionModelDiscovery(cloudOwnerMetadata, sessionAccountScope) : undefined,
+    [cloudOwnerMetadata, sessionAccountScope]);
     const resolveSessionModelDiscoveryContext = React.useCallback((settings: Readonly<Record<string, unknown>>): SessionModelDiscoveryContext => {
         const target = resolveSessionActionDefaultTarget(sessionActionDefaultBackend);
         const selectedMachineId = controlMachineTarget?.machineId ?? machineId ?? null;
-        return buildSessionModelDiscoveryContext({
-            target, agentId, machineId: selectedMachineId, serverId: sessionRouteServerId,
-            directory: liveAuthoringContext.snapshot.directory,
-            profileId: liveComposerState.profileId,
-            metadata: ownerMetadata, settings, accountScope: sessionAccountScope,
-            enabled: canSelectModel,
-        });
-    }, [sessionActionDefaultBackend, agentId, controlMachineTarget?.machineId, machineId, sessionRouteServerId,
+        return {
+            ...buildSessionModelDiscoveryContext({
+                target, agentId, machineId: selectedMachineId, serverId: sessionRouteServerId,
+                directory: liveAuthoringContext.snapshot.directory,
+                profileId: liveComposerState.profileId,
+                metadata: ownerMetadata, settings, accountScope: sessionAccountScope,
+                enabled: canSelectModel,
+            }),
+            ...(cloudModelDiscovery ? { homeCloudModels: cloudModelDiscovery, backendTargetKey: cloudModelDiscovery.targetKey } : {}),
+        };
+    }, [sessionActionDefaultBackend, agentId, controlMachineTarget?.machineId, machineId, sessionRouteServerId, cloudModelDiscovery,
         liveAuthoringContext.snapshot.directory, liveComposerState.profileId, canSelectModel, ownerMetadata, sessionAccountScope]);
     const existingSessionModelOptionOverrides = React.useMemo(() => readSessionOptionValues(composerOptionsInput), [composerOptionsInput]);
     const existingSessionSourceBrowse = React.useMemo(() => ({
@@ -4896,6 +4904,14 @@ export function useSessionComposerController({
                 const existingSessionSelectedModelOptionControls = (() => {
                     if (!agentId) return null;
                     if (selectedConnectedAccount || existingSessionSelectedModelRef?.providerConnectionId) return null;
+                    if (cloudModelDiscovery) {
+                        return computeOfferedModelOptionControls({
+                            providerId: agentId,
+                            modelId: existingSessionSelectedModelRef?.modelId ?? 'default',
+                            modelOptions: existingSessionNativeModels,
+                            optionValues: existingSessionModelOptionOverrides,
+                        });
+                    }
                     return computeSessionModelConfigOptionControls({
                         agentId,
                         metadata: composerOptionsInput,
@@ -5060,6 +5076,7 @@ export function useSessionComposerController({
         composerOptionsInput,
         hasWriteAccess,
         existingSessionModelOptionOverrides,
+        cloudModelDiscovery,
         modelChoiceByOwner,
         canSelectModel,
         publishFavoriteModelSelection,

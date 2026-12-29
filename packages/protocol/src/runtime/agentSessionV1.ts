@@ -89,6 +89,8 @@ export {
   readRetainedProviderSessionIdV1,
   AgentSessionConfigurationSnapshotV1Schema,
   AgentSessionConfigurationUpdateV1Schema,
+  AgentSessionSelectionV1Schema,
+  type AgentSessionSelectionV1,
   type AgentSessionProviderResumeV1,
   type AgentSessionConfigurationSnapshotV1,
   type AgentSessionConfigurationUpdateV1,

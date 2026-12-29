@@ -5,10 +5,10 @@ import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/ac
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { HappierStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import type { AgentSessionRuntime, AgentSessionRuntimeEvent, AgentSessionSendResult } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentSessionModesSnapshot, AgentSessionRuntime, AgentSessionRuntimeEvent, AgentSessionSendResult } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { BrokerNdjsonProtocolError, BROKER_NDJSON_CONTENT_TYPE, readBrokerNdjson } from '@/app/deployments/privateBroker/privateBrokerNdjson';
-import { BROKER_SESSIONS_PATH, privateBrokerCloudTranscriptSchema, privateBrokerSessionAcceptedSchema, privateBrokerSessionDiagnosticSchema, privateBrokerSessionEventSchema, privateBrokerSessionReadingSchema, type privateBrokerSessionRequestSchema } from '@/app/deployments/privateBroker/privateBrokerSessionContract';
+import { BROKER_SESSIONS_PATH, privateBrokerCloudTranscriptSchema, privateBrokerSessionAcceptedSchema, privateBrokerSessionConfigurationRefusalSchema, privateBrokerSessionDiagnosticSchema, privateBrokerSessionEventSchema, privateBrokerSessionReadingSchema, privateBrokerSessionSendAcceptedSchema, type privateBrokerSessionRequestSchema } from '@/app/deployments/privateBroker/privateBrokerSessionContract';
 import { encodeBrokerBinaryHeader } from '@/app/deployments/privateBroker/privateBrokerBinaryBody';
 import { openPrivateBrokerResponse, submitPrivateBrokerRequest, submitPrivateBrokerStreamBody } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 
@@ -30,6 +30,7 @@ export async function openHomeBrokerCloudRuntime(params: Readonly<{
     signal: AbortSignal;
     readRequester(): Pick<HomeCloudRequester, 'brokerJob' | 'brokerSendAdmission'> | undefined;
     readPictureBytes?(): ReadBrokerPictureBytes | undefined;
+    publishModeObservation?(snapshot: AgentSessionModesSnapshot): void;
 }>): Promise<AgentSessionRuntime> {
     const { sessionId, startOperationId } = params;
     const target = { sessionId, startOperationId };
@@ -136,7 +137,10 @@ export async function openHomeBrokerCloudRuntime(params: Readonly<{
             return { dispose() { listeners.delete(listener); } };
         },
         dispose() { close.abort(); },
-        async updateConfiguration() { return { status: 'unsupported', diagnostic: { code: 'unsupported_operation', severity: 'error' } }; },
+        async updateConfiguration() {
+            if (params.readRequester()?.brokerSendAdmission?.sessionSelection) return { status: 'deferred', changed: [] };
+            return { status: 'unsupported', diagnostic: { code: 'unsupported_operation', severity: 'error' } };
+        },
         async send(input, options) {
             if (input.delivery.kind !== 'newTurn' || input.inputIds.length !== 1) return unavailable('unsupported_operation');
             mapInvocation = AsyncLocalStorage.snapshot();
@@ -150,17 +154,25 @@ export async function openHomeBrokerCloudRuntime(params: Readonly<{
                 activeRead ??= stream({ kind: 'start', job, turnId, inputId: input.inputIds[0] }, pictures, effectSignal);
                 return await activeRead;
             }
-            const admission = requester?.brokerSendAdmission;
-            if (!admission) return unavailable('broker_signer_unavailable');
+            if (!requester?.brokerSendAdmission) return unavailable('broker_signer_unavailable');
+            const { sessionSelection, ...admission } = requester.brokerSendAdmission;
             const request = {
                 kind: 'send', ...target, admission, turnId, localId: input.inputIds[0], message: input.input.text,
+                ...(sessionSelection ? { sessionSelection } : {}),
                 ...(pictures?.length ? { homePictureUploadIds: pictures } : {}),
             } satisfies SessionRequest;
             const result = pictures?.length
                 ? await submitPrivateBrokerStreamBody(BROKER_SESSIONS_PATH, pictureBody(request, pictures, effectSignal),
-                    privateBrokerSessionAcceptedSchema, effectSignal, process.env)
-                : await exchange(request, privateBrokerSessionAcceptedSchema, effectSignal);
-            return result.ok ? { status: 'admitted' } : unavailable(result.errorCode);
+                    privateBrokerSessionSendAcceptedSchema, effectSignal, process.env)
+                : await exchange(request, privateBrokerSessionSendAcceptedSchema, effectSignal);
+            if (result.ok) {
+                if (result.modeObservation) params.publishModeObservation?.(result.modeObservation);
+                return { status: 'admitted' };
+            }
+            const refusal = privateBrokerSessionConfigurationRefusalSchema.safeParse(result.details);
+            return result.effectAttempted === false && refusal.success
+                ? { status: 'rejected', retryable: true, diagnostic: refusal.data.diagnostic }
+                : unavailable(result.errorCode);
         },
         get cloudTranscriptReadingIntervalMs() { return reading?.intervalMs; },
         get cloudTranscriptReadingSpacingMs() { return reading?.spacingMs; },

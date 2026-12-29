@@ -2,7 +2,7 @@ import { INPUT_STOPPED_BEFORE_READ, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '
 import type { SessionPendingWithdrawReasonV1 } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
 import { randomUUID } from 'node:crypto';
 
-import { HOME_PICTURE_CUSTODY_LOCAL_ID_META_KEY, HOME_PICTURE_UPLOAD_IDS_META_KEY } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
+import { HOME_PICTURE_CUSTODY_LOCAL_ID_META_KEY, HOME_PICTURE_UPLOAD_IDS_META_KEY, HomePictureUploadIdsV1Schema } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
 import { buildSessionSpawnInitialInputLocalIdV1 } from "@happier-dev/protocol/sessions/messages/spawnedFirstTurn";
 import { APPROVAL_RESULT_LOCAL_ID_PREFIX } from "@happier-dev/protocol/approvals/approvalRequestV1";
 import { restoreRestrictedSessionSignInInTx } from '@/app/auth/accountSignIns';
@@ -23,6 +23,7 @@ import { DiscussionMessageAddressingV1Schema } from '@happier-dev/protocol/discu
 import { buildSessionInputAdmissionReceipt, isSameSessionInputAdmission, isSameSessionInputAdmissionIssuer, readCurrentSessionInputMachineTargetInTx, readPlacedWorkflowInputInvocation, readRetainedSessionMachineBinding, readStoredCommittedSessionInputMachineTarget, readStoredSessionMachineBinding, resolveCommittedSessionInputMachineTargetInTx, readStoredSessionInputAdmissionReceipt, isSessionInputTargetCurrentForPublisherInTx, areCurrentSessionInputMachineTargetsInTx, SessionInputPermissionModesDisjointError } from "@/app/session/messages/sessionInputAdmission";
 import { markSessionProjectionRecipientsChanged, type SessionRecipientCursor, type SessionRecipientPublication } from "@/app/session/changeTracking/markSessionProjectionRecipientsChanged";
 import { markPendingStateChangedRecipients } from "@/app/session/pending/markPendingStateChangedRecipients";
+import type { AgentSessionSelectionV1 } from '@happier-dev/protocol/runtime';
 import type { SignedBrokerPressV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { coerceSessionUserPromptV1 } from '@happier-dev/protocol/sessions/messages/coerceSessionUserPromptV1';
 import type { PrivateBrokerSendAdmission } from '@/app/deployments/privateBroker/privateBrokerSessionContract';
@@ -4122,6 +4123,7 @@ const pendingBrokerSignerUnavailable = {
 
 export async function updatePendingMessage(params: {
     brokerPress?: SignedBrokerPressV1;
+    sessionSelection?: AgentSessionSelectionV1;
     usageTimingV1?: UsageTimingBoundsV1 | null;
     actorUserId: string;
     sessionId: string;
@@ -4203,15 +4205,21 @@ export async function updatePendingMessage(params: {
     });
     if (accessDecision.status !== "allowed") return projectPendingInputAccessFailure(accessDecision.status);
 
+    if (params.sessionSelection && !params.brokerPress) return pendingBrokerSignerUnavailable;
     let brokerSendAdmission: PrivateBrokerSendAdmission | undefined;
     if (params.brokerPress) {
         const message = content.t === 'plain' ? coerceSessionUserPromptV1(content.v)?.text : undefined;
-        if (!message?.trim() || requestsReplacement || targetExecutionRunId !== null) {
+        const rawPictures = readPlainMessageMeta(content)?.[HOME_PICTURE_UPLOAD_IDS_META_KEY];
+        const pictures = rawPictures === undefined ? undefined : HomePictureUploadIdsV1Schema.safeParse(rawPictures);
+        if (message === undefined || (!message.trim() && !pictures?.data?.length) || pictures?.success === false
+            || requestsReplacement || targetExecutionRunId !== null) {
             return { ok: false, error: 'invalid-params' };
         }
         const requester: HomeCloudRequester = {
             accountId: actorUserId, requestId: randomUUID(), authentication: params.authentication,
-            brokerJob: { press: params.brokerPress, input: { sessionId, localId, message } },
+            brokerJob: { press: params.brokerPress, input: { sessionId, localId, message,
+                ...(pictures?.success ? { homePictureUploadIds: pictures.data } : {}),
+                ...(params.sessionSelection ? { sessionSelection: params.sessionSelection } : {}) } },
         };
         const target = await readRetainedHomeCloudAction({
             sessionId, requester, operation: { kind: 'send', readOwnerMetadata: true },

@@ -1,6 +1,7 @@
 import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import { SessionPendingWithdrawReasonV1Schema } from "@happier-dev/protocol/sessions/control/pendingWithdrawV1";
 import { PENDING_DELIVERY_HIDDEN_DISCARDED_REASONS_V1, PendingDeliveryFailureCauseV1Schema } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
+import { AgentSessionSelectionV1Schema } from '@happier-dev/protocol/runtime';
 import { SignedBrokerPressV1Schema } from '@happier-dev/protocol/broker/brokerJobV1';
 import { TEAM_PRINCIPAL_ROLES_V1 } from '@happier-dev/protocol/teams';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -974,7 +975,8 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                     }),
                     mutationBody({
                         content: executionRunTarget ? StrictSessionStoredMessageContentEnvelopeSchema : SessionStoredMessageContentSchema,
-                        ...(!executionRunTarget ? { brokerPress: z.optional(SignedBrokerPressV1Schema) } : {}),
+                        ...(!executionRunTarget ? { brokerPress: z.optional(SignedBrokerPressV1Schema),
+                            sessionSelection: z.optional(AgentSessionSelectionV1Schema) } : {}),
                         usageTimingV1: UsageWriteTimingBoundsV1Schema,
                         replacementLocalId: z.optional(PendingLocalIdSchema),
                         replacementMutationFingerprint: z.optional(PendingMessageMutationFingerprintV1Schema),
@@ -1020,8 +1022,10 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
 
             const brokerPress = body && typeof body === 'object' && 'brokerPress' in body
                 ? SignedBrokerPressV1Schema.parse(body.brokerPress) : undefined;
+            const sessionSelection = body && typeof body === 'object' && 'sessionSelection' in body
+                ? AgentSessionSelectionV1Schema.parse(body.sessionSelection) : undefined;
             const res = await (content
-                ? updatePendingMessage({ actorUserId: request.userId, authentication: readSessionAccessAuthenticationFromRequest(request), sessionId, ...(request.params.runId ? { targetExecutionRunId: request.params.runId } : {}), localId, content, usageTimingV1, replacementLocalId, replacementMutationFingerprint, messageRole, brokerPress })
+                ? updatePendingMessage({ actorUserId: request.userId, authentication: readSessionAccessAuthenticationFromRequest(request), sessionId, ...(request.params.runId ? { targetExecutionRunId: request.params.runId } : {}), localId, content, usageTimingV1, replacementLocalId, replacementMutationFingerprint, messageRole, brokerPress, sessionSelection })
                 : updatePendingMessage({ actorUserId: request.userId, authentication: readSessionAccessAuthenticationFromRequest(request), sessionId, ...(request.params.runId ? { targetExecutionRunId: request.params.runId } : {}), localId, ciphertext: ciphertext ?? "", usageTimingV1, replacementLocalId, replacementMutationFingerprint, messageRole }));
             if (!res.ok) {
                 const authenticationStatus = pendingAuthenticationStatus(res.error);

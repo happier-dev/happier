@@ -6059,7 +6059,10 @@ class Sync {
         text: string;
         displayText?: string;
         deliveryIntent?: SendPendingMessageNowDeliveryIntent;
-    }, options?: PendingQueueOwnerOptions & { targetExecutionRunId?: string }): Promise<SendPendingMessageNowResult> {
+    }, options?: PendingQueueOwnerOptions & {
+        targetExecutionRunId?: string;
+        prepareRetainedInput?: (session: Session) => Promise<void>;
+    }): Promise<SendPendingMessageNowResult> {
         const embedScope = this.embedSessionScope;
         const requestedAddress = normalizeSessionAddress(options?.serverId, sessionId);
         const { recipient, outboxScope, session } = await this.withPendingQueueOwnerContext(
@@ -6100,6 +6103,7 @@ class Sync {
         }
 
         await assertPendingMessageProjectionTransportableV2(sessionId, pending.localId, outboxScope);
+        await options?.prepareRetainedInput?.(session);
 
         const deliveryIntent = pending.deliveryIntent ?? 'interrupt_and_send';
         const projectedSession = storage.getState().sessions[sessionId];
