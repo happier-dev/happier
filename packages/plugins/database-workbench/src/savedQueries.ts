@@ -481,6 +481,44 @@ export const shareSavedDatabaseQueryAction = {
     },
 } satisfies PluginActionDefinition;
 
+const stopSharingQueryWithTeam = { key: 'plugins.database.connect.unshare', fallback: 'Stop sharing with Team' };
+
+export const unshareSavedDatabaseQueryAction = {
+    ...queryAction, changesAccount: true,
+    title: stopSharingQueryWithTeam,
+    description: 'Withdraw Team access to all revisions of a saved query you own.',
+    dangerLevel: 'writesRemote',
+    confirmation: { title: stopSharingQueryWithTeam, inputFields: [] },
+    confirmationWhen: { presentUserUi: false },
+    inputSchema: SavedDatabaseQueryRefV1Schema,
+    resultSchema: defineProtocolObject({
+        ok: defineProtocolLiteral(true),
+        changed: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]),
+    }, closed),
+    async run(input: JsonValue, context: AccountDataContext) {
+        const { collection, accountId } = queryAccount(context);
+        const { signal } = context;
+        const { revision: { value: { queryId } } } = await ownedRevision(collection, accountId, input as SavedDatabaseQueryRefV1, signal);
+        let changed = false;
+        let cursor: string | undefined;
+        do {
+            const page = await collection.query({ ...queryRevisionRange(queryId), cursor }, { signal });
+            for (const row of page.rows) {
+                if (row.value.body.queryId !== queryId) continue;
+                const { grants } = await collection.sharing.listGrants(row.rowId, { signal });
+                for (const { principal } of grants) {
+                    if (principal.kind !== 'account') {
+                        const revoked = await collection.sharing.revokeGrant(row.rowId, { principal }, { signal });
+                        changed ||= revoked.changed;
+                    }
+                }
+            }
+            cursor = page.nextCursor;
+        } while (cursor);
+        return { ok: true as const, changed };
+    },
+} satisfies PluginActionDefinition;
+
 export const listSavedDatabaseQueriesAction = {
     ...queryAction,
     title: { key: 'plugins.database.actions.queries.list', fallback: 'List saved database queries' },

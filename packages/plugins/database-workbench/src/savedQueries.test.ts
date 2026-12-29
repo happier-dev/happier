@@ -17,6 +17,7 @@ import {
     SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1,
     SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1,
     SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1,
+    SAVED_DATABASE_QUERY_UNSHARE_ACTION_LOCAL_ID_V1,
     SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_DELETE_ACTION_LOCAL_ID_V1,
 } from './actionIdsSavedQueries.js';
 import { plugin as workbenchPlugin } from './manifest.js';
@@ -83,6 +84,116 @@ it('migrates a retained saved-query revision without changing certification or e
 });
 
 describe('saved database query sharing Action', () => {
+    it('withdraws Team access to every page of revisions and reports Collection failures', async () => {
+        const owner = { requesterAccount: { accountId: 'owner' } };
+        const member = { requesterAccount: { accountId: 'member' } };
+        const team = { kind: 'team', teamId: 'analytics' } as const;
+        const group = { kind: 'group', teamId: team.teamId, groupId: 'editors' } as const;
+        const direct = { kind: 'account', accountId: 'other-person' } as const;
+        const { collection } = createWorkbenchAccountCollectionFixture({
+            definition: savedDatabaseQueries, pluginId: workbenchPlugin.manifest.id,
+        });
+        type Grant = Awaited<ReturnType<QueryCollection['sharing']['listGrants']>>['grants'][number];
+        const grants = new Map<string, Grant[]>();
+        let fail: 'list' | 'revoke' | undefined;
+        const scope: QueryCollection = {
+            ...collection,
+            query: (query, options) => collection.query({ ...query, limit: 1 }, options),
+            sharing: {
+                ...collection.sharing,
+                async setGrant(rowId, { principal, accessLevel }) {
+                    const previous = grants.get(rowId) ?? [];
+                    grants.set(rowId, [...previous, { principal, accessLevel, createdAt: 0,
+                        createdByAccountId: 'owner', display: { name: null } }]);
+                    return { changed: true };
+                },
+                async listGrants(rowId) {
+                    if (fail === 'list' && rowId.endsWith(':2')) throw new PluginError({ code: 'collection_unavailable' });
+                    return { ownerAccountId: 'owner', access: 'owner', grants: grants.get(rowId) ?? [] };
+                },
+                async revokeGrant(rowId, { principal }) {
+                    if (fail === 'revoke' && rowId.endsWith(':2')) throw new PluginError({ code: 'collection_unavailable' });
+                    const previous = grants.get(rowId) ?? [];
+                    const kept = previous.filter(grant => JSON.stringify(grant.principal) !== JSON.stringify(principal));
+                    grants.set(rowId, kept);
+                    return { changed: previous.length !== kept.length };
+                },
+                async get({ ownerAccountId, rowId }) {
+                    const row = ownerAccountId === 'owner' && grants.get(rowId)?.some(({ principal }) => principal.kind !== 'account')
+                        ? await collection.get(rowId) : null;
+                    if (!row) throw new PluginError({ code: 'collection_unavailable' });
+                    return { ...row, ownerAccountId, access: 'view' };
+                },
+                async sharedWithMe() {
+                    const page = await collection.query({ index: 'by-row', order: 'asc' });
+                    return { ...page, rows: page.rows.filter(row => grants.get(row.rowId)?.some(({ principal }) => principal.kind !== 'account'))
+                        .map(row => ({ ...row, ownerAccountId: 'owner', access: 'view' as const })) };
+                },
+            },
+        };
+        const account: PluginAccountStorageScope = {
+            get kv(): never { throw new Error('Saved queries must not read account KV'); },
+            collection(declared) { return resolveWorkbenchAccountCollectionFixture(declared, savedDatabaseQueries, scope); },
+        };
+        const kit = await createPluginTestkit({ manifest: workbenchPlugin.manifest, module: workbenchPlugin,
+            services: { storage: { ...createMemoryDaemonStorageFixture().storage, account } } });
+        const share = (query: typeof first, audience: typeof team | typeof group) =>
+            kit.invokeAction(SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1, { query, audience }, owner);
+        const first = { ownerAccountId: 'owner', rowId: 'report:1', revision: 1 };
+        const second = { ...first, rowId: 'report:2', revision: 2 };
+        const read = (ref: typeof first, caller = owner) => kit.invokeAction(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, ref, caller);
+        const listForMember = () => kit.invokeAction(SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1, { teamId: team.teamId }, member);
+        const unshare = (caller = owner) => kit.invokeAction(SAVED_DATABASE_QUERY_UNSHARE_ACTION_LOCAL_ID_V1, second, caller);
+        try {
+            for (const ref of [first, second]) {
+                await storeRevision(collection, SavedDatabaseQueryV1Schema.parse({
+                    ...ref, queryId: 'report', label: 'Report', sql: `SELECT ${ref.revision}`, parameters: [],
+                    visibility: 'private', connectionRef: { ownerAccountId: 'owner', connectionId: 'sales' },
+                    certification: { revision: ref.revision, certifierAccountId: 'owner', certifiedAtMs: 1200 },
+                }));
+            }
+            await share(first, team);
+            await share(second, group);
+            await expect(listForMember()).resolves.toMatchObject({ queries: [first, second] });
+            await expect(read(first, member)).resolves.toMatchObject({ access: 'view' });
+            await expect(unshare(member)).rejects.toMatchObject({ code: 'database_saved_query_revision_unavailable' });
+            await expect(listForMember()).resolves.toMatchObject({ queries: [first, second] });
+
+            fail = 'list';
+            await expect(unshare()).rejects.toMatchObject({ code: 'collection_unavailable' });
+            fail = 'revoke';
+            await expect(unshare()).rejects.toMatchObject({ code: 'collection_unavailable' });
+            await expect(read(second, member)).resolves.toMatchObject({ access: 'view' });
+
+            fail = undefined;
+            await share(first, team);
+            await expect(unshare()).resolves.toEqual({ ok: true, changed: true });
+            await expect(unshare()).resolves.toEqual({ ok: true, changed: false });
+            for (const ref of [first, second]) {
+                await expect(read(ref)).resolves.toMatchObject({ visibility: 'private', status: 'verified' });
+                await expect(read(ref, member)).rejects.toMatchObject({ code: 'collection_unavailable' });
+            }
+            await expect(listForMember()).resolves.toEqual({ queries: [] });
+
+            await share(second, team);
+            const row = await collection.get(second.rowId);
+            if (!row) throw new Error('Expected the saved revision');
+            await scope.sharing.setGrant(second.rowId, { principal: direct, accessLevel: 'view', expectedRevision: row.revision });
+            await expect(unshare()).resolves.toEqual({ ok: true, changed: true });
+            expect((await scope.sharing.listGrants(second.rowId)).grants).toMatchObject([{ principal: direct }]);
+        } finally { await kit.dispose(); }
+    });
+
+    it('uses the connection withdrawal approval policy for agents', () => {
+        const action = PluginActionContributionV2Schema.parse(workbenchPlugin.manifest.contributes.actions?.find(
+            entry => entry.id === SAVED_DATABASE_QUERY_UNSHARE_ACTION_LOCAL_ID_V1,
+        ));
+        expect(action.dangerLevel).toBe('writesRemote');
+        expect(action.surfaces).toContain('agent');
+        expect(pluginActionRequiresPresentUserIntent(action, 'agent')).toBe(true);
+        expect(pluginActionRequiresPresentUserIntent({ ...action, approvalRequiredByActionSettings: false }, 'agent')).toBe(false);
+    });
+
     it('offers agents sharing with approval required by default', () => {
         const action = PluginActionContributionV2Schema.parse(workbenchPlugin.manifest.contributes.actions?.find(
             entry => entry.id === SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1,

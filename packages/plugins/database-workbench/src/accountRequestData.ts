@@ -17,7 +17,7 @@ import {
 import type { AccountDataContext } from './accountDataContext.js';
 import {
     SAVED_DATABASE_QUERY_DELETE_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1,
-    SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1,
+    SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_UNSHARE_ACTION_LOCAL_ID_V1,
     SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1,
 } from './actionIdsSavedQueries.js';
 import { DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1 } from './actionIdsDatabaseConnections.js';
@@ -30,7 +30,7 @@ import { databaseOperationActions } from './operationActions.js';
 import { listSavedCatalogue, verifySavedDatabaseQueryAction } from './savedCatalogue.js';
 import {
     deleteSavedDatabaseQueryAction, deprecateSavedDatabaseQueryAction, listSavedDatabaseQueriesAction, readSavedDatabaseQueryAction,
-    resolveSavedDatabaseQueryStatementForRequester, savedDatabaseQueries, saveSavedDatabaseQueryAction, shareSavedDatabaseQueryAction,
+    resolveSavedDatabaseQueryStatementForRequester, savedDatabaseQueries, saveSavedDatabaseQueryAction, shareSavedDatabaseQueryAction, unshareSavedDatabaseQueryAction,
 } from './savedQueries.js';
 import { DATABASE_ACCOUNT_STORAGE_ACCESS_ID } from './storageAccess.js';
 import { isSavedConnectionTarget } from './targetIdentity.js';
@@ -42,6 +42,7 @@ const answeredInApp = {
     [SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1]: listSavedDatabaseQueriesAction,
     [SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1]: saveSavedDatabaseQueryAction,
     [SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1]: shareSavedDatabaseQueryAction,
+    [SAVED_DATABASE_QUERY_UNSHARE_ACTION_LOCAL_ID_V1]: unshareSavedDatabaseQueryAction,
     [SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1]: verifySavedDatabaseQueryAction,
     [SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1]: deprecateSavedDatabaseQueryAction,
     [SAVED_DATABASE_QUERY_DELETE_ACTION_LOCAL_ID_V1]: deleteSavedDatabaseQueryAction,

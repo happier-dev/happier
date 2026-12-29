@@ -35,6 +35,7 @@ import {
   SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1,
   SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1,
   SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1,
+  SAVED_DATABASE_QUERY_UNSHARE_ACTION_LOCAL_ID_V1,
   SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1,
 } from '../../actionIdsSavedQueries.js';
 import { savedDatabaseQueries, type SaveSavedDatabaseQueryResult } from '../../savedQueries.js';
@@ -151,13 +152,7 @@ export function TeamField({ teams, value, onChange }: Readonly<{
 
 const KEEP_AUDIENCE = 'keep-audience';
 
-function SaveQueryAudience({ retainedRowId, teams, value, onChange }: Readonly<{
-  retainedRowId?: string;
-  teams: ReturnType<typeof useSavedQueryTeams>;
-  value: string;
-  onChange(value: string): void;
-}>) {
-  const t = usePluginTranslation();
+function useSavedQueryGrants(retainedRowId?: string) {
   const data = usePluginUiDataClientOrNull();
   const { active } = usePluginSurfaceActivity();
   const resource = React.useMemo(() => active && data && retainedRowId
@@ -173,7 +168,20 @@ function SaveQueryAudience({ retainedRowId, teams, value, onChange }: Readonly<{
     return () => controller.abort();
   }, [active, data, resource]);
 
-  const grants = snapshot.status === 'ready' ? snapshot.data?.grants : undefined;
+  return {
+    grants: snapshot.status === 'ready' ? snapshot.data?.grants : undefined,
+    loading: resource !== null && snapshot.status === 'loading',
+  };
+}
+
+function SaveQueryAudience({ retainedRowId, teams, value, onChange }: Readonly<{
+  retainedRowId?: string;
+  teams: ReturnType<typeof useSavedQueryTeams>;
+  value: string;
+  onChange(value: string): void;
+}>) {
+  const t = usePluginTranslation();
+  const { grants, loading } = useSavedQueryGrants(retainedRowId);
   const keptAudience = grants?.length
     ? t('plugins.database.connect.sharedWith', 'Shared with {teams}', {
       teams: grants.map(({ display, principal }) => display.name ?? (principal.kind === 'team' ? principal.teamId
@@ -181,7 +189,7 @@ function SaveQueryAudience({ retainedRowId, teams, value, onChange }: Readonly<{
     })
     : !retainedRowId || grants
       ? t('plugins.database.savedQuery.onlyYou', 'Only you')
-      : resource && snapshot.status === 'loading'
+      : loading
         ? t('happier.plugin-ui.state.loading', 'Loading')
         : t('plugins.database.access.unavailable', 'Access unavailable');
   const label = t('plugins.database.savedQuery.audience', 'Who can use it');
@@ -521,7 +529,7 @@ export function ShareSavedQuery(
 export type SavedQueryMenu = Readonly<{
   /** For the page header's actions: "More" on a wide page, the actions themselves under a phone header's "…". */
   header: React.ReactElement | null;
-  /** For the page body on a phone: the Data View form a header row opens, and a failed Verify or Deprecate. */
+  /** For the page body on a phone: the Data View form a header row opens, and Action failures. */
   body: React.ReactElement | null;
 }>;
 
@@ -546,9 +554,9 @@ export function useSavedQueryMenu(
   const input = React.useMemo(() => (open || folded) && saved && exact && canAttestSavedQuery(saved)
     ? savedQueryRef(saved)
     : null, [open, folded, saved, exact]);
+  const own = saved ? isOwnSavedQuery(saved) : false;
   if (!saved) return NO_SAVED_QUERY_MENU;
-  const own = isOwnSavedQuery(saved);
-  const settleDelete = (value: PluginUiActionControlExecution) => {
+  const settleChange = (value: PluginUiActionControlExecution, onDone?: () => void) => {
     const settled = projectPluginActionControlExecutionV1(value, t);
     if (isPluginActionConfirmationDeclined(settled)) return;
     if (settled.status !== 'success') {
@@ -556,7 +564,7 @@ export function useSavedQueryMenu(
       return;
     }
     if (isPluginActionApprovalRequestCreated(settled.result)) return;
-    instance.console(props.targetKey).savedDeleted();
+    onDone?.();
     setOpen(false);
   };
   const settle = (value: PluginUiActionControlExecution) => {
@@ -656,13 +664,24 @@ export function useSavedQueryMenu(
           }}
         />
       ) : null}
+      {/* An older revision can still be shared, and there is no query-wide grant read. */}
+      {own ? (
+        <Action.Control
+          action={SAVED_DATABASE_QUERY_UNSHARE_ACTION_LOCAL_ID_V1}
+          variant="plain"
+          title={t('plugins.database.connect.unshare', 'Stop sharing with Team')}
+          reviewedInput={savedQueryRef(saved)}
+          controller={{ prepare: () => ({ input: savedQueryRef(saved) }), onSettled: value => settleChange(value) }}
+        />
+      ) : null}
       {own ? (
         <Action.Control
           action={SAVED_DATABASE_QUERY_DELETE_ACTION_LOCAL_ID_V1}
           variant="plain"
           title={t('plugins.database.savedQuery.delete', 'Delete query')}
           reviewedInput={savedQueryRef(saved)}
-          controller={{ prepare: () => ({ input: savedQueryRef(saved) }), onSettled: settleDelete }}
+          controller={{ prepare: () => ({ input: savedQueryRef(saved) }),
+            onSettled: value => settleChange(value, () => instance.console(props.targetKey).savedDeleted()) }}
         />
       ) : null}
       <Button

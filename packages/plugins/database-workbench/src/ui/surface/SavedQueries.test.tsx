@@ -61,6 +61,7 @@ import {
   SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1,
   SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1,
   SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1,
+  SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1,
   SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1,
 } from '../../actionIdsSavedQueries.js';
 import { plugin } from '../../manifest.js';
@@ -192,6 +193,12 @@ async function daemon(
           throw new PluginError({ code: 'collection_unavailable' });
         }
         grants.push({ rowId, grant });
+        return { changed: true };
+      },
+      async revokeGrant(rowId: string, { principal }: Parameters<typeof queryRows.sharing.revokeGrant>[1]) {
+        const index = grants.findIndex(grant => grant.rowId === rowId && JSON.stringify(grant.grant.principal) === JSON.stringify(principal));
+        if (index < 0) return { changed: false };
+        grants.splice(index, 1);
         return { changed: true };
       },
       async listGrants(rowId: string) {
@@ -390,6 +397,7 @@ async function mountConsole(
     phone?: boolean;
     onHeaderCommit?: () => void;
     teams?: readonly { id: string; name: string }[];
+    sharingReads?: string[];
     readTeamPage?: (request: PluginUiTestkitExecuteActionInput, page: JsonValue) => Promise<JsonValue>;
     showRail?: boolean;
     readRailPage?: (input: { cursor?: string; connectionRef?: typeof connectionRef }) => Promise<JsonValue>;
@@ -447,7 +455,12 @@ async function mountConsole(
         ...remote.queryRows,
         sharing: {
           ...remote.queryRows.sharing,
+          async sharedWithMe(...args) {
+            options.sharingReads?.push('sharedWithMe');
+            return remote.queryRows.sharing.sharedWithMe(...args);
+          },
           async listGrants(rowId) {
+            options.sharingReads?.push('listGrants');
             return {
               pluginId: plugin.manifest.id, collectionId: savedDatabaseQueries.id,
               ownerAccountId: owner, rowId, access: 'owner',
@@ -2308,6 +2321,85 @@ describe('saved queries in the Console', () => {
         undefined, undefined, 'later-teams', undefined, 'later-teams',
       ]);
     } finally { answer.resolve(); }
+  });
+
+  it.each([2, 20])('takes back a share from an older revision while the newest of %s is open', async revisionCount => {
+    const sharingReads: string[] = [];
+    const { page, control, remote, instance, targetKey } = await mountConsole({
+      sql: '', sharingReads, teams: [{ id: 'team-analytics', name: 'Analytics' }],
+    });
+    let previous: { ownerAccountId: string; rowId: string; revision: number } | undefined;
+    for (let revision = 1; revision <= revisionCount; revision++) {
+      const saved = SavedDatabaseQueryReadResultV1Schema.parse(
+        await remote.invoke(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, {
+          label: 'Weekly', connectionRef, sql: `SELECT ${revision} AS week`, parameters: [],
+          ...(previous ? { previous } : {}),
+        }),
+      );
+      previous = { ownerAccountId: saved.ownerAccountId, rowId: saved.rowId, revision: saved.revision };
+      if (revision === 1) {
+        await remote.invoke(SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1, {
+          query: previous, audience: { kind: 'team', teamId: 'team-analytics' },
+        });
+      }
+    }
+    const newest = SavedDatabaseQueryReadResultV1Schema.parse(
+      await remote.invoke(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, previous),
+    );
+    expect(newest).toMatchObject({ revision: revisionCount, status: 'draft', visibility: 'private' });
+    expect(remote.grants).toHaveLength(1);
+    expect(remote.grants[0]?.rowId).not.toBe(newest.rowId);
+    await act(async () => {
+      await instance.console(targetKey).openSaved({ ...newest, sql: `SELECT ${revisionCount} AS week` });
+    });
+    await settle();
+
+    sharingReads.length = 0;
+    const historyReadsBefore = remote.invoked.filter(call => call.action === SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1).length;
+    await page.press(await page.getByRole('button', { name: 'More' }));
+    await settle();
+    expect(control.presentation('Stop sharing with Team'), `Sharing reads on open: ${sharingReads.join(', ')}`).toBeDefined();
+    expect(await page.queryByText('Only you')).toBeUndefined();
+    expect(sharingReads).toEqual([]);
+    expect(remote.invoked.filter(call => call.action === SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1)).toHaveLength(historyReadsBefore);
+    await act(async () => control.press('Stop sharing with Team'));
+    await settle();
+
+    expect(remote.grants).toEqual([]);
+  });
+
+  it('takes back a query shared from the open Console and shows Only you without a reload', async () => {
+    const { page, control, remote } = await mountConsole({ sql: 'SELECT 7 AS week', teams: [{ id: 'team-analytics', name: 'Analytics' }] });
+    await page.press(await page.getByRole('button', { name: 'Save query' }));
+    await settle();
+    await act(async () => typeInto('Name', 'Weekly'));
+    await act(async () => control.press('Save query'));
+    await settle();
+
+    await page.press(await page.getByRole('button', { name: 'More' }));
+    await settle();
+    expect(control.presentation('Stop sharing with Team')).toBeDefined();
+    await page.press(await page.getByRole('button', { name: 'Share for viewing…' }));
+    await settle();
+    await page.press(await page.getByRole('button', { name: 'Team' }));
+    await page.press(await page.getByRole('menuitemradio', { name: 'Analytics' }));
+    await act(async () => control.press('Share for viewing'));
+    await settle();
+
+    expect(remote.grants).toMatchObject([{ grant: { principal: { kind: 'team', teamId: 'team-analytics' } } }]);
+
+    await page.press(await page.getByRole('button', { name: 'More' }));
+    await settle();
+    expect(control.presentation('Stop sharing with Team')).toBeDefined();
+    await act(async () => control.press('Stop sharing with Team'));
+    await settle();
+
+    expect(remote.grants).toEqual([]);
+    await page.press(await page.getByRole('button', { name: 'More' }));
+    await settle();
+    await page.press(await page.getByRole('button', { name: 'Save query' }));
+    await settle();
+    expect(await page.getByRole('button', { name: 'Who can use it: Only you' })).toBeTruthy();
   });
 
   it('shows the existing Team audience and retains its grant when renaming a saved query', async () => {
