@@ -976,7 +976,7 @@ export async function startRun(
       ? {} : { requesterWorkAttributionV1: { ...attribution, accountId: options?.accountId ?? requesterAccountId } })
   );
   return Object.assign(conversation, { readRun: () => host.getPublic(runId),
-    readAppRunList: (request: ExecutionRunListRequest) => app.executionRunList(appScope, request, appOptions),
+    readAppRunList: (request: ExecutionRunListRequest) => app.executionRunList!(appScope, request, appOptions),
     readAppRun: (waitForInputId?: string) => app.executionRunGet(appScope, { runId, waitForInputId }, appOptions),
     waitForAppRun: () => app.executionRunWait(appScope, { runId }, appOptions),
     readAppTranscript,
