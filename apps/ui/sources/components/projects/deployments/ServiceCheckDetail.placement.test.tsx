@@ -271,7 +271,8 @@ async function mount(state: HomeState, savedAs: SavedAs = oneCheck, placementAns
       expectedRevision: currentHome.revision, enabled: currentHome.enabled, definition: savedAs.home, state: {} };
     return { kind: 'configuredCheck', key: id, scope, automationId: id, triggerId: selected, native,
       definitionFacts: { kind: 'available', observerMachineId: home ? null : observer.id, ...(home ? { home: home as never } : {}),
-        checks: [{ checkId: home ? homeTriggerId : check.checkId, customName: null,
+        checks: [{ checkId: home ? homeTriggerId : check.checkId,
+          customName: (home ? savedAs.home?.name : savedAs.source?.checks.find(savedCheck => savedCheck.checkId === check.checkId)?.name) ?? null,
           name: 'HTTP', targetLabel: ENDPOINT, titleTarget: null, periodMs: 60_000, domainId: null, keyFlow: null }] },
       lastResults: savedAs.lastResults ?? { kind: 'available', checks: [] } };
   };
@@ -751,6 +752,22 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
     }
   });
 
+  it('confirms deletion of a named Machine check with its displayed name', async () => {
+    const name = 'Production readiness';
+    const view = await mount('pro', { source: { subject: staging, checks: [{ ...check, name }] } });
+    const confirm = vi.mocked(Modal.confirm).mockResolvedValue(false);
+    try {
+      await view.screen.pressByTestIdAsync('services.check.menu');
+      await vi.waitFor(() => expect(view.screen.findByTestId('services.check.menu.delete')).not.toBeNull());
+      await view.screen.pressByTestIdAsync('services.check.menu.delete');
+      await vi.waitFor(() => expect(confirm).toHaveBeenCalledExactlyOnceWith(t('projects.deployments.services.deleteCheck'),
+        `${name}\n${ENDPOINT}`, { confirmText: t('common.delete'), destructive: true }));
+    } finally {
+      confirm.mockReset();
+      await view.screen.unmount();
+    }
+  });
+
   it('deletes a moved check together with the source that waited for it', async () => {
     const view = await mount('pro', cameFromMachine);
     const confirm = vi.mocked(Modal.confirm).mockResolvedValue(false);
@@ -762,7 +779,7 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
       };
       await deleteCheck();
       await vi.waitFor(() => expect(confirm).toHaveBeenCalledExactlyOnceWith(t('projects.deployments.services.deleteCheck'),
-        ENDPOINT, { confirmText: t('common.delete'), destructive: true }));
+        `HTTP\n${ENDPOINT}`, { confirmText: t('common.delete'), destructive: true }));
       expect(view.automations.rows.has(id)).toBe(true);
       confirm.mockResolvedValue(true);
       await deleteCheck();
