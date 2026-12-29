@@ -674,7 +674,7 @@ it('keeps a Store Preset in the recipient’s Start as catalog across an update'
 
     const reopened = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, recipientScope);
     try {
-        expect(await updateStoreCopy('launchProfile', later.source, copyId, reopened.accountLifetime)).toBe(copyId);
+        expect(await updateStoreCopy('launchProfile', later.source, copyId, reopened.accountLifetime, 'Launch preset')).toBe(copyId);
         const installed = await reopened.readArtifact(copyId, { fresh: true });
         expect(readStoreArtifactCopyLineageV1(installed?.rawHeader)).toMatchObject({ source: later.source });
     } finally { reopened.dispose(); }

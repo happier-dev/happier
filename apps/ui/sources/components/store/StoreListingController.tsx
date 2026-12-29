@@ -195,6 +195,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content, p
     const { copies: botCopies, resolving: botCopiesResolving, retry: retryBotCopies } = useStoreBotCopies(recipient, botSource);
     const source = useRegistrySourceDescriptor(reference.sourceId);
     const sourceTitle = source?.title;
+    const publicContents = reportTarget !== null && source !== undefined && !('token' in source && source.token);
     const storeScope = useAccountSettingsScope(!!reportTarget);
     const { destinations } = useStorePublishDestinations(storeScope);
     const destination = storePublishDestinationForSource(destinations, source);
@@ -245,7 +246,8 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content, p
             {galleryLeads ? gallery : null}
             {content ? content.render(item, recipient) : item.payload.kind === 'asset' || isStoreArtifactPayload(item.payload) || isStoreExactDocumentPayload(item.payload)
                 ? <View style={styles.content}><StorePayloadPreview payload={item.payload} title={item.summary.title}
-                    exact={isStoreExactDocumentPayload(item.payload)} published /></View> : null}
+                    exact={isStoreExactDocumentPayload(item.payload)} published={publicContents}
+                    exactLabel={publicContents ? undefined : t('tools.agentTeamView.content')} /></View> : null}
             {galleryLeads ? null : gallery}
             <StoreListingFacts facts={storeListingFactRows(item, sourceTitle)} testID={`store.${kind}.facts`} />
             {item.listingDetails?.markdownDescription.trim() ? <View style={styles.listingDetails}>
@@ -287,7 +289,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content, p
                 const itemId = payload.kind === 'workflow'
                     ? await adoption.adoptStoreWorkflow(source, lifetime)
                     : isWave2CommunityArtifactKindV1(payload.kind) && payload.kind !== 'crew'
-                        ? heldCopy ? await adoption.updateStoreCopy(payload.kind, source, heldCopy.artifactId, lifetime)
+                        ? heldCopy ? await adoption.updateStoreCopy(payload.kind, source, heldCopy.artifactId, lifetime, item.summary.title)
                             : await adoption.adoptStoreWave2Artifact(payload.kind, source, lifetime)
                         : payload.kind === 'designTemplate' || payload.kind === 'designSystem'
                             ? await adoption.adoptStoreDesign(payload.kind, source, lifetime)
@@ -357,7 +359,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content, p
                 },
             };
         } } : {}),
-    }), [botCopies, botCopiesResolving, content, copyResolving, editorArtifactKind, engagement, heldCopy, kind, likeInFooter, listingKey, openRoute, opensHeldCopy, packAdded, packCopy, recipient, destination, refreshListing, reportTarget, retryBotCopies, retryCopy, sourceTitle, updatePending]);
+    }), [botCopies, botCopiesResolving, content, copyResolving, editorArtifactKind, engagement, heldCopy, kind, likeInFooter, listingKey, openRoute, opensHeldCopy, packAdded, packCopy, recipient, destination, publicContents, refreshListing, reportTarget, retryBotCopies, retryCopy, sourceTitle, updatePending]);
     return children({ config, item: read.item, resolving: read.loading, error: read.error, status: read.status, refresh: read.refresh });
 }
 

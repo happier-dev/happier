@@ -171,15 +171,23 @@ export function resolveMachineReachability(
     nowMs: number = Date.now(),
     resolveScopeId?: ProfileScopeResolver,
 ): SessionMachineReachability {
+    const fact = resolveMachineReachabilityFact(scope, machine, nowMs, resolveScopeId);
+    return fact === 'offline' ? 'unreachable' : fact;
+}
+
+/** Preserve confirmed offline presence for callers that explain why work is unavailable. */
+export function resolveMachineReachabilityFact(
+    scope: MachineReachabilityScope | null | undefined,
+    machine: Parameters<typeof isMachineReachable>[1],
+    nowMs: number,
+    resolveScopeId?: ProfileScopeResolver,
+): SessionMachineReachability | 'offline' {
+    const presence = resolveMachinePresence(machine, nowMs);
+    if (presence === 'offline') return 'offline';
     const normalized = normalizeScope(scope, resolveScopeId);
     const state = normalized ? readScope(normalized) : undefined;
-    const requestOutcome = readObservation(state, machine.id)?.outcome;
-    if (requestOutcome === 'failed') return 'unreachable';
-    const presence = resolveMachinePresence(machine, nowMs);
-    if (presence === 'unknown') return 'unknown';
-    if (presence === 'offline') return 'unreachable';
-    if (!normalized) return 'unknown';
-    return 'reachable';
+    if (readObservation(state, machine.id)?.outcome === 'failed') return 'unreachable';
+    return presence === 'unknown' || !normalized ? 'unknown' : 'reachable';
 }
 
 /** Connectivity summaries count the current persistent fleet; retained history is still displayable. */

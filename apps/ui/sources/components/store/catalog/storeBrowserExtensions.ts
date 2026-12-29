@@ -7,7 +7,9 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import { serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useInstalledMachines } from './storeInstalled';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
-import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
+import { resolveMachineReachabilityFact } from '@/sync/domains/machines/reachability/machineReachability';
+import { readMachineAvailabilityReason } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { getMachineSentenceName, resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 import type { InstalledScopeAdmission } from './storeAccountAdmission';
 import type { InstalledFamilyResult, StoreDemand, StoreInstalledInput } from './storeKinds';
 import { retainDeep, retainKeyedRows } from '@/sync/domains/state/structuralSharing';
@@ -41,9 +43,10 @@ export type InstalledBrowserExtensionRow = Readonly<{
 }> & (Readonly<{ subject: 'extension'; native: BrowserProfileExtensionV1 }>
   | Readonly<{ subject: 'profile'; native: Readonly<{ profileId: string; displayName?: string }> }>);
 export type InstalledBrowserExtensionEntryRow = Extract<InstalledBrowserExtensionRow, Readonly<{ subject: 'extension' }>>;
-export type BrowserExtensionInventoryFailure = Readonly<{ machineId: string; reason:
+type OfflineReason = 'machine_offline' | 'machine_stopped' | 'machine_suspended';
+export type BrowserExtensionInventoryFailure = Readonly<{ machineId: string; machineName?: string; reason:
   | Readonly<{ kind: 'browser'; value: Extract<BrowserExtensionsListResultV1, { status: 'unavailable' }> }>
-  | Readonly<{ kind: 'action'; code: string }>
+  | Readonly<{ kind: 'action'; code: string; offline?: OfflineReason }>
   | Readonly<{ kind: 'invalid_response' | 'transport' }>;
 }>;
 type NativeInventory = InstalledFamilyResult<InstalledBrowserExtensionRow, readonly BrowserExtensionInventoryFailure[], () => void>;
@@ -133,7 +136,12 @@ export function useBrowserExtensionsInventory(input: Readonly<{
             ...(input.profileId === undefined ? {} : { profileId: input.profileId }) },
           { signal: controller.signal, externalActionTarget: { kind: 'machine', machineId } });
           // A refusing Machine (offline, not reachable) settles as its own typed failure; nothing retries it.
-          if (!response.ok) return { machineId, reason: { kind: 'action' as const, code: response.errorCode } };
+          if (!response.ok) {
+            const reason = response.errorCode === 'target_unavailable' ? readMachineAvailabilityReason(response.details) : undefined;
+            const offline = reason === 'machine_offline' || reason === 'machine_stopped' || reason === 'machine_suspended'
+              ? reason : undefined;
+            return { machineId, reason: { kind: 'action', code: response.errorCode, offline } };
+          }
           const parsed = BrowserExtensionsListResultV1Schema.safeParse(response.result);
           if (!parsed.success) return { machineId, reason: { kind: 'invalid_response' as const } };
           // A Machine whose managed browser isn't available stays a typed failure (REVIEW-2 R4): its persisted
@@ -187,8 +195,10 @@ export function useInstalledBrowserExtensions(input: StoreInstalledInput, demand
     const reachable: string[] = [];
     const offline: BrowserExtensionInventoryFailure[] = [];
     for (const machine of held.machines) {
-      if (resolveMachineReachability(admitted.scope, machine, presenceNowMs) === 'unreachable') {
-        offline.push({ machineId: machine.id, reason: { kind: 'action', code: 'target_unavailable' } });
+      const fact = resolveMachineReachabilityFact(admitted.scope, machine, presenceNowMs);
+      if (fact === 'offline' || fact === 'unreachable') {
+        offline.push({ machineId: machine.id, reason: { kind: 'action', code: 'target_unavailable',
+          ...(fact === 'offline' ? { offline: 'machine_offline' } : {}) } });
       } else reachable.push(machine.id);
     }
     return { reachable, offline };
@@ -203,5 +213,13 @@ export function useInstalledBrowserExtensions(input: StoreInstalledInput, demand
   if (native.coverage === 'available' && (held.snapshot.settled !== true || held.snapshot.observation !== 'live')) {
     return { rows: native.rows, coverage: { partial: held.snapshot }, continuation: native.refresh };
   }
-  return native;
+  const coverage = native.coverage;
+  if (typeof coverage !== 'object') return native;
+  const failures = 'partial' in coverage ? coverage.partial : coverage.unavailable;
+  if (!failures.some(failure => failure.reason.kind === 'action' && failure.reason.offline)) return native;
+  const displayNames = resolveMachineDisplayNames(held.machines);
+  const names = new Map(held.machines.map(machine => [machine.id, getMachineSentenceName(machine, displayNames.get(machine.id))]));
+  const named = failures.map(failure => failure.reason.kind === 'action' && failure.reason.offline
+    ? { ...failure, machineName: names.get(failure.machineId) } : failure);
+  return { ...native, coverage: 'partial' in coverage ? { partial: named } : { unavailable: named } };
 }

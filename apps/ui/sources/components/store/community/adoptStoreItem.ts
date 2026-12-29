@@ -68,6 +68,7 @@ export async function updateStoreCopy(
   source: RegistryItemPointerV1,
   artifactId: string,
   recipient: ServerAccountScopeLifetime,
+  listingTitle: string,
 ): Promise<string | null> {
   let expectedRevision: ArtifactRevisionV1;
   try {
@@ -85,7 +86,9 @@ export async function updateStoreCopy(
     await Modal.alertAsync(t('workflows.save.storeUpdateAvailableEdited', { version: source.version }), t('workflows.save.storeUpdateReplaceEdits'), [
       { text: t('common.cancel'), style: 'cancel' },
       { text: t('workflows.save.compare'), onPress: () => { compare = true; } },
-      { text: t('capabilities.store.community.listing.addSeparateCopy'), onPress: () => { replace = {}; } },
+      { text: t('capabilities.store.community.listing.addSeparateCopy'), onPress: () => {
+        replace = { copyTitle: t('roles.settings.duplicateName', { name: listingTitle }) };
+      } },
       { text: t('common.update'), style: 'destructive', onPress: () => {
         replace = { replaceArtifactId: artifactId, discardChanges: true, expectedRevision };
       } },
@@ -102,7 +105,7 @@ async function adoptStoreItem(
   kind: StoreAdoptKindV1,
   source: RegistryItemPointerV1,
   recipient: ServerAccountScopeLifetime,
-  replace: Readonly<{ replaceArtifactId?: string; discardChanges?: true; expectedRevision?: ArtifactRevisionV1 }> = {},
+  replace: Readonly<{ replaceArtifactId?: string; discardChanges?: true; expectedRevision?: ArtifactRevisionV1; copyTitle?: string }> = {},
 ): Promise<string> {
   const response = await scopedHomeActionExecutor(recipient.scope)(STORE_ADOPT_ACTION_ID_V1, { kind, source, ...replace },
     { surface: 'ui', authority: 'present_user' });

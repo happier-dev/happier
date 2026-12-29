@@ -6,6 +6,8 @@ import type { ManagedInventorySectionsState } from './ManagedInventorySections';
 import { inventoryFamilyDiagnosticCode, partialInventoryCoverageState } from './inventoryCoverage';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { joinList } from '@/utils/text/joinList';
+import { resolveMachineAvailabilityReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import type { BrowserExtensionInventoryFailure } from '../catalog/storeBrowserExtensions';
 
 /** The kinds lead the line, so the list starts a sentence ("Software, MCP servers and skills"), not mid-sentence. */
 function lineTitle(entries: readonly { kind: string }[]): string {
@@ -29,12 +31,26 @@ export function ManagedInventoryCoverage(props: Readonly<{
     const partial: { kind: string; retry: (() => unknown) | undefined }[] = [];
     const incomplete: { kind: string; code: string | undefined; retry: (() => unknown) | undefined }[] = [];
     const failed: { kind: string; code: string | undefined; retry: (() => unknown) | undefined }[] = [];
+    const offline = new Set<string>();
     for (const { kind, result } of props.families) {
-        const coverage = result.coverage;
+        let coverage = result.coverage;
         if (typeof coverage !== 'object') continue;
         const entry = { kind: kind === 'configuredBackup' ? t('projects.deployments.sectionBackups')
             : kind === 'theme' ? t('themeStore.title') : t(`capabilities.store.kindSentenceNames.${kind}`),
             retry: typeof result.continuation === 'function' ? result.continuation as () => unknown : undefined };
+        if (kind === 'browserExtension') {
+            const facts = 'unavailable' in coverage ? coverage.unavailable : coverage.partial;
+            if (Array.isArray(facts)) {
+                const remaining = (facts as readonly BrowserExtensionInventoryFailure[]).filter(failure => {
+                    const reason = failure.reason.kind === 'action'
+                        ? resolveMachineAvailabilityReasonCopy(failure.reason.offline, failure.machineName) : null;
+                    if (reason) offline.add(reason);
+                    return !reason;
+                });
+                if (remaining.length === 0) continue;
+                coverage = 'unavailable' in coverage ? { unavailable: remaining } : { partial: remaining };
+            }
+        }
         if (!('unavailable' in coverage)) {
             // A page whose section shows its own Next/All says nothing more here; a settled short read is not "loading".
             const state = partialInventoryCoverageState(coverage.partial);
@@ -51,6 +67,9 @@ export function ManagedInventoryCoverage(props: Readonly<{
         } } : undefined;
     };
     const lines = [
+        offline.size > 0 ? <SurfaceStateCard key="offline" testID={`${props.testIDPrefix}.coverage.offline`} size="line"
+            kind="unavailable" title={lineTitle([{ kind: t('capabilities.store.kindSentenceNames.browserExtension') }])}
+            reason={[...offline].join(' ')} /> : null,
         // Still arriving is not an outage: the pending glyph, and nothing to retry yet.
         partial.length > 0 ? <SurfaceStateCard key="partial" testID={`${props.testIDPrefix}.coverage.partial`} size="line"
             kind="loading" title={lineTitle(partial)} reason={t('storeInstalled.sectionPartial')} /> : null,

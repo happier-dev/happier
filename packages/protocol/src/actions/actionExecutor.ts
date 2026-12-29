@@ -7662,7 +7662,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           return readActionFailureEnvelope(updated) ?? { ok: true, result: { artifactId: replaceArtifactId } };
         }
         const registerPreset = kind === 'launchProfile' ? deps.profileActionExecute : undefined;
-        const copy = materializeStoreItemCopyV1({ kind, source }, listing.data.item, deps.randomUUID(), { serverId, accountId });
+        const copy = materializeStoreItemCopyV1(input, listing.data.item, deps.randomUUID(), { serverId, accountId });
         if (!copy) return { ok: false, errorCode: 'listing_unavailable', error: 'listing_unavailable' };
         ctx.signal?.throwIfAborted();
         const created = await deps.artifactAction({ actionId: ARTIFACT_CREATE_ACTION_ID_V1, input: copy, context: ctx,

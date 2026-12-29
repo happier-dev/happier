@@ -214,7 +214,7 @@ it('lets the recipient compare the exact Prompt texts before cancelling an edite
         expect(compare).toBeDefined();
         compare?.onPress?.();
     });
-    await expect(updateStoreCopy('prompt', next, round.copyId, round.recipientLifetime)).resolves.toBeNull();
+    await expect(updateStoreCopy('prompt', next, round.copyId, round.recipientLifetime, 'Store item')).resolves.toBeNull();
     expect(opened).toHaveBeenCalledOnce();
     expect((await round.reopen()).lineage.source).toEqual(round.source);
     expect(JSON.parse(String((await round.reopen()).copy.body))).toMatchObject({ markdown: 'My own checklist.' });
@@ -257,7 +257,7 @@ it('shows newly added binary files and different digests for changed binary file
         if (opened.mock.calls.length === 0) choices?.find(choice => choice.text === t('workflows.save.compare'))?.onPress?.();
     });
     try {
-        await expect(updateStoreCopy('promptBundle', next, round.copyId, round.recipientLifetime)).resolves.toBeNull();
+        await expect(updateStoreCopy('promptBundle', next, round.copyId, round.recipientLifetime, 'Store item')).resolves.toBeNull();
         expect(opened).toHaveBeenCalledOnce();
         expect(JSON.parse(String((await round.reopen()).copy.body)).entries).toContainEqual(first);
     } finally {
@@ -298,7 +298,7 @@ it('uses the Role detail labels when comparing changed instructions and executio
         if (opened.mock.calls.length === 0) choices?.find(choice => choice.text === t('workflows.save.compare'))?.onPress?.();
     });
     try {
-        await expect(updateStoreCopy('role', next, round.copyId, round.recipientLifetime)).resolves.toBeNull();
+        await expect(updateStoreCopy('role', next, round.copyId, round.recipientLifetime, 'Store item')).resolves.toBeNull();
         expect(opened).toHaveBeenCalledOnce();
     } finally {
         opened.mockRestore();
@@ -332,7 +332,7 @@ it.each(['before comparison opens', 'while comparison is open'] as const)(
             }
         });
         try {
-            await expect(updateStoreCopy('prompt', next, round.copyId, round.recipientLifetime)).rejects.toMatchObject({
+            await expect(updateStoreCopy('prompt', next, round.copyId, round.recipientLifetime, 'Store item')).rejects.toMatchObject({
                 code: 'version_mismatch', message: t('artifacts.browser.conflict.body'),
             });
             expect(opened).toHaveBeenCalledTimes(timing === 'before comparison opens' ? 0 : 1);
@@ -360,7 +360,7 @@ it('preserves a copy edited while the Store replacement dialog is open', async (
         update();
     });
     try {
-        const confirmUpdate = () => updateStoreCopy('prompt', next, round.copyId, round.recipientLifetime);
+        const confirmUpdate = () => updateStoreCopy('prompt', next, round.copyId, round.recipientLifetime, 'Store item');
         const first = await confirmUpdate().catch((error: unknown) => error);
         const afterFirst = await round.reopen();
         expect(JSON.parse(String(afterFirst.copy.body))).toMatchObject({ markdown: 'My checklist and a new note.' });

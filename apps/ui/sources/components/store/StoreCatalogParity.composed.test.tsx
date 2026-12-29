@@ -1237,7 +1237,7 @@ it('sends a report for the Home’s advertised public catalog through the authen
 it('updates the copy a person already has from its listing, and asks before losing their changes', async () => {
     const { answer, fixture, sourceId } = await setup('prompt-update', 'workflow', undefined, undefined, ['prompt']);
     const itemId = 'release-review';
-    for (const [version, markdown] of [['1', 'Review the release.'], ['2', 'Review the release notes.'], ['3', 'Review everything.']] as const) {
+    for (const [version, markdown] of [['1', 'Review the release.'], ['2', 'Review the release notes.'], ['3', 'Review everything.'], ['4', 'Review the final release.']] as const) {
         answer(`/v1/community-index/listings/${itemId}/versions/${version}`, { body: { fetchedAt: 1,
             summary: { sourceId, kind: 'prompt', itemId, version, title: 'Release review' },
             payload: { kind: 'prompt', version, artifactKind: 'prompt_doc.v2', header: { v: 1, kind: 'prompt_doc.v2', title: 'Release review' },
@@ -1383,6 +1383,60 @@ it('updates the copy a person already has from its listing, and asks before losi
         expect(router.push).not.toHaveBeenCalled();
         expect(fixture.boundary.list()).toHaveLength(3);
     } finally { router.setParams({ storeCopy: undefined }); }
+
+    // Review explicitly addresses the locally edited copy, then Keep Both adds the newer Prompt.
+    const currentAccount = await captureLazyActionAccountContext(fixture.home.id);
+    const edited = await currentAccount.fetchArtifact(first!.id);
+    currentAccount.dispose();
+    expect(await scopedHomeActionExecutor({ serverId: fixture.home.id, accountId: 'alice' }).confirmed('prompt_doc.update', {
+        artifactId: first!.id, title: 'Release review', markdown: 'My final checklist.',
+        expectedRevision: { headerVersion: edited!.headerVersion, bodyVersion: edited!.bodyVersion },
+    }, { surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true });
+    const copyIds = new Set((await readBack()).map(row => row.id));
+    answer(`/v1/community-index/listings/${itemId}`, { body: { status: 'live',
+        summary: { sourceId, kind: 'prompt', itemId, version: '4', title: 'Release review' },
+        markdownDescription: '', galleryKeys: [], cover: null, creatorAccountId: null,
+        versions: [{ version: '4', changelog: null, createdAt: 1 }] } });
+    router.setParams({ storeCopy: first!.id });
+    const keepBoth = vi.spyOn(Modal, 'alertAsync').mockImplementation(async (_title, _message, buttons) => {
+        buttons?.find(button => button.text === copy('capabilities.store.community.listing.addSeparateCopy'))?.onPress?.();
+    });
+    try {
+        await press('4');
+        await vi.waitFor(() => expect(fixture.boundary.list()).toHaveLength(copyIds.size + 1));
+        const added = fixture.boundary.list().find(row => !copyIds.has(row.id))!;
+        expect(await readBack()).toEqual(expect.arrayContaining([
+            { id: first!.id, markdown: 'My final checklist.' }, { id: added.id, markdown: 'Review the final release.' },
+        ]));
+        const reader = await captureLazyActionAccountContext(fixture.home.id);
+        try {
+            expect((await reader.fetchArtifact(added.id))!.title)
+                .toBe(copy('roles.settings.duplicateName', { name: 'Release review' }));
+        } finally { reader.dispose(); }
+    } finally {
+        keepBoth.mockRestore();
+        router.setParams({ storeCopy: undefined });
+    }
+});
+
+it('describes an exact Prompt from a configured catalog without claiming it is public', async () => {
+    const { answer, sourceId } = await setup('private-prompt', 'starter', undefined, undefined, ['prompt']);
+    const { t } = await import('@/text');
+    const itemId = 'private-checklist';
+    const version = '1';
+    answer('/catalog.json', { body: { v: 1, kind: 'happier-catalog', items: [{
+        summary: { sourceId, kind: 'prompt', itemId, version, title: 'Private checklist' },
+        payload: { kind: 'prompt', version, artifactKind: 'prompt_doc.v2', header: { v: 1, kind: 'prompt_doc.v2', title: 'Private checklist' },
+            body: JSON.stringify({ v: 1, markdown: 'Check the internal release.', createdAtMs: 1, updatedAtMs: 1 }) },
+    }] } });
+    const screen = await renderScreen(<StoreListingBody reference={{ type: 'registryItem', kind: 'prompt', sourceId, itemId, version }}
+        presentation="pane" onClose={() => {}} />);
+    try {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('store.payload.exact')).not.toBeNull());
+        expect(screen.getTextContent()).not.toContain(t('capabilities.store.community.listing.publicContent'));
+        await screen.pressByTestIdAsync('store.payload.exact');
+        expect(screen.getTextContent()).toContain('Check the internal release.');
+    } finally { await screen.unmount(); }
 });
 
 it('opens an encrypted Prompt copy before and after each Store update and with an empty Artifact cache', async () => {
