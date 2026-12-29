@@ -1204,6 +1204,7 @@ export const BUNDLED_FIRST_PARTY_PLUGIN_PACKAGE_NAMES: readonly string[] = Objec
   "@happier-dev/plugins-analytics-views",
   "@happier-dev/plugins-antigravity",
   "@happier-dev/plugins-app-context",
+  "@happier-dev/plugins-asciinema",
   "@happier-dev/plugins-auggie",
   "@happier-dev/plugins-backup-destinations",
   "@happier-dev/plugins-bot-templates",
@@ -1220,6 +1221,8 @@ export const BUNDLED_FIRST_PARTY_PLUGIN_PACKAGE_NAMES: readonly string[] = Objec
   "@happier-dev/plugins-copilot",
   "@happier-dev/plugins-cursor",
   "@happier-dev/plugins-custom-acp",
+  "@happier-dev/plugins-database-bigquery",
+  "@happier-dev/plugins-database-clickhouse",
   "@happier-dev/plugins-database-workbench",
   "@happier-dev/plugins-deepseek",
   "@happier-dev/plugins-deploy-cloudflare",
@@ -1336,6 +1339,10 @@ export const BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION: Readonly<Record<string, Re
     "key": "plugin.appContext.name"
   }
 }),
+  "happier.asciinema": Object.freeze({
+  "description": "Play terminal recordings from .cast files.",
+  "displayName": "Asciinema"
+}),
   "happier.agent.auggie": Object.freeze({
   "displayName": "Auggie"
 }),
@@ -1447,6 +1454,14 @@ export const BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION: Readonly<Record<string, Re
     "fallback": "Custom ACP Agent",
     "key": "bundledPlugins.customAcp.name"
   }
+}),
+  "happier.database.bigquery": Object.freeze({
+  "description": "Read BigQuery queries from Database Workbench.",
+  "displayName": "BigQuery"
+}),
+  "happier.database.clickhouse": Object.freeze({
+  "description": "Read ClickHouse queries from Database Workbench.",
+  "displayName": "ClickHouse"
 }),
   "happier.database": Object.freeze({
   "displayName": {
