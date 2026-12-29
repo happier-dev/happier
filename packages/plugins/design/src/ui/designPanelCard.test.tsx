@@ -229,6 +229,24 @@ describe('Design panel card', () => {
         await card.unmount();
     });
 
+    it('restores the design hypothesis reference when keyboard selection ends', async () => {
+        const variants = VARIANTS.map(row => ({ ...row, hypothesis: 'Lead with the plans' }));
+        const card = await mount({ variants });
+        try {
+            const tab = tabs(card.container)[1]!;
+            const description = () => tab.getAttribute('aria-describedby');
+            expect(document.getElementById(description()!)?.textContent).toBe(variants[1]!.hypothesis);
+            const selecting = { onToggle: vi.fn(), onCancel: vi.fn(), onMix: vi.fn(), onExplore: vi.fn() };
+            card.button('Select parts').focus();
+            await card.render({ variants, selecting });
+            expect(description()).toBeNull();
+            await card.render({ variants });
+            expect(document.getElementById(description()!)?.textContent).toBe(variants[1]!.hypothesis);
+        } finally {
+            await card.unmount();
+        }
+    });
+
     it('opens a part’s menu on the design and returns the keyboard to it', async () => {
         const root = WORK.frames.f2!.layerTree.roots[0]!;
         const keep = (locked: boolean) => ({ ...WORK, frames: { ...WORK.frames, f2: { ...WORK.frames.f2!, layerTree: { ...WORK.frames.f2!.layerTree, nodes: {

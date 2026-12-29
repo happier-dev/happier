@@ -1078,7 +1078,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
                     aria-selected={on}
                     aria-controls={`${baseId}-panel`}
                     aria-label={`${tabName(variant)}${numbered(variant) ? ` #${variant.index}` : ''}${variant.status === 'failed' ? variant.reviewFailed ? say('plugins.design.ui.couldntBeReviewed2', ', couldn’t be reviewed') : say('plugins.design.ui.couldntBeDrawn2', ', couldn’t be drawn') : variant.status === 'unopenable' ? say('plugins.design.ui.couldntBeOpened', ', couldn’t be opened') : ''}${counts.get(variant.index) ? say('plugins.design.ui.selected2', ', {index} selected', { index: counts.get(variant.index) ?? 0 }) : ''}`}
-                    aria-describedby={on && focus.hypothesis ? `${baseId}-why` : undefined}
+                    aria-describedby={on && !selecting && focus.hypothesis ? `${baseId}-why` : undefined}
                     tabIndex={on ? 0 : -1}
                     className={`${on ? 'on' : ''}${variant.status === 'queued' ? ' next' : ''}`}
                     onClick={() => pickTab(variant.id)}
