@@ -962,9 +962,24 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       relationshipId, workspaceRefId,
     ) ?? null,
     requestResolutionExport: async request => {
+      const { signal: exportSignal, context, callLinkedMachine, ...wireRequest } = request;
       const execution = executionRegistry()?.findByRelationshipId(request.relationshipId)?.execution;
+      const requesterCustody = execution && execution.accountRowsCustody.accountId !== installedAccountId;
+      if (request.sourceMachineId === input.localMachineId && !context && !callLinkedMachine && !requesterCustody) {
+        exportSignal?.throwIfAborted();
+        const exported = await prepareConflictResolutionExport(wireRequest);
+        return {
+          requestPayload: async payload => {
+            exportSignal?.throwIfAborted();
+            const source = payload.transferId === request.operationId ? exported.payloadSource
+              : await exported.onDemandScope.resolvePayloadSourceOnOpen({ transferId: payload.transferId, requestBody: undefined });
+            await writeTransferPayloadSourceToFile({ ...payload, source, ...(exportSignal ? { signal: exportSignal } : {}) });
+          },
+          release: async () => { await exported.payloadSource.dispose?.(); },
+        };
+      }
       const credentials = execution?.credentials ?? input.credentials;
-      const openCarrier = execution && execution.accountRowsCustody.accountId !== installedAccountId
+      const openCarrier = requesterCustody
         ? input.createRequesterMachineCarrierTunnel?.({ credentials, accountId: execution.accountRowsCustody.accountId })
         : input.openMachineCarrierTunnel;
       if (!input.requestDirectTransferPayloadFile) {
@@ -973,7 +988,6 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       if (request.sourceMachineId !== input.localMachineId && !openCarrier) {
         throw compositionError('machine_carrier_unavailable', 'Reviewed workspace conflict source Machine carrier is unavailable');
       }
-      const { signal: exportSignal, context, callLinkedMachine, ...wireRequest } = request;
       const exportRequest = { t: 'workspace_sync_resolution_v1' as const, ...wireRequest };
       // This computer has no sign-in of the person who linked it, so it asks with the request they signed, as for the link's first copy.
       const { result: preparedRaw, tunnel: issuedTunnel } = context
@@ -1215,6 +1229,22 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       return execution.sourceNativeSync;
     }
     return null;
+  };
+  const prepareConflictResolutionExport: NonNullable<MachineWorkspaceSyncRpcService['prepareConflictResolutionExport']> = async (request, context) => {
+    const native = await managedNative(request.sourceRelationshipId, request.sourceWorkspaceRefId);
+    if (!native) return targetAuthority.prepareConflictResolutionExport(request, context);
+    const exported = await native.prepareSourceConflictResolutionExport(request);
+    const blobs = new Map(exported.blobs.map(blob => [blob.transferId, blob]));
+    const bufferSource = createBufferTransferPayloadSource(Buffer.from(exported.payload));
+    return { payloadSource: { ...bufferSource, dispose: () => native.releaseSourceSeedExport({ operationId: request.operationId }) }, onDemandScope: {
+      allowTransferId: transferId => blobs.has(transferId), maxResolvedTransfers: blobs.size,
+      resolvePayloadSourceOnOpen: async ({ transferId }) => {
+        const blob = blobs.get(transferId);
+        if (!blob) throw compositionError('approval_stale', 'Reviewed workspace conflict blob is unavailable');
+        return { kind: 'native' as const, sizeBytes: blob.sizeBytes, manifestHash: blob.manifestHash,
+          readChunk: async range => Buffer.from(await native.readSourceSeedBlob({ operationId: request.operationId, transferId, ...range })) };
+      },
+    } };
   };
   const targetDriverDeps = (): TargetDriverSharedDeps => ({
     localMachineId: input.localMachineId, serverId: semanticServerId, targetAuthority,
@@ -4241,22 +4271,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     },
     releaseBootstrapAtTarget: targetAuthority.releaseBootstrapHere,
     prepareSourceSeedExport: targetAuthority.prepareSourceSeedExport,
-    prepareConflictResolutionExport: async (request, context) => {
-      const native = await managedNative(request.sourceRelationshipId, request.sourceWorkspaceRefId);
-      if (!native) return targetAuthority.prepareConflictResolutionExport(request, context);
-      const exported = await native.prepareSourceConflictResolutionExport(request);
-      const blobs = new Map(exported.blobs.map(blob => [blob.transferId, blob]));
-      const bufferSource = createBufferTransferPayloadSource(Buffer.from(exported.payload));
-      return { payloadSource: { ...bufferSource, dispose: () => native.releaseSourceSeedExport({ operationId: request.operationId }) }, onDemandScope: {
-        allowTransferId: transferId => blobs.has(transferId), maxResolvedTransfers: blobs.size,
-        resolvePayloadSourceOnOpen: async ({ transferId }) => {
-          const blob = blobs.get(transferId);
-          if (!blob) throw compositionError('approval_stale', 'Reviewed workspace conflict blob is unavailable');
-          return { kind: 'native' as const, sizeBytes: blob.sizeBytes, manifestHash: blob.manifestHash,
-            readChunk: async range => Buffer.from(await native.readSourceSeedBlob({ operationId: request.operationId, transferId, ...range })) };
-        },
-      } };
-    },
+    prepareConflictResolutionExport,
     assertConflictResolutionAuthorized,
     inspectRetiredState: async (signal): Promise<WorkspaceSyncLegacyStateInspectionV1> => {
       signal?.throwIfAborted();

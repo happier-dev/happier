@@ -71,6 +71,7 @@ import {
   ApprovalRequestV2Schema,
   ExternalActionExecutionAuthorizationV1Schema,
   computeWorkspaceSyncPolicyDigest,
+  deriveWorkspaceSyncConflictAsidePaths,
   type WorkspaceSyncRelationshipV1,
   createActionExecutor,
   normalizeActionsSettingsV1,
@@ -919,14 +920,16 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'machine_unavailable', httpStatus: 403 } };
   const homeNoSocketAnswer = { ok: false, error: 'RPC target unavailable', errorCode: 'target_unavailable' };
 
-  it.each(['staged', 'legacy', 'committed', 'allow', 'ask', 'conflict-allow', 'conflict-two-machines', 'conflict-capture-once', 'conflict-target-drift', 'conflict-capture-mismatch', 'retargeted-root', 'changed-definition', 'changed-provenance', 'active-dependency', 'foreign-actor'] as const)('retires a worker through the public Action (%s)', async lifetime => {
+  it.each(['staged', 'legacy', 'committed', 'allow', 'ask', 'conflict-allow', 'conflict-keep-both', 'conflict-keep-both-home-offline', 'conflict-two-machines', 'conflict-capture-once', 'conflict-target-drift', 'conflict-capture-mismatch', 'retargeted-root', 'changed-definition', 'changed-provenance', 'active-dependency', 'foreign-actor'] as const)('retires a worker through the public Action (%s)', async lifetime => {
     const conflict = lifetime.startsWith('conflict-');
+    const keepBoth = lifetime === 'conflict-keep-both' || lifetime === 'conflict-keep-both-home-offline';
+    const competingWrite = lifetime === 'conflict-capture-once' || lifetime === 'conflict-target-drift' || lifetime === 'conflict-capture-mismatch';
     const removeFiles = !['staged', 'legacy', 'committed'].includes(lifetime);
     const rows: ProjectAccountRowV1[] = [];
     let offline = false;
     let resolutionRoots: Readonly<{ source: string; target: string }> | undefined;
     const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, projectRowsFromHttp: true,
-      separateTargetParent: !conflict || lifetime === 'conflict-two-machines',
+      separateTargetParent: !conflict || lifetime === 'conflict-two-machines' || competingWrite,
       ...(conflict ? { resolutionTransfer: true } : {}),
       ...(lifetime === 'active-dependency' ? { workerRunAtMost: 1 } : {}),
       handleAdditionalSocketAck: async raw => {
@@ -1075,26 +1078,47 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       presentUserConfirmation: { actionId: 'projects.worker.copy.retire' as const } };
     if (conflict) {
       await writeFile(join(fixture.targetPath, 'payload.txt'), 'conflicting target');
+      const targetExpected = await observeWorkspaceSyncEntryAtRoot({ rootPath: fixture.targetPath, relativePath: 'payload.txt' });
+      if (targetExpected.kind !== 'file') throw new Error('The competing version must be a file');
+      const [alternatePath] = deriveWorkspaceSyncConflictAsidePaths('payload.txt', targetExpected);
       const actionInput = { controllerMachineId: fixture.sourceRef.machineId, hubWorkspaceRefId: fixture.sourceRef.id,
         path: 'payload.txt', source: { workspaceRefId: fixture.sourceRef.id,
           expected: await observeWorkspaceSyncEntryAtRoot({ rootPath: fixture.sourcePath, relativePath: 'payload.txt' }) },
-        targets: [{ workspaceRefId: fixture.targetRef.id,
-          expected: await observeWorkspaceSyncEntryAtRoot({ rootPath: fixture.targetPath, relativePath: 'payload.txt' }) }],
-        relationshipIds: [expectedRelationship.relationshipId], strategy: 'use_source' as const };
-      if (!['conflict-allow', 'conflict-two-machines'].includes(lifetime)) {
+        targets: [{ workspaceRefId: fixture.targetRef.id, expected: targetExpected }],
+        relationshipIds: [expectedRelationship.relationshipId], ...(keepBoth ? { strategy: 'keep_both' as const, alternatives: [{
+          source: { workspaceRefId: fixture.targetRef.id, expected: targetExpected },
+          destination: { workspaceRefId: fixture.sourceRef.id, path: alternatePath, expected: { kind: 'missing' as const } },
+          consequence: { propagatingToWorkspaceRefIds: [fixture.targetRef.id] },
+        }] } : { strategy: 'use_source' as const }) };
+      if (competingWrite) {
         // Keep subsequent ordinary reconciliation separate from the finite
         // install assertion; a previously paused link must stay paused.
         await fixture.parentManagedWorkspaceSync.pause(expectedRelationship.relationshipId);
         resolutionRoots = { source: fixture.sourcePath, target: fixture.targetPath };
       }
-      const resolution = await executor.execute('workspace.sync.conflict.resolve', actionInput, {
+      const resolve = () => executor.execute('workspace.sync.conflict.resolve', actionInput, {
         ...context, presentUserConfirmation: { actionId: 'workspace.sync.conflict.resolve' },
       });
+      const resolution = await (lifetime === 'conflict-keep-both-home-offline' ? (async () => {
+        // The Action arrived at the controller before Home stopped accepting new sockets.
+        const connectToHome = socketIo.getMockImplementation()!;
+        socketIo.mockImplementation(() => {
+          const socket = createApiSessionSocketStub();
+          socket.connect.mockImplementation(() => {
+            throw Object.assign(new Error('Socket connect timeout after 10000ms'), { code: 'socket_connect_timeout' });
+          });
+          return socket;
+        });
+        try { return await resolve(); }
+        finally { socketIo.mockImplementation(connectToHome); }
+      })() : resolve());
       expect(resolution, JSON.stringify({ resolution, approvalReads: approvalsGet.mock.calls }))
         .toMatchObject({ ok: true, result: { endpoints: [{ workspaceRefId: fixture.targetRef.id,
-          status: ['conflict-allow', 'conflict-two-machines'].includes(lifetime) ? 'applied' : lifetime === 'conflict-capture-once' ? 'applied_paused' : 'changed' }] } });
+          status: !competingWrite ? 'applied' : lifetime === 'conflict-capture-once' ? 'applied_paused' : 'changed' }],
+          ...(keepBoth ? { preserved: [{ path: alternatePath, outcome: { status: 'preserved' } }] } : {}) } });
       expect(await readFile(join(fixture.targetPath, 'payload.txt'), 'utf8')).toBe(lifetime === 'conflict-target-drift'
         ? 'new target writer' : lifetime === 'conflict-capture-mismatch' ? 'conflicting target' : 'before quiesce');
+      if (keepBoth) expect(await readFile(join(fixture.sourcePath, alternatePath), 'utf8')).toBe('conflicting target');
       if (lifetime === 'conflict-capture-once') expect(await readFile(join(fixture.sourcePath, 'payload.txt'), 'utf8')).toBe('new live source');
       return;
     }
