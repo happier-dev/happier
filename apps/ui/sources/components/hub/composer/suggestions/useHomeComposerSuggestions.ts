@@ -1,5 +1,10 @@
 import * as React from 'react';
 
+import { allSignals, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
+import { startOfNextLocalDayMs } from '@/utils/time/localDay';
+import { readHostActivelyViewed, subscribeToHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
+
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useAutomationsSupport } from '@/hooks/server/useAutomationsSupport';
 import { readSessionListRowsForServerId, resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
@@ -12,6 +17,7 @@ import {
     type HomeComposerSuggestionSession,
 } from './homeComposerSuggestions';
 
+const HOST_VIEWED = { get: readHostActivelyViewed, subscribe: subscribeToHostActivelyViewed };
 const NO_SUGGESTIONS: readonly HomeComposerSuggestion[] = Object.freeze([]);
 
 function suggestionSignature(suggestions: readonly HomeComposerSuggestion[]): string {
@@ -25,13 +31,16 @@ function suggestionSignature(suggestions: readonly HomeComposerSuggestion[]): st
 
 /**
  * Home's composer suggestions from the session list owner (the focused Home's list rows, the
- * same rows the sidebar renders). Derived only when those rows change, and the previous array is
+ * same rows the sidebar renders). Derived when their relevant fields or the day change, and the previous array is
  * kept while nothing a card shows changed, so session activity (which rewrites rows constantly)
  * does not re-render the cards.
  */
 export function useHomeComposerSuggestions(): readonly HomeComposerSuggestion[] {
     const activeServerId = useActiveServerSnapshot().serverId ?? null;
     const automationsEnabled = useAutomationsSupport().enabled;
+    const layout = useLayoutPresentationSignal();
+    const viewed = React.useMemo(() => allSignals(layout, HOST_VIEWED), [layout]);
+    const nowMs = useSessionListRuntimeDeadlineNowMs(startOfNextLocalDayMs, viewed);
     const selector = React.useMemo(() => {
         let previousRows: ReturnType<typeof readSessionListRowsForServerId> | undefined;
         let previousDeltaRevision: number | null = null;
@@ -80,7 +89,8 @@ export function useHomeComposerSuggestions(): readonly HomeComposerSuggestion[] 
                 createdAt: row.createdAt,
                 metadata: row.metadata,
             }));
-            const next = deriveHomeComposerSuggestions({ sessions, nowMs: Date.now(), automationsEnabled });
+            // `nowMs` moves only at midnight; Sessions created since then are later than it, not in the future.
+            const next = deriveHomeComposerSuggestions({ sessions, nowMs: Math.max(nowMs, Date.now()), automationsEnabled });
             const signature = suggestionSignature(next);
             if (signature !== previousSignature) {
                 previousSignature = signature;
@@ -88,7 +98,7 @@ export function useHomeComposerSuggestions(): readonly HomeComposerSuggestion[] 
             }
             return previous;
         };
-    }, [activeServerId, automationsEnabled]);
+    }, [activeServerId, automationsEnabled, nowMs]);
     const subscriptionScope = React.useMemo(
         () => ({ isDataReady: true as const, sessionListRowsByServerId: resolveSessionListHomeSubscriptionKeys(activeServerId) }),
         [activeServerId],
