@@ -94,11 +94,14 @@ parse() {
   if [ "$where$direct$local" = heretrue ] && [ ! -f "$root/yarn.lock" ]; then
     named=0; for one; do case "$one" in *.test.[cmjt]*|*.spec.[cmjt]*) named=$((named + 1)) ;; esac; done
     if [ "$named" -gt 3 ]; then say "$named test files run on a worker; up to three run here, more with --local"; where=worker target=''; fi
-    # happier.directTestMaxLoad: at or above this one-minute load, named tests go to a worker too.
+    # happier.directTestMaxLoad: at or above this one-minute load, or with less than an eighth of the memory free, named tests go to a worker too.
     busy=$(git -C "$root" config --int happier.directTestMaxLoad 2>/dev/null) || busy=''
     load=$(cut -d. -f1 /proc/loadavg 2>/dev/null) || load=''
-    if [ "$where" = here ] && [ "$named" -gt 0 ] && [ -n "$busy" ] && [ -n "$load" ] && [ "$load" -ge "$busy" ]; then
-      say "load $load is at or above $busy; the named tests run on a worker, here with --local"; where=worker target=''
+    if [ "$where" = here ] && [ "$named" -gt 0 ] && [ -n "$busy" ] && [ -n "$load" ]; then
+      free=$(memory_gb MemAvailable)
+      if [ "$load" -ge "$busy" ] || [ $((free * 8)) -lt "$(memory_gb MemTotal)" ]; then
+        say "load $load, $free GB of memory free: the named tests run on a worker, here with --local"; where=worker target=''
+      fi
     fi
   fi
   if [ -n "$base" ] && [ "$where" = here ]; then
@@ -459,8 +462,9 @@ still_takes() { # small large
   echo "$sum"
 }
 
-# Most small runs write 0.3 GB, a few and the large ones more.
-disk_left_mb() { echo $(($(free_disk_mb "$HOME") - $(still_takes 1500 4000))); }
+# Most small runs write 0.3 GB, a few and the large ones up to 3.1. With 1.5 GB for each small one, 15 starts in two minutes
+# closed all places of a worker that had 32 GB free (29 December 2026).
+disk_left_mb() { echo $(($(free_disk_mb "$HOME") - $(still_takes 500 4000))); }
 
 memory_gb() { awk -v name="$1:" '$1 == name { print int($2 / 1048576) }' /proc/meminfo 2>/dev/null; }
 
@@ -495,8 +499,8 @@ emergency_memory() { local total; total=$(memory_gb MemTotal); if [ "${total:-0}
 # had more than 7 GB, the largest kind 13, and that with files the system gives up when memory gets short.
 needed_memory() { echo 12; }
 
-# What has to be free on the disk, in GB. The runs measured in December 2026 wrote 0.3 to 3.1 GB, and 8.6 GB always stay free.
-needed_disk() { echo 12; }
+# What has to be free on the disk, in GB: 8.6 always stay free, and each start looks again.
+needed_disk() { echo 10; }
 
 # Places of this worker no run holds.
 free_here() { # size places
@@ -508,9 +512,10 @@ free_here() { # size places
 }
 
 # Sets how many runs of this size can start here now, by places, memory and disk, and the room for them: the free memory in
-# GB, or four times the disk above what a run needs if that is less, as a run takes about 4 GB of disk where it takes 16 GB of memory.
+# GB, or the disk above what a run needs if that is less: four times, for small runs twelve times, as those take so much less of it.
 count_room() { # size places
-  free=$(free_here "$1" "$2"); room=$((($(disk_left_mb) / 1000 - $(needed_disk)) * 4))
+  local times=4; [ "$1" != small ] || times=12
+  free=$(free_here "$1" "$2"); room=$((($(disk_left_mb) / 1000 - $(needed_disk)) * times))
   [ "$room" -lt "${memory:-$room}" ] || room=${memory:-$room}
   fit=$((room / $(needed_memory))); [ "$fit" -ge 1 ] || fit=1; [ "$fit" -le "$free" ] || fit=$free
 }
@@ -596,7 +601,7 @@ serve() { # checkout-id folder wait size places needs command...
         place=$size-$place; exec 5>"places/$place"; lock -n 5 || continue
         # Counted at once, so that runs that start together see each other; what is kept for this one doesn't count against it.
         touch "places/$place.start"
-        [ "$wait" = 0 ] && floor=$(needed_disk)000 || floor=8600; [ "$size" = small ] && own=1500 uses=2 || own=4000 uses=6
+        [ "$wait" = 0 ] && floor=$(needed_disk)000 || floor=8600; [ "$size" = small ] && own=500 uses=2 || own=4000 uses=6
         free_memory "$(emergency_memory)"
         if [ $(($(disk_left_mb) + own)) -ge "$floor" ] && { [ -z "$(memory_gb MemTotal)" ] || [ $((memory + uses)) -ge "$needed" ]; }; then break 2; fi
         exec 5>&-; break
