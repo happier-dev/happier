@@ -574,11 +574,9 @@ function toOption(
             const target = result.target;
             const symbol: SymbolMetadata = result.symbol;
             return {
-                // The scope token already names the file; the row says what the symbol is and where it sits.
-                subtitle: homeName,
                 labelContent: () => <SymbolRowLabel name={result.title} symbol={symbol} query={titleQuery} />,
                 rightAccessory: () => <SymbolLine line={symbol.line} />,
-                accessibilityLabel: [result.title, symbol.container, t('universalSearch.content.atLine', { line: symbol.line }), homeName].filter(Boolean).join(', '),
+                accessibilityLabel: [result.title, symbol.container, result.subtitle ?? t('universalSearch.content.atLine', { line: symbol.line }), homeName].filter(Boolean).join(', '),
                 detailContent: () => <QuickOpenFilePreview scope={target.scope} path={target.path} line={symbol.line} symbol={result.title} />,
             };
         })() : {}),

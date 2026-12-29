@@ -28,6 +28,7 @@ import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGen
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
 import { formatLastSeen } from '@/utils/sessions/sessionUtils';
+import { joinList } from '@/utils/text/joinList';
 
 import {
   fitYourHomeLegend,
@@ -207,10 +208,18 @@ const SmallOrbit = React.memo(function SmallOrbit(
   const scene = layoutHomeOrbitScene(width, height, orbitBodies(orbiting), {
     small: short, pr, radii: radii(short ? [1.55, 1.95, 2.3] : [1.55, 1.97, 2.4], pr), angles: short ? [-14, 196, 166] : [-38, 220, 128],
   });
-  return (
+  const labels = short ? undefined : Object.fromEntries(orbiting.map(machine => [machine.id, machine.name]));
+  const map = (
     <HomeOrbitMap scene={scene} small={short}
-      {...(short ? {} : { labels: Object.fromEntries(orbiting.map(machine => [machine.id, machine.name])) })}
+      {...(labels ? { labels } : {})}
       accessibilityLabel={t('homeWidgets.yourHomeOnline', { online: props.online, total: machines.length })} />
+  );
+  if (!labels || scene.moons.length === 0) return map;
+  const spokenNames = joinList(scene.moons.map(moon => labels[moon.key]!));
+  return (
+    <View accessible accessibilityRole="image" accessibilityLabel={spokenNames}>
+      {map}
+    </View>
   );
 });
 
