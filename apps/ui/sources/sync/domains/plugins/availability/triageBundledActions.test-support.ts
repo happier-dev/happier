@@ -1,8 +1,6 @@
 import { onTestFinished, vi } from 'vitest';
-import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
+import { loadVitestPackageForNodeRequire } from '@/dev/vitestRnShim';
 import { readWorkspacePackages, resolveWorkspaceSource } from '../../../../../../../packages/cli-common/sourceRuntimeEntries.mjs';
 
 const packaged = vi.hoisted(() => ({
@@ -21,18 +19,11 @@ vi.mock('./generatedBundledPluginUiArtifacts', async () => {
     const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability');
     const { computePluginUiArtifactFileSetSha256DigestV1, computePluginUiArtifactSha256DigestV1,
         PluginUiArtifactsManifestEntryV2Schema } = await import('@happier-dev/protocol/plugins/ui');
-    const { projectPluginPortableUiDeclarationsV1 } = await import('@happier-dev/protocol/plugins/contributions/ui');
-    const { normalizePluginAccountCollectionContractV1 } = await import('@happier-dev/protocol/plugins/data/collectionsV1');
-    const { projectBundledPluginUiFirstPaintDeclaration } = await import('../../../../../../cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs');
+    const { projectBundledPluginUiDeclaration, projectBundledPluginUiFirstPaintDeclaration } = await import('../../../../../../cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs');
     const root = resolve(process.cwd(), '../..');
     const packages = await readWorkspacePackages(root);
     const projectRoot = join(root, 'packages/plugins/triage');
     const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);
-    const collectionContracts = manifest.contributes.accountCollections.map(contribution => {
-        const contract = normalizePluginAccountCollectionContractV1({ pluginId: manifest.id, contribution });
-        return { pluginId: contract.pluginId, collectionId: contract.collectionId,
-            schemaVersion: contract.schemaVersion, contractDigest: contract.contractDigest };
-    });
     const moduleEntries = [
         { asset: 1, artifactId: 'triage-account-runtime', entryPath: 'src/accountRuntime.ts', exportName: 'activate' },
         { asset: 2, artifactId: 'triage-mounted-ui-action-native', entryPath: 'src/actions/mountedUi.ts', exportName: 'activate' },
@@ -56,11 +47,9 @@ vi.mock('./generatedBundledPluginUiArtifacts', async () => {
         return { pluginId: manifest.id, releaseVersion: manifest.version, artifactId, tier: 'reactNative',
             digest, artifactGraph, files: [{ relativePath, asset }] };
     }));
-    const artifactGraphs = artifacts.map(artifact => artifact.artifactGraph);
-    const declaration = { pluginId: manifest.id, pluginVersion: manifest.version, displayName: manifest.displayName,
-        packageName: '@happier-dev/plugins-triage', normalizedManifest: manifest, artifactGraphs, collectionContracts,
-        entriesById: projectPluginPortableUiDeclarationsV1(manifest, artifactGraphs),
-        declaredExecution: { daemonActions: true, contributionPoints: true } };
+    const declaration = await projectBundledPluginUiDeclaration({ manifest: PLUGIN_MANIFEST,
+        packageName: '@happier-dev/plugins-triage', packageVersion: manifest.version,
+        artifactGraphs: artifacts.map(artifact => artifact.artifactGraph) });
     const firstPaint = await projectBundledPluginUiFirstPaintDeclaration(declaration);
     return { BUNDLED_PLUGIN_UI_APP_ARTIFACTS: artifacts, BUNDLED_PLUGIN_BRAND_MARKS: [],
         BUNDLED_PLUGIN_UI_APP_DECLARATIONS: [{ ...firstPaint, async loadDeclaration() {
@@ -80,15 +69,9 @@ vi.mock('expo-file-system', () => ({ File: class {
 
 export async function bridgePackagedHostModules(specifiers: readonly string[]) {
     // Load the real Vitest namespaces for the artifact's call-time Node requires.
-    const packages = await readWorkspacePackages(resolve(process.cwd(), '../..'));
-    const require = createRequire(import.meta.url);
     await Promise.all(specifiers
         .filter(specifier => /^@happier-dev\/(?:plugin-sdk|plugin-ui|protocol)(?:\/|$)/u.test(specifier))
-        .map(async specifier => {
-            const bridge = await loadVitestModuleForNodeRequire(pathToFileURL(require.resolve(specifier)),
-                () => import(pathToFileURL(resolveWorkspaceSource(packages, specifier, { conditions: ['react-native', 'browser'] })).href));
-            onTestFinished(bridge.dispose);
-        }));
+        .map(async specifier => onTestFinished(await loadVitestPackageForNodeRequire(specifier))));
 }
 
 export { packaged };
