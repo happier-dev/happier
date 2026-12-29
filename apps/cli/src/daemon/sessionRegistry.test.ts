@@ -285,8 +285,10 @@ describe('sessionRegistry', () => {
 
     const { EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID: page, EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID: readAfter } =
       await import('@happier-dev/protocol/actions/actionIds');
-    const { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema } =
+    const { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, ExternalActionExecutionAuthorizationV1Schema,
+      ExternalActionRequestEnvelopeSchema, parseExternalActionDaemonDispatchResult } =
       await import('@happier-dev/protocol/actions/externalActionApi');
+    const { ACTION_API_SERVER_ORIGIN } = await import('@happier-dev/protocol/rpc');
     const { computeExternalActionRequestEnvelopeDigestV1 } = await import('@happier-dev/protocol/actions/externalActionExecutionAuthorization');
     const { openExternalActionResponseV2, sealExternalActionRequestV2 } = await import('@happier-dev/protocol/actions/externalActionEncryption');
     const { projectExternalActionMachineRuntimeDemandV1 } = await import('@happier-dev/protocol/actions/actionSpecs');
@@ -297,7 +299,7 @@ describe('sessionRegistry', () => {
     const seedRead = vi.spyOn(await import('./identity/store'), 'readOrCreateInstallationXWingSeed');
     seedRead.mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     const { testAccountActionCustody } = await import('@/rpc/handlers/externalAction.testkit');
-    const { executeExternalAction } = await import('./externalActions/executeExternalAction');
+    const { registerExternalActionRpcHandler } = await import('@/rpc/handlers/externalAction');
     const { RpcHandlerManager } = await import('@/api/rpc/RpcHandlerManager');
     const { registerMachineExternalSessionsRpcHandlers } = await import('@/api/machine/rpcHandlers.externalSessions');
     const { createAdmittedPluginRuntimeFixture } = await import('@/plugins/testkit/admittedRuntime');
@@ -336,32 +338,33 @@ describe('sessionRegistry', () => {
       } });
       if (codec === 'installation') authorization = sealExternalActionOwnInstallationInvocationV1({ authorization,
         invocationSecret: material.machineKey, ...installationRecipientFixture(installation), randomBytes: nacl.randomBytes });
-      const result = await executeExternalAction({ actionId, envelope, executionAuthorization: authorization,
-        principal: { accountId: target.accountId, authentication, authority: 'present_user' }, receivingCustody: testAccountActionCustody,
-        currentAccountId: 'owner', currentMachineId: target.machineId, currentInstallationId: target.installationId, currentServerId: 'profile',
-        externalActionMachineRequestPrivateKey: installation.secretKey, verifyExecutionAuthorization: async () => current,
+      const handlers = new Map<string, import('@/api/rpc/types').RpcHandler>();
+      registerExternalActionRpcHandler({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
+        machineId: target.machineId, currentServerId: 'profile', resolveAccountId: async () => 'owner',
+        resolveInstallationId: () => target.installationId, resolveRestrictedMachineScope: () => undefined,
+        receivingCustody: testAccountActionCustody, externalActionMachineRequestPrivateKey: installation.secretKey,
+        verifyExecutionAuthorization: async () => current,
         openRetainedSessionKey: async (_binding, sessionId) => keyAvailable && sessionId === target.sessionId ? sessionKey.slice() : undefined,
         resolveTarget: async () => null, executor: { execute: async (_actionId, decoded, context) =>
           await registration.hostExternalSessionActionExecutor.execute(actionId, decoded, context) },
       });
-      if (result.kind !== 'response') return result;
-      if (envelope.v === 1) return result.response.v === 1 ? result.response.execution : null;
-      return openExternalActionResponseV2({ binding, material, request: envelope, envelope: result.prepared.response });
+      const dispatch = handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1);
+      if (!dispatch) throw new Error('Expected the daemon Action RPC handler');
+      const raw = await dispatch({ actionId, envelope, executionAuthorization: authorization,
+        principal: { accountId: target.accountId, authentication, authority: 'present_user' },
+        placement: { machineId: target.machineId, target: { kind: 'machine', machineId: target.machineId } },
+      }, { authorization: ACTION_API_SERVER_ORIGIN, signal: new AbortController().signal });
+      const result = parseExternalActionDaemonDispatchResult(raw);
+      if (result?.kind !== 'response') return result;
+      const response = result.prepared.response;
+      if (envelope.v === 1) return response.v === 1 ? response.execution : null;
+      return openExternalActionResponseV2({ binding, material, request: envelope, envelope: response });
     };
     const accessedTranscript = () => nativeStat.mock.calls.some(([path]) => path === transcriptFile);
     let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
     try {
       runtime = await createAdmittedPluginRuntimeFixture({ happyHomeDir, controller: pluginReloadController,
         runtimeOptions: { contributes: createResolvedContributionRegistry(resolveBuiltInContributions()), pluginIds: ['happier.agent.claude'] } });
-      if (accountEncryptionMode === 'e2ee') {
-        const unavailable = {
-          kind: 'invalid_request', errorCode: 'invalid_encrypted_envelope',
-          failureCause: { nativeErrorReason: 'reviewed_input_unavailable' },
-        };
-        expect(await read(page, { direction: 'older' }, { codec: 'installation' })).toMatchObject(unavailable);
-        expect(await read(page, { direction: 'older' }, { codec: 'different' })).toMatchObject(unavailable);
-        expect(await read(page, { direction: 'older' }, { keyAvailable: false })).toMatchObject(unavailable);
-      }
       const latest = await read(page, { direction: 'older' });
       expect(JSON.stringify(latest)).toContain('latest message');
       expect(JSON.stringify(latest)).not.toContain(transcript.source.configDir);
@@ -372,6 +375,15 @@ describe('sessionRegistry', () => {
       expect(JSON.stringify(await read(page, { direction: 'older', cursor: first.nextCursor }))).toContain('older message');
       appendFileSync(transcriptFile, record('catch-up message'));
       expect(JSON.stringify(await read(readAfter, { cursor: first.tailCursor }))).toContain('catch-up message');
+      if (accountEncryptionMode === 'e2ee') {
+        const unavailable = {
+          kind: 'invalid_request', errorCode: 'invalid_encrypted_envelope',
+          failureCause: { nativeErrorReason: 'reviewed_input_unavailable' },
+        };
+        expect(await read(page, { direction: 'older' }, { codec: 'installation' })).toMatchObject(unavailable);
+        expect(await read(page, { direction: 'older' }, { codec: 'different' })).toMatchObject(unavailable);
+        expect(await read(page, { direction: 'older' }, { keyAvailable: false })).toMatchObject(unavailable);
+      }
       if (accountEncryptionMode === 'e2ee') {
         expect(accessedTranscript()).toBe(true);
         nativeStat.mockClear();

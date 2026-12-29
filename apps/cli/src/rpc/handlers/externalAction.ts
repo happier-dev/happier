@@ -1,3 +1,4 @@
+import { readForeignRetainedSessionTranscriptTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createExternalActionDaemonDispatchResponse, ExternalActionDaemonDispatchRequestSchema, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, prepareExternalActionResponseEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ActionExecuteResult, ExternalActionDaemonDispatchRequest, ExternalActionDaemonDispatchResultV1 } from '@happier-dev/protocol';
@@ -189,6 +190,9 @@ export function registerExternalActionRpcHandler(
     // A Home-admitted Local History PAT read uses the executor's requester
     // metadata projection. It does not open the requester's Account Settings.
     const tokenLocalHistoryRead = tokenAdmission && isGuestApiTokenLocalHistoryRead(binding);
+    const retainedGuestTranscript = options.sessionId === undefined
+      && 'authentication' in request.principal && request.principal.authority === 'present_user'
+      && readForeignRetainedSessionTranscriptTargetV1(binding) !== undefined;
     const guestApiToken = tokenAdmission && options.prepareRequesterAccountContext !== undefined && isGuestApiTokenActionCustody(binding);
     const refusedTargetPhase = signal?.aborted ? 'target_cancelled'
       : accountId !== binding.custodianAccountId ? 'target_custodian'
@@ -203,7 +207,7 @@ export function registerExternalActionRpcHandler(
       : (accountId !== request.principal.accountId
         && !installedRestrictedSpawn && !installedRestrictedWorkflowStart && !installedScopedDetachedRun
         && !delegatedPresetStart
-        && !tokenLocalHistoryRead
+        && !tokenLocalHistoryRead && !retainedGuestTranscript
         && !guestApiToken
         && !isManagedControllerCodecActionV1(request.executionAuthorization.binding)
         && request.executionAuthorization.binding.restrictedReviewStartCodec !== true
