@@ -74,7 +74,7 @@ it.each([
             if (!request.path.startsWith('/v1/features') && !request.path.startsWith('/v1/plugins/data/')) return undefined;
             const response = await app.inject({ method: request.method === 'GET' ? 'GET' : 'POST', url: request.path,
                 headers: { ...Object.fromEntries(request.headers), 'x-test-user-id': request.accountId ?? '' },
-                payload: request.body });
+                ...(request.body === undefined ? {} : { payload: JSON.stringify(request.body) }) });
             if (request.path === '/v1/plugins/data/query') {
                 readOutcomes.push({ status: response.statusCode, body: response.json() });
             }

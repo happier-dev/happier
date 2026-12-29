@@ -19,6 +19,7 @@ import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingD
 import { attestTeamControllerArmingKeyV1, signRestrictedArmingDelegationV1, TeamControllerArmingKeyCapabilityRequestV1Schema } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { ManagedRestrictedEnrollmentContextV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
 import { signMachineInstallationBindingV1, signMachineInstallationBindingV2, verifyMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -33,6 +34,8 @@ import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
 import { getMachineInstallationSocketRoom } from '@/app/api/socketRooms';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { storeOpaquePresetLaunch } from '@/app/machines/managed/managedMachineProjection';
+import { readMachinePresetRecipientCensus } from '@/app/machines/managed/machinePresetService';
 import { db } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { prismaRuntime } from '@/storage/prisma';
@@ -100,6 +103,23 @@ describe('Arming key request to the person\'s own controller', () => {
         const scope = { v: 1 as const, homeId, accountId: actor.accountId, automationId: randomUUID(), templateVersion: 1,
             armingGrantId: randomUUID(), presetId: randomUUID(), resources,
             capability: 'restrictedEnrollmentAndFirstRun' as const, delegate: { kind: 'teamController' as const, ...installation } };
+        const presetOwner = { kind: 'account' as const, accountId: actor.accountId };
+        const presetRecipients = await readMachinePresetRecipientCensus({
+            accountId: actor.accountId, input: { homeId, owner: presetOwner },
+        });
+        if (presetRecipients?.kind !== 'ready') throw new Error('Expected the Workflow preset recipient');
+        const sealedPreset = await sealManagedMachinePresetContentV1({
+            presetId: scope.presetId, homeId, mode: 'e2ee', actor: null, randomBytes,
+            recipientCensus: presetRecipients.recipients,
+            content: { v: 1, name: 'Workflow controller preset', launch: {
+                provider: { pluginId: 'happier.machine.hosted', localId: 'sandbox' },
+                schemaVersion: 1, name: 'Workflow controller preset', choices: {},
+            } },
+        });
+        await db.managedMachinePreset.create({ data: {
+            id: scope.presetId, homeId, custodianAccountId: actor.accountId, name: '',
+            launch: storeOpaquePresetLaunch({ ...sealedPreset, recipients: [...sealedPreset.recipients], contentEncryptionMode: 'e2ee' }),
+        } });
         const issued = await attestTeamControllerArmingKeyV1({ scope, installationSecretKey: signer.secretKey });
         const method = `${machine.id}:${RPC_METHODS.CAPABILITIES_INVOKE}`;
         const receiver = vi.fn(async () => ({ ok: true, result: issued }));
