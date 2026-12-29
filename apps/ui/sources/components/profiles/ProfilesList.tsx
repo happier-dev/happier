@@ -1,5 +1,6 @@
 import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import React from 'react';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { View, Platform } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { useWindowWidthAtLeast } from '@/utils/platform/useViewportClass';
@@ -409,7 +410,7 @@ export function ProfilesList(props: ProfilesListProps) {
     ]);
 
     /** A saved profile row: your own, or one shared with you (same anatomy, same actions). */
-    const renderSavedProfileRow = (profile: AIBackendProfile, isLast: boolean) => {
+    const renderSavedProfileRow = (profile: AIBackendProfile, isLast: boolean, heading?: string) => {
         const displayName = getProfileDisplayName(profile);
         const isFavorite = groups.favoriteIds.has(profile.id);
         const isSelected = showsSelection && props.selectedProfileId === profile.id;
@@ -421,7 +422,7 @@ export function ProfilesList(props: ProfilesListProps) {
             strings,
         });
         const extra = props.getProfileSubtitleExtra?.(profile);
-        const subtitleText = extra ? `${baseSubtitle} · ${extra}` : baseSubtitle;
+        const subtitleText = joinHappierFacts(owner.describeOwner(profile, heading), baseSubtitle, extra);
         const showMobileBadge = isMobile && hasRequiredSecret(profile) && Boolean(props.onSecretBadgePress);
         return (
             <ProfileRow
@@ -498,7 +499,7 @@ export function ProfilesList(props: ProfilesListProps) {
                             strings,
                         });
                         const extra = props.getProfileSubtitleExtra?.(profile);
-                        const subtitleText = extra ? `${baseSubtitle} · ${extra}` : baseSubtitle;
+                        const subtitleText = joinHappierFacts(owner.describeOwner(profile), baseSubtitle, extra);
                         const showMobileBadge = isMobile && hasRequiredSecret(profile) && Boolean(props.onSecretBadgePress);
                         return (
                             <ProfileRow
@@ -532,7 +533,7 @@ export function ProfilesList(props: ProfilesListProps) {
 
             {props.groupByOwner && owner.visibleGroups.filter(section => section.items.length > 0).map(section =>
                 group(section.key, { title: section.title, selectableItemCountOverride: Math.max(2, section.items.length) },
-                    section.items.map((profile, index) => renderSavedProfileRow(profile, index === section.items.length - 1))))}
+                    section.items.map((profile, index) => renderSavedProfileRow(profile, index === section.items.length - 1, section.key))))}
             {!props.groupByOwner && (groups.customProfiles.length > 0 || addsInCustomGroup) && group('custom', {
                 title: props.groupTitles?.custom ?? t('profiles.groups.custom'),
                 description: props.groupDescriptions?.custom,

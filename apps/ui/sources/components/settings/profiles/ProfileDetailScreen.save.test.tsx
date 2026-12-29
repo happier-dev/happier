@@ -1074,6 +1074,9 @@ describe('Profile editor acknowledged save', () => {
         expect(rail.getTextContent()).toContain(personal.name);
         expect(rail.getTextContent()).toContain(shared.name);
         expect(rail.getTextContent()).toContain(t('crews.fromTeam', { name: team.name }));
+        const captions = rail.findAll(node => node.props.title === shared.name);
+        expect(captions.length).toBeGreaterThan(0);
+        expect(captions.every(node => typeof node.props.subtitle !== 'string' || !node.props.subtitle.includes(team.name))).toBe(true);
         const before = reads;
         await rail.pressByTestIdAsync('settings.profiles.ownerFilter');
         await rail.pressByTestIdAsync(`settings.profiles.ownerFilter:team:${team.id}`);

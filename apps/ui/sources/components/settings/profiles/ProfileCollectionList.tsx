@@ -28,7 +28,7 @@ import { useProfilesCollection } from './useProfilesCollection';
 import { profileRailContext, profileRailStatus } from './profileColumnAdapter';
 import { CollectionStatusGlyph } from '@/components/ui/lists/collection/CollectionStatusGlyph';
 import { CollectionDraftRow, CollectionList, CollectionListGroupLabel, collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
-import { HappierCollectionListMark } from '@happier-dev/plugin-ui/presentation';
+import { HappierCollectionListMark, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
 import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
 import { useCollectionRowSelection } from '@/components/ui/lists/collection/useCollectionRowSelection';
@@ -198,7 +198,7 @@ export const ProfileCollectionRail = React.memo(function ProfileCollectionRail()
                                 testID={`settings.profiles.row.${profile.id}`}
                                 title={getProfileDisplayName(profile)}
                                 dimmed={!enabled}
-                                subtitle={context}
+                                subtitle={joinHappierFacts(owner.describeOwner(profile, section.id), context) || undefined}
                                 rightElement={state ? <CollectionStatusGlyph status={state.status} label={state.label} /> : undefined}
                                 icon={(
                                     <HappierCollectionListMark rowRole="catalogRow" dimmed={!enabled}>

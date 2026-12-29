@@ -239,6 +239,10 @@ describe('Settings › Roles detail', () => {
         }[]).find(group => group.data.some(entry => entry.roleId === teamRole));
         await vi.waitFor(() => expect(groupForRole()).toBeDefined());
         expect(groupForRole()?.key).toBe(`team:${teamOwner.teamId}`);
+        const rowId = `settings.roles.row.${teamRole}`;
+        const caption = screen.findAllByType(List.Item).find(row => row.props.testID === rowId)?.props.subtitle;
+        expect(typeof caption).toBe('string');
+        expect(caption).not.toContain('Release Team');
         const reads = roleListReads;
         await screen.pressByTestIdAsync('settings.roles.ownerFilter');
         await screen.pressByTestIdAsync(`settings.roles.ownerFilter:team:${teamOwner.teamId}`);

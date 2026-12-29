@@ -168,6 +168,11 @@ it.each([
     await vi.waitFor(() => {
         expect(list.findHostByTestId(row)).not.toBeNull();
         expect(list.getTextContent()).toContain(title);
+        if (!roles) {
+            const subtitles = list.findAll(node => node.props.testID === row && typeof node.props.subtitle === 'string');
+            expect(subtitles.length).toBeGreaterThan(0);
+            expect(subtitles.every(node => !node.props.subtitle.includes(team.name))).toBe(true);
+        }
         expect(list.getTextContent()).not.toContain(t('artifacts.browser.locked.plainTitle'));
     });
     await list.unmount();

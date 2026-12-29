@@ -1,7 +1,8 @@
 import * as React from 'react';
-import { HappierCollectionListMark } from '@happier-dev/plugin-ui/presentation';
+import { HappierCollectionListMark, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { CrewMark } from '@/agents/presentation/CrewMark';
+import { readArtifactRowOwnerCaption, type ArtifactOwnerGroupId } from '@/components/artifacts/owner/groupArtifactsByOwner';
 import { useArtifactOwnerFilter } from '@/components/artifacts/owner/useArtifactOwnerFilter';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { RegistryShelf, type RegistryShelfProjection } from '@/components/capabilities/add/RegistryShelf';
@@ -19,7 +20,7 @@ import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import { CrewAddMenu, CrewDescribeAction, useDescribeCrew } from './CrewAddMenu';
-import { useCrewOwnerGroups, type CrewOwnerGroup } from './crewOwnerGroups';
+import { readCrewOwnership, useCrewOwnerGroups, type CrewOwnerGroup } from './crewOwnerGroups';
 import { useCrewSettingsCollection } from './useCrewCollection';
 import { crewRoute, crewSettingsHref, NEW_CREW_SEGMENT, newCrewRoute } from './crewCollectionRoutes';
 import type { CrewSummary } from './crewEditorActions';
@@ -38,6 +39,10 @@ const starterProjection: RegistryShelfProjection<Starter> = {
     description: starter => starter.description,
     testID: starter => starter.id,
 };
+
+function describeCrewRow(item: CrewSummary, heading: ArtifactOwnerGroupId, context: string | null) {
+    return joinHappierFacts(readArtifactRowOwnerCaption(readCrewOwnership(item), item.ownerDisplayName, heading), context);
+}
 
 export function CrewSettingsHome() {
     const router = useRouter();
@@ -90,7 +95,7 @@ export function CrewSettingsHome() {
         {phone ? <CrewGroupRows groups={groups} markId={catalog.markId} roster={item => leadProblem(item) ?? roster(item)} testID="settings.crews.row" page onOpen={open} />
             : groups.map(group => <RegistryShelf key={group.key} testID={`settings.crews.group.${group.key}`} title={group.title}
             count={group.items.length} items={group.key === 'yours' && !allYours ? group.items.slice(0, YOURS_SHOWN) : group.items} projection={projection} glyph={glyph} loading={false}
-            where={roster} action={startControl} onOpen={open} columnTitle={t('crews.title')} showAll
+            where={item => describeCrewRow(item, group.key, roster(item)) || null} action={startControl} onOpen={open} columnTitle={t('crews.title')} showAll
             browseAll={group.key === 'yours' && !allYours && group.items.length > YOURS_SHOWN ? {
                 label: t('crews.showAllCrews', { count: group.items.length }), onPress: () => setAllYours(true),
             } : undefined} />)}
@@ -152,7 +157,9 @@ function CrewGroupRows({ groups, markId, roster, selectedId, testID, page, onOpe
     return groups.map((group, index) => <React.Fragment key={group.key}>
         <CollectionListGroupLabel title={group.title} first={!page && index === 0} />
         <CollectionRows>{group.items.map(item => <CollectionNavigationRow key={item.crewId} surface="page"
-            testID={`${testID}.${item.crewId}`} title={item.name} subtitle={roster(item) ?? undefined} selected={selectedId === item.crewId}
+            testID={`${testID}.${item.crewId}`} title={item.name}
+            subtitle={describeCrewRow(item, group.key, roster(item)) || undefined}
+            selected={selectedId === item.crewId}
             icon={<HappierCollectionListMark>
                 <CrewMark icon={item.icon} agentIds={crewMarkAgentIds(item, markId)} size={20} />
             </HappierCollectionListMark>}

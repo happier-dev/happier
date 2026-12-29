@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { describeArtifactTeam, groupArtifactsByOwner } from '@/components/artifacts/owner/groupArtifactsByOwner';
+import { describeArtifactTeam, groupArtifactsByOwner, readArtifactRowOwnerCaption } from '@/components/artifacts/owner/groupArtifactsByOwner';
 import { useArtifactOwnerFilter } from '@/components/artifacts/owner/useArtifactOwnerFilter';
 import type { ProfileGroups } from '@/sync/domains/profiles/profileGrouping';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -12,6 +12,13 @@ const selectArtifacts = (snapshot: ProfileCatalogSnapshot | null) => snapshot?.a
 
 const presetArtifact = (artifacts: ProfileCatalogSnapshot['artifactsById'] | undefined, profile: object) =>
     'artifactId' in profile && typeof profile.artifactId === 'string' ? artifacts?.get(profile.artifactId) : undefined;
+
+function readPresetOwnership(profile: object, artifact: ReturnType<typeof presetArtifact>) {
+    return {
+        teamId: artifact?.owner?.kind === 'team' ? artifact.owner.teamId : null,
+        yours: !('shared' in profile && profile.shared === true),
+    };
+}
 
 /** Names the Team a Preset belongs to, for a list that doesn't stand under its owner. */
 export function useDescribePresetTeam(scope: ServerAccountScope | null | undefined) {
@@ -28,10 +35,7 @@ export function usePresetOwnerGroups(groups: ProfileGroups, enabled: boolean) {
             [...groups.favoriteProfiles.filter(profile => !profile.isBuiltIn), ...groups.customProfiles, ...groups.sharedProfiles],
             profile => {
                 const artifact = presetArtifact(artifacts, profile);
-                if (artifact?.owner?.kind === 'team') {
-                    return { teamId: artifact.owner.teamId, teamName: artifact.ownerDisplayName, yours: false };
-                }
-                return { teamId: null, yours: !('shared' in profile && profile.shared === true) };
+                return { ...readPresetOwnership(profile, artifact), teamName: artifact?.ownerDisplayName };
             },
         );
     }, [artifacts, enabled, groups]);
@@ -40,5 +44,9 @@ export function usePresetOwnerGroups(groups: ProfileGroups, enabled: boolean) {
         .filter(group => !filter.owner || group.key === filter.owner)
         .map(group => ({ ...group, items: filter.owner ? group.items : group.items.filter(item => !groups.favoriteIds.has(item.id)) })),
     [filter.owner, groups.favoriteIds, ownerGroups]);
-    return { ...filter, visibleGroups };
+    const describeOwner = React.useCallback((profile: object, heading?: string) => {
+        const artifact = presetArtifact(artifacts, profile);
+        return readArtifactRowOwnerCaption(readPresetOwnership(profile, artifact), artifact?.ownerDisplayName, heading);
+    }, [artifacts]);
+    return { ...filter, visibleGroups, describeOwner };
 }
