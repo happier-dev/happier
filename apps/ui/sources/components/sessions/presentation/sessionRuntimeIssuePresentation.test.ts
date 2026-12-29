@@ -80,13 +80,49 @@ it('shows how to repair a missing terminal Agent in every supported language', a
     }
 });
 
-it('shows the chosen program refusal in a failed Run and its list row', async () => {
+it('uses the chosen-program recovery in a Run and keeps the ordinary missing Agent localized', async () => {
+    const code = 'agent_cli_missing';
+    const chosenProgram = 'The program chosen for Codex is missing or cannot be run on this computer. '
+        + 'Correct the path in the settings of this Agent, or clear it to use the installed program. '
+        + 'Chosen path: [REDACTED_PATH]';
+    const ordinaryInstall = 'Agent CLI is unavailable. Install the CLI or fix its configured path, then restart the daemon.';
+    const makeRunError = (message: string, nativeErrorReason?: string) => ({
+        code,
+        message,
+        runtimeIssueV1: issue({
+            code,
+            agentId: 'codex',
+            source: 'dependency_failure',
+            failureCause: {
+                code,
+                phase: 'client_start',
+                failureReason: 'unknown',
+                actionCause: { phase: 'dispatch', errorClass: 'Error', errorCode: code, httpStatus: null, nativeErrorReason },
+                providerErrorCode: code,
+                providerErrorMessage: message,
+            },
+        }),
+    });
+    const chosenRun = makeRunError(chosenProgram, 'profile_program_path_missing');
+    const ordinaryRuns = [makeRunError('agent_cli_missing: Agent startup failed.'), makeRunError(ordinaryInstall)];
+
+    for (const language of SUPPORTED_LANGUAGE_CODES) {
+        await useLanguage(language);
+        const localized = t('session.collaboration.readiness.cause.agentNotInstalled', { agent: 'Codex' });
+        expect(presentExecutionRunFailure(chosenRun, 'Codex')?.message, language).toBe(chosenProgram);
+        expect(presentExecutionRunFailureSummary(chosenRun, 'Codex').summary, language).toBe(chosenProgram);
+        for (const ordinaryRun of ordinaryRuns) {
+            const message = presentExecutionRunFailure(ordinaryRun, 'Codex')?.message;
+            const summary = presentExecutionRunFailureSummary(ordinaryRun, 'Codex').summary;
+            expect(message, language).toContain(localized);
+            expect(summary, language).toContain(localized);
+            expect(message, language).not.toContain(ordinaryRun.message);
+            expect(summary, language).not.toContain(ordinaryRun.message);
+        }
+    }
     await useLanguage('en');
-    const message = 'The program chosen for Codex is missing or cannot be run on this computer: [REDACTED_PATH]';
-    const error = { code: 'agent_cli_missing', message };
-    expect(presentExecutionRunFailure(error)?.message).toBe(message);
-    expect(presentExecutionRunFailureSummary(error).summary).toBe(message);
-    expect(presentExecutionRunFailureSummary({ code: error.code }).summary).toBe(
+    expect(presentExecutionRunFailure({ code, message: chosenProgram })?.message).toBe(chosenProgram);
+    expect(presentExecutionRunFailureSummary({ code }).summary).toBe(
         t('session.collaboration.readiness.cause.agentNotInstalled', { agent: undefined }),
     );
 });

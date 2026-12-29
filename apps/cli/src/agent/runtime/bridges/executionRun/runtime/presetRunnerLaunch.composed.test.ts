@@ -12,6 +12,7 @@ import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executio
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
+import { AGENT_CLI_MISSING_PREVIEW } from '@/packagedRuntime/managedTools/agentCliNotFoundError';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { OTHER_DEVICE_HEADER, withAdmittedSessionRun } from '../testkit/admittedSessionRun.composed';
 import { readPresetHomeAnswers } from '../testkit/presetHome';
@@ -22,6 +23,7 @@ it.skipIf(process.platform === 'win32').each([
     { agentId: 'codex', report: true, program: 'preset', kept: false },
     { agentId: 'codex', report: false, program: 'preset', kept: true },
     { agentId: 'codex', report: true, program: 'missing', kept: false },
+    { agentId: 'codex', report: true, program: 'not_installed', kept: false },
     { agentId: 'claude', report: false, program: 'preset', kept: false },
     { agentId: 'claude', report: true, program: 'preset', kept: false },
 ] as const)('uses the $program program for a $agentId Session handoff (Report $report, kept $kept)', { timeout: 60_000 }, async ({ agentId, report, program, kept }) => {
@@ -58,12 +60,14 @@ exec "${process.execPath}" "${vendor}" "$@"
             ...(kept ? { parentRuntime: true, resume: true } : {}),
             runtimePluginIds: [`happier.agent.${agentId}`],
             verifiedRunPendingSender: 'authenticatedAccount',
-            nativeToolEnvironment: { [overrideKey]: defaultProgram, HAPPIER_CODEX_HOME: directory, CLAUDE_CONFIG_DIR: directory },
+            nativeToolEnvironment: program === 'not_installed'
+                ? { PATH: join(directory, 'host-bin'), HOME: directory, USERPROFILE: directory, HAPPIER_CODEX_PATH: '', HAPPIER_CODEX_HOME: directory }
+                : { [overrideKey]: defaultProgram, HAPPIER_CODEX_HOME: directory, CLAUDE_CONFIG_DIR: directory },
             registerArtifactHome(home) {
                 home.addHook('preValidation', async (request, reply) => request.url.startsWith('/v1/artifacts?')
                     && request.url.includes('launch-profile') ? reply.send(artifactListResponse(request.url, [])) : undefined);
                 for (const [path, answer] of Object.entries(readPresetHomeAnswers(presetId,
-                    [{ name: overrideKey, value: presetProgram }]))) {
+                    program === 'not_installed' ? [{ name: 'PATH', value: directory }] : [{ name: overrideKey, value: presetProgram }]))) {
                     home.get(path, async () => answer);
                 }
             },
@@ -115,6 +119,22 @@ exec "${process.execPath}" "${vendor}" "$@"
                     }
                 }, { timeout: 10_000 });
 
+                if (program === 'not_installed') {
+                    const runId = await start(presetId);
+                    await vi.waitFor(async () => expect(await read(runId)).toMatchObject({
+                        status: 'failed',
+                        error: {
+                            code: 'agent_cli_missing',
+                            runtimeIssueV1: {
+                                agentId: 'codex', code: 'agent_cli_missing', source: 'dependency_failure',
+                                failureCause: { providerErrorMessage: AGENT_CLI_MISSING_PREVIEW },
+                            },
+                        },
+                    }), { timeout: 10_000 });
+                    expect((await read(runId))?.error?.runtimeIssueV1?.failureCause?.actionCause)
+                        .not.toMatchObject({ nativeErrorReason: 'profile_program_path_missing' });
+                    return;
+                }
                 const controlRunId = await start();
                 await waitForAnswer(controlRunId);
                 expect(await readFile(marker, 'utf8').catch(() => ''), JSON.stringify(await read(controlRunId))).toBe(`${defaultName}\n`);
@@ -124,7 +144,16 @@ exec "${process.execPath}" "${vendor}" "$@"
                 try {
                     if (program === 'missing') {
                         await vi.waitFor(async () => expect(await read(runId)).toMatchObject({
-                            status: 'failed', error: { code: 'agent_cli_missing' },
+                            status: 'failed', error: {
+                                code: 'agent_cli_missing',
+                                runtimeIssueV1: {
+                                    agentId: 'codex', code: 'agent_cli_missing', source: 'dependency_failure',
+                                    failureCause: {
+                                        actionCause: { nativeErrorReason: 'profile_program_path_missing' },
+                                        providerErrorMessage: expect.stringContaining('Chosen path: [REDACTED_PATH]'),
+                                    },
+                                },
+                            },
                         }), { timeout: 10_000 });
                         const message = (await read(runId))?.error?.message;
                         expect(message).toContain('The program chosen for Codex is missing or cannot be run on this computer');

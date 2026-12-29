@@ -498,6 +498,11 @@ export function readLegacyExecutionRunFailureMessage(code: string, error: unknow
 
 export function readExecutionRunIssueReason(presented: ReturnType<typeof presentSessionRuntimeIssue>, issue: SessionRuntimeIssueV1): string | null {
     if (readSessionRuntimeIssueNativeAuthAgentId(issue)) return null;
+    const actionCause = issue.failureCause?.actionCause;
+    if (issue.source === 'dependency_failure' && issue.code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING
+        && actionCause && !('kind' in actionCause) && actionCause.nativeErrorReason === 'profile_program_path_missing') {
+        return issue.failureCause?.providerErrorMessage?.trim() || null;
+    }
     if (!presented.transcriptSummary && issue.source === 'auth_error' && issue.failureCause?.phase === 'authentication'
         && issue.failureCause.providerErrorMessage) {
         return redactBugReportSensitiveText(issue.failureCause.providerErrorMessage).trim() || null;
