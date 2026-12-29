@@ -768,6 +768,8 @@ run_there() {
     while IFS= read -r one; do
       [ -z "$one" ] || git -C "$root" apply --cached "$one" || { say "$one does not apply to $base"; exit 1; }
     done <<<"$patches"
+    # A computer or a Home started from it refuses plugins whose generated files are older. Tests don't need the line.
+    case "$*" in *test*|*typecheck*|*tsc*) ;; *) node "${0%/*}/../scripts/build/report_generated_mismatch.mjs" "$root" "$base" || true ;; esac
   fi
   size=large needs=- front=''; [ -z "$base" ] || size=small
   case "$folder $*" in

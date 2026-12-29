@@ -895,6 +895,14 @@ test('a run with --queue-first that waits keeps one free place, not all of them'
   assert.equal(await Promise.race([ended, late]), 0);
 });
 
+test('a run of a commit, but not of its tests, hears first when its generated files are older', { skip, timeout: 60_000 }, t => {
+  const { run, write, repo } = checkout(t);
+  write('apps/stack/scripts/build/report_generated_mismatch.mjs', 'console.error("compared", ...process.argv.slice(2));');
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qam', 'one'], { cwd: repo });
+  assert.match(run('--target=w', '--base=HEAD', '--', 'echo', 'computer').stderr, /^compared \S+ HEAD$/m);
+  assert.doesNotMatch(run('--target=w', '--base=HEAD', '--', 'echo', 'x.test.mjs').stderr, /compared/);
+});
+
 test('a worker with memory for it takes one more large run, however many it has', { skip, timeout: 60_000 }, async t => {
   const { base, start, worker } = checkout(t);
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w' }] }));
