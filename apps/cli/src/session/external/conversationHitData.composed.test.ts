@@ -57,15 +57,15 @@ describe('native producer → wire → conversation row data', () => {
                 });
                 if (!transcript.ok) throw new Error('Expected native transcript page');
                 items.unshift(...transcript.items);
-                // Without its native store, a rollout that names no earlier base is the whole conversation.
-                expect(transcript.truncated).toBe(false);
+                // Without its native store, a paginated search hit can only preview the local rollout segment.
+                expect(transcript.truncated).toBe(paginated);
                 cursor = transcript.hasMore ? transcript.nextCursor ?? undefined : undefined;
             } while (cursor);
             expect(normalizeExternalSessionTranscriptMessages(items))
                 .toEqual(expect.arrayContaining([expect.objectContaining({ id: hit.match!.sourceItemId })]));
             expect(items).toHaveLength(2);
             if (paginated) {
-                // The same conversation opens whole without the selected hit.
+                // The same rows remain readable without selecting the hit.
                 await expect(surface.pageTranscript({ source, remoteSessionId: hit.remoteSessionId,
                     direction: 'older', maxBytes: 524_288, maxItems: 200 })).resolves.toMatchObject({ items, hasMore: false });
                 await expect(surface.pageTranscript({ source, remoteSessionId: hit.remoteSessionId,
