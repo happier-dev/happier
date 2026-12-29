@@ -6225,6 +6225,9 @@ const ca: ConnectedServicesSettingsCopy = {
     homeCloudConsentEncryptedGranted: ({ home, vendor }: { home: string; vendor: string }) => `${home} pot utilitzar aquest compte connectat per executar sessions al núvol i fluxos de treball. Perquè la clau antiga deixi de funcionar, substitueix-la a ${vendor}.`,
     homeCloudConsentAllowAgain: ({ home }: { home: string }) => `Les sessions al núvol i els fluxos de treball tornen a necessitar el teu permís per utilitzar l’inici de sessió canviat. ${home} el podrà llegir.`,
     homeCloudConsentAllow: "Permet",
+    homeCloudReplyOpenAccount: "Obre el compte",
+    homeCloudReplyRecovery: ({ allow, cloudSessions }: { allow: string; cloudSessions: string }) =>
+        `Torna a connectar el compte si cal. Si s’ha retirat l’accés del Home, tria ${allow} a ${cloudSessions}.`,
     homeCloudConsentAllowAndStart: "Permet i inicia",
     homeCloudConsentUseComputer: "Utilitza el meu ordinador",
     homeCloudConsentWithdraw: "Retira el permís",

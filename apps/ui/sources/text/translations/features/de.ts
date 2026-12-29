@@ -6237,6 +6237,9 @@ const de: ConnectedServicesSettingsCopy = {
     homeCloudConsentEncryptedGranted: ({ home, vendor }: { home: string; vendor: string }) => `${home} darf dieses verbundene Konto für Cloud-Sessions und Workflows verwenden. Um den alten Schlüssel ungültig zu machen, ersetze ihn bei ${vendor}.`,
     homeCloudConsentAllowAgain: ({ home }: { home: string }) => `Cloud-Sessions und Workflows brauchen deine Erlaubnis erneut, um die geänderte Anmeldung zu verwenden. ${home} kann sie dann lesen.`,
     homeCloudConsentAllow: "Erlauben",
+    homeCloudReplyOpenAccount: "Konto öffnen",
+    homeCloudReplyRecovery: ({ allow, cloudSessions }: { allow: string; cloudSessions: string }) =>
+        `Verbinde das Konto bei Bedarf neu. Wurde der Zugriff des Home widerrufen, wähle ${allow} unter ${cloudSessions}.`,
     homeCloudConsentAllowAndStart: "Erlauben und starten",
     homeCloudConsentUseComputer: "Meinen Computer verwenden",
     homeCloudConsentWithdraw: "Widerrufen",

@@ -6233,6 +6233,9 @@ const it: ConnectedServicesSettingsCopy = {
     homeCloudConsentEncryptedGranted: ({ home, vendor }: { home: string; vendor: string }) => `${home} può usare questo account connesso per eseguire le sessioni cloud e i workflow. Per rendere inutilizzabile la vecchia chiave, sostituiscila presso ${vendor}.`,
     homeCloudConsentAllowAgain: ({ home }: { home: string }) => `Le sessioni cloud e i workflow hanno di nuovo bisogno del tuo permesso per usare l’accesso modificato. ${home} potrà quindi leggerlo.`,
     homeCloudConsentAllow: "Consenti",
+    homeCloudReplyOpenAccount: "Apri account",
+    homeCloudReplyRecovery: ({ allow, cloudSessions }: { allow: string; cloudSessions: string }) =>
+        `Ricollega l’account se necessario. Se l’accesso del Home è stato revocato, scegli ${allow} in ${cloudSessions}.`,
     homeCloudConsentAllowAndStart: "Consenti e avvia",
     homeCloudConsentUseComputer: "Usa il mio computer",
     homeCloudConsentWithdraw: "Revoca",

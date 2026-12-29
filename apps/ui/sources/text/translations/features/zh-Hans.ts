@@ -6124,6 +6124,9 @@ const zhHans: ConnectedServicesSettingsCopy = {
     homeCloudConsentEncryptedGranted: ({ home, vendor }: { home: string; vendor: string }) => `${home} 可以使用此已连接账号运行云会话和工作流。要使旧密钥失效，请在 ${vendor} 更换密钥。`,
     homeCloudConsentAllowAgain: ({ home }: { home: string }) => `云会话和工作流需要你再次允许，才能使用更改后的登录信息。允许后，${home} 可以读取该信息。`,
     homeCloudConsentAllow: "允许",
+    homeCloudReplyOpenAccount: "打开账户",
+    homeCloudReplyRecovery: ({ allow, cloudSessions }: { allow: string; cloudSessions: string }) =>
+        `如有需要，请重新连接。如果 Home 的访问权限已被撤回，请在“${cloudSessions}”下选择“${allow}”。`,
     homeCloudConsentAllowAndStart: "允许并开始",
     homeCloudConsentUseComputer: "使用我的电脑",
     homeCloudConsentWithdraw: "撤回授权",

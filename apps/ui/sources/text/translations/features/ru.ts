@@ -6259,6 +6259,9 @@ const ru: ConnectedServicesSettingsCopy = {
     homeCloudConsentEncryptedGranted: ({ home, vendor }: { home: string; vendor: string }) => `${home} может использовать этот подключённый аккаунт для запуска облачных сеансов и процессов. Чтобы старый ключ перестал действовать, замените его у ${vendor}.`,
     homeCloudConsentAllowAgain: ({ home }: { home: string }) => `Облачным сеансам и процессам снова нужно ваше разрешение, чтобы использовать изменённые данные для входа. После этого ${home} сможет их прочитать.`,
     homeCloudConsentAllow: "Разрешить",
+    homeCloudReplyOpenAccount: "Открыть аккаунт",
+    homeCloudReplyRecovery: ({ allow, cloudSessions }: { allow: string; cloudSessions: string }) =>
+        `При необходимости подключите аккаунт заново. Если доступ для Home отозван, выберите «${allow}» в разделе «${cloudSessions}».`,
     homeCloudConsentAllowAndStart: "Разрешить и запустить",
     homeCloudConsentUseComputer: "Использовать мой компьютер",
     homeCloudConsentWithdraw: "Отозвать",

@@ -6219,6 +6219,9 @@ const pt: ConnectedServicesSettingsCopy = {
     homeCloudConsentEncryptedGranted: ({ home, vendor }: { home: string; vendor: string }) => `${home} pode usar esta conta conectada para executar sessões na nuvem e fluxos de trabalho. Para invalidar a chave antiga, substitua-a em ${vendor}.`,
     homeCloudConsentAllowAgain: ({ home }: { home: string }) => `As sessões na nuvem e os fluxos de trabalho precisam novamente da sua permissão para usar o início de sessão alterado. ${home} poderá então lê-lo.`,
     homeCloudConsentAllow: "Permitir",
+    homeCloudReplyOpenAccount: "Abrir conta",
+    homeCloudReplyRecovery: ({ allow, cloudSessions }: { allow: string; cloudSessions: string }) =>
+        `Volte a conectar a conta, se necessário. Se o acesso do Home foi revogado, escolha ${allow} em ${cloudSessions}.`,
     homeCloudConsentAllowAndStart: "Permitir e iniciar",
     homeCloudConsentUseComputer: "Usar meu computador",
     homeCloudConsentWithdraw: "Revogar",

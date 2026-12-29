@@ -6184,6 +6184,9 @@ const ja: ConnectedServicesSettingsCopy = {
     homeCloudConsentEncryptedGranted: ({ home, vendor }: { home: string; vendor: string }) => `${home} はこの接続済みアカウントを使ってクラウドセッションとワークフローを実行できます。古いキーを使えなくするには、${vendor} でキーを交換してください。`,
     homeCloudConsentAllowAgain: ({ home }: { home: string }) => `クラウドセッションとワークフローで変更後のサインイン情報を使うには、もう一度許可が必要です。許可すると、${home} はその情報を読み取れます。`,
     homeCloudConsentAllow: "許可",
+    homeCloudReplyOpenAccount: "アカウントを開く",
+    homeCloudReplyRecovery: ({ allow, cloudSessions }: { allow: string; cloudSessions: string }) =>
+        `必要に応じて再接続してください。Home のアクセス許可が取り消されている場合は、「${cloudSessions}」で「${allow}」を選択してください。`,
     homeCloudConsentAllowAndStart: "許可して開始",
     homeCloudConsentUseComputer: "自分のコンピューターを使う",
     homeCloudConsentWithdraw: "許可を取り消す",

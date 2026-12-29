@@ -6145,6 +6145,9 @@ const zhHant: ConnectedServicesSettingsCopy = {
     homeCloudConsentEncryptedGranted: ({ home, vendor }: { home: string; vendor: string }) => `${home} 可以使用此已連結帳號執行雲端工作階段和工作流程。若要讓舊金鑰失效，請在 ${vendor} 更換金鑰。`,
     homeCloudConsentAllowAgain: ({ home }: { home: string }) => `雲端工作階段和工作流程需要你再次允許，才能使用變更後的登入資訊。允許後，${home} 可以讀取該資訊。`,
     homeCloudConsentAllow: "允許",
+    homeCloudReplyOpenAccount: "開啟帳戶",
+    homeCloudReplyRecovery: ({ allow, cloudSessions }: { allow: string; cloudSessions: string }) =>
+        `如有需要，請重新連線。如果 Home 的存取權限已被撤回，請在「${cloudSessions}」下選擇「${allow}」。`,
     homeCloudConsentAllowAndStart: "允許並開始",
     homeCloudConsentUseComputer: "使用我的電腦",
     homeCloudConsentWithdraw: "撤回授權",

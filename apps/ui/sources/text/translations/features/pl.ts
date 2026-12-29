@@ -6249,6 +6249,9 @@ const pl: ConnectedServicesSettingsCopy = {
     homeCloudConsentEncryptedGranted: ({ home, vendor }: { home: string; vendor: string }) => `${home} może używać tego połączonego konta do uruchamiania sesji w chmurze i przepływów pracy. Aby unieważnić stary klucz, wymień go u ${vendor}.`,
     homeCloudConsentAllowAgain: ({ home }: { home: string }) => `Sesje w chmurze i przepływy pracy ponownie potrzebują Twojej zgody, aby używać zmienionego logowania. ${home} będzie wtedy mógł je odczytać.`,
     homeCloudConsentAllow: "Zezwól",
+    homeCloudReplyOpenAccount: "Otwórz konto",
+    homeCloudReplyRecovery: ({ allow, cloudSessions }: { allow: string; cloudSessions: string }) =>
+        `W razie potrzeby połącz konto ponownie. Jeśli cofnięto dostęp Home, wybierz ${allow} w sekcji ${cloudSessions}.`,
     homeCloudConsentAllowAndStart: "Zezwól i uruchom",
     homeCloudConsentUseComputer: "Użyj mojego komputera",
     homeCloudConsentWithdraw: "Cofnij zgodę",
