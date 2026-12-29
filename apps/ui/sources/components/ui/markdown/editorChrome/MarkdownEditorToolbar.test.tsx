@@ -24,6 +24,16 @@ vi.mock('react-native', async () => {
     } });
 });
 
+vi.mock('react-native-keyboard-controller', async () => {
+    const { createKeyboardControllerModuleMock } = await import('@/dev/testkit/mocks/keyboardController');
+    return {
+        ...await createKeyboardControllerModuleMock(),
+        useKeyboardState: (select: (state: { height: number; isVisible: boolean }) => unknown) =>
+            select({ height: 290, isVisible: true }),
+    };
+});
+vi.mock('@/hooks/ui/useKeyboardHeight', () => import('@/hooks/ui/useKeyboardHeight.native'));
+
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
     return createUnistylesMock();

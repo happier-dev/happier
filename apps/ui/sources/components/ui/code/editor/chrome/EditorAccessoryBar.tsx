@@ -50,11 +50,7 @@ const EditorAccessoryInlineContext = React.createContext(false);
 
 /** Shared editor row chrome; native panels keep the existing keyboard-sticky owner. */
 export function EditorAccessoryBar(props: EditorAccessoryBarProps) {
-    const { theme } = useUnistyles();
-    const paintColor = useHappierMaterialColorResolver();
     const isInline = props.variant === 'inline';
-    // The panel row is in flow at the page's bottom and cannot step aside, so floating companions sit above it.
-    const onSeatLayout = useReportPageBottomBar(!isInline, 0);
     // Inline (a field's header), the keys wrap onto a second line rather than scroll past the slot's edge (lab
     // share-publish-draft: the Description toolbar wraps beside Rich / Raw), so every key stays in view.
     if (isInline) return <View testID={props.testID} accessibilityRole="toolbar" style={stylesheet.inlineRoot}>
@@ -63,6 +59,22 @@ export function EditorAccessoryBar(props: EditorAccessoryBarProps) {
         </EditorAccessoryInlineContext.Provider>
     </View>;
 
+    if (Platform.OS !== 'web' || props.keyboardSticky === false) return <KeyboardAwareEditorAccessoryPanel {...props} />;
+    return <EditorAccessoryPanel {...props} />;
+}
+
+function KeyboardAwareEditorAccessoryPanel(props: EditorAccessoryBarProps) {
+    const keyboardOpen = useKeyboardOpen();
+    if (Platform.OS !== 'web' && !keyboardOpen) return null;
+    return <EditorAccessoryPanel {...props} keyboardOpen={keyboardOpen} />;
+}
+
+function EditorAccessoryPanel(props: EditorAccessoryBarProps & Readonly<{ keyboardOpen?: boolean }>) {
+    const { theme } = useUnistyles();
+    const paintColor = useHappierMaterialColorResolver();
+    // The panel row is in flow at the page's bottom and cannot step aside, so floating companions sit above it.
+    const onSeatLayout = useReportPageBottomBar(true, 0);
+    const clearanceReserved = React.useContext(FloatingChromeClearanceReservedContext);
     const content = <HorizontalScrollableRow
         testID={props.testID ? `${props.testID}:scroll` : undefined}
         contentTestID={props.testID ? `${props.testID}:scroll-content` : undefined}
@@ -87,16 +99,10 @@ export function EditorAccessoryBar(props: EditorAccessoryBarProps) {
     </View>;
     const provided = <EditorAccessoryReachContext.Provider value={PANEL_KEY_REACH}>{bar}</EditorAccessoryReachContext.Provider>;
     const footer = <KeyboardStickyFooter enabled={props.keyboardSticky} onLayout={onSeatLayout} style={{ backgroundColor }}>{provided}</KeyboardStickyFooter>;
-    return props.keyboardSticky === false ? <ResizedEditorFooterClearance>{footer}</ResizedEditorFooterClearance> : footer;
-}
-
-function ResizedEditorFooterClearance({ children }: React.PropsWithChildren) {
-    const keyboardOpen = useKeyboardOpen();
-    const clearanceReserved = React.useContext(FloatingChromeClearanceReservedContext);
     // While the resized editor meets the keyboard, the chrome under it needs no room.
-    return <FloatingChromeClearanceReservedContext.Provider value={clearanceReserved || keyboardOpen}>
-        {children}
-    </FloatingChromeClearanceReservedContext.Provider>;
+    return props.keyboardSticky === false
+        ? <FloatingChromeClearanceReservedContext.Provider value={clearanceReserved || props.keyboardOpen === true}>{footer}</FloatingChromeClearanceReservedContext.Provider>
+        : footer;
 }
 
 /**

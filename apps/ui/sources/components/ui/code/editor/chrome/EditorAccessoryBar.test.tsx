@@ -14,11 +14,26 @@ import { SessionCockpitBottomChromeHeightContext } from '@/components/workspaceC
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
+const keyboard = vi.hoisted(() => ({ height: 0, platform: 'web' as 'web' | 'ios' }));
+
 vi.mock('react-native', async () => {
   const { createReactNativeWebMock } =
     await import('@/dev/testkit/mocks/reactNative');
-  return createReactNativeWebMock();
+  return createReactNativeWebMock({ Platform: {
+    get OS() { return keyboard.platform; },
+    select: <T,>(options: { web?: T; ios?: T; default?: T }) => options[keyboard.platform] ?? options.default,
+  } });
 });
+
+vi.mock('react-native-keyboard-controller', async () => {
+  const { createKeyboardControllerModuleMock } = await import('@/dev/testkit/mocks/keyboardController');
+  return {
+    ...await createKeyboardControllerModuleMock(),
+    useKeyboardState: (select: (state: { height: number; isVisible: boolean }) => unknown) =>
+      select({ height: keyboard.height, isVisible: keyboard.height > 0 }),
+  };
+});
+vi.mock('@/hooks/ui/useKeyboardHeight', () => import('@/hooks/ui/useKeyboardHeight.native'));
 
 vi.mock('react-native-unistyles', async () => {
   const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
@@ -86,6 +101,30 @@ describe('EditorAccessoryChip', () => {
 });
 
 describe('EditorAccessoryBar', () => {
+  it('shows native code keys only while the software keyboard is up', async () => {
+    keyboard.platform = 'ios';
+    const bar = () => <CodeEditorAccessoryBar editor={null} save={{ visible: false, enabled: false, tone: 'default', onPress() {} }} />;
+    try {
+      keyboard.height = 290;
+      const screen = await renderScreen(bar());
+      expect(screen.findHostByTestId('code-editor-accessory')).not.toBeNull();
+      keyboard.height = 0;
+      await screen.update(bar());
+      expect(screen.findHostByTestId('code-editor-accessory')).toBeNull();
+      keyboard.height = 290;
+      await screen.update(bar());
+      expect(screen.findHostByTestId('code-editor-accessory')).not.toBeNull();
+      keyboard.platform = 'web';
+      keyboard.height = 0;
+      await screen.update(bar());
+      expect(screen.findHostByTestId('code-editor-accessory')).not.toBeNull();
+      await screen.unmount();
+    } finally {
+      keyboard.platform = 'web';
+      keyboard.height = 0;
+    }
+  });
+
   it('accepts a visible suggestion through the editor command and retires its key with the engine snapshot', async () => {
     let suggestion: CodeEditorInlineSuggestion | null = { id: 'one', text: 'tail', line: 1, character: 1 };
     const listeners = new Set<() => void>();
