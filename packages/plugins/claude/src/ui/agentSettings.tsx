@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import type { RenderContext, RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import { Button, Item, ItemGroup, List, Select, Stack, Text, TextField, defineUiSurface, usePluginTranslation } from '@happier-dev/plugin-ui';
@@ -76,11 +77,13 @@ function ClaudeAgentSettings(context: RenderContext): React.ReactElement | null 
     setWriteError(null);
     try {
       context.signal.throwIfAborted();
-      const result = PluginSettingsAdministrationActionOutputV1Schema.parse(await context.hostApi.executeAction('plugins.settings.set', {
+      const response = await context.hostApi.executeAction('plugins.settings.set', {
         pluginId: context.plugin.id, scope: { kind: 'account' }, target: { kind: 'account' },
         localId: CLAUDE_SESSION_RETENTION_SETTING_ID, value: next, expectedRevision: revision,
-      }, { signal: context.signal }));
+      }, { signal: context.signal });
       context.signal.throwIfAborted();
+      if (isPluginActionApprovalRequestCreated(response)) return;
+      const result = PluginSettingsAdministrationActionOutputV1Schema.parse(response);
       if (!result.ok || result.kind !== 'plugins.settings.set') throw new Error('retention_write_failed');
       setCustom(false);
     } catch (error) {

@@ -22,8 +22,9 @@ function input(): PluginAgentSettingsLaunchInputV1 {
 }
 
 async function mount(launchInput = input(), options?: Readonly<{
-  account: PluginAgentSettingsLaunchInputV1['account'];
-  translations: Readonly<Record<string, string>>;
+  account?: PluginAgentSettingsLaunchInputV1['account'];
+  translations?: Readonly<Record<string, string>>;
+  approvalArtifactId?: string;
 }>) {
   const writes: unknown[] = [];
   let fixture!: PluginUiTestkit;
@@ -32,7 +33,7 @@ async function mount(launchInput = input(), options?: Readonly<{
       identity: { instanceId: 'claude-settings-fixture', mountNonce: 'claude-settings-mount' },
       authorPlugin: { id: 'happier.agent.claude', version: '0.0.0' },
       surface: renderSurface,
-      surfaceContext: createSurfaceContextFixture(options ? { locale: 'fr', translations: options.translations } : {}),
+      surfaceContext: createSurfaceContextFixture(options?.translations ? { locale: 'fr', translations: options.translations } : {}),
       launchInput,
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
       // The public host confirmation and Action transport are genuine external boundaries.
@@ -42,7 +43,10 @@ async function mount(launchInput = input(), options?: Readonly<{
           expect(action).toBe('plugins.settings.set');
           const request = PluginSettingsAdministrationSetActionInputV1Schema.parse(raw);
           writes.push(request);
-          if (options && request.expectedRevision !== options.account.revision) {
+          if (options?.approvalArtifactId) {
+            return { kind: 'approval_request_created', artifactId: options.approvalArtifactId, actionId: action };
+          }
+          if (options?.account && request.expectedRevision !== options.account.revision) {
             throw new PluginError({ code: 'plugin_settings_revision_conflict', message: 'Revision conflict',
               details: { kind: 'settings_snapshot', scope: { kind: 'account' }, target: { kind: 'account' },
                 revision: options.account.revision, values: options.account.values },
@@ -81,6 +85,16 @@ describe('Claude contributed Agent settings', () => {
       pluginId: 'happier.agent.claude', scope: { kind: 'account' }, target: { kind: 'account' },
       localId: 'claudeSessionRetentionV1', value: { mode: 'days', days: 365 }, expectedRevision: '7',
     }]);
+  });
+
+  it('leaves the Account value intact while the host holds the write for approval', async () => {
+    const { fixture, writes } = await mount(input(), { approvalArtifactId: 'approval-retention' });
+    await chooseYear(fixture);
+
+    expect(writes).toEqual([expect.objectContaining({ expectedRevision: '7', value: { mode: 'days', days: 365 } })]);
+    const setting = (await fixture.getAllByRole('button')).find(target => target.name?.startsWith('Minimum local history'));
+    expect(setting?.name).toContain('No Account minimum');
+    expect(await fixture.queryByText('Could not save your Account minimum. Try again.')).toBeUndefined();
   });
 
   it('shows localized Account recovery when a newer retention value wins', async () => {
