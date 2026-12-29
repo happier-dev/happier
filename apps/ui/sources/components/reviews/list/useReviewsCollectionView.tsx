@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { useDestinationPresentation } from '@/components/appShell/workspace/destinationInstanceContext';
 import { reviewStateLabel } from './reviewStateLabel';
+import { useReviewWaits } from './useReviewWaits';
 import type { CollectionConditionBindings, HappierCollectionConditionValuePicker } from '@happier-dev/plugin-ui/components';
 import { useHappierSearchDisclosure } from '@happier-dev/plugin-ui/presentation';
 import { createDefaultCollectionSpaceV1, getDefaultCollectionSpaceIdV1, type CollectionSpaceV1 } from '@happier-dev/protocol/collections/spaces/collectionSpacesV1';
@@ -143,15 +144,17 @@ export function useReviewsCollectionView(
   const setMembership = useReviewSpaceMembership();
   const { searchQuery, setSearchQuery } = binding;
   const needle = searchQuery.trim().toLowerCase();
+  const waits = useReviewWaits(homePreview ? list.scope : null);
   const candidates = React.useMemo(() => {
     const loaded = list.items;
     if (!loaded || !homePreview) return loaded;
-    // The person's attention result leads, then in-progress Reviews, in the list's existing order.
+    // What waits on the person leads (a decision, or a running Review's question), then the ones at work, in the list's order.
+    const needsPerson = (item: ReviewListItemV1) => item.needsYou.needsYou || waits(item) === true;
     return [
-      ...loaded.filter(item => item.needsYou.needsYou),
-      ...loaded.filter(item => !item.needsYou.needsYou && item.state === 'running'),
+      ...loaded.filter(needsPerson),
+      ...loaded.filter(item => !needsPerson(item) && item.state === 'running'),
     ];
-  }, [homePreview, list.items]);
+  }, [homePreview, list.items, waits]);
   const artifactIds = React.useMemo(() => {
     if (!candidates) return EMPTY_REVIEW_IDS;
     const relevant = homePreview && !needle ? candidates.slice(0, HOME_REVIEWS_PREVIEW_ROWS) : candidates;

@@ -229,6 +229,33 @@ describe('/reviews live host', () => {
             },
         };
     }
+    it('puts a running Review that waits for the person before the running ones on Home', async () => {
+        const running = ['a', 'b', 'c', 'd', 'e', 'waits'];
+        const items: ReviewListResponseV1['items'] = running.map(reviewId => ({
+            reviewId, projectSourceId: null, workflowId: null, workflowRunId: `run-${reviewId}`, subjectKind: 'repository', sourceKind: 'direct',
+            state: 'running', currentRoundOrdinal: 1, startedAt: 1, finishedAt: null, createdAt: 1, updatedAt: 2,
+            counts: { total: 0, needsDecision: 0 }, needsYou: { reviewId, roundOrdinal: 1, reason: 'review_needs_you',
+                needsYou: false, requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false },
+        }));
+        const home = await mountHomeReviews('https://home-reviews-waiting.example', items, null);
+        const { screen } = home;
+        const attentionKey = workflowRunListWindowStoreKey('attention', { serverId: getActiveServerSnapshot().serverId, accountId: 'alice' });
+        const previousWindows = storage.getState().workflowRunListWindows;
+        try {
+            await act(async () => storage.setState(state => ({ workflowRunListWindows: { ...state.workflowRunListWindows,
+                [attentionKey]: { runIds: ['run-waits'], nextCursor: null, loaded: true } } })));
+            await home.arrive();
+            await vi.waitFor(() => expect(screen.findByTestId('reviews:home')).not.toBeNull());
+            await reportCollectionLayout(screen, 'reviews:home');
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId('reviews:home:row:waits')).not.toBeNull());
+            expect(screen.findHostByTestId('reviews:home:row:d')).not.toBeNull();
+            // Home shows five; the last running one gives its place.
+            expect(screen.findHostByTestId('reviews:home:row:e')).toBeNull();
+        } finally {
+            storage.setState({ workflowRunListWindows: previousWindows });
+            await home.dispose();
+        }
+    });
     it('opens actionable Reviews after Home arrival without a second toolbar or automatic page drain', async () => {
         expect(resolveHomeHubLayout(getHomeHubDefaultLayoutV1(), HOME_HUB_BUILTIN_DEFINITIONS, []).sections)
             .toContainEqual(expect.objectContaining({ id: 'reviews', hidden: false }));
