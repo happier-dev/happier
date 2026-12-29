@@ -306,7 +306,7 @@ const CanvasCard = React.memo(function CanvasCard(props: Readonly<{
     const destinations = chooser.destinations;
     const sections = React.useMemo(() => !chooserOpen ? EMPTY_CHOOSER_SECTIONS : resolveHappierDropChooserSections({
         options: destinations.map((destination, index) => ({
-            id: String(index), label: destination.label ?? t('entityDragDrop.organize.title'), group: destination.group,
+            id: String(index), label: destination.label ?? t('entityDragDrop.organize.title'), group: destination.group, detail: destination.place,
             refusedReason: destination.admission.status === 'refused' ? destination.admission.reason.message : null,
         })),
         unavailableTitle: t('entityDragDrop.chooser.unavailable'),

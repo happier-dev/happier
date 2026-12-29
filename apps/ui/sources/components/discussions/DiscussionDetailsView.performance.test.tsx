@@ -495,30 +495,119 @@ it('reads check-in settings once when the Discussion menu opens and zero times w
     expect(homes.requestsFor(route)).toHaveLength(1);
 });
 
-it('puts the open Discussion into the chosen composer from its own menu', async () => {
+/** Mounts a composer other than the Discussion's own, with the real document owner behind it. */
+async function prepareOtherComposer(scope: Readonly<{ serverId: string; accountId: string }>, ref: Readonly<{ kind: 'session'; sessionId: string } | { kind: 'newSession'; instanceId: string }>, editable = true) {
+    const { createExistingSessionComposerDocumentOwner } = await import('@/components/sessions/composer/existingSessionComposerDocumentOwner');
+    const { createNewSessionComposerDocumentOwner } = await import('@/components/sessions/composer/newSessionComposerDocumentOwner');
+    const { projectComposerDocumentSnapshot } = await import('@/components/sessions/composer/composerSnapshotProjection');
+    const { registerComposerPresentationTarget, registerSessionComposerPresentationTarget } = await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
+    const { ComposerEntityDropTarget } = await import('@/components/sessions/composer/ComposerEntityDropTarget');
+    const { SESSION_COMPOSER_SUGGESTION_KINDS } = await import('@/components/autocomplete/composerSuggestionKinds');
+    const document = ref.kind === 'session' ? createExistingSessionComposerDocumentOwner({ scope, ref }) : createNewSessionComposerDocumentOwner({ scope, ref });
+    const target: Parameters<typeof registerComposerPresentationTarget>[1] = {
+        readRevision: () => document.read().revision,
+        readScope: () => scope,
+        readSnapshot: () => projectComposerDocumentSnapshot({ owner: document, attachmentCatalog: { entriesById: null },
+            presentation: { layout: 'wrap', focused: false, editable: true, submittable: true, submitting: false, running: false } }),
+        replace: (text, revision) => revision === document.read().revision
+            ? document.replaceDocument({ ...document.read().document, text }) : document.read().revision,
+        commitDocument: ({ expectedRevision, mutation }) => document.apply(expectedRevision, mutation),
+    };
+    let unregister = () => {};
+    await act(async () => {
+        unregister = ref.kind === 'session'
+            ? registerSessionComposerPresentationTarget({ serverId: scope.serverId, sessionId: ref.sessionId }, target)
+            : registerComposerPresentationTarget(ref, target);
+    });
+    const id = ref.kind === 'session' ? ref.sessionId : ref.instanceId;
+    return { unregister, mentions: () => document.read().document.structuredInputMentions,
+        element: <ComposerEntityDropTarget key={id} id={`other-composer:${id}`} scope={scope} refValue={ref} bounds={() => null}
+            inputRef={{ current: null }} presented editable={editable} kinds={SESSION_COMPOSER_SUGGESTION_KINDS} /> };
+}
+
+/** The chooser's rows as they read: every option's name, and whether it can be taken. */
+function readChooserRows(chooser: Awaited<ReturnType<typeof renderScreen>>, SelectionList: React.ComponentType<never>) {
+    return chooser.root.findByType(SelectionList as React.ElementType).props.rootStep.sections
+        .flatMap((section: { options: Array<{ id: string; label: string; disabled?: boolean; icon?: unknown }> }) => section.options)
+        .map((option: { label: string; disabled?: boolean; icon?: unknown }) => ({ label: option.label, disabled: option.disabled === true, marked: option.icon != null }));
+}
+
+const openDiscussionMention = async (screen: Awaited<ReturnType<typeof renderScreen>>) => {
+    await vi.waitFor(() => expect(screen.root.findAllByType(AgentInput)).toHaveLength(1));
+    vi.mocked(Modal.show).mockClear();
+    await screen.pressByTestIdAsync('session-discussion-actions-menu');
+    await vi.waitFor(() => expect(screen.findByTestId('discussion-mention-in-composer')).not.toBeNull());
+    await screen.pressByTestIdAsync('discussion-mention-in-composer');
+};
+
+it('names every composer the open Discussion can go into, and leaves out its own', async () => {
     const { serverId, scope } = await prepareLongDiscussion();
     const { SessionListMoveSheet } = await import('@/components/sessions/shell/move-sheet/SessionListMoveSheet');
+    const { SelectionList } = await import('@/components/ui/selectionList');
+    const { useEntityComposerMention } = await import('@/components/ui/treeDragDrop/useEntityComposerMention');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { t } = await import('@/text');
+    await act(async () => { storage.getState().applySessions([['release-work', 'Release work'], ['view-only', 'View only']]
+        .map(([id, name]) => createSessionFixture({ id: id!, serverId, active: false,
+            metadata: { path: '/repo', host: 'computer', homeDir: '/home/alice', name } }))); });
+    const session = await prepareOtherComposer(scope, { kind: 'session', sessionId: 'release-work' });
+    const fresh = await prepareOtherComposer(scope, { kind: 'newSession', instanceId: 'fresh-draft' });
+    const locked = await prepareOtherComposer(scope, { kind: 'session', sessionId: 'view-only' }, false);
+    let mentionSession: () => Promise<unknown> = async () => null;
+    function SessionMention() {
+        const mention = useEntityComposerMention();
+        mentionSession = () => mention({ kind: 'session', scope, address: { serverId, sessionId: 'release-work' } }, 'Release work');
+        return null;
+    }
     const screen = await renderScreen(<AppPaneProvider><DiscussionDetailsView
-        target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active /></AppPaneProvider>);
-    try {
-        await vi.waitFor(() => expect(screen.root.findAllByType(AgentInput)).toHaveLength(1));
-        vi.mocked(Modal.show).mockClear();
-        await screen.pressByTestIdAsync('session-discussion-actions-menu');
-        await vi.waitFor(() => expect(screen.findByTestId('discussion-mention-in-composer')).not.toBeNull());
-        await screen.pressByTestIdAsync('discussion-mention-in-composer');
+        target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active />
+        {session.element}{fresh.element}{locked.element}<SessionMention /></AppPaneProvider>);
+    const openedChooser = async () => {
         await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledOnce());
-        const chooserProps = vi.mocked(Modal.show).mock.lastCall![0].props as unknown as React.ComponentProps<typeof SessionListMoveSheet>;
-        const chooser = await renderScreen(<SessionListMoveSheet {...chooserProps} />);
+        return renderScreen(<SessionListMoveSheet {...vi.mocked(Modal.show).mock.lastCall![0].props as unknown as React.ComponentProps<typeof SessionListMoveSheet>} />);
+    };
+    const newSession = t('transcript.selection.sendTo.newSession');
+    try {
+        await openDiscussionMention(screen);
+        const chooser = await openedChooser();
         try {
-            await chooser.pressByTestIdAsync('session-list-move-sheet:root:option:0');
-            await vi.waitFor(() => expect(getSessionDraftSnapshot(scope, { kind: 'discussion', discussionId: 'committed-thread' })?.document).toMatchObject({
-                composer: { mentions: { value: [expect.objectContaining({ kind: 'happier.discussion', ref: 'discussion:committed-thread', label: 'Long discussion' })] } },
-            }));
-        } finally {
-            await chooser.unmount();
-        }
+            const rows = readChooserRows(chooser, SelectionList as React.ComponentType<never>);
+            expect(rows).toEqual([
+                { label: 'Release work', disabled: false, marked: true },
+                { label: newSession, disabled: false, marked: true },
+            ]);
+            await chooser.pressByTestIdAsync('session-list-move-sheet:root:option:' + rows.findIndex((row: { label: string }) => row.label === newSession));
+            await vi.waitFor(() => expect(fresh.mentions()).toEqual([expect.objectContaining({ kind: 'happier.discussion', ref: 'discussion:committed-thread', label: 'Long discussion' })]));
+            expect(session.mentions()).toEqual([]);
+        } finally { await chooser.unmount(); }
+
+        // The same names serve every other thing: a Session from its row's menu isn't offered its own composer.
+        vi.mocked(Modal.show).mockClear();
+        await act(async () => { void mentionSession(); });
+        const sessionChooser = await openedChooser();
+        try {
+            expect(readChooserRows(sessionChooser, SelectionList as React.ComponentType<never>).map((row: { label: string }) => row.label).sort())
+                .toEqual(['Long discussion', newSession].sort());
+        } finally { await sessionChooser.unmount(); }
     } finally {
         await screen.unmount();
+        session.unregister(); fresh.unregister(); locked.unregister();
+    }
+});
+
+it('puts the open Discussion straight into the one other composer from its own menu', async () => {
+    const { serverId, scope } = await prepareLongDiscussion();
+    const session = await prepareOtherComposer(scope, { kind: 'session', sessionId: 'release-work' });
+    const screen = await renderScreen(<AppPaneProvider><DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active />{session.element}</AppPaneProvider>);
+    try {
+        await openDiscussionMention(screen);
+        await vi.waitFor(() => expect(session.mentions()).toEqual([
+            expect.objectContaining({ kind: 'happier.discussion', ref: 'discussion:committed-thread', label: 'Long discussion' })]));
+        expect(Modal.show).not.toHaveBeenCalled();
+    } finally {
+        await screen.unmount();
+        session.unregister();
     }
 });
 

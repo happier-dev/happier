@@ -28,8 +28,14 @@ export function useEntityDragChooser(runtime: EntityDragDropRuntime, sourceId: s
     const state = useEntityDragSourceState(runtime, sourceId);
     const currentDestinations = useEntityDragDestinations(runtime, sourceId, open && state.phase === 'carrying', query);
     const destinations = useMemo(() => {
-        if (!currentDestinations || query || !open || state.phase !== 'carrying'
-            || currentDestinations.some(isComposerEntityDropDestination)) return currentDestinations;
+        if (!currentDestinations || query || !open || state.phase !== 'carrying') return currentDestinations;
+        const composers = currentDestinations.filter(isComposerEntityDropDestination);
+        // A person can't open a composer that refuses this from here, so one that takes it leaves the others out.
+        if (composers.some(({ admission }) => admission.status === 'allowed')) {
+            return composers.every(({ admission }) => admission.status === 'allowed') ? currentDestinations
+                : currentDestinations.filter(entry => entry.admission.status === 'allowed' || !composers.includes(entry));
+        }
+        if (composers.length > 0) return currentDestinations;
         const item = runtime.getSnapshot().item;
         if (!item || !COMPOSER_MENTIONABLE_ENTITY_KINDS.has(item.kind)) return currentDestinations;
         return [...currentDestinations, { targetId: 'unavailable-composer', label: t('entityDragDrop.composer.mentionInComposer'),

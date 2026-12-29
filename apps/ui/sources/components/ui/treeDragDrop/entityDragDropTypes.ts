@@ -40,6 +40,9 @@ export type EntityDropSemanticDestination = Readonly<{
     destination: PluginUiJsonValueV1;
     label: string;
     group?: string;
+    /** Which place this is, where several share one label (every composer reads "Mention in composer"). */
+    place?: string;
+    icon?: React.ReactNode;
 }>;
 /** Host collections may resolve each place in the admitted source scope; real targets stay exact. */
 type EntityDropTargetScope =
@@ -93,6 +96,8 @@ export type EntityDropDestination = Readonly<{
     destination?: PluginUiJsonValueV1;
     label?: string;
     group?: string;
+    place?: string;
+    icon?: React.ReactNode;
     admission: EntityDropAdmissionV1;
 }>;
 export type EntityDragCarry = Readonly<{

@@ -555,13 +555,12 @@ describe('SVG File page preview dispatch', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('mentions the file through the shared chooser and real mounted composer transaction owner', async () => {
+    it('mentions the file in the one mounted composer through its real transaction owner', async () => {
         const { createExistingSessionComposerDocumentOwner } = await import('@/components/sessions/composer/existingSessionComposerDocumentOwner');
         const { projectComposerDocumentSnapshot } = await import('@/components/sessions/composer/composerSnapshotProjection');
         const { registerSessionComposerPresentationTarget } = await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
         const { FilePageHeader } = await import('../file/FilePageHeader');
         const { ComposerEntityDropTarget } = await import('@/components/sessions/composer/ComposerEntityDropTarget');
-        const { SelectionList } = await import('@/components/ui/selectionList');
         const scope = { serverId: fixture.scope.serverId, accountId: 'alice' };
         const ref = { kind: 'session' as const, sessionId: fixture.session.id };
         const document = createExistingSessionComposerDocumentOwner({ scope, ref });
@@ -589,22 +588,8 @@ describe('SVG File page preview dispatch', () => {
             await flushHookEffects({ cycles: 4 });
             const attach = screen.findByType(FilePageHeader).props.menuActions.find((item: { id: string }) => item.id === 'mentionInComposer');
             expect(attach).toBeDefined();
-            let completion: Promise<void> | undefined;
-            await act(async () => { completion = attach.onSelect(); });
-            // The lazy modal mounts before its effect opens the staged carry.
-            // Wait for the real actionable destination, not just the list shell.
-            await vi.waitFor(async () => {
-                await flushHookEffects();
-                expect(screen.root.findAllByType(SelectionList)).toHaveLength(1);
-                const options = screen.findByType(SelectionList).props.rootStep.sections
-                    .flatMap((section: { options: Array<{ id: string; disabled?: boolean }> }) => section.options);
-                expect(options.some((item: { disabled?: boolean }) => !item.disabled), JSON.stringify(options)).toBe(true);
-            });
-            const chooser = screen.findByType(SelectionList);
-            const options = chooser.props.rootStep.sections.flatMap((section: { options: Array<{ id: string; disabled?: boolean }> }) => section.options);
-            const option = options.find((item: { disabled?: boolean }) => !item.disabled);
-            await act(async () => { chooser.props.onSelect(option.id); });
-            await act(async () => { await completion; });
+            // The one composer there is needs no choice.
+            await act(async () => { await attach.onSelect(); });
             expect(document.read().document.text).toContain('Explain');
             expect(document.read().document.text).toContain('logo-dark.svg');
             expect(document.read().document.structuredInputMentions).toHaveLength(1);

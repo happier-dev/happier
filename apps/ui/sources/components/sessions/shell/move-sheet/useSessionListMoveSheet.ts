@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { EntityDropOutcomeV1 } from '@happier-dev/protocol/plugins/ui';
 import type { EntityDragDropRuntime } from '@/components/ui/treeDragDrop';
 import { Modal } from '@/modal';
+import { isComposerEntityDropDestination } from '@/components/ui/treeDragDrop/useEntityDragChooser';
 import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
 import type { SessionListFolderMoveChoices } from './SessionListMoveSheet';
@@ -30,6 +31,12 @@ export function useSessionListMoveSheet(): UseSessionListMoveSheetResult {
                 return null;
             }
             const sourceId = source.sourceId;
+            if (params.composerOnly) {
+                const open = params.runtime.getDestinations(sourceId)
+                    .filter(entry => entry.admission.status === 'allowed' && isComposerEntityDropDestination(entry));
+                // One composer leaves nothing to choose.
+                if (open.length === 1) return await params.runtime.perform(sourceId, open[0]!.targetId, open[0]!.destination);
+            }
             const { SessionListMoveSheet } = await import('./SessionListMoveSheet');
             return await new Promise<EntityDropOutcomeV1 | null>(resolve => {
                 let settled = false;

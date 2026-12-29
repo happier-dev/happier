@@ -230,7 +230,7 @@ export function resolveSurfaceChooserSections(destinations: readonly EntityDropD
     // Admission belongs to each destination. An unanswered area cannot hide
     // already admitted places; option ids still index the original destination list.
     const options = destinations.flatMap((destination, index) => isPending(destination) ? [] : [{
-        id: String(index), label: destination.label ?? t('entityDragDrop.organize.title'), group: destination.group,
+        id: String(index), label: destination.label ?? t('entityDragDrop.organize.title'), group: destination.group, detail: destination.place,
         refusedReason: destination.admission.status === 'refused' ? destination.admission.reason.message : null,
     }]);
     const sections = options.length || !admissionPending ? resolveHappierDropChooserSections({ options,

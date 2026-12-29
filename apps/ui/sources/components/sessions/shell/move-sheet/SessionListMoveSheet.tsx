@@ -101,21 +101,24 @@ export function SessionListMoveSheet(props: SessionListMoveSheetProps): React.Re
         }
         const sections = resolveHappierDropChooserSections({
             options: destinations.map((destination, index) => ({
-                id: String(index), label: destination.label ?? (destination.admission.status === 'allowed'
+                id: String(index), label: (props.composerOnly ? destination.place : undefined) ?? destination.label ?? (destination.admission.status === 'allowed'
                     ? destination.admission.effect.preview.verb : destination.admission.preview?.verb ?? t('sessionsList.moveSheetDestinations')),
                 group: destination.group,
+                detail: props.composerOnly ? undefined : destination.place,
                 refusedReason: destination.admission.status === 'refused' ? destination.admission.reason.message : null,
             })),
             unavailableTitle: t('entityDragDrop.chooser.unavailable'),
         });
         return {
             id: 'root', title: props.composerOnly ? t('entityDragDrop.composer.mentionInComposer') : t('sessionsList.moveSheetTitle', { item: props.sourceLabel }),
-            inputPlaceholder: props.searchPlaceholder ?? t('sessionsList.moveSheetSearchPlaceholder'), emptyStateLabel: t('sessionsList.moveSheetEmpty'),
+            inputPlaceholder: props.searchPlaceholder ?? t(props.composerOnly ? 'tools.names.search' : 'sessionsList.moveSheetSearchPlaceholder'), emptyStateLabel: t('sessionsList.moveSheetEmpty'),
             sections: sections.map((section, index) => ({ kind: 'static', id: String(index), title: section.title,
                 options: section.options.map(option => {
-                    const destination = destinations[Number(option.id)]?.destination;
+                    const entry = destinations[Number(option.id)];
+                    const destination = entry?.destination;
                     return buildSessionFolderSelectionListOption({
                         id: option.id, label: option.label, subtitle: option.detail, disabled: busy || option.disabled,
+                        ...(entry?.icon ? { icon: entry.icon } : {}),
                     }, destination && typeof destination === 'object' && 'depth' in destination
                         && typeof destination.depth === 'number' ? destination.depth : undefined);
                 }) })),

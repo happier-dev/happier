@@ -5267,6 +5267,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                     editable={dictationEditable && !controlsOnly} kinds={props.autocompleteKinds}
                     inputRef={inputRef} externalFilesActive={fileDragActive}
                     referenceHost={props.composerReferenceHost} fileScope={props.composerFileScope}
+                    fieldLabel={props.inputAccessibilityLabel ?? props.placeholder}
                     /> : null}
                 </WebDropTargetView>
             </View>
