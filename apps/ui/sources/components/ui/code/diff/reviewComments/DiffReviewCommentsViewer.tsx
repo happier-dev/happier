@@ -27,7 +27,7 @@ const DISABLED_INTRA_LINE_WORD_DIFF = {
 } as const;
 
 export type DiffReviewCommentsViewerProps = Pick<UnifiedDiffViewerProps, 'findActive' | 'findRangesByLineId' | 'registerFindRefold' | 'precomputedLines' | 'contextBaseText' | 'hunks' | 'reviewUnits'
-    | 'renderLeadingLane' | 'highlightLineIds'> & Readonly<{
+    | 'renderLeadingLane' | 'highlightLineIds' | 'scrollToLineRequestId'> & Readonly<{
     filePath: string;
     previousFilePath?: string;
     unifiedDiff: string;
@@ -63,6 +63,7 @@ function areDiffReviewCommentsViewerPropsEqual(
     next: DiffReviewCommentsViewerProps,
 ): boolean {
     return previous.scrollToLineId === next.scrollToLineId
+        && previous.scrollToLineRequestId === next.scrollToLineRequestId
         && previous.findActive === next.findActive
         && previous.findRangesByLineId === next.findRangesByLineId
         && previous.precomputedLines === next.precomputedLines
@@ -167,6 +168,7 @@ function DiffReviewCommentsViewerInner(props: DiffReviewCommentsViewerProps) {
                 registerFindRefold={props.registerFindRefold}
                 findRangesByLineId={props.findRangesByLineId}
                 scrollToLineId={props.scrollToLineId}
+                scrollToLineRequestId={props.scrollToLineRequestId}
                 highlightLineId={props.highlightLineId}
                 highlightLineIds={props.highlightLineIds}
                 renderLeadingLane={props.renderLeadingLane}

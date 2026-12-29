@@ -464,6 +464,7 @@ export const ChangedFilesReviewDiffBlock = React.memo((props: ChangedFilesReview
                     hunks={reviewHunks}
                     reviewUnits={reviewUnits}
                     scrollToLineId={lane?.scrollToLineId ?? props.scrollToLineId}
+                    scrollToLineRequestId={lane?.scrollToLineId ? lane.scrollToLineRequestId : undefined}
                     highlightLineId={reviewHighlightLineId}
                     onScrollToLine={props.onScrollToLine}
                     externalScrollView={props.externalScrollView}
