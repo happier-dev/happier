@@ -123,11 +123,15 @@ function LocalHistoryKeepSheet(props: SheetProps & CustomModalInjectedProps) {
         }
     }
 
-    async function decide(item: KeepStackItem, choice: 'keep' | 'letGo') {
-        const row = rows.get(item.id);
-        if (!row || (choice === 'letGo' && !row.kept)) return { ok: true as const };
+    async function decide(items: readonly KeepStackItem[], choice: 'keep' | 'letGo') {
+        const selected = items.flatMap(item => {
+            const row = rows.get(item.id);
+            return row && (choice === 'keep' || row.kept)
+                ? [{ source: row.source, remoteSessionId: row.remoteSessionId }] : [];
+        });
+        if (selected.length === 0) return { ok: true as const };
         const result = await writeChange(
-            () => props.target[choice]([{ source: row.source, remoteSessionId: row.remoteSessionId }]),
+            () => props.target[choice](selected),
             value => value.changed > 0,
         );
         if (!result.ok) return { ok: false as const, message: localHistoryFailureMessage(result) };
@@ -169,7 +173,7 @@ function LocalHistoryKeepSheet(props: SheetProps & CustomModalInjectedProps) {
             title={done ? undefined : t('machineStorage.localHistory.keepTitle', { count: items.length })}
             progress={done ? undefined : { decided, total: items.length }}>
             {done ? <KeepOrLetGoAllSet summary={t('machineStorage.localHistory.keepFinished')} onDone={props.onClose} />
-                : <KeepStack items={items} onKeep={item => decide(item, 'keep')} onLetGo={item => decide(item, 'letGo')}
+                : <KeepStack items={items} onKeep={item => decide([item], 'keep')} onLetGo={items => decide(items, 'letGo')}
                     renderPreview={item => <LocalHistoryKeepTail id={item.id} read={readTail} />}
                     renderDeckFooter={renderRetentionChoice}
                     onComplete={() => { finish(); setDone(true); }} onProgress={setDecided} keepHint={t('machineStorage.localHistory.keepHint')}

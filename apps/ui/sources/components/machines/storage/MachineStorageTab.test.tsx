@@ -1053,6 +1053,52 @@ describe('MachineStorageTab', () => {
         expect([during, dueReads() - before]).toEqual([0, 1]);
     });
 
+    it('lets three kept sessions go together and restores all three on refusal', async () => {
+        const source = { agentId: 'claude', sourceKey: 'claudeConfig::' };
+        const dueAt = Date.now() - 10_000;
+        const rows: LocalHistorySessionRowV1[] = Array.from({ length: 3 }, (_, i) => ({
+            source, remoteSessionId: `review-bulk-${i}`, title: `Kept Session ${i}`, project: null,
+            updatedAtMs: SUMMARY.sizedAt, sizeBytes: GB, subagentTranscripts: 0, linkedSessionId: null,
+            leavesAtMs: Date.now() + 60_000, kept: true, ref: null, item: null,
+        }));
+        const refusal = createDeferred<{ changed: number }>();
+        let released = false;
+        const { screen } = await mount({ id: 'storage', page: 'agentSessions' }, {
+            metadata: { ...machine().metadata!, keptDueAtMs: dueAt },
+        }, rpc => {
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, agentSessionsAvailable: true };
+            if (rpc.method === LOCAL_HISTORY_ACTION.status) return { sources: [], keptDueAtMs: released ? null : dueAt };
+            if (rpc.method === LOCAL_HISTORY_ACTION.list) return { rows, nextCursor: null, totalCount: rows.length };
+            if (rpc.method === LOCAL_HISTORY_ACTION.due) return { rows: released ? [] : rows };
+            if (rpc.method === LOCAL_HISTORY_ACTION.letGo) return released ? { changed: rows.length } : refusal.promise;
+        });
+        const submitted = () => transport.rpc.mock.calls.filter(([rpc]) => rpc.method === LOCAL_HISTORY_ACTION.letGo)
+            .map(([rpc]) => rpc.payload?.items);
+        await vi.waitFor(() => expect(screen.findByTestId('local-history-due-review')).not.toBeNull());
+        await screen.pressByTestIdAsync('local-history-due-review');
+        const shown = modal.current!.spies.show.mock.calls.at(-1)?.[0] as {
+            component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown>;
+        };
+        const Sheet = shown.component;
+        const sheet = await renderScreen(<Sheet {...shown.props} onClose={() => {}} />);
+        await sheet.pressByTestIdAsync('keep-stack-view:list');
+        await sheet.pressByTestIdAsync('keep-stack-finish');
+        const items = rows.map(({ source, remoteSessionId }) => ({ source, remoteSessionId }));
+        await vi.waitFor(() => expect(submitted()).toEqual([items]));
+        expect(sheet.findByTestId('keep-or-let-go-all-set')).toBeNull();
+
+        await act(async () => refusal.reject(new Error('Machine refused retention update')));
+        await vi.waitFor(() => {
+            for (const row of rows) expect(sheet.getTextContent()).toContain(row.title);
+        });
+        expect(sheet.findByTestId('keep-or-let-go-all-set')).toBeNull();
+
+        released = true;
+        await sheet.pressByTestIdAsync('keep-stack-finish');
+        await vi.waitFor(() => expect(sheet.findByTestId('keep-or-let-go-all-set')).not.toBeNull());
+        expect(submitted()).toEqual([items, items]);
+    });
+
     it('sets Never from the Keep review for that card’s native source', async () => {
         const source = { agentId: 'claude', sourceKey: 'claudeConfig::' };
         const unrelated = { agentId: 'claude', sourceKey: 'claudeConfig::work' };

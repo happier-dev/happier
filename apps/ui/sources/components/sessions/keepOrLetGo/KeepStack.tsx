@@ -76,7 +76,7 @@ export type KeepStackProps = Readonly<{
     items: readonly KeepStackItem[];
     onKeep: (item: KeepStackItem) => Promise<KeepStackKeepResult>;
     /** The cloud batch records this choice locally. Other sources can settle it asynchronously. */
-    onLetGo?: (item: KeepStackItem) => Promise<KeepStackKeepResult> | void;
+    onLetGo?: (items: readonly KeepStackItem[]) => Promise<KeepStackKeepResult> | void;
     /** Every card handled and every write settled. */
     onComplete: (outcome: KeepStackOutcome) => void;
     onDismiss?: () => void;
@@ -579,16 +579,26 @@ export function KeepStack(props: KeepStackProps) {
         return cache.get(item.id) ?? null;
     }, [renderPreview]);
 
-    const decideItem = React.useCallback((item: KeepStackItem, decision: Decision, departFromX: number | null) => {
+    const decideItems = React.useCallback((items: readonly KeepStackItem[], decision: Decision, departFromX: number | null) => {
+        const [item] = items;
+        if (!item) return;
         if (departFromX !== null) {
             departingSeqRef.current += 1;
             setDeparting({ item, decision, fromX: departFromX, seq: departingSeqRef.current });
         }
-        setDecisions((current) => new Map(current).set(item.id, decision));
-        setRefusal((current) => (current?.itemId === item.id ? null : current));
-        const pending = decision === 'kept' ? onKeep(item) : onLetGo?.(item);
+        setDecisions((current) => {
+            const next = new Map(current);
+            for (const decided of items) next.set(decided.id, decision);
+            return next;
+        });
+        setRefusal((current) => (items.some(decided => decided.id === current?.itemId) ? null : current));
+        const pending = decision === 'kept' ? onKeep(item) : onLetGo?.(items);
         if (!pending) return;
-        setPendingDecisions((current) => new Set(current).add(item.id));
+        setPendingDecisions((current) => {
+            const next = new Set(current);
+            for (const decided of items) next.add(decided.id);
+            return next;
+        });
         void pending.then(
             (result) => result,
             (error: unknown): KeepStackKeepResult => ({
@@ -598,14 +608,14 @@ export function KeepStack(props: KeepStackProps) {
         ).then((result) => {
             setPendingDecisions((current) => {
                 const next = new Set(current);
-                next.delete(item.id);
+                for (const decided of items) next.delete(decided.id);
                 return next;
             });
             if (result.ok) return;
-            // A refused decision brings the item back undecided: the first card, or an open row.
+            // A refused decision returns all affected items to the review.
             setDecisions((current) => {
                 const next = new Map(current);
-                next.delete(item.id);
+                for (const decided of items) next.delete(decided.id);
                 return next;
             });
             setRefusal({ ...result, itemId: item.id });
@@ -613,14 +623,12 @@ export function KeepStack(props: KeepStackProps) {
     }, [onKeep, onLetGo]);
 
     const decide = React.useCallback((decision: Decision, fromX = 0) => {
-        if (top) decideItem(top, decision, fromX);
-    }, [decideItem, top]);
+        if (top) decideItems([top], decision, fromX);
+    }, [decideItems, top]);
     const keep = React.useCallback(() => decide('kept'), [decide]);
     const letGo = React.useCallback(() => decide('letGo'), [decide]);
-    const keepRow = React.useCallback((item: KeepStackItem) => decideItem(item, 'kept', null), [decideItem]);
-    const letRestGo = React.useCallback(() => {
-        for (const item of remaining) decideItem(item, 'letGo', null);
-    }, [decideItem, remaining]);
+    const keepRow = React.useCallback((item: KeepStackItem) => decideItems([item], 'kept', null), [decideItems]);
+    const letRestGo = React.useCallback(() => decideItems(remaining, 'letGo', null), [decideItems, remaining]);
 
     const open = React.useCallback((item: KeepStackItem) => onOpen?.(item), [onOpen]);
     const canOpen = Boolean(onOpen);
