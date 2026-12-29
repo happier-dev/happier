@@ -72,10 +72,14 @@ describe('picture credit and remove interactions', () => {
         const selected = vi.fn();
         const before = await pictureStore.list('user', account.scope);
         vi.mocked(nativePickImages).mockClear();
+        vi.mocked(Modal.alert).mockClear();
         try {
             const screen = await renderScreen(<PicturePicker pictures={[]} selected={null} onSelect={selected} />);
             await screen.pressByTestIdAsync('atmosphere-picture:add-your-picture');
             await act(async () => {});
+            expect(Modal.alert).toHaveBeenCalledWith(expect.any(String), t('actionConfirmations.turnedOffMessage'),
+                expect.arrayContaining([expect.objectContaining({ text: t('actionConfirmations.openActionSettings'), onPress: expect.any(Function) })]));
+            vi.mocked(Modal.alert).mockClear();
             expect(nativePickImages).not.toHaveBeenCalled();
             expect(await pictureStore.list('user', account.scope)).toEqual(before);
             expect(selected).not.toHaveBeenCalled();
@@ -92,7 +96,19 @@ describe('picture credit and remove interactions', () => {
             confirmation.settle(false);
             await act(async () => {});
             expect(account.artifacts.list()).toHaveLength(0);
+            expect(Modal.alert).not.toHaveBeenCalled();
             expect(nativePickImages).not.toHaveBeenCalled();
+            expect(await pictureStore.list('user', account.scope)).toEqual(before);
+            expect(selected).not.toHaveBeenCalled();
+            expect(account.settingsWrites).toEqual([]);
+
+            await act(async () => { account.replaceSettings(settingsParse({ actionsSettingsV1: {
+                v: 1, approvalWaivedSurfaces: { 'settings.invoke': ['ui'] },
+            } })); });
+            await screen.pressByTestIdAsync('atmosphere-picture:add-your-picture');
+            await vi.waitFor(() => expect(nativePickImages).toHaveBeenCalledOnce());
+            await act(async () => {});
+            expect(Modal.alert).not.toHaveBeenCalled();
             expect(await pictureStore.list('user', account.scope)).toEqual(before);
             expect(selected).not.toHaveBeenCalled();
             expect(account.settingsWrites).toEqual([]);
@@ -191,12 +207,15 @@ describe('picture credit and remove interactions', () => {
         const localId = 'picker-remove-contract';
         await pictureStore.put({ localId, kind: 'user', accountScope: account.scope, data: new Blob(['pixels'], { type: 'image/webp' }) });
         const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
+        vi.mocked(Modal.alert).mockClear();
         try {
             const screen = await renderScreen(<PicturePicker pictures={[]} selected={{ kind: 'user', localId }} onSelect={() => {}} />);
             await vi.waitFor(async () => { await act(async () => {}); expect(screen.findByTestId('atmosphere-picture-remove')).not.toBeNull(); });
             const button = screen.findByTestId('atmosphere-picture-remove')!;
             expect(button.props.accessibilityLabel).toBe(t('settingsAppearance.glassControls.atmospherePictureRemove'));
             await act(async () => { await button.props.onPress(); });
+            expect(Modal.alert).toHaveBeenCalledWith(expect.any(String), t('actionConfirmations.turnedOffMessage'),
+                expect.arrayContaining([expect.objectContaining({ text: t('actionConfirmations.openActionSettings'), onPress: expect.any(Function) })]));
             expect(confirm).not.toHaveBeenCalled();
             expect(await pictureStore.get(localId)).toBeDefined();
             await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings,
