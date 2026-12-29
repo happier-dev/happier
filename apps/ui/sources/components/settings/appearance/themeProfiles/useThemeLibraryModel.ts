@@ -34,6 +34,7 @@ export type ThemeLibraryModelInput = Readonly<{
     native?: boolean;
     selectedDocuments?: Readonly<Record<ThemeProfileMode, ThemeProfileDocument | null>>;
     onUpdate?: () => void;
+    inventoryLoaded: boolean;
     failed?: boolean;
     retry: () => void;
     pluginNames?: ReadonlyMap<string, string>;
@@ -179,7 +180,8 @@ export function useThemeLibraryModel(input: ThemeLibraryModelInput, execute: The
             onUseBuiltIn: applyBuiltIn });
         return result;
     }, [activeOption, title, input.selectedDocuments, input.showing, input.native, input.onUpdate, applyBuiltIn, preparedLight, preparedDark]);
-    return { slots, mode, appearanceMode: input.appearanceMode, onChangeAppearanceMode: input.onChangeAppearanceMode, sections, selectedKey: activeOption(mode).id, tiles: stableTiles, hasOwnThemes: input.options.some(option => option.entry?.source.kind === 'yours'),
+    return { slots, mode, appearanceMode: input.appearanceMode, onChangeAppearanceMode: input.onChangeAppearanceMode, sections, selectedKey: activeOption(mode).id, tiles: stableTiles,
+        showOwnThemesEmpty: input.inventoryLoaded && !input.failed && !input.options.some(option => option.entry?.source.kind === 'yours'),
         facts,
         addMenu, onChooseMode: next => input.onChangeAppearanceMode?.(next), onChooseTheme: chooseTheme, onOpenStore: input.onOpenStore,
         ...(themeCssLaunch.recovering ? { notice: { text: t('themePalette.cssRecovery'),

@@ -93,6 +93,7 @@ export const ThemeProfilesSettingsScreen = React.memo(function ThemeProfilesSett
         appearanceMode: themePreference,
         onChangeAppearanceMode,
         native: Platform.OS !== 'web',
+        inventoryLoaded: inventory.loaded,
         failed: inventory.failed,
         retry: inventory.retry,
         onFailure: presentThemeSelectionFailure,

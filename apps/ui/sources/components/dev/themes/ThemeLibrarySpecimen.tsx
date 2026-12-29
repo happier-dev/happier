@@ -181,7 +181,7 @@ function LibraryScene(props: Readonly<{ scene: string }>) {
     mode,
     selectedKey: selected[mode],
     tiles,
-    hasOwnThemes: !empty,
+    showOwnThemesEmpty: empty,
     ...(props.scene === 'E3'
       ? { facts: [{ kind: 'partial' as const, name: 'Notebook', requiresAppVersion: '0.3.4', onUpdate: NOOP }] }
       : {}),

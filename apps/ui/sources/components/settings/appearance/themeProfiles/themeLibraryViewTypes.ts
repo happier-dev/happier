@@ -106,8 +106,8 @@ export type ThemeLibraryViewProps = Readonly<{
   selectedKey: string;
   /** The chosen mode's themes, ordered yours → installed (Store, plugins) → built-in. */
   tiles: readonly ThemeLibraryTile[];
-  /** False shows the in-place invitation to make one. */
-  hasOwnThemes: boolean;
+  /** Shows the in-place invitation to make one: only once the themes were read and none is yours. */
+  showOwnThemesEmpty: boolean;
   /** One line under both slots for a failed read or apply, with Retry. */
   notice?: ThemeLibraryNotice;
   /** E3/E4 facts about the themes in use, each said once under both slots. */

@@ -30,6 +30,7 @@ describe('theme library controller', () => {
         const entry = (await state.library.save({ document })).entry!;
         await state.library.select({ reference: entry.reference, mode: 'dark' });
         const input: ThemeLibraryModelInput = {
+            inventoryLoaded: true,
             options: buildThemePresetSourceOptions(await state.library.list()), selection: state.selection, showing: 'dark',
             labels: { sourceYours: 'Yours', sourceStore: 'Store', sourcePlugin: 'Plugin', editTheme: 'Edit', exportFile: 'Export' },
             retry() {}, onCreate() {}, onEdit() {}, onExport() {}, onImport() {},
@@ -62,7 +63,7 @@ describe('theme library controller', () => {
             return ThemeActionOutputSchemas[id].parse(result.result) as ThemeActionOutput<Id>;
         }
         const failure = vi.fn();
-        const props: ThemeLibraryModelInput = { labels: { sourceYours: 'Made by you', sourceStore: 'Store', sourcePlugin: 'Plugin', editTheme: 'Edit', exportFile: 'Export file' }, options: [
+        const props: ThemeLibraryModelInput = { inventoryLoaded: true, labels: { sourceYours: 'Made by you', sourceStore: 'Store', sourcePlugin: 'Plugin', editTheme: 'Edit', exportFile: 'Export file' }, options: [
             { id: 'light', kind: 'base', title: 'Light', subtitle: '', preferredMode: 'light', profile: null, reference: null },
             { id: 'dark', kind: 'base', title: 'Dark', subtitle: '', preferredMode: 'dark', profile: null, reference: null },
             { id: 'header', kind: 'custom', title: saved.name, subtitle: '', preferredMode: saved.mode,
@@ -121,6 +122,7 @@ describe('theme library Share controller', () => {
             return result as ThemeActionOutput<typeof actionId>;
         };
         const input: ThemeLibraryModelInput = {
+            inventoryLoaded: true,
             options: buildThemePresetSourceOptions(await harness.library.list()), selection: harness.selection,
             showing: saved.mode,
             labels: { sourceYours: 'Yours', sourceStore: 'Store', sourcePlugin: 'Plugin', editTheme: 'Edit', exportFile: 'Export' },
@@ -170,7 +172,7 @@ describe('theme library recovery facts', () => {
         // Earlier builds persisted headers that called unknown overrides supported.
         const options = buildThemePresetSourceOptions((await harness.library.list()).map(entry => entry.id === document.profile.id
             ? { ...entry, compatibility: { status: 'supported', unsupportedPaths: [] } } : entry));
-        const input: ThemeLibraryModelInput = { options, selection: harness.selection, showing: 'dark', native: true,
+        const input: ThemeLibraryModelInput = { inventoryLoaded: true, options, selection: harness.selection, showing: 'dark', native: true,
             selectedDocuments: { light: null, dark: document },
             labels: { sourceYours: 'Yours', sourceStore: 'Store', sourcePlugin: 'Plugin', editTheme: 'Edit', exportFile: 'Export' },
             retry() {}, onCreate() {}, onEdit() {}, onExport() {}, onImport() {}, onUpdate() {},

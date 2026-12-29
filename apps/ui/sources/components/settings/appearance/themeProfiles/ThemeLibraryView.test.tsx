@@ -52,7 +52,7 @@ it('windows a 200-theme library through the visual picker page window', async ()
             dark: { mode: 'dark', name: 'Dark', sourceLabel: 'Built-in', preview, showing: false } }}
         tiles={Array.from({ length: 200 }, (_, index) => ({ key: `theme-${index}`, name: `Theme ${index}`,
             sourceLabel: 'Made by you', preview, menu: [] }))}
-        hasOwnThemes addMenu={[]} onChooseMode={() => {}} onChooseTheme={() => {}} />);
+        showOwnThemesEmpty={false} addMenu={[]} onChooseMode={() => {}} onChooseTheme={() => {}} />);
     await act(async () => {
         for (const node of screen.tree.root.findAll(node => typeof node.type === 'string'
             && (node.props.testID === 'settings-theme-profiles-screen' || node.props.testID === 'settings-theme-light-library' || node.props.testID === 'settings-theme-light-library:stage')
@@ -67,6 +67,35 @@ it('windows a 200-theme library through the visual picker page window', async ()
     expect(tiles.length).toBeLessThan(200);
 });
 
+it('shows Retry instead of the empty invitation when the theme inventory fails', async () => {
+    const { useThemeLibraryModel } = await import('./useThemeLibraryModel');
+    const { buildThemePresetSourceOptions } = await import('./themeProfilePresetOptions');
+    const options = buildThemePresetSourceOptions([]);
+    const retry = vi.fn();
+    const execute: import('./useThemeActionExecution').ThemeUiActionExecute = async () => {
+        throw new Error('No action expected while reading theme headers');
+    };
+    function Library({ failed }: Readonly<{ failed: boolean }>) {
+        const props = useThemeLibraryModel({
+            options, selection: { light: null, dark: null }, showing: 'light', inventoryLoaded: true, failed, retry,
+            labels: { sourceYours: 'Yours', sourceStore: 'Store', sourcePlugin: 'Plugin', editTheme: 'Edit', exportFile: 'Export' },
+            onCreate() {}, onEdit() {}, onExport() {}, onImport() {},
+        }, execute);
+        return <ThemeLibraryView {...props} />;
+    }
+    const screen = await renderSettingsView(<Library failed />);
+    const notice = screen.findByTestId('settings-theme-notice');
+    expect(notice).not.toBeNull();
+    expect(screen.findByTestId('settings-theme-profile-custom-empty')).toBeNull();
+    const repair = notice!.findAll(node => typeof node.props.onPress === 'function')[0];
+    await act(async () => { repair!.props.onPress(); });
+    expect(retry).toHaveBeenCalledOnce();
+
+    await screen.update(<Library failed={false} />);
+    expect(screen.findByTestId('settings-theme-profile-custom-empty')).not.toBeNull();
+    expect(screen.findByTestId('settings-theme-notice')).toBeNull();
+});
+
 it('shows omitted theme parts and phone CSS coverage beside the update repair', async () => {
     const miniature = projectThemeLibraryEntry(document(firstId, 'Preview')).miniature;
     const preview = { kind: 'miniature' as const, miniature };
@@ -74,7 +103,7 @@ it('shows omitted theme parts and phone CSS coverage beside the update repair', 
     const screen = await renderSettingsView(<ThemeLibraryView mode="light" selectedKey="light"
         slots={{ light: { mode: 'light', name: 'Light', sourceLabel: 'Built-in', preview, showing: true },
             dark: { mode: 'dark', name: 'Dark', sourceLabel: 'Built-in', preview, showing: false } }}
-        tiles={[]} hasOwnThemes addMenu={[]} onChooseMode={() => {}} onChooseTheme={() => {}}
+        tiles={[]} showOwnThemesEmpty={false} addMenu={[]} onChooseMode={() => {}} onChooseTheme={() => {}}
         facts={[{ kind: 'partial', name: 'Future', unsupportedPaths: ['style.futurePresentation'], webOnlyRules: 2, onUpdate: update }]} />);
     const notice = screen.findByTestId('settings-theme-notice');
     expect(notice).not.toBeNull();
