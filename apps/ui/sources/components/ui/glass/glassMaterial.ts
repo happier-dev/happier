@@ -2,11 +2,17 @@ import Color from 'color';
 import { parseThemeColor } from '@/theme/parseThemeColor';
 import { deriveThemePaintResult, fixedThemePaint, type ThemePaint } from '@/theme/profiles/themePaint';
 export { readThemeDocumentColor as readGlassDocumentColor } from '@/theme/parseThemeColor';
-import { DEFAULT_GLASS_TINT_INTENSITY, readGlassMaterials, readGlassPreset, readGlassTintedMaterials, readGlassTintIntensity, resolveGlassTintValues } from '@happier-dev/protocol/actions/settings/glassPreferenceMutations';
-import type { GlassMaterialSettings, GlassSurfaceGroup, GlassSurfaceMaterial } from '@happier-dev/protocol/actions/settings/glassPreferenceMutations';
+import { DEFAULT_GLASS_TINT_INTENSITY, GLASS_SURFACE_GROUPS, readGlassMaterials, readGlassPreset, readGlassTintedMaterials, readGlassTintIntensity, resolveGlassTintValues } from '@happier-dev/protocol/actions/settings/glassPreferenceMutations';
+import type { GlassMaterialSettings, GlassSurfaceGroup, GlassSurfaceMaterial, GlassSurfaceMaterials } from '@happier-dev/protocol/actions/settings/glassPreferenceMutations';
 import type { Theme } from '@/theme';
 export { GLASS_PRESETS, GLASS_SURFACE_GROUPS, GLASS_BLUR_STEPS, GLASS_BLUR_INTENSITY, GLASS_BLUR_RADIUS_PX, glassPresetMaterials, readGlassMaterials, readGlassPreset, readGlassTintedMaterials, readGlassTintIntensity, resolveGlassPresetSettingsDelta, resolveGlassSurfaceSettingsDelta, resolveGlassIntensitySettingsDelta, resolveGlassTintSettingsDelta } from '@happier-dev/protocol/actions/settings/glassPreferenceMutations';
 export type { GlassBlurStep, GlassSurfaceGroup, GlassSurfaceMaterial, GlassSurfaceMaterials, GlassPreset, GlassMaterialChoice, GlassMaterialSettings } from '@happier-dev/protocol/actions/settings/glassPreferenceMutations';
+
+/** Only the shell planes can request the native window backing. */
+export function desktopGlassMaterialEnabled(materials: GlassSurfaceMaterials): boolean {
+    return GLASS_SURFACE_GROUPS.some(group => group !== 'floating' && group !== 'card'
+        && (materials[group].blur !== 'off' || materials[group].opacity < 1));
+}
 
 /** Quiet ink strength shared by the material's contrast policy and its painted ink scope. */
 export const GLASS_BACKED_FAINT_INK_SHARE = 0.7;

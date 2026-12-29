@@ -1,5 +1,6 @@
 import type { GlassMaterialSettings } from '@happier-dev/protocol/actions/settings/glassPreferenceMutations';
-import { invokeDesktopHost, isDesktopHost, listenDesktopHostEvent } from '@/utils/platform/desktopHost';
+import { resolveDesktopWindowContext } from '@/desktop/window/isDesktopAuxiliaryWindowContext';
+import { desktopHostKind, desktopHostPlatform, invokeDesktopHost, isDesktopHost, listenDesktopHostEvent } from '@/utils/platform/desktopHost';
 
 export interface DesktopGlassState {
     supported: boolean;
@@ -117,6 +118,12 @@ export async function setDesktopGlassPanelShape(
     } catch {
         // Older hosts have no panel material; the card stays opaque.
     }
+}
+
+export function canOpenDesktopReduceTransparencySettings(): boolean {
+    if (desktopHostKind() !== 'tauri' || resolveDesktopWindowContext().role !== 'primary') return false;
+    const platform = desktopHostPlatform();
+    return platform === 'macos' || platform === 'windows';
 }
 
 export async function openDesktopReduceTransparencySettings(): Promise<boolean> {

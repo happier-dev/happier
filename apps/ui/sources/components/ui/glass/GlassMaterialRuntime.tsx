@@ -10,7 +10,7 @@ import { useWebRootCanvasPresentation } from '@/theme/useWebRootCanvasPresentati
 import { useLocalSetting } from '@/sync/store/hooks';
 import type { ThemePreference } from '@/components/ui/layout/statusBarStyle';
 
-import { GLASS_SURFACE_GROUPS, readGlassMaterials, type GlassAtmosphereTone, type GlassMaterialEnvironment, type GlassMaterialSettings } from './glassMaterial';
+import { desktopGlassMaterialEnabled, readGlassMaterials, type GlassAtmosphereTone, type GlassMaterialEnvironment, type GlassMaterialSettings } from './glassMaterial';
 import { GlassMaterialSettingsProvider, useGlassMaterialSettings } from './useGlassMaterialSettings';
 import { applyGlassDocumentPresentation, shouldRevealNativeGlassCanvas } from './glassDocumentPresentation';
 import { GlassRuntimeEnvironmentProvider, GlassAtmosphereBehindSetterProvider, GlassAtmosphereToneSetterProvider } from './glassRuntimeEnvironment';
@@ -24,9 +24,7 @@ export { useGlassRuntimeEnvironment } from './glassRuntimeEnvironment';
  */
 export function resolveDesktopGlassMaterialRequest(settings: GlassMaterialSettings, themePreference: ThemePreference) {
     const materials = readGlassMaterials(settings);
-    const enabled = GLASS_SURFACE_GROUPS.some(group => group !== 'floating' && group !== 'card'
-        && (materials[group].blur !== 'off' || materials[group].opacity < 1));
-    return { enabled, blur: materials.chrome.blur, theme: themePreference === 'adaptive' ? null : themePreference };
+    return { enabled: desktopGlassMaterialEnabled(materials), blur: materials.chrome.blur, theme: themePreference === 'adaptive' ? null : themePreference };
 }
 
 function reconcileNativeGlassState(
