@@ -15,7 +15,7 @@ const answered = new Map<string, string | null>();
 const savedAddresses = new Map<string, ReadonlyMap<string, readonly SavedEntry[]>>();
 type Comparison = Readonly<{ result: Promise<ReadinessProbeResult>; startedAt: number; controller: AbortController }>;
 const comparing = new Map<string, Comparison>();
-const HOME_STAYED_SILENT: ReadinessProbeResult = { status: 'server_unreachable', errorMessage: 'Home identity probe failed: timeout' };
+const HOME_STAYED_SILENT = { status: 'server_unreachable', errorMessage: 'Home identity probe failed: timeout' } as const satisfies ReadinessProbeResult;
 type RetryLater = Extract<ReadinessProbeResult, { status: 'retry_later' }>;
 /** Until when a Home asked not to be asked again. A lost connection does not end this wait. */
 const announcedWaits = new Map<string, Readonly<{ readiness: RetryLater; until: number }>>();
