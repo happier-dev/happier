@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 
 import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
 
-import { decryptTranscriptTextItems } from './decryptTranscriptTextItems';
+import { decryptTranscriptReplayCore } from './decryptTranscriptReplayCore';
+
+const readReplayDialog = (params: Parameters<typeof decryptTranscriptReplayCore>[0]) => decryptTranscriptReplayCore(params).dialog;
 
 function encryptedRow(params: { seq: number; createdAt: number; value: unknown }): any {
   const key = new Uint8Array(32).fill(9);
@@ -17,9 +19,9 @@ function encryptedRow(params: { seq: number; createdAt: number; value: unknown }
   };
 }
 
-describe('decryptTranscriptTextItems', () => {
+describe('decryptTranscriptReplayCore dialog', () => {
   it('extracts assistant text from Claude output envelopes', () => {
-    const out = decryptTranscriptTextItems({
+    const out = readReplayDialog({
       crypto: { mode: 'plain' as const, ctx: null },
       rows: [
         {
@@ -50,7 +52,7 @@ describe('decryptTranscriptTextItems', () => {
   });
 
   it('extracts tool-use summaries from Claude output envelopes when no text is present', () => {
-    const out = decryptTranscriptTextItems({
+    const out = readReplayDialog({
       crypto: { mode: 'plain' as const, ctx: null },
       rows: [
         {
@@ -91,7 +93,7 @@ describe('decryptTranscriptTextItems', () => {
   });
 
   it('extracts tool-result summaries from Claude output envelopes', () => {
-    const out = decryptTranscriptTextItems({
+    const out = readReplayDialog({
       crypto: { mode: 'plain' as const, ctx: null },
       rows: [
         {
@@ -131,7 +133,7 @@ describe('decryptTranscriptTextItems', () => {
   });
 
   it('extracts tool-call summaries from ACP envelopes (not only message text)', () => {
-    const out = decryptTranscriptTextItems({
+    const out = readReplayDialog({
       crypto: { mode: 'plain' as const, ctx: null },
       rows: [
         {
@@ -165,7 +167,7 @@ describe('decryptTranscriptTextItems', () => {
   });
 
   it('extracts tool-result summaries from ACP envelopes', () => {
-    const out = decryptTranscriptTextItems({
+    const out = readReplayDialog({
       crypto: { mode: 'plain' as const, ctx: null },
       rows: [
         {
@@ -197,7 +199,7 @@ describe('decryptTranscriptTextItems', () => {
   });
 
   it('skips ACP thinking envelopes (replay seeds should not include internal reasoning)', () => {
-    const out = decryptTranscriptTextItems({
+    const out = readReplayDialog({
       crypto: { mode: 'plain' as const, ctx: null },
       rows: [
         {
@@ -221,7 +223,7 @@ describe('decryptTranscriptTextItems', () => {
   });
 
   it('skips ACP reasoning envelopes (replay seeds should not include chain-of-thought)', () => {
-    const out = decryptTranscriptTextItems({
+    const out = readReplayDialog({
       crypto: { mode: 'plain' as const, ctx: null },
       rows: [
         {
@@ -245,7 +247,7 @@ describe('decryptTranscriptTextItems', () => {
   });
 
   it('extracts assistant text and tool summaries from Codex envelopes', () => {
-    const out = decryptTranscriptTextItems({
+    const out = readReplayDialog({
       crypto: { mode: 'plain' as const, ctx: null },
       rows: [
         {
@@ -314,7 +316,7 @@ describe('decryptTranscriptTextItems', () => {
   });
 
   it('accepts plaintext transcript rows without encryption materials (no decrypt)', () => {
-    const out = decryptTranscriptTextItems({
+    const out = readReplayDialog({
       crypto: { mode: 'plain' as const, ctx: null },
       rows: [
         {
@@ -329,7 +331,7 @@ describe('decryptTranscriptTextItems', () => {
   });
 
   it('skips memory artifact transcript rows (session_synopsis.v1 + session_summary_shard.v1)', () => {
-    const out = decryptTranscriptTextItems({
+    const out = readReplayDialog({
       crypto: { mode: 'plain' as const, ctx: null },
       rows: [
         {
@@ -374,7 +376,7 @@ describe('decryptTranscriptTextItems', () => {
       value: { role: 'user', content: { type: 'text', text: 'aaa' } },
     });
 
-    const out = decryptTranscriptTextItems({
+    const out = readReplayDialog({
       rows: [a.row, b.row],
       crypto: { mode: 'e2ee' as const, ctx: { encryptionKey: a.key, encryptionVariant: 'dataKey' } },
     });
@@ -390,7 +392,7 @@ describe('decryptTranscriptTextItems', () => {
       value: { role: 'user', content: { type: 'text', text: longText } },
     });
 
-    const out = decryptTranscriptTextItems({
+    const out = readReplayDialog({
       rows: [a.row],
       crypto: { mode: 'e2ee' as const, ctx: { encryptionKey: a.key, encryptionVariant: 'dataKey' } },
       maxTextChars: 40,
@@ -405,7 +407,7 @@ describe('decryptTranscriptTextItems', () => {
     const key = new Uint8Array(32).fill(9);
 
     expect(() => {
-      decryptTranscriptTextItems({
+      readReplayDialog({
         rows: [
           {
             seq: 1,
