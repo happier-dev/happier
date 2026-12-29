@@ -1294,13 +1294,14 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
                 brokerPoolId: row.brokerPoolId,
                 source,
                 allowedModelIds: requestPolicy.data?.allowedModelIds ?? null,
+                reasoningEffort: requestPolicy.data?.reasoningEffort,
             };
             const placement = includesPluginApplication && entitlement.mayBroker && !hostedSourceMemberKeys.has(row.id)
                 ? readTeamCredentialBrokerPlacement(row) : null;
             if (placement?.ok && placement.placement !== null) {
                 projectionRequests.push({ ...base, deliveryMode: "brokered",
                     ...(requestPolicy.data?.allowedProtocolKinds != null ? { allowedProtocolKinds: requestPolicy.data.allowedProtocolKinds } : {}),
-                    reasoningEffort: requestPolicy.data?.reasoningEffort, directMaterialReferences: [] });
+                    directMaterialReferences: [] });
             }
             if (entitlement.mayReceiveDirect) {
                 const [material] = directMaterialReferences;

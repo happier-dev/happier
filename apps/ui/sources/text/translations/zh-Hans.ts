@@ -8672,6 +8672,7 @@ export const zhHans: TranslationStructure = {
     sessionOnOthersMachineUnavailable: "不可用：这台电脑没有你的登录信息",
     stoppedSessionOnOthersMachine: "此会话运行时没有使用你的登录信息。如果它已停止，发送一条消息即可继续。",
     apiTokenPresentUserRefusal: "此 API 令牌无法完成此请求，请使用已登录的 Happier 应用。",
+    thinkingLevelNotOffered: "此模型不提供该推理强度。请选择其他强度。",
     secretSaveClientRequired: '请在已登录且持有此账户加密密钥的设备上打开此操作，然后重试保存机密信息。',
     workspaceSyncClientRequired: '请从 Happier 应用或你自己的电脑启动此同步。',
     secretUseClientRequired: '请在已登录且持有此账户加密密钥的设备上打开此操作，然后重试使用机密信息。',

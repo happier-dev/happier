@@ -413,6 +413,7 @@ import { LocalSessionRpcUnavailableError } from '@/session/transport/rpc/localSe
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
 import { SESSION_AGENT_TERMINAL_OPS } from '@/daemon/sessionAgentTerminalRoute';
 import type { MachineRpcHandlerDeps } from '@/api/machine/rpcHandlers';
+import { createSessionTeamConfigOptionModelReader } from '@/session/services/sessionTeamCredentialProviderCatalog';
 import { createSessionConfigOptionEnvironmentOwner } from '@/api/machine/rpcHandlers.sessionConfigOptions';
 import { withTrackedSessionRpcContext } from '../sessionEncryption/withTrackedSessionRpc';
 
@@ -1865,6 +1866,7 @@ export async function startDaemonSessionControlRuntime(
     serverId: params.requesterSessionCustodyServerId ?? params.serverId,
     credentials: params.credentials,
     withSessionAccountContext, withSessionAccountHome,
+    readTeamModel: createSessionTeamConfigOptionModelReader(acquireDaemonPluginRuntimeRegistryLease),
     projectModels: params.projectProviderModels,
     projectModelsForAccount: params.projectProviderModelsForAccount,
   });

@@ -10,6 +10,7 @@ import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import {
   readSessionConfigOptionChoicesForTarget,
   writeSessionConfigOptionForTarget,
+  type ReadSessionConfigOptionTeamModel,
   type SessionConfigOptionControlEnvironment,
 } from '@/providers/sessions/sessionConfigOptionControl';
 
@@ -25,6 +26,7 @@ export function createSessionConfigOptionEnvironmentOwner(params: Readonly<{
   credentials: StoredCredentials;
   withSessionAccountContext: RequesterSessionAccountContextCustody['withSessionAccountContext'];
   withSessionAccountHome: RequesterSessionAccountContextCustody['withSessionAccountHome'];
+  readTeamModel?: ReadSessionConfigOptionTeamModel;
   projectModels?: RuntimeProviderModelManagementServices['projectModels'];
   projectModelsForAccount?: RuntimeProviderModelManagementServices['projectModelsForAccount'];
 }>): WithSessionConfigOptionEnvironment {
@@ -37,6 +39,7 @@ export function createSessionConfigOptionEnvironmentOwner(params: Readonly<{
         return await operation({
           credentials: params.credentials, machineId: params.machineId, signal,
           machineAdmission: context?.machineAdmission,
+          readTeamModel: params.readTeamModel,
           ...(projectModels ? { readProviderModels: request => projectModels(request, signal, context) } : {}),
         });
       }
@@ -44,6 +47,7 @@ export function createSessionConfigOptionEnvironmentOwner(params: Readonly<{
       const readSnapshot = () => requester.readAccountSettingsSnapshot();
       return await params.withSessionAccountHome(requester, () => operation({
         credentials, machineId: params.machineId, signal,
+        readTeamModel: params.readTeamModel,
         savedSecretOperationContext: requester.bootstrap.savedSecretOperationContext,
         readAccountSettings: () => readSnapshot().settings,
         readProviderModels: request => {

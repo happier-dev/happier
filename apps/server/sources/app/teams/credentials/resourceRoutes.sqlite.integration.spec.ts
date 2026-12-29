@@ -3522,6 +3522,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
             teamId: team.id,
             custodianAccountId: custodian.id,
             displayName: "Direct provider",
+            requestPolicyJson: JSON.stringify({ allowedModelIds: null, allowedProtocolKinds: null, reasoningEffort: { allowedValues: ["low", "high"], defaultValue: "low" } }),
             disclosureCeiling: "direct_allowed",
             sessionUsePolicy: "personal_allowed",
             sourceBindingJson: JSON.stringify(source),
@@ -3671,7 +3672,10 @@ describe("Team credential resource routes (SQLite integration)", () => {
                             providerConnectionId: source.connectionId,
                             modelId: "gpt-5",
                         },
-                        descriptor: { id: "gpt-5", name: "GPT-5" },
+                        descriptor: { id: "gpt-5", name: "GPT-5", capabilities: { reasoningControls: "supported" as const }, modelOptions: [{
+                            id: "reasoning_effort", name: "Thinking", type: "select" as const, currentValue: "medium",
+                            options: [{ value: "low", name: "Low" }, { value: "medium", name: "Medium" }, { value: "high", name: "High" }],
+                        }] },
                         application,
                         directMaterialization: {
                             endpoint: {
@@ -3742,6 +3746,8 @@ describe("Team credential resource routes (SQLite integration)", () => {
             providerModels: [{
                 selection: { kind: "team_credential_provider_model", modelId: "gpt-5", deliveryMode: "direct" },
                 availability: "available",
+                descriptor: { modelOptions: [{ id: "reasoning_effort", currentValue: "low",
+                    options: [{ value: "low" }, { value: "high" }] }] },
                 direct: { sourceMemberKey, sourceVersion },
             }],
         });

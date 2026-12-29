@@ -9262,6 +9262,7 @@ localTailscale: {
     sessionOnOthersMachineUnavailable: "利用できません：このコンピューターにはあなたのサインイン情報がありません",
     stoppedSessionOnOthersMachine: "このセッションは、あなたのサインイン情報なしで動作しています。停止している場合は、メッセージを送信すると続けられます。",
     apiTokenPresentUserRefusal: "このAPIトークンではリクエストを完了できないため、サインイン済みのHappierアプリをお使いください。",
+    thinkingLevelNotOffered: "このモデルにはその推論レベルがありません。別のレベルを選んでください。",
     secretSaveClientRequired: 'このアカウントの暗号化キーを持つサインイン済みのデバイスでこのアクションを開いてから、シークレットの保存をもう一度お試しください。',
     workspaceSyncClientRequired: 'この同期は Happier アプリまたはご自身のコンピューターから開始してください。',
     secretUseClientRequired: 'このアカウントの暗号化キーを持つサインイン済みのデバイスでこのアクションを開いてから、シークレットの使用をもう一度お試しください。',

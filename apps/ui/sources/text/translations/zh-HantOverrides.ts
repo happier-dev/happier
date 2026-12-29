@@ -7791,6 +7791,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         sessionOnOthersMachineUnavailable: "無法使用：這台電腦沒有你的登入資訊",
         stoppedSessionOnOthersMachine: "此工作階段執行時沒有使用你的登入資訊。如果它已停止，傳送一則訊息即可繼續。",
         apiTokenPresentUserRefusal: "此 API 權杖無法完成此請求，請使用已登入的 Happier 應用程式。",
+        thinkingLevelNotOffered: "此模型不提供該推理強度。請選擇其他強度。",
         secretSaveClientRequired: '請在已登入且持有此帳戶加密金鑰的裝置上開啟此操作，然後重試儲存機密資料。',
         workspaceSyncClientRequired: '請從 Happier App 或你自己的電腦啟動此同步。',
         secretUseClientRequired: '請在已登入且持有此帳戶加密金鑰的裝置上開啟此操作，然後重試使用機密資料。',

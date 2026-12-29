@@ -6320,10 +6320,14 @@ function deferActionPort<T>(create: () => T): () => T {
         && isMachineStartedByWaitingInput(resolveServerScopedMachine(storage.getState(), accountContext.serverId, machineId))) {
         return saveConfigOptionIntent({ ...request, serverId }, context);
       }
-      return await actionMachineRpc({
-        machineId, serverId, method: RPC_METHODS.DAEMON_SESSION_CONFIG_OPTION_SET, payload: request,
-        authorization: { kind: 'session.write', sessionId: request.sessionId }, signal: context.signal, onIssued: () => {},
-      });
+      try {
+        return await actionMachineRpc({
+          machineId, serverId, method: RPC_METHODS.DAEMON_SESSION_CONFIG_OPTION_SET, payload: request,
+          authorization: { kind: 'session.write', sessionId: request.sessionId }, signal: context.signal, onIssued: () => {},
+        });
+      } catch (error) {
+        return projectSessionInteractionRpcFailure(error);
+      }
     },
     sessionConfigOptionChoices: async ({ machineId, serverId, sessionId }, context) => actionMachineRpc({
       machineId, serverId, method: RPC_METHODS.DAEMON_SESSION_CONFIG_OPTION_CHOICES, payload: { sessionId },

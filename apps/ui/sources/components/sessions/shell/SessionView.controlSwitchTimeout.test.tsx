@@ -30,6 +30,7 @@ const previousDev = (globalThis as { __DEV__?: boolean }).__DEV__;
 const controlSwitchTimeoutMs = 25;
 
 const switchReply = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => true));
+const configOptionReply = vi.hoisted(() => vi.fn());
 const modalAlertSpy = vi.hoisted(() => vi.fn());
 const chatListPropsSpy = vi.hoisted(() => vi.fn());
 const agentInputPropsSpy = vi.hoisted(() => vi.fn());
@@ -263,6 +264,7 @@ const runtime = installSessionPaneRuntimeTestHarness({
   rpc: async (method, _input, _targetId) => {
     if (method === SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE) return await sessionUsageLimitWaitResumeEnableSpy(_input);
     if (method === 'switch') return await switchReply(_input);
+    if (method === RPC_METHODS.DAEMON_SESSION_CONFIG_OPTION_SET) return await configOptionReply(_input);
     if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
       const inventory = createReadyMachineAgentInventoryFixture([{ agentId: 'claude', title: 'Claude' }]);
       return DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1, projection: inventory.projection });
@@ -476,6 +478,7 @@ describe('SessionView (control switch timeout)', () => {
     resetSession();
     sessionSwitchSpy.mockClear();
     switchReply.mockReset().mockResolvedValue(true);
+    configOptionReply.mockReset();
     modalAlertSpy.mockClear();
     chatListPropsSpy.mockClear();
     agentInputPropsSpy.mockClear();
@@ -502,6 +505,18 @@ describe('SessionView (control switch timeout)', () => {
     (globalThis as { __DEV__?: boolean }).__DEV__ = previousDev;
     // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
     delete process.env.EXPO_PUBLIC_HAPPIER_CONTROL_SWITCH_UI_TIMEOUT_MS;
+  });
+
+  it('presents the Team policy refusal after choosing a Thinking level', async () => {
+    configOptionReply.mockResolvedValue({ error: 'reasoning_effort_not_allowed', errorCode: 'reasoning_effort_not_allowed' });
+    const screen = await renderSessionView();
+    await act(async () => getAgentInputProps().onAcpConfigOptionChange('reasoning_effort', 'medium'));
+    await vi.waitFor(() => {
+      expect(configOptionReply).toHaveBeenCalledWith({ sessionId: 's1', configId: 'reasoning_effort', valueId: 'medium' });
+      expect(modalAlertSpy.mock.calls[0]?.slice(0, 2))
+        .toEqual(['common.error', 'teams.credentials.share.reasoningEffortNotAllowed']);
+    });
+    await screen.unmount();
   });
 
   it('keeps local-control UI hidden and clears remote switching state after a timeout when controlledByUser never updates', async () => {

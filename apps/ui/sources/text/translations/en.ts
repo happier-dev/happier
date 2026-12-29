@@ -9306,6 +9306,7 @@ const enErrors = {
   sessionOnOthersMachineUnavailable: "Not available: this computer doesn’t have your sign-in",
   stoppedSessionOnOthersMachine: "This session runs without your sign-in. If it has stopped, send a message to continue.",
   apiTokenPresentUserRefusal: API_TOKEN_PRESENT_USER_REFUSAL,
+  thinkingLevelNotOffered: "This model doesn’t offer that Thinking level. Choose another one.",
   secretSaveClientRequired: 'Open this action on a signed-in device with this account’s encryption keys, then retry saving the secret.',
   workspaceSyncClientRequired: 'Start this Sync from the Happier app or your own computer.',
   secretUseClientRequired: 'Open this action on a signed-in device with this account’s encryption keys, then retry using the secret.',

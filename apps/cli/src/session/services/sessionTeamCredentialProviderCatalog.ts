@@ -1,6 +1,10 @@
 import type { ActionExecutorDeps, TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol';
+import { RpcError } from '@happier-dev/protocol/rpc/errors';
 import type { TeamCredentialRouteV1 } from '@happier-dev/protocol/teams';
 
+import { resolveRetainedTeamProviderBindingRevisionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import { logger } from '@/ui/logger';
+import type { ReadSessionConfigOptionTeamModel } from '@/providers/sessions/sessionConfigOptionControl';
 import { SessionTeamCredentialBindingRejectedError } from '@/api/session/sessionCreationInitialAccess';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import { readLeasedAgentProviderRequirements } from '@/plugins/runtime/providerBindings/adapter';
@@ -12,8 +16,39 @@ import {
   type TeamCredentialProviderApplicationV1,
 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 import { isDirectCredentialResourceWithdrawn, readSessionTeamCredentialResourceCatalog } from './sessionTeamCredentialCatalog';
-import { createDirectCredentialWithdrawalError, SessionTeamCredentialLaunchUnavailableError } from './sessionTeamCredentialLaunchError';
+import { createDirectCredentialWithdrawalError, projectTeamCredentialLaunchFailure, SessionTeamCredentialLaunchUnavailableError } from './sessionTeamCredentialLaunchError';
 import { projectTeamCredentialLaunchReadinessRefusal } from './sessionTeamCredentialReadiness';
+
+/** Read the Home projection for the authored selection without opening a Provider binding. */
+export function createSessionTeamConfigOptionModelReader(
+  acquireLease: () => Promise<PluginRuntimeRegistryLease>,
+): ReadSessionConfigOptionTeamModel {
+  return async ({ ref, credentials, agentId, sessionId, machineId, signal }) => {
+    const { createAccountServerActionDeps } = await import('@/api/accountServerActionDeps');
+    const { homeDomainAction } = createAccountServerActionDeps({ credentials, token: credentials.token });
+    if (!homeDomainAction) throw new RpcError('provider_catalog_unavailable', 'provider_catalog_unavailable');
+    const lease = await acquireLease();
+    try {
+      const rows = await readSessionTeamCredentialProviderModels({
+        ...ref, agentId, homeDomainAction, lease, sessionId, executionMachineId: machineId,
+        brokerModelId: ref.modelId, signal: signal ?? new AbortController().signal,
+      });
+      const row = rows.find(({ selection, availability }) => availability === 'available'
+        && selection.agentTargetKey === ref.agentTargetKey && selection.modelId === ref.modelId
+        && resolveRetainedTeamProviderBindingRevisionV1(ref, selection, { requireExactRevision: true }) !== null);
+      if (!row) throw new SessionTeamCredentialLaunchUnavailableError('team_credential_provider_selection_not_current', 'model_selection');
+      return row.descriptor;
+    } catch (error) {
+      if (error instanceof SessionTeamCredentialBindingRejectedError) {
+        throw new RpcError(error.message, error.reason);
+      }
+      const refusal = projectTeamCredentialLaunchFailure(error, 'model_catalog', 'provider_catalog_unavailable');
+      throw new RpcError(refusal.message, refusal.code, refusal.failureCause.actionCause);
+    } finally {
+      await lease.release().catch(() => logger.infoFile('[API] Team model catalog lease cleanup failed'));
+    }
+  };
+}
 
 /** Discover the worker's applications once; exact revalidation reads only its selected application. */
 export async function readSessionTeamCredentialProviderModels(input: Readonly<{

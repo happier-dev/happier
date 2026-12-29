@@ -147,6 +147,12 @@ describe('Action failure presentation', () => {
         expect(resolveActionExecutionErrorMessage(new RpcError(code, code), fallback, { closedCodesOnly: true })).toBe(expected);
     });
 
+    it('explains a Thinking level the selected model does not offer', () => {
+        const code = 'session_config_option_choice_not_offered';
+        expect(resolveActionExecutionErrorMessage(new RpcError(code, code), t('common.requestFailed'), { closedCodesOnly: true }))
+            .toBe(t('errors.thinkingLevelNotOffered'));
+    });
+
     it('says a plugin Action is turned off and where to change it, also behind a host code of denied', () => {
         const expected = t('actionConfirmations.turnedOffUnnamedMessage');
         // The Session Board's front door hands on the reason; a plugin page hears "denied" with the reason beside it.
