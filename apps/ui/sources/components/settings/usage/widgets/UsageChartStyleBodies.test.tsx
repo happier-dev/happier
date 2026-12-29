@@ -128,7 +128,7 @@ it('shows the witnessed allowance week only in Personal records', async () => {
     timeZoneOffsetMinutes: 0 });
   const slice = resolveUsagePageAggregation({ queries: [query], accounting: [] }, bundledUsageModelPriceCatalog).results[0]!;
   const quota = createUsageBestWeekHarnessQuota(Date.UTC(2026, 11, 15));
-  const props = { id: 'usage_recap', query, serverId: null, testID: 'record', model: { refresh: async () => {} } } as const;
+  const props = { id: 'usage_recap', query, serverId: 'home', testID: 'record', model: { refresh: async () => {} } } as const;
   const personal = await renderScreen(<UsageRecordsStyleBody {...props} slice={{ ...slice, quota }} />);
   expect.soft(personal.getTextContent()).toContain('94%');
   expect.soft(personal.getTextContent()).toContain('Weekly requests');

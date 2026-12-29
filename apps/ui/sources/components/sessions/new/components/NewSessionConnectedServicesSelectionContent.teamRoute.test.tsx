@@ -34,7 +34,7 @@ vi.mock('@/components/ui/rendering/normalizeNodeForView', () => ({
 const EMPTY_QUOTA_SNAPSHOTS = vi.hoisted(() => ({}));
 
 vi.mock('@/hooks/server/connectedServices/useConnectedServiceQuotaBadges', () => ({
-    useConnectedServiceQuotaBadgeState: () => ({ badgesByKey: NO_QUOTA_BADGES, snapshotsByKey: EMPTY_QUOTA_SNAPSHOTS }),
+    useConnectedServiceQuotaBadgeState: () => ({ badgesByKey: NO_QUOTA_BADGES, snapshotsByKey: EMPTY_QUOTA_SNAPSHOTS, errorsByKey: EMPTY_QUOTA_SNAPSHOTS, usageRecordIdsByKey: EMPTY_QUOTA_SNAPSHOTS }),
 }));
 
 const SERVICE = { pluginId: 'happier.agent.codex', localId: 'openai-codex' } as const;

@@ -27,7 +27,7 @@ installNewSessionComponentsCommonModuleMocks({
 const EMPTY_QUOTA_SNAPSHOTS = vi.hoisted(() => ({}));
 
 vi.mock('@/hooks/server/connectedServices/useConnectedServiceQuotaBadges', () => ({
-    useConnectedServiceQuotaBadgeState: (profiles: readonly ConnectedServiceQuotaProfileRefInput[], options: unknown) => ({ badgesByKey: useConnectedServiceQuotaBadgesMock(profiles, options), snapshotsByKey: EMPTY_QUOTA_SNAPSHOTS }),
+    useConnectedServiceQuotaBadgeState: (profiles: readonly ConnectedServiceQuotaProfileRefInput[], options: unknown) => ({ badgesByKey: useConnectedServiceQuotaBadgesMock(profiles, options), snapshotsByKey: EMPTY_QUOTA_SNAPSHOTS, errorsByKey: EMPTY_QUOTA_SNAPSHOTS, usageRecordIdsByKey: EMPTY_QUOTA_SNAPSHOTS }),
 }));
 
 const { NewSessionConnectedServicesSelectionContent } = await import('./NewSessionConnectedServicesSelectionContent');

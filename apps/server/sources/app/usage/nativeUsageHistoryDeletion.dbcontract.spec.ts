@@ -101,7 +101,7 @@ describe('native Usage history deletion through the collector and Home', () => {
                     ...(signal ? { 'x-test-late': '1' } : {}) },
                 body: JSON.stringify(body), signal,
             });
-            const deleteHistory = async (sourceRootKey: string, dateRange?: { startMs: number; endMs: number }) =>
+            const deleteHistory = async (sourceRootKey: string, dateRange?: { startMs?: number; endMs?: number }) =>
                 UsageSourceDeleteResultV1Schema.parse(await (await post(deletePath, { machineId, sourceRootKey, dateRange })).json());
             const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
             const store = createNativeUsageCaptureStore({ path: join(directory, 'capture.sealed'), authority, storage });
@@ -110,7 +110,7 @@ describe('native Usage history deletion through the collector and Home', () => {
             let offset = 100;
             collector = createNativeUsageCollector({ store, storage, authority, budgetRegistry: new ExecutionBudgetRegistry(),
                 discoverSources: async () => [{ agent, sourceKey: directory, root: directory, supported: true,
-                    source: { kind: 'piAgentDir', agentDir: directory } }],
+                    source: { kind: 'piAgentDir' as const, agentDir: directory } }],
                 resolveRoot: async () => { throw new Error('No root change in this journey'); },
                 readAccounting: async () => ({ ok: true, value: { outcome: 'advanced', nextCursor: String(offset),
                     coverage: { complete: true }, observations: observations(offset) } }),
