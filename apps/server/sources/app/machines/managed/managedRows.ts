@@ -435,9 +435,9 @@ export async function requireManagedControllerInTx(tx: Tx, input: Readonly<{
 }
 
 /** The same installation/custody decision for a controller captured in a set read. */
-export function requireManagedControllerFromFacts(input: Readonly<{
+export function requireManagedControllerFromFacts<T extends ManagedControllerFacts>(input: Readonly<{
     custodianAccountId: string; controller?: { machineId: string; installationId: string };
-}>, machine: ManagedProjectionController | null | undefined): ManagedProjectionController | undefined {
+}>, machine: T | null | undefined): T | undefined {
     if (!input.controller) return;
     if (!machine || machine.accountId !== input.custodianAccountId) throw new ManagedMachineError("permission_denied");
     if (classifyMachineAvailabilityState(machine) !== "available" || machine.installationId !== input.controller.installationId) {
@@ -506,6 +506,8 @@ const MANAGED_PROJECTION_CONTROLLER_SELECT = {
     revokedAt: true, replacedByMachineId: true, account: { select: { status: true } },
 } as const;
 export type ManagedProjectionController = Prisma.MachineGetPayload<{ select: typeof MANAGED_PROJECTION_CONTROLLER_SELECT }>;
+/** Custody and availability never depend on the installation's access class. */
+export type ManagedControllerFacts = Omit<ManagedProjectionController, 'accessClass'>;
 export interface ManagedProjectionFacts {
     controllers: ReadonlyMap<string, ManagedProjectionController>;
     declarationBodies: ManagedDeclarationBodies;

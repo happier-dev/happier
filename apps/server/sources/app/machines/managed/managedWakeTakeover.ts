@@ -48,7 +48,7 @@ async function readOfflineWakeManagerInTx(tx: Tx, row: StoredManagedMachine, cla
 }
 
 function isOfflineWakeManager(row: StoredManagedMachine, incumbent: ManagedControllerV1,
-    machine: WakeInstallation | null | undefined): boolean {
+    machine: Omit<WakeInstallation, 'accessClass' | 'installationPublicKey'> | null | undefined): boolean {
     return !!machine && machine.accountId === row.custodianAccountId && machine.installationId === incumbent.installationId
         && classifyMachineAvailabilityState(machine) === 'available' && !!readMachineOnlineAvailabilityDiagnostic(machine, true);
 }
