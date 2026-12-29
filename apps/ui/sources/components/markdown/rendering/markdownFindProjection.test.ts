@@ -181,6 +181,7 @@ describe('projectMarkdownFindText', () => {
         const definition = '\n\n[A &amp; B]: https://example.test/ab';
         for (const [source, label] of [
             ['[A &amp; B]', 'A & B'], ['[A &amp; B][]', 'A & B'], ['[a &#38; b][A &amp; B]', 'a & b'], ['[*A* &amp; B] [A &amp; B]', 'A & B'],
+            ['&lt; [A &amp; B], [A][A &amp; B] and [A &amp; B]', '< A & B, A and A & B'],
         ] as const) {
             const reference: unknown = await runtime.parseMarkdown(prepareEnrichedMarkdownEntities(source + definition, false));
             expect(JSON.stringify(reference), source).toContain('"url":"https://example.test/ab"');

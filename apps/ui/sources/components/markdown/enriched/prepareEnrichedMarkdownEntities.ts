@@ -41,7 +41,9 @@ const asciiPunctuation = /[!-/:-@[-\u0060{-~]/g;
 
 export function prepareEnrichedMarkdownEntities(markdown: string, agentTexMath: boolean): string {
     const syntax = parseMarkdownSyntax(markdown, agentTexMath ? agentMathSyntax : dollarMathSyntax);
-    const edits = [...readMarkdownEntityEdits(markdown, syntax)];
+    const entities = readMarkdownEntityEdits(markdown, syntax);
+    const edits = [...entities];
+    let next = 0;
     // `[A &amp; B]` finds its definition by that spelling. Name it beside the label whose text changes.
     const labels = new Map<number, string>();
     const destinations = readMarkdownReferenceDestinations(markdown, syntax);
@@ -50,8 +52,10 @@ export function prepareEnrichedMarkdownEntities(markdown: string, agentTexMath: 
         const reference = node.getChild('LinkLabel');
         if ((name !== 'Link' && name !== 'Image') || !open || !close || node.getChild('URL')
             || (reference && reference.to - reference.from > 2)
-            || !edits.some(edit => edit.start >= open.to && edit.end <= close.from)
             || readMarkdownReferenceDestination(markdown, node, open.to, close.from, destinations) === undefined) return;
+        // Links come in reading order, like the entities.
+        while (next < entities.length && entities[next]!.start < open.to) next++;
+        if (next === entities.length || entities[next]!.end > close.from) return;
         labels.set(close.to, `[${markdown.slice(open.to, close.from)}]`);
         edits.push({ start: close.to, end: node.to, text: '' });
     } });
