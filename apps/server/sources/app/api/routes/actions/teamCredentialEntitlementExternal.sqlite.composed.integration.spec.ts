@@ -251,7 +251,7 @@ describe('External Team credential entitlement read', () => {
             method: 'POST', url: '/mcp', headers: bearer(token),
             payload: { jsonrpc: '2.0', id: 1, method, params },
         }));
-        const catalog = await mcp(memberPat, 'tools/list', {});
+        const catalog = await mcp(memberPat, 'tools/list', { query: toolName });
         expect(catalog.statusCode, catalog.body).toBe(200);
         expect(catalog.json().result.tools.some((tool: { name: string }) => tool.name === toolName)).toBe(true);
         const params = { name: toolName, arguments: { teamId, resourceId } };

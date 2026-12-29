@@ -272,22 +272,24 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
         const app = createComposedParityApp();
         await app.ready();
         try {
-            const listResponse = await app.inject(remoteMcpTestRequest({
-                method: "POST",
-                url: "/mcp",
-                headers: {
-                    authorization: `Bearer ${pat.token}`,
-                    "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
-                },
-                payload: { jsonrpc: "2.0", id: 1, method: "tools/list" },
+            const queries = ["side_chat", "browser", "workflow", "store", "artifact_folder", "actions_", "community_", "action_execute"];
+            const pages = await Promise.all(queries.map(async (query) => {
+                const response = await app.inject(remoteMcpTestRequest({
+                    method: "POST",
+                    url: "/mcp",
+                    headers: {
+                        authorization: `Bearer ${pat.token}`,
+                        "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
+                    },
+                    payload: { jsonrpc: "2.0", id: 1, method: "tools/list", params: { query, compact: true } },
+                }));
+                expect(response.statusCode).toBe(200);
+                return response.json().result.tools as Array<{
+                    name: string;
+                    annotations: { readOnlyHint: boolean; destructiveHint: boolean };
+                }>;
             }));
-            expect(listResponse.statusCode).toBe(200);
-            const tools: Array<{
-                name: string;
-                annotations: { readOnlyHint: boolean; destructiveHint: boolean };
-                inputSchema: Record<string, unknown>;
-            }> = listResponse.json().result.tools;
-            const byName = new Map(tools.map((t) => [t.name, t]));
+            const byName = new Map(pages.flat().map((tool) => [tool.name, tool]));
 
             const expectedStandaloneMcpActions: ReadonlyArray<Readonly<{
                 actionId: ActionId;
@@ -403,7 +405,7 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                 const spec = getActionSpec(pubActionId);
                 expect(isHomeDomainActionIdV1(pubActionId), pubActionId).toBe(true);
                 expect(spec.surfaces.mcp, pubActionId).toBe(true);
-                // If a named MCP tool binding exists, POST /mcp tools/list MUST expose it.
+                // If a named MCP tool binding exists, an explicit tools/list query should find it.
                 const boundToolName = mcpBindings.get(pubActionId);
                 if (boundToolName) {
                     expect(byName.has(boundToolName), `${boundToolName} in tools/list`).toBe(true);
@@ -1004,7 +1006,7 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
         };
         const currentName = async () => (await db.team.findUniqueOrThrow({ where: { id: team.id } })).name;
         try {
-            expect(await mcp(ownerPat, "tools/list")).toMatchObject({ tools: expect.arrayContaining([
+            expect(await mcp(ownerPat, "tools/list", { query: toolName })).toMatchObject({ tools: expect.arrayContaining([
                 expect.objectContaining({ name: toolName }),
             ]) });
             for (const generic of [false, true]) {
@@ -1181,7 +1183,7 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                     (await mcp("tools/call", { name, arguments: { v: 1, ...args } })).content[0].text,
                 );
                 if (account.id === owner.id) {
-                    const listed = (await mcp("tools/list")).tools;
+                    const listed = (await mcp("tools/list", { query: "teams_", compact: true })).tools;
                     for (const [name, readOnly] of [
                         ["teams_seats_get", true], ["teams_usage_get", true],
                         ["teams_usage_shared_get", true], ["teams_usage_sharing_get", true],
@@ -1397,7 +1399,7 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
             return JSON.parse(response.result.content[0].text);
         };
         try {
-            const listed = await mcp("tools/list");
+            const listed = await mcp("tools/list", { query: toolName });
             expect(listed).toMatchObject({ result: { tools: expect.arrayContaining([expect.objectContaining({ name: toolName })]) } });
             expect(await call(true)).toMatchObject({ errorCode: "approval_required" });
             expect(await readRing()).toBe(false);
@@ -1453,7 +1455,7 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
             }),
         }));
         await app.ready();
-        const mcp = async (method: string, params?: { name: string; arguments: Record<string, string> }, token = pat.token) =>
+        const mcp = async (method: string, params?: Record<string, unknown>, token = pat.token) =>
             await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
@@ -1461,7 +1463,7 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                 payload: { jsonrpc: "2.0", id: 1, method, params },
             }));
         try {
-            const catalog = await mcp("tools/list");
+            const catalog = await mcp("tools/list", { query: "sessions_subagents_", compact: true });
             expect(catalog.statusCode).toBe(200);
             const names = new Set(catalog.json().result.tools.map((tool: { name: string }) => tool.name));
             expect(names.has("sessions_subagents_list")).toBe(true);
@@ -1562,7 +1564,7 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
             const response = await app.inject(remoteMcpTestRequest({
                 method: "POST", url: "/mcp",
                 headers: { authorization: `Bearer ${pat.token}`, "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28 },
-                payload: { jsonrpc: "2.0", id: 1, method: "tools/list" },
+                payload: { jsonrpc: "2.0", id: 1, method: "tools/list", params: { query: "workflow", compact: true } },
             }));
             expect(response.statusCode).toBe(200);
             const tools: Array<{ name: string; annotations: object }> = response.json().result.tools;

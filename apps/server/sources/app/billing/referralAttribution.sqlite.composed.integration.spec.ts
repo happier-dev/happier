@@ -233,7 +233,7 @@ describe('first-touch web subscription referral attribution', () => {
             const listTools = async (token: string) => {
                 const reply = await app.inject(remoteMcpTestRequest({ method: 'POST', url: '/mcp',
                     headers: { authorization: `Bearer ${token}` },
-                    payload: { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+                    payload: { jsonrpc: '2.0', id: 1, method: 'tools/list', params: { query: referralTool } },
                 }));
                 expect(reply.statusCode).toBe(200);
                 return (readRemoteMcpTestResponse(reply) as { result: { tools: { name: string }[] } }).result.tools;

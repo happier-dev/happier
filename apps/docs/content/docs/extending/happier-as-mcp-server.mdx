@@ -29,8 +29,9 @@ To expose an enabled Action as a named MCP tool, open **Settings → Actions**,
 choose the Action, and select **Direct tool** for its MCP surface. Choose
 **Discoverable only** to remove its named tool, including one that is direct by
 default. **Use default** shows the resolved default for that Action and surface.
-Exposure does not change permissions or approvals. The MCP process reads Account
-settings at startup; restart it after changing these preferences.
+Exposure does not change permissions or approvals. Restart `happier mcp serve`
+after changing these preferences. Home uses the latest settings for plain Accounts
+and the default tools for end-to-end encrypted Accounts, whose settings it cannot read.
 
 This direct/discoverable exposure model is for Happier action-backed tools. It does not make tools from MCP servers managed inside Happier discoverable-only; those custom tools remain controlled from **Settings → MCP servers**.
 
@@ -45,7 +46,13 @@ In **unreleased 0.3 development**, a Happier Home server also mounts a remote HT
 - **Protocol versions**: negotiates `2025-11-25` and `2026-07-28`.
 - **Skills**: serves `skill://happier-sessions/SKILL.md` through the `io.modelcontextprotocol/skills` extension.
 
-The remote endpoint exposes the Happier Action catalog with read-only and destructive safety annotations. Home runs metadata Actions directly. On matching 0.3 development Home and daemon builds, OAuth and API-token calls can run Machine-scoped Actions through a connected daemon. To run an Account read on a Machine, pass that `machineId` to the named tool or to `action_execute`; Home does not decrypt protected Account content. On an end-to-end encrypted Account, an assistant you allowed to read encrypted content uses one of your own online Machines, and a token limited to one Machine runs there without a `machineId`. With a token limited to several Machines, pass one of those Machine IDs. An unrestricted token that needs a Machine gets `retryWith: "machineId"` when it omits one. Encrypted content needs your permission: an OAuth-connected assistant needs **Allow encrypted content** (see [Encrypted Accounts](#encrypted-accounts-03-development)), and an API token needs its own encryption access. An assistant without that permission receives `e2ee_machine_required` when it asks for encrypted content. Use a full API token with encryption access through the Happier SDK to act on your own Machine. An API token without that proof receives `client_required` for those Machine Actions. Home still serves its metadata directly over HTTPS. On an encrypted Account, plugin Actions also need **Allow encrypted content**.
+The remote endpoint lists direct tools with read-only and destructive safety
+annotations. Use `action_spec_search` and `action_spec_get` to find and inspect
+other Actions. An explicit `tools/list` query searches beyond the direct list.
+Limited tokens see the Actions their grant covers. Assistants that cached an
+eligible named tool can still call it with the same permissions and approvals.
+
+Home runs metadata Actions directly. On matching 0.3 development Home and daemon builds, OAuth and API-token calls can run Machine-scoped Actions through a connected daemon. To run an Account read on a Machine, pass that `machineId` to the named tool or to `action_execute`; Home does not decrypt protected Account content. On an end-to-end encrypted Account, an assistant you allowed to read encrypted content uses one of your own online Machines, and a token limited to one Machine runs there without a `machineId`. With a token limited to several Machines, pass one of those Machine IDs. An unrestricted token that needs a Machine gets `retryWith: "machineId"` when it omits one. Encrypted content needs your permission: an OAuth-connected assistant needs **Allow encrypted content** (see [Encrypted Accounts](#encrypted-accounts-03-development)), and an API token needs its own encryption access. An assistant without that permission receives `e2ee_machine_required` when it asks for encrypted content. Use a full API token with encryption access through the Happier SDK to act on your own Machine. An API token without that proof receives `client_required` for those Machine Actions. Home still serves its metadata directly over HTTPS. On an encrypted Account, plugin Actions also need **Allow encrypted content**.
 
 On matching 0.3 development Home and daemon builds, an OAuth-connected assistant
 can queue a message in a Session shared with you with **Edit** or **Admin**
@@ -661,13 +668,14 @@ Search for `session.list`, inspect its spec, then call `action_execute` with
 
 The exact JSON shape depends on your MCP host, but tool calls generally pass an **args** object that matches the tool’s input schema.
 
-In 0.3 development, the default tools are discovery, describe, execute, change title,
-Session list/activity/send, and approval list/decide. Other named Action tools
-require **Direct tool** exposure. Describe includes output schemas by default;
-the initial tool advertisement includes only input schemas.
-For a discoverable-only Action, use `action_execute` with the Action id returned
-by discovery and put the same arguments in `input`. The manual `change_title`
-tool keeps its existing direct default.
+In 0.3 development, the direct defaults include discovery, describe, execute,
+Session list, activity, status, transcript, wait for idle, send, set tasks, and request
+attention, plus Machine list, Project list, and approval list and decide. Availability
+depends on where you connect and what you can access. The in-Session stdio server can
+also offer `change_title`. Use **Direct tool** to add eligible Actions to the initial
+list. It includes input schemas. Describe also includes output schemas by default.
+For a discoverable-only Action, use `action_execute` with the Action id from
+discovery and put the arguments in `input`.
 
 To run an Action on another of your Machines, add `machineId` beside `actionId`,
 for example `{"actionId":"session.list","input":{},"machineId":"<machine id>"}`.
@@ -935,7 +943,8 @@ This is also the path to approval-queue actions such as:
 - `approval.request.get`
 - `approval.request.list`
 
-Those approval actions are available through the action catalog, but they are not advertised as separate named MCP tools. Use `action_execute` when you need them.
+Use `action_execute` to create or inspect an approval request. The list also has a
+direct tool, `approval_request_list`.
 
 ### Open and arrange Side Chat (0.3 development)
 

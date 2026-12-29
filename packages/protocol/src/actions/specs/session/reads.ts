@@ -337,7 +337,7 @@ function createSessionReadActionSpecs() {
     outputFailures: [{ discriminant: 'ok', value: false, codeField: 'code' }],
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.transcript.get', returnsContent: 'none', executionPlacement: 'machine', approval: {result: 'required'},
+    id: 'session.transcript.get', toolExposure: { mcp: 'direct' }, returnsContent: 'none', executionPlacement: 'machine', approval: {result: 'required'},
     originalExecution: { accountEncryptionCurrentness: true },
     title: 'Get Session transcript',
     sideEffectClass: 'read',
@@ -435,7 +435,7 @@ function createSessionReadActionSpecs() {
     inputSchema: SessionEventsGetInputSchema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.wait.idle', executionPlacement: 'session', approval: {result: 'required'},
+    id: 'session.wait.idle', toolExposure: { mcp: 'direct' }, executionPlacement: 'session', approval: {result: 'required'},
     originalExecution: { daemonIngressSurfaces: [] },
     // Idle also depends on controlledByUser in encrypted AgentState, absent from the Home projection.
     requesterAccountContentDemandForInput: () => 'own-account',

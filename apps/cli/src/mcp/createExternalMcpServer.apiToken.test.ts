@@ -75,7 +75,7 @@ describe('createExternalMcpServer with an API token', () => {
   it.each([false, true])('executes a discoverable Session Action through the real PAT transport (direct override: %s)', async (direct) => {
     const token = 'hap_v1_11111111-1111-4111-8111-111111111111_' + 'A'.repeat(43);
     publishAccountActionSettings(token, { v: 1, actions: direct
-      ? { 'session.status.get': { toolExposureModes: { mcp: 'direct' } } } : {} });
+      ? {} : { 'session.status.get': { toolExposureModes: { mcp: 'discoverable_only' } } } });
     const sessionId = 'c123456789012345678901234';
     const spec = getActionSpec('session.status.get');
     if (!spec.outputSchema) throw new Error('Session status must declare its public output');

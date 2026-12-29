@@ -14,7 +14,7 @@ import { APPROVAL_ARTIFACT_KINDS_V1 } from "@happier-dev/protocol/approvals/appr
 import { ApiTokenGrantV1Schema, isActionWithheldFromApiTokensV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { normalizeAccountFollowNotificationChoiceV1 } from "@happier-dev/protocol/sessions/follow/accountFollow";
 import { PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID, PluginAvailabilityActionHttpPathsV1 } from "@happier-dev/protocol/plugins/availability/actions";
-import { getActionSpec, listActionSpecMcpToolBindings, PublicActionIdSchema } from "@happier-dev/protocol/actions/actionSpecs";
+import { getActionSpec, listActionSpecMcpToolBindings, listDefaultDirectMcpToolActionIds, PublicActionIdSchema } from "@happier-dev/protocol/actions/actionSpecs";
 import { isActionExecutableFromStandaloneMcp } from "@happier-dev/protocol/actions/actionToolExposure";
 import { createWorkflowDefinitionActions, ExternalActionDaemonDispatchRequestSchema, normalizeWorkflowActionThrownError, prepareExternalActionResponseEnvelopeV1, type WorkflowDefinitionArtifactOperations } from "@happier-dev/protocol/actions";
 import { WorkflowDefinitionCreateRequestV1Schema } from "@happier-dev/protocol/workflows/actionsV1";
@@ -556,6 +556,173 @@ describe("registerRemoteMcpRoutes (integration)", () => {
         } finally {
             await app.close();
         }
+    });
+
+    describe("Home MCP tool discovery", () => {
+        async function createCatalogProbe(encryptionMode: "plain" | "e2ee" = "plain") {
+            const account = await db.account.create({ data: { encryptionMode } });
+            const app = createTestApp();
+            registerSessionOrganizationRoutes(app);
+            const authorization = `Bearer ${await auth.createToken(account.id, undefined, { signIn: "new", kind: "account", authority: "present_user" })}`;
+            const request = async (method: string, params = {}, bearer = authorization) => {
+                const response = await app.inject(remoteMcpTestRequest({
+                    method: "POST", url: "/mcp",
+                    headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: bearer },
+                    payload: { jsonrpc: "2.0", id: 1, method, params },
+                }));
+                expect(response.statusCode).toBe(200);
+                expect(response.json().error).toBeUndefined();
+                return response.json().result;
+            };
+            return { account, app, request };
+        }
+
+        it("lists the shared defaults, honors current plain settings and keeps query discovery", async () => {
+            const { account, app, request } = await createCatalogProbe();
+            try {
+                const first = await request("tools/list");
+                const directNames = listDefaultDirectMcpToolActionIds("mcp").map(findMcpToolNameForActionId);
+                expect.soft(first.tools.map((tool: { name: string }) => tool.name).sort())
+                    .toEqual(["action_execute", ...directNames].sort());
+                for (const name of ["session_status_get", "session_transcript_get", "session_wait_idle", "machines_list", "projects_list"]) {
+                    expect.soft(first.tools).toContainEqual(expect.objectContaining({ name,
+                        annotations: expect.objectContaining({ readOnlyHint: true }) }));
+                }
+
+                const promotedName = findMcpToolNameForActionId("session.folders.list");
+                await db.account.update({ where: { id: account.id }, data: { settings: JSON.stringify({ t: "plain",
+                    v: { actionsSettingsV1: { v: 1, actions: {
+                        "session.folders.list": { toolExposureModes: { mcp: "direct" } },
+                        "session.list": { toolExposureModes: { mcp: "discoverable_only" } },
+                    } } } }) } });
+                const changed = await request("tools/list");
+                expect.soft(changed.tools).toContainEqual(expect.objectContaining({ name: promotedName }));
+                expect.soft(changed.tools).not.toContainEqual(expect.objectContaining({ name: "session_list" }));
+                const searched = await request("tools/list", { query: "session_list", compact: true });
+                expect(searched.tools).toContainEqual(expect.objectContaining({ name: "session_list" }));
+            } finally {
+                await app.close();
+            }
+        });
+
+        it("uses the defaults when Account settings are encrypted", async () => {
+            const { account, app, request } = await createCatalogProbe("e2ee");
+            try {
+                await db.account.update({ where: { id: account.id }, data: { settings: "opaque-encrypted-settings" } });
+                const listed = await request("tools/list");
+                expect(listed.tools.map((tool: { name: string }) => tool.name).sort())
+                    .toEqual(["action_execute", ...listDefaultDirectMcpToolActionIds("mcp").map(findMcpToolNameForActionId)].sort());
+            } finally {
+                await app.close();
+            }
+        });
+
+        it("finds deployment Actions on a token bound to an Environment", async () => {
+            const { account, app, request } = await createCatalogProbe();
+            try {
+                const pat = await auth.createApiToken({
+                    accountId: account.id, tokenId: crypto.randomUUID(),
+                    label: await preparePlainAccountApiTokenLabel(account.id, "Environment catalog"),
+                    grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
+                        actions: { families: [], ids: ["deployments.deploy"] },
+                        targets: { sessions: [], machines: [], environments: ["staging"] } }),
+                });
+                const bearer = `Bearer ${pat.token}`;
+                const name = findMcpToolNameForActionId("deployments.deploy");
+                const queried = await request("tools/list", { query: name, compact: true }, bearer);
+                expect(queried.tools).toContainEqual(expect.objectContaining({ name }));
+                const described = await request("tools/call", {
+                    name: "action_spec_get", arguments: { id: "deployments.deploy" },
+                }, bearer);
+                expect(JSON.parse(described.content[0].text).actionSpec.id).toBe("deployments.deploy");
+            } finally {
+                await app.close();
+            }
+        });
+
+        it("keeps a granted Session read that needs its target and hides ungranted Actions in discovery", async () => {
+            const { account, app, request } = await createCatalogProbe();
+            try {
+                const session = await db.session.create({ data: {
+                    accountId: account.id, tag: crypto.randomUUID(), encryptionMode: "plain", metadata: "{}",
+                } });
+                const pat = await auth.createApiToken({
+                    accountId: account.id, tokenId: crypto.randomUUID(),
+                    label: await preparePlainAccountApiTokenLabel(account.id, "Session catalog"),
+                    grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
+                        actions: { families: [], ids: ["session.status.get"] },
+                        targets: { sessions: [session.id], machines: [] } }),
+                });
+                const bearer = `Bearer ${pat.token}`;
+                const listed = await request("tools/list", {}, bearer);
+                expect.soft(listed.tools).toContainEqual(expect.objectContaining({ name: "session_status_get" }));
+                expect.soft(listed.tools).not.toContainEqual(expect.objectContaining({ name: "session_message_send" }));
+                const queried = await request("tools/list", { query: "session" }, bearer);
+                expect.soft(queried.tools).toContainEqual(expect.objectContaining({ name: "session_status_get" }));
+                expect.soft(queried.tools).not.toContainEqual(expect.objectContaining({ name: "session_message_send" }));
+                const call = async (name: string, args: object) => {
+                    const result = await request("tools/call", { name, arguments: args }, bearer);
+                    return { ...result, value: JSON.parse(result.content[0].text) };
+                };
+                expect((await call("action_spec_search", { query: "session.status.get" })).value.actionSpecs)
+                    .toContainEqual(expect.objectContaining({ id: "session.status.get" }));
+                expect((await call("action_spec_search", { query: "session.message.send" })).value.actionSpecs)
+                    .not.toContainEqual(expect.objectContaining({ id: "session.message.send" }));
+                expect(await call("action_spec_get", { id: "session.status.get" })).not.toHaveProperty("isError", true);
+                expect(await call("action_spec_get", { id: "session.message.send" }))
+                    .toMatchObject({ isError: true, value: { errorCode: "credential_scope_denied" } });
+            } finally {
+                await app.close();
+            }
+        });
+
+        it("lists only Actions whose effect fits a granted Session or Machine target", async () => {
+            const { account, app, request } = await createCatalogProbe();
+            try {
+                const session = await db.session.create({ data: {
+                    accountId: account.id, tag: crypto.randomUUID(), encryptionMode: "plain", metadata: "{}",
+                } });
+                const machine = await db.machine.create({ data: {
+                    id: crypto.randomUUID(), accountId: account.id, installationId: crypto.randomUUID(), metadata: "opaque",
+                } });
+                const makeBearer = async (targets: { sessions: string[]; machines: string[] }) => {
+                    const pat = await auth.createApiToken({
+                        accountId: account.id, tokenId: crypto.randomUUID(),
+                        label: await preparePlainAccountApiTokenLabel(account.id, "Targeted catalog"),
+                        grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
+                            actions: { families: [], ids: ["projects.list", "session.status.get", "machines.provisioners.list"] },
+                            targets }),
+                    });
+                    return `Bearer ${pat.token}`;
+                };
+                const sessionBearer = await makeBearer({ sessions: [session.id], machines: [] });
+                const sessionTools = (await request("tools/list", {}, sessionBearer)).tools;
+                expect.soft(sessionTools).toContainEqual(expect.objectContaining({ name: "session_status_get" }));
+                expect.soft(sessionTools).not.toContainEqual(expect.objectContaining({ name: "projects_list" }));
+                const query = { query: "machines_provisioners_list", compact: true };
+                expect.soft((await request("tools/list", query, sessionBearer)).tools).toEqual([]);
+
+                const machineBearer = await makeBearer({ sessions: [], machines: [machine.id] });
+                const machineTools = (await request("tools/list", {}, machineBearer)).tools;
+                expect.soft(machineTools).toContainEqual(expect.objectContaining({ name: "session_status_get" }));
+                expect.soft(machineTools).not.toContainEqual(expect.objectContaining({ name: "projects_list" }));
+                expect((await request("tools/list", query, machineBearer)).tools)
+                    .toContainEqual(expect.objectContaining({ name: "machines_provisioners_list" }));
+            } finally {
+                await app.close();
+            }
+        });
+
+        it("serves a named Folder read from an older tool list", async () => {
+            const { app, request } = await createCatalogProbe();
+            try {
+                const result = await request("tools/call", { name: findMcpToolNameForActionId("session.folders.list"), arguments: {} });
+                expect(result).not.toHaveProperty("isError", true);
+                expect(JSON.parse(result.content[0].text)).toMatchObject({ folders: [] });
+            } finally {
+                await app.close();
+            }
+        });
     });
 
     it("lists only standalone-eligible MCP actions with canonical safety annotations", async () => {

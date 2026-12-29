@@ -158,8 +158,6 @@ export function createRemoteMcpToolsListCatalog(
     const fullTools = new WeakMap<RemoteMcpToolDescriptor, RemoteMcpWireTool>();
     const compactTools = new WeakMap<RemoteMcpToolDescriptor, RemoteMcpWireTool>();
     let searchHaystacks: readonly string[] | undefined;
-    let completeFullTools: Promise<readonly RemoteMcpWireTool[]> | undefined;
-    let completeCompactTools: Promise<readonly RemoteMcpWireTool[]> | undefined;
 
     async function materializeSelectedTools(
         selected: readonly RemoteMcpToolDescriptor[],
@@ -194,16 +192,7 @@ export function createRemoteMcpToolsListCatalog(
         getSearchHaystacks: () => searchHaystacks ??= Object.freeze(
             catalogTools.map((tool) => `${tool.name} ${tool.description} ${tool.annotations.title ?? ""}`.toLowerCase()),
         ),
-        materializeTools(selected, compact) {
-            if (selected !== catalogTools) return materializeSelectedTools(selected, compact);
-            if (compact) return completeCompactTools ??= materializeSelectedTools(selected, true);
-
-            // Concurrent complete lists share the cold projection and its cooperative work budget.
-            return completeFullTools ??= materializeSelectedTools(selected, false).catch((error: unknown) => {
-                completeFullTools = undefined;
-                throw error;
-            });
-        },
+        materializeTools: materializeSelectedTools,
     };
 }
 
@@ -314,6 +303,7 @@ function filterToolsByQuery(
 export async function listRemoteMcpTools(
     catalog: RemoteMcpToolsListCatalog,
     params: Record<string, unknown>,
+    include?: (tool: RemoteMcpToolDescriptor, searching: boolean) => boolean,
 ):
     Promise<
         | Readonly<{ ok: true; result: { tools: readonly RemoteMcpWireTool[]; nextCursor?: string } }>
@@ -322,9 +312,11 @@ export async function listRemoteMcpTools(
     const parsed = parseRemoteMcpToolsListParams(params);
     if (!parsed.ok) return parsed;
 
-    const matched = parsed.query
+    const searching = parsed.query.length > 0;
+    const candidates = searching
         ? filterToolsByQuery(catalog.tools, catalog.getSearchHaystacks(), parsed.query)
         : catalog.tools;
+    const matched = include ? candidates.filter((tool) => include(tool, searching)) : candidates;
     const offset = parsed.decodedCursor?.o ?? 0;
     if (offset > 0 && offset >= matched.length) {
         return { ok: false, message: "Invalid cursor" };

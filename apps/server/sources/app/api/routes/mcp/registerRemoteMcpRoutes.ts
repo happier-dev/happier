@@ -24,8 +24,10 @@ import {
     findActionSpec,
     getActionSpec,
     listActionSpecMcpToolBindings,
+    listDefaultDirectMcpToolActionIds,
     resolveActionExecutionPlacementForInput,
 } from "@happier-dev/protocol/actions/actionSpecs";
+import { isActionDirectToolExposedOn, isActionDiscoverableOnToolSurface } from "@happier-dev/protocol/actions/actionToolExposure";
 import { canMachineRunHomeActionV1, isHomeClearInputActionSpecV1, isHomeDomainActionIdV1, isHomeDomainActionInputV1 } from "@happier-dev/protocol/actions/homeDomainActionFamily";
 import { isSignedRootActionSpec } from "@happier-dev/protocol/actions/actionSpecNormalization";
 import { zodSchemaToJsonSchemaObject } from "@happier-dev/protocol/actions/actionInputJsonSchema";
@@ -44,7 +46,7 @@ import {
     isManagedRetainedControlInvocation,
     ManagedMachineActionInputSchemasV1,
 } from "@happier-dev/protocol/machines/managed/actionsV1";
-import { evaluateApiTokenGrantV1, isActionWithheldFromApiTokensV1, hasApiTokenEncryptedContentConsentV1, hasApiTokenGrantLimitsV1, isApiTokenSessionListOpenOnAnyMachineV1, readApiTokenActionNamedTargetsV1, readApiTokenGrantAvailabilityV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
+import { evaluateApiTokenGrantV1, isActionWithheldFromApiTokensV1, hasApiTokenEncryptedContentConsentV1, hasApiTokenGrantLimitsV1, isApiTokenSessionListOpenOnAnyMachineV1, readApiTokenActionNamedTargetsV1, readApiTokenGrantAvailabilityV1, type ApiTokenGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { MCP_EVENTS_EXTENSION_ID, SUPPORTED_MCP_PROTOCOL_VERSIONS } from "@happier-dev/protocol/mcp/protocol2026V1";
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from "@happier-dev/protocol/server/http/requestBodyBoundsV1";
 import { WorkflowProjectTargetV1Schema, type WorkflowProjectTargetV1 } from "@happier-dev/protocol/workflows/workflowWorkspaceV1";
@@ -59,7 +61,7 @@ import { findOwnOnlineExternalActionMachineId } from "@/app/machines/machineStat
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { db } from "@/storage/db";
 
-import { admitHeadlessAction, readHeadlessActionAccountState, type HeadlessActionAccountState } from "../actions/headlessActionAdmission";
+import { admitHeadlessAction, readHeadlessActionAccountState, readHeadlessActionToolSettings, type HeadlessActionAccountState } from "../actions/headlessActionAdmission";
 import { executeHomeAccountRead, resolveHomeAccountRead } from "../actions/executeHomeAccountRead";
 import { readExternalActionRequestPrincipal } from "../actions/requestPrincipal";
 import {
@@ -297,6 +299,33 @@ function getStandaloneRemoteMcpCatalog(publicOnly: boolean): RemoteMcpToolsListC
     const catalog = createRemoteMcpToolsListCatalog(tools);
     cachedCatalogs.set(publicOnly, catalog);
     return catalog;
+}
+
+async function listAccountRemoteMcpTools(
+    accountId: string,
+    publicOnly: boolean,
+    params: Record<string, unknown>,
+    grant?: ApiTokenGrantV1,
+) {
+    const settings = await readHeadlessActionToolSettings(accountId);
+    const defaults = listDefaultDirectMcpToolActionIds("mcp");
+    const unavailable = grant !== undefined && readApiTokenGrantAvailabilityV1(grant) !== undefined;
+    const limited = grant !== undefined && hasApiTokenGrantLimitsV1(grant);
+    return listRemoteMcpTools(getStandaloneRemoteMcpCatalog(publicOnly), params, (tool, searching) => {
+        if (unavailable) return false;
+        if (tool.name === ACTION_EXECUTE_TOOL_NAME) return true;
+        const actionId = getRawMcpBindingIndex().get(tool.name);
+        if (!actionId) return false;
+        if (!searching && !defaults.includes(actionId)
+            && settings?.actions[actionId]?.toolExposureModes?.mcp !== "direct") return false;
+        const spec = getActionSpec(actionId);
+        if (!(searching ? isActionDiscoverableOnToolSurface : isActionDirectToolExposedOn)(spec, "mcp", { settings })) {
+            return false;
+        }
+        if (!limited) return true;
+        const admission = evaluateApiTokenGrantV1({ grant, actionId, surface: "mcp", discovery: true });
+        return admission.ok || admission.reason === "target_required";
+    });
 }
 
 async function resolveRemoteMcpActionTarget(
@@ -741,9 +770,11 @@ export function registerRemoteMcpRoutes(
         events.attach(mcpServer, request);
         const { server } = mcpServer;
         server.setRequestHandler("tools/list", { params: ToolsListParamsSchema }, async (params) => {
-            const listed = await listRemoteMcpTools(getStandaloneRemoteMcpCatalog(
-                !request || request.apiTokenPrincipal !== undefined,
-            ), params);
+            if (!request) {
+                throw new ProtocolError(ProtocolErrorCode.InternalError, "Missing authenticated MCP request");
+            }
+            const principal = request.apiTokenPrincipal;
+            const listed = await listAccountRemoteMcpTools(request.userId, principal !== undefined, params, principal?.grant);
             if (!listed.ok) {
                 throw new ProtocolError(ProtocolErrorCode.InvalidParams, listed.message);
             }
@@ -783,11 +814,9 @@ export function registerRemoteMcpRoutes(
         });
         return mcpServer;
     }, { maxRequestBodySize: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 });
-    // The first complete tool list takes several seconds to build and an assistant may give up after five.
-    // Build it while somebody is still looking at the consent page.
-    const prepareToolList = () => {
-        const catalog = getStandaloneRemoteMcpCatalog(true);
-        void catalog.materializeTools(catalog.tools, false).catch((err: unknown) => {
+    // Consent has the Account's settings. The person chooses the token's grant on that page.
+    const prepareToolList = (accountId: string) => {
+        void listAccountRemoteMcpTools(accountId, true, {}).catch((err: unknown) => {
             app.log.warn({ err }, "Remote MCP tool list could not be prepared");
         });
     };

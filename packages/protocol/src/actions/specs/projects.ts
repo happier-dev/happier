@@ -259,7 +259,7 @@ function createProjectContextActionSpecs() {
     ] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'projects.list', approval: {result: 'required'},
+    id: 'projects.list', toolExposure: { mcp: 'direct' }, approval: {result: 'required'},
     bindings: { mcpToolName: 'projects_list', voiceClientToolName: 'projects_list' },
     title: 'List projects',
     sideEffectClass: 'read',

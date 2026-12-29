@@ -354,7 +354,7 @@ describe('signed Account Discussion HTTP admission', () => {
             expect.soft(refused).toMatchObject({ isError: true, value: { errorCode: 'target_not_local' } });
             expect.soft(refused.value).not.toHaveProperty('messages');
 
-            const discovered = await rpc('tools/list');
+            const discovered = await rpc('tools/list', { query: namedTool });
             expect(discovered.statusCode).toBe(200);
             const catalog = z.object({ result: z.object({ tools: z.array(z.object({
                 name: z.string(), inputSchema: z.unknown(),

@@ -2,7 +2,7 @@ import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import Fastify from "fastify";
 import { ZodTypeProvider } from "fastify-type-provider-zod";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { remoteMcpTestRequest } from "./remoteMcpTestWire";
 
 import {
@@ -13,6 +13,13 @@ import type { Fastify as AppFastify } from "@/app/api/types";
 import { enableApiCompression } from "@/app/api/utils/enableApiCompression";
 
 import { registerRemoteMcpRoutes } from "./registerRemoteMcpRoutes";
+
+
+// List discovery reads Account settings. Stub only the database boundary for this wire fixture.
+vi.mock("@/storage/db", async (importOriginal) => ({
+    ...await importOriginal<typeof import("@/storage/db")>(),
+    db: { $queryRaw: async () => [{ encryptionMode: "plain", settings: null, encryptedSettings: null }] },
+}));
 
 interface WireToolShape {
     name: string;
@@ -41,7 +48,7 @@ async function createAuthedMcpApp(options?: Readonly<{ withApiCompression?: bool
         request.authTokenKind = "account";
         request.authAuthority = "present_user";
     });
-    registerRemoteMcpRoutes(typed);
+    registerRemoteMcpRoutes(typed, { oauth: { resolvePublicBaseUrl: () => "https://home.example" } });
     await typed.ready();
     return typed;
 }
@@ -54,7 +61,7 @@ describe("Remote MCP /mcp tools/list wire compaction, HTTP compression and curso
                 method: "POST",
                 url: "/mcp",
                 headers: { "accept-encoding": acceptEncoding },
-                payload: { jsonrpc: "2.0", id, method: "tools/list", params: { limit: 50 } },
+                payload: { jsonrpc: "2.0", id, method: "tools/list", params: { query: "session", limit: 50 } },
             }));
             const identity = await list("identity", 1);
             expect(identity.statusCode, identity.body).toBe(200);
@@ -84,11 +91,11 @@ describe("Remote MCP /mcp tools/list wire compaction, HTTP compression and curso
                 method: "POST",
                 url: "/mcp",
                 headers: { "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28 },
-                payload: { jsonrpc: "2.0", id: 1, method: "tools/list" },
+                payload: { jsonrpc: "2.0", id: 1, method: "tools/list", params: { query: "workflow_validate" } },
             }));
             expect(res.statusCode).toBe(200);
             const tools = (res.json() as { result: { tools: WireToolShape[] } }).result.tools;
-            expect(tools.length).toBeGreaterThan(1000);
+            expect(tools).toContainEqual(expect.objectContaining({ name: "workflow_validate" }));
 
             const schemaDirectiveTools: string[] = [];
             let preservedLiteralSchemaProperties = 0;
@@ -129,13 +136,13 @@ describe("Remote MCP /mcp tools/list wire compaction, HTTP compression and curso
             expect(preservedLiteralSchemaProperties).toBeGreaterThan(0);
             expect(emptyRequired).toBe(0);
             expect(additionalTrue).toBe(0);
-            expect(additionalFalse).toBeGreaterThan(10_000);
+            expect(additionalFalse).toBeGreaterThan(0);
         } finally {
             await app.close();
         }
     }, 60_000);
 
-    it("supports MCP-spec cursor/nextCursor pagination with 100% deterministic coverage, 0 duplicates/omissions, >15x page wire reduction, and fail-closed invalid params", async () => {
+    it("supports MCP-spec cursor/nextCursor pagination with stable query results, smaller pages, and typed errors for invalid params", async () => {
         const app = await createAuthedMcpApp({ withApiCompression: true });
         try {
             const fullRes = await app.inject(remoteMcpTestRequest({
@@ -145,7 +152,7 @@ describe("Remote MCP /mcp tools/list wire compaction, HTTP compression and curso
                     "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
                     "accept-encoding": "gzip",
                 },
-                payload: { jsonrpc: "2.0", id: "full", method: "tools/list" },
+                payload: { jsonrpc: "2.0", id: "full", method: "tools/list", params: { query: "session" } },
             }));
             const fullTools = (JSON.parse(gunzipSync(fullRes.rawPayload).toString("utf8")) as {
                 result: { tools: WireToolShape[] };
@@ -169,7 +176,7 @@ describe("Remote MCP /mcp tools/list wire compaction, HTTP compression and curso
                         jsonrpc: "2.0",
                         id: `page-${pageCount}`,
                         method: "tools/list",
-                        params: { cursor },
+                        params: { cursor, ...(pageCount === 0 ? { query: "session" } : {}) },
                     },
                 }));
                 expect(pageRes.statusCode).toBe(200);
@@ -194,8 +201,8 @@ describe("Remote MCP /mcp tools/list wire compaction, HTTP compression and curso
 
             expect(collected.map((t) => t.name)).toEqual(fullTools.map((t) => t.name));
             expect(new Set(collected.map((t) => t.name)).size).toBe(fullTools.length);
-            // Single page Brotli must shrink by >15x vs full gzip (~25 KB vs ~690 KB).
-            expect(firstPageBrBytes).toBeLessThan(Math.floor(fullGzipBytes / 15));
+            expect(pageCount).toBeGreaterThan(1);
+            expect(firstPageBrBytes).toBeLessThan(fullGzipBytes);
 
             // Fail-closed validation on invalid cursors and limits
             for (const badParams of [
@@ -250,7 +257,7 @@ describe("Remote MCP /mcp tools/list wire compaction, HTTP compression and curso
                 "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
             };
 
-            // Full compact catalog shrinks to less than a fifth, compressed
+            // Both formats advertise the same direct tools.
             const compactRes = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
@@ -268,13 +275,14 @@ describe("Remote MCP /mcp tools/list wire compaction, HTTP compression and curso
             const fullRes = await app.inject(remoteMcpTestRequest({ method: "POST", url: "/mcp", headers: authHeaders,
                 payload: { jsonrpc: "2.0", id: "full", method: "tools/list" } }));
             expect(fullRes.headers["content-encoding"]).toBe("br");
-            expect(compactRes.rawPayload.byteLength * 5).toBeLessThan(fullRes.rawPayload.byteLength);
+            expect(compactRes.rawPayload.byteLength).toBeLessThan(fullRes.rawPayload.byteLength);
             const compactJson = JSON.parse(brotliDecompressSync(compactRes.rawPayload).toString("utf8")) as {
                 result: { tools: WireToolShape[]; nextCursor?: string };
             };
-            expect(compactJson.result.tools.length).toBeGreaterThan(1000);
+            const fullJson = JSON.parse(brotliDecompressSync(fullRes.rawPayload).toString("utf8")) as typeof compactJson;
+            expect(compactJson.result.tools.map(tool => tool.name)).toEqual(fullJson.result.tools.map(tool => tool.name));
             expect(compactJson.result.nextCursor).toBeUndefined();
-            for (const tool of compactJson.result.tools.slice(0, 20)) {
+            for (const tool of compactJson.result.tools) {
                 expect(tool.inputSchema).toEqual({ type: "object", properties: {} });
                 expect(typeof tool.name).toBe("string");
                 expect(typeof tool.description).toBe("string");

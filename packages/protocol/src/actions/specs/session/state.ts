@@ -642,7 +642,7 @@ function createSessionStateActionSpecs() {
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'targets', 'resolve'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: SESSION_STATUS_GET_ACTION_ID_V1, returnsContent: 'none', executionPlacement: 'session', sideEffectClass: 'read', approval: {result: 'required'},
+    id: SESSION_STATUS_GET_ACTION_ID_V1, toolExposure: { mcp: 'direct' }, returnsContent: 'none', executionPlacement: 'session', sideEffectClass: 'read', approval: {result: 'required'},
     originalExecution: { daemonIngressSurfaces: [] },
     sessionTarget: { field: 'sessionId', cardinality: 'many' },
     title: 'Get Session status',

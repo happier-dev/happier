@@ -17,8 +17,6 @@ const accountSettings = {
 };
 
 describe('Happier advertisement cost', () => {
-  // Pre-SDK2 measurement on the same catalog: agent 6,398 bytes; MCP 15,749 bytes.
-  // These already exceed the existing byte bounds, which remain unchanged here.
   it('keeps demoted Actions reachable through search, describe and execute, including explicit Account exposure', async () => {
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
       // Home session listing is the system boundary; admission and dispatch stay real.
@@ -67,12 +65,37 @@ describe('Happier advertisement cost', () => {
     } finally { await client.close(); await server.close(); }
   });
 
-  // Regression measurements, never runtime payload limits. Current wire values
-  // protect lossless sharing; historical values protect catalog sectioning.
   it.each([
-    { surface: 'agent', count: 6, beforeBytes: 10_993, maxBytes: 5_000 },
-    { surface: 'mcp', count: 11, beforeBytes: 14_456, maxBytes: 14_456 },
-  ] as const)('keeps $surface advertisements sectioned at catalog scale', async ({ surface, count, beforeBytes, maxBytes }) => {
+    { surface: 'agent', advertisesLaunch: true },
+    { surface: 'mcp', advertisesLaunch: false },
+  ] as const)('projects the message tool for $surface when listed directly', async ({ surface, advertisesLaunch }) => {
+    const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1, actions: {
+      'session.message.send': { toolExposureModes: { agent: 'direct' } },
+    } });
+    const server = new McpServer({ name: 'message-schema', version: '1' });
+    registerHappierMcpBuiltInTools(server, {
+      surface, sessionId: 'message-session', actionsSettings, pluginToolCatalog: [],
+      deps: {
+        changeTitle: async () => { throw new Error('Advertisement must not execute tools'); },
+        executeActionByToolName: async () => { throw new Error('Advertisement must not execute tools'); },
+      },
+    });
+    const client = new Client({ name: 'message-schema', version: '1' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    try {
+      await server.connect(serverTransport);
+      await client.connect(clientTransport);
+      const message = (await client.listTools()).tools.find(tool => tool.name === 'session_message_send');
+      expect(message).toBeDefined();
+      expect(JSON.stringify(message?.inputSchema).includes('"sessionSubagentLaunch"')).toBe(advertisesLaunch);
+    } finally { await client.close(); await server.close(); }
+  });
+
+  // The outside MCP fixture measures 21,040 bytes with 16 direct tools.
+  it.each([
+    { surface: 'agent', count: 6, maxBytes: 5_000 },
+    { surface: 'mcp', count: 16, maxBytes: 23_000 },
+  ] as const)('keeps $surface advertisements sectioned at catalog scale', async ({ surface, count, maxBytes }) => {
     const server = new McpServer({ name: 'advertisement-cost', version: '1' });
     registerHappierMcpBuiltInTools(server, {
       surface, sessionId: 'cost-session', actionsSettings: null, pluginToolCatalog: [],
@@ -108,11 +131,11 @@ describe('Happier advertisement cost', () => {
       } else {
         expect(result.tools.map(tool => tool.name)).toEqual(expect.arrayContaining([
           'approval_request_list', 'approval_request_decide', 'session_list', 'session_activity_get', 'session_message_send',
+          'session_status_get', 'session_transcript_get', 'session_wait_idle', 'machines_list', 'projects_list',
         ]));
       }
       expect(listVoiceActionBlockSpecs().length).toBeGreaterThanOrEqual(471);
       expect(result.tools).toHaveLength(count);
-      expect(bytes).toBeLessThan(beforeBytes);
       // Named schema sections belong to on-demand Action discovery, not each fresh advertisement.
       for (const tool of result.tools) {
         expect(JSON.stringify(tool.inputSchema).includes('"definitions":')).toBe(false);

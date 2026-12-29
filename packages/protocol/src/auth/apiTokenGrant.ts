@@ -302,6 +302,8 @@ export function evaluateApiTokenGrantV1(input: Readonly<{
   contributedActionAdmission?: 'pre_open';
   /** Identifies which canonical owner projected the Session creation operand. */
   sessionSpawnInputKind?: 'public_api' | 'canonical_admission';
+  /** Listing has no operands. Only relax a refusal when a granted operand can satisfy it. */
+  discovery?: true;
   spawnInput?: unknown;
   automationId?: unknown;
   /** Host-only opaque ingress/currentness; decoded execution and the native effect recheck the operand. */
@@ -332,6 +334,9 @@ export function evaluateApiTokenGrantV1(input: Readonly<{
   const environmentNamed = 'environmentId' in input || input.environmentAdmission !== undefined;
   const decidedByEnvironment = isApiTokenActionDecidedByEnvironmentV1(grant, actionId, environmentNamed);
   if (decidedByEnvironment || environmentNamed) {
+    if (input.discovery && !environmentNamed && (grant.targets === null || grant.targets.environments?.length)) {
+      return { ok: false, reason: 'target_required' };
+    }
     const environment = DeploymentIdentifierV1Schema.safeParse(input.environmentId);
     if (!environment.success || environment.data !== input.environmentId
       || input.environmentAdmission !== undefined && !API_TOKEN_ENVIRONMENT_ACTION_IDS_V1.some((id) => id === actionId)
@@ -350,7 +355,8 @@ export function evaluateApiTokenGrantV1(input: Readonly<{
   if (actionId === 'workflow.trigger.run_now' && grant.automationIds != null
     && !(input.automationAdmission === 'pre_open' && input.automationId === undefined)
     && (typeof input.automationId !== 'string' || !grant.automationIds.includes(input.automationId))) {
-    return { ok: false, reason: 'automation_not_granted' };
+    return { ok: false, reason: input.discovery && input.automationId === undefined && grant.automationIds.length > 0
+      ? 'target_required' : 'automation_not_granted' };
   }
   const spawnInput = input.spawnInput;
   const creation = actionId === BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 && spawnInput && typeof spawnInput === 'object' && !Array.isArray(spawnInput)
@@ -364,6 +370,9 @@ export function evaluateApiTokenGrantV1(input: Readonly<{
     && !isApiTokenPlacementWithinTargetsV1(grant.targets, creation.sessionPlacement)) return { ok: false, reason: 'target_not_granted' };
   if (actionId === 'session.spawn_new' && grant.create !== null) {
     const binding = grant.create;
+    if (input.discovery && !target && isApiTokenGrantCreationMachineCoveredV1(grant)) {
+      return { ok: false, reason: 'target_required' };
+    }
     if (target?.kind !== 'machine' || target.machineId !== binding.machineId || !isApiTokenGrantCreationMachineCoveredV1(grant)) {
       return { ok: false, reason: 'create_not_granted' };
     }
@@ -404,7 +413,17 @@ export function evaluateApiTokenGrantV1(input: Readonly<{
   // The Home's Session listing shows a limited token only the Sessions it was given, so the list names none itself.
   if (target ? target.kind === 'machine' && isApiTokenSessionListOpenOnAnyMachineV1(grant, actionId)
     : isSessionListActionId(actionId) && hasApiTokenListableSessionTargetsV1(grant)) return { ok: true };
-  if (grant.targets !== null && !target) return { ok: false, reason: 'target_required' };
+  if (grant.targets !== null && !target) {
+    if (input.discovery) {
+      // The effect check depends on the target kind, so one granted target of each kind suffices.
+      const sessionId = grant.targets.sessions[0];
+      const machineId = grant.targets.machines[0];
+      const fitsSession = sessionId !== undefined && isApiTokenActionEffectWithinTargetV1(grant, actionId, { kind: 'session', sessionId });
+      const fitsMachine = machineId !== undefined && isApiTokenActionEffectWithinTargetV1(grant, actionId, { kind: 'machine', machineId });
+      if (!fitsSession && !fitsMachine) return { ok: false, reason: 'target_not_granted' };
+    }
+    return { ok: false, reason: 'target_required' };
+  }
   if (target && grant.targets !== null && !isApiTokenActionEffectWithinTargetV1(grant, actionId, input.admittedTarget ?? target)) return { ok: false, reason: 'target_not_granted' };
   return isApiTokenGrantTargetMemberV1(grant, target, input.targetMachineId) ? { ok: true } : { ok: false, reason: 'target_not_granted' };
 }

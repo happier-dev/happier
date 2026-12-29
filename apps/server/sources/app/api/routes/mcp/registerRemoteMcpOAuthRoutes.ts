@@ -57,7 +57,7 @@ export type RegisterRemoteMcpOAuthRoutesDependencies = Readonly<{
     fetchClientMetadata?: FetchMcpOAuthClientMetadata;
     resolvePublicBaseUrl?: (request: FastifyRequest) => Promise<string | undefined> | string | undefined;
     /** Somebody is looking at the consent page, so an assistant is about to connect. */
-    onConsentOpened?: () => void;
+    onConsentOpened?: (accountId: string) => void;
 }>;
 
 const AuthorizeQuerySchema = z.object({
@@ -383,7 +383,7 @@ export function registerRemoteMcpOAuthRoutes(
         }
         const { bearer, expiresAtMs } = await inTx(tx =>
             issueMcpOAuthPendingInTx(tx, "consent", { ...consent, accountId: request.userId }, Date.now()));
-        dependencies.onConsentOpened?.();
+        dependencies.onConsentOpened?.(request.userId);
         const info: McpOAuthWebConsentInfoV1 = {
             clientName: consent.clientName,
             nameOrigin: "app",

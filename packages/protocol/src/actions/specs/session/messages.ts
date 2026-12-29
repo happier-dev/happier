@@ -139,7 +139,8 @@ export function validateSessionSendProviderSelection(
 export const SessionSendUserTextInputSchema: typeof SessionSendUserTextInputFieldsSchema = lazyZodSchema(() => SessionSendUserTextInputFieldsSchema.check(z.superRefine(requireSessionInputContent), z.superRefine(validateSessionSendProviderSelection)));
 
 /** Fields the executor accepts from a plugin only. */
-const pluginOnlySendFields = { idempotencyKey: true, source: true, attachments: true, toolAnswerDelivery: true } as const;
+const pluginAttributedSendFields = { source: true, attachments: true, toolAnswerDelivery: true } as const;
+const pluginOnlySendFields = { idempotencyKey: true, ...pluginAttributedSendFields } as const;
 // Public callers author text and routing intent, never plugin source or attachment authority.
 export const SessionSendUserTextPublicInputSchema = lazyZodSchema(() => z.omit(SessionSendUserTextInputFieldsSchema, pluginOnlySendFields).check(z.superRefine(requireSessionInputContent), z.superRefine(validateSessionSendProviderSelection)));
 
@@ -191,6 +192,13 @@ export const SessionSendMessageInputSchema = lazyZodSchema(() => z.union([
 const sessionSendMessageToolInputSchema = lazyZodSchema(() => z.union([
   z.omit(SessionSendUserTextInputFieldsSchema, { messageMeta: true, homePictureUploadIds: true }).check(z.superRefine(requireSessionInputContent), z.superRefine(validateSessionSendProviderSelection)),
   SessionSendSubagentLaunchPluginInputV1Schema,
+  SessionSendSubagentCommandInputSchema,
+]));
+// MCP callers cannot author plugin source, attachments, delivery provenance or subagent launches.
+const sessionSendMessageMcpInputSchema = lazyZodSchema(() => z.union([
+  z.omit(SessionSendUserTextInputFieldsSchema, {
+    messageMeta: true, homePictureUploadIds: true, ...pluginAttributedSendFields,
+  }).check(z.superRefine(requireSessionInputContent), z.superRefine(validateSessionSendProviderSelection)),
   SessionSendSubagentCommandInputSchema,
 ]));
 /** The recording or picture a Voice call already holds of the shared window. Only the device that holds it can send it. */
@@ -288,7 +296,7 @@ function createSessionMessageActionSpecs(): readonly [
     readonly outputSchema: typeof SessionMessageSendActionResultV1Schema;
     readonly surfaceBindings: {
       readonly agent: { readonly inputSchema: typeof sessionSendMessageToolInputSchema };
-      readonly mcp: { readonly inputSchema: typeof sessionSendMessageToolInputSchema };
+      readonly mcp: { readonly inputSchema: typeof sessionSendMessageMcpInputSchema };
       readonly voice: { readonly inputSchema: typeof sessionSendMessageVoiceInputSchema; readonly inputHints: NonNullable<PreNormalizedActionSpec['inputHints']> };
       readonly api: { readonly inputSchema: typeof SessionSendMessagePublicInputSchema; readonly outputSchema: typeof SessionMessageSendActionResultV1Schema };
       readonly plugin: { readonly inputSchema: typeof SessionSendMessagePluginInputV1Schema; readonly outputSchema: typeof SessionMessageSendActionResultV1Schema };
@@ -354,7 +362,7 @@ function createSessionMessageActionSpecs(): readonly [
     cli: { ...SESSION_SEND_CLI_PROJECTION, wholeInputSchema: sessionSendCliWholeInputSchema },
     surfaceBindings: {
       agent: { inputSchema: sessionSendMessageToolInputSchema },
-      mcp: { inputSchema: sessionSendMessageToolInputSchema },
+      mcp: { inputSchema: sessionSendMessageMcpInputSchema },
       voice: { inputSchema: sessionSendMessageVoiceInputSchema, toolInputSchema: sessionSendMessageVoiceToolInputSchema,
         toolDescription: 'Send to the named Session: put its name in sessionTitle, without sessionId. Use the open Session only if unnamed. reply: none to send, wait to hear now, return for a later answer to the source Session. From Home offer wait. Say the result title when confirming or introducing the answer.',
         inputHints: { fields: [...sessionSendInputHintFields,
