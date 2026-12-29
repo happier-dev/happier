@@ -41,6 +41,23 @@ it('does not reinterpret help after the argument terminator', async () => {
 });
 
 it.each([
+  ['mcp', '--arg', '--help'], ['mcp', '--arg', '-h'], ['mcp', '--arg=--help'], ['bridge', '--arg', '--help'],
+])(
+  'leaves a child help operand in %s server arguments (%j)',
+  async (root, ...operand) => {
+    expect(await tryPrintFamilyHelp([root, 'servers', 'add', ...operand])).toBe(false);
+  },
+);
+
+it('still handles standalone MCP server add help after a child help operand', async () => {
+  const output = captureConsoleLogAndMuteStdout();
+  try {
+    expect(await tryPrintFamilyHelp(['mcp', 'servers', 'add', '--arg', '-h', '--help'])).toBe(true);
+    expect(output.logs.join('\n')).toContain('mcp servers add');
+  } finally { output.restore(); }
+});
+
+it.each([
   ['send', 'session-1', 'help'],
   ['session', 'send', 'session-1', 'help'],
   ['session', 'title', 'session-1', 'help'],
@@ -87,6 +104,15 @@ it.each([
   try {
     expect(await tryPrintFamilyHelp([...path, '--help', '--json'])).toBe(true);
     expect(JSON.parse(output.stdoutChunks.join(''))).toMatchObject({ v: 1, ok: true, kind, data: { help: expect.any(String) } });
+  } finally { output.restore(); }
+});
+
+it.each([false, true])('shows the local Team logo file option in top-level help (JSON=%s)', async (json) => {
+  const output = captureConsoleLogAndMuteStdout();
+  try {
+    expect(await tryPrintFamilyHelp(['teams', 'logo', 'set', '--help', ...(json ? ['--json'] : [])])).toBe(true);
+    const help = json ? JSON.parse(output.stdoutChunks.join('')).data.help : output.logs.join('\n');
+    expect(help).toContain('--image-file <path>');
   } finally { output.restore(); }
 });
 

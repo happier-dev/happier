@@ -18,6 +18,7 @@ import {
   type PluginCommandProjection,
 } from './pluginCommandProjection';
 import {
+  PLUGIN_COMMAND_INPUT_JSON_ALIASES,
   normalizePluginCommandActionInputTokens,
   resolvePluginCommandActionInputContract,
 } from './pluginCommandFields';
@@ -71,25 +72,16 @@ function parseInvocationArgs(args: readonly string[]): Readonly<
   for (let index = 0; index < args.length; index += 1) {
     const token = args[index] ?? '';
     if (token === '--json') continue;
-    if (token === '--input') {
-      if (hasInput) return { ok: false, message: 'Plugin commands accept --input exactly once' };
-      const raw = args[index + 1];
-      if (raw === undefined) return { ok: false, message: '--input requires a JSON value' };
+    const equalsIndex = token.indexOf('=');
+    const flag = equalsIndex < 0 ? token : token.slice(0, equalsIndex);
+    if (PLUGIN_COMMAND_INPUT_JSON_ALIASES.includes(flag)) {
+      if (hasInput) return { ok: false, message: 'Provide whole-input JSON only once' };
+      const raw = equalsIndex < 0 ? args[++index] : token.slice(equalsIndex + 1);
+      if (raw === undefined) return { ok: false, message: `${flag} requires a JSON value` };
       try {
-        input = JSON.parse(raw) as unknown;
+        input = JSON.parse(raw);
       } catch {
-        return { ok: false, message: 'Invalid --input JSON' };
-      }
-      hasInput = true;
-      index += 1;
-      continue;
-    }
-    if (token.startsWith('--input=')) {
-      if (hasInput) return { ok: false, message: 'Plugin commands accept --input exactly once' };
-      try {
-        input = JSON.parse(token.slice('--input='.length)) as unknown;
-      } catch {
-        return { ok: false, message: 'Invalid --input JSON' };
+        return { ok: false, message: `Invalid ${flag} JSON` };
       }
       hasInput = true;
       continue;

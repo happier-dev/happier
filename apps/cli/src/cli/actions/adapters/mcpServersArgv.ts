@@ -10,6 +10,7 @@ import { configuration } from '@/configuration';
 import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveCurrentAccountAdministrationMachine } from '@/api/machine/resolveCurrentAccountMachineTarget';
 import { argvBeforeOptionTerminator } from '@/cli/commands/shared/argvFlags';
+import { normalizeMcpServerAddArgv } from '@/cli/processArgs';
 import { resolveAdmittedActionCliCommand } from '@/cli/commandRegistry';
 import type { CompiledActionCliCommand } from '../compileSingleCommand';
 import { readActionCliServerId } from '../actionServerTarget';
@@ -43,16 +44,7 @@ async function handleMcpServerAddCliCommand(params: Readonly<{
     resolveAdmittedActionCliCommand(['mcp', 'servers', 'list']),
   ]);
   if (!command || !list) throw new Error('MCP Action command is unavailable');
-  // 0.2 consumed the next --arg token literally, even when it looked like a flag.
-  const argv: string[] = [];
-  let literals = false;
-  for (let index = 0; index < params.argv.length; index++) {
-    const token = params.argv[index]!;
-    if (token === '--') literals = true;
-    if (!literals && token === '--arg' && params.argv[index + 1] !== undefined) {
-      argv.push(`--arg=${params.argv[++index]}`);
-    } else argv.push(token);
-  }
+  const argv = normalizeMcpServerAddArgv(params.argv);
   const options = argvBeforeOptionTerminator(argv);
   const parsed = parseActionCliInput(command, stripTransportTokens(command, argv.slice(3)));
   if (!parsed.ok || parsed.canonicalBase || options.includes('--help') || options.includes('-h')

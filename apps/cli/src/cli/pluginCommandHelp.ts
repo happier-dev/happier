@@ -17,14 +17,18 @@ export async function renderPluginCommandHelp(params: Readonly<{
   args: readonly string[];
   registry: PluginCommandActionInputRegistry;
 }>): Promise<string> {
+  const { PLUGIN_COMMAND_INPUT_JSON_FLAG, PLUGIN_COMMAND_INPUT_JSON_LEGACY_FLAG, resolvePluginCommandActionInputContract } =
+    await import('./pluginCommandInputContract');
+  const inputUsage = `[${PLUGIN_COMMAND_INPUT_JSON_FLAG} <json>] [--json]`;
+  const inputAlias = `Alias: ${PLUGIN_COMMAND_INPUT_JSON_LEGACY_FLAG} <json>`;
   const requestedPath = readPluginCommandPath(params.args);
   const exact = params.projection.commands.find((command) => (
     command.path.length === requestedPath.length
     && command.path.every((segment, index) => segment === requestedPath[index])
   ));
   if (exact) {
-    const [{ resolvePluginCommandActionInputContract }, { listActionCliCommandFlags }, { buildFieldOptionRows }] = await Promise.all([
-      import('./pluginCommandInputContract'), import('./actions/fieldFlags'), import('./actions/fieldHelp'),
+    const [{ listActionCliCommandFlags }, { buildFieldOptionRows }] = await Promise.all([
+      import('./actions/fieldFlags'), import('./actions/fieldHelp'),
     ]);
     // Help reads the same derivation the parser does, so a documented flag is
     // always an accepted one.
@@ -40,8 +44,8 @@ export async function renderPluginCommandHelp(params: Readonly<{
       `${exact.title}`,
       exact.description ?? '',
       '',
-      `Usage: happier ${exact.path.join(' ')} ${fieldUsage}[--input-json <json>] [--json]`,
-      'Alias: --input <json>',
+      `Usage: happier ${exact.path.join(' ')} ${fieldUsage}${inputUsage}`,
+      inputAlias,
       ...(documentedFields.length > 0
         ? ['', 'Options:', ...buildFieldOptionRows(documentedFields).map((row) => `  ${row.label}  ${row.description}`), '']
         : []),
@@ -61,8 +65,8 @@ export async function renderPluginCommandHelp(params: Readonly<{
     && command.visibility === 'default'
   ));
   return [
-    `Usage: happier ${params.root} <command> [--input-json <json>] [--json]`,
-    'Alias: --input <json>',
+    `Usage: happier ${params.root} <command> ${inputUsage}`,
+    inputAlias,
     '',
     ...commands.map((command) => `  ${command.path.slice(1).join(' ')}  ${command.description ?? command.title}`),
   ].join('\n');

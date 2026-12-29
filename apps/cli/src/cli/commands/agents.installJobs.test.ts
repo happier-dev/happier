@@ -223,6 +223,31 @@ describe('Agent CLI compiled install jobs', () => {
     }
   });
 
+  it.skipIf(process.platform === 'win32')('reports setup dry-run skips for installed Agents and plans missing and forced installs', async () => {
+    const spec = getAgentCliRuntimeSpec('codex');
+    if (!spec) throw new Error('Codex runtime spec is required');
+    const command = resolveAgentCliManagedCommandPathForRuntime(spec, { happyHomeDir: home });
+    const owner = fixture();
+    const output = captureConsoleLogAndMuteStdout();
+    try {
+      await owner.run(['setup', '--provider', 'codex', '--dry-run']);
+      expect(output.logs.pop()).toMatch(/would install codex/u);
+      await mkdir(dirname(command), { recursive: true });
+      await writeFile(command, '#!/bin/sh\nprintf "codex 1.2.3\\n"\n', { mode: 0o755 });
+      await owner.run(['setup', '--provider', 'codex', '--dry-run']);
+      expect.soft(output.logs.pop()).toMatch(/skip.*codex.*already installed/iu);
+      const { staticCommandDescriptors } = await import('@/cli/commandDescriptors');
+      const alias = staticCommandDescriptors.agent;
+      if (!alias?.handler) throw new Error('The singular agent command is required');
+      const aliasArgs = ['agent', 'setup', '--provider', 'codex', '--dry-run'];
+      await alias.handler({ args: aliasArgs, rawArgv: ['happier', ...aliasArgs], terminalRuntime: null });
+      expect(output.logs.pop()).toMatch(/skip.*codex.*already installed/iu);
+      await owner.run(['setup', '--provider', 'codex', '--dry-run', '--force']);
+      expect(output.logs.pop()).toMatch(/would install codex/u);
+      expect(owner.requests).toEqual([]);
+    } finally { output.restore(); }
+  });
+
   it.each([
     { args: ['setup', '--yes'], decision: 'approve' },
     // Naming one Agent on a plain install keeps the ordinary Ask.

@@ -8,7 +8,11 @@ export type PluginCommandActionInputRegistry = Readonly<{
 }>;
 
 /** `--input` remains an accepted spelling of whole-input JSON for installed callers. */
-export const PLUGIN_COMMAND_INPUT_JSON_ALIASES: readonly string[] = Object.freeze(['--input', '--input-json']);
+export const PLUGIN_COMMAND_INPUT_JSON_FLAG = '--input-json';
+export const PLUGIN_COMMAND_INPUT_JSON_LEGACY_FLAG = '--input';
+export const PLUGIN_COMMAND_INPUT_JSON_ALIASES: readonly string[] = Object.freeze([
+  PLUGIN_COMMAND_INPUT_JSON_LEGACY_FLAG, PLUGIN_COMMAND_INPUT_JSON_FLAG,
+]);
 
 export type PluginCommandActionInputContract = Readonly<{
   fields: readonly ActionCliField[];
@@ -26,8 +30,10 @@ export function normalizePluginCommandActionInputTokens(tokens: readonly string[
       return [token];
     }
     if (token === '--json') return [];
-    if (token === '--input') return ['--input-json'];
-    if (token.startsWith('--input=')) return [`--input-json=${token.slice('--input='.length)}`];
+    if (token === PLUGIN_COMMAND_INPUT_JSON_LEGACY_FLAG) return [PLUGIN_COMMAND_INPUT_JSON_FLAG];
+    if (token.startsWith(`${PLUGIN_COMMAND_INPUT_JSON_LEGACY_FLAG}=`)) {
+      return [PLUGIN_COMMAND_INPUT_JSON_FLAG + token.slice(PLUGIN_COMMAND_INPUT_JSON_LEGACY_FLAG.length)];
+    }
     return [token];
   }));
 }

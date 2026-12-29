@@ -496,7 +496,12 @@ describe('handlePluginCommandCliCommand help', () => {
 });
 
 describe('plugin command host registry synchronization', () => {
-  it('dispatches a supported command to the applied daemon without activating a CLI runtime', async () => {
+  it.each([
+    ['--input', '{"value":"hello"}'],
+    ['--input-json', '{"value":"hello"}'],
+    ['--input={"value":"hello"}'],
+    ['--input-json={"value":"hello"}'],
+  ])('dispatches a schema-less command with %j to the applied daemon without activating a CLI runtime', async (...tokens) => {
     const notes = command({
       pluginId: 'happier.bundled.notes',
       id: 'add-local-command',
@@ -525,8 +530,8 @@ describe('plugin command host registry synchronization', () => {
       const signal = new AbortController().signal;
       await handlePluginCommandCliCommand('memo', {
         signal,
-        args: ['memo', 'add', '--input', '{"value":"hello"}', '--json'],
-        rawArgv: ['happier', 'memo', 'add', '--input', '{"value":"hello"}', '--json'],
+        args: ['memo', 'add', ...tokens, '--json'],
+        rawArgv: ['happier', 'memo', 'add', ...tokens, '--json'],
         terminalRuntime: null,
       });
 

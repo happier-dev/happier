@@ -97,6 +97,17 @@ describe('MCP compiled CLI predecessor spellings', () => {
     expect(MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1['mcp.servers.create'].safeParse(envelope.data).success).toBe(true);
   });
 
+  it('passes split help-looking arguments to the child command', async () => {
+    const owner = fixture();
+    expect(await owner.run([
+      'mcp', 'servers', 'add', 'fixture', '--command', 'fixture-command',
+      '--arg', '--help', '--arg', '-h', '--json',
+    ])).toBe(true);
+    expect(owner.current().servers).toEqual([expect.objectContaining({
+      stdio: { command: 'fixture-command', args: ['--help', '-h'] },
+    })]);
+  });
+
   it('binds remote headers and environment through metadata without resolving secret bytes', async () => {
     const owner = fixture();
     expect(await owner.run(['mcp', 'servers', 'add', 'remote', '--transport', 'http', '--url', 'https://mcp.example.test',
