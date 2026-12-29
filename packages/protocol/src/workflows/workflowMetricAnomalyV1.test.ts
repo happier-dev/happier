@@ -112,9 +112,9 @@ test('series request covers six seasonal comparisons for the earliest preview pe
   });
 });
 
-test('a 23-hour alert compares six repeated UTC hours in preview and hosted evaluation', () => {
+test.each([23, 23.5])('a %s-hour alert compares six repeated UTC hours in preview and hosted evaluation', hours => {
   const hour = 3_600_000;
-  const duration = 23 * hour;
+  const duration = hours * hour;
   const previewTo = 200 * duration;
   const input = WorkflowAnomalyBacktestInputV1Schema.parse({
     ...policy, viewRef: {}, previewTo, granularity: duration, seasonality: 'hour',
@@ -134,6 +134,13 @@ test('a 23-hour alert compares six repeated UTC hours in preview and hosted eval
   const series = { periods: points.filter(({ period }) => selected.has(period.from)),
     provenance: { queryRef: {}, completeness: { complete: true } } };
   assert.deepEqual(evaluateWorkflowMetricSeries(series, input), { evaluation: expected, periodTo: previewTo });
+});
+
+test('a period slightly longer than an hour finds its six comparisons without reading a year', () => {
+  const duration = 61 * 60_000;
+  const { range, periodStarts } = planMetricAlertSeries(9000 * duration, duration, 'hour', true);
+  assert.ok((periodStarts?.length ?? 0) > 6);
+  assert.ok(range.to - deriveMetricSeriesRange(range.to, duration, 'hour').from < 45 * day);
 });
 
 test('a native five-minute backtest uses the source bucket for its six comparison slots', async () => {

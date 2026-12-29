@@ -72,20 +72,23 @@ function comparableHistoryMs(periodMs: number, seasonality: MetricAnomalyPolicy[
   if (seasonality === 'none') return COMPARISON_SLOTS * periodMs;
   const cycleMs = seasonality === 'hour' ? DAY_MS : WEEK_MS;
   const slotMs = seasonality === 'weekday' ? DAY_MS : HOUR_MS;
-  if (periodMs % slotMs !== 0) return COMPARISON_SLOTS * Math.max(periodMs, cycleMs);
+  if (periodMs < slotMs) return COMPARISON_SLOTS * cycleMs;
 
-  // Aligned periods revisit the same UTC slot after the period and season both repeat.
-  const cycleSlots = cycleMs / slotMs;
-  let divisor = cycleSlots;
-  let remainder = (periodMs / slotMs) % cycleSlots;
-  while (remainder !== 0) {
-    [divisor, remainder] = [remainder, divisor % remainder];
+  // Each step moves the period start through the UTC cycle. The first steps that land less than one
+  // slot ahead of the start and less than one slot behind it bound the longest wait for the same slot.
+  let ahead = 0;
+  let behind = 0;
+  for (let steps = 1; !ahead || !behind; steps += 1) {
+    const moved = steps * (periodMs % cycleMs) % cycleMs;
+    if (moved === 0) return COMPARISON_SLOTS * periodMs * steps;
+    if (moved < slotMs) ahead ||= steps;
+    else if (cycleMs - moved < slotMs) behind ||= steps;
   }
-  return COMPARISON_SLOTS * periodMs * (cycleSlots / divisor);
+  return COMPARISON_SLOTS * periodMs * (ahead + behind);
 }
 
 function anomalyHistoryFrom(to: number, duration: number, seasonality: MetricAnomalyPolicy['seasonality']): number {
-  return to - PREVIEW_DAYS * DAY_MS - comparableHistoryMs(duration, seasonality);
+  return Math.max(0, to - PREVIEW_DAYS * DAY_MS - comparableHistoryMs(duration, seasonality));
 }
 
 /** Request the preview plus six complete comparison slots before its earliest point. */
@@ -108,7 +111,7 @@ export function planMetricAlertSeries(
 ) {
   const { duration, floor } = metricPeriodAlignment(granularity);
   const to = floor(anchorMs);
-  const earliest = Math.max(0, anomalyHistoryFrom(to, duration, seasonality));
+  const earliest = anomalyHistoryFrom(to, duration, seasonality);
   const from = floor(earliest + duration - 1);
   const maxPeriods = MAX_ANOMALY_SAMPLES + 1;
   if (!fillsEmptyPeriods) return { range: { from, to }, maxPeriods };
