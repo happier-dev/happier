@@ -1,6 +1,7 @@
 import { type AccountEncryptionMigrateCollectionRowReplacement } from '@happier-dev/protocol/account/encryptionMigrate';
 import { type VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import { type AccountPasswordCredentialV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
+import { readSavedSecretAuthorizedAccountIdsInTx } from "@/app/account/savedSecrets/savedSecretRecipientAudience";
 import { readCollectionSharingAudienceInTx } from '@/app/plugins/data/collections/sharingStorage';
 
 import { assertAccountChangePublicationAudienceInTx, beforeAccountChangePublication, markAccountChanged } from "@/app/changes/markAccountChanged";
@@ -79,6 +80,10 @@ async function readAccountEncryptionTransitionAudienceInTx(tx: Tx, accountId: st
         for (const recipients of (await resolveTaskAudiencesInTx(tx, tasks.map(task => task.id))).values()) {
             for (const recipient of recipients) accountIds.add(recipient);
         }
+    }
+    const secrets = await tx.savedSecretResource.findMany({ where: { ownerAccountId: accountId }, select: { id: true } });
+    for (const recipient of await readSavedSecretAuthorizedAccountIdsInTx(tx, secrets.map(secret => secret.id))) {
+        accountIds.add(recipient);
     }
     for (const recipient of await readCollectionSharingAudienceInTx(tx, { accountId, deletedAt: null })) accountIds.add(recipient);
     return [...accountIds].sort();

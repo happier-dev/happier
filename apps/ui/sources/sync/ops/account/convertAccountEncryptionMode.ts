@@ -98,6 +98,8 @@ import type { AccountSettingsScope } from '@/sync/domains/settings/scope/account
 import type { AuthContextType } from '@/auth/context/AuthContext';
 import { fetchAccountSecurity } from '@/sync/api/auth/accountSecurity';
 import { readSavedSecretCatalog } from '@/sync/api/account/apiSavedSecretCatalog';
+import { isOwnedSavedSecretInSourceMode } from '@/sync/ops/account/buildAccountEncryptionSavedSecretResourcesDirective';
+import { readSavedSecretResourceRecipientReadiness } from '@/sync/ops/settings/savedSecretResourceOperations';
 import { readDiscussionAttachmentStoredContent, stageDiscussionAttachmentAccountEncryptionConversion,
     cancelDiscussionAttachmentAccountEncryptionConversion } from '@/sync/api/discussions/discussionAttachmentTransport';
 
@@ -374,7 +376,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         });
         const readSharingInventory = async () => {
             let artifactShares: ItemSharesV1 | undefined;
-            const [todoRows, artifactRows, discussionsInventory, pluginDataInventory, machinePresetShares] = await Promise.all([
+            const [todoRows, artifactRows, discussionsInventory, pluginDataInventory, machinePresetShares, savedSecretCatalog] = await Promise.all([
                 fetchAccountEncryptionMigrationKvInventory({ namespace: 'todo', credentials, request: homeRequest, scope: migrationScope }),
                 fetchAccountEncryptionMigrationArtifactInventory({ credentials, request: homeRequest, scope: migrationScope,
                     encryptionMode: currentness.mode, onShares: shares => { artifactShares = shares; } }),
@@ -383,13 +385,38 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 nextMode === 'e2ee' && expectedAudience ? readMachinePresetShares({
                     scope: homeScope, homeId: expectedAudience.serverIdentityId, request: homeRequest, readOwnedMachines, signal: params.signal,
                 }) : undefined,
+                readSavedSecretCatalog(homeScope, params.signal),
             ]);
             requireCurrentScope();
+            if (!savedSecretCatalog.ok && savedSecretCatalog.failure.kind !== 'unsupported') {
+                throw new Error('Saved Secret migration census is unavailable');
+            }
+            const savedSecretResources = savedSecretCatalog.ok ? savedSecretCatalog.resources : undefined;
+            const sharedSecrets = nextMode === 'e2ee' ? savedSecretResources?.flatMap(row => {
+                if (!isOwnedSavedSecretInSourceMode(row, currentness.mode) || !row.entry.audience) return [];
+                const { accounts, teams, groups } = row.entry.audience;
+                const audience = itemShareAudienceOfV1([...accounts, ...teams, ...groups]);
+                return isEmptyItemShareAudienceV1(audience) ? [] : [{ row, audience }];
+            }) ?? [] : [];
+            const secretShares = [];
+            const savedSecretRecipientCensuses = new Map<string, Extract<Awaited<ReturnType<typeof readSavedSecretResourceRecipientReadiness>>, { ok: true }>['recipients']>();
+            for (const { row, audience } of sharedSecrets) {
+                const census = await readSavedSecretResourceRecipientReadiness({ scope: homeScope, resourceId: row.resourceId, signal: params.signal });
+                requireCurrentScope();
+                if (!census.ok || census.revision !== row.entry.revision) {
+                    throw accountEncryptionMigrationResponseError(400, { error: 'invalid-params', reason: 'migration_inventory_changed' });
+                }
+                const recipients = census.recipients.filter(recipient => recipient.account.accountId !== accountId);
+                savedSecretRecipientCensuses.set(row.resourceId, recipients);
+                secretShares.push({ id: row.resourceId, audience });
+            }
+            const savedSecretShares = secretShares.length ? setItemShareAudiencesV1(emptyItemSharesV1('saved_secret'), secretShares) : undefined;
             const shareRecords = nextMode === 'e2ee'
                 ? [artifactShares, readTaskSharesOfInventory(accountId, todoRows), readDiscussionSharesOfInventory(discussionsInventory),
-                    machinePresetShares].filter(record => record !== undefined)
+                    machinePresetShares, savedSecretShares].filter(record => record !== undefined)
                 : [];
-            return { todoRows, artifactRows, artifactShares, discussionsInventory, pluginDataInventory, machinePresetShares, shareRecords };
+            return { todoRows, artifactRows, artifactShares, discussionsInventory, pluginDataInventory, machinePresetShares,
+                savedSecretResources, savedSecretShares, savedSecretRecipientCensuses, shareRecords };
         };
         const confirmRunHistory = params.confirmFinishedRunHistory;
         const fetchAutomationsInventory = (beforeRunId?: string) => fetchAccountEncryptionMigrationAutomationsInventory({
@@ -422,6 +449,8 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 ...sharingInventory.todoRows.map(row => row.resource?.recipients),
                 ...sharingInventory.discussionsInventory.items.map(row => 'recipients' in row ? row.recipients.recipients : undefined),
                 ...sharingInventory.pluginDataInventory.collections.map(row => row.resource?.recipients),
+                ...Array.from(sharingInventory.savedSecretRecipientCensuses.values(), recipients =>
+                    recipients.map(({ account }) => ({ recipientAccountId: account.accountId }))),
             ]);
         }
         if (!reviewPreparedRequest && !await reviewRunHistory({
@@ -659,7 +688,8 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         }
         const sessionModes = new Map<string, Readonly<{ sessionId: string; encryptionMode: 'plain' | 'e2ee' }>>();
         const [
-            { todoRows, artifactRows, artifactShares, discussionsInventory, pluginDataInventory, machinePresetShares, shareRecords },
+            { todoRows, artifactRows, artifactShares, discussionsInventory, pluginDataInventory, machinePresetShares,
+                savedSecretResources, savedSecretShares, savedSecretRecipientCensuses, shareRecords },
             machineRows,
             storedWorkspaceRows,
             sessionRows,
@@ -694,13 +724,6 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             workspaceRows.push(await createPlainAccountKvRow(key, value, credentials, homeRequest));
             requireCurrentScope();
         }
-        // The owner's Saved Secret materials: the migration reseals the ones it
-        // owns with no grants. A Home without the resource route has none.
-        const savedSecretCatalog = await readSavedSecretCatalog(capturedRequest.scope, params.signal);
-        requireCurrentScope();
-        if (!savedSecretCatalog.ok && savedSecretCatalog.failure.kind !== 'unsupported') {
-            throw new Error('Saved Secret migration census is unavailable');
-        }
         const automations = automationsInventory.templates.map(row => ({
             id: row.automationId, templateVersion: row.expectedTemplateVersion,
             templateCiphertext: row.templateCiphertext,
@@ -708,7 +731,8 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         const targetWritePolicy = admitAccountWritePolicy({
             mode: nextMode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null,
         });
-        let sharedReadersAwaitingEncryption = false;
+        let sharedReadersAwaitingEncryption = [...savedSecretRecipientCensuses.values()]
+            .some(recipients => recipients.some(recipient => !recipient.signedXWingRecipient));
         const reportSharedRecipients: NonNullable<Parameters<typeof buildAccountEncryptionMigrationStorageDirectives>[0]['reportSharedRecipients']> =
             recipients => {
                 sharedReadersAwaitingEncryption ||= Object.values(
@@ -753,6 +777,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 artifactShares,
                 reportPreparedShares: shares => { preparedShares = shares; },
                 machinePresetShares,
+                savedSecretShares,
                 discussionsInventory,
                 reportSharedRecipients,
                 readDiscussionAttachment: (discussionId, messageId, blobId) => readDiscussionAttachmentStoredContent({
@@ -773,7 +798,8 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                     check: requireCurrentScope, signal: params.signal, sessionId: row.id, row,
                 }) } : {}),
                 readArtifactBlob: (artifactId, blobId) => fetchArtifactBlob(credentials, artifactId, blobId, currentness.mode, { request: homeRequest }),
-                savedSecretResources: savedSecretCatalog.ok ? savedSecretCatalog.resources : undefined,
+                savedSecretResources,
+                savedSecretRecipientCensuses,
                 stageArtifactBlob: async (artifactId, blobId, content) => {
                     requireCurrentScope();
                     const staged = await stageArtifactBlobAccountEncryptionConversion(credentials, artifactId, blobId, content, { request: homeRequest });
@@ -801,6 +827,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             ...(storageDirectives.todos.action === 'migrate' ? storageDirectives.todos.items.map(row => row.recipientKeyEnvelopes) : []),
             ...(storageDirectives.discussions?.items ?? []).map(row => row.recipientKeyEnvelopes),
             ...pluginDataDirectives.collections.map(row => row.recipientKeyEnvelopes),
+            ...(storageDirectives.savedSecretResources?.items ?? []).map(row => row.recipientKeyEnvelopes),
         ]) : undefined;
         if (!reviewPreparedRequest && preparedAudience && (['accountIds', 'teamIds', 'groupIds'] as const).some(key => {
             const reviewed = new Set(reviewedAudience?.[key]);

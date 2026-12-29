@@ -90,6 +90,7 @@ import {
     readExplicitResourceRecipientAccountsInTx,
     projectResourceRecipientReadinessV1,
     projectStoredResourceRecipientEnvelopeCensusV1,
+    readRequiredResourceRecipientEnvelopeRejectionV1,
     readResourceRecipientEnvelopeRejectionV1,
     readTargetOwnerRecipientEnvelopeRejectionV1,
     resolveSavedSecretAudienceAccountIdsInTx,
@@ -776,8 +777,6 @@ async function upsertSavedSecretResourceKeyEnvelopesInTx(
         });
     }
 }
-
-const SAVED_SECRET_RECIPIENT_ACCOUNT_SELECT = RESOURCE_RECIPIENT_ACCOUNT_SELECT;
 
 export type SavedSecretResourceServiceError =
     | "terms_acceptance_required"
@@ -1562,11 +1561,10 @@ export async function listSavedSecretResourceEnvelopeCensusInTx(
 ): Promise<SavedSecretResourceServiceResult<SavedSecretResourceEnvelopeCensusProjection, "resource_not_found" | "forbidden" | "invalid_resource">> {
     const resource = await tx.savedSecretResource.findUnique({
         where: { id: input.resourceId },
-        select: { ownerAccountId: true, encryptionMode: true, revision: true },
+        select: { ownerAccountId: true, revision: true },
     });
     if (!resource) return { ok: false, error: "resource_not_found" };
     if (resource.ownerAccountId !== input.accountId) return { ok: false, error: await refuseSavedSecretNonOwnerInTx(tx, input) };
-    if (resource.encryptionMode !== "e2ee") return { ok: false, error: "invalid_resource" };
 
     const authorizedIds = await readSavedSecretAuthorizedAccountIdPageInTx(tx, input);
     const pageIds = authorizedIds.slice(0, input.limit);
@@ -2910,20 +2908,17 @@ export type UpdateSavedSecretResourceInput = Readonly<{
     toMode?: "plain" | "e2ee";
     /** Owner and current-recipient envelopes, only for a Plain to E2EE conversion. */
     keyEnvelopes?: readonly SavedSecretRecipientEnvelopeInput[];
-    /**
-     * Only the Account-mode migration transaction sets this. The Account row
-     * still holds the source mode until the migration's final step, so the
-     * admitted target mode and the verified target content key stand in for
-     * the persisted owner mode and key; the route already admitted the target
-     * against Home policy.
-     */
-    accountModeTransition?: SavedSecretAccountModeTransition;
 }>;
 
-export type SavedSecretAccountModeTransition = Readonly<{
+// The migration coordinator has admitted the target mode, owner key, and
+// publication Accounts. The Account row still holds the source mode.
+type SavedSecretAccountModeTransition = Readonly<{
     toMode: "plain" | "e2ee";
     ownerContentPublicKeyFingerprint: string | null;
     targetRecipient?: VerifiedOtherResourceRecipientV1;
+    recipientAccountIds?: readonly string[];
+    authorizedAccountIds: readonly string[];
+    recipientsById: ReadonlyMap<string, ResourceRecipientAccountRow>;
 }>;
 
 /**
@@ -2970,6 +2965,7 @@ async function readSavedSecretUpdateInTx(
     input: UpdateSavedSecretResourceInput,
     validateOnly?: true,
     acknowledgedDigest?: string | null,
+    transition?: SavedSecretAccountModeTransition,
 ) {
     const resource = await tx.savedSecretResource.findUnique({
         where: { id: input.resourceId },
@@ -2985,15 +2981,14 @@ async function readSavedSecretUpdateInTx(
     }
     if (!isSavedSecretDisplayNameValid(input)) return { ok: false, error: "invalid_resource" } as const;
     const converting = input.toMode !== undefined && input.toMode !== resource.encryptionMode;
-    const transition = input.accountModeTransition;
     // The person allows a key by itself, never along with an Account's change of mode.
     if (transition && input.storedContent.t === 'encrypted' && input.storedContent.homeCopy) return { ok: false, error: "invalid_resource" } as const;
-    const owner = await tx.account.findUnique({
+    const owner = transition ? undefined : await tx.account.findUnique({
         where: { id: input.accountId },
-        select: SAVED_SECRET_RECIPIENT_ACCOUNT_SELECT,
+        select: { encryptionMode: true },
     });
-    if (!owner) return { ok: false, error: "resource_not_found" } as const;
-    const accountMode = transition?.toMode ?? owner.encryptionMode;
+    const accountMode = transition?.toMode ?? owner?.encryptionMode;
+    if (!accountMode) return { ok: false, error: "resource_not_found" } as const;
     const previousContent = readStoredContent(input.resourceId, resource.storedContent);
     const previousCopy = readHomeCloudCredentialCopy(previousContent);
     const previousRef = readHomeCloudConsentRef(previousContent);
@@ -3007,8 +3002,8 @@ async function readSavedSecretUpdateInTx(
         && nextContent.t === 'plain' && nextContent.v.v === 3 && !nextContent.v.cloudSessionCredential
         ? { ...nextContent, v: { ...nextContent.v, cloudSessionCredential: previousCopy } } : nextContent;
     // Account.encryptionMode is the authority: on an E2EE Account a rename or
-    // rotation never lands Plain, including on a shared resource a Plain-to-E2EE
-    // switch left Plain; the client re-seals it to E2EE or the write is refused.
+    // rotation never lands Plain by default; the client re-seals it to E2EE
+    // or the write is refused.
     // Exception (ORCH rulings 10-31, D1 and F1(b)): the owner's confirmed
     // Home-managed directive (`toMode: "plain"`) is a deliberate choice to let
     // the Home manage that secret. It is re-confirmed in place on every Plain
@@ -3038,27 +3033,35 @@ async function readSavedSecretUpdateInTx(
     if (envelopes.length > 0 && !(converting && nextMode === "e2ee")) {
         return { ok: false, error: "invalid_resource" } as const;
     }
-    const authorizedAccountIds = await listAuthorizedAccountIdsForResourceInTx(tx, input.resourceId);
+    const authorizedAccountIds = transition?.authorizedAccountIds ?? await listAuthorizedAccountIdsForResourceInTx(tx, input.resourceId);
     if (converting && nextMode === "e2ee") {
         if (accountMode !== "e2ee") return { ok: false, error: "recipient_mode_unsupported" } as const;
-        const authorized = new Set(authorizedAccountIds);
-        if (envelopes.some((envelope) => !authorized.has(envelope.recipientAccountId))) {
-            return { ok: false, error: "invalid_resource" } as const;
-        }
         if (transition) {
+            const ownerEnvelopes = envelopes.filter(envelope => envelope.recipientAccountId === input.accountId);
             if (transition.ownerContentPublicKeyFingerprint === null || readTargetOwnerRecipientEnvelopeRejectionV1({
                 ownerAccountId: input.accountId,
                 ownerContentPublicKeyFingerprint: transition.ownerContentPublicKeyFingerprint,
                 targetRecipient: transition.targetRecipient,
-                envelopes: envelopes.map((envelope) => ({
-                    accountId: envelope.recipientAccountId,
-                    encryptedDataKey: envelope.encryptedDataKey,
-                    recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint,
-                })),
+                envelopes: ownerEnvelopes.map(envelope => ({ ...envelope, accountId: envelope.recipientAccountId })),
             }) !== null) {
                 return { ok: false, error: "invalid_resource" } as const;
             }
+            const recipientIds = authorizedAccountIds.filter(id => transition.recipientsById.has(id));
+            if (!hasSameStringSet(recipientIds, transition.recipientAccountIds ?? [])) {
+                return { ok: false, error: "resource_changed" } as const;
+            }
+            const rejection = readRequiredResourceRecipientEnvelopeRejectionV1({
+                expectedRecipientAccountIds: recipientIds.filter(id => readResourceRecipientEnvelopeBinding(transition.recipientsById.get(id)!)),
+                envelopes: envelopes.filter(envelope => envelope.recipientAccountId !== input.accountId)
+                    .map(envelope => ({ ...envelope, accountId: envelope.recipientAccountId })),
+                recipientsById: transition.recipientsById,
+            });
+            if (rejection !== null) return { ok: false, error: "resource_changed" } as const;
         } else {
+            const authorized = new Set(authorizedAccountIds);
+            if (envelopes.some(envelope => !authorized.has(envelope.recipientAccountId))) {
+                return { ok: false, error: "invalid_resource" } as const;
+            }
             // The owner must keep its own access, exactly as at creation; the
             // remaining recipients are prepared by the existing census/repair pass.
             if (!envelopes.some((envelope) => envelope.recipientAccountId === input.accountId)) {
@@ -3120,11 +3123,23 @@ export async function updateSavedSecretResourceInTx(
     // upgrade while holding the Secret, and mode/key reads follow admission.
     const recheckAudience = await acquireSavedSecretPublicationAccountsInTx(tx, input.accountId,
         () => listAuthorizedAccountIdsForResourceInTx(tx, input.resourceId), 'serializing');
-    const admitted = await readSavedSecretUpdateInTx(tx, input, undefined, acknowledgedDigest);
+    return await applySavedSecretResourceUpdateInTx(tx, input, { acknowledgedDigest, recheckAudience });
+}
+
+async function applySavedSecretResourceUpdateInTx(
+    tx: Tx,
+    input: UpdateSavedSecretResourceInput,
+    options: Readonly<{
+        acknowledgedDigest?: string | null;
+        recheckAudience?: () => Promise<void>;
+        transition?: SavedSecretAccountModeTransition;
+    }>,
+): Promise<SavedSecretResourceUpdateResult> {
+    const { acknowledgedDigest, recheckAudience, transition } = options;
+    const admitted = await readSavedSecretUpdateInTx(tx, input, undefined, acknowledgedDigest, transition);
     if (!admitted.ok) return admitted;
     const { nextMode, converting, pureCloudWithdrawal, previousCopy, accountMode, storedContent, envelopes,
         authorizedAccountIds } = admitted.value;
-    const transition = input.accountModeTransition;
     // The same receipt answers both: a withdrawn Allow also takes the entry Happier made for it.
     const updated = !transition && await deleteSpentCloudSessionEntryInTx(tx, { resourceId: input.resourceId,
         ownerAccountId: input.accountId, revision: input.expectedRevision, content: storedContent })
@@ -3139,7 +3154,7 @@ export async function updateSavedSecretResourceInTx(
         },
     });
     if (updated.count !== 1) return { ok: false, error: "resource_changed" };
-    await recheckAudience();
+    await recheckAudience?.();
     if (converting) {
         // Envelopes belong to the mode the resource is now in: a Plain resource
         // keeps none, and a converted E2EE one keeps exactly what this write
@@ -3159,22 +3174,16 @@ export async function updateSavedSecretResourceInTx(
         await withdrawHomeCloudCredentialCopiesInTx(tx, { ownerAccountId: input.accountId, heldSecretResourceId: input.resourceId });
     }
     await markResourceChangedForAccounts(tx, input.resourceId, input.expectedRevision + 1, authorizedAccountIds,
-        { dropEnvironmentGrants: Boolean(transition) || pureCloudWithdrawal });
+        { dropEnvironmentGrants: pureCloudWithdrawal });
     return { ok: true, value: { resourceId: input.resourceId, revision: input.expectedRevision + 1 } };
 }
 
 /**
  * The Account-mode migration step for Saved Secrets (F1, ORCH 10-31).
  *
- * Every resource the Account owns with no Account, Team or Group grant is
- * resealed to the target mode in the migration transaction, so it commits or
- * aborts with the credential reseal and the Account mode flip. The census is
- * this owner's: the directive must name exactly those resources, otherwise the
- * migration is refused and nothing stays behind server-readable. Shared
- * resources keep their mode; their next write re-seals them under the Account
- * mode rule in `updateSavedSecretResourceInTx`. Each reseal goes through that
- * one resource writer with the transition authority; the server never opens
- * E2EE material.
+ * Every owned resource in the source mode must be resealed in the same
+ * transaction as the Account mode change. The resource writer preserves
+ * grants and checks the reviewed recipient preparation against current access.
  */
 export async function migrateSavedSecretResourcesForAccountModeInTx(tx: Tx, input: Readonly<{
     accountId: string;
@@ -3188,9 +3197,6 @@ export async function migrateSavedSecretResourcesForAccountModeInTx(tx: Tx, inpu
         where: {
             ownerAccountId: input.accountId,
             encryptionMode: input.fromMode,
-            accountGrants: { none: {} },
-            teamGrants: { none: {} },
-            groupGrants: { none: {} },
         },
         select: { id: true, kind: true },
     });
@@ -3199,21 +3205,26 @@ export async function migrateSavedSecretResourcesForAccountModeInTx(tx: Tx, inpu
     if (items.length !== owned.length || items.some((item) => !ownedById.has(item.resourceId))) {
         return { status: "migration_incomplete" };
     }
+    // The coordinator holds the Account publication cohort through commit.
+    // Read each resource's grant projection and verify each distinct recipient once.
+    const audienceByResource = await readSavedSecretAuthorizedAccountIdsByResourceInTx(tx, owned.map(resource => resource.id));
+    const recipientIds = new Set([...audienceByResource.values()].flat());
+    recipientIds.delete(input.accountId);
+    const recipients = input.toMode === "e2ee"
+        ? await readExplicitResourceRecipientAccountsInTx(tx, [...recipientIds], { status: "active" })
+        : [];
+    const recipientsById = new Map(recipients.map(recipient => [recipient.id, recipient]));
     for (const item of items) {
         const row = ownedById.get(item.resourceId)!;
         if (row.kind !== "apiKey" && row.kind !== "token" && row.kind !== "password" && row.kind !== "other") {
             return { status: "invalid_content" };
         }
-        let keyEnvelopes: SavedSecretRecipientEnvelopeInput[] = [];
-        if (item.ownerKeyEnvelope) {
-            const encryptedDataKey = privacyKit.decodeBase64(item.ownerKeyEnvelope.encryptedDataKey);
-            keyEnvelopes = [{
-                recipientAccountId: item.ownerKeyEnvelope.recipientAccountId,
-                encryptedDataKey,
-                recipientContentPublicKeyFingerprint: item.ownerKeyEnvelope.recipientContentPublicKeyFingerprint,
-            }];
-        }
-        const result = await updateSavedSecretResourceInTx(tx, {
+        const keyEnvelopes = item.ownerKeyEnvelope
+            ? [item.ownerKeyEnvelope, ...item.recipientKeyEnvelopes ?? []].map(envelope => ({
+                ...envelope, encryptedDataKey: privacyKit.decodeBase64(envelope.encryptedDataKey),
+            }))
+            : [];
+        const result = await applySavedSecretResourceUpdateInTx(tx, {
             accountId: input.accountId,
             resourceId: item.resourceId,
             expectedRevision: item.expectedRevision,
@@ -3222,10 +3233,14 @@ export async function migrateSavedSecretResourcesForAccountModeInTx(tx: Tx, inpu
             storedContent: item.storedContent,
             toMode: input.toMode,
             keyEnvelopes,
-            accountModeTransition: {
+        }, {
+            transition: {
                 toMode: input.toMode,
                 ownerContentPublicKeyFingerprint: input.ownerContentPublicKeyFingerprint,
                 targetRecipient: input.targetRecipient,
+                recipientAccountIds: item.recipientAccountIds,
+                authorizedAccountIds: audienceByResource.get(item.resourceId) ?? [],
+                recipientsById,
             },
         });
         if (!result.ok) return { status: result.error === "resource_changed" ? "migration_incomplete" : "invalid_content" };

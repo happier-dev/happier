@@ -1967,6 +1967,77 @@ it.each([
     }, 'plain-created');
 });
 
+it('preserves direct and Team Saved Secret shares when switching Account encryption', async () => {
+    await withCurrentAccount(async fixture => {
+        const { scope } = fixture;
+        const { accountId } = scope;
+        const reader = await createRotatedE2eeAccount();
+        const teamReader = await createRotatedE2eeAccount();
+        const newMember = await createRotatedE2eeAccount();
+        await db.account.update({ where: { id: reader.accountId }, data: { name: 'Secret reader' } });
+        await db.account.update({ where: { id: teamReader.accountId }, data: { name: 'Team-only reader' } });
+        await db.account.update({ where: { id: newMember.accountId }, data: { name: 'New Team reader' } });
+        await db.userRelationship.create({ data: { fromUserId: accountId, toUserId: reader.accountId, status: 'friend' } });
+        const team = await db.team.create({ data: { name: 'Secret Team', memberships: { create: [
+            { accountId, role: 'owner' }, { accountId: teamReader.accountId, role: 'member' },
+        ] } } });
+        const secrets = [];
+        for (const [name, accountGrants, teamGrants] of [
+            ['Direct token', [reader.accountId], []],
+            ['Team token', [], [team.id]],
+        ] as const) {
+            const secret = await createSavedSecretResource({ scope, name, kind: 'token', value: name,
+                accountGrants, teamGrants, groupGrants: [] });
+            const ref = secret.ok ? parseSavedSecretRefV1(secret.resourceRef) : null;
+            if (!secret.ok || ref?.kind !== 'shared_resource') throw new Error('Expected the Saved Secret to be created');
+            secrets.push({ name, resourceRef: secret.resourceRef, resourceId: ref.resourceId });
+        }
+        const readOwnerSecrets = async () => {
+            const context = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
+            try {
+                for (const { resourceRef, name } of secrets) {
+                    expect(await readSavedSecretReferenceInContext(context, resourceRef)).toMatchObject({ ok: true, value: name });
+                }
+            } finally { context.dispose(); }
+        };
+        await withEncryptionSettings(fixture, async (toggle, alert) => {
+            await toggle(true, { inspectReview: async summary => {
+                expect(summary).toContain('Secret reader');
+                expect(summary).toContain('Secret Team');
+                expect(summary).toContain('Team-only reader');
+                expect(summary).not.toContain('New Team reader');
+                await db.teamMembership.create({ data: { teamId: team.id, accountId: newMember.accountId, role: 'member' } });
+            } });
+            expect(migrations).toEqual([400]);
+            expect(alert).toHaveBeenCalledWith('common.error', expect.stringContaining('settingsAccount.encryptionInventoryChanged'));
+
+            expect(await db.savedSecretResourceKeyEnvelope.count({
+                where: { resourceId: { in: secrets.map(secret => secret.resourceId) } },
+            })).toBe(0);
+            await toggle(true, { inspectReview: async summary => {
+                expect(summary).toContain('New Team reader');
+            } });
+            expect(migrations).toEqual([400, 200]);
+            const [direct, forTeam] = secrets;
+            for (const [secret, recipients] of [
+                [direct!, [accountId, reader.accountId]], [forTeam!, [accountId, teamReader.accountId, newMember.accountId]],
+            ] as const) {
+                const resource = await db.savedSecretResource.findUniqueOrThrow({ where: { id: secret.resourceId },
+                    select: { encryptionMode: true, keyEnvelopes: { select: { recipientAccountId: true } } } });
+                expect(resource.encryptionMode).toBe('e2ee');
+                expect(resource.keyEnvelopes.map(envelope => envelope.recipientAccountId).sort()).toEqual(recipients.sort());
+            }
+            await readOwnerSecrets();
+            await toggle(false);
+            expect(migrations).toEqual([400, 200, 200]);
+            await readOwnerSecrets();
+            expect(await db.savedSecretResourceKeyEnvelope.count({
+                where: { resourceId: { in: secrets.map(secret => secret.resourceId) } },
+            })).toBe(0);
+        });
+    }, 'plain-created');
+}, 45_000);
+
 it('names the Document audience before preparation, cancels cleanly, and asks again with the changed audience on retry', async () => {
     await withCurrentAccount(async fixture => {
         const { accountId } = fixture.scope;

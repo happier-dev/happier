@@ -1652,8 +1652,8 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     );
                 }
 
-                // Saved Secrets the Account owns with no grants (including the
-                // records holding converted Connected Account keys) reseal in
+                // The Account's Saved Secrets (including records holding
+                // converted Connected Account keys) reseal in
                 // this transaction, atomically with the credential reseal above.
                 const savedSecretResourcesMigration = await migrateSavedSecretResourcesForAccountModeInTx(tx, {
                     accountId: userId, fromMode: currentMode, toMode,

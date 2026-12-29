@@ -307,7 +307,7 @@ describe('Saved Secret resources follow Account.encryptionMode (SQLite)', () => 
       },
     });
 
-  it('refuses a Plain-to-E2EE switch that would leave owned unshared Saved Secrets server-readable', async () => {
+  it('refuses a Plain-to-E2EE switch that would leave owned Saved Secrets server-readable', async () => {
     const seed = await seedPlainAccount();
     const before = await readResources(seed.owner.id);
     const response = await migrate(seed.owner.id, await toE2eeRequest(seed));
@@ -323,10 +323,10 @@ describe('Saved Secret resources follow Account.encryptionMode (SQLite)', () => 
     expect(await readResources(seed.owner.id)).toEqual(before);
   });
 
-  it('reseals the converted key and the private secret to the owner atomically with the credential, and keeps a shared one readable', async () => {
+  it('reseals all owned Secrets with the credential and keeps the Plain recipient grant pending setup', async () => {
     const seed = await seedPlainAccount();
     const { owner, conversion } = seed;
-    const items = [
+    const unshared = [
       {
         ...(await resealToOwner('anthropic-key', seed.keyContent.v, seed)),
         expectedRevision: 1,
@@ -336,20 +336,14 @@ describe('Saved Secret resources follow Account.encryptionMode (SQLite)', () => 
         expectedRevision: 1,
       },
     ];
-    // A shared resource is not this migration's to reseal: naming it refuses the whole switch.
-    const sharedNamed = await migrate(
-      owner.id,
-      await toE2eeRequest(seed, {
-        items: [
-          ...items,
-          {
-            ...(await resealToOwner('shared-token', seed.sharedContent.v, seed)),
-            expectedRevision: 1,
-          },
-        ],
-      }),
-    );
-    expect(sharedNamed.statusCode, sharedNamed.body).toBe(400);
+    const omittedShared = await migrate(owner.id, await toE2eeRequest(seed, { items: unshared }));
+    expect(omittedShared.statusCode, omittedShared.body).toBe(400);
+    expect(omittedShared.json()).toMatchObject({ reason: 'migration_inventory_changed' });
+    const items = [...unshared, {
+      ...(await resealToOwner('shared-token', seed.sharedContent.v, seed)),
+      expectedRevision: 1,
+      recipientAccountIds: [seed.friend.id],
+    }];
     // An owner envelope sealed to any key but the verified target one refuses the switch with nothing written.
     const wrongKey = await migrate(
       owner.id,
@@ -363,6 +357,7 @@ describe('Saved Secret resources follow Account.encryptionMode (SQLite)', () => 
               recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(tweetnacl.box.keyPair().publicKey),
             },
           },
+          items[2],
         ],
       }),
     );
@@ -396,6 +391,7 @@ describe('Saved Secret resources follow Account.encryptionMode (SQLite)', () => 
     for (const [id, value] of [
       ['anthropic-key', 'sk-ant-converted'],
       ['private-token', 'private-value'],
+      ['shared-token', 'shared-value'],
     ] as const) {
       const row = rows.find((candidate) => candidate.id === id)!;
       expect(row).toMatchObject({ encryptionMode: 'e2ee', revision: 2 });
@@ -429,10 +425,9 @@ describe('Saved Secret resources follow Account.encryptionMode (SQLite)', () => 
         ),
       ).toMatchObject({ value });
     }
-    // The shared resource keeps its mode and its recipient.
     expect(rows.find((row) => row.id === 'shared-token')).toMatchObject({
-      encryptionMode: 'plain',
-      revision: 1,
+      encryptionMode: 'e2ee',
+      revision: 2,
       accountGrants: [{ accountId: seed.friend.id }],
     });
     const friendView = await inTx((tx) =>
@@ -441,8 +436,12 @@ describe('Saved Secret resources follow Account.encryptionMode (SQLite)', () => 
     expect(friendView).toEqual([
       expect.objectContaining({
         resourceId: 'shared-token',
-        encryptionMode: 'plain',
-        entry: expect.objectContaining({ materialStatus: 'ready' }),
+        encryptionMode: 'e2ee',
+        storedContent: expect.objectContaining({ t: 'encrypted' }),
+        entry: expect.objectContaining({
+          materialStatus: 'recipient_mode_unsupported',
+          capabilities: expect.objectContaining({ use: false }),
+        }),
       }),
     ]);
     // The credential still names its one record.

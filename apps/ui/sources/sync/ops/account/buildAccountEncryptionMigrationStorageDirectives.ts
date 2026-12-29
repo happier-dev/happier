@@ -73,7 +73,7 @@ import type { DiscussionAccountEncryptionInventoryV1, AccountEncryptionMigrateDi
 import { buildAccountEncryptionDiscussionsDirective, readDiscussionSharesOfInventory, type DiscussionMigrationAttachmentTransport } from './buildAccountEncryptionDiscussionsDirective';
 import type { SavedSecretResourceMaterialV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import type { AccountEncryptionMigrateSavedSecretResourcesDirectiveV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { buildAccountEncryptionSavedSecretResourcesDirective } from './buildAccountEncryptionSavedSecretResourcesDirective';
+import { buildAccountEncryptionSavedSecretResourcesDirective, type SavedSecretMigrationRecipients } from './buildAccountEncryptionSavedSecretResourcesDirective';
 import { buildAccountEncryptionTodosDirective, readTaskSharesOfInventory, type TaskDiscussionMigrationDataKeys } from './buildAccountEncryptionTodosDirective';
 import {
     buildAccountEncryptionPrivateLabelsDirective,
@@ -820,6 +820,7 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
         artifactShares?: ItemSharesV1;
         reportPreparedShares?: (shares: readonly ItemSharesV1[]) => void;
         machinePresetShares?: ItemSharesV1;
+        savedSecretShares?: ItemSharesV1;
         discussionsInventory?: DiscussionAccountEncryptionInventoryV1;
         readDiscussionAttachment?: DiscussionMigrationAttachmentTransport['readAttachment'];
         stageDiscussionAttachment?: DiscussionMigrationAttachmentTransport['stageAttachment'];
@@ -846,6 +847,7 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
         stageArtifactBlob?: (artifactId: string, blobId: string, content: ArtifactBlobStoredContentV1) => Promise<ArtifactBlobAccountEncryptionStageV1>;
         /** The owner's Saved Secret materials read for this exact transition. */
         savedSecretResources?: readonly SavedSecretResourceMaterialV1[];
+        savedSecretRecipientCensuses?: SavedSecretMigrationRecipients;
         readKeptSavedSecretOwnerKeys?: () => Promise<readonly Uint8Array[] | undefined>;
         /** Account-owned opaque labels enumerated by their ordinary read routes. */
         privateLabels?: readonly AccountEncryptionMigrationPrivateLabelCandidate[];
@@ -914,7 +916,7 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
     });
     assertAccountEncryptionMigrationScopeCurrent(params.scope);
     const shares = [artifactShares, taskShares, startsRecords ? readDiscussionSharesOfInventory(params.discussionsInventory) : undefined,
-        startsRecords ? params.machinePresetShares : undefined].filter(record => record !== undefined);
+        startsRecords ? params.machinePresetShares : undefined, startsRecords ? params.savedSecretShares : undefined].filter(record => record !== undefined);
     const workspace = params.workspace === undefined ? undefined : await buildWorkspaceDirective({
         fromMode: params.fromMode, toMode: params.toMode, rows: params.workspace,
         sourceEncryption: sourceRawEncryption, targetEncryption: targetRawEncryption, shares,
@@ -982,6 +984,8 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
         ? await buildAccountEncryptionSavedSecretResourcesDirective({
             accountId: params.scope.scope.accountId, fromMode: params.fromMode, toMode: params.toMode,
             resources: params.savedSecretResources,
+            recipientCensuses: params.savedSecretRecipientCensuses,
+            targetRecipientHomeId: params.targetRecipientHomeId,
             readSourceOwnerKeys: params.sourceEncryption
                 ? () => params.sourceEncryption!.readSavedSecretOwnerKeys?.() ?? Promise.resolve(undefined)
                 : params.readKeptSavedSecretOwnerKeys,

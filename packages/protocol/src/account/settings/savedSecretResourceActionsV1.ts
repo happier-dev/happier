@@ -212,11 +212,9 @@ export const SavedSecretCatalogMutationsV1Schema = lazyZodSchema(() => z.strictO
 export type SavedSecretCatalogMutationsV1 = z.infer<typeof SavedSecretCatalogMutationsV1Schema>;
 
 /**
- * The Account-mode migration's reseal of every Saved Secret the Account owns
- * with no grants to other people. Each item is the resource's current content
- * resealed client-side to the target mode (the server never opens E2EE
- * material); an E2EE item carries exactly the owner's envelope for the new
- * data key. Shared resources keep their mode and are not listed.
+ * The Account-mode migration reseals each owned Saved Secret in the source mode.
+ * An encrypted item carries the target owner's envelope, the reviewed effective
+ * recipient IDs, and new envelopes for the recipients who can receive them.
  */
 export const AccountEncryptionMigrateSavedSecretResourcesDirectiveV1Schema = lazyZodSchema(() => z.strictObject({
   items: z.array(z.strictObject({
@@ -224,6 +222,8 @@ export const AccountEncryptionMigrateSavedSecretResourcesDirectiveV1Schema = laz
     expectedRevision: z.number().check(z.int(), z.nonnegative()),
     storedContent: SavedSecretResourceStoredContentV1Schema,
     ownerKeyEnvelope: z.optional(SavedSecretResourceRecipientEnvelopeInputV1Schema),
+    recipientAccountIds: z.optional(z.array(GrantIdSchema)),
+    recipientKeyEnvelopes: z.optional(z.array(SavedSecretResourceRecipientEnvelopeInputV1Schema)),
   })),
 }).check(z.superRefine((value, context) => {
   const seen = new Set<string>();
@@ -233,6 +233,9 @@ export const AccountEncryptionMigrateSavedSecretResourcesDirectiveV1Schema = laz
     seen.add(item.resourceId);
     if ((item.storedContent.t === 'encrypted') !== (item.ownerKeyEnvelope !== undefined)) context.addIssue({ code: 'custom',
       path: ['items', index, 'ownerKeyEnvelope'], message: 'Only an encrypted Saved Secret reseal carries the owner envelope' });
+    if (item.storedContent.t === 'plain' && (item.recipientAccountIds !== undefined || item.recipientKeyEnvelopes !== undefined)) {
+      context.addIssue({ code: 'custom', path: ['items', index], message: 'Only an encrypted Saved Secret reseal carries recipient preparation' });
+    }
   });
 })));
 export type AccountEncryptionMigrateSavedSecretResourcesDirectiveV1 = z.infer<typeof AccountEncryptionMigrateSavedSecretResourcesDirectiveV1Schema>;

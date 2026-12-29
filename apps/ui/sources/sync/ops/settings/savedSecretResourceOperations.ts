@@ -264,7 +264,7 @@ export type SavedSecretResourceRecipientReadiness =
     | Readonly<{ ok: false; code: string }>;
 
 /**
- * The owner's per-recipient view of one E2EE resource: who is authorized, whether
+ * The owner's per-recipient view of one resource: who is authorized, whether
  * each can hold an envelope at all (Plain Account, encryption not set up, keys
  * inconsistent) and whether their envelope is prepared. It is the one census
  * reader; envelope preparation consumes the same answer.
@@ -272,6 +272,7 @@ export type SavedSecretResourceRecipientReadiness =
 export async function readSavedSecretResourceRecipientReadiness(params: Readonly<{
     scope: ServerAccountScope;
     resourceId: string;
+    signal?: AbortSignal;
 }>): Promise<SavedSecretResourceRecipientReadiness> {
     const recipients: SavedSecretResourceEnvelopeCensusRecipientV1[] = [];
     let revision: number | null = null;
@@ -289,6 +290,7 @@ export async function readSavedSecretResourceRecipientReadiness(params: Readonly
             effect: 'read',
             input: request.body,
             schema: SavedSecretResourceEnvelopeCensusResponseV1Schema,
+            signal: params.signal,
             errorSchema: SavedSecretResourceActionErrorCodeV1Schema,
         });
         if (!census.ok) return census;

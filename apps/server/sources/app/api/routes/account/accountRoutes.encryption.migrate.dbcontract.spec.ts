@@ -1,4 +1,8 @@
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
+import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { createSavedSecretResourceInTx, listSavedSecretResourceMaterialsForAccountInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
+import { openSavedSecretResourceStoredContentV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
+import { createAccountPqMigrationRecipient, createConversionRecipientFixture, signAccountPqModeConversion } from '@/testkit/accountEncryption';
 import { AccountEncryptionMigrateAutomationsInventoryResponseSchema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { AUTOMATION_V3_RUN_LIST_MAX_ITEMS } from '@happier-dev/protocol/automations/automationApiV3';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
@@ -1390,6 +1394,89 @@ describe(
             const replay = await injectMigration(app, accountId, request);
             expect(replay.statusCode, replay.body).toBe(200);
             expect(replay.json()).toEqual(response.json());
+        });
+
+        it("switches a Saved Secret with a recipient whose only share is that Secret on and off", async () => {
+            const owner = await createAccountPqMigrationRecipient("plain", 58);
+            const reader = await createAccountPqMigrationRecipient("e2ee", 60);
+            createdAccountIds.add(owner.id);
+            createdAccountIds.add(reader.id);
+            await signInForMigration(owner.id);
+            const ownerKey = await createConversionRecipientFixture(owner.id, owner.recoverySecret);
+            const readerKey = await createConversionRecipientFixture(reader.id, reader.recoverySecret);
+            const resourceId = randomUUID();
+            const content = { v: 1 as const, name: "Shared token", kind: "token" as const, value: "shared-contract-value" };
+            const plainContent = { t: "plain" as const, v: content };
+            expect(await inTx(tx => createSavedSecretResourceInTx(tx, {
+                accountId: owner.id, resourceId, displayName: content.name, kind: content.kind,
+                encryptionMode: "plain", storedContent: plainContent,
+            }))).toMatchObject({ ok: true });
+            await db.savedSecretAccountGrant.create({ data: {
+                resourceId, accountId: reader.id, createdByAccountId: owner.id,
+            } });
+
+            const currentness = async () => {
+                const state = await db.account.findUniqueOrThrow({ where: { id: owner.id } });
+                const fingerprints = deriveAccountEncryptionMigrationKeyFingerprints(state);
+                return {
+                    expectedAccountVersion: state.seq,
+                    expectedSettingsVersion: state.settingsVersion,
+                    expectedSigningKeyFingerprint: fingerprints.signingKeyFingerprint,
+                    expectedContentKeyFingerprint: fingerprints.contentKeyFingerprint,
+                    settingsContent: null,
+                    connectedServices: { action: "assert_empty" },
+                    automations: { action: "assert_empty" },
+                    machines: { action: "assert_empty" },
+                    todos: { action: "assert_empty" },
+                    artifacts: { action: "assert_empty" },
+                    sessions: { action: "assert_empty" },
+                    reviewComments: { action: "assert_empty" },
+                    sessionOrganization: { action: "assert_empty" },
+                    pets: { action: "assert_empty" },
+                } as const;
+            };
+            const dataKey = tweetnacl.randomBytes(32);
+            const seal = (recipient: typeof ownerKey.recipient) => sealAccountRecipientDataKey({
+                recipient: { kind: "other", recipient }, purpose: "saved-secret", dataKey, randomBytes: tweetnacl.randomBytes,
+            });
+            const encrypted = await injectMigration(app, owner.id, await signAccountPqModeConversion({
+                ...await currentness(),
+                toMode: "e2ee",
+                savedSecretResources: { items: [{
+                    resourceId, expectedRevision: 1,
+                    storedContent: sealSavedSecretResourceStoredContentV1({
+                        resourceId, mode: "e2ee", resourceDataKey: dataKey, content, randomBytes: tweetnacl.randomBytes,
+                    }),
+                    ownerKeyEnvelope: await seal(ownerKey.recipient),
+                    recipientAccountIds: [reader.id],
+                    recipientKeyEnvelopes: [await seal(readerKey.recipient)],
+                }] },
+            }, owner));
+            expect(encrypted.statusCode, encrypted.body).toBe(200);
+            for (const [account, key] of [[owner, ownerKey], [reader, readerKey]] as const) {
+                const [material] = await inTx(tx => listSavedSecretResourceMaterialsForAccountInTx(tx, account.id));
+                expect(material).toMatchObject({ resourceId, encryptionMode: "e2ee", entry: { materialStatus: "ready" } });
+                if (!material?.storedContent || !("encryptedDataKey" in material) || !material.encryptedDataKey) throw new Error("Missing recipient envelope");
+                const openedKey = await key.openDataKey(privacyKit.encodeBase64(material.encryptedDataKey), "saved-secret");
+                if (!openedKey) throw new Error("Recipient could not open its envelope");
+                expect(openSavedSecretResourceStoredContentV1({
+                    resourceId, mode: "e2ee", storedContent: material.storedContent, resourceDataKey: openedKey,
+                })).toMatchObject({ value: content.value });
+            }
+
+            const decrypted = await injectMigration(app, owner.id, {
+                ...await currentness(),
+                toMode: "plain",
+                savedSecretResources: { items: [{ resourceId, expectedRevision: 2, storedContent: plainContent }] },
+            });
+            expect(decrypted.statusCode, decrypted.body).toBe(200);
+            for (const account of [owner, reader]) {
+                expect(await inTx(tx => listSavedSecretResourceMaterialsForAccountInTx(tx, account.id))).toEqual([
+                    expect.objectContaining({ resourceId, encryptionMode: "plain", storedContent: plainContent,
+                        entry: expect.objectContaining({ materialStatus: "ready" }) }),
+                ]);
+            }
+            expect(await db.savedSecretResourceKeyEnvelope.count({ where: { resourceId } })).toBe(0);
         });
 
         it("reseals all retained Settings history without losing versions or timestamps (ENCHIST)", async () => {

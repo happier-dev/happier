@@ -16,6 +16,8 @@ import { MachineSetupApplyInputV1Schema } from '@happier-dev/protocol/machines/m
 import { prepareEnvironmentSecretBindingsV1 } from '@happier-dev/deployments';
 import { createMachineSetupEffectPlan } from '@happier-dev/cli-common/machineSetup';
 import { getActionSpec } from '@happier-dev/protocol';
+import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { createConversionRecipientFixture } from '@/testkit/accountEncryption';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { computeDeploymentTransitionRequestDigestV1, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
@@ -44,7 +46,7 @@ import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymen
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { projectSourceRoutes } from '@/app/api/routes/projects/projectSourceRoutes';
 import { createProjectSourceInTx, updateProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
-import { createSavedSecretResourceInTx, setSavedSecretResourceGrantsInTx, updateSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
+import { createSavedSecretResourceInTx, migrateSavedSecretResourcesForAccountModeInTx, setSavedSecretResourceGrantsInTx, updateSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { auth } from '@/app/auth/auth';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -78,7 +80,7 @@ import { reloadConfiguration } from '../../../../cli/src/configuration';
 import { readOrCreateInstallationIdentitySync, readOrCreateInstallationXWingSeed } from '../../../../cli/src/daemon/identity/store';
 import { machineSecretGrantTestKeys, xWingPublicKeyFromSeed } from '@/testkit/machineSecretGrantKeys.testkit';
 import { createDeploymentTargetRoleAdmissionHost } from '../../../../cli/src/deployments/targets/createDeploymentTargetRoleAdmissionHost';
-import { sealMachineSecretGrant } from '../../../../cli/src/deployments/secrets/machineSecretGrant';
+import { openMachineSecretGrant, sealMachineSecretGrant } from '../../../../cli/src/deployments/secrets/machineSecretGrant';
 import { prepareEnvironmentSecretBindingsForLaunch } from '../../../../cli/src/deployments/secrets/prepareEnvironmentSecretBindingsForLaunch';
 import { readEnvironmentDataRoleLaunchAdmissionForHost } from '../../../../cli/src/deployments/secrets/readEnvironmentSecretLaunchAdmissionForHost';
 import { admitRequesterAccountActionContext } from '../../../../cli/src/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -357,6 +359,70 @@ describe('private installed Environment secret launch transport', () => {
                     .toMatchObject({ ok: true, value: { revision: f.resourceRevision + 1 } });
             }
             expect(await readRevisions()).toEqual(change === 'withdraw' ? [] : exact);
+        });
+    });
+
+    it('keeps the colleague’s admitted Team Environment installation seal across both Saved Secret mode switches', async () => {
+        const value = 'admitted-team-secret';
+        const f = await admittedTeamDelivery('plain', false, undefined, 'host', value);
+        const { environmentId, machineId, installationId } = f.payload;
+        const { xWingPublicKey, xWingSeed } = await machineSecretGrantTestKeys(f.keys.secretKey);
+        const { resourceId, resourceRevision } = f;
+        const sealed = await sealMachineSecretGrant({
+            subject: { v: 1, kind: 'secret', environmentId, machineId, installationId, resourceId, resourceRevision },
+            issuer: { homeId: serverId, accountId: f.owner.id }, installationXWingPublicKey: xWingPublicKey,
+            content: { kind: 'secret', value },
+        });
+        expect(await inTx(tx => syncEnvironmentSecretGrantsInTx(tx, {
+            environmentId, issuer: { homeId: serverId, accountId: f.owner.id }, grants: [sealed],
+        }))).toBe(true);
+
+        const { recipient } = await createConversionRecipientFixture(f.owner.id, nacl.randomBytes(32));
+        const dataKey = nacl.randomBytes(32);
+        const ownerKeyEnvelope = await sealAccountRecipientDataKey({
+            recipient: { kind: 'other', recipient }, purpose: 'saved-secret', dataKey, randomBytes: nacl.randomBytes,
+        });
+        const content = { v: 1 as const, name: 'Delivery credential', kind: 'token' as const, value };
+
+        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+            const readValueForInstallation = async () => {
+                const response = await app.inject({ method: 'POST', url: f.url,
+                    headers: { 'x-test-user-id': f.requester.id }, payload: f.payload });
+                expect(response.statusCode).toBe(200);
+                const result = EnvironmentSecretLaunchAdmissionResultV1Schema.parse(response.json());
+                if (!result.ok) throw new Error(result.error);
+                const grant = result.grants.find(grant => grant.kind === 'secret' && grant.resourceId === resourceId);
+                if (!grant) throw new Error('Missing admitted installation seal');
+                expect(grant.sealedContent === sealed.sealedContent).toBe(true);
+                expect(await openMachineSecretGrant({ grant, machineId, installationId, installationXWingSeed: xWingSeed.slice() }))
+                    .toEqual({ kind: 'secret', value });
+            };
+
+            await readValueForInstallation();
+            for (const toMode of ['e2ee', 'plain'] as const) {
+                const fromMode = toMode === 'e2ee' ? 'plain' : 'e2ee';
+                const item = toMode === 'e2ee' ? {
+                    resourceId, expectedRevision: resourceRevision, ownerKeyEnvelope,
+                    recipientAccountIds: [f.requester.id],
+                    storedContent: sealSavedSecretResourceStoredContentV1({
+                        resourceId, mode: 'e2ee', resourceDataKey: dataKey, content, randomBytes: nacl.randomBytes,
+                    }),
+                } : {
+                    resourceId, expectedRevision: resourceRevision + 1,
+                    storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain', content }),
+                };
+                expect(await inTx(async tx => {
+                    const result = await migrateSavedSecretResourcesForAccountModeInTx(tx, {
+                        accountId: f.owner.id, fromMode, toMode, targetRecipient: recipient,
+                        ownerContentPublicKeyFingerprint: recipient.bindingFingerprint, directive: { items: [item] },
+                    });
+                    if (result.status === 'applied') {
+                        await tx.account.update({ where: { id: f.owner.id }, data: { encryptionMode: toMode } });
+                    }
+                    return result;
+                })).toEqual({ status: 'applied' });
+                await readValueForInstallation();
+            }
         });
     });
 

@@ -451,13 +451,18 @@ an encrypted secret Home-managed (`saved_secret_encrypted`); the owner does that
 Secrets page. Recipients
 without E2EE readiness then see `recipient_mode_unsupported`.
 
-The Account-mode migration reseals every resource the Account owns with no
-Account, Team or Group grant in the same transaction as the credential reseal.
-Those include the records holding converted Connected Account keys. The
-client seals each one to the target mode, with the owner's envelope sealed to
-the verified target content key. The server checks the directive against its
-own census and refuses the switch if any such resource is missing. Shared
-resources keep their mode until their next edit. A Connected Account
+The Account-mode migration reseals every owned Saved Secret in the source mode
+in the same transaction as the credential reseal, including shared secrets and
+records holding converted Connected Account keys. Turning encryption on seals
+each resource's data key for its owner and the ready recipients in the current census.
+Existing grants stay in place, including grants whose recipients still need
+E2EE setup. Turning encryption off removes the recipient key envelopes. The
+Home refuses the switch when a required resource or reviewed audience has
+changed. Existing deployment grants sealed to installations used by colleagues
+remain usable across both switches. A Home-readable copy requires its own
+consent and is removed when encryption turns on.
+
+A Connected Account
 credential whose key is held by Saved Secret records keeps exactly that record
 set. The credential writer refuses any write that swaps or empties it, which
 covers an Action edit, a daemon reconnect and a promotion. V4 answers 409
