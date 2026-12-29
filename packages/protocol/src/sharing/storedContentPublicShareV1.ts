@@ -12,7 +12,7 @@ import { SessionTranscriptSurfaceItemReferenceInputV1Schema, SessionTranscriptSu
 import { DiscussionLocalIdSchema, DiscussionMessageIdSchema, DiscussionTextMessageContentV1Schema } from '../discussions/content.js';
 import { StrictSessionStoredMessageContentEnvelopeSchema } from '../sessions/messages/sessionStoredMessageContent.js';
 import { SessionMessageRoleSchema } from '../sessions/messages/sessionMessageRole.js';
-import { OpenedMessageReactionV1Schema, ReactionFactV1Schema } from '../expressions/reactionsV1.js';
+import { DiscussionReactionFactV1Schema, OpenedDiscussionMessageReactionV1Schema, ReactionFactV1Schema } from '../expressions/reactionsV1.js';
 import { ArtifactJsonUpdateHttpInputV1Schema } from '../artifacts/artifactMutationHttpV1.js';
 import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
 import { ArtifactCreateIdV1Schema } from '../artifacts/artifactIdV1.js';
@@ -200,8 +200,8 @@ export const PublicShareReviewOpenV1Schema = lazyZodSchema(() => z.strictObject(
 }));
 export type PublicShareReviewOpenV1 = z.infer<typeof PublicShareReviewOpenV1Schema>;
 
-const OwnerReviewReactionAttributionV1 = { mine: z.boolean(), guest: z.optional(z.literal(true)) };
-export const PublicShareReviewCommentReactionV1Schema = lazyZodSchema(() => z.extend(ReactionFactV1Schema, OwnerReviewReactionAttributionV1));
+const OwnerReviewReactionAttributionV1 = { mine: z.boolean() };
+export const PublicShareReviewCommentReactionV1Schema = lazyZodSchema(() => z.extend(DiscussionReactionFactV1Schema, OwnerReviewReactionAttributionV1));
 export type PublicShareReviewCommentReactionV1 = z.infer<typeof PublicShareReviewCommentReactionV1Schema>;
 /** Guest responses retain anonymous guest identities, but never Account ids or their equality evidence. */
 const PublicShareGuestReactionV1Schema = lazyZodSchema(() => z.discriminatedUnion('author', [
@@ -270,7 +270,7 @@ export const PublicShareReviewOwnerOpenedCommentsV1Schema = lazyZodSchema(() => 
     guestActorId: z.optional(PublicShareGuestActorIdV1Schema),
     content: z.nullable(z.lazy(() => DiscussionTextMessageContentV1Schema)),
     email: z.optional(z.string().check(z.minLength(1))),
-    reactions: z.optional(z.array(z.extend(OpenedMessageReactionV1Schema, OwnerReviewReactionAttributionV1))),
+    reactions: z.optional(z.array(z.extend(OpenedDiscussionMessageReactionV1Schema, OwnerReviewReactionAttributionV1))),
   })),
 }));
 export type PublicShareReviewOwnerOpenedCommentsV1 = z.infer<typeof PublicShareReviewOwnerOpenedCommentsV1Schema>;

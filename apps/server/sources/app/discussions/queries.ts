@@ -23,7 +23,7 @@ import { isInternalTaskReferenceV1, type TriageEntryRefV1 } from '@happier-dev/p
 import { resolveTaskAnchorInTx, type TaskAnchorAdmission } from '@/app/todos/taskGrantStorageAdapter';
 import { isManagedTaskDiscussionId, matchesExternalTaskAnchor, readTaskDiscussionIdForAnchorInTx, taskDiscussionId } from './taskDiscussionIdentity';
 import { readOwnedReviewDiscussionLinksInTx } from '@/app/share/ownedArtifactReviewShare';
-import { projectMessageReactions, readMessageReactionsForTargetsInTx } from '@/app/expressions/messageReactions';
+import { projectPublicShareReviewReactions, readMessageReactionsForTargetsInTx, readPublicShareGuestReactionsForTargetsInTx } from '@/app/expressions/messageReactions';
 
 /** Only the authenticated runtime/original supplies an executable destination. */
 function contentDestination(authentication: SessionAccessAuthentication) {
@@ -331,11 +331,12 @@ async function readSelectedDiscussionMessageInTx(tx: Tx, input: Reader & ExactDi
 export async function readDiscussionMessageWithContextInTx(tx: Tx, input: Reader & Readonly<{
     discussionId: string; messageId: string; throughSeq?: number;
     lockMembershipAuthority?: boolean;
+    includeDiscussionRow?: boolean;
 }>): Promise<DiscussionResult<Readonly<{ message: DiscussionMessageV1; context: DiscussionContext; docSource: DiscussionArtifactSource | null }>>> {
     const refusals = new Map<string, DiscussionFailure>();
     const context = await resolveDiscussionContextInTx(tx, { discussionId: input.discussionId,
         accountId: input.actorAccountId, authentication: input.authentication, includeActorAudience: true,
-        lockMembershipAuthority: input.lockMembershipAuthority, refusals });
+        lockMembershipAuthority: input.lockMembershipAuthority, includeDiscussionRow: input.includeDiscussionRow, refusals });
     if (!context) return refusals.get(input.discussionId) ?? discussionFailure('discussion_not_found');
     const selected = await readSelectedDiscussionMessageInTx(tx, { ...input, context });
     if (!selected.ok) return selected;
@@ -388,10 +389,9 @@ export async function readExactDiscussionMessages(input: Reader & Readonly<Discu
             })),
         });
         if (!projected.ok) return projected;
-        const factsByTarget = input.includeReactions
-            ? await readMessageReactionsForTargetsInTx(tx, 'discussion_message',
-                [...projected.value.values()].flatMap(({ messages }) => messages.map(message => message.id)))
-            : undefined;
+        const reactionGroups = input.includeReactions ? await projectDiscussionPageReactionsInTx(tx, discussions.map(discussion => ({
+            discussion, messages: projected.value.get(discussion.id)!.messages,
+        })), input.actorAccountId) : undefined;
         const readable: DiscussionExactMessagesResponseV1['discussions'] = [];
         for (const discussion of discussions) {
             const { messages } = projected.value.get(discussion.id)!;
@@ -400,7 +400,7 @@ export async function readExactDiscussionMessages(input: Reader & Readonly<Discu
             const title = admitDiscussionStoredContent(discussion.titleContent, context.storageMode, 'title');
             if (!title.ok) return title;
             readable.push({ discussionId: discussion.id, titleContent: title.value, keyContext: discussionMessageKeyContext(context),
-                messages: factsByTarget ? messages.map(message => ({ ...message, ...projectMessageReactions(factsByTarget.get(message.id), message.content.t) })) : messages });
+                messages: reactionGroups?.get(discussion.id) ?? messages });
         }
         return discussionSuccess({ discussions: readable });
     });
@@ -754,7 +754,7 @@ export async function readDiscussionMessages(input: Reader & Readonly<{
                 ...(input.throughSeq === undefined ? {} : { throughSeq: input.throughSeq }) });
             if (!selected.ok) return selected;
             const messages = selected.value ? [selected.value.message] : [];
-            return discussionSuccess({ messages: input.includeReactions ? await projectDiscussionPageReactionsInTx(tx, messages) : messages, hasMoreOlder: false,
+            return discussionSuccess({ messages: input.includeReactions ? (await projectDiscussionPageReactionsInTx(tx, [{ discussion, messages }], input.actorAccountId)).get(discussion.id)! : messages, hasMoreOlder: false,
                 messageSeq: input.throughSeq === undefined ? discussion.messageSeq : Math.min(discussion.messageSeq, input.throughSeq),
                 ...(input.includeKeyContext && input.messageId !== undefined && selected.value
                     ? { keyContext: discussionMessageKeyContext(context) } : {}),
@@ -799,14 +799,32 @@ export async function readDiscussionMessages(input: Reader & Readonly<{
             : await tx.discussionMessage.findFirst({
                 where: { discussionId: discussion.id, seq: { lt: first.seq } }, select: { id: true },
             }) !== null);
-        return discussionSuccess({ messages: input.includeReactions ? await projectDiscussionPageReactionsInTx(tx, ordered) : ordered,
+        return discussionSuccess({ messages: input.includeReactions ? (await projectDiscussionPageReactionsInTx(tx, [{ discussion, messages: ordered }], input.actorAccountId)).get(discussion.id)! : ordered,
             hasMoreOlder, messageSeq: input.throughSeq === undefined ? discussion.messageSeq : Math.min(discussion.messageSeq, input.throughSeq),
             ...(input.includeKeyContext && first ? { keyContext: discussionMessageKeyContext(context) } : {}),
         });
     });
 }
 
-async function projectDiscussionPageReactionsInTx(tx: Tx, messages: readonly DiscussionMessageV1[]): Promise<DiscussionMessageV1[]> {
-    const factsByTarget = await readMessageReactionsForTargetsInTx(tx, 'discussion_message', messages.map(message => message.id));
-    return messages.map(message => ({ ...message, ...projectMessageReactions(factsByTarget.get(message.id), message.content.t) }));
+export function projectDiscussionReactionFacts(input: Parameters<typeof projectPublicShareReviewReactions>[0]) {
+    const { reactions } = projectPublicShareReviewReactions(input);
+    return reactions?.map(({ mine: _mine, ...fact }) => fact);
+}
+
+async function projectDiscussionPageReactionsInTx(tx: Tx, groups: readonly Readonly<{
+    discussion: DiscussionRow; messages: readonly DiscussionMessageV1[];
+}>[], accountId: string) {
+    const messageIds = groups.flatMap(({ messages }) => messages.map(message => message.id));
+    const reviewMessageIds = groups.flatMap(({ discussion, messages }) =>
+        discussion.publicReviewArtifactId !== null ? messages.map(message => message.id) : []);
+    const [accountFacts, guestFacts] = await Promise.all([
+        readMessageReactionsForTargetsInTx(tx, 'discussion_message', messageIds),
+        readPublicShareGuestReactionsForTargetsInTx(tx, reviewMessageIds, { ownedArtifactReviewAccountId: accountId }),
+    ]);
+    return new Map(groups.map(({ discussion, messages }) => [discussion.id, messages.map(message => {
+        const reactions = projectDiscussionReactionFacts({
+            accountFacts: accountFacts.get(message.id), guestFacts: guestFacts.get(message.id), contentKind: message.content.t,
+        });
+        return reactions ? { ...message, reactions } : message;
+    })]));
 }

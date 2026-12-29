@@ -66,12 +66,18 @@ export const ReactionFactV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type ReactionFactV1 = Readonly<z.infer<typeof ReactionFactV1Schema>>;
 
+const guestReactionAttribution = { guest: z.optional(z.literal(true)) };
+export const DiscussionReactionFactV1Schema = lazyZodSchema(() => z.extend(ReactionFactV1Schema, guestReactionAttribution));
+export type DiscussionReactionFactV1 = z.infer<typeof DiscussionReactionFactV1Schema>;
+
 export const OpenedMessageReactionV1Schema = lazyZodSchema(() => z.strictObject({
   actorId: id,
   equalityToken: MessageReactionEqualityTokenV1Schema,
   reaction: MessageReactionV1Schema,
 }));
 export type OpenedMessageReactionV1 = z.infer<typeof OpenedMessageReactionV1Schema>;
+export const OpenedDiscussionMessageReactionV1Schema = lazyZodSchema(() => z.extend(OpenedMessageReactionV1Schema, guestReactionAttribution));
+export type OpenedDiscussionMessageReactionV1 = z.infer<typeof OpenedDiscussionMessageReactionV1Schema>;
 
 export const MessageReactionMutationV1Schema = lazyZodSchema(() => z.discriminatedUnion('operation', [
   z.strictObject({
@@ -96,6 +102,10 @@ export const MessageReactionMutationResponseV1Schema = lazyZodSchema(() => z.str
   wakeStatus: z.optional(z.enum(['fact_only', 'queued', 'removed', 'already_delivered', 'delivery_unknown'])),
 }));
 export type MessageReactionMutationResponseV1 = z.infer<typeof MessageReactionMutationResponseV1Schema>;
+
+export const DiscussionMessageReactionMutationResponseV1Schema = lazyZodSchema(() => z.strictObject({
+  facts: z.array(DiscussionReactionFactV1Schema),
+}));
 
 /** Opened Session facts returned to the person whose Action settled the write. */
 export const SessionMessageReactionActionResultV1Schema = lazyZodSchema(() => z.strictObject({

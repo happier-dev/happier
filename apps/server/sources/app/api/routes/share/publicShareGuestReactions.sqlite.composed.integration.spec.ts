@@ -15,6 +15,7 @@ import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { changePublicReviewDiscussionMessageInTx } from '@/app/discussions/mutations';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
 import { COMPOSER_EXPRESSION_ATTACHMENT_V1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { messageReactionKey, type MessageReactionMutationV1, type MessageReactionV1 } from '@happier-dev/protocol/expressions/reactionsV1';
@@ -29,6 +30,8 @@ import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { createPublicShareReviewClient } from './publicShareReviewClient';
 import { loadPublicShareViewerContent } from './publicShareViewerClient';
 import { publicShareRoutes } from './publicShareRoutes';
+import { registerDiscussionRoutes } from '../discussions/registerDiscussionRoutes';
+import { DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1 } from '@happier-dev/protocol/discussions/api';
 
 describe('public-share guest review comment reactions (real SQLite)', () => {
     let harness: LightSqliteHarness;
@@ -39,6 +42,8 @@ describe('public-share guest review comment reactions (real SQLite)', () => {
             initEncrypt: true,
             initFiles: true,
             env: {
+                HAPPIER_FEATURE_SESSIONS__ENABLED: '1',
+                HAPPIER_FEATURE_SESSIONS_CONVERSATIONS__ENABLED: '1',
                 HAPPIER_SQL_TELEMETRY: '1',
                 HAPPIER_SQL_TELEMETRY_FINGERPRINTS: '1',
                 HAPPIER_PUBLIC_SERVER_URL: 'https://home.example.test',
@@ -400,7 +405,10 @@ describe('public-share guest review comment reactions (real SQLite)', () => {
 
     it('lets a guest add, replace, and remove plain reactions and projects them alongside owner reactions', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
-        await withAuthenticatedTestApp(publicShareRoutes, async app => {
+        await withAuthenticatedTestApp(app => {
+            registerDiscussionRoutes(app);
+            publicShareRoutes(app);
+        }, async app => {
             const { artifactId, lookupId, publicShare, viewerOrigin } = await createPlainReviewLink(app, owner.id);
             const url = `/v1/public-shares/${lookupId}`;
             const guestA = { host: new URL(viewerOrigin).host, 'x-public-share-guest-secret': 'A'.repeat(43) };
@@ -504,6 +512,29 @@ describe('public-share guest review comment reactions (real SQLite)', () => {
                 }),
             ]));
 
+            const discussionId = shareRow.reviewDiscussionId!;
+            const headers = { 'x-test-user-id': owner.id, accept: DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1 };
+            const messagesUrl = `/v1/discussions/${discussionId}/messages`;
+            const page = await app.inject({ method: 'GET', url: messagesUrl, headers });
+            const exact = await app.inject({ method: 'POST', url: '/v1/discussions/messages/read', headers,
+                payload: { messages: [{ discussionId, messageId: commentId }] } });
+            const guestFact = expect.objectContaining({ actorId: guestAActorId, equalityToken: thumbsUpToken, guest: true });
+            const ownerFact = expect.objectContaining({ actorId: owner.id, equalityToken: ownerToken });
+            expect(page.statusCode, page.body).toBe(200);
+            expect(exact.statusCode, exact.body).toBe(200);
+            expect.soft(page.json().messages.find((message: { id: string }) => message.id === commentId)?.reactions)
+                .toEqual(expect.arrayContaining([guestFact, ownerFact]));
+            expect.soft(exact.json().discussions[0]?.messages[0]?.reactions)
+                .toEqual(expect.arrayContaining([guestFact, ownerFact]));
+            const ownerRemoved = await app.inject({ method: 'PUT', url: `${messagesUrl}/${commentId}/reactions`,
+                headers, payload: { operation: 'remove', equalityToken: ownerToken } });
+            expect(ownerRemoved.statusCode, ownerRemoved.body).toBe(200);
+            expect.soft(ownerRemoved.json().facts).toEqual([guestFact]);
+            const ownerAdded = await app.inject({ method: 'PUT', url: `${messagesUrl}/${commentId}/reactions`,
+                headers, payload: { operation: 'add', equalityToken: ownerToken, encryptedPayload: { t: 'plain', v: ownerReaction } } });
+            expect(ownerAdded.statusCode, ownerAdded.body).toBe(200);
+            expect.soft(ownerAdded.json().facts).toEqual(expect.arrayContaining([guestFact, ownerFact]));
+
             // Guest A sees mine: true on own reaction and mine: false on owner reaction
             const commentsA1 = await app.inject({ method: 'GET', url: `${url}/comments`, headers: guestA });
             expect(commentsA1.statusCode, commentsA1.body).toBe(200);
@@ -601,6 +632,63 @@ describe('public-share guest review comment reactions (real SQLite)', () => {
             expect(removed.json().facts).toEqual([
                 expect.objectContaining({ actorId: 'owner', author: 'owner', mine: false }),
             ]);
+            const reopened = await app.inject({ method: 'GET', url: messagesUrl, headers });
+            expect(reopened.statusCode, reopened.body).toBe(200);
+            expect(reopened.json().messages.find((message: { id: string }) => message.id === commentId)?.reactions)
+                .toEqual([ownerFact]);
+
+            const restored = await putGuestReaction(fireAdd);
+            expect(restored.statusCode, restored.body).toBe(200);
+            const restoredGuestFact = expect.objectContaining({ actorId: guestAActorId, equalityToken: fireToken,
+                encryptedPayload: { t: 'plain', v: fire }, guest: true });
+
+            const member = await db.account.create({ data: { encryptionMode: 'plain', publicKey: crypto.randomUUID() } });
+            await makeShareEligibleForTest(owner.id, member.id);
+            const discussionUrl = `/v1/discussions/${discussionId}`;
+            const invited = await app.inject({ method: 'POST', url: `${discussionUrl}/participants/invite`, headers,
+                payload: { participant: { kind: 'account', accountId: member.id } } });
+            expect(invited.statusCode, invited.body).toBe(200);
+
+            const assertReviewRead = async (viewer: string, facts: unknown, phase: string) => {
+                const viewerHeaders = { ...headers, 'x-test-user-id': viewer };
+                const page = await app.inject({ method: 'GET', url: messagesUrl, headers: viewerHeaders });
+                const exact = await app.inject({ method: 'POST', url: '/v1/discussions/messages/read', headers: viewerHeaders,
+                    payload: { messages: [{ discussionId, messageId: commentId }] } });
+                expect(page.statusCode, page.body).toBe(200);
+                expect(exact.statusCode, exact.body).toBe(200);
+                expect.soft(page.json().messages.find((message: { id: string }) => message.id === commentId)?.reactions,
+                    `messages (${phase})`).toEqual(facts);
+                expect.soft(exact.json().discussions[0]?.messages[0]?.reactions, `messages/read (${phase})`).toEqual(facts);
+            };
+            await assertReviewRead(member.id, [ownerFact], 'invited member');
+
+            const transferred = await app.inject({ method: 'PUT', url: `${discussionUrl}/owner`, headers,
+                payload: { accountId: member.id, e2ee: null } });
+            expect(transferred.statusCode, transferred.body).toBe(200);
+            expect(transferred.json()).toMatchObject({ changed: true });
+            await assertReviewRead(member.id, [ownerFact], 'new Discussion owner');
+            await assertReviewRead(owner.id, [ownerFact, restoredGuestFact], 'document owner after transfer');
+
+            const memberToken = deriveMessageReactionEqualityTokenV1(
+                { targetKind: 'discussion_message', targetId: commentId, actorId: member.id }, fire, null,
+            );
+            const memberHeaders = { ...headers, 'x-test-user-id': member.id };
+            const mutationUrl = `${messagesUrl}/${commentId}/reactions`;
+            const memberAdded = await app.inject({ method: 'PUT', url: mutationUrl, headers: memberHeaders,
+                payload: { operation: 'add', equalityToken: memberToken, encryptedPayload: { t: 'plain', v: fire } } });
+            expect(memberAdded.statusCode, memberAdded.body).toBe(200);
+            const memberFact = expect.objectContaining({ actorId: member.id, equalityToken: memberToken });
+            expect.soft(memberAdded.json().facts, 'new Discussion owner mutation').toEqual([ownerFact, memberFact]);
+            const ownerReadded = await app.inject({ method: 'PUT', url: mutationUrl, headers,
+                payload: { operation: 'add', equalityToken: ownerToken, encryptedPayload: { t: 'plain', v: ownerReaction } } });
+            expect(ownerReadded.statusCode, ownerReadded.body).toBe(200);
+            expect.soft(ownerReadded.json().facts, 'document owner mutation after transfer')
+                .toEqual(expect.arrayContaining([ownerFact, memberFact, restoredGuestFact]));
+
+            await db.publicSessionShare.update({ where: { id: publicShare.id }, data: { expiresAt: new Date(0) } });
+            const closed = await app.inject({ method: 'GET', url: `${url}/content`, headers: guestA });
+            expect(closed.statusCode).toBe(404);
+            await assertReviewRead(owner.id, expect.arrayContaining([ownerFact, memberFact, restoredGuestFact]), 'document owner after link expiry');
         });
     });
 

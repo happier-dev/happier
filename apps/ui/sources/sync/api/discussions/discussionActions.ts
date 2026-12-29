@@ -32,8 +32,8 @@ import { runResourceRecipientKeyPreparationV1, sealResourceRecipientKeyEnvelopes
 import { DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1, DiscussionCreateInputV1Schema, DiscussionCreateResultV1Schema, DiscussionDetailsResultV1Schema, DiscussionListResultV1Schema, DiscussionOpenedMessageV1Schema, DiscussionOpenedSummaryV1Schema, DiscussionPostInputV1Schema, DiscussionPostResultV1Schema, DiscussionReadInputV1Schema, DiscussionReadResultV1Schema, DiscussionReadStateResultV1Schema, DiscussionRenameInputV1Schema, type DiscussionActionInputV1ById } from '@happier-dev/protocol/discussions/actions';
 import { DiscussionMessageContentV1Schema, DiscussionMessageContentV1StoredSchema, DiscussionTitleV1Schema, type DiscussionTitleV1, readDiscussionMentionedParticipantIdsV1, readDiscussionAttachmentReferencesV1, isDiscussionArtifactEditProposalContentV1 } from '@happier-dev/protocol/discussions/content';
 import { deriveDiscussionMutationEqualityTagV1, serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
-import { buildDiscussionMessageReactionsPathV1, MessageReactionMutationResponseV1Schema, MessageReactionMutationV1Schema,
-    type MessageReactionChangeV1, type OpenedMessageReactionV1 } from '@happier-dev/protocol/expressions/reactionsV1';
+import { buildDiscussionMessageReactionsPathV1, DiscussionMessageReactionMutationResponseV1Schema, MessageReactionMutationV1Schema,
+    type MessageReactionChangeV1, type OpenedDiscussionMessageReactionV1 } from '@happier-dev/protocol/expressions/reactionsV1';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { DISCUSSION_REACTION_MUTATE_ACTION_ID_V1, type DiscussionActionIdV1 } from '@happier-dev/protocol/discussions/actionIds';
 import { SessionSpawnNewResultV1Schema, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -972,7 +972,7 @@ async function mutateDiscussionMessageReaction(
     messageId: string,
     change: MessageReactionChangeV1,
     signal?: AbortSignal,
-): Promise<Readonly<{ kind: 'succeeded'; value: OpenedMessageReactionV1[] } | ({ kind: 'failed' } & Pick<ActionExecuteFailure, 'errorCode' | 'details'>)>> {
+): Promise<Readonly<{ kind: 'succeeded'; value: OpenedDiscussionMessageReactionV1[] } | ({ kind: 'failed' } & Pick<ActionExecuteFailure, 'errorCode' | 'details'>)>> {
     if (options.availability === 'unavailable') return { kind: 'failed', errorCode: 'unsupported_action' };
     const target = { targetKind: 'discussion_message' as const, targetId: messageId };
     try {
@@ -988,7 +988,7 @@ async function mutateDiscussionMessageReaction(
         const mutation = MessageReactionMutationV1Schema.safeParse(body);
         if (!mutation.success) return { kind: 'failed', errorCode: 'invalid_parameters' };
         const path = buildDiscussionMessageReactionsPathV1(discussionId, messageId);
-        const result = MessageReactionMutationResponseV1Schema.parse(await readTransportJson(options, path, 'PUT', mutation.data,
+        const result = DiscussionMessageReactionMutationResponseV1Schema.parse(await readTransportJson(options, path, 'PUT', mutation.data,
             signal, false, undefined, DiscussionReactionErrorResponseV1Schema));
         const reactions = await openMessageReactions(target, result.facts, fact => openMessageReaction(fact, key));
         options.assertCurrent?.();
@@ -1323,7 +1323,7 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
     };
     return {
         mutateReaction: async (discussion: DiscussionMutationKeyContext | string, messageId: string, change: MessageReactionChangeV1,
-            signal?: AbortSignal): Promise<DiscussionClientOutcome<OpenedMessageReactionV1[]>> => {
+            signal?: AbortSignal): Promise<DiscussionClientOutcome<OpenedDiscussionMessageReactionV1[]>> => {
             const held = typeof discussion === 'string' ? undefined : discussion;
             const result = await run(DISCUSSION_REACTION_MUTATE_ACTION_ID_V1,
                 { discussionId: typeof discussion === 'string' ? discussion : discussion.id, messageId, change },

@@ -2141,10 +2141,16 @@ const DiscussionPresenceFaces = React.memo((props: Readonly<{ viewers: readonly 
     </View>;
 });
 
-function DiscussionReactorList(props: Omit<React.ComponentProps<typeof MessageReactorListPopover>, 'resolveActor'>) {
+function DiscussionReactorList({ reactions, ...props }: Omit<React.ComponentProps<typeof MessageReactorListPopover>, 'resolveActor'> & Readonly<{
+    reactions: DiscussionOpenedMessageV1['reactions'];
+}>) {
     // Account labels can change while this list is open. Subscribe here so rows with closed lists stay quiet.
-    const resolveActor = React.useContext(DiscussionReactorResolverContext);
-    return resolveActor ? <MessageReactorListPopover {...props} resolveActor={resolveActor} /> : null;
+    const resolveAccount = React.useContext(DiscussionReactorResolverContext);
+    if (!resolveAccount) return null;
+    const guests = new Set(reactions?.filter(fact => fact.guest).map(fact => fact.actorId));
+    return <MessageReactorListPopover {...props} resolveActor={actorId => guests.has(actorId)
+        ? { label: t('teams.role.guest'), avatar: { id: actorId, imageUrl: null } }
+        : resolveAccount(actorId)} />;
 }
 
 /**
@@ -2446,7 +2452,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                 anchorRef={phoneActions ? decisionAnchorRef : reactionAnchorRef} accountLifetime={props.accountLifetime}
                 onClose={() => setReactPickerOpen(false)} onPick={pickReaction} /> : null}
             {reactorsTab && reactionPills.length > 0 ? <DiscussionReactorList
-                testID={`session-discussion-reactors-${message.id}`} open anchorRef={reactorsAnchorRef} pills={reactionPills}
+                testID={`session-discussion-reactors-${message.id}`} open anchorRef={reactorsAnchorRef} pills={reactionPills} reactions={message.reactions}
                 initialKey={reactorsTab.key} viewerAccountId={props.viewerAccountId} resolveAssetUri={resolveReactionAssetUri}
                 onToggle={reactable ? pickReaction : undefined} onClose={() => setReactorsTab(null)} /> : null}
             {decisionOpen && decisionSource ? <SaveMemoryDecisionSheet

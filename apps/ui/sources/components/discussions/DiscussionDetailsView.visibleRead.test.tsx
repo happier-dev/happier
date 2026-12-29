@@ -472,11 +472,12 @@ describe('DiscussionDetailsView visible read', () => {
         await vi.waitFor(() => expect(screen.findByTestId('session-discussion-reactions-message-1:pill:unicode:🚀')?.props['aria-pressed']).toBe(false));
     });
 
-    it('shows both reactors from the phone message menu and offers Remove only in an active Discussion', async () => {
+    it('identifies a guest reactor in the phone menu and offers Remove only in an active Discussion', async () => {
         const reaction = { kind: 'unicode', emoji: '🚀' } as const;
         const own = { actorId: 'viewer', equalityToken: 'A'.repeat(43), reaction };
         const other = { actorId: 'alice', equalityToken: 'B'.repeat(42) + 'A', reaction };
-        const rows = () => [{ ...message(1, true), reactions: [own, other] }];
+        const guest = { actorId: 'public-guest', equalityToken: 'C'.repeat(42) + 'A', reaction, guest: true as const };
+        const rows = () => [{ ...message(1, true), reactions: [own, other, guest] }];
         const archived = installNetwork(rows, 1, 123);
         const openDetails = async (screen: Awaited<ReturnType<typeof renderScreen>>) => {
             const menuId = 'session-discussion-message-menu-message-1';
@@ -486,6 +487,8 @@ describe('DiscussionDetailsView visible read', () => {
             await act(async () => { menu.props.onSelect('reactions'); });
             expect(screen.findByTestId('session-discussion-reactors-message-1:actor:viewer')).not.toBeNull();
             expect(screen.findByTestId('session-discussion-reactors-message-1:actor:alice')).not.toBeNull();
+            expect(screen.findByTestId('session-discussion-reactors-message-1:actor:public-guest')).not.toBeNull();
+            expect(screen.getTextContent()).toContain('Guest');
         };
         const archivedScreen = await renderScreen(<DiscussionDetailsView target={target} active standaloneSurface />);
         await openDetails(archivedScreen);

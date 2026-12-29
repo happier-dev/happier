@@ -1,6 +1,6 @@
 import { DISCUSSION_HTTP_PATHS_V1, DISCUSSION_NOT_TRACKED_CODE_V1, DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, DiscussionDetailsResponseV1Schema, DiscussionErrorResponseV1Schema, DiscussionListQueryV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesQueryV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostRequestV1Schema, DiscussionPostResponseV1Schema, DiscussionReadRequestV1Schema, DiscussionReadResponseV1Schema, DiscussionRenameRequestV1Schema, DiscussionRouteDiscussionParamsV1Schema } from '@happier-dev/protocol/discussions/api';
 import { DiscussionReactionErrorResponseV1Schema, DISCUSSION_LIST_DOC_PROPOSAL_ACCEPT_V1, DISCUSSION_LIST_ARCHIVE_ACCEPT_V1, DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1, DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, DiscussionExactMessagesRequestV1Schema, DiscussionExactMessagesResponseV1Schema } from '@happier-dev/protocol/discussions/api';
-import { DISCUSSION_MESSAGE_REACTIONS_PATH, MessageReactionMutationResponseV1Schema, MessageReactionMutationV1Schema } from '@happier-dev/protocol/expressions/reactionsV1';
+import { DISCUSSION_MESSAGE_REACTIONS_PATH, DiscussionMessageReactionMutationResponseV1Schema, MessageReactionMutationV1Schema } from '@happier-dev/protocol/expressions/reactionsV1';
 
 import { createServerFeatureGatedRouteApp } from "@/app/features/catalog/serverFeatureGate";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
@@ -399,7 +399,7 @@ export function registerDiscussionRoutes(app: Fastify) {
         schema: {
             params: z.extend(DiscussionRouteDiscussionParamsV1Schema, { messageId: z.string().check(z.minLength(1)) }),
             body: MessageReactionMutationV1Schema,
-            response: { 200: MessageReactionMutationResponseV1Schema, 400: DiscussionReactionErrorResponseV1Schema,
+            response: { 200: DiscussionMessageReactionMutationResponseV1Schema, 400: DiscussionReactionErrorResponseV1Schema,
                 403: z.union([DiscussionReactionErrorResponseV1Schema, AccountRouteAuthenticationForbiddenResponseSchema]),
                 404: DiscussionReactionErrorResponseV1Schema, 409: DiscussionReactionErrorResponseV1Schema },
         },

@@ -12,6 +12,7 @@ import type { PublicShareGuestReactionV1, PublicShareReviewCommentReactionV1, Pu
 import { resolveStoredContentKindForSessionEncryptionMode, type SessionEncryptionMode } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { normalizeSessionStoredMessageContentForStorage } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import type { EnqueuePendingMessageResult } from '@/app/session/pending/pendingMessageService';
+import { ownedArtifactReviewShareWhere } from '@/app/share/ownedArtifactReviewShare';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
@@ -193,16 +194,19 @@ export function mutateMessageReactionInTx(tx: Tx, input: ReactionEdit) {
 
 /** Batch-read anonymous public-share guest reactions scoped to review Discussion messages. */
 export async function readPublicShareGuestReactionsForTargetsInTx(
-    tx: Tx, targetIds: readonly string[], options?: { failOnMalformed?: true },
+    tx: Tx, targetIds: readonly string[], options?: { failOnMalformed?: true; ownedArtifactReviewAccountId?: string },
 ): Promise<Map<string, ReactionFactV1[]>> {
     const factsByTarget = new Map<string, ReactionFactV1[]>();
     if (targetIds.length === 0) return factsByTarget;
+    const accountId = options?.ownedArtifactReviewAccountId;
+    const publicShare = accountId === undefined ? undefined : ownedArtifactReviewShareWhere(accountId);
+    // The owner predicate binds the Account as both publisher and Artifact owner.
     const chunks = targetIds.length === 1
         ? [targetIds]
-        : portableQueryChunks({ values: [...new Set(targetIds)], bindingsPerValue: 1, fixedBindings: 0 });
+        : portableQueryChunks({ values: [...new Set(targetIds)], bindingsPerValue: 1, fixedBindings: publicShare ? 2 : 0 });
     for (const ids of chunks) {
         const rows = await tx.publicShareGuestReaction.findMany({
-            where: { targetId: { in: [...ids] } },
+            where: { targetId: { in: [...ids] }, ...(publicShare ? { guestGrant: { publicShare } } : {}) },
             orderBy: [{ targetId: 'asc' }, { guestGrantId: 'asc' }, { equalityToken: 'asc' }],
             select: { targetId: true, guestGrantId: true, equalityToken: true, encryptedPayload: true },
         });

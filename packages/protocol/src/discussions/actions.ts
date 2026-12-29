@@ -56,7 +56,7 @@ import {
 import { SessionSpawnNewResultV1Schema } from '../sessions/creation/sessionSpawnNewResultV1.js';
 import { SessionMessageReplyMutationResultV1Schema } from '../sessions/messages/sessionMessageReplyV1.js';
 import { SessionTargetV1Schema } from '../actions/sessionTargetV1.js';
-import { MessageReactionChangeV1Schema, OpenedMessageReactionV1Schema } from '../expressions/reactionsV1.js';
+import { MessageReactionChangeV1Schema, OpenedDiscussionMessageReactionV1Schema } from '../expressions/reactionsV1.js';
 import { DiscussionAccountParticipantRefV1Schema } from './references.js';
 import { DiscussionMessageWriteV1Schema, DiscussionAttentionTypeV1Schema } from './api.js';
 import { DiscussionAnchorV1Schema, DiscussionReplyTargetV1Schema } from './replyTargets.js';
@@ -307,7 +307,7 @@ const createDiscussionOpenedMessageV1Schema = () => z.strictObject({
   messageRef: DiscussionMessageRefV1Schema,
   /** `null` when this viewer could not open the row; never a plaintext guess. */
   content: z.nullable(DiscussionMessageContentV1Schema),
-  reactions: z.optional(z.array(OpenedMessageReactionV1Schema)),
+  reactions: z.optional(z.array(OpenedDiscussionMessageReactionV1Schema)),
 }).check(
   z.superRefine(refineDiscussionAccountActor),
   z.refine(message => message.messageRef.messageId === message.id
@@ -413,7 +413,7 @@ export const DiscussionReactionMutationInputV1Schema = lazyZodSchema(() => z.str
 }));
 export type DiscussionReactionMutationInputV1 = z.infer<typeof DiscussionReactionMutationInputV1Schema>;
 export const DiscussionReactionMutationResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
-  z.strictObject({ ok: z.literal(true), reactions: z.array(OpenedMessageReactionV1Schema) }),
+  z.strictObject({ ok: z.literal(true), reactions: z.array(OpenedDiscussionMessageReactionV1Schema) }),
   z.strictObject({ ok: z.literal(false), errorCode: z.enum(MESSAGE_REACTION_MUTATION_ERROR_CODES_V1) }),
 ]));
 export type DiscussionReactionMutationResultV1 = z.infer<typeof DiscussionReactionMutationResultV1Schema>;
