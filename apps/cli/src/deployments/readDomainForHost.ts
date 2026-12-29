@@ -1,5 +1,5 @@
 import { readDeploymentDomainArtifactV1, type DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
-import type { ActionExecutorContext } from '@happier-dev/protocol';
+import { needsDeploymentContentAuthorship, type DeploymentContentReaderContext } from './deploymentContentOwner';
 import {
     DEPLOYMENT_DOMAIN_VERIFY_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1, isDeploymentDomainRemoveActionIdV1,
 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -14,7 +14,7 @@ export type OpenedDomainArtifact = DeploymentArtifactDocumentV1
 
 /** The same artifact read binds the saved Domain to its selected Environment. */
 export function readDeploymentDomainContentForHost(reference: Parameters<typeof readDeploymentDomainArtifactV1>[0],
-    opened: OpenedDomainArtifact | null, context: Pick<ActionExecutorContext, 'authority'>,
+    opened: OpenedDomainArtifact | null, context: DeploymentContentReaderContext,
     environment: Readonly<{ id: string; owner?: ArtifactOwnerV1 }>,
     use: Readonly<{
         actionId: string;
@@ -27,8 +27,8 @@ export function readDeploymentDomainContentForHost(reference: Parameters<typeof 
         || use.placement?.desired === false
         || (use.actionId === DEPLOYMENT_DOMAIN_VERIFY_ACTION_ID_V1
             && (use.domain?.state === 'removing' || use.domain?.deletedAtMs !== undefined));
-    if (result.ok && !withdrawing && context.authority === 'account_automation' && (environment.owner ?? opened?.owner)?.kind !== 'team'
-        && opened?.encryptionMode === 'e2ee' && opened.access === 'owner'
+    if (result.ok && !withdrawing && opened
+        && needsDeploymentContentAuthorship(context, environment.owner, opened)
         && (use.selectsContent?.(result.content) ?? true)) {
         requireSavedContentAuthorship(opened.header.environmentId === environment.id ? opened.authoredBy : undefined,
             'domain', opened.finishDeviceUpdate);

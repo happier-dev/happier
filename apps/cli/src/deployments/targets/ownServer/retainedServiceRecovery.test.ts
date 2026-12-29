@@ -178,6 +178,7 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
             ...ids.stdout.trim().split('\n')]);
     }
     const environment = createDeploymentEnvironmentHeaderV1({ id: identity.environmentId, serverId: target.serverId,
+        owner: { kind: 'account', accountId: 'bob' },
         ...(sourceCase ? { revision: 13 } : {}) });
     const link = createDeploymentTargetLinkHeaderV1({ environmentId: environment.id, activeDeploymentId: servingDeploymentId });
     const unreadableEnvironment = createDeploymentEnvironmentHeaderV1({ ...environment, id: 'unreadable-environment',
@@ -1493,7 +1494,7 @@ describe('retained Environment service recovery on first use', () => {
             machines: [installationA.machineId, installationB.machineId],
             members: [{ ...installationA, state: 'active' }, { ...installationB, state: 'active' }] });
         const environment = createDeploymentEnvironmentHeaderV1({ id: identity.environmentId, serverId: target.serverId,
-            revision: 2, runtimeTargetLinkId: link2.id });
+            owner: { kind: 'account', accountId: 'bob' }, revision: 2, runtimeTargetLinkId: link2.id });
         const dep1Basis = {
             v: 1 as const, environmentId: identity.environmentId, environmentRevision: 1, targetLinkId: link1.id,
             targetLinkRevision: 1, sourceIntent: definition, manifestFingerprint: sourceB.manifestFingerprint,

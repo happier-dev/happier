@@ -708,7 +708,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         deploymentId: input.generation.deployment.id, machineId: host.machineId, installationId: input.installationId,
                         environmentInstanceId: recovery.runtime.source.environmentInstanceId, operation: 'backup', context: input.request.context,
                         readDomains: affectedServices => host.readExpectedDownDomains?.({ environmentId: input.generation.deployment.environmentId,
-                            targetLinkId: input.generation.deployment.targetLinkId, affectedServices, context: input.request.context }) ?? Promise.resolve(null) })
+                            targetLinkId: input.generation.deployment.targetLinkId, affectedServices, context: input.request.context,
+                            environmentOwner: environment.environment.owner }) ?? Promise.resolve(null) })
                     : undefined;
                 const onExpectedDownServicesChanged = async (services: readonly string[]) => {
                     await markExpectedStops(services);
@@ -851,7 +852,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             const docker = await native.project.readNativeDocker({ render: native.render, signal });
             try {
                 const routes = await host.readStartFirstRoutes?.(request, { docker, installationId: job.installationId,
-                    affectedServices: [service], context: native.context, signal });
+                    affectedServices: [service], environmentOwner: snapshot.environment.environment.owner, context: native.context, signal });
                 try {
                     const running = await native.project.setServiceCopies({
                         render: native.render, context: native.context, service, copies, routes, signal,
@@ -2110,7 +2111,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                                 if (!observation.lifecycle.nativeDocker) return refuse('native_route_unavailable');
                                 const docker = await observation.lifecycle.nativeDocker({ signal: snapshot.signal });
                                 const routes = await host.readStartFirstRoutes(request, { docker, installationId: input.installationId,
-                                    affectedServices: activationRender.services, context, signal: snapshot.signal });
+                                    affectedServices: activationRender.services, environmentOwner: snapshot.environment.environment.owner, context, signal: snapshot.signal });
                                 let target: NativeComposeActivatedProject | undefined;
                                 if (restored) {
                                     await startActivation();
@@ -2156,7 +2157,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         try {
                             // Capture the installed route before Compose replaces its replica IDs.
                             const routes = await host.readStartFirstRoutes(request, { docker, installationId: input.installationId,
-                                affectedServices: activationRender.services, context, signal: snapshot.signal });
+                                affectedServices: activationRender.services, environmentOwner: snapshot.environment.environment.owner, context, signal: snapshot.signal });
                             const replacement = await activateReplacement();
                             try {
                                 const route = await routes.switch({ candidate: replacement.routingGeneration(),

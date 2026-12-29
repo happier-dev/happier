@@ -1,3 +1,4 @@
+import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import { readRequesterReviewKey } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { createConnectedServiceCredentialApi } from '@/api/client/connectedServiceCredentialApi';
@@ -946,7 +947,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
   }) : undefined;
   const deploymentStorageDeps = createCliDeploymentActionDeps({
     serverHttpBaseUrl: todoHomeBaseUrl, admitAccount: admitAccountStorage,
-    openLinkArtifact: (artifactId, context) => openDeploymentArtifact(artifactId, context),
+    openLinkArtifact: (artifactId, context, expectedOwner) => openDeploymentArtifact(artifactId, context, expectedOwner),
     ...(homeAccountId && params.credentials ? { localAccount: { accountId: homeAccountId, token: params.credentials.token } } : {}),
     resolveRequestHeaders: resolveAccountStorageHeaders,
     prepareHostedTelemetry: async (environment, enabled, context) => {
@@ -1028,13 +1029,13 @@ export function createCliActionDeps(params: CliActionDepsParams,
     await assertProjectRequesterCurrent(context);
     await assertDeploymentCredentialCurrent(context);
   };
-  const readAdmittedDeploymentArtifact = async (artifactId: string, context: ActionExecutorContext) => {
+  const readAdmittedDeploymentArtifact = async (artifactId: string, context: ActionExecutorContext, expectedOwner?: ArtifactOwnerV1) => {
     if (context.externalActionExecutionAuthorization) return (await readProjectRequesterArtifact({
       kind: 'doc', serverId: projectHomeId, artifactId,
     }, { signal: context.signal }, context))?.document ?? null;
     if (!roleArtifactStore) throw Object.assign(new Error('not_authenticated'), { code: 'not_authenticated' });
     return withProjectHome(() => roleArtifactStore.read(artifactId, { signal: context.signal,
-      prepareRecipients: false, includeSharedAudience: false }));
+      prepareRecipients: false, includeSharedAudience: false, expectedOwner }));
   };
   const readAdmittedDeploymentArtifacts = async (artifactIds: readonly string[], context: ActionExecutorContext) => {
     if (artifactIds.length === 0) return [];
@@ -1047,16 +1048,16 @@ export function createCliActionDeps(params: CliActionDepsParams,
     }
     return withProjectHome(() => roleArtifactStore.readArtifactContents(artifactIds, { signal: context.signal }));
   };
-  const openDeploymentArtifact = async (artifactId: string, context: ActionExecutorContext) => {
+  const openDeploymentArtifact = async (artifactId: string, context: ActionExecutorContext, expectedOwner?: ArtifactOwnerV1) => {
     await assertDeploymentReadCurrent(context);
-    return readAdmittedDeploymentArtifact(artifactId, context);
+    return readAdmittedDeploymentArtifact(artifactId, context, expectedOwner);
   };
   /** The host's own follow-up of a requester's Action reads with that person's captured store, never the installed one. */
-  const openRequesterDeploymentArtifact = async (artifactId: string, context: ActionExecutorContext) => {
+  const openRequesterDeploymentArtifact = async (artifactId: string, context: ActionExecutorContext, expectedOwner?: ArtifactOwnerV1) => {
     await assertDeploymentReadCurrent(context);
     const store = readRequesterDeploymentArtifactStore(context.externalActionExecutionAuthorization);
     return store ? withProjectHome(() => store.read(artifactId, { signal: context.signal,
-      prepareRecipients: false, includeSharedAudience: false })) : null;
+      prepareRecipients: false, includeSharedAudience: false, expectedOwner })) : null;
   };
   const readOpenedDeploymentEnvironment = async (environmentId: string, context: ActionExecutorContext,
     serverId = projectHomeId, linkCoordinatesForPlugin?: string, open = openDeploymentArtifact) => {

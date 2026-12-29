@@ -1,3 +1,4 @@
+import { expectedDeploymentContentOwner } from './deploymentContentOwner';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readDeploymentSavedServiceCopiesV1, storedDeploymentCodeDefinitionV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import axios from '@/api/client/credentialAxios';
@@ -127,7 +128,7 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                     readTemplate: async environmentId => {
                         const template = await readDeploymentEnvironmentForHost({ environmentId, context: request.context,
                             ...(expectedOwner ? { expectedOwner } : {}) }, {
-                            open: id => open(id, expectedOwner), assertCurrent: async () => { request.context.signal?.throwIfAborted(); },
+                            open: (id, _context, selectedOwner) => open(id, selectedOwner ?? expectedOwner), assertCurrent: async () => { request.context.signal?.throwIfAborted(); },
                             readMetadata: () => readMetadata(environmentId),
                         });
                         confirmedInTemplate = template.content.confirmedSecretRecipients;
@@ -156,7 +157,8 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                     && request.input.contentBodyVersion === loaded.environment.contentBodyVersion;
                 const previous = currentReference ? candidate
                     : readDeploymentEnvironmentContentForHost(loaded.environment, currentArtifactId === request.input.contentArtifactId
-                        ? artifact : currentArtifactId === null ? null : await open(currentArtifactId), request.context);
+                        ? artifact : currentArtifactId === null ? null : await open(currentArtifactId,
+                            expectedDeploymentContentOwner(request.context, loaded.environment.owner)), request.context);
                 if (!previous.ok) return projectDeploymentFailure(previous.error, previous);
                 currentContent = previous.content;
                 previousDefinition = previous.content.definition;

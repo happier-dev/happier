@@ -239,10 +239,12 @@ export type OwnServerDeploymentTargetHostInput = Readonly<{
         Promise<import('./domainRouteSelection').TelemetryCollectorPlacement>;
     readTelemetryCollectorDomain?(request: OwnServerDeploymentReadContext & Readonly<{
         targetLinkId: string; collectorMachineId: string; deployment: DeploymentReceiptHeaderV1;
+        environmentOwner: DeploymentEnvironmentDetailV1['environment']['owner'];
     }>): Promise<import('./domainRouteSelection').TelemetryCollectorDomainEndpoint>;
     readPreviewDomain?(request: Parameters<typeof import('../../previewDomainForHost').readPreviewDomainForHost>[0]
         & Readonly<{ context: ActionExecutorContext }>): ReturnType<typeof import('../../previewDomainForHost').readPreviewDomainForHost>;
-    readExpectedDownDomains?(request: OwnServerDeploymentReadContext & Readonly<{ targetLinkId: string; affectedServices: readonly string[] }>):
+    readExpectedDownDomains?(request: OwnServerDeploymentReadContext & Readonly<{ targetLinkId: string; affectedServices: readonly string[];
+        environmentOwner: DeploymentEnvironmentDetailV1['environment']['owner'] }>):
         Promise<readonly import('@happier-dev/protocol/machines/machineDeploymentDomainReferenceV1').MachineDeploymentDomainReferenceV1[] | null>;
     readEnvironmentMetadata?(request: OwnServerDeploymentReadContext): Promise<DeploymentEnvironmentHeaderV1>;
     readRetentionHeaders?(request: OwnServerDeploymentReadContext & Readonly<{ deploymentId: string; targetLinkId: string }>): Promise<Readonly<{
@@ -274,6 +276,7 @@ export type OwnServerDeploymentTargetHostInput = Readonly<{
         input: Pick<OwnServerDeploymentRequest['input'], 'environmentId' | 'targetLinkId'>;
     }>, input: Readonly<{
         docker: ProjectNativeDockerPort; installationId: string; affectedServices: readonly string[];
+        environmentOwner: DeploymentEnvironmentDetailV1['environment']['owner'];
         context: MachineNativeEffectContext; signal: AbortSignal;
     }>): Promise<NativeComposeStartFirstRoutes>;
     settlePrivateWorkloadFirewall?(request: OwnServerDeploymentRequest, input: Readonly<{

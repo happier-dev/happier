@@ -1,3 +1,5 @@
+import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import { expectedDeploymentContentOwner } from './deploymentContentOwner';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { type DeploymentBindingSavedSecretRevisionV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
@@ -138,7 +140,7 @@ export function createCliDeploymentActionDeps(params: Readonly<{
   resolveRequestHeaders(context: ActionExecutorContext, actionId: string,
     request: Readonly<{ method: string; path: string; body?: unknown }>): Readonly<Record<string, string>> | null
       | Promise<Readonly<Record<string, string>> | null>;
-  openLinkArtifact?(artifactId: string, context: ActionExecutorContext): Promise<DeploymentArtifactDocumentV1 | null>;
+  openLinkArtifact?(artifactId: string, context: ActionExecutorContext, expectedOwner?: ArtifactOwnerV1): Promise<DeploymentArtifactDocumentV1 | null>;
   dispatchReceipt(request: DeploymentReceiptDispatchV1): Promise<DeploymentReceiptResultV1 | ActionExecuteFailure>;
   admitTeardown?(input: DeploymentTeardownInputV1, context: ActionExecutorContext,
     onSubject?: ObserveTeardownSubject): Promise<ActionExecuteFailure | null>;
@@ -549,8 +551,9 @@ export function createCliDeploymentActionDeps(params: Readonly<{
           && link.state !== 'detached' && link.detachedAtMs === undefined && link.deletedAtMs === undefined) : [];
         const open = params.openLinkArtifact;
         if (!open) return failure('client_required');
+        const expectedOwner = expectedDeploymentContentOwner(context, detail.environment.owner);
         const targetLinkCoordinates = await Promise.all(liveLinks.map(async link => {
-          const opened = readDeploymentTargetLinkForHost(link, link.contentArtifactId === null ? null : await open(link.contentArtifactId, context), context,
+          const opened = readDeploymentTargetLinkForHost(link, link.contentArtifactId === null ? null : await open(link.contentArtifactId, context, expectedOwner), context,
             { id: linkDemand.environmentId, owner: detail.environment.owner });
           if (!opened.ok) return refuseDeploymentArtifactRead(opened);
           const { providerIdentity } = opened.content;

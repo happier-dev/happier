@@ -124,7 +124,7 @@ import { createWorkflowTriggerRenewalRequestV1, listArmedSavedWorkflowsV1, mayRe
 import { resolveInitialDeploymentApprovalV1 } from '../../deployments/deploymentApprovalScopeV1.js';
 import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import { readDeploymentBackupOccurrenceV1 } from '../../workflows/builtins/backupExamples.js';
-import { DeploymentEnvironmentGetInputV1Schema, readDeploymentEnvironmentOperandV1 } from '../../deployments/deploymentActionsV1.js';
+import { DeploymentEnvironmentGetInputV1Schema, readDeploymentEnvironmentOperandV1, readDeploymentPromotionSourceEnvironmentOperandV1 } from '../../deployments/deploymentActionsV1.js';
 import { WORKFLOW_TRIGGER_SET_STORAGE_NAME, workflowTriggerDisplayNameV1 } from '../../workflows/workflowStepLabel.js';
 import type { ApprovalRequestDecideInputSchema } from '../specs/approvals.js';
 import type { ActionAutomationAllowConsentV1, ActionAutomationSelectedTriggerV1,
@@ -135,6 +135,11 @@ import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID, WORK
 
 type Caller = WorkflowActionExecuteArgs['context'];
 type FixedEnvironment = Readonly<{ serverId: string; environmentId: string }>;
+
+function readFixedDeploymentEnvironments(actionId: string, input: unknown): FixedEnvironment[] {
+  return [readDeploymentEnvironmentOperandV1(actionId, input), readDeploymentPromotionSourceEnvironmentOperandV1(actionId, input)]
+    .filter(environment => environment !== undefined);
+}
 type AdmittedSessionWrite = Readonly<{
   sessionId: string; project: WorkflowProjectTargetV1; authority?: AgentStartContextV1;
   onComplete?: WorkflowTriggerContextV1['onComplete'];
@@ -1714,8 +1719,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         for (const bound of bindWorkflowLeafInputsV1(frame.definition, leaf, { inputs: frame.inputs,
           origin: { kind: 'direct', ...(set.scopeSessionId ? { originSessionId: set.scopeSessionId } : {}) } }, 'definition')) {
           if (fixedEnvironmentsOnly && leaf.kind === 'action') {
-            const environment = readDeploymentEnvironmentOperandV1(leaf.actionId, bound);
-            if (environment) environments.set(JSON.stringify(environment), environment);
+            for (const environment of readFixedDeploymentEnvironments(leaf.actionId, bound)) {
+              environments.set(JSON.stringify(environment), environment);
+            }
           } else if (leaf.kind === 'action' && leaf.actionId === DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1) {
             const target = WorkflowDeploymentBackupTargetV1Schema.safeParse(Object.fromEntries(
               Object.keys(WorkflowDeploymentBackupTargetV1Schema.shape).map(key => [key, bound[key]])));
@@ -1933,11 +1939,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         context: caller, ...(deps.nativeAccount ? { nativeAccount: deps.nativeAccount } : {}) });
       context.actionApprovals = [{ triggerId: AutomationTriggerIdSchema.parse(triggerId), operation }];
       const executionRecipe = await deps.sealContext({ automationId, templateVersion: (row?.templateVersion ?? 0) + 1, context, caller,
-        fixedEnvironments: projected.materializedLeaves.flatMap(leaf => {
-          const environment = leaf.kind === 'action' && leaf.actionId
-            ? readDeploymentEnvironmentOperandV1(leaf.actionId, leaf.actionInput) : undefined;
-          return environment ? [environment] : [];
-        }),
+        fixedEnvironments: projected.materializedLeaves.flatMap(leaf => leaf.kind === 'action' && leaf.actionId
+          ? readFixedDeploymentEnvironments(leaf.actionId, leaf.actionInput) : []),
         deploymentEnvironment: row?.executionRecipe?.v === 2 ? row.executionRecipe.deploymentEnvironment : undefined });
       let saved: AutomationDefinitionDetail;
       if (row) {

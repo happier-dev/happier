@@ -4,7 +4,8 @@ import { DeploymentDomainDnsInputV1Schema, DeploymentDomainDnsRecordResultV1Sche
 import { isDeploymentDomainDnsActionIdV1, isDeploymentDomainDnsVerifyActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { ActionExecutorContext, ActionExecutorDeps, ActionExecuteResult } from '@happier-dev/protocol';
 import { isRecord } from '@happier-dev/protocol/common/records';
-import { readDeploymentDomainArtifactV1 } from '@happier-dev/deployments';
+import { expectedDeploymentContentOwner } from '../deploymentContentOwner';
+import { readDeploymentDomainContentForHost } from '../readDomainForHost';
 import type { createOwnServerDomainActions } from './ownServer/ownServerDomainActions';
 import { buildDomainDnsRecordChildren } from './domainDnsRecords';
 import { projectDeploymentFailure } from '../deploymentFailure';
@@ -30,7 +31,9 @@ export function createDomainDnsActionsForHost(host: Host) {
         if (!parsed.ok) return projectDeploymentFailure(parsed.error);
         if (parsed.domain.revision !== input.expectedDomainRevision || !isLiveDeploymentContentRowV1(parsed.domain))
             return projectDeploymentFailure('deployment_conflict');
-        const opened = readDeploymentDomainArtifactV1(parsed.domain, await host.open(parsed.domain.contentArtifactId, request.context));
+        const opened = readDeploymentDomainContentForHost(parsed.domain,
+            await host.open(parsed.domain.contentArtifactId, request.context, expectedDeploymentContentOwner(request.context, environment.environment.owner)),
+            request.context, environment.environment, { actionId: request.actionId });
         if (!opened.ok) return projectDeploymentFailure(opened.error, opened);
         return buildDomainDnsRecordChildren(input, opened.content);
     }

@@ -278,6 +278,12 @@ it('requires the author of a saved Domain used as an automatic Deploy URL', asyn
     await expect(readDeploymentDomainUrlFactsForHost({ ...selection,
         sources: [{ kind: 'deploymentFact', fact: 'domainUrl', domainId: current.domain.id }],
     })).resolves.toEqual(chosen);
+    const readWithoutOwner = (owner: ArtifactOwnerV1) => readDeploymentDomainUrlFactsForHost({ ...selection, environmentOwner: undefined,
+        sources: [{ kind: 'deploymentFact', fact: 'domainUrl', domainId: legacy.domain.id }],
+        open: async () => ({ ...legacy.opened, owner, access: 'edit' }),
+    });
+    await expect(readWithoutOwner({ kind: 'account', accountId: 'colleague' })).rejects.toMatchObject(refusal);
+    await expect(readWithoutOwner({ kind: 'team', teamId: 'team-1' })).rejects.toMatchObject(refusal);
     const primary = { ...selection, sources: [{ kind: 'deploymentFact', fact: 'primaryUrl' }] as const };
     await expect(readDeploymentDomainUrlFactsForHost({ ...primary, primaryService: 'web' }))
         .resolves.toEqual({ ...chosen, primaryDomainId: current.domain.id });

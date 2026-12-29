@@ -6,6 +6,7 @@ import { computeActionInputApprovalDigestV1 } from '../actions/actionInputApprov
 import { readDeploymentReviewedChildV1, readDeploymentRolloutRecoveryChildV1,
     readDeploymentRolloutRecoveryInputDigestV1 } from '../actions/specs/deploymentPreparationScope.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { ArtifactOwnerV1Schema } from '../artifacts/artifactOwnerV1.js';
 import { RPC_METHODS } from '../rpc/methods.js';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { DeploymentIdentifierV1Schema as id, DeploymentRevisionV1Schema as revision } from './deploymentIdentifiersV1.js';
@@ -87,6 +88,7 @@ export const DeploymentDomainChildRoutingV1Schema = lazyZodSchema(() => z.strict
     && (value.actionOperationId === undefined || value.actionOperationId === value.capture.placement.actionOperationId))));
 export const DeploymentDomainChildRpcV1Schema = lazyZodSchema(() => z.safeExtend(DeploymentDomainChildRoutingV1Schema, {
     topology: z.optional(DeploymentDomainTopologyV1Schema),
+    environmentOwner: z.optional(ArtifactOwnerV1Schema),
     /** Private admitted Account result; removal includes it only after the
      * Domain parent's existing last-consumer decision. */
     cloudflareConnector: z.optional(z.strictObject({ tunnelId: id,

@@ -203,7 +203,7 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
             deploymentId: receipt.deployment.id, machineId: target.machineId, installationId: target.installationId,
             environmentInstanceId: identity.environmentInstanceId, operation: 'deploy', context,
             readDomains: affectedServices => host.readExpectedDownDomains?.({ environmentId: receipt.deployment.environmentId,
-                targetLinkId: receipt.deployment.targetLinkId, affectedServices, context }) ?? Promise.resolve(null) }) : undefined;
+                targetLinkId: receipt.deployment.targetLinkId, affectedServices, context, environmentOwner: admitted.environment.environment.owner }) ?? Promise.resolve(null) }) : undefined;
         if (expectation && approval) await expectation(approval.runtimeProjections?.find(projection =>
             projection.machineId === target.machineId && projection.installationId === target.installationId)?.services ?? approval.services);
         const childOutcome = await host.dispatchMember!({ request, machineId: target.machineId,

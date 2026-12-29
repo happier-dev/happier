@@ -13,7 +13,9 @@ import { normalizeStrictJsonValue, sameStrictJsonValue } from '@happier-dev/prot
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { readDeploymentDomainAddressV1, readDeploymentDomainHostnameV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import { type DeploymentDomainContentV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
-import { readDeploymentDomainArtifactV1 } from '@happier-dev/deployments';
+import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import { expectedDeploymentContentOwner } from '../deploymentContentOwner';
+import { readDeploymentDomainContentForHost } from '../readDomainForHost';
 import type { HostReviewedChildInvocationV1 } from '@happier-dev/protocol/actions/executor/types';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
@@ -28,11 +30,11 @@ type Preparation = Parameters<NonNullable<ActionExecutorDeps['prepareHostReviewe
 const refuse = (code: string): never => { throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code }); };
 
 /** Both assigned-address providers spend the controller's ordinary private Domain settlement. */
-export function createDeploymentProviderDomainSettlementForHost(host: Pick<NativeHost, 'headers' | 'machineId' | 'serverHttpBaseUrl'> & Readonly<{
+export function createDeploymentProviderDomainSettlementForHost(host: Pick<NativeHost, 'headers' | 'machineId' | 'serverHttpBaseUrl' | 'readAutomaticContentOwner'> & Readonly<{
     artifacts: Pick<ReturnType<typeof createAccountArtifactStore>, 'readForUpdate'>;
 }>) {
     return async (input: Readonly<{ domain: DeploymentDomainHeaderV1; content: DeploymentDomainContentV1; serverId: string;
-        actionId: DeploymentDomainChildActionIdV1; context: ActionExecutorContext }> &
+        actionId: DeploymentDomainChildActionIdV1; context: ActionExecutorContext; environmentOwner?: ArtifactOwnerV1 }> &
         (Readonly<{ observation: DeploymentDomainProviderResultV1; assignedHostname?: string;
             temporary?: DeploymentDomainTemporaryProviderObservationV1 }>
             | Readonly<{ state: 'failed' | 'removed' }>)) => {
@@ -52,7 +54,10 @@ export function createDeploymentProviderDomainSettlementForHost(host: Pick<Nativ
             || !sameStrictJsonValue(normalizeStrictJsonValue(content.temporaryProviderObservation ?? null), normalizeStrictJsonValue(temporary ?? null)));
         const authorizationHeaders: ArtifactRequestAuthorizationHeaders = async request => ({ ...await host.headers(context, actionId, request) });
         const resource = changed && domain.contentArtifactId !== null ? await host.artifacts.readForUpdate(domain.contentArtifactId, {
-            signal: context.signal, prepareRecipients: false, includeSharedAudience: false, authorizationHeaders }) : null;
+            signal: context.signal, prepareRecipients: false, includeSharedAudience: false, authorizationHeaders,
+            expectedOwner: expectedDeploymentContentOwner(context,
+                input.environmentOwner ?? await host.readAutomaticContentOwner?.(domain.environmentId, context)),
+        }) : null;
         if (changed && !resource) return refuse('deployment_content_unavailable');
         const prepared = resource ? await resource.prepareJsonUpdate({ header: resource.artifact.header,
             body: JSON.stringify({ ...content, hostname, providerObservation: observation,
@@ -94,11 +99,11 @@ export function createContributedDomainActionsForHost(host: NativeHost & Readonl
     artifacts: Pick<ReturnType<typeof createAccountArtifactStore>, 'readForUpdate'>;
 }>) {
     const settleProvider = createDeploymentProviderDomainSettlementForHost(host);
-    const open = (id: string | null, context: ActionExecutorContext) =>
-        id === null ? Promise.resolve(null) : host.open(id, context);
+    const open = (id: string | null, context: ActionExecutorContext, owner?: ArtifactOwnerV1) =>
+        id === null ? Promise.resolve(null) : host.open(id, context, expectedDeploymentContentOwner(context, owner));
     async function settle(domain: DeploymentDomainHeaderV1, content: DeploymentDomainContentV1,
         child: HostReviewedChildInvocationV1, input: Readonly<{ serverId: string; environmentId: string; domainId: string }>,
-        actionId: DeploymentDomainChildActionIdV1, context: ActionExecutorContext): Promise<ActionExecuteResult> {
+        actionId: DeploymentDomainChildActionIdV1, context: ActionExecutorContext, environmentOwner?: ArtifactOwnerV1): Promise<ActionExecuteResult> {
         if (!context.hostReviewedChild || !domain.providerPlacement) return refuse('action_forbidden');
         const result = await context.hostReviewedChild.invoke(child);
         if (!result.ok) return result;
@@ -106,7 +111,7 @@ export function createContributedDomainActionsForHost(host: NativeHost & Readonl
         const assignedHostname = isRecord(child.input) && isRecord(child.input.domain) && child.input.domain.providerAssigned === true
             && typeof child.input.domain.hostname === 'string' ? child.input.domain.hostname : undefined;
         const settled = await settleProvider({ domain, content, serverId: input.serverId,
-            actionId, context, observation, ...(assignedHostname ? { assignedHostname } : {}) });
+            actionId, context, environmentOwner, observation, ...(assignedHostname ? { assignedHostname } : {}) });
         return 'errorCode' in settled ? settled : { ok: true, result: settled };
     }
     async function retire(request: Readonly<{ domain: DeploymentDomainHeaderV1; content: DeploymentDomainContentV1;
@@ -151,9 +156,11 @@ export function createContributedDomainActionsForHost(host: NativeHost & Readonl
             if (assignedHostname !== undefined) return refuse('target_mismatch');
             return prepareNative?.({ input, environment, ...(retained ? { domain: retained } : {}) }) ?? null;
         }
+        const reference = add && 'contentArtifactId' in add ? add : retained!;
         const opened = add && 'content' in add ? { ok: true as const, content: add.content }
-            : readDeploymentDomainArtifactV1(add && 'contentArtifactId' in add ? add : retained!,
-                await open(add && 'contentArtifactId' in add ? add.contentArtifactId : retained!.contentArtifactId, request.context));
+            : readDeploymentDomainContentForHost(reference,
+                await open(reference.contentArtifactId, request.context, environment.environment.owner), request.context,
+                environment.environment, { actionId });
         if (!opened.ok) return projectDeploymentFailure(opened.error, opened);
         const content = opened.content;
         if (content.target.kind !== 'provider') return refuse('target_mismatch');
@@ -196,9 +203,12 @@ export function createContributedDomainActionsForHost(host: NativeHost & Readonl
                 retained = loaded.domain;
                 retainedResult = read;
             }
+            const reference = add && 'contentArtifactId' in add ? add : retained!;
+            let environmentOwner = add && 'content' in add ? undefined
+                : await host.readAutomaticContentOwner?.(input.environmentId, context);
             const opened = add && 'content' in add ? { ok: true as const, content: add.content }
-                : readDeploymentDomainArtifactV1(add && 'contentArtifactId' in add ? add : retained!,
-                    await open(add && 'contentArtifactId' in add ? add.contentArtifactId : retained!.contentArtifactId, context));
+                : readDeploymentDomainContentForHost(reference, await open(reference.contentArtifactId, context, environmentOwner),
+                    context, { id: input.environmentId, owner: environmentOwner }, { actionId });
             if (!opened.ok) return projectDeploymentFailure(opened.error, opened);
             const content = opened.content;
             let accepted: Awaited<ReturnType<NativeHost['storage']>>;
@@ -209,6 +219,7 @@ export function createContributedDomainActionsForHost(host: NativeHost & Readonl
                 const prepared = add && 'content' in add ? await (async () => {
                     const { content: _content, ...metadata } = add;
                     const { environment } = await host.readEnvironmentMetadata({ environmentId: input.environmentId, context });
+                    environmentOwner = environment.owner;
                     return { ...metadata, ...await host.createContent(content, environment, context) };
                 })() : input;
                 accepted = await host.storage(actionId, { ...prepared, ...(add ? { provider: true, placements: [] } : {}) }, context);
@@ -218,7 +229,7 @@ export function createContributedDomainActionsForHost(host: NativeHost & Readonl
             if (!loaded.ok) return projectDeploymentFailure(loaded.error);
             if (loaded.domain.deletedAtMs !== undefined) return { ok: true, result: loaded };
             effectStarted = actionId !== 'deployments.domains.verify';
-            return await settle(loaded.domain, content, child, input, actionId, context);
+            return await settle(loaded.domain, content, child, input, actionId, context, environmentOwner);
         } catch (error) {
             if (effectStarted && !context.signal?.aborted
                 && !(error instanceof Error && 'code' in error && typeof error.code === 'string')) {

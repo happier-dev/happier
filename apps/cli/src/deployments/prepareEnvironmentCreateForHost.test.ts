@@ -144,6 +144,7 @@ it.each(['plain', 'e2ee'] as const)('prepares %s preview intent from the selecte
     const repository = { kind: 'github' as const, deployment: 'https://github.com', repository: 'owner/app' };
     const template = createDeploymentEnvironmentDetailV1();
     template.environment.id = 'preview-template';
+    template.environment.owner = { kind: 'account', accountId: 'owner' };
     template.content.secretAnchor = { value: 'A'.repeat(43) };
     template.targetLinks[0]!.targetLink.environmentId = template.environment.id;
     template.environment.projectSourceId = 'source';

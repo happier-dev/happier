@@ -1,3 +1,5 @@
+import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import { expectedDeploymentContentOwner } from '../../deploymentContentOwner';
 import { isDeepStrictEqual } from 'node:util';
 import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
 import { readDeploymentEnvironmentContentForHost, requireOpenedDeploymentEnvironmentForHost } from '../../readEnvironmentForHost';
@@ -28,7 +30,7 @@ const refuse = (code: string, cause?: unknown): never => { throw Object.assign(c
 /** The bindings author seals the selected credential; the existing mounted data
  * owner installs it before the one Environment bindings CAS publishes it. */
 export function createOwnServerDataRoleBindingsForHost(host: OwnServerDataServiceHost & Readonly<{
-    open(id: string, context: ActionExecutorContext): Promise<AccountArtifact | null>;
+    open(id: string, context: ActionExecutorContext, expectedOwner?: ArtifactOwnerV1): Promise<AccountArtifact | null>;
     sendChild(job: DeploymentChildRpcV1, context: ActionExecutorContext): Promise<unknown>;
 }>) {
     async function executeChild(job: RoleJob, context: ActionExecutorContext,
@@ -46,7 +48,7 @@ export function createOwnServerDataRoleBindingsForHost(host: OwnServerDataServic
                     { railpack: definition.kind === 'repository' && definition.railpack !== undefined }) } }
                 : 'contentArtifactId' in job.input
                     ? readDeploymentEnvironmentContentForHost({ ...job.input, owner: current.environment.owner },
-                        await host.open(job.input.contentArtifactId, context), context)
+                        await host.open(job.input.contentArtifactId, context, expectedDeploymentContentOwner(context, current.environment.owner)), context)
                     : refuse('invalid_action_transport_input');
             if (!candidate.ok) return refuseDeploymentArtifactRead(candidate);
             environment = { ...current, content: candidate.content };

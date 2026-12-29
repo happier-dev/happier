@@ -1,3 +1,4 @@
+import { expectedDeploymentContentOwner } from './deploymentContentOwner';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { storedDeploymentCodeDefinitionV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { projectDeploymentPreviewReferenceV1 } from '@happier-dev/protocol/deployments/deploymentPreviewReferenceV1';
@@ -151,9 +152,11 @@ export async function resolveEnvironmentCreatePreviewForHost(
         const dataTargetLinks: NonNullable<EnvironmentCreatePreviewResolution['dataTargetLinks']>[number][] = [];
         if (managedTargetLinks.length > 0) {
             const artifacts = host.accountArtifacts ?? createCredentialedAccountArtifactStore(host.credentials);
+            const contentOwner = context.authority === 'account_automation'
+                ? expectedDeploymentContentOwner(context, template.environment.owner) : preview.templateOwner;
             const readArtifacts = await Promise.all(managedTargetLinks.map(targetLink =>
                 runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => artifacts.read(targetLink.contentArtifactId, {
-                    signal: context.signal, prepareRecipients: false, includeSharedAudience: false, ...expectedOwner,
+                    signal: context.signal, prepareRecipients: false, includeSharedAudience: false, expectedOwner: contentOwner,
                     allowHostedDeploymentRead: context.authority !== 'account_automation',
                     authorizationHeaders: async transport => {
                         const headers = await host.resolveRequestHeaders(context, 'deployments.environments.create', transport);

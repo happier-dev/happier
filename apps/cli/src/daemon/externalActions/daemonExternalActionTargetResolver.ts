@@ -55,7 +55,7 @@ import { resolveWorkflowInvocationStructureV1 } from '@happier-dev/protocol/work
 import { resolveWorkflowAcceptedStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { projectRoleInstructionStackV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { readWorkflowStepSecretsFact } from '../workflows/workflowStepSecrets';
-import { readAutomaticDeploymentOwnerForWorkflowAction } from '../workflows/workflowAutomaticDeploymentOwner';
+import { readAutomaticDeploymentOwnersForWorkflowAction } from '../workflows/workflowAutomaticDeploymentOwner';
 import { readWorkflowActionInvocationEffect } from '@happier-dev/protocol/workflows/workflowPaidWorkActionV1';
 import type { WorkflowDiscussionModelReservationCustody } from '../workflows/recovery';
 import { createWorkflowRunStorageClient } from '../workflows/workflowRunStorageClient';
@@ -87,7 +87,7 @@ export type DaemonApprovalExecutionOriginCurrentness = (args: Readonly<{
   onWorkflowStepSecrets?: (fact: ReturnType<typeof readWorkflowStepSecretsFact>) => void;
   onVerifiedCanvasDiscussionReplay?: Parameters<NonNullable<ActionExecutorDeps['isApprovalExecutionOriginCurrent']>>[0]['onVerifiedCanvasDiscussionReplay'];
   onVerifiedDaemonReplayHome?: (homeId: string) => void;
-  onVerifiedWorkflowDeploymentOwner?: Parameters<NonNullable<ActionExecutorDeps['isApprovalExecutionOriginCurrent']>>[0]['onVerifiedWorkflowDeploymentOwner'];
+  onVerifiedWorkflowDeploymentOwners?: Parameters<NonNullable<ActionExecutorDeps['isApprovalExecutionOriginCurrent']>>[0]['onVerifiedWorkflowDeploymentOwners'];
 }>) => Promise<boolean>;
 
 function doesCurrentPermissionModeAdmitApprovedMode(origin: ApprovalExecutionOriginV1, currentMode: string | null): boolean {
@@ -181,7 +181,7 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
   now?: () => number;
 }>): DaemonApprovalExecutionOriginCurrentness {
   const now = input.now ?? Date.now;
-  return async ({ origin, request, actionInput, replayArtifactId, signal, reportStale, onWorkflowRequesterAdmitted, onWorkflowStepAdmission, onWorkflowStepSecrets, onVerifiedDaemonReplayHome, onVerifiedCanvasDiscussionReplay, onVerifiedWorkflowDeploymentOwner }) => withApprovalActionTrace(request ? 'approval.request.decide' : origin.actionId,
+  return async ({ origin, request, actionInput, replayArtifactId, signal, reportStale, onWorkflowRequesterAdmitted, onWorkflowStepAdmission, onWorkflowStepSecrets, onVerifiedDaemonReplayHome, onVerifiedCanvasDiscussionReplay, onVerifiedWorkflowDeploymentOwners }) => withApprovalActionTrace(request ? 'approval.request.decide' : origin.actionId,
     () => timeApprovalPhase('approval.origin.currentness', async () => {
     const phase = <T>(name: string, read: () => T | Promise<T>): Promise<T> =>
       timeApprovalPhase(`approval.origin.${name}`, read);
@@ -250,9 +250,9 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
       if (!approved.matchesApprovedEffect) return !reopensRoleReferences;
       const { accepted } = approved.admission;
       let workflowRoleReferences: ActionExecutorContext['workflowRoleReferences'];
-      const needsDeploymentOwner = onVerifiedWorkflowDeploymentOwner && accepted.materializedLeaves.some(leaf =>
-        leaf.automaticDeploymentOwner && leaf.actionId === origin.actionId);
-      if (reopensRoleReferences || needsDeploymentOwner) {
+      const needsDeploymentOwners = onVerifiedWorkflowDeploymentOwners && accepted.materializedLeaves.some(leaf =>
+        (leaf.automaticDeploymentOwner || leaf.automaticDeploymentSourceOwner) && leaf.actionId === origin.actionId);
+      if (reopensRoleReferences || needsDeploymentOwners) {
         const structure = await resolveWorkflowInvocationStructureV1({ definition: accepted.definition,
           frozenChildren: accepted.frozenChildren, inputs: accepted.inputs, invocation: approved.invocation,
           readInvocation: approved.admission.readInvocation, keyOfInvocation: row => row.index.id });
@@ -264,10 +264,10 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
           workflowRoleReferences = role && projectRoleInstructionStackV1(role.instructions);
           if (!workflowRoleReferences?.length) return false;
         }
-        if (frozen?.automaticDeploymentOwner) {
-          const owner = readAutomaticDeploymentOwnerForWorkflowAction(frozen, approved.effect.actionId, approved.effect.input);
-          if (!owner) return false;
-          onVerifiedWorkflowDeploymentOwner?.(owner);
+        if (frozen?.automaticDeploymentOwner || frozen?.automaticDeploymentSourceOwner) {
+          const owners = readAutomaticDeploymentOwnersForWorkflowAction(frozen, approved.effect.actionId, approved.effect.input);
+          if (!owners) return false;
+          onVerifiedWorkflowDeploymentOwners?.(owners);
         }
       }
       carryApprovedAutomation(approved);
@@ -551,7 +551,7 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
       }
       if (origin.caller.kind === 'workflowRun' && !externalAuthorization && origin.accountId && origin.machineId
         && origin.serverIdentityId && request?.v === 2
-        && (onWorkflowRequesterAdmitted || onWorkflowStepAdmission || onVerifiedWorkflowDeploymentOwner
+        && (onWorkflowRequesterAdmitted || onWorkflowStepAdmission || onVerifiedWorkflowDeploymentOwners
           || onVerifiedCanvasDiscussionReplay && request.actionId === DISCUSSION_CREATE_ACTION_ID_V1)) {
         const runId = origin.caller.runId;
         const approved = await readApprovedWorkflowInvocation(runId, { runtimeAccountId: origin.accountId,

@@ -1,3 +1,4 @@
+import { expectedDeploymentContentOwner } from '../deploymentContentOwner';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
 import { carryActionFailureDiagnostic, normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -184,8 +185,9 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
             // as any other managed login, never the provider Variables writer.
             const platformBindingWrite = platformLink && !request.buildMachineId && !request.environmentUpdate && !backupBindingsChild;
             const managedPlatformBindings = platformBindingWrite && isManagedDeploymentDataRoleBindingPatchV1(input);
+            const expectedOwner = expectedDeploymentContentOwner(context, loaded.environment.owner);
             const open = (id: string) => artifacts.read(id, { signal: context.signal, prepareRecipients: false,
-                includeSharedAudience: false, authorizationHeaders: headers,
+                includeSharedAudience: false, authorizationHeaders: headers, expectedOwner,
                 allowHostedDeploymentRead: context.authority !== 'account_automation' });
             if (loaded.environment.contentArtifactId === null) return refuse('deployment_content_unavailable');
             if ('copyRestoreSeal' in input) {

@@ -19,7 +19,7 @@ import {
   DEPLOYMENT_TEARDOWN_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1,
   isDeploymentAccountMachineTransportActionIdV1, isDeploymentActionIdV1,
   isDeploymentBackupActionIdV1, isDeploymentChildRootActionIdV1, isDeploymentNativeReadActionIdV1,
-  isDeploymentReadActionIdV1, type DeploymentActionIdV1,
+  isDeploymentPromoteActionIdV1, isDeploymentReadActionIdV1, type DeploymentActionIdV1,
 } from './deploymentActionIdsV1.js';
 import type { ActionExecutionPlacement } from '../actions/actionSpecs.js';
 import { ApprovalProfileIdV1Schema } from '../actions/approvalProfileIdV1.js';
@@ -1567,6 +1567,13 @@ export function readDeploymentEnvironmentOperandV1(actionId: string, input: unkn
   if (!isDeploymentActionIdV1(actionId)) return undefined;
   const { serverId, environmentId } = readRecord(input);
   const reference = DeploymentEnvironmentGetInputV1Schema.safeParse({ serverId, environmentId });
+  return reference.success ? reference.data : undefined;
+}
+
+export function readDeploymentPromotionSourceEnvironmentOperandV1(actionId: string, input: unknown): DeploymentEnvironmentGetInputV1 | undefined {
+  if (!isDeploymentPromoteActionIdV1(actionId)) return undefined;
+  const { serverId, sourceEnvironmentId } = readRecord(input);
+  const reference = DeploymentEnvironmentGetInputV1Schema.safeParse({ serverId, environmentId: sourceEnvironmentId });
   return reference.success ? reference.data : undefined;
 }
 

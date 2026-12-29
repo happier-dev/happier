@@ -2,9 +2,9 @@ import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
 import { type DeploymentEnvironmentDetailV1, type DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
 import { requireOpenedDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import type { AccountArtifact } from '@/api/artifacts/accountArtifactStore';
-import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import { DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { expectedDeploymentContentOwner, type DeploymentContentReaderContext } from './deploymentContentOwner';
 import { readDeploymentDomainContentForHost, type OpenedDomainArtifact } from './readDomainForHost';
 import { readDeploymentDomainServingUrlV1, readDeploymentWildcardDomainSuffixV1, type DeploymentDomainContentV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import { isLiveDeploymentContentRowV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
@@ -40,8 +40,8 @@ export async function readPreviewDomainForHost(input: Readonly<{
     selection: Selection; pullRequestNumber: number;
 }>, host: Readonly<{
     readMetadata(input: Readonly<{ serverId: string; environmentId: string; domainId: string }>): Promise<unknown>;
-    open(artifactId: string): Promise<(OpenedDomainArtifact & Pick<AccountArtifact, 'access'>) | null>;
-}>, context: Pick<ActionExecutorContext, 'authority'>): Promise<ReturnType<typeof preparePreviewDomainForHost>> {
+    open(artifactId: string, expectedOwner?: ArtifactOwnerV1): Promise<(OpenedDomainArtifact & Pick<AccountArtifact, 'access'>) | null>;
+}>, context: DeploymentContentReaderContext): Promise<ReturnType<typeof preparePreviewDomainForHost>> {
     const loaded = await host.readMetadata({ serverId: input.serverId,
         environmentId: input.templateEnvironmentId, domainId: input.selection.domainId });
     const failure = ActionExecuteFailureSchema.safeParse(loaded);
@@ -51,7 +51,7 @@ export async function readPreviewDomainForHost(input: Readonly<{
     if (result.domain.id !== input.selection.domainId || result.domain.environmentId !== input.templateEnvironmentId)
         return refuse('target_mismatch');
     if (!isLiveDeploymentContentRowV1(result.domain)) return refuse('deployment_content_unavailable');
-    const opened = readDeploymentDomainContentForHost(result.domain, await host.open(result.domain.contentArtifactId),
+    const opened = readDeploymentDomainContentForHost(result.domain, await host.open(result.domain.contentArtifactId, expectedDeploymentContentOwner(context, input.templateEnvironmentOwner)),
         context, { id: input.templateEnvironmentId, owner: input.templateEnvironmentOwner }, { actionId: DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1 });
     if (!opened.ok) return refuseDeploymentArtifactRead(opened);
     return preparePreviewDomainForHost({ selection: input.selection, pullRequestNumber: input.pullRequestNumber, domain: opened.content });

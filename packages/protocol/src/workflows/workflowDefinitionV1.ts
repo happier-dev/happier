@@ -183,8 +183,10 @@ const MaterializedPresetBindings = () => z.optional(AdmittedPresetSecretBindings
 
 export const WorkflowMaterializedLeafV1Schema = lazyZodSchema(() => z.strictObject({
   approvalProfileSource: z.optional(WorkflowApprovalProfileSourceV1Schema),
-  /** Environment owner saved on the trigger that admitted this automatic Deploy. */
+  /** Destination Environment owner saved on the trigger. */
   automaticDeploymentOwner: z.optional(ArtifactOwnerV1Schema),
+  /** Source Environment owner saved on the trigger for a promotion. */
+  automaticDeploymentSourceOwner: z.optional(ArtifactOwnerV1Schema),
   sourceKey: z.string().check(z.minLength(1)), blockId: z.string().check(z.minLength(1)),
   kind: z.enum(['step', 'action', 'workflow', 'wait', 'code', 'finish']),
   selection: WorkflowAcceptedStepExecutionSelectionV1Schema,

@@ -4562,6 +4562,94 @@ describe('installed deployment storage and target composition', () => {
         expect(result).not.toMatchObject({ errorCode: 'action_outcome_unknown' });
     });
 
+    it.each(['environment', 'target link', 'Domain', 'shared environment', 'Team environment', 'manual deploy', 'own content'] as const)(
+        'uses the selected Account owner during deployment preparation (%s)', async selection => {
+        const fixture = createDeploymentEnvironmentDetailV1();
+        const accountId = 'owner';
+        const owner = selection === 'shared environment' ? { kind: 'account' as const, accountId: 'colleague' }
+            : selection === 'Team environment' ? { kind: 'team' as const, teamId: 'team' } : { kind: 'account' as const, accountId };
+        const environment = { ...fixture.environment, owner };
+        const targetLinks = fixture.targetLinks.map(row => row.targetLink);
+        const domain = selection === 'Domain' ? DeploymentDomainHeaderV1Schema.parse({ v: 1, id: 'selected-domain',
+            environmentId: environment.id, targetLinkId: environment.runtimeTargetLinkId, revision: 1, state: 'pending',
+            contentArtifactId: 'selected-domain-content', contentHeaderVersion: 1, contentBodyVersion: 1,
+            createdByAccountId: 'owner', createdAtMs: 1, updatedAtMs: 1 }) : null;
+        if (domain) fixture.content.bindings.push(createDeploymentVariableBindingV1({ phase: 'runtime', name: 'APP_URL',
+            source: { kind: 'deploymentFact', fact: 'domainUrl', domainId: domain.id } }));
+        const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+        const credentials: StoredCredentials = { token, encryption: { type: 'legacy', secret: new Uint8Array(32).fill(23) } };
+        const key = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode: 'e2ee' });
+        if (key.mode !== 'e2ee') throw new Error('Expected encrypted fixture');
+        const encrypted = selection === 'environment' || selection === 'shared environment' || selection === 'manual deploy';
+        const encode = (value: unknown) => encrypted ? Buffer.from(encryptWithDataKey(value, key.dataKey)).toString('base64')
+            : encodePlainArtifactStoredContent(value);
+        let selected = 'control';
+        const mode = encrypted ? 'e2ee' : 'plain';
+        const requestedArtifacts = new Set<string>();
+        const document = (id: string) => {
+            requestedArtifacts.add(id);
+            const isEnvironment = id === environment.contentArtifactId;
+            const isDomain = id === domain?.contentArtifactId;
+            const link = fixture.targetLinks.find(row => row.targetLink.contentArtifactId === id);
+            if (!isEnvironment && !isDomain && !link) return null;
+            const shared = encrypted || owner.kind === 'team'
+                || (selected === 'target link' && !!link) || (selected === 'Domain' && isDomain);
+            return { id, ownerAccountId: shared ? 'colleague' : accountId, access: shared ? 'edit' : 'owner',
+                publicAudience: 'none', encryptionMode: mode, dataEncryptionKey: encrypted ? key.dataEncryptionKey : ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                header: encode({ kind: isEnvironment ? DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1
+                    : isDomain ? 'deployment-domain.v1' : DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
+                    title: 'Fixture', environmentId: environment.id }),
+                body: encode({ body: JSON.stringify(isEnvironment ? fixture.content : isDomain
+                    ? { hostname: 'app.example.test', target: { service: 'app', containerPort: 8080 } } : link!.content) }),
+                headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+        };
+        vi.spyOn(axios, 'get').mockImplementation(async url => {
+            const path = new URL(url).pathname;
+            if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 0 } };
+            if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode }) };
+            const artifact = document(decodeURIComponent(path.split('/').at(-1)!));
+            return artifact ? { status: 200, data: artifact } : { status: 404, data: {} };
+        });
+        const writes = vi.fn();
+        vi.spyOn(axios, 'post').mockImplementation(async (url, body: { artifactIds: string[] }) => {
+            if (new URL(url).pathname === '/v1/artifacts/read') return { status: 200, data: {
+                items: body.artifactIds.map(artifactId => ({ artifactId, ok: true, artifact: document(artifactId), recipientCensus: null })),
+            } };
+            writes(url);
+            throw new Error('Unexpected write');
+        });
+        vi.spyOn(axios, 'request').mockImplementation(async request => {
+            expect(request.method).toBe('GET');
+            const path = new URL(request.url!).pathname;
+            if (domain && path.endsWith(`/domains/${domain.id}`)) return { status: 200, data: { ok: true, domain, environmentId: environment.id, revision: domain.revision } };
+            if (path.endsWith('/deployments')) return { status: 200, data: { ok: true, items: [], nextCursor: null } };
+            return { status: 200, data: { ok: true, environment, targetLinks, secretScope: fixture.secretScope } };
+        });
+        const acquire = vi.fn(async (): Promise<never> => {
+            throw createActionExecuteFailureError({ ok: false, error: 'native_acquisition_reached', errorCode: 'native_acquisition_reached' });
+        });
+        const deps = createDaemonDeploymentActionDeps({ credentials: encrypted ? credentials : { token, encryption: null },
+            serverId: 'home', serverHttpBaseUrl: 'https://home.test', machineId: 'machine-a',
+            resolveRequesterIdentity: resolveOwnerRequesterIdentity, runtime: { acquire, acquireCandidate: acquire } });
+        const execute = (authority: ActionExecutorContext['authority']) => deps.prepareDeploymentAction({
+            actionId: 'deployments.deploy', input: { serverId: 'home', environmentId: environment.id, requestKey: 'owner-preparation' },
+            context: { ...ownerContext, authority, runtimeAccountId: accountId,
+                ...(authority === 'account_automation' ? { automaticDeploymentOwner: { environmentId: environment.id, owner } } : {}) },
+        });
+        await expect(execute('present_user')).resolves.toMatchObject({ ok: false, errorCode: 'native_acquisition_reached' });
+        acquire.mockClear();
+        requestedArtifacts.clear();
+        selected = selection;
+        const refuses = selection === 'environment' || selection === 'target link' || selection === 'Domain';
+        await expect(execute(selection === 'manual deploy' ? 'present_user' : 'account_automation')).resolves.toMatchObject({
+            ok: false, errorCode: refuses ? 'deployment_content_unavailable' : 'native_acquisition_reached',
+        });
+        expect(requestedArtifacts).toContain(domain?.contentArtifactId ?? (selection === 'target link'
+            ? targetLinks[0]!.contentArtifactId : environment.contentArtifactId));
+        expect(acquire).toHaveBeenCalledTimes(refuses ? 0 : 1);
+        expect(writes).not.toHaveBeenCalled();
+    });
+
     it.each(['compact', 'prepared', 'replacement'] as const)('refuses unresolved template secret readiness before %s Deploy native effects', async entry => {
         const environment = createDeploymentEnvironmentDetailV1();
         environment.environment.buildMachineId = 'machine-a';
@@ -5548,6 +5636,13 @@ describe('installed deployment storage and target composition', () => {
                 sourceEnvironmentId: source.environment.id, sourceDeploymentId: receipt.deployment.id,
                 artifact: 'image' as const, requestKey: 'promote' };
             if (form === 'simple') {
+                const automaticContext = { ...reviewContext, authority: 'account_automation' as const,
+                    automaticDeploymentOwner: { environmentId: destination.environment.id, owner: destination.environment.owner },
+                    automaticDeploymentSourceOwner: { environmentId: source.environment.id,
+                        owner: { kind: 'team' as const, teamId: 'previous-source-team' } } };
+                await expect(deps.prepareDeploymentAction({ actionId: 'deployments.promote', context: automaticContext,
+                    input: simpleInput })).resolves.toMatchObject({ ok: false, errorCode: 'source_unavailable', effectAttempted: false });
+                expect(createdIds.size).toBe(0);
                 source.environment.capabilities.deploy = false;
                 expect(await deps.prepareDeploymentAction({ actionId: 'deployments.promote', context: reviewContext,
                     input: simpleInput })).toMatchObject({ ok: false, errorCode: 'deployment_access_denied' });

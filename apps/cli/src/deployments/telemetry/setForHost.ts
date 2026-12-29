@@ -37,7 +37,7 @@ type Host = Readonly<{
     serverHttpBaseUrl: string;
     savedSecretOperationContext?: SavedSecretOperationContextV1;
     readEnvironment(request: { environmentId: string; context: ActionExecutorContext }): Promise<Environment>;
-    readRuntimeTargetLinkContent?(link: DeploymentTargetLinkHeaderV1, context: ActionExecutorContext, environmentId: string):
+    readRuntimeTargetLinkContent?(link: DeploymentTargetLinkHeaderV1, context: ActionExecutorContext, environment: Pick<Environment['environment'], 'id' | 'owner'>):
         Promise<Pick<DeploymentTargetLinkContentV1, 'ownedTelemetryDestinations' | 'ownedVariables' | 'preparedNative' | 'providerEnvironment'> | null>;
     readProject(environment: Environment, context: ActionExecutorContext, readDefault: boolean): Promise<{ name: string; telemetryMachineId?: string }>;
     readMachine(machineId: string, context: ActionExecutorContext): Promise<{ metadata: Readonly<{ installationPublicKey?: string }> | null;
@@ -118,7 +118,7 @@ export function createEnvironmentTelemetrySetForHost(host: Host) {
             const runtimeLink = current.targetLinks.find(link => link.id === current.environment.runtimeTargetLinkId);
             const platformPlugin = runtimeLink?.source.kind === 'plugin';
             const worker = platformPlugin && runtimeLink.targetKind === 'cloudflare-workers';
-            const readLinkContent = () => runtimeLink && host.readRuntimeTargetLinkContent?.(runtimeLink, context, input.environmentId);
+            const readLinkContent = () => runtimeLink && host.readRuntimeTargetLinkContent?.(runtimeLink, context, current.environment);
             const usesProviderVariableOwnership = (content: Awaited<ReturnType<typeof readLinkContent>>) =>
                 runtimeLink && readDeploymentManagedHostedPreviewCleanupV1(current.environment, runtimeLink, content ?? undefined);
             const success = (revision: number, eventsPublicKey?: string): DeploymentEnvironmentTelemetrySetSuccessV1 => ({ ok: true,

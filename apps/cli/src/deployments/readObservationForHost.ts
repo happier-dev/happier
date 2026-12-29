@@ -8,6 +8,8 @@ import { readDeploymentTargetLinkForHost } from './readTargetLinkForHost';
 import { type DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
 import type { z } from 'zod/mini';
 import { openDeploymentReceiptForHost } from './readReceiptForHost';
+import { expectedDeploymentContentOwner } from './deploymentContentOwner';
+import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 
 /** Native rollout owns own-server settlement; provider observations are not available there. */
 export function readDeploymentObservationTargetFailure(targetKind: string): ActionExecuteFailure | null {
@@ -25,7 +27,7 @@ export async function readDeploymentObservationForHost(
     host: Readonly<{
         readEnvironment(environmentId: string, context: ActionExecutorContext): Promise<Extract<z.infer<typeof DeploymentEnvironmentGetResultV1Schema>, { ok: true }>>;
         readReceipt(environmentId: string, deploymentId: string, context: ActionExecutorContext): Promise<Extract<z.infer<typeof DeploymentReceiptGetResultV1Schema>, { ok: true }>>;
-        open(artifactId: string, context: ActionExecutorContext): Promise<DeploymentArtifactDocumentV1 | null>;
+        open(artifactId: string, context: ActionExecutorContext, expectedOwner?: ArtifactOwnerV1): Promise<DeploymentArtifactDocumentV1 | null>;
         openMany?(artifactIds: readonly string[], context: ActionExecutorContext): Promise<readonly PromiseSettledResult<DeploymentArtifactDocumentV1 | null>[]>;
         assertCurrent(context: ActionExecutorContext): Promise<void>;
     }>,
@@ -49,19 +51,20 @@ export async function readDeploymentObservationForHost(
     const targetFailure = readDeploymentObservationTargetFailure(targetLink.targetKind);
     if (targetFailure) return targetFailure;
     if (targetLink.contentArtifactId === null) return { ok: false, error: 'deployment_content_unavailable' };
+    const expectedOwner = expectedDeploymentContentOwner(context, detail.environment.owner);
     const [linkOutcome, receiptArtifactOutcome] = receipt && hasDeploymentReceiptContentV1(receipt)
-        ? host.openMany
+        ? host.openMany && !expectedOwner
             ? await host.openMany([targetLink.contentArtifactId, receipt.contentArtifactId], context)
             : await Promise.allSettled([
-                host.open(targetLink.contentArtifactId, context),
+                host.open(targetLink.contentArtifactId, context, expectedOwner),
                 host.open(receipt.contentArtifactId, context),
             ])
-        : [await host.open(targetLink.contentArtifactId, context).then(
+        : [await host.open(targetLink.contentArtifactId, context, expectedOwner).then(
             value => ({ status: 'fulfilled' as const, value }),
             reason => ({ status: 'rejected' as const, reason }),
         )];
     if (linkOutcome?.status === 'rejected') throw linkOutcome.reason;
-    const link = readDeploymentTargetLinkForHost(targetLink, linkOutcome?.value ?? null, context, { id: input.environmentId });
+    const link = readDeploymentTargetLinkForHost(targetLink, linkOutcome?.value ?? null, context, detail.environment);
     if (!link.ok) return link;
     if (!link.content.credentialPrincipal) return { ok: false, error: 'deployment_content_unavailable' };
     const opened = receipt && await openDeploymentReceiptForHost(receipt, context, {

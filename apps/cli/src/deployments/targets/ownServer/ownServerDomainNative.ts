@@ -1,3 +1,5 @@
+import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import { expectedDeploymentContentOwner } from '../../deploymentContentOwner';
 import { isDeepStrictEqual } from 'node:util';
 import { homedir } from 'node:os';
 import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
@@ -22,7 +24,6 @@ import { createActionExecuteFailureError, SAVED_CONTENT_AUTHORSHIP_REQUIRED, rea
 import { readDeploymentTargetLinkForHost } from '../../readTargetLinkForHost';
 import { environmentSecretBindingIdentityV1, type DeploymentEnvironmentDetailV1, type EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
 import { readDeploymentDomainContentForHost, type OpenedDomainArtifact } from '../../readDomainForHost';
-import { readArtifactProjectSourceV1 } from '@happier-dev/protocol/artifacts/artifactProjectSourceV1';
 import { readDeploymentEnvironmentContentForHost } from '../../readEnvironmentForHost';
 import { readDeploymentMachineForHost } from '../../readDeploymentMachineForHost';
 import { readInstallationIdentityIfExistsSync, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
@@ -189,7 +190,7 @@ export function createOwnServerDomainNative(host: Readonly<{
     captureNativeSetup?(): DomainNativeSetupForHost;
     ensureServiceObservations?: import('@/plugins/runtime/invocation/services/environmentServiceRecovery').EnsureEnvironmentServices;
     acquirePluginRuntimeRegistryLease?(): Promise<PluginRuntimeRegistryLease>;
-    open(id: string, context: ActionExecutorContext): Promise<OpenedDomainArtifact | null>;
+    open(id: string, context: ActionExecutorContext, expectedOwner?: ArtifactOwnerV1): Promise<OpenedDomainArtifact | null>;
     readEnvironment: import('./ownServerDeploymentTarget').OwnServerDeploymentTargetHostInput['readEnvironment'];
     readReceipt: import('./ownServerDeploymentTarget').OwnServerDeploymentTargetHostInput['readReceipt'];
 }>) {
@@ -236,13 +237,18 @@ export function createOwnServerDomainNative(host: Readonly<{
             && job.capture.environmentContent && job.capture.targetLinkContent && job.topology
             ? { domainRef: job.capture.content, environmentRef: job.capture.environmentContent, linkRef: job.capture.targetLinkContent }
             : undefined;
+        const discoveryEnvironment = job.kind === 'domainDiscover' || reviewing
+            ? await host.readEnvironment({ environmentId: job.input.environmentId, targetLinkId: job.input.targetLinkId,
+                targetLinkScope: 'selected', context }) : undefined;
+        const environmentOwner = discoveryEnvironment?.environment.owner ?? (job.kind === 'domain' ? job.environmentOwner : undefined);
+        const expectedOwner = expectedDeploymentContentOwner(context, environmentOwner);
         let prefetched: readonly PromiseSettledResult<OpenedDomainArtifact | null>[] | undefined;
         if (domainWorkloadRefs) {
             prefetched = await mapWithConcurrency([
                 domainWorkloadRefs.domainRef.contentArtifactId,
                 domainWorkloadRefs.environmentRef.contentArtifactId,
                 domainWorkloadRefs.linkRef.contentArtifactId,
-            ], 4, id => host.open(id, context).then(
+            ], 4, id => host.open(id, context, expectedOwner).then(
                 value => ({ status: 'fulfilled' as const, value }),
                 reason => ({ status: 'rejected' as const, reason }),
             ));
@@ -251,22 +257,17 @@ export function createOwnServerDomainNative(host: Readonly<{
             if (result.status === 'rejected') throw result.reason;
             return result.value;
         };
-        const discoveryEnvironment = job.kind === 'domainDiscover' || reviewing
-            ? await host.readEnvironment({ environmentId: job.input.environmentId, targetLinkId: job.input.targetLinkId,
-                targetLinkScope: 'selected', context }) : undefined;
         const capturedEnvironment = prefetched ? unwrapSettled(prefetched[1]!) : null;
         const retainedEnvironment = domainWorkloadRefs ? readDeploymentEnvironmentContentForHost({
-            ...domainWorkloadRefs.environmentRef, environmentId: job.input.environmentId, owner: capturedEnvironment?.owner,
+            ...domainWorkloadRefs.environmentRef, environmentId: job.input.environmentId, owner: environmentOwner,
         }, capturedEnvironment, context) : undefined;
         if (retainedEnvironment && !retainedEnvironment.ok)
             return refuse(retainedEnvironment.error, undefined, retainedEnvironment.failureCause);
-        const environmentOwner = discoveryEnvironment?.environment.owner ?? capturedEnvironment?.owner
-            ?? (capturedEnvironment?.authoredBy === 'account' ? readArtifactProjectSourceV1(capturedEnvironment.header)?.owner : undefined);
         const opened = (job.kind === 'domainDns' || reviewing) && 'content' in job.input
             ? { ok: true as const, content: job.input.content } : await (async () => {
             const reference = job.kind === 'domain' ? job.capture.content : job.input;
             if (!('contentArtifactId' in reference)) return refuse('invalid_action_transport_input');
-            const document = prefetched ? unwrapSettled(prefetched[0]!) : await host.open(reference.contentArtifactId, context);
+            const document = prefetched ? unwrapSettled(prefetched[0]!) : await host.open(reference.contentArtifactId, context, expectedOwner);
             return readDeploymentDomainContentForHost(reference, document, context, { id: job.input.environmentId, owner: environmentOwner },
                 { actionId: job.actionId, ...(job.kind === 'domain' ? { placement: job.capture } : {}) });
         })();
@@ -299,7 +300,7 @@ export function createOwnServerDomainNative(host: Readonly<{
             // fresh Source ACL, mutable head reference or target membership.
             if (!domainWorkloadRefs || !prefetched || !retainedEnvironment || !job.topology) return refuse('target_mismatch');
             const link = readDeploymentTargetLinkForHost(domainWorkloadRefs.linkRef, unwrapSettled(prefetched[2]!), context,
-                { id: job.input.environmentId });
+                { id: job.input.environmentId, owner: environmentOwner });
             if (!link.ok) return refuse(link.error, undefined, link.failureCause);
             environmentContent = retainedEnvironment.content;
             members = job.topology.members.map(member => ({ ...member, state: 'active' }));

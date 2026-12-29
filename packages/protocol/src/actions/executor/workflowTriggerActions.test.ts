@@ -4030,7 +4030,7 @@ describe('Account source watcher assignment', () => {
     expect(f.rows.size).toBe(1);
   });
 
-  it('seals fixed scheduled Environment owners on App and CLI saves, copies, and recovery key rotation', async () => {
+  it.each(['direct reads', 'promotion'] as const)('seals fixed scheduled Environment owners for %s on App and CLI saves, copies, and recovery key rotation', async action => {
     const f = fixture();
     const secret = new Uint8Array(32).fill(7);
     const encryption: AdmittedAutomationAccountEncryptionV1 = { kind: 'available',
@@ -4060,8 +4060,12 @@ describe('Account source watcher assignment', () => {
       },
     });
     const target = { kind: 'inline' as const, definition: WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {},
-      blocks: Object.keys(owners).map(environmentId => ({ kind: 'action', id: environmentId, actionId: 'deployments.environments.get',
-        input: { serverId: { kind: 'literal', value: 'home' }, environmentId: { kind: 'literal', value: environmentId } } })),
+      blocks: action === 'promotion' ? [{ kind: 'action', id: 'promote', actionId: 'deployments.promote',
+        input: { serverId: { kind: 'literal', value: 'home' }, environmentId: { kind: 'literal', value: 'production' },
+          sourceEnvironmentId: { kind: 'literal', value: 'staging' }, sourceDeploymentId: { kind: 'literal', value: 'staging-receipt' },
+          artifact: { kind: 'literal', value: 'image' } } }]
+        : Object.keys(owners).map(environmentId => ({ kind: 'action', id: environmentId, actionId: 'deployments.environments.get',
+          input: { serverId: { kind: 'literal', value: 'home' }, environmentId: { kind: 'literal', value: environmentId } } })),
     }) };
     const saved = await actions.add({ target, project, executionTarget: { kind: 'detached_run' }, trigger }, { surface: 'ui' });
     const read = (automationId = saved.set.automationId) => {

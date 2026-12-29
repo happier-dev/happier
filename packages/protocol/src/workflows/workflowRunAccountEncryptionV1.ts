@@ -46,7 +46,7 @@ export async function convertWorkflowRunAccountEncryptionV1(params: Readonly<{
     ...sealMode, binding: { ...binding, purpose: 'accepted_snapshot' },
     acceptedSnapshot: { ...accepted.content, ...(visibleTeamId ? { visibleTeamId } : {}),
       materializedLeaves: sealMode.mode === 'plain'
-        ? accepted.content.materializedLeaves.map(({ automaticDeploymentOwner: _owner, ...leaf }) => leaf)
+        ? accepted.content.materializedLeaves.map(({ automaticDeploymentOwner: _owner, automaticDeploymentSourceOwner: _sourceOwner, ...leaf }) => leaf)
         : accepted.content.materializedLeaves },
   }));
   let checkpointEnvelope: string | null = null;

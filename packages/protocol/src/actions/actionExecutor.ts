@@ -2019,7 +2019,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     signal?: AbortSignal;
     reportStale?: ReportApprovalOriginStale;
     onVerifiedDaemonReplayHome?: (homeId: string) => void;
-    onVerifiedWorkflowDeploymentOwner?: Parameters<NonNullable<ActionExecutorDeps['isApprovalExecutionOriginCurrent']>>[0]['onVerifiedWorkflowDeploymentOwner'];
+    onVerifiedWorkflowDeploymentOwners?: Parameters<NonNullable<ActionExecutorDeps['isApprovalExecutionOriginCurrent']>>[0]['onVerifiedWorkflowDeploymentOwners'];
     onVerifiedCanvasDiscussionReplay?: Parameters<NonNullable<ActionExecutorDeps['isApprovalExecutionOriginCurrent']>>[0]['onVerifiedCanvasDiscussionReplay'];
   }>): Promise<boolean> {
     const stale = (reason: ApprovalStaleReason) => { args.reportStale?.(reason); return false; };
@@ -2047,7 +2047,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ...(args.signal ? { signal: args.signal } : {}),
         reportStale,
         onVerifiedDaemonReplayHome: args.onVerifiedDaemonReplayHome,
-        onVerifiedWorkflowDeploymentOwner: args.onVerifiedWorkflowDeploymentOwner,
+        onVerifiedWorkflowDeploymentOwners: args.onVerifiedWorkflowDeploymentOwners,
         onVerifiedCanvasDiscussionReplay: args.onVerifiedCanvasDiscussionReplay,
       }),
     });
@@ -2533,7 +2533,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       && !args.ctx.externalActionExecutionAuthorization && !args.ctx.externalActionCredential
       ? { context: args.ctx, lifetime } : null;
     let replayHome: string | undefined;
-    let verifiedWorkflowDeploymentOwner: ActionExecutorContext['automaticDeploymentOwner'];
+    let verifiedWorkflowDeploymentOwners: Pick<ActionExecutorContext, 'automaticDeploymentOwner' | 'automaticDeploymentSourceOwner'> | undefined;
     let bindCanvasDiscussionReplay: (<T extends ActionExecutorContext>(context: T) => T) | undefined;
     const isOriginCurrent = async (request: ApprovalRequest, reportStale: ReportApprovalOriginStale) => {
       if (args.retainedExecution) {
@@ -2550,7 +2550,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         replayArtifactId: args.artifactId,
         expectedOriginServerId: args.expectedOriginServerId ?? args.artifactServerId,
         onVerifiedDaemonReplayHome: homeId => { replayHome = homeId; },
-        onVerifiedWorkflowDeploymentOwner: owner => { verifiedWorkflowDeploymentOwner = owner; },
+        onVerifiedWorkflowDeploymentOwners: owners => { verifiedWorkflowDeploymentOwners = owners; },
         onVerifiedCanvasDiscussionReplay: bind => { bindCanvasDiscussionReplay = bind; },
         ...(args.expectedServerIdentityId !== undefined ? { expectedServerIdentityId: args.expectedServerIdentityId } : {}),
         ...(args.ctx.signal ? { signal: args.ctx.signal } : {}),
@@ -3388,8 +3388,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       }
     };
     if (originIsCurrent && bindCanvasDiscussionReplay) executionContext = bindCanvasDiscussionReplay(executionContext);
-    if (originIsCurrent && verifiedWorkflowDeploymentOwner) {
-      executionContext = { ...executionContext, automaticDeploymentOwner: verifiedWorkflowDeploymentOwner };
+    if (originIsCurrent && verifiedWorkflowDeploymentOwners) {
+      executionContext = { ...executionContext, ...verifiedWorkflowDeploymentOwners };
     }
     const retainedTokenExecution = actionId === 'account.apiTokens.create' ? args.tokenExecution : undefined;
     const staleTokenReplay = actionId === 'account.apiTokens.create' && origin?.success

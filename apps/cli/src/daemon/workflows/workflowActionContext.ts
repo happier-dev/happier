@@ -14,7 +14,7 @@ import {
   getActiveAccountSettingsSnapshotLifetimeToken,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { isWorkflowStepOfOwner, type WorkflowActionAdmission } from './workflowActionAdmission';
-import { readAutomaticDeploymentOwnerForWorkflowAction } from './workflowAutomaticDeploymentOwner';
+import { readAutomaticDeploymentOwnersForWorkflowAction } from './workflowAutomaticDeploymentOwner';
 import type { createWorkflowRunMachineTransport } from './workflowMachineTransport';
 import { readWorkflowRunRequesterStartV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { admitAcceptedWorkflowRunAuthorization, readAcceptedWorkflowRunId } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
@@ -177,7 +177,7 @@ export type WorkflowActionPolicyContextFields = Pick<
   ActionExecutorContext,
   'actionCaller' | 'actionRequestAttributionV1' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived'
   | 'workflowApprovalProfileSource'
-  | 'approvalProfileChange' | 'callerPermissionMode' | 'workflowSessionInput' | 'workflowAutomationCause' | 'automaticDeploymentOwner'
+  | 'approvalProfileChange' | 'callerPermissionMode' | 'workflowSessionInput' | 'workflowAutomationCause' | 'automaticDeploymentOwner' | 'automaticDeploymentSourceOwner'
   | 'sessionAttentionProjectId' | 'agentStartContext' | 'reviewVerification' | 'machineDriveReach' | 'machineDriveReachCallerMachineId'
 >;
 
@@ -236,7 +236,7 @@ export async function readWorkflowActionPolicyAdmissionContext(input: Readonly<{
     && leaf.sourceKey === structure.sourceKey && leaf.blockId === blockId && leaf.actionId === execution.actionId);
   if (!frozen) return null;
   const selected = resolveWorkflowAcceptedStepSelectionV1(frozen, structure.frame.item?.value, structure.inputs);
-  const automaticDeploymentOwner = readAutomaticDeploymentOwnerForWorkflowAction(frozen, execution.actionId, execution.input);
+  const automaticDeploymentOwners = readAutomaticDeploymentOwnersForWorkflowAction(frozen, execution.actionId, execution.input);
   const executionContext = { runId: admission.run.id, source: accepted.source, sourceKey: structure.sourceKey,
     frozenChildrenSavedBy: accepted.frozenChildrenSavedBy, invocationRecordId: invocation.index.id,
     workDepth: accepted.workDepth, authorization: accepted.authorization,
@@ -259,7 +259,7 @@ export async function readWorkflowActionPolicyAdmissionContext(input: Readonly<{
     policy: {
       actionCaller: policy.actionCaller,
       ...(reviewVerification ? { reviewVerification } : {}),
-      ...(automaticDeploymentOwner ? { automaticDeploymentOwner } : {}),
+      ...automaticDeploymentOwners,
       actionRequestAttributionV1: policy.actionRequestAttributionV1,
       approvalProfileId: policy.approvalProfileId,
       workflowApprovalProfileSource: policy.workflowApprovalProfileSource,

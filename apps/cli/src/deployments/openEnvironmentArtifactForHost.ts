@@ -210,6 +210,7 @@ export async function openEnvironmentArtifactWithCustodianFallback(input: Readon
     serverId: string;
     serverHttpBaseUrl: string;
     context: ActionExecutorContext;
+    expectedOwner?: ArtifactOwnerV1;
     openAsRequester: () => Promise<DeploymentArtifactDocumentV1 | null>;
     assertRequesterCurrent: () => Promise<void>;
     custodian?: CustodianEnvironmentArtifactFallback;
@@ -256,7 +257,7 @@ export async function openEnvironmentArtifactWithCustodianFallback(input: Readon
         signal: context.signal,
         prepareRecipients: false,
         includeSharedAudience: false,
-        admitOpened: input.admitOpened,
+        admitOpened: input.admitOpened, expectedOwner: input.expectedOwner,
         authorizationHeaders: async () => ({
             ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
             Authorization: `Bearer ${custodian!.credentials.token}`,

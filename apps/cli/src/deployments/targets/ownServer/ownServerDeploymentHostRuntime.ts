@@ -405,7 +405,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                                         return refuse('collector_unreachable', { reason: 'collector_route_unavailable' });
                                     const route = await (collectorDomain ??= snapshot.readTelemetryCollectorDomain({ environmentId: environment.environment.id,
                                         targetLinkId: request.input.targetLinkId ?? environment.environment.runtimeTargetLinkId!,
-                                        collectorMachineId, deployment: snapshot.deployment,
+                                        collectorMachineId, deployment: snapshot.deployment, environmentOwner: environment.environment.owner,
                                         context: request.context }));
                                     if (route.kind !== 'ready') return route.reason === 'private_scope_unenforceable'
                                         ? refuse(route.reason,

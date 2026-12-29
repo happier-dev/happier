@@ -2153,11 +2153,12 @@ export function createAccountArtifactStore(params: Readonly<{
   };
   type UpdateReadOptions = NonNullable<Parameters<typeof projectStoredArtifact>[1]> & Readonly<{
     requireAccountApprovalKey?: true;
+    expectedOwner?: ArtifactOwnerV1;
   }>;
   const readUpdateBasis = async (artifactId: string, options?: UpdateReadOptions,
     readBasis = readStoredArtifact) => {
     const basis = await readBasis(artifactId, options);
-    if (!basis) return null;
+    if (!basis || (options?.expectedOwner && !canReadStoredArtifact(basis, options))) return null;
     return await withContentEditHistory(basis, options, async history => {
       const { stored, codec } = await timeWebLatencyPhase('artifact.read.open', () => openContentEditBasis(basis, options, history));
       if (options?.requireAccountApprovalKey && codec.mode === 'plain') {
@@ -2927,7 +2928,7 @@ export function createAccountArtifactStore(params: Readonly<{
     return parsed.data.items;
   };
   const readArtifactContents = async (artifactIds: readonly string[],
-    access?: Pick<NonNullable<ReadOptions>, 'signal' | 'authorizationHeaders' | 'ownerOnly' | 'allowHostedDeploymentRead' | 'admitOpened' | 'ownLibraryItemIds'>):
+    access?: Pick<NonNullable<ReadOptions>, 'signal' | 'authorizationHeaders' | 'ownerOnly' | 'expectedOwner' | 'allowHostedDeploymentRead' | 'admitOpened' | 'ownLibraryItemIds'>):
     Promise<PromiseSettledResult<AccountArtifact | null>[]> => {
     if (artifactIds.length === 0) return [];
     const options = { ...access, prepareRecipients: false, includeSharedAudience: false };

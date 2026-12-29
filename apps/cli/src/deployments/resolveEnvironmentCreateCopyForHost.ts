@@ -61,9 +61,9 @@ export async function resolveEnvironmentCreateCopyForHost(
                 if (detail.environment.revision !== copyFrom.expectedRevision) return refuse('deployment_conflict');
                 return detail;
             },
-            open: artifactId => runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => artifacts.read(artifactId, {
+            open: (artifactId, _context, expectedOwner) => runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => artifacts.read(artifactId, {
                 signal: context.signal, prepareRecipients: false, includeSharedAudience: false,
-                authorizationHeaders: headers,
+                authorizationHeaders: headers, expectedOwner,
             })),
         });
         const review: DeploymentEnvironmentCopyReviewV1 = { sourceEnvironmentId: source.environment.id,

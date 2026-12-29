@@ -1,3 +1,5 @@
+import { expectedDeploymentContentOwner } from './deploymentContentOwner';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -38,8 +40,9 @@ export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Pick<
     credentials: StoredCredentials; serverHttpBaseUrl: string;
     contributes: ResolvedContributionRegistry; signal?: AbortSignal;
 }>) {
+    const accountId = readAccountIdFromToken(input.credentials.token);
     const context: ActionExecutorContext = { surface: 'cli', authority: 'account_automation',
-        actionCaller: { kind: 'host' }, accountMadeRunContentOnly: true, ...(input.signal ? { signal: input.signal } : {}) };
+        actionCaller: { kind: 'host' }, accountMadeRunContentOnly: true, ...(accountId ? { runtimeAccountId: accountId } : {}), ...(input.signal ? { signal: input.signal } : {}) };
     const artifacts = createCredentialedAccountArtifactStore(input.credentials);
     const open = (artifactId: string, expectedOwner?: ArtifactOwnerV1) => runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => artifacts.read(artifactId,
         { prepareRecipients: false, includeSharedAudience: false, allowHostedDeploymentRead: false, ...(expectedOwner ? { expectedOwner } : {}), ...(input.signal ? { signal: input.signal } : {}) }));
@@ -51,7 +54,7 @@ export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Pick<
             const detail = DeploymentEnvironmentGetResultV1Schema.parse(result.result);
             if (!detail.ok) throw createActionExecuteFailureError({ ok: false, errorCode: detail.error, error: detail.error });
             return detail;
-        }, open: artifactId => open(artifactId, expectedOwner), assertCurrent: async () => { input.signal?.throwIfAborted(); },
+        }, open: (artifactId, _context, selectedOwner) => open(artifactId, selectedOwner ?? expectedOwner), assertCurrent: async () => { input.signal?.throwIfAborted(); },
     });
     /** The Home lists candidates; only a child whose own content names this template and pull request is its preview. */
     const readPreviewChild = async (environmentId: string) => {
@@ -135,7 +138,8 @@ export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Pick<
         readTargetLink: async ({ targetLinkId }) => {
             const header = selectedTemplate?.targetLinks.find(link => link.id === targetLinkId);
             if (!selectedTemplate || !header) throw createActionExecuteFailureError({ ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' });
-            const opened = readDeploymentTargetLinkForHost(header, header.contentArtifactId === null ? null : await open(header.contentArtifactId, input.expectedOwner), context,
+            const expectedOwner = expectedDeploymentContentOwner(context, selectedTemplate.environment.owner);
+            const opened = readDeploymentTargetLinkForHost(header, header.contentArtifactId === null ? null : await open(header.contentArtifactId, expectedOwner), context,
                 selectedTemplate.environment);
             if (!opened.ok) return refuseDeploymentArtifactRead(opened);
             return { header, provider: DeploymentTargetLinkProviderContentV1Schema.parse(opened.content) };
@@ -212,7 +216,7 @@ export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Pick<
                         if (receipt.targetLinkId !== environment.runtimeTargetLinkId || !startsOnlyPreviewDatabase(receipt)
                             || !hasDeploymentReceiptContentV1(receipt)) continue;
                         const { content } = await openDeploymentReceiptForHost(receipt, context, {
-                            open: artifactId => open(artifactId, input.expectedOwner), assertCurrent: async () => { input.signal?.throwIfAborted(); } });
+                            open: artifactId => open(artifactId), assertCurrent: async () => { input.signal?.throwIfAborted(); } });
                         if (content.ownServer?.previewCleanup) return content.ownServer.previewCleanup;
                     }
                     return undefined;

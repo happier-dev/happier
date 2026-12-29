@@ -73,7 +73,7 @@ import { countWorkflowStepsV1, rewriteWorkflowBlockReferences } from '@happier-d
 import { workflowTriggerDisplayNameV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import type { ArmedWorkflowCopyV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
-import { readDeploymentEnvironmentOperandV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { readDeploymentEnvironmentOperandV1, readDeploymentPromotionSourceEnvironmentOperandV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readTriggerTargetV1, WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { readPreviewEnrollmentSourceV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, prepareWorkflowDestinationPublicationV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowFinalResultStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
@@ -3086,10 +3086,14 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       if (fixedEnvironmentOwners) {
         created = { ...created, snapshot: { ...created.snapshot,
           materializedLeaves: created.snapshot.materializedLeaves.map(leaf => {
-            const environment = leaf.kind === 'action' && leaf.actionId
-              ? readDeploymentEnvironmentOperandV1(leaf.actionId, leaf.actionInput) : undefined;
-            return environment && Object.hasOwn(fixedEnvironmentOwners, environment.environmentId)
-              ? { ...leaf, automaticDeploymentOwner: fixedEnvironmentOwners[environment.environmentId] } : leaf;
+            if (leaf.kind !== 'action' || !leaf.actionId) return leaf;
+            const target = readDeploymentEnvironmentOperandV1(leaf.actionId, leaf.actionInput);
+            const source = readDeploymentPromotionSourceEnvironmentOperandV1(leaf.actionId, leaf.actionInput);
+            return { ...leaf,
+              ...(target && Object.hasOwn(fixedEnvironmentOwners, target.environmentId)
+                ? { automaticDeploymentOwner: fixedEnvironmentOwners[target.environmentId] } : {}),
+              ...(source && Object.hasOwn(fixedEnvironmentOwners, source.environmentId)
+                ? { automaticDeploymentSourceOwner: fixedEnvironmentOwners[source.environmentId] } : {}) };
           }),
         } };
       }

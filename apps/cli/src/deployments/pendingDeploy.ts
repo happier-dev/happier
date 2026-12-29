@@ -1,3 +1,5 @@
+import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import { expectedDeploymentContentOwner } from './deploymentContentOwner';
 import { createActionExecuteFailureError, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isPluginErrorData } from '@happier-dev/protocol/plugins/errors';
 import { classifyAcceptedDeploymentObservationFailureV1 } from '@happier-dev/deployments/platform';
@@ -40,8 +42,8 @@ const resourceBinding = (environment: LiveDeploymentEnvironmentHeaderV1) => ({ a
     expectedRevision: { headerVersion: environment.contentHeaderVersion, bodyVersion: environment.contentBodyVersion } });
 
 async function readPendingResource(environment: LiveDeploymentEnvironmentHeaderV1,
-    read: (artifactId: string) => Promise<Resource | null>, context: ActionExecutorContext) {
-    const resource = await read(environment.contentArtifactId);
+    read: (artifactId: string, expectedOwner?: ArtifactOwnerV1) => Promise<Resource | null>, context: ActionExecutorContext) {
+    const resource = await read(environment.contentArtifactId, expectedDeploymentContentOwner(context, environment.owner));
     if (!resource) return refuse('deployment_content_unavailable');
     const opened = readDeploymentEnvironmentContentForHost(environment, resource.artifact, context);
     if (!opened.ok) return refuseDeploymentArtifactRead(opened);
@@ -52,7 +54,7 @@ async function readPendingResource(environment: LiveDeploymentEnvironmentHeaderV
 export async function readPendingDeploymentIntentForHost(request: Readonly<{
     environment: DeploymentEnvironmentHeaderV1; pendingDeploy: import('@happier-dev/protocol').DeploymentPendingDeployV1;
     context: ActionExecutorContext;
-}>, host: Readonly<{ readResource(artifactId: string): Promise<Resource | null> }>): Promise<DeploymentPendingDeployIntentV1> {
+}>, host: Readonly<{ readResource(artifactId: string, expectedOwner?: ArtifactOwnerV1): Promise<Resource | null> }>): Promise<DeploymentPendingDeployIntentV1> {
     const environment = requireLiveDeploymentEnvironmentForHost(request.environment);
     const resource = await readPendingResource(environment, host.readResource, request.context);
     const intent = DeploymentPendingDeployStoredIntentV1Schema.safeParse(resource.openAssociatedContent({
@@ -66,7 +68,7 @@ export async function preparePendingDeploymentForHost(request: Readonly<{
     input: DeploymentDeployInputV1; context: ActionExecutorContext;
 }>, host: Readonly<{
     readEnvironment(): Promise<EnvironmentMetadata>;
-    readResource(artifactId: string): Promise<Resource | null>;
+    readResource(artifactId: string, expectedOwner?: ArtifactOwnerV1): Promise<Resource | null>;
     open(artifactId: string): Promise<AccountArtifact | null>;
     assertCurrent(): Promise<void>;
 }>): Promise<Readonly<{ input: DeploymentDeployInputV1; intent: DeploymentPendingDeployIntentV1 }>> {
@@ -83,7 +85,7 @@ export async function preparePendingDeploymentForHost(request: Readonly<{
 export async function validatePendingDeploymentInputForHost(request: Readonly<{
     input: DeploymentDeployInputV1; current: EnvironmentMetadata; operationId: string; context: ActionExecutorContext;
 }>, host: Readonly<{
-    readResource(artifactId: string): Promise<Resource | null>;
+    readResource(artifactId: string, expectedOwner?: ArtifactOwnerV1): Promise<Resource | null>;
     open(artifactId: string): Promise<AccountArtifact | null>;
     assertCurrent(): Promise<void>;
 }>): Promise<Readonly<{ input: DeploymentDeployInputV1; intent: DeploymentPendingDeployIntentV1 }>> {

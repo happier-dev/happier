@@ -1644,7 +1644,8 @@ it.each(['another_environment', 'unencrypted_content'] as const)('does not save 
     const currentness = await createAccountSealCurrentnessFixture(credentials, serverId);
     const resource = await createResourceDataKey({ suite: 'self', purpose: 'artifact', credentials, mode: 'e2ee' });
     if (resource.mode === 'plain') throw new Error('Expected an encrypted fixture');
-    const environment = { ...detail.environment, serverId, buildMachineId: undefined, runtimeTargetLinkId: undefined,
+    const environment = { ...detail.environment, serverId, owner: { kind: 'account' as const, accountId: 'owner' },
+        buildMachineId: undefined, runtimeTargetLinkId: undefined,
         ...(answer === 'another_environment' ? { id: 'production' } : {}) };
     const encrypted = answer === 'another_environment';
     const encode = (value: unknown) => encrypted ? encodeBase64(encryptWithDataKey(value, resource.dataKey)) : encodePlainArtifactStoredContent(value);

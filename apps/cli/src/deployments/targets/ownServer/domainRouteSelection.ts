@@ -14,8 +14,8 @@ import { DeploymentDomainMachineTopologyV1Schema, type DeploymentDomainMachineTo
 import { DeploymentDomainChildRpcV1Schema, type DeploymentDomainChildRpcV1 } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
 import { CLOUDFLARE_TUNNEL_CONNECTOR_LIMIT, DEFAULT_CLOUDFLARE_TUNNEL_CONNECTORS_PER_MACHINE } from '@happier-dev/protocol/deployments/cloudflareTunnelConnectorsV1';
 import { isDeploymentDomainAttachedV1, readDeploymentDomainArtifactV1, type DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
-import type { ActionExecutorContext } from '@happier-dev/protocol';
 import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import type { DeploymentContentReaderContext } from '../../deploymentContentOwner';
 import { readDeploymentDomainContentForHost, type OpenedDomainArtifact } from '../../readDomainForHost';
 import { refuseDeploymentArtifactRead } from '../../deploymentFailure';
 import type { EnvironmentVariableBindingV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
@@ -244,7 +244,7 @@ async function createDomainContentReader<T extends DomainContentReference>(input
 /** Read the Domains selected by the bindings once, on the Environment's exact runtime link. */
 export async function readDeploymentDomainUrlFactsForHost(input: DomainInventoryInput & Readonly<{
     actionId: string;
-    context: Pick<ActionExecutorContext, 'authority'>;
+    context: DeploymentContentReaderContext;
     environmentOwner: ArtifactOwnerV1;
     sources: readonly EnvironmentVariableBindingV1['source'][];
     primaryService?: string;
@@ -329,6 +329,7 @@ export function readTelemetryCollectorPlacementForHost(machine: Pick<Machine, 'i
 
 type PrivateCollectorDomainInput = DomainInventoryInput & Readonly<{
     kind?: 'privateOrigin';
+    environmentOwner?: ArtifactOwnerV1;
     collectorMachineId: string;
     /** Expected telemetry collector binding on the Domain capture (matches selectPublicTelemetryCollectorDomainV1). */
     collector: Readonly<{ machineId: string; deploymentId?: string }>;
@@ -375,7 +376,9 @@ export async function readTelemetryCollectorDomainForHost(input: PrivateCollecto
             const response = await input.sendChild(DeploymentDomainChildRpcV1Schema.parse({ v: 1, kind: 'domain',
                 actionId: 'deployments.domains.verify', machineId: placement.machineId, installationId: placement.installationId,
                 input: { serverId: input.serverId, environmentId: domain.environmentId, domainId: domain.id },
-                expectedDomainRevision: domain.revision, capture, observeTopology: { environmentId: input.environmentId,
+                expectedDomainRevision: domain.revision, capture,
+                ...(input.environmentOwner ? { environmentOwner: input.environmentOwner } : {}),
+                observeTopology: { environmentId: input.environmentId,
                     deploymentId: input.deployment.id, actionOperationId: input.deployment.actionOperationId } }));
             const observed = DeploymentDomainMachineTopologyV1Schema.safeParse(response);
             if (!observed.success) {

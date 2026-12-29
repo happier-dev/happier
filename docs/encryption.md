@@ -281,9 +281,14 @@ details; this list is the overview.
   A Workflow started by an Action and a Preset used outside a saved trigger follow
   that answer. Saved triggers compare it with the owner they saved for their
   Workflow, Preset, preview template and preview. For encrypted Accounts, saved
-  triggers also record the owners of fixed Environments and automatic Runs keep
-  those owners when opening the Environments. If an Environment has a new owner,
-  open the trigger and save it again.
+  triggers also record the owners of fixed Environments, including a promotion's
+  source and destination. An automatic deployment
+  checks the Environment, its target Links and its Domains against the selected
+  Environment's Account owner. When it opens your own encrypted content, it
+  also checks that your Account saved it. Shared content can belong to the
+  selected Environment's owner. Team content and deployment receipts follow
+  their existing grants. If an Environment has a new owner, open the trigger
+  and save it again.
 - **The Home can open a sign-in you allow for scheduled Social posts or the daily Search Console sync.**
   Your own "Allow Home to …" stores a server-readable permission for one connected account and one purpose,
   because the Home does this work while your computers are off. A sign-in stored with end-to-end encryption
