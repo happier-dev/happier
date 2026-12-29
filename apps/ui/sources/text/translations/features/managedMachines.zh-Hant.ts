@@ -1041,7 +1041,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         startRefused: ({ machine }: { machine: string }) => `啟動 ${machine} 的要求遭到拒絕。你的訊息仍在佇列中。`,
         startDenied: ({ machine }: { machine: string }) => `啟動 ${machine} 的要求未獲核准。你的訊息仍在佇列中。`,
         startExpired: ({ machine }: { machine: string }) => `啟動 ${machine} 的要求已逾時，未獲回覆。你的訊息仍在佇列中。`,
-        startFailed: ({ machine }: { machine: string }) => `${machine} 無法啟動。你的訊息仍在佇列中。`,
+        startFailed: ({ machine, messageQueued = true }: { machine: string; messageQueued?: boolean }) =>
+            `${machine} 無法啟動。${messageQueued ? '你的訊息仍在佇列中。' : ''}`,
         agentFailed: ({ agent }: { agent: string }) => `${agent} 無法啟動。你的訊息仍在佇列中。`,
         unknown: ({ machine }: { machine: string }) => `訊息已排入佇列 · 尚不清楚 ${machine} 的狀態`,
         presetAccessEnded: "對這台機器的團隊預設組合的存取權已結束。",

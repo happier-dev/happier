@@ -1041,7 +1041,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         startRefused: ({ machine }: { machine: string }) => `${machine} の起動は拒否されました。メッセージはキューに残っています。`,
         startDenied: ({ machine }: { machine: string }) => `${machine} を起動するリクエストは却下されました。メッセージはキューに残っています。`,
         startExpired: ({ machine }: { machine: string }) => `${machine} を起動するリクエストは応答がないまま期限切れになりました。メッセージはキューに残っています。`,
-        startFailed: ({ machine }: { machine: string }) => `${machine} を起動できませんでした。メッセージはキューに残っています。`,
+        startFailed: ({ machine, messageQueued = true }: { machine: string; messageQueued?: boolean }) =>
+            `${machine} を起動できませんでした。${messageQueued ? 'メッセージはキューに残っています。' : ''}`,
         agentFailed: ({ agent }: { agent: string }) => `${agent} を起動できませんでした。メッセージはキューに残っています。`,
         unknown: ({ machine }: { machine: string }) => `メッセージは待機中 · ${machine} の状態はまだ不明です`,
         presetAccessEnded: "このマシンのチームプリセットへのアクセス権がなくなりました。",

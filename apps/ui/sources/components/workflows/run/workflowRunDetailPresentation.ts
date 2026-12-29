@@ -410,7 +410,10 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
             ?? (params.progress.reason.code === 'held_by_person'
                 && execution?.kind === 'action' && execution.actionId === EXECUTION_RUN_START_ACTION_ID_V1
                 ? reportedMessage : null)
-            ?? (resolveActionExecutionErrorMessage({ code: params.progress.reason.code }, '')
+            ?? (resolveActionExecutionErrorMessage({
+                    code: params.progress.reason.code,
+                    failureCause: recordedCause,
+                }, '')
                 || presentActionFailureOutcome({
                     error: reportedMessage ?? params.progress.reason.failureCause?.errorCode ?? params.progress.reason.code,
                     errorCode: params.progress.reason.failureCause?.errorCode ?? params.progress.reason.code,

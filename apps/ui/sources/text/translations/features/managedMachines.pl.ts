@@ -1043,7 +1043,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         startRefused: ({ machine }: { machine: string }) => `Uruchomienie ${machine} zostało odrzucone. Twoja wiadomość nadal czeka w kolejce.`,
         startDenied: ({ machine }: { machine: string }) => `Prośba o uruchomienie ${machine} została odrzucona. Twoja wiadomość nadal czeka w kolejce.`,
         startExpired: ({ machine }: { machine: string }) => `Prośba o uruchomienie ${machine} wygasła bez odpowiedzi. Twoja wiadomość nadal czeka w kolejce.`,
-        startFailed: ({ machine }: { machine: string }) => `Nie udało się uruchomić ${machine}. Twoja wiadomość nadal czeka w kolejce.`,
+        startFailed: ({ machine, messageQueued = true }: { machine: string; messageQueued?: boolean }) =>
+            `Nie udało się uruchomić ${machine}.${messageQueued ? ' Twoja wiadomość nadal czeka w kolejce.' : ''}`,
         agentFailed: ({ agent }: { agent: string }) => `Nie udało się uruchomić ${agent}. Twoja wiadomość nadal czeka w kolejce.`,
         unknown: ({ machine }: { machine: string }) => `Wiadomość w kolejce · stan ${machine} nie jest jeszcze znany`,
         presetAccessEnded: "Dostęp do ustawienia zespołu dla tej maszyny się skończył.",

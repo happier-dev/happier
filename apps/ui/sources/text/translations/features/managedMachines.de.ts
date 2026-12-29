@@ -1041,7 +1041,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         startRefused: ({ machine }: { machine: string }) => `Der Start von ${machine} wurde abgelehnt. Deine Nachricht ist weiterhin in der Warteschlange.`,
         startDenied: ({ machine }: { machine: string }) => `Die Anfrage, ${machine} zu starten, wurde abgelehnt. Deine Nachricht ist weiterhin in der Warteschlange.`,
         startExpired: ({ machine }: { machine: string }) => `Die Anfrage, ${machine} zu starten, ist ohne Antwort abgelaufen. Deine Nachricht ist weiterhin in der Warteschlange.`,
-        startFailed: ({ machine }: { machine: string }) => `${machine} konnte nicht starten. Deine Nachricht ist weiterhin in der Warteschlange.`,
+        startFailed: ({ machine, messageQueued = true }: { machine: string; messageQueued?: boolean }) =>
+            `${machine} konnte nicht starten.${messageQueued ? ' Deine Nachricht ist weiterhin in der Warteschlange.' : ''}`,
         agentFailed: ({ agent }: { agent: string }) => `${agent} konnte nicht starten. Deine Nachricht ist weiterhin in der Warteschlange.`,
         unknown: ({ machine }: { machine: string }) => `Nachricht in der Warteschlange · Zustand von ${machine} noch unbekannt`,
         presetAccessEnded: "Der Zugriff auf die Teamvorlage dieses Rechners ist beendet.",

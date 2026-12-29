@@ -1041,7 +1041,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         startRefused: ({ machine }: { machine: string }) => `Le démarrage de ${machine} a été refusé. Votre message est toujours en file d’attente.`,
         startDenied: ({ machine }: { machine: string }) => `La demande de démarrage de ${machine} a été déclinée. Votre message est toujours en file d’attente.`,
         startExpired: ({ machine }: { machine: string }) => `La demande de démarrage de ${machine} a expiré sans réponse. Votre message est toujours en file d’attente.`,
-        startFailed: ({ machine }: { machine: string }) => `${machine} n’a pas pu démarrer. Votre message est toujours en file d’attente.`,
+        startFailed: ({ machine, messageQueued = true }: { machine: string; messageQueued?: boolean }) =>
+            `${machine} n’a pas pu démarrer.${messageQueued ? ' Votre message est toujours en file d’attente.' : ''}`,
         agentFailed: ({ agent }: { agent: string }) => `${agent} n’a pas pu démarrer. Votre message est toujours en file d’attente.`,
         unknown: ({ machine }: { machine: string }) => `Message en file d’attente · l’état de ${machine} n’est pas encore connu`,
         presetAccessEnded: "L’accès au préréglage d’équipe de cette machine a pris fin.",

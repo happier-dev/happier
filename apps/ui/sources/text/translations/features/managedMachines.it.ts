@@ -1041,7 +1041,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         startRefused: ({ machine }: { machine: string }) => `L’avvio di ${machine} è stato rifiutato. Il tuo messaggio è ancora in coda.`,
         startDenied: ({ machine }: { machine: string }) => `La richiesta di avviare ${machine} è stata negata. Il tuo messaggio è ancora in coda.`,
         startExpired: ({ machine }: { machine: string }) => `La richiesta di avviare ${machine} è scaduta senza risposta. Il tuo messaggio è ancora in coda.`,
-        startFailed: ({ machine }: { machine: string }) => `${machine} non è riuscita ad avviarsi. Il tuo messaggio è ancora in coda.`,
+        startFailed: ({ machine, messageQueued = true }: { machine: string; messageQueued?: boolean }) =>
+            `${machine} non è riuscita ad avviarsi.${messageQueued ? ' Il tuo messaggio è ancora in coda.' : ''}`,
         agentFailed: ({ agent }: { agent: string }) => `${agent} non è riuscito ad avviarsi. Il tuo messaggio è ancora in coda.`,
         unknown: ({ machine }: { machine: string }) => `Messaggio in coda · lo stato di ${machine} non è ancora noto`,
         presetAccessEnded: "L’accesso al preset del team di questa macchina è terminato.",

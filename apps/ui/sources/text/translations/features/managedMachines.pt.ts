@@ -1041,7 +1041,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         startRefused: ({ machine }: { machine: string }) => `O início de ${machine} foi recusado. Sua mensagem continua na fila.`,
         startDenied: ({ machine }: { machine: string }) => `O pedido para iniciar ${machine} foi negado. Sua mensagem continua na fila.`,
         startExpired: ({ machine }: { machine: string }) => `O pedido para iniciar ${machine} expirou sem resposta. Sua mensagem continua na fila.`,
-        startFailed: ({ machine }: { machine: string }) => `${machine} não conseguiu iniciar. Sua mensagem continua na fila.`,
+        startFailed: ({ machine, messageQueued = true }: { machine: string; messageQueued?: boolean }) =>
+            `${machine} não conseguiu iniciar.${messageQueued ? ' Sua mensagem continua na fila.' : ''}`,
         agentFailed: ({ agent }: { agent: string }) => `${agent} não conseguiu iniciar. Sua mensagem continua na fila.`,
         unknown: ({ machine }: { machine: string }) => `Mensagem na fila · o estado de ${machine} ainda não é conhecido`,
         presetAccessEnded: "O acesso à predefinição da equipe desta máquina terminou.",

@@ -64,16 +64,18 @@ import { resolveManagedFiniteWakeControllerV1, resolveManagedMachineRuntimeV1, r
 import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { serializeMachinePresence } from '@/app/machines/machineSerialization';
 import { isManagedWakeOwnPressActionId, isManagedWakeStartedForRequesterActionId } from '@happier-dev/protocol/actions/agentStartActions';
-import { hasManagedWakeAuthority, isManagedWakeGuestReachableInTx, isManagedWakeMessageActionId, mayMemberStillStartInTx, readManagedWakeTargetBindingInTx, readManagedWakeTargetBindingsInTx, readManagedSessionInputLifecycleInTx } from './managedWakeBinding';
+import { hasManagedWakeAuthority, isManagedWakeGuestReachableInTx, isManagedWakeMessageActionId, mayMemberStillStartInTx, readManagedWakeTargetBindingInTx, readManagedWakeTargetBindingsInTx, readManagedSessionInputLifecycleInTx, readSubmittedManagedStart } from './managedWakeBinding';
 import { readManagedWakeSessionIdsForGuestsInTx, readManagedWakeSessionsInTx, readPendingManagedWakeTargetsInTx,
     readPendingManagedWakeInputTarget, readSessionContextWakePlacementsInTx, readStoredPendingManagedWakeTarget, type ContextWakePlacementScope } from './managedWakePlacement';
 import { readPendingSessionInputAdmission } from '@/app/session/pending/pendingInputAdmission';
 import { pendingNativeAnswerWhere } from '@/app/session/pending/pendingQueueVisibility';
 import { readRetainedPendingNativeAnswerReceipt } from '@/app/session/pending/retainedPendingNativeAnswerReceipt';
 import { readEmbedVisitorSender } from '@/app/session/access/sessionAccessAuthentication';
+import { readManagedStartControllerInTx } from './managedWakeAvailability';
+import { scheduleLocalMachinePresenceDeadline, subscribeToLocalMachineSilence } from '@/app/presence/timeout';
 
-type FiniteWakePreparation = Readonly<{ kind: 'not-needed' | 'ready'; isCurrent(): Promise<boolean>; readFailureCause?(): ActionFailureCauseV1 | undefined }>
-    | Readonly<{ kind: 'unavailable'; reason?: Extract<ReturnType<typeof resolveManagedWakeAvailabilityV1>, { kind: 'unavailable' }>['reason'] | Extract<PendingActivationHoldReasonV1, 'waits_for_person' | 'managed_power_required'>;
+type FiniteWakePreparation = Readonly<{ kind: 'not-needed' | 'ready'; isCurrent(): Promise<boolean>; subscribeToChanges?(listener: () => void): () => void; readFailureCause?(): ActionFailureCauseV1 | undefined }>
+    | Readonly<{ kind: 'unavailable'; reason?: Extract<ReturnType<typeof resolveManagedWakeAvailabilityV1>, { kind: 'unavailable' }>['reason'] | Extract<PendingActivationHoldReasonV1, 'waits_for_person' | 'managed_power_required'> | 'managed_start_failed';
         /** The installed controller's own refusal code, so the Action result names why it could not wake. */
         controllerErrorCode?: string; failureCause?: ActionFailureCauseV1 }>
     | Readonly<{ kind: 'submitted-unknown' }>;
@@ -185,6 +187,16 @@ export async function readCurrentManagedFiniteWakeCustodyInTx(tx: Tx, input: Rea
     return custody;
 }
 
+const managedWakeGuestSelect = { revokedAt: true, replacedByMachineId: true, active: true, lastActiveAt: true } as const;
+
+function readCurrentManagedWakeGuest(row: Readonly<{
+    enrolledMachineId: string | null;
+    enrolledMachine: Prisma.MachineGetPayload<{ select: typeof managedWakeGuestSelect }> | null;
+}> | null, machineId: string) {
+    return row?.enrolledMachineId === machineId && classifyMachineAvailabilityState(row.enrolledMachine) === 'available'
+        ? row.enrolledMachine : null;
+}
+
 /** The Home's worker carries this Start out like one from the computer's page; taking it back ends the caller's wait. */
 async function startHomeRunMachine(target: ManagedWakeTargetV1, actorAccountId: string, signal: AbortSignal): Promise<FiniteWakePreparation | null> {
     const row = await db.managedMachine.findUnique({ where: { id: target.managedId } });
@@ -206,19 +218,125 @@ async function startHomeRunMachine(target: ManagedWakeTargetV1, actorAccountId: 
     const isCurrent = async () => {
         if (signal.aborted) return false;
         const current = await db.managedMachine.findUnique({
-            where: { id: target.managedId }, select: { desired: true, intentRevision: true, admittedInput: true },
+            where: { id: target.managedId }, select: { desired: true, intentRevision: true, admittedInput: true,
+                enrolledMachineId: true, enrolledMachine: { select: managedWakeGuestSelect } },
         });
-        if (current?.desired === 'start') return true;
         if (current?.desired === 'stop' && current.intentRevision === startRevision + 1) {
             const refused = readManagedAdmissionState(current.admittedInput).refusedStart;
             if (refused?.intentRevision === current.intentRevision) {
                 failureCause = projectManagedFiniteWakeFailureCause({ kind: 'unavailable', controllerErrorCode: refused.errorCode });
+                return false;
             }
         }
-        return false;
+        if (!readCurrentManagedWakeGuest(current, target.enrolledMachineId)) {
+            failureCause = projectManagedFiniteWakeFailureCause({ kind: 'unavailable', reason: 'managed_start_failed' });
+            return false;
+        }
+        return current?.desired === 'start';
     };
     return await isCurrent() ? { kind: 'ready', isCurrent, readFailureCause: () => failureCause }
         : { kind: 'unavailable', failureCause };
+}
+
+/** The admitted native effect, its assigned controller, and the original caller own this wait. */
+function createManagedStartWait(target: Pick<ManagedWakeTargetV1, 'managedId' | 'enrolledMachineId'> & Readonly<{
+    controller: NonNullable<ManagedWakeTargetV1['controller']>;
+    accountIds: readonly string[];
+    submittedStart?: ReturnType<typeof readSubmittedManagedStart>;
+    actionRequestId?: string;
+}>, signal: AbortSignal) {
+    type Refusal = Extract<FiniteWakePreparation, { kind: 'unavailable' }>;
+    let submittedStart = target.submittedStart;
+    let failure: Refusal | undefined;
+    const relevantIds = new Set([target.managedId, target.enrolledMachineId, target.controller.machineId]);
+    const subscribeToChanges = (listener: () => void) => {
+        const subscriptions = [...new Set(target.accountIds)].map(accountId => eventRouter.onAccountChangeDelivery(accountId, delivery => {
+            const { entityIds } = delivery.payload.body;
+            if (delivery.rows?.some(row => relevantIds.has(row.entityId))
+                ?? (Array.isArray(entityIds) && entityIds.some((id: unknown) => typeof id === 'string' && relevantIds.has(id)))) listener();
+        }));
+        subscriptions.push(subscribeToLocalMachineSilence(target.controller.machineId, listener));
+        return () => { for (const unsubscribe of subscriptions) unsubscribe(); };
+    };
+    const checkCurrent = async (awaitingReceipt: boolean) => {
+        if (signal.aborted) return false;
+        const row = await db.managedMachine.findUnique({ where: { id: target.managedId }, include: {
+            enrolledMachine: { select: managedWakeGuestSelect },
+        } });
+        const refuse = (reason: Refusal['reason']) => {
+            failure = { kind: 'unavailable', reason };
+            return false;
+        };
+        const guest = readCurrentManagedWakeGuest(row, target.enrolledMachineId);
+        if (!row || !guest) return refuse('managed_start_failed');
+        // A successful native settlement leaves the guest time to register its RPC method.
+        if (resolveManagedMachineRuntimeV1(projectManagedMachine(row), null).ready) return true;
+        if (!sameManagedInput(readManagedController(row), target.controller)) return refuse('controller_unavailable');
+        const effect = readSubmittedManagedStart(row);
+        const admission = readManagedAdmissionState(row.admittedInput).currentAdmission;
+        if (!submittedStart && effect && admission?.kind === 'policy'
+            && admission.request.purpose.kind === 'accepted-input-start'
+            && admission.request.purpose.target.origin.kind === 'finite-command'
+            && admission.request.purpose.target.origin.actionRequestId === target.actionRequestId
+            && effect.requestId === admission.request.requestId) submittedStart = effect;
+        const settled = submittedStart && (effect?.requestId !== submittedStart.requestId
+            || effect.expectedIntentRevision !== submittedStart.expectedIntentRevision);
+        if (settled) {
+            if (isMachineReachableV1({ machine: serializeMachinePresence(guest) })) return true;
+            refuse('managed_start_failed');
+            // Opaque reports expose settlement. The initiator's live receipt can still carry its typed refusal.
+            if (!awaitingReceipt) return false;
+        }
+        const controllerFailure = settled ? 'managed_start_failed' : 'controller_unavailable';
+        const { availability, controller } = await readManagedStartControllerInTx(db, target.controller);
+        if (availability.kind === 'unavailable' || !controller) return refuse(controllerFailure);
+        scheduleLocalMachinePresenceDeadline({ machineId: target.controller.machineId,
+            accountId: controller.accountId, lastActiveAt: controller.lastActiveAt });
+        return !signal.aborted;
+    };
+    return {
+        isCurrent: () => checkCurrent(false),
+        isReceiptCurrent: () => checkCurrent(true),
+        subscribeToChanges,
+        readFailure: (): Refusal => failure ?? { kind: 'unavailable' },
+        readFailureCause: () => failure && projectManagedFiniteWakeFailureCause(failure),
+        hasSubmittedStart: () => submittedStart !== undefined,
+    };
+}
+
+/** End an in-flight receipt observation on the same publication that ends the guest wait. */
+async function observeManagedStart<T>(wait: ReturnType<typeof createManagedStartWait>, signal: AbortSignal,
+    observe: (signal: AbortSignal) => Promise<T>): Promise<{ kind: 'rpc'; result: T } | Extract<FiniteWakePreparation, { kind: 'unavailable' }>> {
+    const ended = new AbortController();
+    const observerSignal = AbortSignal.any([signal, ended.signal]);
+    const refused = Promise.withResolvers<Extract<FiniteWakePreparation, { kind: 'unavailable' }>>();
+    let changed = false;
+    let checking = false;
+    const onChange = () => {
+        changed = true;
+        if (checking || observerSignal.aborted) return;
+        checking = true;
+        void (async () => {
+            while (changed && !observerSignal.aborted) {
+                changed = false;
+                if (!await wait.isReceiptCurrent()) {
+                    refused.resolve(wait.readFailure());
+                    ended.abort();
+                }
+            }
+        })().catch(error => {
+            refused.reject(error);
+            ended.abort();
+        }).finally(() => { checking = false; if (changed) onChange(); });
+    };
+    const unsubscribe = wait.subscribeToChanges(onChange);
+    onChange();
+    try {
+        return await Promise.race([observe(observerSignal).then(result => ({ kind: 'rpc' as const, result })), refused.promise]);
+    } finally {
+        ended.abort();
+        unsubscribe();
+    }
 }
 
 /** The HTTP or verified socket invocation owns this entire wait; no request/content is persisted or replayed. */
@@ -257,16 +375,21 @@ export async function prepareManagedFiniteActionWake(input: Readonly<{
         const placement = await readManagedWakeTargetBindingInTx(tx, wakeInput);
         // The Home can't start this computer. Forwarding waits out a reconnect and names why it is away.
         if (!placement) return { nothingToStart: true as const };
-        const joiningStart = binding.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && placement.wakeState === 'starting' && !placement.homeStarting;
-        return { nothingToStart: false as const, joiningStart, asleep: placement.wakeState === 'asleep', wake: projectManagedWakeTarget(wakeInput, placement),
+        const { submittedStart } = placement;
+        const controller = placement.binding.controller;
+        const accountIds = placement.controllerAccountId
+            ? [binding.custodianAccountId, placement.controllerAccountId] : [binding.custodianAccountId];
+        const joiningStart = submittedStart && controller
+            ? { ...placement.binding, controller, submittedStart, accountIds } : undefined;
+        return { nothingToStart: false as const, joiningStart, accountIds, asleep: placement.wakeState === 'asleep', wake: projectManagedWakeTarget(wakeInput, placement),
             wakeOnAcceptedMessage: placement.wakeOnAcceptedMessage, owners: placement.owners, controllerCustodianAccountId: placement.controllerAccountId };
     });
     if (!initial || input.signal.aborted) return { kind: 'unavailable' };
     if (initial.lifecycle) return { kind: 'unavailable', failureCause: initial.lifecycle.failureCause };
     if (initial.nothingToStart) return { kind: 'not-needed', isCurrent };
-    // An admitted Start already owns power. Keep this Send's original invocation
-    // waiting for guest registration, then let its ordinary Pending owner take input.
-    if (initial.joiningStart) return { kind: 'ready', isCurrent };
+    // The installed controller's admitted Start or Resume owns power. The
+    // original Action waits for the guest to register on its normal transport.
+    if (initial.joiningStart) return { kind: 'ready', ...createManagedStartWait(initial.joiningStart, input.signal) };
     const target = initial.wake;
     // Nobody may be there to answer an Ask, so an Embed's visitor doesn't wait inside this request. Their message goes to
     // the Home, which keeps it and asks. Only a new chat's first message has no Session yet that could keep it.
@@ -334,8 +457,10 @@ export async function prepareManagedFiniteActionWake(input: Readonly<{
     const cancel = () => { if (targetSocketId) input.io.to(targetSocketId).emit(SOCKET_RPC_EVENTS.CANCEL, { requestId }); };
     input.signal.addEventListener('abort', cancel, { once: true });
     let unknown = false;
+    const wait = createManagedStartWait({ ...wakeTarget, controller: controllerBinding, accountIds: initial.accountIds,
+        actionRequestId: binding.requestId }, input.signal);
     try {
-        const callController = (observation?: Readonly<{ operationId?: string }>) => (input.forwardRpc ?? forwardRpcCall)({ scope: 'machine', io: input.io, targetUserId: controller.custodianAccountId,
+        const callController = (observation?: Readonly<{ operationId?: string }>, signal = input.signal) => (input.forwardRpc ?? forwardRpcCall)({ scope: 'machine', io: input.io, targetUserId: controller.custodianAccountId,
             method: `${controllerBinding.machineId}:${MANAGED_FINITE_WAKE_RPC_METHOD}`,
             callParams: ManagedFiniteWakeRequestV1Schema.parse({ target: wakeTarget, actionOrigin: controllerOrigin,
                 ...(observation ? { observation } : {}) }),
@@ -343,8 +468,8 @@ export async function prepareManagedFiniteActionWake(input: Readonly<{
             // The caller owns this observation; admitted native work retains
             // the existing host operation's independent cancellation lifetime.
             timeoutMs: null,
-            cancellation: { targetRequestId: requestId, signal: input.signal, onTargetSelected: candidate => { targetSocketId = candidate.id; } },
-            onSubmittedUnknown: () => { unknown = true; },
+            ...(!observation ? { onSubmittedUnknown: () => { unknown = true; } } : {}),
+            cancellation: { targetRequestId: requestId, signal, onTargetSelected: candidate => { targetSocketId = candidate.id; } },
             targetGuard: {
                 filterTargets: async candidates => await isCurrent() ? candidates.filter(exact) : [],
                 runOperation: async ({ target: selected, readLatestTarget, operation }) => {
@@ -359,23 +484,30 @@ export async function prepareManagedFiniteActionWake(input: Readonly<{
         const accepted = result.ok && result.result && typeof result.result === 'object'
             && 'ok' in result.result && result.result.ok === true && 'result' in result.result
             ? ActionOperationAcceptedResultSchema.safeParse(result.result.result) : null;
-        if (accepted?.success) {
-            if (accepted.data.machineId !== controllerBinding.machineId) return { kind: 'submitted-unknown' };
-            result = await callController({ operationId: accepted.data.operationId });
-        } else if (!result.ok && unknown) {
-            // The write is never replayed. Its retained root identity locates
-            // the already admitted operation when transport lost the first ACK.
-            result = await callController({});
+        if (accepted?.success && accepted.data.machineId !== controllerBinding.machineId) return { kind: 'submitted-unknown' };
+        if (accepted?.success || !result.ok && unknown) {
+            // Observe the admitted operation by its id or, after a lost write ACK, its original Action identity.
+            const observation = accepted?.success ? { operationId: accepted.data.operationId } : {};
+            const observed = await observeManagedStart(wait, input.signal, signal => callController(observation, signal));
+            if (observed.kind === 'unavailable') return observed;
+            result = observed.result;
+            if (!result.ok && !input.signal.aborted && !await wait.isCurrent()) return wait.readFailure();
         }
+        if (input.signal.aborted) return { kind: 'unavailable' };
         if (!result.ok) return { kind: unknown ? 'submitted-unknown' : 'unavailable' };
         const failure = ActionExecuteFailureSchema.safeParse(result.result);
+        // A fresh daemon has no in-memory receipt. The submitted effect still owns the guest wait.
+        if (failure.success && failure.data.errorCode === 'admission_unavailable') {
+            if (!await wait.isCurrent()) return wait.readFailure();
+            if (wait.hasSubmittedStart()) return { kind: 'ready', ...wait };
+        }
         if (failure.success) return ['outcome_uncertain', 'native_intent_unconfirmed'].includes(failure.data.errorCode)
             ? { kind: 'submitted-unknown' } : { kind: 'unavailable', controllerErrorCode: failure.data.errorCode,
                 ...(failure.data.failureCause ? { failureCause: failure.data.failureCause } : {}) };
         const output = result.result && typeof result.result === 'object' && 'ok' in result.result && result.result.ok === true
             && 'result' in result.result ? ManagedIntentResultSchema.safeParse(result.result.result) : null;
         if (!output?.success || output.data.kind !== 'accepted' || output.data.managedId !== wakeTarget.managedId) return { kind: 'submitted-unknown' };
-        return await isCurrent() ? { kind: 'ready', isCurrent } : { kind: 'unavailable' };
+        return await isCurrent() ? { kind: 'ready', ...wait } : { kind: 'unavailable' };
     } catch { return { kind: unknown ? 'submitted-unknown' : 'unavailable' }; }
     finally { input.signal.removeEventListener('abort', cancel); }
 }

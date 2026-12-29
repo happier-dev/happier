@@ -14,6 +14,7 @@ import { VENDOR_HANDOFF_UNSUPPORTED } from '@happier-dev/agents';
 import { isManagedPowerOrDeleteActionIdV1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_INSPECT_ACTION_ID_V1, MANAGED_REBUILD_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
 import { MANAGED_LIFECYCLE_PENDING } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
+import { readManagedWakeFailureCopyKind } from '@happier-dev/protocol/machines/managed/managedWakeFailureCopy';
 import { MACHINE_MANAGE_REQUIRED } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { PendingActivationHoldReasonV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
@@ -512,6 +513,15 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
             if (cause.nativeErrorReason === MANAGED_LIFECYCLE_PENDING) return t('session.pendingActivation.waiting.title');
             if (cause.nativeErrorReason === 'managed_not_found') return t('session.startFailure.cause.managed_not_found');
         }
+    }
+    switch (readManagedWakeFailureCopyKind(cause)) {
+        case 'startFailed':
+            return t('managedWake.startFailed', {
+                machine: options?.machine?.displayName ?? t('localServices.scope.machine'),
+                messageQueued: false,
+            });
+        case 'controllerUnavailable':
+            return t('managedMachines.controller.requiredUnnamed');
     }
     if (isMachineStartRequiredFailureCause(cause)) return t('managedWake.startBeforeSend');
     const openSurfaceReason = readPluginUiOpenSurfaceFailureReasonV1(cause ?? undefined);

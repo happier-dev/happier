@@ -120,6 +120,11 @@ function projectManagedSessionInputCause(phase: string, reason: string) {
         httpStatus: null, nativeErrorReason: reason });
 }
 
+export function readSubmittedManagedStart(row: Pick<StoredManagedMachine, 'admittedInput'>) {
+    const effect = readManagedAdmissionState(row.admittedInput).submittedEffect;
+    return effect?.intent === 'start' || effect?.intent === 'resume' ? effect : undefined;
+}
+
 /** A guest that answers needs no start, so its controller takes no part in the request. */
 export async function isManagedWakeGuestReachableInTx(tx: Tx, machineId: string): Promise<boolean> {
     const guest = await tx.machine.findUnique({ where: { id: machineId }, select: { active: true, lastActiveAt: true } });
@@ -157,6 +162,7 @@ function projectWakeBinding(homeId: string, row: StoredManagedMachine | undefine
         owners: { actorAccountId: target.actorAccountId, custodianAccountId: row.custodianAccountId },
         controllerRole: role, canControlPower: role === 'manage' && hasManagedProviderPowerAction(row),
         wakeOnAcceptedMessage: row.wakeOnAcceptedMessage, inspectionRequired: runtime.inspectionRequired, wakeState: runtime.wakeState,
+        submittedStart: runtime.wakeState === 'starting' && !homeStarting ? readSubmittedManagedStart(row) : undefined,
         homeStarting, poweringOff: runtime.state === 'stopping',
         observedPower: projected.observation?.power, inputLifecycle: projectManagedSessionInputLifecycle(row) };
 }

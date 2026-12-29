@@ -23,6 +23,7 @@ import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/mac
 import { formatOfflineActionMachineMessage } from '@/api/machine/resolveCurrentAccountMachineTarget';
 import { MACHINE_MANAGE_REQUIRED, MACHINE_MANAGE_REQUIRED_MESSAGE } from '@happier-dev/protocol/machines/machineAccessV1';
 import { CONCURRENT_COMPUTER_LIMIT_REACHED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
+import { managedWakeFailureEnglish, readManagedWakeFailureCopyKind } from '@happier-dev/protocol/machines/managed/managedWakeFailureCopy';
 import { SESSION_ROLE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
 import { describeAccountRoleSettingsStartRefusalV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { WORKFLOW_OPERATION_PROBLEM_COPY_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -97,6 +98,12 @@ export function resolveActionFailureMessage(
   details?: unknown,
   options?: CliActionFailurePresentationOptions,
 ): string | undefined {
+  switch (readManagedWakeFailureCopyKind(failureCause)) {
+    case 'startFailed':
+      return managedWakeFailureEnglish.startFailed();
+    case 'controllerUnavailable':
+      return managedWakeFailureEnglish.controllerUnavailable;
+  }
   if (failureCause?.phase === 'home.authorization.mint' && failureCause.errorCode === 'client-upgrade-required') {
     return 'This CLI does not understand this Home’s answer. Update the Happier CLI, then try again. If it is already up to date, the Home needs an update.';
   }

@@ -3,6 +3,7 @@ import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1, DEPLOYMENT_TARGET_LINK_ACTI
 import { MACHINE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { SESSION_ROLE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { refuseActionOnSessionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { clientActionUnavailable } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { formatCliActionFailureText, normalizeActionExecuteResult, normalizeCliActionThrownError, projectCliActionFailure } from './normalizeActionExecuteResult';
@@ -139,6 +140,22 @@ it('preserves the concurrent computer refusal and tells the requester what to do
 });
 
 describe('CLI Action failure presentation', () => {
+  it.each([
+    ['managed_start_failed', 'This machine couldn’t start.'],
+    ['controller_unavailable', 'The computer that manages this machine needs to be online.'],
+  ])('heads the settled managed wake refusal %s with recovery copy', (nativeErrorReason, heading) => {
+    const errorCode = 'target_unavailable';
+    const failureCause = { phase: 'machines.managed.wake', errorClass: 'Error', errorCode, httpStatus: null, nativeErrorReason };
+    const refusal = projectExternalActionHttpFailureV1(ExternalActionHttpErrorSchema.parse({
+      error: 'invalid_request', code: errorCode, failureCause,
+    }));
+    const failure = normalizeActionExecuteResult(refusal);
+    if (failure.ok) throw new Error('Expected the Home to refuse');
+
+    expect(formatCliActionFailureText(undefined, failure).split('\n')[0]).toBe(heading);
+    expect(projectCliActionFailure(failure)).toMatchObject({ code: errorCode, failureCause });
+  });
+
   it('carries a missing Home sign-in address through the Action refusal with Reach recovery', () => {
     const code = 'home_sign_in_address_missing';
     const failure = normalizeActionExecuteResult({ ok: false, errorCode: code, error: code });

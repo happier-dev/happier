@@ -29,6 +29,19 @@ import { presentActionExecutionFailure, presentPluginSettingSaveFailure, resolve
 import { resolveSessionSpawnErrorDetailFailureMessage, resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
 
 describe('Action failure presentation', () => {
+    it.each([
+        ['managed_start_failed', 'This machine couldn’t start.'],
+        ['controller_unavailable', t('managedMachines.controller.requiredUnnamed')],
+    ])('presents the settled managed wake refusal %s after HTTP projection', (nativeErrorReason, message) => {
+        const errorCode = 'target_unavailable';
+        const failure = projectExternalActionHttpFailureV1(ExternalActionHttpErrorSchema.parse({
+            error: 'invalid_request', code: errorCode,
+            failureCause: { phase: 'machines.managed.wake', errorClass: 'Error', errorCode, httpStatus: null, nativeErrorReason },
+        }));
+
+        expect(presentActionExecutionFailure(failure, t('common.requestFailed'), { closedCodesOnly: true }).reason).toBe(message);
+    });
+
     it('explains how to send a Board digest when its test cannot open the requester’s settings', () => {
         const errorCode = 'requester_account_material_unavailable';
         const failure = { ok: false, errorCode, error: errorCode, effectAttempted: false,

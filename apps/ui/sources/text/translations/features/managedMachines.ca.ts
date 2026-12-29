@@ -1041,7 +1041,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         startRefused: ({ machine }: { machine: string }) => `S’ha rebutjat l’inici de ${machine}. El teu missatge continua a la cua.`,
         startDenied: ({ machine }: { machine: string }) => `S’ha denegat la sol·licitud per iniciar ${machine}. El teu missatge continua a la cua.`,
         startExpired: ({ machine }: { machine: string }) => `La sol·licitud per iniciar ${machine} ha caducat sense resposta. El teu missatge continua a la cua.`,
-        startFailed: ({ machine }: { machine: string }) => `${machine} no s’ha pogut iniciar. El teu missatge continua a la cua.`,
+        startFailed: ({ machine, messageQueued = true }: { machine: string; messageQueued?: boolean }) =>
+            `${machine} no s’ha pogut iniciar.${messageQueued ? ' El teu missatge continua a la cua.' : ''}`,
         agentFailed: ({ agent }: { agent: string }) => `${agent} no s’ha pogut iniciar. El teu missatge continua a la cua.`,
         unknown: ({ machine }: { machine: string }) => `Missatge a la cua · encara no se sap l’estat de ${machine}`,
         presetAccessEnded: "L’accés al valor predefinit de l’equip d’aquesta màquina s’ha acabat.",

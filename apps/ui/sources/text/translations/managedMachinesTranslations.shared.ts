@@ -1,3 +1,4 @@
+import { managedWakeFailureEnglish } from '@happier-dev/protocol/machines/managed/managedWakeFailureCopy';
 import { requesterMachineNoticeEnglish } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
 import { marketplacePresentationEnglish } from './pluginMarketplaceDiscoverTranslations.shared';
 
@@ -384,7 +385,7 @@ export const managedMachinesEn = {
             waiting: ({ controller }: { controller: string }) => `Waiting for ${controller}`,
             waitingDetail: ({ provider, controller, name }: { provider: string; controller: string; name: string }) => `Your ${provider} account is on ${controller}, which is offline. ${name} is created when it’s back.`,
             required: ({ controller }: { controller: string }) => `${controller} manages this machine and needs to be online.`,
-            requiredUnnamed: "The computer that manages this machine needs to be online.",
+            requiredUnnamed: managedWakeFailureEnglish.controllerUnavailable,
             reinstalledMovable: ({ controller }: { controller: string }) => `Happier was installed again on ${controller}, so it no longer manages this machine. Choose Move… to manage it from there or from another machine.`,
             reinstalledLocal: ({ controller }: { controller: string }) => `Happier was installed again on ${controller}, so it can no longer manage this machine. Delete it on ${controller} yourself, then archive it here.`,
             unmanaged: "You can’t change this while nothing manages the machine.",
@@ -1058,7 +1059,8 @@ export const managedMachinesEn = {
         startRefused: ({ machine }: { machine: string }) => `Starting ${machine} was refused. Your message is still queued.`,
         startDenied: ({ machine }: { machine: string }) => `The request to start ${machine} was declined. Your message is still queued.`,
         startExpired: ({ machine }: { machine: string }) => `The request to start ${machine} expired without an answer. Your message is still queued.`,
-        startFailed: ({ machine }: { machine: string }) => `${machine} couldn’t start. Your message is still queued.`,
+        startFailed: ({ machine, messageQueued = true }: { machine: string; messageQueued?: boolean }) =>
+            `${managedWakeFailureEnglish.startFailed(machine)}${messageQueued ? ' Your message is still queued.' : ''}`,
         agentFailed: ({ agent }: { agent: string }) => `${agent} couldn’t start. Your message is still queued.`,
         unknown: ({ machine }: { machine: string }) => `Message queued · ${machine}’s state isn’t known yet`,
         presetAccessEnded: "Access to this machine’s Team Preset ended.",

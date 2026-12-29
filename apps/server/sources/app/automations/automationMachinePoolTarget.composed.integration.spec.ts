@@ -1,15 +1,27 @@
 import { randomUUID } from 'node:crypto';
+import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { readMachinePresetRecipientCensus } from '@/app/machines/managed/machinePresetService';
 import { readStoredPresetLaunch, storeOpaquePresetLaunch } from '@/app/machines/managed/managedMachineProjection';
+import { MANAGED_FINITE_WAKE_RPC_METHOD, ManagedFiniteWakeRequestV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
+import { admitManagedControl, admitManagedPolicy, reportManagedIntent, submitManagedIntent } from '@/app/machines/managed/managedMutations';
 import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 import { createExternalActionDaemonDispatchResponseV1, ExternalActionDaemonDispatchRequestSchema, prepareExternalActionResponseEnvelopeV1 } from '@happier-dev/protocol/actions';
 import { createExternalActionDaemonDispatcher, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 } from '@/app/api/socket/externalActionDispatcher';
+import { publishSocketRoomJoin } from '@/app/api/socket/socketRoomDiscovery';
 import { forwardRpcCall } from '@/app/api/socket/rpc/forwardRpcCall';
-import { qualifyCurrentAccountStoredContentSocket } from '@/app/api/testkit/accountStoredContentCompatibility';
+import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
+import { auth } from '@/app/auth/auth';
+import { currentAccountStoredContentCompatibilityHeaders, qualifyCurrentAccountStoredContentSocket } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { createSocketRoomDiscoveryHarness } from '@/app/api/testkit/socketHarness';
+import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
+import { recordMachineDisconnect, stopLocalMachinePresenceTimeout } from '@/app/presence/timeout';
+import { MANAGED_RETENTION_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { machinePoolActionEndpointPathV1, openMachinePoolActionOutputV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
@@ -23,9 +35,10 @@ import { WORKFLOW_RUN_MACHINE_ENDED_V1, WORKFLOW_RUN_MACHINE_TIME_LIMIT_V1 } fro
 
 import { registerMachinePresetRoutes } from '@/app/api/routes/machines/managed/registerMachinePresetRoutes';
 import { registerMachinePoolRoutes } from '@/app/api/routes/machines/pools/registerMachinePoolRoutes';
-import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { createAuthenticatedTestApp, withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { startHostedPresetWorker, type HostedPresetSandboxProvisioner } from '@/app/workers/hostedPresetWorker';
 import { readHomeStartWakeTargetsInTx } from '@/app/machines/managed/managedWake';
+import { applyMachineReplacement } from '@/app/machines/applyMachineReplacement';
 import { revokeMachineInTx } from '@/app/machines/machineMutations';
 import { admitVerifiedSep3415WebhookEndpointV1 } from '@/app/plugins/webhooks/sep3415WebhookIngress';
 import { expireSessionPublisherCandidates } from '@/app/presence/sessionPublisherPresence';
@@ -658,7 +671,296 @@ describe('a schedule that runs on a Machine Pool', () => {
         expect(calls).toEqual(['machines.pools.get', 'machines.pools.resolve']);
     });
 
-    it.each(['ready', 'refused'] as const)('joins an admitted Home wake for concurrent Pool Project jobs (%s)', async outcome => {
+    it.each(['ready', 'refused', 'refused without receipt', 'disconnect and reconnect', 'silent', 'policy edit', 'second person', 'revoked', 'guest revoked', 'ready guest replaced', 'quiet waiter'] as const)('joins a Pool Project job to the installed controller’s submitted Start (%s)', async outcome => {
+        const presetId = await savePreset();
+        const poolId = await savePool([presetMember(presetId)]);
+        const controllerId = await computer({ lastActiveAt: new Date() });
+        const installed = await db.machine.findUniqueOrThrow({ where: { id: controllerId } });
+        const controller = { machineId: installed.id, installationId: installed.installationId! };
+        const machineId = await poolComputer(poolId, presetId, 'full');
+        await stopPoolComputer(machineId, presetId);
+        const row = await db.managedMachine.update({ where: { enrolledMachineId: machineId }, data: {
+            controllerMachineId: controller.machineId, controllerInstallationId: controller.installationId,
+        } });
+        const machine = await db.machine.update({ where: { id: machineId }, data: {
+            operationProtocolCapabilitiesRevision: 1,
+            operationProtocolCapabilities: {
+                externalActionExecutionAuthorization: { protocolVersions: [1] },
+                projectFiniteExecution: { protocolVersions: [1] },
+                requesterExecutionIsolation: { protocolVersions: [1] },
+                sessionInputAdmission: { protocolVersions: [1, 2] },
+            },
+        } });
+        const account = await db.account.findUniqueOrThrow({ where: { id: owner } });
+        const other = outcome === 'second person' && await db.account.create({ data: { encryptionMode: 'plain' } });
+        const otherWorkspaceMachineId = other ? await computer({}, other.id) : undefined;
+        if (other) {
+            await db.machine.update({ where: { id: machineId }, data: {
+                installationXWingPublicKey: installationXWingPublicKeyFixture(machine.installationPublicKey!),
+                metadata: encodePlainMachineStoredContent({ host: 'pool-guest', platform: 'linux', happyCliVersion: 'test',
+                    homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
+            } });
+            await db.machineGrant.create({ data: { machineId, principalKind: 'account', accountId: other.id,
+                accessLevel: 'admin', createdByAccountId: owner } });
+        }
+        const firstId = randomUUID();
+        const secondId = randomUUID();
+        const sendId = randomUUID();
+        const providerStarted = Promise.withResolvers<'starting'>();
+        const secondWaiting = Promise.withResolvers<'waiting'>();
+        const sendWaiting = Promise.withResolvers<'waiting'>();
+        const finishStart = Promise.withResolvers<void>();
+        const observing = Promise.withResolvers<void>();
+        const refusalPublished = Promise.withResolvers<void>();
+        const disconnected = Promise.withResolvers<void>();
+        const quietDiscovery = Promise.withResolvers<void>();
+        const operationId = randomUUID();
+        const refused = outcome === 'refused' || outcome === 'refused without receipt';
+        const reconnecting = outcome === 'disconnect and reconnect' || outcome === 'silent';
+        const successful = outcome === 'ready' || outcome === 'policy edit' || outcome === 'second person' || outcome === 'disconnect and reconnect';
+        const registerGuest = Promise.withResolvers<void>();
+        const stopped = new AbortController();
+        const received: Array<{ requestId: string; accountId: string | undefined }> = [];
+        const method = `${machineId}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`;
+        const guest = { id: 'guest', data: { clientType: 'machine-scoped', userId: owner,
+            machineId, verifiedMachineInstallationId: machine.installationId }, timeout: () => ({
+            emitWithAck: async (_event: string, request: { params: unknown }) => {
+                const { envelope, executionAuthorization } = ExternalActionDaemonDispatchRequestSchema.parse(request.params);
+                if (!envelope.requestId) throw new Error('Missing Action request id');
+                received.push({ requestId: envelope.requestId, accountId: executionAuthorization?.binding.accountId });
+                return createExternalActionDaemonDispatchResponseV1(prepareExternalActionResponseEnvelopeV1({
+                    v: 1, actionId: 'projects.script.run', requestId: envelope.requestId, execution: { ok: true, result: { ran: true } },
+                }));
+            },
+        }) };
+        qualifyCurrentAccountStoredContentSocket(guest);
+        let starts = 0;
+        const controllerMethod = `${controllerId}:${MANAGED_FINITE_WAKE_RPC_METHOD}`;
+        let settleStart: (() => Promise<unknown>) | undefined;
+        const controllerSocket = { id: 'controller', data: { clientType: 'machine-scoped', userId: owner,
+            machineId: controllerId, verifiedMachineInstallationId: controller.installationId }, timeout: (_ms: number, options?: { signal?: AbortSignal }) => ({
+            emitWithAck: async (_event: string, request: { params: unknown }) => {
+                const { target, actionOrigin, observation } = ManagedFiniteWakeRequestV1Schema.parse(request.params);
+                if (observation) {
+                    expect(observation.operationId).toBe(operationId);
+                    observing.resolve();
+                    const connection = controllerSocket.id;
+                    if (reconnecting && connection === 'controller') {
+                        await disconnected.promise;
+                        throw Object.assign(new Error('Controller disconnected'), { code: 'SOCKET_DISCONNECTED' });
+                    }
+                    const signal = options?.signal;
+                    const abort = Promise.withResolvers<void>();
+                    const cancel = () => abort.resolve();
+                    signal?.addEventListener('abort', cancel, { once: true });
+                    if (signal?.aborted) cancel();
+                    try {
+                        await Promise.race([finishStart.promise, abort.promise]);
+                        if (signal?.aborted) throw new Error('RPC observation cancelled');
+                        return await settleStart?.();
+                    } finally {
+                        signal?.removeEventListener('abort', cancel);
+                    }
+                }
+                const admission = { homeId, managedId: target.managedId, controller,
+                    expectedIntentRevision: target.expectedIntentRevision, requestId: randomUUID() };
+                const admitted = await admitManagedPolicy({ custodianAccountId: owner, actionOrigin,
+                    input: { ...admission, purpose: { kind: 'accepted-input-start', target } } });
+                if (!('presetContent' in admitted) || !admitted.presetContent) throw new Error('Expected the retained preset content');
+                const { machine, presetContent } = admitted;
+                const current = { ...admission, expectedIntentRevision: machine.intentRevision };
+                expect((await submitManagedIntent(current)).submitted).toBe(true);
+                starts++;
+                providerStarted.resolve('starting');
+                settleStart = async () => {
+                    if (stopped.signal.aborted) return;
+                    if (refused) {
+                        await reportManagedIntent({ ...current, presetContent: presetContent.content, result: { kind: 'refused' } });
+                        // The Home has ended the joining wait before the controller receives its report ACK.
+                        await refusalPublished.promise;
+                        if (outcome === 'refused without receipt') return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+                        return { ok: false, errorCode: 'credential_unavailable', error: 'credential_unavailable' };
+                    }
+                    await reportManagedIntent({ ...current, presetContent: presetContent.content, result: { kind: 'confirmed' },
+                        observation: { observedAt: Date.now(), availability: 'present', power: 'running', storage: 'retained' } });
+                    return { ok: true, result: { kind: 'accepted', managedId: row.id, intentRevision: machine.intentRevision } };
+                };
+                return { ok: true, result: { status: 'accepted', operationId, machineId: controllerId } };
+            },
+        }) };
+        qualifyCurrentAccountStoredContentSocket(controllerSocket);
+        const sockets = createSocketRoomDiscoveryHarness(async room => {
+            if (online.has(controllerId) && (room === `rpc:${owner}:${controllerMethod}` || room === controllerSocket.id)) return [controllerSocket];
+            if (room === `rpc:${owner}:${method}`) quietDiscovery.resolve();
+            if (online.has(machineId) && (room === `rpc:${owner}:${method}` || room === guest.id)) return [guest];
+            return [];
+        });
+        const dispatch = createExternalActionDaemonDispatcher({ io: sockets, forwardRpc: request => {
+            if (request.method === method) {
+                const { requestId } = ExternalActionDaemonDispatchRequestSchema.parse(request.callParams).envelope;
+                if (requestId === firstId) registerGuest.resolve();
+                if (requestId === secondId) secondWaiting.resolve('waiting');
+                if (requestId === sendId) sendWaiting.resolve('waiting');
+            }
+            return forwardRpcCall(request);
+        } });
+        const executor = createActionExecutor({ machinePoolAction: poolActionTransport([]) } as ActionExecutorDeps);
+        const run = async (requestId: string) => {
+            const placement = await locateProjectJob(executor, poolId, requestId);
+            expect(placement).toMatchObject({ ok: true, result: { kind: 'resolved', machineId } });
+            if (!placement.ok) throw new Error('Expected the Pool to choose a computer');
+            const requester = requestId === secondId && other ? other : account;
+            const envelope = { v: 1 as const, requestId,
+                target: { kind: 'machine' as const, machineId: (placement.result as { machineId: string }).machineId },
+                input: { workspace: { serverId: homeId, machineId: requester.id === owner ? controllerId : otherWorkspaceMachineId!,
+                    workspaceId: 'checkout', rootPath: '/workspace' },
+                    selection: { kind: 'named', name: 'test' },
+                    choice: { kind: 'workers', destination: { kind: 'pool', poolId, selection: 'automatic' } } } };
+            const actionId = 'projects.script.run';
+            const principal = { accountId: requester.id, authority: 'present_user',
+                authentication: { kind: 'account', tokenEpoch: requester.tokenEpoch } } as const;
+            if (requester.id === owner) return dispatch({ actionId, principal, envelope }, { signal: stopped.signal });
+            let executionAuthorization: ExternalActionExecutionAuthorizationV1 | undefined;
+            await withAuthenticatedTestApp(routes => registerExternalActionRoutes(routes), async routes => {
+                const token = await auth.createToken(requester.id, undefined,
+                    { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+                const minted = await routes.inject({ method: 'POST', url: '/v1/actions/projects.script.run/execution-authorization',
+                    headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${token}` },
+                    payload: { v: 1, machineId, envelope } });
+                expect(minted.statusCode, minted.statusCode === 200 ? undefined : minted.body).toBe(200);
+                const root = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+                executionAuthorization = {
+                    ...root, requesterAccountContext: { kind: 'installation_sealed_v1',
+                        installationId: root.binding.installationId, ciphertext: 'second-requester-box' },
+                };
+            }, { authentication: 'real' });
+            if (!executionAuthorization) throw new Error('Expected the second requester’s minted authorization');
+            return dispatch({ actionId, principal, envelope, executionAuthorization }, { signal: stopped.signal });
+        };
+
+        if (outcome === 'silent') {
+            vi.stubEnv('HAPPIER_PRESENCE_MACHINE_TIMEOUT_MS', '1500');
+            await db.machine.update({ where: { id: controllerId }, data: { lastActiveAt: new Date() } });
+        }
+        const first = run(firstId);
+        let second: ReturnType<typeof run> | undefined;
+        let send: ReturnType<typeof run> | undefined;
+        try {
+            expect(await Promise.race([providerStarted.promise, first])).toBe('starting');
+            await Promise.race([observing.promise, first.then(() => { throw new Error('Start settled before its observation'); })]);
+            if (outcome !== 'quiet waiter') {
+                second = run(secondId);
+                expect(await Promise.race([secondWaiting.promise, second])).toBe('waiting');
+            }
+            if (!successful) {
+                const session = await db.session.create({ data: { accountId: owner, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
+                expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId: owner, sessionId: session.id,
+                    machineId, data: 'session-key' }))).toMatchObject({ ok: true });
+                send = dispatch({ actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, principal: { accountId: owner, authority: 'present_user',
+                    authentication: { kind: 'account', tokenEpoch: account.tokenEpoch } },
+                    envelope: { v: 1, requestId: sendId, target: { kind: 'machine', machineId },
+                        input: { sessionId: session.id, message: 'Send while the controller starts the computer', localId: randomUUID(),
+                            requestedAction: { v: 1, kind: 'send_now' }, reply: 'none' } },
+                }, { signal: stopped.signal });
+                expect(await Promise.race([sendWaiting.promise, send])).toBe('waiting');
+            }
+            expect(starts).toBe(1);
+            expect(received).toEqual([]);
+            if (outcome === 'quiet waiter') {
+                await Promise.race([quietDiscovery.promise, send!.then(() => { throw new Error('Send settled before discovery'); })]);
+                let reads = 0;
+                const unobserve = observeSqliteRequests({ before: request => {
+                    if (/^(find|count|aggregate|groupBy|queryRaw)/.test(request.action)) reads++;
+                } });
+                try {
+                    const alive = await Promise.race([new Promise(resolve => setTimeout(resolve, 1_000, 'waiting')), send!]);
+                    expect(alive).toBe('waiting');
+                } finally { unobserve(); }
+                console.info(`Quiet waiter DB reads per second: ${reads}`);
+                expect(reads).toBe(0);
+                return;
+            }
+            if (reconnecting) {
+                online.delete(controllerId);
+                await recordMachineDisconnect({ accountId: owner, machineId: controllerId }, async () => true, async () => {});
+                disconnected.resolve();
+                // Give an erroneous immediate-disconnect refusal time to settle on either invocation.
+                expect(await Promise.race([new Promise(resolve => setTimeout(resolve, 125, 'waiting')), first, second!])).toBe('waiting');
+                if (outcome === 'disconnect and reconnect') {
+                    controllerSocket.id = 'controller-reconnected';
+                    await db.machine.update({ where: { id: controllerId }, data: { active: true, lastActiveAt: new Date() } });
+                    online.add(controllerId);
+                    publishSocketRoomJoin(sockets, `rpc:${owner}:${controllerMethod}`);
+                }
+            }
+            if (outcome === 'policy edit') {
+                await admitManagedControl({ actorAccountId: owner, custodianAccountId: owner, input: {
+                    action: MANAGED_RETENTION_UPDATE_ACTION_ID_V1, requestId: randomUUID(), input: { homeId,
+                        managedId: row.id, expectedIntentRevision: row.intentRevision + 1,
+                        retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true } } });
+                expect(await Promise.race([new Promise(resolve => setTimeout(resolve, 125, 'waiting')), second!])).toBe('waiting');
+            }
+            if (outcome === 'revoked') {
+                expect(await inTx(tx => revokeMachineInTx(tx, { accountId: owner, machineId: controllerId }))).toMatchObject({ ok: true });
+                online.delete(controllerId);
+            }
+            if (outcome === 'guest revoked') {
+                expect(await inTx(tx => revokeMachineInTx(tx, { accountId: owner, machineId }))).toMatchObject({ ok: true });
+            }
+            if (successful || refused || outcome === 'ready guest replaced') finishStart.resolve();
+            if (outcome === 'ready guest replaced') {
+                await Promise.race([registerGuest.promise, first.then(() => { throw new Error('Start settled before guest registration'); })]);
+                const replacementMachineId = await computer();
+                expect(await inTx(tx => applyMachineReplacement({ tx, accountId: owner, oldMachineId: machineId,
+                    replacementMachineId, reason: 'replacement', source: 'manual', actorUserId: owner }))).toMatchObject({ status: 'applied' });
+            }
+            if (refused) {
+                expect(await second).toMatchObject({ failureCause: { nativeErrorReason: 'managed_start_failed' } });
+                refusalPublished.resolve();
+            }
+            if (successful) {
+                await Promise.race([registerGuest.promise, first.then(() => { throw new Error('Start failed before guest registration'); })]);
+                await db.machine.update({ where: { id: machineId }, data: { active: true, lastActiveAt: new Date() } });
+                online.add(machineId);
+                publishSocketRoomJoin(sockets, `rpc:${owner}:${method}`);
+                expect(await Promise.all([first, second])).toMatchObject([firstId, secondId].map(requestId => ({
+                    kind: 'response', prepared: { response: { requestId } },
+                })));
+                expect(received.sort((a, b) => a.requestId.localeCompare(b.requestId))).toEqual([
+                    { requestId: firstId, accountId: owner }, { requestId: secondId, accountId: other ? other.id : owner },
+                ].sort((a, b) => a.requestId.localeCompare(b.requestId)));
+            } else {
+                const settled = new Map<string, Awaited<ReturnType<typeof run>>>();
+                const outcomes = Promise.all([first, second!, send!].map(async (pending, index) => {
+                    settled.set(['first', 'second', 'send'][index]!, await pending);
+                }));
+                await vi.waitFor(() => expect([...settled.keys()].sort()).toEqual(['first', 'second', 'send']), { timeout: 3_000 });
+                await outcomes;
+                const joinedReason = outcome === 'revoked' || outcome === 'silent' ? 'controller_unavailable' : 'managed_start_failed';
+                expect(settled.get('first')).toMatchObject({ kind: 'placement_error',
+                    failureCause: { nativeErrorReason: outcome === 'refused' ? 'credential_unavailable' : joinedReason } });
+                for (const role of ['second', 'send']) expect(settled.get(role)).toMatchObject({
+                    kind: 'placement_error', code: 'target_unavailable',
+                    failureCause: { phase: 'machines.managed.wake',
+                        nativeErrorReason: joinedReason },
+                });
+                expect(received).toEqual([]);
+            }
+            expect(starts).toBe(1);
+            await expect(db.managedMachine.findUniqueOrThrow({ where: { id: row.id } }))
+                .resolves.toMatchObject({ intentRevision: row.intentRevision + (outcome === 'policy edit' ? 2 : 1) });
+        } finally {
+            stopped.abort();
+            disconnected.resolve();
+            finishStart.resolve();
+            refusalPublished.resolve();
+            await Promise.allSettled([first, second, send]);
+            await stopLocalMachinePresenceTimeout();
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it.each(['ready', 'refused', 'guest revoked'] as const)('joins an admitted Home wake for concurrent Pool Project jobs (%s)', async outcome => {
         const presetId = await savePreset();
         const poolId = await savePool([presetMember(presetId)]);
         const sourceMachineId = await computer();
@@ -701,6 +1003,7 @@ describe('a schedule that runs on a Machine Pool', () => {
         const cancellation = new AbortController();
         const powerStarts: string[] = [];
         const workerErrors: unknown[] = [];
+        const guestDiscovery = Promise.withResolvers<void>();
         const dispatch = createExternalActionDaemonDispatcher({ io: sockets, forwardRpc: async request => {
             if (++callsWaiting === 1) firstWaiting.resolve();
             if (callsWaiting === requestIds.length) {
@@ -709,6 +1012,11 @@ describe('a schedule that runs on a Machine Pool', () => {
                     wakeStoppedMachine: async ({ enrolledMachineId }) => {
                         powerStarts.push(enrolledMachineId);
                         if (outcome === 'refused') throw new ManagedMachineNativeRefusal('credential_unavailable');
+                        if (outcome === 'guest revoked') {
+                            expect(await inTx(tx => revokeMachineInTx(tx, { accountId: owner, machineId }))).toMatchObject({ ok: true });
+                            guestDiscovery.resolve();
+                            return;
+                        }
                         await db.machine.update({ where: { id: machineId }, data: { active: true, lastActiveAt: new Date() } });
                         online.add(machineId);
                     },
@@ -721,7 +1029,7 @@ describe('a schedule that runs on a Machine Pool', () => {
             await bothWaiting.promise;
             return forwardRpcCall(request);
         } });
-        const results = await Promise.all(placements.map(async (placement, i) => {
+        const pending = Promise.all(placements.map(async (placement, i) => {
             if (i !== 0) await firstWaiting.promise;
             expect(placement).toMatchObject({ ok: true, result: { kind: 'resolved', machineId } });
             if (!placement.ok) throw new Error('Expected the Pool to choose a computer');
@@ -741,6 +1049,19 @@ describe('a schedule that runs on a Machine Pool', () => {
                 return result;
             });
         }));
+        let results: Awaited<typeof pending>;
+        try {
+            if (outcome === 'guest revoked') {
+                await Promise.race([guestDiscovery.promise, pending]);
+                let done = false;
+                void pending.then(() => { done = true; }, () => { done = true; });
+                await vi.waitFor(() => expect(done).toBe(true), { timeout: 3_000 });
+            }
+            results = await pending;
+        } finally {
+            cancellation.abort();
+            await Promise.allSettled([pending]);
+        }
         expect(powerStarts, JSON.stringify({ results, workerErrors })).toEqual([machineId]);
         if (outcome === 'ready') {
             expect(workerErrors).toEqual([]);
@@ -750,7 +1071,8 @@ describe('a schedule that runs on a Machine Pool', () => {
             expect(guestRequests).toEqual([]);
             for (const result of results) expect(result).toMatchObject({
                 kind: 'placement_error', code: 'target_unavailable',
-                failureCause: { phase: 'machines.managed.wake', nativeErrorReason: 'credential_unavailable' },
+                failureCause: { phase: 'machines.managed.wake',
+                    nativeErrorReason: outcome === 'refused' ? 'credential_unavailable' : 'managed_start_failed' },
             });
         }
     }, 20_000);

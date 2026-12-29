@@ -12,15 +12,24 @@ export async function waitForRpcTargetAvailability(params: Readonly<{
     excludedSocketId?: string;
     answeringClient?: SocketRpcAnsweringClientV1;
     /** Only accepted wake preparation extends discovery into its original caller's lifetime. */
-    callerLifetime?: Readonly<{ signal: AbortSignal; isCurrent(): Promise<boolean> }>;
+    callerLifetime?: Readonly<{
+        signal: AbortSignal;
+        isCurrent(): Promise<boolean>;
+        /** If supplied, currentness can change only after this notification or caller cancellation. */
+        subscribeToChanges?(listener: () => void): () => void;
+    }>;
 }>): Promise<RpcTargetSelectionResult> {
     const signal = params.signal ?? params.callerLifetime?.signal;
-    const current = async () => !signal?.aborted && (!params.callerLifetime
-        || !params.callerLifetime.signal.aborted && await params.callerLifetime.isCurrent() && !params.callerLifetime.signal.aborted);
+    const lifetime = params.callerLifetime;
+    const pollCurrentness = lifetime !== undefined && !lifetime.subscribeToChanges;
+    const current = async () => !signal?.aborted && (!lifetime
+        || !lifetime.signal.aborted && await lifetime.isCurrent() && !lifetime.signal.aborted);
     // Subscribe before the first census so an arrival during discovery cannot be lost.
     let changed = false;
+    let currentnessChanged = false;
     let wake: (() => void) | undefined;
     const unsubscribe = params.subscribeToAvailability(() => { changed = true; wake?.(); });
+    const unsubscribeCurrentness = lifetime?.subscribeToChanges?.(() => { currentnessChanged = true; wake?.(); });
     try {
         if (!await current()) return { type: 'not-available' };
         let selection = selectRpcTarget({
@@ -29,6 +38,7 @@ export async function waitForRpcTargetAvailability(params: Readonly<{
             answeringClient: params.answeringClient,
         });
         if (selection.type !== "not-available") {
+            if (currentnessChanged && !await current()) return { type: 'not-available' };
             return selection;
         }
 
@@ -38,23 +48,22 @@ export async function waitForRpcTargetAvailability(params: Readonly<{
 
         const deadline = params.graceMs === null ? null : Date.now() + params.graceMs;
         while (params.callerLifetime || deadline === null || Date.now() < deadline) {
-            if (!await current()) return { type: 'not-available' };
-            if (!changed) await new Promise<void>((resolve) => {
+            if (signal?.aborted) return { type: 'not-available' };
+            if (!changed && !currentnessChanged) await new Promise<void>((resolve) => {
                 const settle = () => {
                     if (timer !== null) clearTimeout(timer);
                     signal?.removeEventListener('abort', settle);
                     wake = undefined;
                     resolve();
                 };
-                // The finite grace is a deadline, not a discovery tick. Admitted lifetime
-                // currentness has no push source in its predicate contract; keep its existing
-                // cadence without using those checks to launch another cluster census.
-                const timer = !params.callerLifetime && deadline === null ? null
-                    : setTimeout(settle, params.callerLifetime ? params.pollMs : Math.min(2_147_483_647, Math.max(0, deadline! - Date.now())));
+                // Callers without a change source keep their existing currentness cadence.
+                const timer = pollCurrentness ? setTimeout(settle, params.pollMs)
+                    : !lifetime && deadline !== null ? setTimeout(settle, Math.min(2_147_483_647, Math.max(0, deadline - Date.now()))) : null;
                 wake = settle;
                 signal?.addEventListener('abort', settle, { once: true });
-                if (signal?.aborted || changed) settle();
+                if (signal?.aborted || changed || currentnessChanged) settle();
             });
+            currentnessChanged = false;
             if (!await current()) return { type: 'not-available' };
             if (!params.callerLifetime && deadline !== null && Date.now() >= deadline) break;
             if (!changed) continue;
@@ -72,6 +81,7 @@ export async function waitForRpcTargetAvailability(params: Readonly<{
 
         return selection;
     } finally {
+        unsubscribeCurrentness?.();
         unsubscribe();
     }
 }

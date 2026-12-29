@@ -72,7 +72,16 @@ export function isMachinePresenceFresh(
     nowMs: number,
     timeoutMs = resolvePresenceTimeoutConfig().machineTimeoutMs,
 ): boolean {
-    return machine.active && machine.lastActiveAt.getTime() + timeoutMs > nowMs;
+    return machine.active && isMachineHeartbeatFresh(machine, nowMs, timeoutMs);
+}
+
+/** A disconnected publisher can return until its last committed heartbeat expires. */
+export function isMachineHeartbeatFresh(
+    machine: Readonly<{ lastActiveAt: Date }>,
+    nowMs: number,
+    timeoutMs = resolvePresenceTimeoutConfig().machineTimeoutMs,
+): boolean {
+    return machinePresenceStartupGraceEndsAt(machine.lastActiveAt.getTime(), timeoutMs) > nowMs;
 }
 
 export function machinePresenceStartupGraceEndsAt(
@@ -156,6 +165,7 @@ export async function recordMachineDisconnect(
 export function createMachinePresenceDeadlineOwner(timeoutMs = resolvePresenceTimeoutConfig().machineTimeoutMs) {
     const timers = new Map<string, { deadline: number; timer: NodeJS.Timeout }>();
     const inFlight = new Set<Promise<void>>();
+    const silenceListeners = new Map<string, Set<() => void>>();
     const automatic = new Map<string, { receipt: AutomaticRestartReceipt; timer: NodeJS.Timeout }>();
     let stopped = false;
     const scheduleAutomatic = (receipt: AutomaticRestartReceipt, wakeAt = receipt.dueAt): void => {
@@ -214,13 +224,16 @@ export function createMachinePresenceDeadlineOwner(timeoutMs = resolvePresenceTi
                 const observed = await db.machine.findUnique({ where: { id: observation.machineId },
                     select: { id: true, accountId: true, active: true, lastActiveAt: true,
                         revokedAt: true, replacedByMachineId: true } });
-                if (!observed || !observed.active || observed.revokedAt || observed.replacedByMachineId) return null;
-                if (isMachinePresenceFresh(observed, Date.now(), timeoutMs)) return { kind: 'renewed' as const, machine: observed };
+                if (!observed || observed.revokedAt || observed.replacedByMachineId) return { kind: 'silenced' as const };
+                if (!observed.active && !silenceListeners.has(observation.machineId)) return null;
+                if (isMachineHeartbeatFresh(observed, Date.now(), timeoutMs)) return { kind: 'renewed' as const, machine: observed };
+                if (!observed.active) return { kind: 'silenced' as const };
                 return inTx(async tx => {
                     const machine = await lockMachinePresenceInTx(tx, observation.machineId);
-                    if (!machine || !machine.active
-                        || machine.revokedAt || machine.replacedByMachineId) return null;
-                    if (isMachinePresenceFresh(machine, Date.now(), timeoutMs)) return { kind: 'renewed' as const, machine };
+                    if (!machine || machine.revokedAt || machine.replacedByMachineId) return { kind: 'silenced' as const };
+                    if (!machine.active && !silenceListeners.has(observation.machineId)) return null;
+                    if (isMachineHeartbeatFresh(machine, Date.now(), timeoutMs)) return { kind: 'renewed' as const, machine };
+                    if (!machine.active) return { kind: 'silenced' as const };
                     const expired = await persistMachineOfflineInTx(tx, machine);
                     return expired ? { kind: 'expired' as const, machine: expired } : null;
                 });
@@ -230,7 +243,10 @@ export function createMachinePresenceDeadlineOwner(timeoutMs = resolvePresenceTi
                 databaseSettled = true;
                 if (result?.kind === 'renewed') schedule({ accountId: result.machine.accountId,
                     machineId: result.machine.id, lastActiveAt: result.machine.lastActiveAt });
-                else if (result?.kind === 'expired') await publishInactiveMachines([result.machine]);
+                else if (result) {
+                    silenceListeners.get(observation.machineId)?.forEach(listener => listener());
+                    if (result.kind === 'expired') await publishInactiveMachines([result.machine]);
+                }
             });
             inFlight.add(expiry);
             void expiry.catch(error => {
@@ -245,6 +261,14 @@ export function createMachinePresenceDeadlineOwner(timeoutMs = resolvePresenceTi
         timers.set(observation.machineId, { deadline, timer });
     };
     return {
+        subscribeToSilence(machineId: string, listener: () => void): () => void {
+            const listeners = silenceListeners.get(machineId) ?? new Set();
+            listeners.add(listener);
+            silenceListeners.set(machineId, listeners);
+            return () => {
+                if (listeners.delete(listener) && listeners.size === 0) silenceListeners.delete(machineId);
+            };
+        },
         schedule(observation: MachinePresenceObservation): void { schedule(observation); },
         renew(observation: MachinePresenceObservation): void { schedule(observation, undefined, true); },
         scheduleAutomatic,
@@ -274,6 +298,7 @@ export function createMachinePresenceDeadlineOwner(timeoutMs = resolvePresenceTi
             stopped = true;
             for (const { timer } of timers.values()) clearTimeout(timer);
             timers.clear();
+            silenceListeners.clear();
             for (const { timer } of automatic.values()) clearTimeout(timer);
             automatic.clear();
             await Promise.allSettled([...inFlight]);
@@ -282,6 +307,11 @@ export function createMachinePresenceDeadlineOwner(timeoutMs = resolvePresenceTi
 }
 
 let localMachineDeadlineOwner: ReturnType<typeof createMachinePresenceDeadlineOwner> | null = null;
+export function subscribeToLocalMachineSilence(machineId: string, listener: () => void): () => void {
+    localMachineDeadlineOwner ??= createMachinePresenceDeadlineOwner();
+    return localMachineDeadlineOwner.subscribeToSilence(machineId, listener);
+}
+
 export function scheduleLocalMachinePresenceDeadline(observation: MachinePresenceObservation): void {
     if (shutdownSignal.aborted) return;
     localMachineDeadlineOwner ??= createMachinePresenceDeadlineOwner();

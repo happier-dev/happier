@@ -1041,7 +1041,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         startRefused: ({ machine }: { machine: string }) => `Se rechazó el inicio de ${machine}. Tu mensaje sigue en cola.`,
         startDenied: ({ machine }: { machine: string }) => `Se denegó la solicitud para iniciar ${machine}. Tu mensaje sigue en cola.`,
         startExpired: ({ machine }: { machine: string }) => `La solicitud para iniciar ${machine} caducó sin respuesta. Tu mensaje sigue en cola.`,
-        startFailed: ({ machine }: { machine: string }) => `${machine} no pudo iniciarse. Tu mensaje sigue en cola.`,
+        startFailed: ({ machine, messageQueued = true }: { machine: string; messageQueued?: boolean }) =>
+            `${machine} no pudo iniciarse.${messageQueued ? ' Tu mensaje sigue en cola.' : ''}`,
         agentFailed: ({ agent }: { agent: string }) => `${agent} no pudo iniciarse. Tu mensaje sigue en cola.`,
         unknown: ({ machine }: { machine: string }) => `Mensaje en cola · aún no se conoce el estado de ${machine}`,
         presetAccessEnded: "El acceso al ajuste predefinido del equipo de esta máquina terminó.",

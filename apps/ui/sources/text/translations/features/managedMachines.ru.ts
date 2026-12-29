@@ -1042,7 +1042,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         startRefused: ({ machine }: { machine: string }) => `Запуск ${machine} отклонён. Ваше сообщение по-прежнему в очереди.`,
         startDenied: ({ machine }: { machine: string }) => `Запрос на запуск ${machine} отклонён. Ваше сообщение по-прежнему в очереди.`,
         startExpired: ({ machine }: { machine: string }) => `Запрос на запуск ${machine} истёк без ответа. Ваше сообщение по-прежнему в очереди.`,
-        startFailed: ({ machine }: { machine: string }) => `${machine} не удалось запустить. Ваше сообщение по-прежнему в очереди.`,
+        startFailed: ({ machine, messageQueued = true }: { machine: string; messageQueued?: boolean }) =>
+            `${machine} не удалось запустить.${messageQueued ? ' Ваше сообщение по-прежнему в очереди.' : ''}`,
         agentFailed: ({ agent }: { agent: string }) => `${agent} не удалось запустить. Ваше сообщение по-прежнему в очереди.`,
         unknown: ({ machine }: { machine: string }) => `Сообщение в очереди · состояние ${machine} пока неизвестно`,
         presetAccessEnded: "Доступ к командному пресету этой машины закончился.",

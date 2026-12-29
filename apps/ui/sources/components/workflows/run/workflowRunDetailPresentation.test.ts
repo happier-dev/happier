@@ -203,6 +203,25 @@ describe('managed workflow Run presentation', () => {
         expect(formatWorkflowRunFailureCauseLine(uncertain) ?? '').not.toContain(consequence);
     });
 
+    it.each([
+        ['managed_start_failed', t('managedWake.startFailed', { machine: t('localServices.scope.machine'), messageQueued: false })],
+        ['controller_unavailable', t('managedMachines.controller.requiredUnnamed')],
+    ])('shows the recorded managed wake refusal %s in the Workflow Run', (nativeErrorReason, message) => {
+        const code = 'target_unavailable';
+        const run = createWorkflowRunSummaryFixture({ state: 'failed', errorCode: code });
+        const invocation = createWorkflowInvocationIndexFixture({ runId: run.id, lifecycle: 'failed' });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({
+            kind: 'happier.workflow-progress.v1', blockKind: 'action', attempt: invocation.attempt,
+            logicalInvocationRecordId: invocation.id, invocationPath: { blockId: 'start-agent', scope: [] },
+            reason: { code, failureCause: {
+                phase: 'machines.managed.wake', errorClass: 'Error', errorCode: code, httpStatus: null, nativeErrorReason,
+            } },
+        });
+        const failure = projectWorkflowRunFailure({ run, invocation, progress, machineHomeDirectory: null,
+            structure: new Map(), projection: null })!;
+        expect(formatWorkflowRunFailureCauseLine(failure)).toBe(message);
+    });
+
     it('says the Preset is unavailable when a Workflow Action cannot start its Run', () => {
         const run = createWorkflowRunSummaryFixture({ state: 'failed', errorCode: 'target_unavailable' });
         const invocation = createWorkflowInvocationIndexFixture({ runId: run.id, lifecycle: 'failed' });

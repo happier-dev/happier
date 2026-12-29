@@ -1041,7 +1041,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         startRefused: ({ machine }: { machine: string }) => `启动 ${machine} 的请求被拒绝。你的消息仍在队列中。`,
         startDenied: ({ machine }: { machine: string }) => `启动 ${machine} 的请求未获批准。你的消息仍在队列中。`,
         startExpired: ({ machine }: { machine: string }) => `启动 ${machine} 的请求已过期，未得到答复。你的消息仍在队列中。`,
-        startFailed: ({ machine }: { machine: string }) => `${machine} 无法启动。你的消息仍在队列中。`,
+        startFailed: ({ machine, messageQueued = true }: { machine: string; messageQueued?: boolean }) =>
+            `${machine} 无法启动。${messageQueued ? '你的消息仍在队列中。' : ''}`,
         agentFailed: ({ agent }: { agent: string }) => `${agent} 无法启动。你的消息仍在队列中。`,
         unknown: ({ machine }: { machine: string }) => `消息已排队 · 尚不清楚 ${machine} 的状态`,
         presetAccessEnded: "对这台机器的团队预设的访问权限已结束。",
