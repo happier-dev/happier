@@ -158,18 +158,15 @@ function publish(entry: Entry, next: ReviewRunCommentsSnapshot): void {
     for (const listener of entry.listeners) listener();
 }
 
-function upsert(entry: Entry, comment: ReviewCommentV1): void {
-    if (entry.visibilityWithdrawn) return;
-    const current = entry.snapshot.comments;
-    const index = current.findIndex((item) => item.id === comment.id);
-    if (index >= 0 && current[index] === comment) return;
-    // An older echo never replaces a newer revision another surface already confirmed.
-    if (index >= 0 && current[index]!.serverRevision > comment.serverRevision) return;
-    const comments = index >= 0 ? current.map((item, i) => (i === index ? comment : item)) : [...current, comment];
-    publish(entry, { ...entry.snapshot, comments });
+function reconcileComment(held: ReviewCommentV1, returned: ReviewCommentV1): ReviewCommentV1 {
+    const current = held.serverRevision > returned.serverRevision ? held : returned;
+    const other = current === held ? returned : held;
+    // These are complete, append-only snapshots, independent of the body and decision revision.
+    if ((other.appearances?.length ?? 0) <= (current.appearances?.length ?? 0)) return current;
+    return { ...current, appearances: other.appearances };
 }
 
-/** Reconciles confirmed server revisions across loaded runs holding the same canonical comment. */
+/** Reconciles confirmed comment content and appearances across loaded runs. */
 export function recordReviewCommentReads(comments: readonly ReviewCommentV1[], scope: ServerAccountScope): void {
     if (comments.length === 0) return;
 
@@ -186,15 +183,13 @@ export function recordReviewCommentReads(comments: readonly ReviewCommentV1[], s
 
     for (const comment of comments) {
         let latest = comment;
-        const matching = [];
         for (const window of windows) {
             const held = window.byId.get(comment.id);
-            if (!held && !matchesReviewCommentListFilters(comment, window.filters)) continue;
-            matching.push(window);
-            if (held && held.serverRevision > latest.serverRevision) latest = held;
+            if (held) latest = reconcileComment(held, latest);
         }
-        for (const window of matching) {
-            if (window.byId.get(latest.id) === latest) continue;
+        for (const window of windows) {
+            const held = window.byId.get(latest.id);
+            if (held === latest || (!held && !matchesReviewCommentListFilters(latest, window.filters))) continue;
             window.byId.set(latest.id, latest);
             window.changed = true;
         }
@@ -367,8 +362,9 @@ function loadReviewRunCommentsPage(params: LoadParams, cursor?: string, signal?:
             const latest = new Map(comments.map((comment) => [comment.id, comment]));
             for (const confirmed of entry.snapshot.comments) {
                 const returned = latest.get(confirmed.id);
-                if (returned ? confirmed.serverRevision > returned.serverRevision
-                    : confirmed.serverRevision > (revisionsBeforeRead.get(confirmed.id) ?? 0)) {
+                if (returned) {
+                    latest.set(confirmed.id, reconcileComment(confirmed, returned));
+                } else if (confirmed.serverRevision > (revisionsBeforeRead.get(confirmed.id) ?? 0)) {
                     latest.set(confirmed.id, confirmed);
                 }
             }
@@ -456,7 +452,6 @@ export function decideReviewRunFinding(params: ReviewRunCommentsTarget & Readonl
                 return;
             }
             const response = await execute('reviews.comments.transition', request) as ReviewCommentTransitionResponseV1;
-            upsert(entry, response.comment);
             recordReviewCommentWrites([response.comment], params.scope);
         } catch (error) {
             if (entries.has(keyOf(entry.target))) await loadReviewRunComments({ ...entry.target, execute }).catch(() => undefined);
