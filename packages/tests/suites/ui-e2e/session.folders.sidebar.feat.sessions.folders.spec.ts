@@ -2,18 +2,16 @@ import { test, expect } from '@playwright/test';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
+import { upsertPlainAccountSettingsV2 } from '../../src/testkit/accountSettings';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { repoRootDir } from '../../src/testkit/paths';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
-import { gotoDomContentLoadedWithRetries, normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
-import { seedDismissedPendingSetupIntent } from '../../src/testkit/uiE2e/pendingSetupIntent';
-import { setUiFeatureToggle } from '../../src/testkit/uiE2e/setUiFeatureToggle';
+import { normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
 import { appendBrowserDiagnostics, collectBrowserDiagnostics } from '../../src/testkit/uiE2e/browserDiagnostics';
 import { openSessionListRowMenu } from '../../src/testkit/uiE2e/sessionListRowMenu';
-import { waitForInitialAppUi } from '../../src/testkit/uiE2e/waitForInitialAppUi';
-import { createTestAuthMtls } from '../../src/testkit/auth';
-import { startForwardedHeaderProxy } from '../../src/testkit/uiE2e/forwardedHeaderProxy';
+import { createPlainAccountToken, openAppWithPlainAccount, PLAIN_ACCOUNT_SERVER_ENV } from '../../src/testkit/uiE2e/plainAccountBrowser';
+import { secretBearingBrowserCapturePolicy } from '../../src/testkit/uiE2e/secretBearingBrowserCapture';
 import {
   createPlainSession,
   expectFolderAssignment,
@@ -24,6 +22,8 @@ import {
 import { sessionListOccurrenceId, sessionListRowTestId } from '../../src/testkit/uiE2e/sessionListRowTestId';
 import { buildSessionOrganizationImportRequestFromFolderSettings, importSessionOrganization } from '../../src/testkit/uiE2e/sessionOrganization';
 
+test.use(secretBearingBrowserCapturePolicy);
+
 let rowServerId: string;
 const rowTestId = (sessionId: string) => sessionListRowTestId(rowServerId, sessionId);
 
@@ -33,24 +33,15 @@ const FOLDER_ID = 'lane_j_folder';
 const FOLDER_NAME = 'Lane J folder';
 const SEEDED_MACHINE_ID = 'seeded-session-folders-machine';
 const STORAGE_SCOPE = `e2e-${run.runId}`;
-const IDENTITY_HEADERS = {
-  email: `session-folders-${run.runId}@example.com`,
-  issuer: 'happier-ui-e2e-session-folders',
-  fingerprint: `session-folders-${run.runId}`,
-} as const;
 
 test.describe('ui e2e: session folders sidebar', () => {
-  test.describe.configure({ mode: 'serial' });
-
   const suiteDir = run.testDir('session-folders-sidebar-suite');
   const cliHomeDir = resolve(join(suiteDir, 'cli-home'));
 
   let server: StartedServer | null = null;
   let ui: StartedUiWeb | null = null;
   let uiBaseUrl: string | null = null;
-  let proxyStop: (() => Promise<void>) | null = null;
   let token: string | null = null;
-  let uiServerUrl: string | null = null;
 
   test.beforeAll(async () => {
     test.setTimeout(resolveUiWebBeforeAllTimeoutMs(process.env));
@@ -60,57 +51,24 @@ test.describe('ui e2e: session folders sidebar', () => {
     server = await startServerLight({
       testDir: suiteDir,
       dbProvider: 'sqlite',
-      extraEnv: {
-        HAPPIER_BUILD_FEATURES_DENY: 'sharing.contentKeys',
-        HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '0',
-        HAPPIER_FEATURE_SESSIONS_FOLDERS__ENABLED: '1',
-
-        HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '1',
-        HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
-        HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
-
-        HAPPIER_FEATURE_AUTH_MTLS__ENABLED: '1',
-        HAPPIER_FEATURE_AUTH_MTLS__MODE: 'forwarded',
-        HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: '1',
-        HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION: '1',
-        HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE: 'san_email',
-        HAPPIER_FEATURE_AUTH_MTLS__ALLOWED_EMAIL_DOMAINS: 'example.com',
-        HAPPIER_FEATURE_AUTH_MTLS__ALLOWED_ISSUERS: IDENTITY_HEADERS.issuer,
-        HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_EMAIL_HEADER: 'x-happier-client-cert-email',
-        HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_ISSUER_HEADER: 'x-happier-client-cert-issuer',
-        HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_FINGERPRINT_HEADER: 'x-happier-client-cert-sha256',
-
-        HAPPIER_FEATURE_AUTH_UI__AUTO_REDIRECT_ENABLED: '1',
-        HAPPIER_FEATURE_AUTH_UI__AUTO_REDIRECT_PROVIDER_ID: 'mtls',
-      },
+      extraEnv: { ...PLAIN_ACCOUNT_SERVER_ENV, HAPPIER_FEATURE_SESSIONS_FOLDERS__ENABLED: '1' },
     });
 
-    const proxy = await startForwardedHeaderProxy({
-      targetBaseUrl: server.baseUrl,
-      identityHeaders: {
-        'x-happier-client-cert-email': IDENTITY_HEADERS.email,
-        'x-happier-client-cert-issuer': IDENTITY_HEADERS.issuer,
-        'x-happier-client-cert-sha256': IDENTITY_HEADERS.fingerprint,
-      },
+    token = await createPlainAccountToken(server.baseUrl);
+    await upsertPlainAccountSettingsV2({
+      baseUrl: server.baseUrl,
+      token,
+      settings: { experiments: true, featureToggles: { 'sessions.folders': true } },
     });
-    proxyStop = proxy.stop;
-    uiServerUrl = proxy.baseUrl;
 
-    const auth = await createTestAuthMtls(server.baseUrl, {
-      email: IDENTITY_HEADERS.email,
-      issuer: IDENTITY_HEADERS.issuer,
-      fingerprint: IDENTITY_HEADERS.fingerprint,
-    });
-    token = auth.token;
-
-    rowServerId = await resolveCanonicalServerIdForUi(proxy.baseUrl);
+    rowServerId = await resolveCanonicalServerIdForUi(server.baseUrl);
 
     ui = await startUiWeb({
       testDir: suiteDir,
       env: {
         ...process.env,
         EXPO_PUBLIC_DEBUG: '1',
-        EXPO_PUBLIC_HAPPY_SERVER_URL: proxy.baseUrl,
+        EXPO_PUBLIC_HAPPY_SERVER_URL: server.baseUrl,
         EXPO_PUBLIC_HAPPY_STORAGE_SCOPE: STORAGE_SCOPE,
         HAPPIER_E2E_UI_WEB_MODE: 'export',
       },
@@ -122,23 +80,19 @@ test.describe('ui e2e: session folders sidebar', () => {
   test.afterAll(async () => {
     test.setTimeout(120_000);
     await ui?.stop().catch(() => {});
-    await proxyStop?.().catch(() => {});
     await server?.stop().catch(() => {});
   });
 
   test('carries the same Folder disclosure from My work to Sessions after a Move to', async ({ page }) => {
     test.setTimeout(720_000);
-    if (!server || !uiBaseUrl || !token || !uiServerUrl) throw new Error('missing server/ui fixtures');
+    if (!server || !uiBaseUrl || !token) throw new Error('missing server/ui fixtures');
 
     const diagnostics = collectBrowserDiagnostics({ page });
     try {
       await page.setViewportSize({ width: 1440, height: 900 });
-      await seedDismissedPendingSetupIntent(page, STORAGE_SCOPE);
-      await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/?happier_hmr=0`, 300_000);
-      await waitForInitialAppUi({ page, timeoutMs: 180_000 });
 
       const rootPath = repoRootDir();
-      const serverId = await resolveCanonicalServerIdForUi(uiServerUrl);
+      const serverId = rowServerId;
       const firstSessionId = await createPlainSession({
         baseUrl: server.baseUrl,
         token,
@@ -164,27 +118,19 @@ test.describe('ui e2e: session folders sidebar', () => {
         }),
       });
 
-      await setUiFeatureToggle({
-        page,
-        baseUrl: uiBaseUrl,
-        featureId: 'sessions.folders',
-        enabled: true,
-      });
+      await openAppWithPlainAccount(page, { uiBaseUrl, serverBaseUrl: server.baseUrl, serverId: rowServerId, storageScope: STORAGE_SCOPE, token });
 
       await expect(page.getByTestId(rowTestId(firstSessionId))).toHaveCount(1, { timeout: 120_000 });
 
       await openSessionListRowMenu(page, { serverId: rowServerId, sessionId: firstSessionId });
       await expect(page.getByTestId('dropdown-option-ui_session_move-to-folder')).toHaveCount(1, { timeout: 60_000 });
       await page.getByTestId('dropdown-option-ui_session_move-to-folder').click();
-      await expect(page.getByTestId('session-list-move-sheet')).toHaveCount(1, { timeout: 60_000 });
-      await expect(page.getByRole('option', { name: new RegExp(FOLDER_NAME) })).toHaveCount(1, { timeout: 60_000 });
-      await page.getByRole('option', { name: new RegExp(FOLDER_NAME) }).click();
+      await page.getByTestId(`dropdown-option-session_section_move_section_${FOLDER_ID}`).click();
       await expectFolderAssignment({ baseUrl: server.baseUrl, token, sessionId: firstSessionId, folderId: FOLDER_ID });
 
       const sidebarFolder = page.getByTestId(`session-folder-header-${FOLDER_ID}:open`);
       const sidebarRow = page.getByTestId(rowTestId(firstSessionId));
       await expect(sidebarFolder).toBeVisible();
-      await expect(page.getByTestId(`session-folder-drop-target-${FOLDER_ID}`)).toHaveCount(1, { timeout: 60_000 });
       await expect(sidebarRow).toBeVisible();
       await sidebarFolder.click();
       await expect(sidebarFolder).toHaveAttribute('aria-expanded', 'false');
@@ -213,9 +159,7 @@ test.describe('ui e2e: session folders sidebar', () => {
       await openSessionListRowMenu(page, { serverId: rowServerId, sessionId: firstSessionId });
       await expect(page.getByTestId('dropdown-option-ui_session_move-to-folder')).toHaveCount(1, { timeout: 60_000 });
       await page.getByTestId('dropdown-option-ui_session_move-to-folder').click();
-      await expect(page.getByTestId('session-list-move-sheet')).toHaveCount(1, { timeout: 60_000 });
-      await expect(page.getByRole('option', { name: /Workspace root/i })).toHaveCount(1, { timeout: 60_000 });
-      await page.getByRole('option', { name: /Workspace root/i }).click();
+      await page.getByTestId('dropdown-option-session_section_move_project').click();
 
       await expectFolderAssignment({ baseUrl: server.baseUrl, token, sessionId: firstSessionId, folderId: null });
       await sidebarFolder.click();
@@ -227,14 +171,11 @@ test.describe('ui e2e: session folders sidebar', () => {
 
   test('bulk moves Sessions with mixed Folder assignments', async ({ page }) => {
     test.setTimeout(720_000);
-    if (!server || !uiBaseUrl || !token || !uiServerUrl) throw new Error('missing server/ui fixtures');
+    if (!server || !uiBaseUrl || !token) throw new Error('missing server/ui fixtures');
     const diagnostics = collectBrowserDiagnostics({ page });
     try {
       await page.setViewportSize({ width: 1440, height: 900 });
-      await seedDismissedPendingSetupIntent(page, STORAGE_SCOPE);
-      await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/?happier_hmr=0`, 300_000);
-      await waitForInitialAppUi({ page, timeoutMs: 180_000 });
-      const serverId = await resolveCanonicalServerIdForUi(uiServerUrl);
+      const serverId = rowServerId;
       const sessionIds = [];
       for (const label of ['assigned', 'unassigned']) {
         sessionIds.push(await createPlainSession({ baseUrl: server.baseUrl, token,
@@ -252,17 +193,19 @@ test.describe('ui e2e: session folders sidebar', () => {
         }),
       });
       await setSessionFolderAssignment({ baseUrl: server.baseUrl, token, sessionId: sessionIds[0]!, folderId: FOLDER_ID });
-      await setUiFeatureToggle({ page, baseUrl: uiBaseUrl, featureId: 'sessions.folders', enabled: true });
+      await openAppWithPlainAccount(page, { uiBaseUrl, serverBaseUrl: server.baseUrl, serverId: rowServerId, storageScope: STORAGE_SCOPE, token });
       await expect(page.getByTestId(`session-folder-header-${FOLDER_ID}`)).toBeVisible();
-      const modifier = process.platform === 'darwin' ? 'Meta' : 'Control';
       for (const sessionId of sessionIds) {
-        const row = page.getByTestId(rowTestId(sessionId));
-        await expect(row).toHaveCount(1, { timeout: 120_000 });
-        await row.click({ modifiers: [modifier] });
+        await expect(page.getByTestId(rowTestId(sessionId))).toHaveCount(1, { timeout: 120_000 });
       }
+      await page.getByTestId(rowTestId(sessionIds[0]!)).click({ button: 'right' });
+      await page.getByText('Select', { exact: true }).filter({ visible: true }).first().click();
+      await expect(page.getByTestId('session-list-selection-count')).toHaveAttribute('data-selected-count', '1');
+      // While selecting, a click on a row adds it.
+      await page.getByTestId(rowTestId(sessionIds[1]!)).click();
       await expect(page.getByTestId('session-list-selection-count')).toHaveAttribute('data-selected-count', '2');
       await page.getByTestId('session-list-selection-action-session-move-to-folder').click();
-      const destination = page.getByTestId(`session-folder-selection:root:option:session-folder-move-folder-${FOLDER_ID}`);
+      const destination = page.getByTestId(`session-folder-selection:root:option:session.section.move:section:${FOLDER_ID}`);
       await expect(destination).toBeEnabled();
       await destination.click();
       await expect(page.getByTestId('session-list-selection-result')).toHaveAttribute('data-succeeded-count', '2', { timeout: 60_000 });

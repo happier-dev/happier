@@ -6,6 +6,8 @@ import {
   CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
   decodeBase64 as decodeProtocolBase64,
   encodeBase64 as encodeProtocolBase64,
+  encodePlainMachineStoredContent,
+  MACHINE_PLAIN_DATA_KEY_MARKER,
   signMachineInstallationProof,
   verifyMachineInstallationProof as verifyProtocolMachineInstallationProof,
   type MachineInstallationProofPayloadV1,
@@ -197,6 +199,34 @@ export async function registerMachineIdentity(params: Readonly<{
     machine: response.data?.machine ?? null,
     data: response.data,
   };
+}
+
+export type MachineContentFixture = Readonly<{
+  metadata: string;
+  dataEncryptionKey: string;
+  compatibilityHeaders: Readonly<Record<string, string>>;
+}>;
+
+/** What a Plain Account's Home stores for a Machine; it refuses metadata in any other form. */
+export function buildPlainMachineContentFixture(host: string): MachineContentFixture {
+  return {
+    metadata: encodePlainMachineStoredContent({
+      host, platform: 'linux', homeDir: '/home/e2e', happyHomeDir: '/home/e2e/.happier', happyCliVersion: '0.0.0-e2e',
+    }),
+    dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+    compatibilityHeaders: buildAccountStoredContentCompatibilityHttpHeadersV1(
+      CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+    ),
+  };
+}
+
+export async function registerPlainMachine(params: Readonly<{
+  baseUrl: string;
+  token: string;
+  machineId: string;
+}>): Promise<void> {
+  const { status } = await registerMachineIdentity({ ...params, ...buildPlainMachineContentFixture(params.machineId) });
+  if (status !== 200) throw new Error(`Failed to register Plain Machine ${params.machineId} (status=${status})`);
 }
 
 export async function fetchMachineIdentities(params: Readonly<{

@@ -1,15 +1,21 @@
-import { expect, type Page } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 import { sessionListRowTestId } from './sessionListRowTestId';
 
-export async function openSessionListRowMenu(page: Page, address: Readonly<{ serverId: string; sessionId: string }>): Promise<void> {
+type SessionRowAddress = Readonly<{ serverId: string; sessionId: string }>;
+
+/** A control of one row. CollectionRowContent keeps the controls beside navigation, so bind to their nearest common row. */
+export function sessionListRowControl(page: Page, address: SessionRowAddress, controlTestId: string): Locator {
+    const row = page.getByTestId(sessionListRowTestId(address.serverId, address.sessionId));
+    // Refuse an ancestor containing another Session.
+    return row.locator(`xpath=ancestor::*[count(.//*[@role="button" and @data-testid and starts-with(@data-testid, "session-list-item-")]) = 1 and count(.//*[@data-testid="${controlTestId}"]) = 1][1]`)
+        .getByTestId(controlTestId);
+}
+
+export async function openSessionListRowMenu(page: Page, address: SessionRowAddress): Promise<void> {
     const row = page.getByTestId(sessionListRowTestId(address.serverId, address.sessionId));
     await expect(row).toHaveCount(1, { timeout: 60_000 });
     await row.hover();
-
-    // CollectionRowContent keeps trailing controls beside navigation. Bind to
-    // their nearest common row, refusing an ancestor containing another Session.
-    const collectionRow = row.locator('xpath=ancestor::*[count(.//*[@role="button" and @data-testid and starts-with(@data-testid, "session-list-item-")]) = 1 and count(.//*[@data-testid="session-item-more-menu"]) = 1][1]');
-    const trigger = collectionRow.getByTestId('session-item-more-menu');
+    const trigger = sessionListRowControl(page, address, 'session-item-more-menu');
     // Hover actions commit asynchronously; the SDK waits for this row's trigger.
     await trigger.waitFor({ state: 'visible' });
     await trigger.click({ force: true });
