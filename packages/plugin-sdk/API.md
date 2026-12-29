@@ -2390,6 +2390,9 @@
 | `./database` | `resolveDeploymentTelemetryFunnelsV1` | value | any |
 | `./database` | `resolveProductAnalyticsPlacement` | value | any |
 | `./database` | `toDatabaseValueDraft` | value | any |
+| `./database/statement-table` | `databaseStatementTable` | value | any |
+| `./database/statement-table` | `databaseStatementTableRow` | value | any |
+| `./database/statement-table` | `measureDatabaseStatementTableJson` | value | any |
 | `./database/value-draft` | `DatabaseValueDraft` | type | any |
 | `./database/value-draft` | `DatabaseValueV1Schema` | value | any |
 | `./database/value-draft` | `readDatabaseValueDraft` | value | any |

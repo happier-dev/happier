@@ -488,6 +488,7 @@ export function isBuiltInReadOnlyProfileActionId(id: string): boolean {
     "ui.voice_global.history.export",
     "ui.voice_global.history.load_older",
     "ui.voice_global.history.search",
+    "ui.voice_global.watch.get",
     "updates.get",
     "usage.calendar.export",
     "usage.export",

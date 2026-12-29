@@ -676,6 +676,10 @@ export const BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS: Readonly<
         "kind": "savedId"
       }
     },
+    "inputPictures": {
+      "maxCount": 5,
+      "maxFileBytes": 15000000
+    },
     "payer": {
       "labelKey": "newSession.cursorCloud.consequence"
     },

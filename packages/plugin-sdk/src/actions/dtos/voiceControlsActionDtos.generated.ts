@@ -78,6 +78,7 @@ export type VoiceControlsActionInputById = {
     };
     readonly "ui.voice_global.hold_release": ActionDtoShape_308d049d6a095742;
     readonly "ui.voice_global.hold_cancel": ActionDtoShape_308d049d6a095742;
+    readonly "ui.voice_global.watch.get": ActionDtoShape_68e32215229391a8;
     readonly "ui.voice_global.watch.start": {
         target: {
             kind: 'browser';
@@ -98,6 +99,12 @@ export type VoiceControlsActionInputById = {
             afterCall?: 'finished' | 'needs_you' | undefined;
             hangUp?: boolean | undefined;
         };
+    } & {
+        clientId?: string | undefined;
+    };
+    readonly "ui.voice_global.watch.stop": {
+        watchId: string;
+        expectedAttempt: string;
     } & {
         clientId?: string | undefined;
     };
@@ -187,12 +194,22 @@ export type VoiceControlsActionResultById = {
     readonly "ui.voice_global.hold_begin": ActionDtoShape_0d795a5f4dfbcb65;
     readonly "ui.voice_global.hold_release": ActionDtoShape_0d795a5f4dfbcb65;
     readonly "ui.voice_global.hold_cancel": ActionDtoShape_0d795a5f4dfbcb65;
+    readonly "ui.voice_global.watch.get": {
+        status: 'completed';
+        voice: ActionDtoShape_46f76ce8e92d7740;
+        watches: {
+            id: string;
+            kind: 'browser' | 'marked_region' | 'run' | 'session';
+            label?: string | undefined;
+        }[];
+    } | ActionDtoShape_f652dfdbc9f93d41;
     readonly "ui.voice_global.watch.start": {
         status: 'completed';
         voice: ActionDtoShape_46f76ce8e92d7740;
         notification?: 'already_finished' | 'armed' | 'no_device' | 'notifications_off' | 'notifications_unavailable' | undefined;
         watchingInCall?: true | undefined;
     } | ActionDtoShape_f652dfdbc9f93d41;
+    readonly "ui.voice_global.watch.stop": ActionDtoShape_0d795a5f4dfbcb65;
     readonly "ui.voice_global.brief.request": ActionDtoShape_78801074268a4c16;
     readonly "ui.voice_global.brief.retry": ActionDtoShape_78801074268a4c16;
     readonly "ui.voice_global.brief.stop": ActionDtoShape_78801074268a4c16;

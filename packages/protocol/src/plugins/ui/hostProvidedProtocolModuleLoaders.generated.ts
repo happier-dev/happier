@@ -2727,6 +2727,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/reviews/comments/actions': () => require('@happier-dev/protocol/reviews/comments/actions'),
     '@happier-dev/protocol/reviews/comments/content': () => require('@happier-dev/protocol/reviews/comments/content'),
     '@happier-dev/protocol/reviews/comments/findingIdentity': () => require('@happier-dev/protocol/reviews/comments/findingIdentity'),
+    '@happier-dev/protocol/reviews/comments/forgePublicationActionsV1': () => require('@happier-dev/protocol/reviews/comments/forgePublicationActionsV1'),
     '@happier-dev/protocol/reviews/comments/index': () => require('@happier-dev/protocol/reviews/comments/index'),
     '@happier-dev/protocol/reviews/comments/mutation': () => require('@happier-dev/protocol/reviews/comments/mutation'),
     '@happier-dev/protocol/reviews/comments/proposals': () => require('@happier-dev/protocol/reviews/comments/proposals'),

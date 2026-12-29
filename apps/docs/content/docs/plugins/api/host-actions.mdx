@@ -10004,10 +10004,10 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `billingHistory` (boolean): Billing history of one Account
-- `cursor` (json): Cursor
-- `limit` (integer): Limit
 - `targetId` (text): Target id
+- `billingHistory` (boolean): Billing history of one Account
+- `limit` (integer): Limit
+- `cursor` (text): Cursor
 
 ## `home.billing.bulk.apply`
 
@@ -30859,6 +30859,20 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `control` (text, required): Turn control
 - `clientId` (text): Client id
 
+## `ui.voice_global.watch.get`
+
+**List active Voice watches** — List the active call’s current watches and their IDs.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `api`.
+
+### Input guidance
+
+- `clientId` (text): Client id
+
 ## `ui.voice_global.watch.start`
 
 **Tell me when it finishes or changes** — Tell the person aloud when something ends or changes during this call. Use target.kind "session" when a Session finishes its work (sessionId from listSessions), "run" when one Run ends (runId and sessionId from listExecutionRuns), "browser" for changing text in the shared Browser tab, or "marked_region" for a change in the shared Computer picture. For "browser", read the tab with browser.automation.semanticSnapshot and use a stable locator for the element whose text changes, preferably its selector from that read. Do not locate it by the changing text. For "marked_region", use the marked part or the whole picture if no part was marked. Never draw a mark or invent an id. For either visual target, use "once" (the default) for "tell me when" or "continuous" for "keep telling me". For a Session or Run notification after the call, set target.afterCall to "finished" or "needs_you". For a watch in this call, omit target.afterCall; once started, confirm and let Voice report by itself.
@@ -30872,6 +30886,22 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `target` (json, required): What to watch — A Session, a Run, a marked Computer region, or text in the shared Browser tab.
+- `clientId` (text): Client id
+
+## `ui.voice_global.watch.stop`
+
+**Stop one Voice watch** — Stop exactly one watch by its listed ID in the active call.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `api`.
+
+### Input guidance
+
+- `expectedAttempt` (text, required): Voice conversation
+- `watchId` (text, required): Listed watch ID
 - `clientId` (text): Client id
 
 ## `updates.batch.start`
