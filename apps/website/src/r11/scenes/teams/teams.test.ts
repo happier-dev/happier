@@ -20,7 +20,7 @@ const open = (id: string) => {
 const press = (section: Element, name: string) => [...section.querySelectorAll('button')].find((b) => b.textContent!.includes(name))!.click();
 
 it('keeps every chapter other pages and saved links point to', () => {
-    for (const id of ['invite', 'share', 'grants', 'public-links', 'session-policy', 'defaults', 'follow', 'together', 'team-context', 'team-setup', 'encryption', 'shared-compute', 'keys', 'credentials', 'external-api', 'usage-activity', 'limits', 'company-directory', 'directory-sync', 'governance']) expect(document.getElementById(id), id).not.toBeNull();
+    for (const id of ['invite', 'share', 'grants', 'public-links', 'session-policy', 'defaults', 'follow', 'together', 'team-context', 'team-setup', 'settings-levels', 'encryption', 'team-clouds', 'shared-compute', 'keys', 'credentials', 'external-api', 'usage-activity', 'limits', 'company-directory', 'directory-sync', 'governance']) expect(document.getElementById(id), id).not.toBeNull();
     for (const link of document.querySelectorAll('a[href^="#"]')) expect(document.getElementById(link.getAttribute('href')!.slice(1))).not.toBeNull();
     expect(document.querySelectorAll('h1')).toHaveLength(1);
 });
@@ -50,4 +50,25 @@ it('stops one person at their limit and nobody else', () => {
     keys.querySelector<HTMLButtonElement>('[aria-label="Give Sam one more scoop"]')!.click();
     expect(scoops('Sam')).toBe(3);
     expect(keys.querySelector('.vn__f')!.textContent).toContain('next request is blocked');
+});
+
+it('lets the closest choice count, shows the next when it is taken back, and keeps every choice under a fixed one', () => {
+    const levels = open('settings-levels');
+    const setting = () => levels.querySelector('.ht__set [aria-live] .aui-row')!.textContent;
+    expect(setting()).toContain('Rye & Co.');
+    press(levels, 'One step');
+    expect(setting()).toContain('Final check');
+    press(levels, 'Fix it for the Team');
+    expect(setting()).toContain('Fixed by Northstar Studio');
+    press(levels, 'Fix it for the Team');
+    levels.querySelector<HTMLButtonElement>('[data-undo]')!.click();
+    expect(setting()).toContain('Rye & Co.');
+});
+
+it('starts new cloud computers at the next provider when one is paused, and stops only the one you stop', () => {
+    const clouds = open('team-clouds');
+    clouds.querySelector<HTMLButtonElement>('[data-pause="0"]')!.click();
+    expect(clouds.querySelector('[data-next]')!.textContent).toContain('start at Fly.io');
+    clouds.querySelector<HTMLButtonElement>('[data-stop]')!.click();
+    expect(clouds.querySelectorAll('li[data-runs]')).toHaveLength(2);
 });

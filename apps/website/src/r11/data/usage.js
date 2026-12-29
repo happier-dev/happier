@@ -1,16 +1,19 @@
-// Usage and limits (/features/usage-limits). Seven live scenes (../scenes/usage) tell it, each one familiar thing: a wall of paper rolls (the
+// Usage and limits (/features/usage-limits). Ten live scenes (../scenes/usage) tell it, each one familiar thing: a wall of paper rolls (the
 // opening), a rider who changes horses (#pools), a price gun (#work-autopsy), a peephole (#outside-sources), a vacuum bag (#compaction), dripping
-// pipes (#coach) and a pet feeder (#limits). Prices, plans, recaps and the technical details follow in the app's own pictures.
+// pipes (#coach) and a pet feeder (#limits), bananas (#expiring), a motorway at night (#flow) and a catwalk (#month-card). Prices, plans, recaps and the technical details follow in the app's own pictures.
 // Truth: apps/docs/content/docs/accounts/connected-services.mdx (Usage, Continuing after a usage limit, Choosing accounts on a swap, Prices and
 // plan fit); packages/protocol connectedServiceSchemas (a pool switches at 15% left) and usage/coach/coachDetectorIds.ts (fifteen checks);
 // createSessionIdleCompactionScheduler.ts (one compaction per idle period at 0.9 of the prompt cache window). Zero Gemini CLI, zero live CO₂.
 import { facts } from '../scenes/markup.js';
 import * as bag from '../scenes/usage/bag.js';
+import * as bananas from '../scenes/usage/bananas.js';
+import * as catwalk from '../scenes/usage/catwalk.js';
 import * as door from '../scenes/usage/door.js';
 import * as drips from '../scenes/usage/drips.js';
 import * as feeders from '../scenes/usage/feeders.js';
 import * as gun from '../scenes/usage/gun.js';
 import * as horses from '../scenes/usage/horses.js';
+import * as motorway from '../scenes/usage/motorway.js';
 import * as rolls from '../scenes/usage/rolls.js';
 
 // Verified 2x WebP lab assets in r11/assets/lab/usage/ and r11/media/usage/
@@ -132,6 +135,19 @@ export default {
 
     {
       type: 'custom',
+      id: 'expiring',
+      title: 'You paid for the week.<br>Use all of it.',
+      lede: 'What is left of an allowance ends at the reset, used or not. The Coach sees it coming, so work that was left lying gets done.',
+      ...scene(bananas, [
+        ['Seen in time', '<a href="#coach">The Coach</a> compares your pace with the reset, and says how much would go unused and by which day.'],
+        ['You choose the work', 'Open something unfinished on that account, straight from there. Nothing starts without you.'],
+        ['Told days before', 'A saved reset that expires, or a subscription that ends: say how many days before you want to hear of it.'],
+        ['Ends first, used first', 'A pool takes the account whose allowance ends sooner, all by itself.'],
+      ]),
+    },
+
+    {
+      type: 'custom',
       id: 'work-autopsy',
       title: 'What did that PR cost?<br>It says so on the tag.',
       lede: 'Tokens and cost are traced from the turn to the checkpoint, the commit and the pull request. No guessing from matching branch names.',
@@ -235,6 +251,19 @@ export default {
 
     {
       type: 'custom',
+      id: 'flow',
+      title: 'Where did it all go?<br>Follow the tail lights.',
+      lede: 'One picture of the whole month: from each agent, through your projects, to what became of it.',
+      ...scene(motorway, [
+        ['Money or tokens', 'Look at what it cost or how much was used. Choose another period, and the roads change with it.'],
+        ['Down to the pull request', 'Go on from any of them to the sessions, branches and pull requests behind it.'],
+        ['Nothing is hidden', 'Work that no pull request belongs to gets a road of its own. If a price is missing, it says so.'],
+        ['What is merged work?', 'It comes from your pull requests: merged, open, draft or closed. Not from a guess.'],
+      ]),
+    },
+
+    {
+      type: 'custom',
       id: 'limits',
       title: 'Share the account.<br>Everybody gets a bowl.',
       lede: 'Set a daily, weekly or monthly limit for a shared key, a Group or one person. An empty bowl stops one of them, and nobody else.',
@@ -259,6 +288,19 @@ export default {
           pic: { html: TEAM_CARD, ar: 1.24, w: 520, alt: 'Usage of a shared Anthropic key: daily limit of 5M tokens, 74% used, and three people with their tokens and cost.' },
         },
       ],
+    },
+
+    {
+      type: 'custom',
+      id: 'month-card',
+      title: 'Your month on a card.<br>Dressed to be seen.',
+      lede: 'What you and your agents got done, as a picture you like to show. Seven styles, and always your own numbers.',
+      ...scene(catwalk, [
+        ['The dollars stay backstage', 'Money and project names are off until you switch them on. You choose every line that shows.'],
+        ['For every place', 'A square, a story for the phone, a link preview or a badge.'],
+        ['A month, a quarter, a year', 'Or everything so far. The numbers are the ones Usage shows, never rounded up for the picture.'],
+        ['Shown when you say so', 'Nobody sees it before you share it. Copy it, save it or send it.'],
+      ]),
     },
 
     {
@@ -527,7 +569,15 @@ export default {
         ],
         [
           'Can I see how my agents, projects and outcomes connect?',
-          'Yes. On desktop, open the Agent–Project–outcome flow chart in Usage to trace work and cost across agents, projects, sessions, branches and PRs, and jump straight to any item.',
+          'Yes. On desktop, open the Agent–Project–outcome <a href="#flow">flow chart in Usage</a> to trace work and cost across agents, projects, sessions, branches and PRs, and jump straight to any item.',
+        ],
+        [
+          'Will Happier warn me when part of my subscription is about to go unused?',
+          'Yes. The Coach says how much of an allowance would go unused and by which day, and opens unfinished work on that account; you decide what runs. Alerts can also reach you days before a saved reset expires or a subscription ends, and tell you at the reset if something was left over.',
+        ],
+        [
+          'Can a Team have a monthly budget?',
+          'Yes. Set one for the whole Team, for a member or for a project, and see at once whether the month will last. A budget only informs; <a href="#limits">limits for each shared key</a> are what stops a request.',
         ],
         [
           'Can a Team admin see my personal Claude or Codex usage?',

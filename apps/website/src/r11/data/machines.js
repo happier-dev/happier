@@ -289,7 +289,7 @@ export default {
       title: 'A pool finds the one<br>with room.',
       lede: 'Put your machines in a Machine Pool and stop choosing. When yours are full, it starts another from a preset, within your limits.',
       bleed: true,
-      html: `${pool.html}<article id="machine-pools">${facts([['Least busy or Fill one first', 'It looks first at the machines you enrolled. Spread sessions out, or fill one machine before using the next.'], ['Your limits', 'At most sets how many machines the pool may start. Sessions per machine sets how many work side by side on each.'], ['See where work lands and why', 'A job that can wake a stopped cloud machine can start while your laptop sleeps. In 0.3 development, a Team Pool can place a Workflow, Run or Review on a machine you have permission to use.'], ['Ready when you are', 'Set Keep ready on a preset your Home runs, and that many machines stay on, so you don’t wait for one to start.']])}</article>`,
+      html: `${pool.html}<article id="machine-pools">${facts([['Least busy or Fill one first', 'It looks first at the machines you enrolled. Spread sessions out, or fill one machine before using the next.'], ['Your limits', 'At most sets how many machines the pool may start. Sessions per machine sets how many work side by side on each. <a href="/features/agent-swarms#room">Or as many agents as fit</a>'], ['See where work lands and why', 'A job that can wake a stopped cloud machine can start while your laptop sleeps. In 0.3 development, a Team Pool can place a Workflow, Run or Review on a machine you have permission to use.'], ['Ready when you are', 'Set Keep ready on a preset your Home runs, and that many machines stay on, so you don’t wait for one to start.']])}</article>`,
       mount: pool.mount,
     },
 
@@ -333,6 +333,7 @@ export default {
           text: 'One table with the work, CPU, memory and disk of each machine. Open one for live vitals and a week of history, and catch runaway processes and memory pressure before your box locks up.',
           points: [
             '<b>Clean up.</b> End leftover processes that no session needs any more.',
+            '<b>Which session is it?</b> Every session shows its own processor and memory, down to the single program. <a href="/features/sessions#resources">Find the one that makes it hot</a>',
             '<b>Free storage.</b> What you clear stays in a trash for 7 days first.',
             '<b>Pin it.</b> Vitals, Storage and Guard also fit on your Home dashboard.',
           ],

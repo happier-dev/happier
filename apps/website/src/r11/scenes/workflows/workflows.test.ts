@@ -1,16 +1,19 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import workflows from '../../data/workflows.js';
 import { renderEditorialHtml } from '../../editorialRenderer';
 
-afterEach(() => { document.body.innerHTML = ''; });
+// Reduced motion: every press shows its result at once. The scenes read it when they load.
+vi.hoisted(() => { Object.assign(globalThis, { matchMedia: () => ({ matches: true, addEventListener() {} }) }); });
+
+afterEach(() => { vi.unstubAllGlobals(); document.body.innerHTML = ''; });
 
 it('has every chapter a jump link or a saved link points to', () => {
     document.body.innerHTML = renderEditorialHtml('workflows', workflows);
     const jumps = [...document.querySelectorAll<HTMLAnchorElement>('a[href^="#"]')].map((a) => a.getAttribute('href')!.slice(1));
     expect(jumps.length).toBeGreaterThan(10);
     // Other pages link to these.
-    for (const id of [...jumps, 'one-run', 'automations-everywhere', 'action-checks', 'run-used', 'in-session', 'sentence', 'approvals', 'recipes', 'runs']) expect(document.getElementById(id), id).not.toBeNull();
+    for (const id of [...jumps, 'one-run', 'automations-everywhere', 'action-checks', 'run-used', 'in-session', 'sentence', 'approvals', 'recipes', 'runs', 'code-step', 'why-it-ran']) expect(document.getElementById(id), id).not.toBeNull();
 });
 
 it('tells one story: an automation is a workflow that starts by itself', () => {
@@ -31,4 +34,17 @@ it('says every trigger, agent and place for results it can use', () => {
     document.body.innerHTML = renderEditorialHtml('workflows', workflows);
     const row = document.getElementById('workflows-wall')!.textContent!;
     for (const name of ['Schedules', 'GitHub', 'Sentry', 'PostHog', 'After a turn', 'Before & after Actions', 'Health checks & deploys', 'Databases', 'CI & CLI', 'Claude Code', 'Codex', 'Antigravity', 'OpenCode', 'Any agent', 'Discord', 'Telegram', 'Slack', 'Email']) expect(row).toContain(name);
+});
+
+it('says for everything that came by whether it ran, and why', () => {
+    vi.stubGlobal('IntersectionObserver', class { observe() {} });
+    document.body.innerHTML = renderEditorialHtml('workflows', workflows);
+    const section = document.getElementById('why-it-ran')!;
+    workflows.sections.find((s: { id: string }) => s.id === 'why-it-ran').mount(section);
+    const garden = section.querySelector('.gdn__g')!, rows = [...section.querySelectorAll('button')];
+    expect(rows.map((b) => b.querySelector('em')!.textContent)).toEqual(['Ran', 'Didn’t run', 'Didn’t run', 'Waits', 'Didn’t run']);
+    rows[1].click();
+    expect(garden.hasAttribute('data-lit')).toBe(false);
+    rows[0].click();
+    expect(garden.hasAttribute('data-lit')).toBe(true);
 });

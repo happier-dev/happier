@@ -19,6 +19,7 @@
 .ed--teams :is(#share, #follow, #public-links, #team-setup, #encryption, #shared-compute, #keys) .sc-facts { border-color: var(--rule); }
 .ed--teams :is(#share, #follow, #public-links, #team-setup, #encryption, #shared-compute, #keys) .sc-facts a { text-decoration-color: var(--rule); }
 .ed--teams #encryption + #shared-compute { margin-top: 0; }
+.ed--teams #team-setup { --ink-2: rgba(255, 255, 255, .94); }
 .ed--teams #encryption .ed-head h2 { max-width: none !important; }
 .ed--teams :is(#grants, #together, #company-directory) { padding-top: clamp(84px, 8.4vw, 132px); }
 /* The rows of buttons in the scenes */
@@ -177,7 +178,7 @@
 .ed--teams .aq__k { display: block; min-width: 176px; min-height: 48px; margin: 6px auto 0; padding: 0 22px; border-radius: 14px; font-size: 16px; font-weight: 500; color: #0a2833; background: #fff; } .ed--teams .aq__k:hover { background: #dff3f6; }
 
 /* Bags */
-.ed--teams #team-setup { --ground: #b4553a; }
+.ed--teams #team-setup { --ground: #a64c32; }
 .ed--teams .bg__w { position: relative; display: flex; justify-content: center; gap: clamp(8px, 2.6vw, 50px); padding: 0 var(--gutter); text-align: center; }
 .ed--teams .bg__w::before { content: ""; position: absolute; left: 0; right: 0; top: 2px; height: 20px; background: #7a3322; box-shadow: 0 5px 0 rgba(60, 15, 5, .25); }
 .ed--teams .bg__w button { position: relative; display: grid; justify-items: center; flex: 0 0 clamp(200px, 15vw, 250px); min-width: 0; padding: 0; border-radius: 16px; color: #fff; }
@@ -385,6 +386,51 @@
 .ed.ed--teams .ttg__status { min-height: 3em; margin: 0; max-width: 80ch; font-size: 15px; line-height: 1.55; color: var(--fg); text-wrap: pretty; }
 @media (max-width: 1080px) { .ed--teams .ttg__map { grid-template-columns: minmax(0, 1fr); } .ed--teams .ttg__win { min-height: 0; } }
 @media (max-width: 640px) { .ed--teams .ttg__stage { padding: 12px 8px; } .ed--teams .ttg__face small { display: none; } }
+
+/* Hats: one setting on several levels, and the one on top counts */
+.ed--teams #settings-levels { --ground: #245c46; --ink: #fff; --ink-2: rgba(255, 255, 255, .84); --rule: rgba(255, 255, 255, .24); overflow: clip; margin-top: clamp(72px, 7vw, 112px); padding-block: clamp(76px, 7.4vw, 116px) clamp(64px, 6vw, 96px); background: var(--ground); color: var(--ink); }
+:root:not([data-theme="light"]) .ed--teams #settings-levels { --ground: #1c4a39; }
+.ed--teams #settings-levels :is(h2, .sc-facts b) { color: var(--ink); }
+.ed--teams #settings-levels :is(.ed-lede, .sc-facts) { color: var(--ink-2); }
+.ed--teams #settings-levels .sc-facts { border-color: var(--rule); }
+.ed--teams .ht :is(p, ol, ul) { margin: 0; padding: 0; list-style: none; } .ed--teams .ht b { font-weight: 500; }
+.ed--teams .ht ol { --head: 130px; --one: clamp(76px, 6vw, 112px); position: relative; display: flex; align-items: flex-end; justify-content: center; gap: clamp(20px, 4.2vw, 84px); height: 398px; padding-bottom: 54px; box-sizing: border-box; }
+.ed--teams .ht ol::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 54px; background: color-mix(in srgb, #000 12%, var(--ground)); }
+.ed--teams .ht ol > li { position: relative; flex: none; width: var(--one); }
+.ed--teams .ht ol > li[data-own] { width: var(--head); z-index: 1; }
+.ed--teams .ht ol > li > div { position: relative; }
+.ed--teams .ht ol > li > div > svg:last-child { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; filter: drop-shadow(0 2px 1px rgba(50, 30, 0, .22)); }
+.ed--teams .ht ol > li > div > svg > g { transform-origin: 60px 40px; animation: ht-sway 3.8s calc(var(--n) * -.7s) ease-in-out infinite; }
+.ed--teams .ht [data-h] { transition: transform .5s cubic-bezier(.3, 1.35, .5, 1), opacity .22s; }
+@keyframes ht-sway { 0%, 100% { transform: rotate(-1.3deg); } 50% { transform: rotate(1.3deg); } }
+.ed--teams .ht ol > li > p { position: absolute; z-index: 1; left: 50%; top: calc(100% + 7px); width: 120px; margin-left: -60px; text-align: center; font-size: 14px; line-height: 1.32; }
+.ed--teams .ht ol > li > p :is(b, small) { display: block; } .ed--teams .ht ol > li > p small { font-size: 13px; color: var(--ink-2); }
+.ed--teams .ht__set.ht__set { color: var(--ink); } .ed--teams .ht__set { width: min(500px, 100% - 2 * var(--gutter)); margin: 22px auto 0; border-radius: 18px; display: grid; overflow: visible; background: none; border: 0; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+.ed--teams .ht__set .aui-group__sheet { color: var(--fg); background: var(--card); box-shadow: var(--rise); border: 0; border-radius: 16px; }
+.ed--teams .ht__v { min-width: 34px; padding: 5px 0; border-radius: 10px; text-align: center; font-size: 17px; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--fg); background: var(--fill-2); }
+.ed--teams .ht__set p { min-height: 40px; display: grid; place-items: center; font-size: 14.5px; color: var(--ink-2); }
+.ed--teams .ht__set p > :is(button, span) { display: block; min-height: 40px; padding: 0 14px; font-size: 14.5px; font-weight: 500; color: var(--ink); text-decoration: underline; text-underline-offset: 4px; text-decoration-color: var(--rule); }
+.ed--teams .ht__k { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; margin-top: 14px; padding: 0 var(--gutter); }
+.ed--teams .ht__k button { display: flex; align-items: center; gap: 9px; min-height: 48px; padding: 0 16px 0 10px; border-radius: 14px; font-size: 15.5px; font-weight: 500; color: inherit; transition: background-color .2s; }
+.ed--teams .ht__k svg { width: 46px; height: 30px; overflow: visible; opacity: .5; transition: opacity .2s; }
+.ed--teams .ht__k button:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
+.ed--teams .ht__k button[aria-pressed="true"] { background: color-mix(in srgb, currentColor 15%, transparent); } .ed--teams .ht__k [aria-pressed="true"] svg { opacity: 1; }
+.ed--teams .ht button:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+@media (max-width: 1320px) { .ed--teams .ht ol { gap: 30px; } }
+@media (max-width: 819px) {
+  .ed--teams .ht ol { --head: 124px; --one: 78px; gap: 16px; height: 372px; }
+  .ed--teams .ht ol > li:not([data-far="0"], [data-far="1"], [data-far="2"]) { display: none; }
+  .ed--teams .ht [data-far="2"] > p { display: none; }
+  .ed--teams .ht__k { display: grid; grid-template-columns: 1fr 1fr; } .ed--teams .ht__k button { padding: 0 8px; text-align: left; line-height: 1.25; font-size: 14.5px; gap: 6px; }
+}
+@media (prefers-reduced-motion: reduce) { .ed--teams .ht :is(g, svg) { animation: none !important; transition: none !important; } }
+
+/* The Team's cloud computers, in the app's own list. Its neighbours are strong, so this one is quiet. */
+.ed--teams #team-clouds { padding-block: clamp(84px, 8.4vw, 132px) clamp(12px, 2vw, 32px); }
+.ed--teams .cl > .aui { width: min(560px, 100% - 2 * var(--gutter)); margin: 0 auto; }
+.ed--teams .cl .aui-note { font-size: 13.5px; } .ed--teams .cl .aui-row { min-height: 58px; }
+.ed--teams .cl button { justify-content: center; min-height: 40px; min-width: 76px; }
+.ed--teams .cl li[data-runs] .aui-row__g { color: var(--live); }
 
 /* Team Sessions */
 .ed--teams .tts { display: grid; gap: 14px; min-width: 0; }

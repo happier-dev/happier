@@ -1,5 +1,7 @@
 // Teams: who is in, what each of them can see, steer and use, and what stays private. Live scenes (../scenes/teams) tell it with things
-// everybody knows: a table, a fridge, dust sheets, a piano, cats, an aquarium, bags, a magnifying glass, a camp, an ice cream van, a photo.
+// everybody knows: a table, a fridge, dust sheets, a piano, cats, an aquarium, bags, hats, a magnifying glass, a camp, an ice cream van, a photo.
+//
+// Two chapters are the App itself, quiet between strong ones: Team Sessions and the Team’s cloud computers.
 //
 // What the page may say: a key is shown both ways it is shared, brokered (it stays on the custodian's Machine) and direct (a Saved Secret,
 // end to end encrypted for its recipient); external API traffic is not end-to-end encrypted; limits stop the next request, not the current
@@ -11,7 +13,9 @@ import * as aquarium from '../scenes/teams/aquarium.js';
 import * as bags from '../scenes/teams/bags.js';
 import * as camp from '../scenes/teams/camp.js';
 import * as cats from '../scenes/teams/cats.js';
+import * as clouds from '../scenes/teams/clouds.js';
 import * as fridge from '../scenes/teams/fridge.js';
+import * as hats from '../scenes/teams/hats.js';
 import * as lens from '../scenes/teams/lens.js';
 import * as photo from '../scenes/teams/photo.js';
 import * as piano from '../scenes/teams/piano.js';
@@ -199,7 +203,7 @@ export default {
       title: 'Their first day?<br>The bag is packed.',
       lede: 'A new teammate gets the tools, access and defaults you chose for their role, in one click. No .env files, no setup wiki.',
       html: `${bags.html}${facts([
-        ['They see it first', 'Everything the Team shares with them, what applies to their account, and what still needs setting up on their machine. Every default shows where it came from, and they can change it.'],
+        ['They see it first', 'Everything the Team shares with them, what applies to their account, and what still needs setting up on their machine. Every default shows where it came from, and they can change it unless the Team fixed it.'],
         ['It stops only for them', 'For a sudo password, answered privately, or a GitHub code. If a step fails, Retry picks up from that step. The finished setup becomes their defaults in New Session.'],
         ['No keys passed around', 'Keys arrive as broker access or references. A missing key names the repo that needs it, nothing is guessed. Find existing clones keeps their local changes.'],
         ['Set once by an admin', 'Under <b>What new members get</b>. <b>Preview as a member</b> shows it the way they will see it.'],
@@ -241,6 +245,21 @@ export default {
     },
 
     {
+      type: 'custom',
+      id: 'settings-levels',
+      title: 'Set it where it belongs.<br>See whose choice counts.',
+      lede: 'Choose how your agents work for yourself, a Team, a project, a preset or just one step. The closest choice counts, and the screen says whose it is.',
+      html: `${hats.html}${facts([
+        ['Take yours back', 'Remove your choice and the next one counts again. What somebody else set stays as it was.'],
+        ['Fixed means fixed', 'A Team can suggest a value or fix it. When it is fixed, everybody can read who set it and whom to ask. If your company fixes one too, the company’s counts.'],
+        ['Say it in the chat', '“In this project, always show me the plan first” is kept for that project, with Undo. “Show me the plan first” counts once.'],
+        ['Work that runs keeps its settings', 'A change counts from the next start. Look, language, keyboard and your own notifications are always yours.'],
+      ])}`,
+      mount: hats.mount,
+      bleed: true,
+    },
+
+    {
       type: 'spotlights',
       id: 'collaboration',
       label: 'Team defaults and Groups',
@@ -252,7 +271,7 @@ export default {
           text: 'Set Team-wide defaults so new Sessions start Private, Shared, or Always shared at Can steer, choose whether newcomers see history From joining or Earlier too, and organize people into flat Groups like "On-call" or "Mobile" synced straight from your directory.<span id="defaults"></span>',
           points: [
             '<b>Team &amp; Group managed defaults.</b> Preselect model, Machine placement, connected service, permission mode, and approval profile, always showing where each choice came from.',
-            '<b>Defaults guide, never trap.</b> Managed defaults preselect without locking, while shared approval profiles only tighten.',
+            '<b>Defaults guide. Fixed ones hold.</b> Managed defaults preselect without locking, so everybody can still change them. What must hold, <a href="#settings-levels">the Team fixes</a>. Shared approval profiles only tighten.',
             '<b>External sharing rules.</b> Set external sharing to Allowed, Team admins only, or Disabled, with a preview whenever a Session’s Primary Team changes.',
             '<b>Groups &amp; history horizon.</b> Put a newcomer in the Release Group with history set to From joining so they see new Team shares without retroactive access to older grants.',
           ],
@@ -285,10 +304,25 @@ export default {
       html: `${camp.html}${facts([
         ['A shared team server', 'A Team admin connects one Hetzner server and publishes a preset. Each session runs in its own Docker sandbox, enrolled to the member who started it; they can delete what they created. Each preset sets how many sandboxes run at once and how long they live. <a href="/features/machines#topology">See every place a session can run</a>'],
         ['Cloud sandboxes on demand', 'A preset can create a Vercel, Daytona or E2B sandbox when a member presses Send, and decides when it is removed. Members only ever see their own sandbox. It starts with the credential broker off. <a href="/features/machines#lazy-start">See how a cloud sandbox starts</a>'],
-        ['A whole server, for people you trust', 'Can use runs sessions, Can manage administers. Each guest gets a separate Linux user; the owner sees a work summary and can stop any job. For isolation, members launch their own sandbox. <a href="#share">What else you can share</a>'],
+        ['A whole server, for people you trust', 'Can use runs sessions, Can manage administers. Each guest gets a separate Linux user, and the commits of their turns carry their own Git name. The owner sees a work summary and can stop any job. For isolation, members launch their own sandbox. <a href="#share">What else you can share</a>'],
         ['Tokens stay with the custodian', 'Hetzner, Vercel and Daytona tokens never leave the custodian’s machine. Members launch; nobody copies a token. Remove someone and their next launch is refused; work already running finishes.'],
       ])}`,
       mount: camp.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'team-clouds',
+      title: 'Every cloud computer.<br>One list.',
+      lede: 'Connect the cloud account your Team already pays. Members start computers there without seeing the key, and you see each of them: whose it is and how long it has run.',
+      html: `${clouds.html}${facts([
+        ['You say how much', 'How many hours each member gets a month, how many run at once, and in which size and region.'],
+        ['Pause a provider', 'New computers start at the next one in your order. What already runs there goes on.'],
+        ['Somebody forgot one?', 'Stop or delete it from any device, your phone included.'],
+        ['Hours, never words', 'You see hours and estimated cost. What a private session says stays private.'],
+      ])}`,
+      mount: clouds.mount,
       bleed: true,
     },
 
@@ -379,7 +413,7 @@ export default {
           label: 'Clear default precedence',
           icon: 'plan',
           title: 'Clear default precedence',
-          text: 'Locked policy always wins. Otherwise: your explicit choice → personal project → project → member → Group (skipped if Groups disagree) → Team → Home → unlocked policy.',
+          text: 'Locked policy always wins: what your company or your Team has fixed. Otherwise the closest choice counts: this request → the step or Workflow → the preset → your own for the project (personal project) → the project → you (member) → Group (skipped if Groups disagree) → Team → Home → unlocked policy.',
           pic: { ...TEAM_DEFAULTS, alt: 'Session defaults for the Acme team showing Machine, Agent, permission mode, model, and the credential each runs through.' },
           cap: 'Every default shows where the choice came from.',
         },
@@ -500,6 +534,14 @@ export default {
         [
           'Can our Team pay for cloud computers with its own provider account?',
           'Yes. An owner or admin connects one or more providers with the Team’s key and puts them in order. Members pick the Team in New Session, and the entry says that the Team pays its own provider. You set how many hours each member gets a month, see every running and stopped computer with its hours and estimated cost, and stop or delete one from any device. Usage keeps these hours apart from those of your plan.',
+        ],
+        [
+          'Whose name is on the commits when I work on a colleague’s computer?',
+          'Yours. When you ask an agent for something in a colleague’s session, the commits of that turn carry the Git name and email from your own Settings, never the owner’s. They travel sealed to the computer that runs the session. If you haven’t set a name, Git refuses the commit instead of using somebody else’s.',
+        ],
+        [
+          'Can a Team decide a setting so that nobody changes it?',
+          'Yes. A Team can suggest a value, which everybody may change, or fix it. A fixed value counts before every other choice, and people can read who set it and where to ask for a change. Work that is already running keeps the choices it started with. Your look, language, keyboard and own notifications can’t be fixed by anybody.',
         ],
         [
           'Is a shared Machine a security sandbox?',

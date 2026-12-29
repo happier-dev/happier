@@ -10,17 +10,20 @@ import { WORKFLOW_STARTERS } from '../generated/workflow-starters.js';
 import { icon as auiIcon, mark as auiMark } from '../engines/aui.js';
 import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
 import { theme } from '../engines/runtime.ts';
+import { facts } from '../scenes/markup.js';
 import * as anywhere from '../scenes/workflows/anywhere.js';
 import * as approvals from '../scenes/workflows/approvals.js';
 import * as between from '../scenes/workflows/between.js';
 import * as checks from '../scenes/workflows/checks.js';
 import * as compare from '../scenes/workflows/compare.js';
+import * as garden from '../scenes/workflows/garden.js';
 import * as gate from '../scenes/workflows/gate.js';
 import * as lanes from '../scenes/workflows/lanes.js';
 import * as grow from '../scenes/workflows/grow.js';
 import * as program from '../scenes/workflows/program.js';
 import * as sentence from '../scenes/workflows/sentence.js';
 import * as session from '../scenes/workflows/session.js';
+import * as snow from '../scenes/workflows/snow.js';
 import * as spoken from '../scenes/workflows/spoken.js';
 import * as ten from '../scenes/workflows/ten.js';
 import * as wall from '../scenes/workflows/wall.js';
@@ -303,6 +306,8 @@ export default {
             'Wire failed deploys, down services, or backup failures straight into deduplicated investigations',
             'Scope triggers to one specific resource or any matching resource you can see',
             'Hear about it when <a href="/features/data-views#hear-about-it">a shared number</a> leaves its usual range',
+            '<b>When a session goes wrong</b>: a turn’s tests fail, it costs more than you said, its context fills up, or it waits with a question or a plan',
+            '<b>When another tool speaks up</b>: pick an event of an MCP server you connected',
           ],
           marks: [{ mark: 'postgres', label: 'Postgres' }, { mark: 'github', label: 'GitHub' }, { mark: 'sentry', label: 'Sentry' }],
           pic: { ...ENV, crop: ENV_AUTOMATIONS, mcrop: [1024, 1812, 940, 1000], alt: 'The Production environment’s Automations section: Pre-deploy checks before each deploy, Tell #releases after each deploy, Diagnose a failed deploy, Nightly smoke tests, Free space when a backup fails, and Release freeze under Also runs here, allowed by you.' },
@@ -383,6 +388,22 @@ export default {
       lede: 'Sixteen parts, in any order and as deep as you like: a repeat inside a lane, a question inside a repeat, a workflow inside a workflow.',
       html: between.html,
       mount: between.mount,
+    },
+
+    {
+      type: 'custom',
+      id: 'code-step',
+      eyebrow: 'What it does',
+      title: 'Code looks first.<br>Agents sleep in.',
+      lede: 'A step can be a few lines of your own code. Let it look whether there is anything to do, and wake an agent only then.',
+      html: `${snow.html}${facts([
+        ['“Nothing to do”', 'That is what a quiet run says in the history, with 0 agent turns beside it. Your phone stays silent.'],
+        ['Between agents, too', 'Code can sort, count, compare or fetch. It gets what earlier steps found and hands exact values to the next one.'],
+        ['Try one step again', 'Test a single step with the same input. Pin a result, and the slow steps before it needn’t run again.'],
+        ['Move steps by hand', 'See the workflow as a map, on your phone as well. Drag a step, or put another one in between.'],
+      ])}`,
+      mount: snow.mount,
+      bleed: true,
     },
 
     {
@@ -523,6 +544,22 @@ export default {
 
     {
       type: 'custom',
+      id: 'why-it-ran',
+      eyebrow: 'What it did',
+      title: 'Why did it run?<br>And why didn’t it?',
+      lede: 'Every trigger keeps a history: what came by, what your filter said, and which run it started. You never have to guess.',
+      html: `${garden.html}${facts([
+        ['Nothing came, or nothing arrived?', 'Two different things, and the history says which. When GitHub or your own server couldn’t be reached, you read that, too.'],
+        ['Would it have run?', 'Test a trigger on something that happened last night. Nothing is started again.'],
+        ['Turn it into a workflow', 'Something came by that you want handled next time? Choose <b>Automate this event</b>, check the draft and switch it on.'],
+        ['Mend it there', 'Put in what was missing, send again only what didn’t arrive, or pause the trigger until a date.'],
+      ])}`,
+      mount: garden.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
       id: 'run-used',
       label: 'What a Run used',
       html: compare.html,
@@ -543,7 +580,7 @@ export default {
             'Approve new or changed file content once per Project; each Run freezes its accepted definition',
           ],
           pic: { code: REPO_CODE } },
-        { id: 'ci', label: 'Run from CI', icon: 'terminal', title: 'Trigger and wait for workflows straight from CI or the CLI.', text: 'Validate workflows in CI, start runs with idempotency keys, and wait for structured JSON results from GitHub Actions or any script.',
+        { id: 'ci', label: 'Run from CI', icon: 'terminal', title: 'Trigger and wait for workflows straight from CI or the CLI.', text: 'Validate workflows in CI, start runs with idempotency keys, and wait for structured JSON results from <a class="ed-inline-link" href="/features/ci-releases">GitHub Actions</a> or any script.',
           points: [
             'Validate a repository Workflow with happier workflow validate --workflow and its repo: reference',
             'Start runs with a scoped API token and rejoin safely on retries using the same run ID',
@@ -625,7 +662,7 @@ export default {
         { icon: 'check', href: '/features/app-testing', title: 'App tests as a step', text: 'Run a suite that uses your app before a deploy, on a pull request or every night.' },
         { icon: 'search', href: '#sentence', title: 'Test this trigger', text: 'Check whether a recent event would have matched, without replaying it.' },
         { icon: 'subagents', href: '#patterns', title: 'Save or share a method', text: 'When a job goes well, keep how it was done: the setup as a Preset, the people as a Crew, the steps as a Workflow, the know-how as a Skill.' },
-        { icon: 'clock', title: 'Run again & compare', text: 'Last month’s report, this month’s data. Check what carries over, run it again, and read both results side by side.' },
+        { icon: 'clock', href: '/use-cases/repeat-a-report', title: 'Run again & compare', text: 'Last month’s report, this month’s data. Check what carries over, run it again, and read both results side by side.' },
         { icon: 'sessions', href: '#recipes', title: 'Runs that continue a session', text: 'A saved Workflow can write into an existing conversation instead of starting another agent.' },
         { icon: 'pointer', href: '#sentence', title: 'Signed webhook triggers', text: 'Start Runs from signed GitHub deliveries, rotate the secret and replay a dead letter, or choose Poll for changes when no event may be missed.' },
       ],
@@ -737,6 +774,8 @@ export default {
         ['Can I version Workflows in Git and trigger them from CI?', 'Yes. Commit a Workflow under <code>.happier/workflows/</code> with a <code>.yaml</code> or <code>.yml</code> extension. CI uses a scoped API Token and <code>happier workflow run start</code> with a <code>repo</code> source and a reference such as <code>repo:.happier/workflows/ci.yaml</code>. Happier reads the selected Machine’s Project checkout, asks a person to approve new or changed file content, and freezes the accepted definition for that Run.'],
         ['Can a Workflow continue an existing Session?', 'Yes. Each step can start a fresh session, continue the session that started the Run, write into another existing session with the context it already has, or run as a Background run outside your transcript. Your own messages in that session always take priority.'],
         ['Can I start a Workflow from Slack, Discord or email?', 'Yes, through a conversation binding. A message in Discord, Telegram, Slack, GitHub or Email starts the Run, and the final result comes back to that thread. Chat input is text only, and Slack needs an installed, working integration.'],
+        ['Can I run last month’s report again for this month?', 'Yes. Choose a new period, and the method stays while everything that belongs to the old month is left out: its figures, its approvals and the people who got it. You decide who gets the new one. <b>Repeat exactly</b> is the other choice: the same month again, and before it starts you see who would receive it again. If a month’s file is missing, the run names it and waits for you, and you repair just that month. <a href="/use-cases/repeat-a-report">See a report that comes back every month</a>'],
+        ['Can a Workflow start when an agent gets stuck or a turn goes wrong?', 'Yes. Start one when a turn’s tests fail, when a session has cost more than an amount you choose, when its context is filling up, or when the agent asks something or proposes a plan. A second agent can then look at the failing test while you are away.'],
         ['What if my Machine is asleep or offline?', 'The Run waits in the queue until the Machine is back, then its daemon claims it. A schedule that couldn’t run shows as Missed in History and isn’t caught up later, so nothing runs twice by surprise. To keep triggers and schedules answered while every laptop sleeps, use <a href="/features/always-on">Always-On</a>: it wakes a cloud machine or starts a sandbox for the Run.'],
         ['What happens to cleanup after I stop a Run?', 'Put related steps in a Group and add cleanup under Always. If the Run is stopped and its Machine is offline, the Run shows that Happier could not run cleanup.'],
         ['What happens if I edit a Workflow while a Run is in progress?', 'Nothing breaks. Every Run keeps the exact definition and role choices it started with. Your edits apply to future Runs only.'],
