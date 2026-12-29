@@ -14497,12 +14497,13 @@ describe('present-user confirmation for daemon-target Actions', () => {
             press = () => controller.handleRequest({ requestId: 'document-press', method: 'executeAction', payload: { action: identity, input } });
         } else if (from.startsWith('board_button')) {
             const [{ publishCommittedAppShellPluginUiProjection }, { useSessionBoardHostActionBindings }, { createSessionBoardHostActionResolver },
-                { createSessionFixture }, { createFrontDoorActionExecute }] = await Promise.all([
+                { createSessionFixture }, { createFrontDoorActionExecute }, { SessionSurfaceItemV1Schema }] = await Promise.all([
                     import('@/components/appShell/plugins/committedPluginUiProjection'),
                     import('@/components/sessions/board/useSessionBoardHostActionBindings'),
                     import('@/components/sessions/board/sessionBoardHostActions'),
                     import('@/dev/testkit/fixtures/sessionFixtures'),
                     import('@/sync/ops/actions/frontDoorRuntimeActionExecutor'),
+                    import('@happier-dev/protocol/sessions/board'),
                 ]);
             // The viewer owns the Board's Session, or can only edit someone else's. The viewer's choice for that audience is
             // the plugin Action's own row, as the Action settings page saves it; the generic `action.invoke` row allowing
@@ -14519,10 +14520,14 @@ describe('present-user confirmation for daemon-target Actions', () => {
                 ? (actionId, actionInput, context) => createFrontDoorActionExecute()(actionId, actionInput,
                     { ...context, authority: 'account_automation' })
                 : undefined;
+            const guestItem = SessionSurfaceItemV1Schema.parse({ v: 1, title: 'Guest item', frame: 'card', fromAnotherPerson: true,
+                height: { mode: 'auto', fallback: 'regular' },
+                source: { kind: 'declarative', document: { version: 1, root: { kind: 'text', text: 'Guest content' } } } });
             let button: ReturnType<ReturnType<typeof createSessionBoardHostActionResolver>> = null;
             const Button = () => {
                 const binding = useSessionBoardHostActionBindings({ serverId: home.id, sessionId: 'session-1', enabled: true,
-                    isFromAnotherPerson: () => from === 'board_button_other_person', ...(execute ? { execute } : {}) })('item-1');
+                    readItem: itemId => from === 'board_button_other_person'
+                        ? { itemId, revision: 'guest-revision', state: { kind: 'ready', item: guestItem } } : undefined, ...(execute ? { execute } : {}) })('item-1');
                 button = createSessionBoardHostActionResolver(binding)({ kind: 'action', hostAction: 'action.invoke', input: { action: identity, input } });
                 return null;
             };
