@@ -884,6 +884,42 @@ describe('mounted Design panel result', () => {
         expect(panel.button('Implement').disabled).toBe(false);
     });
 
+    it.each(['disabled', 'empty'])('refreshes a successful %s engine list from the card setup', async (first) => {
+        const engine = { value: 'agent:happier.agent.codex/codex', label: 'Codex' };
+        const catalog = vi.fn()
+            .mockResolvedValueOnce({ options: first === 'disabled' ? [{ ...engine, disabled: true, description: 'Not installed' }] : [] })
+            .mockResolvedValueOnce({ options: [engine] });
+        const execute = vi.fn(async (id: string) => {
+            if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, output: summary });
+            if (id === 'action.options.resolve') return catalog();
+            if (id === DESIGN_ACTION_IDS.panelStart) return { kind: 'started' };
+            throw new Error(id);
+        });
+        const panel = await fixture(execute);
+        const open = async () => {
+            await act(async () => panel.button('More').click());
+            await act(async () => panel.element.querySelector<HTMLButtonElement>('[role=menuitem]')!.click());
+        };
+        const sheet = () => panel.element.querySelector<HTMLElement>('.dce-improve')!;
+        const start = () => sheet().querySelector<HTMLButtonElement>('button[type=submit]')!;
+        await open();
+        expect(start().disabled).toBe(true);
+        await act(async () => panel.button('Cancel').click());
+        await open();
+        const retry = [...sheet().querySelectorAll('button')].find(item => item.textContent === 'Retry');
+        expect(retry).toBeDefined();
+        await act(async () => retry!.click());
+        expect(start().disabled).toBe(false);
+        await act(async () => start().click());
+        expect(execute).toHaveBeenCalledWith(DESIGN_ACTION_IDS.panelStart, expect.objectContaining({
+            engines: [engine.value], judgeEngine: engine.value,
+        }), expect.anything());
+
+        await open();
+        expect(start().disabled).toBe(false);
+        expect(catalog).toHaveBeenCalledTimes(2);
+    });
+
     it('shows that Keep improving stopped when its final history needs another read', async () => {
         const readInvocations = vi.fn<NonNullable<Parameters<typeof mountDesignPanelWidget>[0]['readInvocations']>>()
             .mockRejectedValueOnce(new Error('Cannot read the finished rounds'))

@@ -755,6 +755,8 @@ export function DesignImproveSheet({ setup, models, onClose }: Readonly<{
   const failed = startFailed ?? models.failed;
   // Keep explicit picks while they are usable. During a reload, neither role has a current model.
   const usable = engines?.filter((row) => !row.disabled) ?? [];
+  const retryModels = engines !== null && usable.length === 0
+    ? <button type="button" className="dce-btn ghost" onClick={retry}>{say('plugins.design.ui.retry', 'Retry')}</button> : null;
   const findUsable = (value?: string) => usable.find((row) => row.value === value);
   const fallback = usable.find(isDesignPanelEngineReady) ?? usable[0];
   const drew = engines ? designPanelEngineFor(engines, setup.drewWith) : undefined;
@@ -812,9 +814,9 @@ export function DesignImproveSheet({ setup, models, onClose }: Readonly<{
           {failed ? (
             <p className="dce-liberr" role="alert">
               {failed}
-              {engines?.length === 0 ? <>{' '}<button type="button" className="dce-btn ghost" onClick={retry}>{say('plugins.design.ui.retry', 'Retry')}</button></> : null}
+              {retryModels ? <>{' '}{retryModels}</> : null}
             </p>
-          ) : null}
+          ) : retryModels}
         </div>
         <div className="dce-libsave-foot">
           {sessionRow ? <span className="note">{say('plugins.design.ui.yourSessionStaysOn', 'Your session stays on {label}', { label: sessionRow.label })}</span> : <span className="sp" />}
