@@ -30,6 +30,14 @@ export function resolveScmDiffAreaLabel(area: ScmDiffArea, vocabulary: ScmDiffAr
             : t('files.diffModes.combined');
 }
 
+/** What a list showing only the other area leaves out ("Staged changes in 3 files not shown"). A file can hold both. */
+export function resolveScmDiffAreaNotShownLabel(area: Exclude<ScmDiffArea, 'both'>, vocabulary: ScmDiffAreaVocabulary, count: number): string {
+    if (vocabulary === 'index') {
+        return area === 'pending' ? t('detailsSurface.file.notShownUnstaged', { count }) : t('detailsSurface.file.notShownStaged', { count });
+    }
+    return area === 'pending' ? t('detailsSurface.file.notShownPending', { count }) : t('detailsSurface.file.notShownIncluded', { count });
+}
+
 export function resolveScmDiffAreaLabels(vocabulary: ScmDiffAreaVocabulary): Readonly<Record<ScmDiffArea, string>> {
     return {
         pending: resolveScmDiffAreaLabel('pending', vocabulary),

@@ -3,10 +3,11 @@ import { applyScmReviewedMarkIntent } from '@happier-dev/protocol/scm';
 import { ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { WorkspaceScmReviewBody } from '@/components/projects/scm/WorkspaceScmReviewBody';
 import { ScmComparisonHeader } from '@/components/sessions/files/comparison/ScmComparisonHeader';
 import { ScmComparisonScopePicker } from '@/components/sessions/files/comparison/ScmComparisonScopePicker';
 import { ScmComparisonPhoneHeader } from '@/components/sessions/files/comparison/ScmComparisonPhoneHeader';
-import { listFilesComparisonScopeOptions } from '@/components/sessions/files/comparison/filesComparison';
+import { listFilesComparisonScopeOptions, resolveFilesComparisonLabel } from '@/components/sessions/files/comparison/filesComparison';
 import { TurnChangesCard } from '@/components/sessions/files/turnChanges/TurnChangesCard';
 import { ChangedFilesLayoutSwitch } from '@/components/sessions/panes/git/display/GitDisplayMenu';
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
@@ -18,6 +19,7 @@ import type { DiffLineCaptionLane } from '@/components/workspaces/scm/review/Cha
 import { Typography } from '@/constants/Typography';
 import type { SessionAttributedFile } from '@/scm/scmAttribution';
 import type { ScmFileStatus } from '@/scm/scmStatusFiles';
+import { createScmCapabilities } from '@happier-dev/protocol/scm/capabilities';
 import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
 import { ScmComparisonExplainToggle, ScmComparisonStartReview, ScmComparisonViewSwitch } from '@/components/sessions/files/comparison/ScmComparisonBar';
@@ -219,6 +221,30 @@ function FilesFrame(props: Readonly<{ stacked: boolean; explain?: boolean; readi
         />
     );
 }
+/** A checkout with unstaged and staged changes: Review opens on the unstaged ones and says what that leaves out. */
+const MIXED_FILES = SESSION_FILES.map((entry, index) => ({ ...entry, isIncluded: index < 3 }));
+const MIXED_DIFFS: ReadonlyMap<string, string | null> = new Map(MIXED_FILES.map((entry) => [entry.fullPath, EXPLAIN_DIFFS.get(entry.fullPath) ?? null] as const));
+const MIXED_SNAPSHOT: ScmWorkingSnapshot = (() => {
+    const base = snapshotOf(MIXED_FILES);
+    return {
+        ...base,
+        capabilities: createScmCapabilities({ readStatus: true, supportedDiffAreas: ['included', 'pending', 'both'] }),
+        entries: base.entries.map((entry, index) => index < 3 ? { ...entry, includeStatus: 'M', pendingStatus: ' ', hasIncludedDelta: true, hasPendingDelta: false,
+            stats: { ...entry.stats, includedAdded: entry.stats.pendingAdded, includedRemoved: entry.stats.pendingRemoved, pendingAdded: 0, pendingRemoved: 0 } } : entry),
+        totals: { ...base.totals, includedFiles: 3, pendingFiles: MIXED_FILES.length - 3 },
+    };
+})();
+const PENDING_COMPARISON = { kind: 'workingTree' } as const;
+
+function MixedAreasFrame() {
+    const { theme } = useUnistyles();
+    return <WorkspaceScmReviewBody comparison={PENDING_COMPARISON} view="files" scopeLabel={resolveFilesComparisonLabel(PENDING_COMPARISON, null)} scopeDetail="on settings-modal"
+        scopeOptions={SCOPE_OPTIONS} onSelectComparison={noop} onSelectView={noop} rootPath="/repo" fileCount={MIXED_FILES.length}
+        explain={false} onExplainChange={noop} onExplainDraft={noop} onStartReview={noop} renderWalkthrough={() => null}
+        renderFiles={(chrome) => <ChangedFilesReview comparisonChrome={chrome} detailsHeader={DETAILS_HEADER} theme={theme} sessionId="specimen-session"
+            snapshot={MIXED_SNAPSHOT} changedFilesViewMode="repository" allRepositoryChangedFiles={MIXED_FILES} sessionAttributedFiles={[]}
+            repositoryOnlyFiles={MIXED_FILES} maxFiles={50} maxChangedLines={5000} onFilePress={noop} rowDensity="compact" providerDiffByPath={MIXED_DIFFS} />} />;
+}
 const DETAILS_HEADER = { isSelectedForCommit: null } as const;
 /** Walkthrough frames own a pinned phone bar, so on a phone they fill the viewport exactly. */
 const WALKTHROUGH_FRAME_IDS = new Set([...WALKTHROUGH_SPECIMEN_FRAMES, ...COMMITS_SPECIMEN_FRAMES, ...REVIEW_WALKTHROUGH_SPECIMEN_FRAMES, ...PULL_REQUEST_SPECIMEN_FRAMES, ...PULL_REQUEST_VIEWED_SPECIMEN_FRAMES].map((frame) => frame.id));
@@ -233,6 +259,7 @@ const FRAMES: readonly Frame[] = [
     { id: 'F1', title: 'WT8-F1/F3 · Files (rail on wide, stream list on narrow)', render: (phone) => <FilesFrame stacked={phone} />, tall: true },
     { id: 'F2', title: 'WT8-F2 · Files with Explain', render: (phone) => <FilesFrame stacked={phone} explain />, tall: true },
     { id: 'LC', title: 'Line captions · lettered markers and notes (one, overlapping, long, out of the drawn lines)', render: (phone) => <FilesFrame stacked={phone} explain reading={CAPTIONED_READING} />, tall: true },
+    { id: 'F3', title: 'Files · unstaged shown, staged left out', render: () => <MixedAreasFrame />, tall: true },
     ...WALKTHROUGH_SPECIMEN_FRAMES.map((frame) => ({ ...frame, tall: true })),
     ...COMMITS_SPECIMEN_FRAMES.map((frame) => ({ ...frame, tall: true })),
     ...REVIEW_WALKTHROUGH_SPECIMEN_FRAMES.map((frame) => ({ ...frame, tall: true })),
