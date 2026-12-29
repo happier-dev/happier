@@ -24353,6 +24353,8 @@ const enProjects = {
       noAttachedCrews: "No crews attached",
       notShared: "Not shared with you",
       referenceUnavailable: "Unavailable",
+      chosenProjectCrew: "The Crew chosen for this Project",
+      projectCrewRecovery: "Ask the owner to share it with the Team, or choose another Crew in Project settings.",
       sourceConflict: "Someone else changed this project’s defaults",
       scopeMe: "For me",
       scopeTeam: ({ team }: { team: string }) => `For ${team}`,

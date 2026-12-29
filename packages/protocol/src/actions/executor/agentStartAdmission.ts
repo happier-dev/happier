@@ -20,6 +20,7 @@ import { AcpConfigOptionOverridesV1Schema, buildSessionConfigOptionOverridesFrom
 import { capturePresetSecretBindingsV1 } from '../../profiles/secretReferenceOverlayV1.js';
 import { SessionSpawnNewInputV2BaseSchema, SessionSpawnNewInputV2Schema, type SessionSpawnNewActionAuthoringInputV2 } from '../../sessions/creation/sessionSpawnNewInputV2.js';
 import type { AgentBackendInventoryItem } from '../agentBackendInventory.js';
+import { isRecord } from '../../common/records.js';
 import { createActionExecuteFailureError, type ActionExecuteFailure } from '../actionExecutionResult.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
 import { readActionCallerLedSubtreeSessionIds } from './sessionLedSubtree.js';
@@ -340,7 +341,14 @@ export async function prepareSessionStartActionInvocationV1(
             const opened = await openCrewStartDocumentsV1({ kind: 'session', defaultList }, {
                 roles, openRole: id => openStartRoleV1(id, deps, context), ...createCrewStartDocumentPortsV1(deps, context),
             });
-            if (!opened.ok) return { ok: false as const, error: refuseDefault(opened) };
+            if (!opened.ok) {
+                const { kind } = defaultList.source;
+                const failure = kind === 'project' || kind === 'project_personal' ? {
+                    ...opened,
+                    details: { ...(isRecord(opened.details) ? opened.details : {}), source: { kind } },
+                } : opened;
+                return { ok: false as const, error: refuseDefault(failure) };
+            }
             const snapshot = current ? { ...current, crew: opened.crew } : snapshotSessionRolesAtSpawnV1({
                 leadSessionId: context.defaultSessionId ?? undefined, roleId: role?.roleId,
                 roles, notes: context.sessionRoleConfiguration?.notes, crew: opened.crew,

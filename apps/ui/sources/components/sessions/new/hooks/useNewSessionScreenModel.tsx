@@ -205,6 +205,9 @@ import { useHomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCred
 import { useManagedSessionDefaults } from '@/hooks/teams/useManagedSessionDefaults';
 import type { ProjectSessionDefaultsContextSelectionV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
 import { projectSessionDefaultsSelectionForHome } from '@/hooks/projects/useProjectSessionDefaults';
+import { resolveProjectRoutePathForSurface } from '@/components/workspaceCockpit/project/projectCockpitState';
+import { useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
+import { selectMostRecentSourceCheckout } from '@/sync/domains/workspaces/workspaceRefs';
 import { useNewSessionProjectContext } from './useNewSessionProjectContext';
 import { buildManagedSessionDefaultsContext, resolveManagedSessionDefaults } from '@happier-dev/protocol/teams/managedDefaults';
 import { useNewSessionCapabilitiesChip } from '@/components/sessions/capabilities/useSessionCapabilitiesChip';
@@ -2003,6 +2006,14 @@ export function useNewSessionScreenModel(input?: Readonly<{
         setAuthoredProfileId(typeof next === 'function' ? next(selectedProfileId) : next);
     }, [approvalProfileDraftKey, selectedProfileId]);
     const managedProjectRead = managedSessionDefaults.projectRead.data;
+    const editableProjectSource = managedProjectRead?.canManageSource ? launchProjectContext?.sourceRef : undefined;
+    const editableProjectCheckout = useProjectAccountRows(rows => editableProjectSource && rows
+        && areServerAccountScopesEqual(rows.scope, managedSessionDefaults.projectRead.scope)
+        ? selectMostRecentSourceCheckout(rows.workspaceRefs, editableProjectSource.sourceId, editableProjectSource.serverId)
+        : null, Boolean(editableProjectSource));
+    const projectSettingsHref = editableProjectCheckout
+        ? resolveProjectRoutePathForSurface({ workspaceRefId: editableProjectCheckout.id, serverId: editableProjectCheckout.serverId, surface: 'defaults' })
+        : undefined;
     const startAsProjectPresetId = launchProjectContext && managedProjectRead
         ? resolveManagedSessionDefaults({ ...managedProjectRead.context, agentTargetKey: '' }).startAsPresetId.value ?? null : null;
     const lockedStartAsPreset = useLockedPresetReference(accountSettingsScope,
@@ -2020,8 +2031,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
                     : profileCatalogStatus === 'loading' ? { label: t('common.loading'), unavailable: false }
                         : { label: t('projects.sessionDefaults.referenceUnavailable'), unavailable: true },
             crewIds: managedProjectRead.crewAttachments?.map(attachment => attachment.ref.artifactId) ?? [],
+            settingsHref: projectSettingsHref,
         };
-    }, [hasCompleteData, lockedStartAsPreset, managedProjectRead, profileCatalogStatus, profileMap, launchProjectContext, startAsProjectPresetId]);
+    }, [hasCompleteData, lockedStartAsPreset, managedProjectRead, profileCatalogStatus, profileMap, launchProjectContext, projectSettingsHref, startAsProjectPresetId]);
     const startAsLabel = selectedCrewId ? previewCrew?.name ?? t('crews.crew')
         : selectedRoleName ?? (!selectedProfileId ? BUILT_IN_SESSION_PRESETS[DEFAULT_SESSION_PRESET_ID].name
             : authoredSelectedProfileId === null ? startAsProject?.unlistedPreset?.label : undefined);

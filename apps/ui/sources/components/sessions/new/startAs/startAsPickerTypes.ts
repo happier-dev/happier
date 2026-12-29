@@ -1,6 +1,7 @@
 import type * as React from 'react';
 import type { CrewArtifactV1 } from '@happier-dev/protocol/sessions';
 
+import type { resolveProjectRoutePathForSurface } from '@/components/workspaceCockpit/project/projectCockpitState';
 import type { AgentInputChoiceMark } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 import type { IconName } from '@/components/ui/icons/Icon';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -47,7 +48,11 @@ export type StartAsRow = Readonly<{
     summary: string;
     mark: React.ReactNode;
     /** Listed, dimmed and not choosable; `reason` is the typed cause in words. `pending`: not known yet, so no warning. */
-    unavailable?: Readonly<{ reason: string; pending?: boolean }>;
+    unavailable?: Readonly<{
+        reason: string;
+        pending?: boolean;
+        settingsLink?: Readonly<{ label: string; href: ReturnType<typeof resolveProjectRoutePathForSurface> }>;
+    }>;
     /** Choosing leaves the picker open, because the choice brings its own option (a Crew's "Keep running as a Bot"). */
     keepsOpen?: boolean;
     details: StartAsDetails;
@@ -97,7 +102,8 @@ export type NewSessionCrewSelection = Readonly<{
     selectedCrewFailed: boolean;
     retrySelectedCrew: () => void;
     /** The Project's winning Start as default and attached Crews, from its one captured read. */
-    project: Readonly<{ name: string | null; presetId: string | null; unlistedPreset?: Readonly<{ label: string; hint?: string; unavailable: boolean }>; crewIds: readonly string[] }> | null;
+    project: Readonly<{ name: string | null; presetId: string | null; unlistedPreset?: Readonly<{ label: string; hint?: string; unavailable: boolean }>; crewIds: readonly string[];
+        settingsHref?: ReturnType<typeof resolveProjectRoutePathForSurface> }> | null;
 }>;
 
 export function startAsChoiceKey(choice: StartAsChoice): string {

@@ -9,7 +9,7 @@ import { resolveInheritedManagedSessionDefaults } from '@happier-dev/protocol/te
 
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { CrewMark } from '@/agents/presentation/CrewMark';
-import { lockedArtifactLine } from '@/components/artifacts/presentLockedArtifact';
+import { presentProjectCrewReference } from './presentProjectCrewReference';
 import { describeArtifactTeam, readArtifactTeamIds } from '@/components/artifacts/owner/groupArtifactsByOwner';
 import { useDescribePresetTeam } from '@/components/profiles/usePresetOwnerGroups';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -263,13 +263,16 @@ export const ProjectSessionStartDefaultsSection = React.memo(function ProjectSes
             {attachments?.map(attachment => {
                 const id = attachment.ref.artifactId;
                 const row = references.get(id);
-                const title = row?.kind === 'ready' ? row.title : t('crews.crew');
-                return <Item key={id} testID={`${testID}.crews:${id}`} icon={crewMark(id, 20)} title={title}
-                    subtitle={row?.kind === 'ready' ? [row.description, row.sharedBy && t('secrets.catalog.provenance.sharedBy', { owner: row.sharedBy })]
-                        .filter(Boolean).join(' · ') || undefined : row?.kind === 'locked' ? lockedArtifactLine(row) : crewLabel(id)}
+                const presentation = row?.kind === 'ready' ? {
+                    title: row.title,
+                    reason: [row.description, row.sharedBy && t('secrets.catalog.provenance.sharedBy', { owner: row.sharedBy })]
+                        .filter(Boolean).join(' · ') || undefined,
+                } : presentProjectCrewReference(row);
+                return <Item key={id} testID={`${testID}.crews:${id}`} icon={crewMark(id, 20)} title={presentation.title}
+                    subtitle={presentation.reason}
                     subtitleStyle={row?.kind === 'notShared' ? { color: theme.colors.state.warning.textForeground } : undefined}
                     mode="info" showChevron={false}
-                    rightElement={attach ? <ItemRowActions title={title} overflowOnly
+                    rightElement={attach ? <ItemRowActions title={presentation.title} overflowOnly
                         overflowTriggerTestID={`${testID}.crews:${id}.actions`}
                         actions={[{ id: `${testID}.crews:${id}.detach`, title: t('projects.sessionDefaults.detachCrew'), icon: 'link-break',
                             disabled: busy, onPress: () => save(() => attach({ kind: 'detach', purpose: 'crew', ref: attachment.ref })) }]} /> : undefined}

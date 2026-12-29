@@ -21877,6 +21877,8 @@ settingsSession: {
         noAttachedCrews: "Нет привязанных групп",
         notShared: "У вас нет доступа",
         referenceUnavailable: "Недоступно",
+        chosenProjectCrew: "Команда агентов, выбранная для этого проекта",
+        projectCrewRecovery: "Попросите владельца открыть к ней доступ для команды или выберите другую команду агентов в настройках проекта.",
         sourceConflict: "Кто-то изменил настройки проекта по умолчанию",
         scopeMe: "Для меня",
         scopeTeam: ({ team }: { team: string }) => `Для ${team}`,

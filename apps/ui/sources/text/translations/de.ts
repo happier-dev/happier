@@ -22044,6 +22044,8 @@ settingsSession: {
             noAttachedCrews: "Keine Crew verknüpft",
             notShared: "Nicht mit dir geteilt",
             referenceUnavailable: "Nicht verfügbar",
+            chosenProjectCrew: "Die für dieses Projekt ausgewählte Agenten-Crew",
+            projectCrewRecovery: "Bitte den Eigentümer, sie mit dem Team zu teilen, oder wähle in den Projekteinstellungen eine andere Agenten-Crew.",
             sourceConflict: "Jemand hat die Standardeinstellungen dieses Projekts geändert",
             scopeMe: "Für mich",
             scopeTeam: ({ team }: { team: string }) => `Für ${team}`,

@@ -21559,6 +21559,8 @@ settingsSession: {
         noAttachedCrews: "没有关联的小队",
         notShared: "未与你共享",
         referenceUnavailable: "不可用",
+        chosenProjectCrew: "为此项目选择的小队",
+        projectCrewRecovery: "请所有者与团队共享它，或在项目设置中选择其他小队。",
         sourceConflict: "其他人更改了此项目的默认设置",
         scopeMe: "我自己",
         scopeTeam: ({ team }: { team: string }) => `${team}`,

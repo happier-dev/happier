@@ -21848,6 +21848,8 @@ settingsSession: {
         noAttachedCrews: "関連付けられたクルーはありません",
         notShared: "あなたには共有されていません",
         referenceUnavailable: "利用できません",
+        chosenProjectCrew: "このプロジェクトで選択されたクルー",
+        projectCrewRecovery: "オーナーにチームとの共有を依頼するか、プロジェクトの設定で別のクルーを選択してください。",
         sourceConflict: "他のユーザーがこのプロジェクトの既定値を変更しました",
         scopeMe: "自分用",
         scopeTeam: ({ team }: { team: string }) => `${team} 用`,

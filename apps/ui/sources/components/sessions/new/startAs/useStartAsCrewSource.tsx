@@ -4,7 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { buildCrewRosterMarkV1, type CrewArtifactV1, type CrewRowV1 } from '@happier-dev/protocol/sessions';
 
 import { CrewMark } from '@/agents/presentation/CrewMark';
-import { lockedArtifactLine } from '@/components/artifacts/presentLockedArtifact';
+import { presentProjectCrewReference } from '@/components/projects/sessionDefaults/presentProjectCrewReference';
 import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
 import type { CrewEditorActions, CrewSummary } from '@/components/settings/crews/crewEditorActions';
 import { crewMarkAgentIds, useCrewMarkIds } from '@/components/settings/crews/crewMarks';
@@ -54,6 +54,7 @@ export function useStartAsCrewSource(
     [roles.entries],
   );
   const projectCrewIds = selection?.project?.crewIds ?? NO_CREWS;
+  const settingsHref = selection?.project?.settingsHref;
   // Only attached Crews outside the loaded list need their own header.
   const unlistedCrewIds = crews.pending
     ? NO_CREWS
@@ -105,21 +106,21 @@ export function useStartAsCrewSource(
     if (reference?.kind === 'ready') {
       return { ...toRow({ ...reference, crewId: id, name: reference.title }), tag };
     }
+    const { title, reason } = presentProjectCrewReference(reference);
     return {
       kind: 'crew',
       id,
-      title: t('crews.crew'),
+      title,
       tag,
       summary: '',
       mark: <CrewMark agentIds={[]} size={ICON_SIZE.sm} />,
       details: { sections: [] },
-      unavailable: reference
-        ? { reason: reference.kind === 'locked' ? lockedArtifactLine(reference) : reference.kind === 'notShared'
-          ? t('projects.sessionDefaults.notShared')
-          : t('projects.sessionDefaults.referenceUnavailable') }
-        : { reason: t('common.loading'), pending: true },
+      unavailable: reference ? {
+        reason,
+        ...(settingsHref ? { settingsLink: { href: settingsHref, label: t('projects.pages.defaults') } } : {}),
+      } : { reason, pending: true },
     };
-  }), [items, projectCrewIds, references, toRow]);
+  }), [items, projectCrewIds, references, settingsHref, toRow]);
 
   return {
     source,

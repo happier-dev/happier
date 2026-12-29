@@ -3,6 +3,7 @@ import { ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierMetadata } from '@happier-dev/plugin-ui/presentation';
 
+import { Link } from '@/components/appShell/workspace/destinationRoute';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { Text } from '@/components/ui/text/Text';
@@ -50,6 +51,9 @@ export function StartAsDetailsBody(props: Readonly<{
                     <Text accessibilityRole="header" style={styles.title} numberOfLines={2}>{row.title}</Text>
                 </View>
                 {row.unavailable ? <Text style={styles.unavailable}>{row.unavailable.reason}</Text> : null}
+                {row.unavailable?.settingsLink ? <Link href={row.unavailable.settingsLink.href} style={styles.settingsLink} testID="start-as-project-crew-settings">
+                    {row.unavailable.settingsLink.label}
+                </Link> : null}
                 {row.details.description ? <Text style={styles.description}>{row.details.description}</Text> : null}
             </View>
             {row.details.sections.map((section) => (
@@ -99,6 +103,11 @@ const stylesheet = StyleSheet.create((theme) => ({
     unavailable: {
         ...Typography.variant('body'),
         color: theme.colors.text.secondary,
+    },
+    settingsLink: {
+        ...Typography.variant('body'),
+        color: theme.colors.text.link,
+        textDecorationLine: 'underline',
     },
     section: {
         gap: theme.space.s4,

@@ -16,6 +16,7 @@ import { readTeamCredentialRefusalCodeV1, TEAM_CREDENTIAL_REFUSAL_CODE_PREFIX_V1
 import { SESSION_MANAGED_TARGET_BUSY_CODE, SPAWN_SESSION_ERROR_CODES, SPAWN_SESSION_ERROR_DETAIL_KINDS, type SpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 
 import { presentSessionStartupFailureCause, presentSessionStartupFailureCauseFromRedactedText, presentSessionStartupFailureRecovery, presentSessionTeamCredentialBindingRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { presentProjectCrewStartRefusal } from '@/components/projects/sessionDefaults/presentProjectCrewReference';
 import { presentSessionAccessReason } from '@/components/sessions/access/presentSessionAccessFailure';
 import { describeSessionListDropReason } from '@/components/sessions/shell/dropPreview/sessionListDropPresentation';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
@@ -292,6 +293,8 @@ function withStartChoiceName(message: string, name: unknown): string {
 
 /** The start decision names which choice is gone, so the person knows which one to change. */
 function presentStartSelectionUnavailable(result: Readonly<{ errorCode: string; details?: unknown }>): string | null {
+    const projectCrew = presentProjectCrewStartRefusal(result);
+    if (projectCrew) return [projectCrew.title, projectCrew.reason].join(' · ');
     const details = isRecord(result.details) ? result.details : undefined;
     if (result.errorCode === 'role_target_unavailable') {
         const leftOut = readRoleLeftOutV1(result.details);
