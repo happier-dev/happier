@@ -934,6 +934,11 @@ describe('LocalDaemonControlSection', () => {
     // R15 d / R13C-F4: the section lists every Home this computer serves from the status it already
     // read (the executor's rows), with no second read of this computer's services.
     it('lists every Home this computer serves with its state from the one status read', async () => {
+        const appRelayUrl = 'https://company.example.test';
+        const peerRelayUrl = 'https://personal.example.test';
+        await selectHome(appRelayUrl, appRelayUrl);
+        const { upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+        await upsertServerProfile({ serverUrl: peerRelayUrl, name: peerRelayUrl });
         const { createSystemTaskRunner } = await import('@/components/systemTasks/createSystemTaskRunner');
         const { SystemTaskSpecSchema} = await import('@happier-dev/protocol/system/tasks/spec');
         let nextTaskId = 1;
@@ -971,12 +976,12 @@ describe('LocalDaemonControlSection', () => {
                     daemonRunning: true,
                     needsAuth: false,
                     machineId: 'machine-local-1',
-                    daemonAccountId: 'acct_company',
-                    daemonServerUrl: 'https://relay.example.test',
+                    daemonAccountId: 'acct_app',
+                    daemonServerUrl: appRelayUrl,
                     serviceRowsComplete: true,
                     serviceRows: [
-                        row('https://company.example.test', 'connected'),
-                        row('https://personal.example.test', 'offline'),
+                        row(appRelayUrl, 'connected'),
+                        row(peerRelayUrl, 'offline'),
                         row('https://broken.example.test', 'needs_attention'),
                     ],
                 },
@@ -984,6 +989,8 @@ describe('LocalDaemonControlSection', () => {
         });
 
         expect(starts.map((start) => start.kind)).toEqual(['daemon.service.status.v1']);
+        expect(findTestInstanceByTypeWithProps(screen, Item, { testID: 'settings.localDaemonControl.servers.1' })?.props.title)
+            .toBe(peerRelayUrl);
         expect([0, 1, 2].map((index) => findTestInstanceByTypeWithProps(screen, Item, { testID: `settings.localDaemonControl.servers.${index}` })?.props.subtitle)).toEqual([
             localizedText('machine.thisComputer.servers.connected'),
             localizedText('machine.thisComputer.servers.offline'),

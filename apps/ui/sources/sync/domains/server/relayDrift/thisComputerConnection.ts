@@ -1,4 +1,4 @@
-import { resolveHomeDisplayLabel, resolveHomeDisplayNameForRelayUrl } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeDisplayLabel, resolveHomeDisplayLabelForRelayUrl } from '@/components/settings/server/homeDisplayName';
 import { formatAccountDisplayName, resolveViewerAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { t } from '@/text';
 
@@ -87,8 +87,8 @@ export function resolveThisComputerConnection(params: Readonly<{
     }) === true && Boolean(daemon.daemonAccountId?.trim()) && daemon.daemonAccountId?.trim() === params.appAccountId?.trim();
     return {
         status: classification.status,
-        homeLabel: resolveHomeDisplayNameForRelayUrl(activeRelayUrl) ?? resolveHomeDisplayLabel(null, ''),
-        daemonHomeLabel: daemonServerUrl ? resolveHomeDisplayNameForRelayUrl(daemonServerUrl) ?? resolveHomeDisplayLabel(null, '') : null,
+        homeLabel: resolveHomeDisplayLabelForRelayUrl(activeRelayUrl) ?? resolveHomeDisplayLabel(null, ''),
+        daemonHomeLabel: daemonServerUrl ? resolveHomeDisplayLabelForRelayUrl(daemonServerUrl) ?? resolveHomeDisplayLabel(null, '') : null,
         appAccountLabel,
         daemonAccountLabel: daemonName ?? (daemonIsViewer ? appAccountLabel : daemon.daemonAccountId?.trim() ? t('accountDisplay.unnamed') : null),
     };

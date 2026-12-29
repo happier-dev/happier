@@ -260,3 +260,9 @@ function subscribeHomeDisplayLabel(listener: () => void): () => void {
 export function resolveHomeDisplayNameForRelayUrl(relayUrl: string): string | null {
     return resolveHomeDisplayName(resolveUniqueServerProfileByUrl(relayUrl));
 }
+
+/** The saved Home's label in a relay comparison, or null when the address has no unique profile. */
+export function resolveHomeDisplayLabelForRelayUrl(relayUrl: string): string | null {
+    const profile = resolveUniqueServerProfileByUrl(relayUrl);
+    return profile ? resolveHomeDisplayLabel(profile, profile.id) : null;
+}
