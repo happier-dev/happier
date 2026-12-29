@@ -7291,11 +7291,12 @@ export class ApiMachineClient {
      * Joining or leaving replaces the routes of the computer, whatever address its Home has. The socket may
      * notice only while the result is being saved, so `port` finishes that save over the one reconnect.
      */
-    admitTailnetMembershipReconnect(ingress: Pick<RpcHandlerContext, 'signal' | 'verifyMachineAdmissionCurrent'>, signal: AbortSignal) {
+    admitTailnetMembershipReconnect(ingress: { signal?: AbortSignal } & Pick<RpcHandlerContext, 'verifyMachineAdmissionCurrent'>, signal: AbortSignal) {
         if (signal.aborted || !this.socket?.connected || this.currentConnectionState.phase !== 'online') return undefined;
         const capturedPort = this.captureMachineMetadataFieldPort();
         const admittedMachine = this.machine;
-        const transportSignal = this.rpcHandlerManager.captureOriginalTransportSignal(ingress);
+        const transportSignal = ingress.signal && this.rpcHandlerManager.captureOriginalTransportSignal({ ...ingress, signal: ingress.signal });
+        const admissionSignal = transportSignal ?? signal;
         let recovery: Promise<MachineMetadataFieldPortV1> | undefined;
         let recovering = false;
         let abortRequest = () => {};
@@ -7338,7 +7339,7 @@ export class ApiMachineClient {
         };
         this.connectionStateListeners.add(onLoss);
         let release = () => { this.connectionStateListeners.delete(onLoss); };
-        const forget = this.rpcHandlerManager.retainTransportDisconnect(transportSignal, (reason, abort) => {
+        const forget = transportSignal && this.rpcHandlerManager.retainTransportDisconnect(transportSignal, (reason, abort) => {
             if (reason.transportReason !== 'transport close'
                 && reason.transportReason !== 'transport error' && reason.transportReason !== 'ping timeout') return false;
             if (recovery) {
@@ -7351,8 +7352,8 @@ export class ApiMachineClient {
         });
         const currentPort = async (signal: AbortSignal) => {
             signal.throwIfAborted();
-            transportSignal.throwIfAborted();
-            return recovery ? waitForObservation(recovery, AbortSignal.any([signal, transportSignal])) : undefined;
+            admissionSignal.throwIfAborted();
+            return recovery ? waitForObservation(recovery, AbortSignal.any([signal, admissionSignal])) : undefined;
         };
         const port: MachineMetadataFieldPortV1 = {
             read: async () => (await currentPort(signal) ?? capturedPort).read(),
@@ -7374,7 +7375,7 @@ export class ApiMachineClient {
             /** Administrator access over the connection that replaced a lost one; nothing while the first still holds. */
             currentAdminAccess: async (signal: AbortSignal) => await currentPort(signal).catch(() => undefined)
                 ? this.captureMachineAdminAccess() : undefined,
-            dispose: () => { forget(); release(); },
+            dispose: () => { forget?.(); release(); },
         };
     }
 

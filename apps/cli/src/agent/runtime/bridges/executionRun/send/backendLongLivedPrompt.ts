@@ -44,6 +44,11 @@ import { projectExecutionRunInputTurn } from '../runOccurrenceWitness';
 import { readExecutionRunTurnResult, readUnfinishedExecutionRunTurnResult } from '../turnResult';
 import { logger } from '@/ui/logger';
 
+type ExecutionRunSendAdmission = { ok: true } | { ok: false; errorCode: string; error: string };
+type ExecutionRunSendResult = ExecutionRunSendAdmission
+  & { details?: ExecutionRunEnsureFailureDetails }
+  & Pick<NonNullable<ExecutionRunState['error']>, 'failureCause' | 'runtimeIssueV1'>;
+
 export async function sendBackendLongLivedRun(args: Readonly<{
   runId: string;
   reviewComments?: ReviewRunCommentService;
@@ -79,9 +84,8 @@ export async function sendBackendLongLivedRun(args: Readonly<{
   writeActivityMarker: (runId: string, nowMs: number, opts?: Readonly<{ force?: boolean; resumed?: boolean }>) => Promise<void>;
   onPublicStateUpdated?: NotifyExecutionRunPublicStateUpdate;
   profileCatalog?: ExecutionRunProfileContributionCatalog;
-  authorizeProviderEffect?: () => Promise<{ ok: boolean; errorCode?: string; error?: string }>;
-  }>): Promise<{ ok: boolean; errorCode?: string; error?: string; details?: ExecutionRunEnsureFailureDetails }
-    & Pick<NonNullable<ExecutionRunState['error']>, 'failureCause' | 'runtimeIssueV1'>> {
+  authorizeProviderEffect?: () => Promise<ExecutionRunSendAdmission>;
+}>): Promise<ExecutionRunSendResult> {
   const failureContext = { runId: args.runId,
     requestId: args.params.actionRequestId ?? args.params.actionRequestAttributionV1?.requestRef };
   const admittedController = args.controllers.get(args.runId) ?? null;
@@ -166,7 +170,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
 
   if (ctrl2.delegatedTurn) return { ok: false, errorCode: 'execution_run_busy', error: 'Run is busy' };
 
-  const readRetiredRefusal = () => {
+  const readRetiredRefusal = (): Extract<ExecutionRunSendResult, { ok: false }> | null => {
     const currentRun = args.runs.get(args.runId);
     if (!ctrl2.cancelled && args.controllers.get(args.runId) === ctrl2 && currentRun?.status === 'running') return null;
     const error = currentRun?.error;

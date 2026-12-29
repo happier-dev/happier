@@ -2228,11 +2228,13 @@ export async function runPermissionModePromptLoop(opts: {
             startupPhase: 'turn_start',
           })
           : null;
-        const dependencyFailureReason = issue?.code === 'attachment_unavailable' ? issue.code : 'runtime_config_blocked';
+        const dependencyFailure: Pick<PreTurnFailure, 'reason'> = {
+          reason: issue?.code === 'attachment_unavailable' ? issue.code : 'runtime_config_blocked',
+        };
         const causeCode = issue?.failureCause?.code ?? issue?.code;
         const preDispatchCode = isPreDispatchInputRejectionCodeV1(causeCode) ? causeCode : undefined;
         const settlement: PreTurnFailure = { ...(issue?.source === 'dependency_failure'
-            ? { ...preTurnFailure, reason: dependencyFailureReason }
+            ? { ...preTurnFailure, ...dependencyFailure }
             : issue ? { ...preTurnFailure, code: preDispatchCode ?? issue.code, message: issue.sanitizedPreview,
                 ...(preDispatchCode ? { reason: preDispatchCode } : {}) }
               : preTurnFailure), ...(issue ? { diagnostic: {

@@ -150,6 +150,7 @@ export type ProjectAccountRowsInput = Readonly<({ credentials: StoredCredentials
     publication?: 'installed';
     /** A host-owned effect also retains its captured Machine/lifecycle authority at each HTTP admission. */
     assertCurrentAuthority?: () => Promise<void> }>;
+export type ProjectLiveAccountRowsInput = Exclude<ProjectAccountRowsInput, { carriedProject: CarriedProjectAccountRows }>;
 type ProjectAccountRowKinds = Readonly<NonNullable<ProjectAccountRowListRequestV1['kinds']>>;
 type ProjectAccountRowListSelection = Omit<ProjectAccountRowListRequestV1, 'kinds'> & Readonly<{ kinds?: ProjectAccountRowKinds }>;
 export type ProjectAccountRowsSelection = Readonly<{ key: ProjectAccountRowKeyV1 }>
@@ -164,6 +165,8 @@ export type ProjectAccountRowsReadInput = ProjectAccountRowsInput & (
 export type ProjectRuntimeAccountAccess = Readonly<{ credentials: StoredCredentials; sessionCustody?: ProjectAccountSessionCustody; accountAuthorization?: never; carriedProject?: never }>
   | Readonly<{ credentials?: never; sessionCustody?: never; accountAuthorization: ExternalActionExecutionAuthorizationV1; carriedProject?: never }>
   | Readonly<{ credentials?: never; sessionCustody?: never; accountAuthorization?: never; carriedProject: CarriedProjectAccountRows }>;
+
+export type ProjectLiveRuntimeAccountAccess = Exclude<ProjectRuntimeAccountAccess, { carriedProject: CarriedProjectAccountRows }>;
 
 /** Preparation reads spend the captured root, which may enclose an approved unsigned effect. */
 export function projectRuntimeAccountRowsInput(runtime: ProjectRuntimeAccountAccess): ProjectAccountRowsInput {

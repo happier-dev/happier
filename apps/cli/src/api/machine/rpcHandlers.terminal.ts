@@ -33,7 +33,7 @@ import { findDeclaredPackageScript } from '@/daemon/local/services/launch/runTar
 import { isWorkspacePathWithin } from '@/daemon/local/services/inventory/provenance';
 import { readNativePackage } from '@/workspaces/projectSetup/nativePackageScripts';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { projectRuntimeAccountRowsInput, readProjectAccountRows, type ProjectRuntimeAccountAccess } from '@/workspaces/projectAccountRows';
+import { projectRuntimeAccountRowsInput, readProjectAccountRows, type ProjectLiveRuntimeAccountAccess } from '@/workspaces/projectAccountRows';
 import { readAcceptedManagedWorkspaceRef } from '@/workspaces/acceptedManagedWorkspace';
 import { ensureAcceptedManagedWorkspaceTarget } from '@/daemon/sessions/sessionTargetWorkspaces';
 import type { ProjectFiniteActionRuntime } from '@/workspaces/projectSetup/projectFiniteAction';
@@ -163,7 +163,7 @@ export type MachineTerminalAccountReadRuntime = Readonly<{
   serverHttpBaseUrl: string;
   isCurrent?: () => Promise<boolean>;
 }>;
-export type MachineTerminalOwnSessionReadRuntime = Omit<MachineTerminalAccountReadRuntime, 'credentials'> & ProjectRuntimeAccountAccess;
+export type MachineTerminalOwnSessionReadRuntime = Omit<MachineTerminalAccountReadRuntime, 'credentials'> & ProjectLiveRuntimeAccountAccess;
 
 function terminalStreamUnavailable(): { ok: false; code: 'terminal_byte_stream_unavailable'; message: string } {
   return {

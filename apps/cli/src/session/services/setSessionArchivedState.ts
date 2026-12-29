@@ -83,7 +83,7 @@ export async function setSessionArchivedState(params: Readonly<{
     }
     const context = params.externalAction?.context;
     const agentStopUnconfirmed = context && isAgentCaller(context)
-      && stopResult.stopOutcome?.status === 'physical_stop_unconfirmed';
+      && stopResult.stopped === false && stopResult.stopOutcome?.status === 'physical_stop_unconfirmed';
     if (agentStopUnconfirmed || stopResult.effectAttempted === false) {
       const refusal = readSessionStopConfirmationFailure(resolved.sessionId, stopResult);
       if (refusal) {

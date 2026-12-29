@@ -424,7 +424,7 @@ type MachineSetupActionParameters = Readonly<{
   machineId: string;
   homeId: string;
   installation: MachineSetupInstallation;
-  ingress?: Pick<RpcHandlerContext, 'signal' | 'verifyMachineAdmissionCurrent'>;
+  ingress?: Parameters<ApiMachineClient['admitTailnetMembershipReconnect']>[0];
 }>;
 
 export function createMachineSetupAction(params: MachineSetupActionParameters): MachineSetupTargetAction {

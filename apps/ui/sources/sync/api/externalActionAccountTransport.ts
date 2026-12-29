@@ -1976,7 +1976,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             if ('ok' in invocation) return invocation;
             params = { ...params, invocation: decided && invocation.requesterPolicy
                 ? { ...invocation, requesterPolicy: { ...decided, actionChoices: decided.actionChoices ?? invocation.requesterPolicy.actionChoices,
-                    ...(pluginData?.sent.length ? { pluginData: pluginData.sent } : {}) } } : invocation };
+                    ...(pluginData?.sent.length ? { pluginData: [...pluginData.sent] } : {}) } } : invocation };
         } catch (error) {
             if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
             return parseActionExecuteFailure(error) ?? failure('requester_account_material_unavailable');

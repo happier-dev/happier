@@ -546,7 +546,6 @@ function createContinuedCollectionReads<TDefinition extends PluginAccountCollect
     collection: BoundCollection, lifecycle: BoundAccountDataLifecycle, send: NonNullable<ReturnType<typeof readRequestPluginCollectionQuery>>,
 ) {
     type Value = PluginAccountCollectionValue<TDefinition>;
-    type Collection = PluginAccountCollectionForDefinition<TDefinition>;
     const identity = { pluginId: lifecycle.pluginId, collectionId: collection.contract.collectionId };
     const call = async (operation: unknown, signal?: AbortSignal) => {
         await assertBoundCurrent(lifecycle, signal);
@@ -554,16 +553,16 @@ function createContinuedCollectionReads<TDefinition extends PluginAccountCollect
         await assertBoundCurrent(lifecycle, signal);
         return page;
     };
-    const open = <T extends { value: unknown }>(row: T) => {
+    const open = <T extends { value: Readonly<Record<string, JsonValue>> }>(row: T) => {
         const value = parseStoredCollectionValue<Value>(collection, row.value);
         if (!value) throw dataError(COLLECTION_INVALID_VALUE_CODE, 'Collection value does not satisfy its admitted schema');
         return Object.freeze({ ...row, value });
     };
-    const query: Collection['query'] = async (query, options) => {
+    const query = async (query: PluginCollectionQuery, options?: Readonly<{ signal?: AbortSignal }>) => {
         const page = RequestPluginCollectionQueryPageV1Schema.parse(await call({ ...identity, kind: 'query', query }, options?.signal));
         return Object.freeze({ ...page, rows: page.rows.map(open) });
     };
-    const sharedWithMe: Collection['sharing']['sharedWithMe'] = async (query = {}, options) => {
+    const sharedWithMe = async (...[query = {}, options]: Parameters<PluginCollectionSharing<Value>['sharedWithMe']>) => {
         const page = RequestPluginSharedCollectionPageV1Schema.parse(await call({ ...identity, kind: 'sharedWithMe', query }, options?.signal));
         return Object.freeze({ ...page, rows: page.rows.map(open) });
     };

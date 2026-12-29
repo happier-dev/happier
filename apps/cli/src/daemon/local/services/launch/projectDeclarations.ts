@@ -304,7 +304,9 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
         const refusal = await readProjectRuntimeAdmissionRefusal(runtime, { ...ingress, signal });
         if (refusal) throw new ServiceStartRefusal(refusal.errorCode);
         const sessionProject = await runtime.readSessionServiceProject?.(request, signal);
-        const serviceRuntime = sessionProject ? { ...runtime, credentials: undefined, ...sessionProject } : runtime;
+        const serviceRuntime: ProjectFiniteActionRuntime = sessionProject
+            ? { ...runtime, credentials: undefined, sessionCustody: undefined, carriedProject: undefined, ...sessionProject }
+            : runtime;
         return { runtime: serviceRuntime, originalEnvironment: Object.freeze({ ...(runtime.hostEnvironment ?? process.env) }),
             request: { ...request, workspace: request.workspace, declaration: request.declaration },
             ingress: { ...ingress, machineAdmission: admission, verifyMachineAdmissionCurrent: ingress.verifyMachineAdmissionCurrent }, context };
