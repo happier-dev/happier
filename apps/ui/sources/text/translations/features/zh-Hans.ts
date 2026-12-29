@@ -4549,6 +4549,8 @@ const artifactsBrowserTranslations = { 'zh-Hans': {
             deleteTitle: '删除此项目？',
             deleteBody: '此项目无法在这里打开，因此你无法查看其中的内容。删除后所有人都将无法再看到它，且无法撤销。',
             unreadableTitle: '无法读取此项目',
+            goneTitle: '你无权访问此项目',
+            goneBody: '它已被删除，或未与你共享。请让发送链接的人与你共享。',
             questionTitle: '无法确认此问题',
             questionBody: '无法确认此问题来自你的工作流。如果你在提问之后更换过恢复密钥，请重新启动工作流。',
         },
@@ -16773,8 +16775,6 @@ const rolesTranslations = { 'zh-Hans': {
             sendCopyFailed: '无法发送副本。',
             saveFailed: '无法保存角色。',
             loadFailed: '无法加载你的角色。',
-            emptyDetailTitle: '选择一个角色',
-            emptyDetailBody: '选择角色以查看其指令和运行方式。',
         },
         delegation: {
             depthTitle: '工作深度',

@@ -8,6 +8,7 @@ import { roleRoute } from '@/components/settings/roles/roleCollectionRoutes';
 import { collectCrewTeamReferencesV1 } from '@happier-dev/protocol/artifacts/teamArtifactReferenceV1';
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { CrewArtifactV1Schema } from '@happier-dev/protocol/sessions';
+import { presentArtifactGone } from '@/components/artifacts/presentLockedArtifact';
 import { prepareTeamArtifactDraft } from '@/components/artifacts/owner/prepareTeamArtifactDraft';
 import { teamSharedKindPath } from '@/components/settings/teams/teamsRoutes';
 import { showDocumentShareSheet } from '@/components/sharing/documents/showDocumentShareSheet';
@@ -28,7 +29,7 @@ import { CrewEditor } from './CrewEditor';
 import { CREWS_COLLECTION_ROOT, crewRoute, crewSettingsHref } from './crewCollectionRoutes';
 import { readCrewOwnership } from './crewOwnerGroups';
 import { showCrewCopyTo } from './copyCrew';
-import type { CrewEditorActions } from './crewEditorActions';
+import { isCrewGone, type CrewEditorActions } from './crewEditorActions';
 import type { CrewRowSetupControl } from './CrewRosterRow';
 import { CrewRowSetupField } from './CrewRowSetupField';
 import { CrewUsedBy } from './CrewUsedBy';
@@ -122,11 +123,13 @@ function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, c
         onCreated={createdId => {
             router.replace(crewSettingsHref(crewRoute(createdId), serverId));
         }} onClose={close} />;
-    const failure = opened && !opened.ok && locked !== undefined ? presentActionExecutionFailure(opened, t('crews.loadFailed')) : null;
+    const refused = opened && !opened.ok && locked !== undefined ? opened : null;
+    const closed = locked ?? (refused && isCrewGone(refused) ? presentArtifactGone() : null);
+    const failure = refused && !closed ? presentActionExecutionFailure(refused, t('crews.loadFailed')) : null;
     return <ItemList testID="settings.crews.detail">
-        {locked ? <PageHeader title={t('artifacts.teamReferences.kinds.crew')} alwaysShowTitle /> : null}
-        <SurfaceStateCard kind={locked ? 'warning' : failure ? 'error' : 'loading'} testID="settings.crews.detail.state"
-            title={locked?.title ?? failure?.reason ?? t('common.loading')} reason={locked?.body}
+        {closed ? <PageHeader title={t('artifacts.teamReferences.kinds.crew')} alwaysShowTitle /> : null}
+        <SurfaceStateCard kind={closed ? 'warning' : failure ? 'error' : 'loading'} testID="settings.crews.detail.state"
+            title={closed?.title ?? failure?.reason ?? t('common.loading')} reason={closed?.body}
             action={failure ? { label: t('common.retry'), onPress: retry } : undefined} />
     </ItemList>;
 }

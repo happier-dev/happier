@@ -260,7 +260,7 @@ describe('Settings › Roles detail', () => {
         const screen = await renderScreen(<RoleDetailScreen target={{ kind: 'role', roleId: teamRole }} />);
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('artifacts.browser.locked.plainTitle'));
         expect(screen.getTextContent()).toContain('artifacts.browser.locked.plainBody');
-        expect(screen.getTextContent()).not.toContain('roles.settings.emptyDetailTitle');
+        expect(screen.getTextContent()).not.toContain('artifacts.browser.locked.goneTitle');
 
         lockedRole = null;
         await act(async () => { publishHomeAccountChange(home.scope.serverId, [teamRole], { changeKinds: ['artifact'] }); });
@@ -484,7 +484,8 @@ describe('Settings › Roles detail', () => {
         const screen = await renderRole();
         await act(async () => { await home.dispose(); await restoreRoleHome('account-b'); });
         await vi.waitFor(() => expect(screen.findByTestId(`settings.roles.detail.${roleId}`)).toBeNull());
-        await vi.waitFor(() => expect(screen.findByTestId('settings.roles.detail.unavailable')).toBeTruthy());
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('artifacts.browser.locked.goneTitle'));
+        expect(screen.findByTestId('settings.roles.detail.unavailable')).toBeTruthy();
     });
     it('retains detail for equal refreshes and unrelated role edits, then shows a selected edit', async () => {
         const another = await createRole({ ...ownRole, name: 'Another role' });

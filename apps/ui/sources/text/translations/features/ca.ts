@@ -4645,6 +4645,8 @@ const artifactsBrowserTranslations = { ca: {
             deleteTitle: 'Vols eliminar aquest element?',
             deleteBody: 'Aquest element no es pot obrir aquí, així que no pots comprovar què conté. Si l’elimines, desapareix per a tothom i no es pot desfer.',
             unreadableTitle: 'No s’ha pogut llegir aquest element',
+            goneTitle: 'No tens accés a això',
+            goneBody: 'S’ha suprimit o no s’ha compartit amb tu. Demana a qui t’ha enviat l’enllaç que ho comparteixi amb tu.',
             questionTitle: 'No es pot confirmar la pregunta',
             questionBody: 'No es pot confirmar que aquesta pregunta sigui del teu flux de treball. Si vas substituir la clau de recuperació després que es fes, torna a iniciar el flux de treball.',
         },
@@ -16882,8 +16884,6 @@ const rolesTranslations = { ca: {
             sendCopyFailed: 'No s’ha pogut enviar una còpia.',
             saveFailed: 'No s’ha pogut desar el rol.',
             loadFailed: 'No s’han pogut carregar els teus rols.',
-            emptyDetailTitle: 'Tria un rol',
-            emptyDetailBody: 'Tria un rol per veure’n les instruccions i com s’executa.',
         },
         delegation: {
             depthTitle: 'Profunditat de treball',

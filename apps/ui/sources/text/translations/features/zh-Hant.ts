@@ -4570,6 +4570,8 @@ const artifactsBrowserTranslations = { 'zh-Hant': {
             deleteTitle: '刪除此項目？',
             deleteBody: '此項目無法在這裡開啟，因此你無法查看其中的內容。刪除後所有人都將無法再看到它，且無法復原。',
             unreadableTitle: '無法讀取此項目',
+            goneTitle: '你無權存取此項目',
+            goneBody: '它已被刪除，或未與你共用。請讓傳送連結的人與你共用。',
             questionTitle: '無法確認此問題',
             questionBody: '無法確認此問題來自你的工作流程。如果你在提問之後更換過復原金鑰，請重新啟動工作流程。',
         },
@@ -16794,8 +16796,6 @@ const rolesTranslations = { 'zh-Hant': {
             sendCopyFailed: '無法傳送副本。',
             saveFailed: '無法儲存角色。',
             loadFailed: '無法載入你的角色。',
-            emptyDetailTitle: '選擇一個角色',
-            emptyDetailBody: '選擇角色以檢視其指令和執行方式。',
         },
         delegation: {
             depthTitle: '工作深度',

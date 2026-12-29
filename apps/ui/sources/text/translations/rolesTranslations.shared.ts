@@ -87,8 +87,6 @@ export type RolesTranslations = Readonly<{
         sendCopyFailed: string;
         saveFailed: string;
         loadFailed: string;
-        emptyDetailTitle: string;
-        emptyDetailBody: string;
     }>;
     delegation: Readonly<{
         approvalReviewer: string;
@@ -267,8 +265,6 @@ export function createRolesTranslationsEnglish(depthUnlimited: string) {
             sendCopyFailed: 'Couldn’t send a copy.',
             saveFailed: 'Couldn’t save the role.',
             loadFailed: 'Couldn’t load your roles.',
-            emptyDetailTitle: 'Choose a role',
-            emptyDetailBody: 'Pick a role to see its instructions and how it runs.',
         },
         delegation: {
             depthTitle: 'Work depth',

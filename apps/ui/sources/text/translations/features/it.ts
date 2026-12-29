@@ -4653,6 +4653,8 @@ const artifactsBrowserTranslations = { it: {
             deleteTitle: 'Eliminare questo elemento?',
             deleteBody: 'Questo elemento non si può aprire qui, quindi non puoi controllare cosa contiene. Se lo elimini, sparisce per tutti e non si può annullare.',
             unreadableTitle: 'Impossibile leggere questo elemento',
+            goneTitle: 'Non hai accesso a questo elemento',
+            goneBody: 'È stato eliminato o non è condiviso con te. Chiedi a chi ti ha inviato il link di condividerlo con te.',
             questionTitle: 'Impossibile confermare la domanda',
             questionBody: 'Non è possibile confermare che questa domanda venga dal tuo flusso di lavoro. Se hai sostituito la chiave di recupero dopo che è stata posta, avvia di nuovo il flusso di lavoro.',
         },
@@ -16890,8 +16892,6 @@ const rolesTranslations = { it: {
             sendCopyFailed: 'Impossibile inviare una copia.',
             saveFailed: 'Impossibile salvare il ruolo.',
             loadFailed: 'Impossibile caricare i tuoi ruoli.',
-            emptyDetailTitle: 'Scegli un ruolo',
-            emptyDetailBody: 'Scegli un ruolo per vederne istruzioni ed esecuzione.',
         },
         delegation: {
             depthTitle: 'Profondità del lavoro',

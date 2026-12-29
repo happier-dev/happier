@@ -63,6 +63,7 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { presentArtifactGone } from '@/components/artifacts/presentLockedArtifact';
 import { useLockedReference } from '@/hooks/projects/useProjectCrewReferences';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
@@ -166,7 +167,7 @@ export const RoleDetailScreen = React.memo(function RoleDetailScreen(
     const status = locked === undefined ? 'loading' : catalog.status;
     return (
       <ItemList>
-        {status === 'ready' ? null : <PageHeader title={t('roles.rail.label')} alwaysShowTitle />}
+        <PageHeader title={status === 'ready' ? t('artifacts.teamReferences.kinds.role') : t('roles.rail.label')} alwaysShowTitle />
         <SurfaceStateCard
           testID="settings.roles.detail.unavailable"
           kind={
@@ -182,11 +183,11 @@ export const RoleDetailScreen = React.memo(function RoleDetailScreen(
               ? t('roles.settings.loadFailed')
               : status === 'loading'
                 ? t('common.loading')
-                : t('roles.settings.emptyDetailTitle')
+                : presentArtifactGone().title
           }
           reason={
             status === 'ready'
-              ? t('roles.settings.emptyDetailBody')
+              ? presentArtifactGone().body
               : undefined
           }
           action={

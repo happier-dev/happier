@@ -4658,6 +4658,8 @@ const artifactsBrowserTranslations = { pl: {
             deleteTitle: 'Usunąć ten element?',
             deleteBody: 'Tego elementu nie można tu otworzyć, więc nie sprawdzisz, co zawiera. Usunięcie dotyczy wszystkich i nie można go cofnąć.',
             unreadableTitle: 'Nie udało się odczytać tego elementu',
+            goneTitle: 'Nie masz dostępu do tego elementu',
+            goneBody: 'Został usunięty lub nie jest Ci udostępniony. Poproś osobę, od której masz link, o udostępnienie.',
             questionTitle: 'Nie można potwierdzić pytania',
             questionBody: 'Nie można potwierdzić, że to pytanie pochodzi z twojego przepływu pracy. Jeśli po jego zadaniu klucz odzyskiwania został zastąpiony, uruchom przepływ pracy ponownie.',
         },
@@ -16915,8 +16917,6 @@ const rolesTranslations = { pl: {
             sendCopyFailed: 'Nie udało się wysłać kopii.',
             saveFailed: 'Nie udało się zapisać roli.',
             loadFailed: 'Nie udało się wczytać ról.',
-            emptyDetailTitle: 'Wybierz rolę',
-            emptyDetailBody: 'Wybierz rolę, aby zobaczyć jej instrukcje i działanie.',
         },
         delegation: {
             depthTitle: 'Głębokość pracy',

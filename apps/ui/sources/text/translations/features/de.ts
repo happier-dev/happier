@@ -4657,6 +4657,8 @@ const artifactsBrowserTranslations = { de: {
             deleteTitle: 'Dieses Element löschen?',
             deleteBody: 'Dieses Element lässt sich hier nicht öffnen, du kannst also nicht prüfen, was darin steht. Beim Löschen verschwindet es für alle, und das lässt sich nicht rückgängig machen.',
             unreadableTitle: 'Dieses Element konnte nicht gelesen werden',
+            goneTitle: 'Darauf hast du keinen Zugriff',
+            goneBody: 'Es wurde gelöscht oder ist nicht mit dir geteilt. Bitte die Person, von der du den Link hast, es mit dir zu teilen.',
             questionTitle: 'Frage lässt sich nicht bestätigen',
             questionBody: 'Es lässt sich nicht bestätigen, dass diese Frage von deinem Workflow stammt. Wenn du deinen Wiederherstellungsschlüssel danach ersetzt hast, starte den Workflow neu.',
         },
@@ -16883,8 +16885,6 @@ const rolesTranslations = { de: {
             sendCopyFailed: 'Die Kopie konnte nicht gesendet werden.',
             saveFailed: 'Die Rolle konnte nicht gespeichert werden.',
             loadFailed: 'Deine Rollen konnten nicht geladen werden.',
-            emptyDetailTitle: 'Wähle eine Rolle',
-            emptyDetailBody: 'Wähle eine Rolle, um ihre Anweisungen und Ausführung zu sehen.',
         },
         delegation: {
             depthTitle: 'Arbeitstiefe',

@@ -215,6 +215,12 @@ it('opens an extracted Team branch and starts it from a teammate’s Account', a
     const { draftId } = navigation.push.mock.calls.at(-1)![0].params;
     expect(readNewSessionDraftFromRepository({ scope: { serverId, accountId: 'teammate' }, draftId }))
         .toMatchObject({ authoredAgentChoice: { kind: 'crew', crewId } });
+
+    await screen.update(<></>);
+    await act(async () => served.switchAccount('home', 'stranger'));
+    await screen.update(<CrewDetailScreen serverId={serverId} crewId={crewId} />);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('You don’t have access to this'));
+    expect(screen.getTextContent()).toContain('Ask the person who sent you the link');
 });
 
 it('commits a keyboard move once and blocks a branch that would exceed the work-depth limit', async () => {

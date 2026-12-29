@@ -4680,6 +4680,8 @@ const artifactsBrowserTranslations = { fr: {
             deleteTitle: 'Supprimer cet élément ?',
             deleteBody: 'Cet élément ne peut pas être ouvert ici, tu ne peux donc pas vérifier son contenu. Le supprimer le retire pour tout le monde, et c’est irréversible.',
             unreadableTitle: 'Impossible de lire cet élément',
+            goneTitle: 'Vous n’avez pas accès à cet élément',
+            goneBody: 'Il a été supprimé ou n’est pas partagé avec vous. Demandez à la personne qui vous a envoyé le lien de le partager avec vous.',
             questionTitle: 'Question impossible à confirmer',
             questionBody: 'Impossible de confirmer que cette question vient de ton workflow. Si tu as remplacé ta clé de récupération depuis, relance le workflow.',
         },
@@ -16918,8 +16920,6 @@ const rolesTranslations = { fr: {
             sendCopyFailed: 'Impossible d’envoyer une copie.',
             saveFailed: 'Impossible d’enregistrer le rôle.',
             loadFailed: 'Impossible de charger tes rôles.',
-            emptyDetailTitle: 'Choisis un rôle',
-            emptyDetailBody: 'Choisis un rôle pour voir ses instructions et son exécution.',
         },
         delegation: {
             depthTitle: 'Profondeur de travail',
