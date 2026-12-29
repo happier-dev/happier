@@ -4,6 +4,7 @@ import { readUnexpectedActionErrorDiagnosticV1, type ActionExecuteFailure } from
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useMachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
+import { useSessionMachineDisplayTarget } from '@/components/sessions/model/useSessionMachineTarget';
 import { readForeignMachineRole } from '@/sync/domains/machines/canManageMachine';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useMachineField, useServerScopedMachine } from '@/sync/store/hooks';
@@ -133,14 +134,18 @@ export function useSessionShellAvailability(input: Readonly<{
     sessionId: string;
 }>) {
     const { active, machineId, serverId, sessionId } = input;
+    const hasRpcTarget = machineId !== null;
+    // The retained binding identifies the owner’s sleeping Machine before it can answer RPCs.
+    const displayTarget = useSessionMachineDisplayTarget(active && !hasRpcTarget ? sessionId : '', serverId);
     const { binding } = useServerCredentialAccountScopeBinding(active ? serverId : null);
     const accountId = binding?.scope.accountId;
     const selectAccess = React.useCallback((machine: Machine | null) => {
-        if (!machine || machine.access && !accountId) return 'unknown';
-        if (readForeignMachineRole(machine, accountId)) return machine.accessClass ?? 'unknown';
+        if (!machine || (machine.access && !accountId)) return 'unknown';
+        if (readForeignMachineRole(machine, accountId)) return hasRpcTarget ? machine.accessClass ?? 'unknown' : 'unknown';
+        if (!hasRpcTarget && (!accountId || machine.isShared === true)) return 'unknown';
         return 'local';
-    }, [accountId]);
-    const access = useServerScopedMachine(serverId, active ? machineId : null, selectAccess);
+    }, [accountId, hasRpcTarget]);
+    const access = useServerScopedMachine(serverId, active ? machineId ?? displayTarget?.machineId : null, selectAccess);
     const availability = useMachineShellAvailability({ serverId, machineId, sessionId,
         enabled: active && Boolean(sessionId) && access === 'restricted' });
     return {

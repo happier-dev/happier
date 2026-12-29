@@ -18,7 +18,9 @@ import { SessionTerminalPage, SessionTerminalPageView } from './SessionTerminalP
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { storage } from '@/sync/domains/state/storage';
 import { readSessionTerminalWorkspaceForScope } from '@/components/sessions/terminal/sessionTerminalWorkspaceRuntime';
@@ -62,7 +64,7 @@ function CommandBridge() {
     return null;
 }
 
-async function renderPage(): Promise<RenderScreenResult> {
+async function renderPage(machineId?: string): Promise<RenderScreenResult> {
     retireExecutorLoader = await installRealActionExecutorModuleLoader();
     // The Home allows terminals; opening a Shell is refused without it.
     const serverIdentityId = `srv_terminal_${sessionCounter}`;
@@ -70,7 +72,10 @@ async function renderPage(): Promise<RenderScreenResult> {
     tryWriteServerEnabledBitInPlace(features, 'terminal.embeddedPty', true);
     account = await createSecretSettingsTestHarness({ serverIdentityId, features, settings: (await import('@/sync/domains/settings/settings')).settingsParse({}) });
     scopeId = createSessionPaneScopeId(sessionId, account.scope.serverId);
-    storage.setState({ sessions: { [sessionId]: createSessionFixture({ id: sessionId, serverId: account.scope.serverId }) } });
+    storage.setState({ sessions: { [sessionId]: createSessionFixture({
+        id: sessionId, serverId: account.scope.serverId,
+        ...(machineId ? { metadata: { machineId, path: '/repo', host: 'devbox' } } : {}),
+    }) } });
     return renderScreen(
         <AppPaneProvider>
             <CommandBridge />
@@ -154,10 +159,16 @@ describe('the phone Terminal page', () => {
     });
 
     it('shows the session terminal workspace as chips and opens a shell in a new tab from +', async () => {
-        const screen = await renderPage();
+        const machineId = 'devbox';
+        const screen = await renderPage(machineId);
         expect(screen.findByTestId('term-chip-embedded')).toBeTruthy();
         expect(shownTerminalId()).toBe('embedded');
+        expect(screen.findAllByTestId('term-new-shell')).toHaveLength(0);
 
+        const scope = account!.scope;
+        await act(async () => publishMachineInventoryForTest(scope, [createHydratedPlainMachineFixture({
+            id: machineId, accountId: scope.accountId, machine: { active: true, activeAt: Date.now() },
+        })]));
         await screen.pressByTestIdAsync('term-new-shell');
 
         await vi.waitFor(() => expect(readSessionTerminalWorkspaceForScope(scopeId)?.tabs).toHaveLength(2));
