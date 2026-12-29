@@ -460,6 +460,23 @@ describe('parseClaudeScreenState readiness', () => {
     expect(ready('Bash command…\nDo you want to proceed?\n❯ 1. Yes')).toBe(false);
   });
 
+  it('reads the typed command above the focused slash picker row', () => {
+    const screen = [
+      '────────────────────────────────────────────────────────────────────────────────',
+      '❯ /compact',
+      '────────────────────────────────────────────────────────────────────────────────',
+      '  ❯ /compact                    Free up context by summarizing the',
+      '                                conversation so far',
+      '    /autocompact                Set how full the context gets before',
+      '                                auto-summarizing',
+    ].join('\n');
+
+    const state = parseClaudeScreenState(screen);
+    expect(state.composerContent).toBe('/compact');
+    expect(state.slashPickerOpen).toBe(true);
+    expect(isClaudeScreenReadyForInput(state)).toBe(false);
+  });
+
   it('stays not-ready while the slash command picker is open', () => {
     const screen = [
       '│ > /mod │',

@@ -232,6 +232,7 @@ const SCROLLED_COMPOSER = new RegExp(
   String.raw`(?:^|\n)(?=[^\n]*[\u2500\u2501][^\S\n]+\u2191[^\S\n]+[1-9]\d*[^\S\n]+more[^\S\n]+[\u2500\u2501])${HORIZONTAL_COMPOSER_RULE.source}\n(?<draft>(?:(?:[^\S\n][^\n]*)?\n)+)${HORIZONTAL_COMPOSER_RULE.source}(?=\n|$)`,
   'dgu',
 );
+const FOCUSED_SLASH_SUGGESTION = /^\/\S+[^\S\n]{2,}\S/u;
 const SLASH_SUGGESTION_LINE = /(?:^|\n)[^\S\n]*\/[a-z][a-z0-9-]*\b/i;
 // Agents/selection panel (remote-dev live capture 2026-06-12): the selector header renders
 // `↑/↓ to select` and the focus cursor renders as `❯ ◯ <agent-type> <title>` rows. The cursor
@@ -328,8 +329,13 @@ type ComposerMatch = Readonly<{ line: RegExpExecArray; framedContinuation: Compo
 
 type ComposerDraftRange = readonly [start: number, end: number];
 
-function readComposerFrames(text: string): { latest: ComposerMatch | null; draftRanges: ComposerDraftRange[] } {
+function readComposerFrames(text: string): {
+  latest: ComposerMatch | null;
+  draftRanges: ComposerDraftRange[];
+  focusedSlashSuggestion: boolean;
+} {
   let latest: ComposerMatch | null = null;
+  let focusedSlashSuggestion = false;
   const draftRanges: ComposerDraftRange[] = [];
   for (const line of text.matchAll(new RegExp(COMPOSER_LINE.source, 'gm'))) {
     // A verified composer frame owns its indented rows, even if a draft quotes a prompt or option.
@@ -340,6 +346,14 @@ function readComposerFrames(text: string): { latest: ComposerMatch | null; draft
       ? readComposerContinuation(text, line.index + line[0].length)
       : null;
     const closingRuleIndex = framedContinuation?.closingRuleIndex;
+    // Claude puts the highlighted slash suggestion below the actual composer, using the same prompt glyph.
+    if (closingRuleIndex == null
+      && latest?.framedContinuation?.closingRuleIndex != null
+      && latest.line[2]?.startsWith('/')
+      && FOCUSED_SLASH_SUGGESTION.test(line[2] ?? '')) {
+      focusedSlashSuggestion = true;
+      continue;
+    }
     const isNumberedDraft = isMessageComposer && NUMBERED_COMPOSER_CONTENT.test(line[2] ?? '');
     if (closingRuleIndex != null && (isNumberedDraft || framedContinuation?.lines.length)) {
       draftRanges.push([line.index, closingRuleIndex]);
@@ -348,8 +362,9 @@ function readComposerFrames(text: string): { latest: ComposerMatch | null; draft
       continue;
     }
     latest = { line, framedContinuation };
+    focusedSlashSuggestion = false;
   }
-  return { latest, draftRanges };
+  return { latest, draftRanges, focusedSlashSuggestion };
 }
 
 function blankDraftRows(text: string, ranges: ComposerDraftRange[]): string {
@@ -853,7 +868,7 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
   const text = normalizeClaudeCapturedScreen(rawText);
   const visibleTail = tailLines(text, 30);
   const securityNotesContinuation = resolveSecurityNotesContinuation(visibleTail);
-  const { latest: composer, draftRanges } = readComposerFrames(text);
+  const { latest: composer, draftRanges, focusedSlashSuggestion } = readComposerFrames(text);
   const lastComposerMatch = composer?.line ?? null;
   let scrolledMatch: RegExpExecArray | null = null;
   for (const match of text.matchAll(SCROLLED_COMPOSER)) {
@@ -935,7 +950,8 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
     && (visibleDialogSelection?.kind !== 'focused' || composerHasLeadingBorder);
   const modelPickerVisible = !activeComposerOwnsInput && MODEL_PICKER.test(selectionTail);
   const composerHasSlash = hasComposer && composerContent.startsWith('/');
-  const slashPickerOpen = composerHasSlash && SLASH_SUGGESTION_LINE.test(text);
+  const slashPickerOpen = composerHasSlash
+    && (SLASH_SUGGESTION_LINE.test(text) || focusedSlashSuggestion);
   const userDraftPresent = hasComposer
     && composerContent.length > 0
     && !composerHasSlash
