@@ -158,8 +158,15 @@ it('browses an admitted plugin theme and keeps its reference from the shared Sto
     await vi.waitFor(() => expect(browse.getCurrent().items).toHaveLength(0));
     await screen.update(wrap(<StoreListingBody reference={selection} presentation="page" onClose={() => {}} />));
     await vi.waitFor(() => expect(view().facesState).toBe('error'));
+    const buttons = () => screen.findAllByType(RoundButton).map(button => button.props.title);
+    expect(buttons()).toContain(t('settingsPlugins.managePlugin'));
+    expect(buttons()).not.toContain(t('common.retry'));
     await search.update(wrap(<SearchHarness />));
     await vi.waitFor(() => expect(searchRows).toHaveLength(0));
+    admitted = projected;
+    await screen.update(wrap(<StoreListingBody reference={selection} presentation="page" onClose={() => {}} />));
+    await vi.waitFor(() => expect(view().facesState).toBe('ready'));
+    expect(view().faces?.[0]?.name).toBe('Night sky');
     expect(externalReads).toEqual([]);
 });
 
