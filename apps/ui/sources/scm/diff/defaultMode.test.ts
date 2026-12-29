@@ -1,3 +1,4 @@
+import { createGitScmCapabilities } from '@happier-dev/protocol';
 import { describe, expect, it } from 'vitest';
 import { resolveDefaultDiffModeForFile } from '@/scm/diff/defaultMode';
 
@@ -12,6 +13,25 @@ const saplingSnapshot = {
 } as any;
 
 describe('resolveDefaultDiffModeForFile', () => {
+    it('applies the Combined preference only on snapshots that support it', () => {
+        const mixedDeltas = { hasIncludedDelta: true, hasPendingDelta: true };
+        expect(resolveDefaultDiffModeForFile({
+            ...mixedDeltas,
+            snapshot: { ...gitSnapshot, capabilities: createGitScmCapabilities() },
+            backendOverrides: { git: 'both' },
+        })).toBe('both');
+        expect(resolveDefaultDiffModeForFile({
+            ...mixedDeltas,
+            snapshot: gitSnapshot,
+            backendOverrides: { git: 'both' },
+        })).toBe('pending');
+        expect(resolveDefaultDiffModeForFile({
+            snapshot: saplingSnapshot,
+            hasIncludedDelta: false,
+            hasPendingDelta: true,
+            backendOverrides: { sapling: 'both' },
+        })).toBe('pending');
+    });
     it('uses backend override when both included and pending deltas exist', () => {
         const mode = resolveDefaultDiffModeForFile({
             snapshot: gitSnapshot,

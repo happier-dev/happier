@@ -25,6 +25,7 @@ export type ScmUiBackendPlugin = {
     id: string;
     displayName: string;
     mapCapabilitiesToUiPolicy: (snapshot: ScmWorkingSnapshot | null) => ScmUiPolicy;
+    defaultDiffPreferenceModes?: readonly ScmDiffArea[];
     diffModeConfig: (snapshot: ScmWorkingSnapshot | null) => {
         defaultMode: ScmDiffArea;
         availableModes: ScmDiffArea[];

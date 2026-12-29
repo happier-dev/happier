@@ -313,10 +313,13 @@ export const SourceControlSettingsView = React.memo(function SourceControlSettin
 
     // One anchor per page for the per-backend default diff: search reveals the first backend that
     // offers a choice, and the first backend's section answers when none does.
-    const defaultDiffAnchorBackendIndex = backendPlugins.findIndex((plugin) => (
-        backendUiRegistry.getPlugin(plugin.backendId).diffModeConfig(null).availableModes
-            .some((mode) => DIFF_MODE_OPTIONS.some((option) => option.id === mode))
-    ));
+    const backendsWithDiffModes = backendPlugins.map((backend) => {
+        const plugin = backendUiRegistry.getPlugin(backend.backendId);
+        return { backend, availableModes: plugin.defaultDiffPreferenceModes ?? plugin.diffModeConfig(null).availableModes };
+    });
+    const defaultDiffAnchorBackendIndex = backendsWithDiffModes.findIndex(({ availableModes }) =>
+        availableModes.some((mode) => DIFF_MODE_OPTIONS.some((option) => option.id === mode))
+    );
     // Independent setting bindings settle without changing the Machine control.
     // Keep its node stable so phone chrome does not withdraw and republish it on each settlement.
     const headerActions = React.useMemo(() => scmWriteOperationsEnabled ? (
@@ -647,9 +650,7 @@ export const SourceControlSettingsView = React.memo(function SourceControlSettin
 
 
 
-            {backendPlugins.map((plugin, backendIndex) => {
-                const backendUiPlugin = backendUiRegistry.getPlugin(plugin.backendId);
-                const availableModes = backendUiPlugin.diffModeConfig(null).availableModes;
+            {backendsWithDiffModes.map(({ backend: plugin, availableModes }, backendIndex) => {
                 const legacyBackendId = getFirstPartyScmBackendLegacyLocalId(plugin.backendId);
                 const selectedDiffMode = currentDiffModeByBackend[plugin.backendId]
                     ?? (legacyBackendId ? currentDiffModeByBackend[legacyBackendId] : undefined);

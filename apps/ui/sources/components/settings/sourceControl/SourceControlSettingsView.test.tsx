@@ -13,6 +13,7 @@ import type { LlmTaskRunnerConfigV1 } from '@happier-dev/protocol/llm/tasks/llmT
 import { renderSettingsView as renderSettingsScreen } from '@/dev/testkit/harness/settingsViewHarness';
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
 import { createPluginUiResourceProjection } from '@/dev/testkit/fixtures/pluginUiResourceProjection';
+import { getFirstPartyScmBackendQualifiedId } from '@/scm/registry/firstPartyScmBackendIdentity';
 import type { ImageBackgroundByKind } from '@/sync/domains/settings/registry/local/localSettingDefinitions.files';
 
 const COMMIT_MESSAGE_RUNNER = { v: 1, modelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'gpt-6-luna' } } satisfies LlmTaskRunnerConfigV1;
@@ -590,11 +591,20 @@ describe('SourceControlSettingsView', () => {
     });
 
     it('only renders backend-supported default diff modes', async () => {
-        const screen = await renderView(React.createElement(SourceControlSettingsView));
-        const git = await vi.waitFor(() => segmentedControl(screen.findAllByType(Item).find(node => node.props.testID === 'settings.sourceControl.backend.git.defaultDiff') ?? null));
-        expect(git.tabs.map((tab) => tab.id)).toContain('included');
-        // When no snapshot/capabilities are available yet, Sapling conservatively only advertises "pending".
-        const sapling = screen.findAllByType(Item).find(node => node.props.testID === 'settings.sourceControl.backend.sapling.defaultDiff');
+        const gitId = getFirstPartyScmBackendQualifiedId('git')!;
+        const saplingId = getFirstPartyScmBackendQualifiedId('sapling')!;
+        projection = PluginProjectionV2Schema.parse({
+            v: 2, generation: 1, installedPackagesById: {}, actionsById: {}, resourcesById: {}, settingsById: {},
+            familiesById: { scmBackends: { family: 'scmBackends', entriesById: {
+                [gitId]: { id: gitId, localId: 'git', title: 'Git', capabilities: ['detect', 'status', 'diff'] },
+                [saplingId]: { id: saplingId, localId: 'sapling', title: 'Sapling', capabilities: ['detect', 'status', 'diff'] },
+            } } }, diagnostics: [],
+        });
+        const screen = await renderView(<SourceControlSettingsView />);
+        const git = await vi.waitFor(() => segmentedControl(screen.findAllByType(Item).find(node => node.props.testID === `settings.sourceControl.backend.${gitId}.defaultDiff`) ?? null));
+        expect(git.tabs.map((tab) => tab.id)).toEqual(['pending', 'both', 'included']);
+        const sapling = screen.findAllByType(Item).find(node => node.props.testID === `settings.sourceControl.backend.${saplingId}.defaultDiff`);
+        expect(sapling).toBeDefined();
         expect(sapling?.props.rightElement).toBeFalsy();
         expect(sapling?.props.detail).toBe('settingsSourceControl.diffMode.pending');
     });
