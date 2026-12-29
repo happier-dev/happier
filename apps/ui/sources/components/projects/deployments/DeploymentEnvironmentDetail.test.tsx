@@ -6127,8 +6127,13 @@ describe('Environment Overview attention and status (L-A, DEPLOY-COMPOSE P1)', (
     })) });
     await publishMachineInventoryForTest(lifetime.scope, [createMachineFixture({ id: machineId, installationId, activeAt: Date.now() })]);
     const received = vi.fn();
+    let answered = false;
     await answerExternalActionAccountForHome(homes, scope.serverId, { actionId: 'action.invoke', machineId, installationId, tokenEpoch: 0,
       requesterInvocation: 'optional', execute(input) {
+        if (!answered) {
+          answered = true;
+          throw new Error('The computer went away before it answered');
+        }
         received(input);
         return { buildCommand: 'npm run build', outputDirectory: 'dist' };
       } });
@@ -6140,6 +6145,10 @@ describe('Environment Overview attention and status (L-A, DEPLOY-COMPOSE P1)', (
         environmentActions={createDeploymentActions(lifetime, detail.environment.projectSourceId)} /></ModalProvider>);
       const open = 'project-deployments.environment.settings.pages-build';
       await waitForContent(screen, open);
+      await screen.pressByTestIdAsync(open);
+      await waitForHomeGovernance(() => expect(answered).toBe(true));
+      const { t } = await import('@/text');
+      await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('state.namedFailed', { name: 'Cloudflare Pages' })));
       await screen.pressByTestIdAsync(open);
       await waitForContent(screen, 'plugin-contributed-action-form-submit');
       const { ActionInputFields } = await import('@/components/sessions/actions/ActionInputFields');

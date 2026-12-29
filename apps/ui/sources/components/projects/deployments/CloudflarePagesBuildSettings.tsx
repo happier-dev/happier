@@ -11,6 +11,7 @@ import { createActionInputForm } from '@/components/plugins/actions/actionInputF
 import { presentActionInputForm } from '@/components/plugins/actions/presentActionInputForm';
 import { Item } from '@/components/ui/lists/Item';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { readDeploymentActionError } from './deploymentActionOutcome';
 import { deploymentControllerActionTarget, type createDeploymentActions } from './deploymentActions';
@@ -31,6 +32,7 @@ type PagesBuildSettingsProps = Readonly<{
 
 export function CloudflarePagesBuildSettings({ target, lifetime, invoke, machineId, projectName, identity, credentialRef, review }: PagesBuildSettingsProps) {
   const title = t('deploymentRecovery.action.cloudflare_pages_build_failed');
+  const readFailed = t('state.namedFailed', { name: target.title });
   const [loading, setLoading] = React.useState(false);
   const [errorText, setErrorText] = React.useState<string>();
   const address = { projectName, credentialRef, providerAccountId: identity.providerAccountId, providerResourceId: identity.providerResourceId };
@@ -46,7 +48,7 @@ export function CloudflarePagesBuildSettings({ target, lifetime, invoke, machine
       const current = await invoke(actionId('pages-build-settings-read'), address, operation);
       if (!lifetime.isCurrent()) return;
       if (!isRecord(current) || typeof current[commandPath] !== 'string' || typeof current[outputPath] !== 'string') {
-        setErrorText(t('common.error'));
+        setErrorText(readFailed);
         return;
       }
       const update = actionId('pages-build-settings-update');
@@ -83,7 +85,8 @@ export function CloudflarePagesBuildSettings({ target, lifetime, invoke, machine
       const outcome = readDeploymentActionError(error);
       if (outcome.kind === 'approval') review.request(outcome.artifactId);
       else if (outcome.kind === 'refused') {
-        setErrorText(readDeploymentRefusalRecovery(outcome.code, outcome.failure?.details)?.remedy ?? t('common.error'));
+        setErrorText(readDeploymentRefusalRecovery(outcome.code, outcome.failure?.details)?.remedy
+          ?? resolveActionExecutionErrorMessage(error, readFailed, { outcomeUnknownMessage: readFailed }));
       }
     } finally { setLoading(false); }
   }
