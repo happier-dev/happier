@@ -4033,6 +4033,49 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `viewerId` (text): Viewer id
 - `kind` (text): Kind
 
+## `browser.har.record.save`
+
+**Save reviewed browser answers** — Write the reviewed HAR to a new file in the current Workspace.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `recordingFile` (text, required): Recording file
+
+## `browser.har.record.start`
+
+**Start recording browser answers** — Capture requests to the selected origins in an open Browser.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `browserSessionId` (text, required): Browser session
+- `origins` (text_list, required): Origins
+
+## `browser.har.record.stop`
+
+**Review recorded browser answers** — Stop recording and review the masked requests and answers.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `browserSessionId` (text): Browser session
+
 ## `browser.navigate`
 
 **Go to a page in the Browser** — Navigate a browser view to a URL.
@@ -11100,7 +11143,6 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `address` (text, required): Home address
 - `displayName` (text): Home name
-- `acceptInsecureHttp` (boolean): Accept insecure HTTP
 - `acceptCanonicalUrl` (boolean): Use the advertised canonical address
 - `clientId` (text): Client id
 
@@ -11118,7 +11160,6 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `address` (text, required): Home address
 - `displayName` (text): Display name
-- `acceptInsecureHttp` (boolean): Accept insecure http
 - `acceptCanonicalUrl` (boolean): Accept canonical url
 - `scope` (select): Scope
 - `clientId` (text, required): Client id

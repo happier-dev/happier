@@ -212,7 +212,6 @@ export type MachineConnectionActionInputById = {
     readonly "homes.connect": {
         address: string;
         displayName?: string | undefined;
-        acceptInsecureHttp?: boolean | undefined;
         acceptCanonicalUrl?: boolean | undefined;
     } & {
         clientId?: string | undefined;
@@ -231,7 +230,6 @@ export type MachineConnectionActionInputById = {
     readonly "homes.connect_and_focus": {
         address: string;
         displayName?: string | undefined;
-        acceptInsecureHttp?: boolean | undefined;
         acceptCanonicalUrl?: boolean | undefined;
         scope?: 'device' | 'tab' | undefined;
     } & {

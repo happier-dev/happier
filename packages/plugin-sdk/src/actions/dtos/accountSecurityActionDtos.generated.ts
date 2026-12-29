@@ -115,6 +115,7 @@ export type AccountSecurityActionResultById = {
             revision: null;
         };
         recoveryKeyRotation?: 'available' | undefined;
+        encryptionOffSignInWarning?: string | undefined;
     };
     readonly "account.password.enroll": ActionDtoShape_b6fcaa32fcd9b31b;
     readonly "account.password.change": ActionDtoShape_b6fcaa32fcd9b31b;
