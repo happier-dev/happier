@@ -389,6 +389,35 @@ describe('MachineStorageTab', () => {
         expect(screen.getTextContent()).toContain(inventoryLabel);
     });
 
+    it('shows inventory after retry even while disk sizing has failed', async () => {
+        const source = { agentId: 'codex', sourceKey: 'default' };
+        const row: LocalHistorySessionRowV1 = {
+            source, remoteSessionId: 'retry-log', title: 'Recovered Codex log', project: null,
+            updatedAtMs: SUMMARY.sizedAt, sizeBytes: null, subagentTranscripts: null, linkedSessionId: null,
+            leavesAtMs: null, kept: false, ref: null, item: null,
+        };
+        let unavailable = true;
+        const { screen } = await mount({ id: 'storage', page: 'agentSessions' }, {}, rpc => {
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return {
+                ...SUMMARY, agentSessionsAvailable: true,
+                measurement: { status: 'failed', hasMeasured: true, error: 'Disk sizing failed' },
+            };
+            if (rpc.method === LOCAL_HISTORY_ACTION.status) return { sources: [], keptDueAtMs: null };
+            if (rpc.method === LOCAL_HISTORY_ACTION.list) {
+                if (unavailable) throw new RpcError('Inventory unavailable', 'agent_unavailable');
+                return { rows: [row], nextCursor: null, totalCount: 1 };
+            }
+        });
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        const title = t('machineStorage.localHistory.failed');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(title));
+        unavailable = false;
+        const errorCard = screen.root.findAllByType(SurfaceStateCard).find(card => card.props.title === title);
+        await act(async () => { errorCard!.props.action.onPress(); });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(row.title));
+        expect(screen.getTextContent()).not.toContain(title);
+    });
+
     it('lengthens Claude retention at once and shortens it only after the person confirms how many logs go', async () => {
         const claude = { agentId: 'claude', sourceKey: 'native' };
         let retention = { currentDays: 365, never: false, defaultDays: 30, minDays: 1, presets: [30, 90, 365, 3650], neverDays: 36500, writable: true };

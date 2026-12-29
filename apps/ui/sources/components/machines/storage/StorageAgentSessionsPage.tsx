@@ -115,7 +115,8 @@ export function StorageAgentSessionsPage(props: Readonly<{
         anyBytes ? formatStorageSize(bytes, sources.some(row => row.sizeBytes === null)) : null].filter(Boolean).join(', ');
     const pending = list.pending || storage.agentSessionsAvailable === null;
     const retry = () => { if (storage.agentSessionsAvailable === null) storage.retry(); refresh(); };
-    const failure = totals.failure ?? list.failure ?? storage.failure;
+    const failure = totals.failure ?? list.failure
+        ?? (storage.agentSessionsAvailable === null ? storage.failure : undefined);
     const pageEntryCount = list.value?.totalCount ?? rows.length;
     const filtered = Boolean(query.search || query.project || query.source || query.leavingSoon);
 
