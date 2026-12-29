@@ -1,5 +1,9 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { readdir, readlink } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 import { createLinuxCensusReader, createLinuxPssReader } from './linux';
+import { readLinuxProcFile } from './linuxProcfs';
 
 function procStat(pid: number, cpu = 12, start = pid * 10) {
     return `${pid} (worker) ${['S', '1', '42', '42', '0', '42', ...Array(5).fill('0'), String(cpu), '8', ...Array(6).fill('0'), String(start), '4096', '3'].join(' ')}`;
@@ -26,6 +30,48 @@ describe('Linux proportional footprint', () => {
 });
 
 describe('Linux census freshness', () => {
+    it.skipIf(process.platform !== 'linux')('drops a process reaped between procfs reads and still observes its sibling', async () => {
+        const ending = spawn('/bin/cat', [], { stdio: ['pipe', 'ignore', 'ignore'] });
+        const sibling = spawn('/bin/cat', [], { stdio: ['pipe', 'ignore', 'ignore'] });
+        const endingClosed = once(ending, 'close');
+        const siblingClosed = once(sibling, 'close');
+        try {
+            await Promise.all([once(ending, 'spawn'), once(sibling, 'spawn')]);
+            const endingPid = ending.pid!;
+            const siblingPid = sibling.pid!;
+            const endingProc = `/proc/${endingPid}`;
+            let finishCgroupRead!: () => void;
+            const cgroupRead = new Promise<void>(resolve => { finishCgroupRead = resolve; });
+            const read = createLinuxCensusReader({
+                readdir,
+                readlink,
+                async readFile(path, encoding) {
+                    if (path === `${endingProc}/cgroup`) {
+                        return readLinuxProcFile(path, encoding).finally(finishCgroupRead);
+                    }
+                    if (path === `${endingProc}/cmdline`) {
+                        await cgroupRead;
+                        ending.stdin.end();
+                        await endingClosed;
+                    }
+                    return readLinuxProcFile(path, encoding);
+                },
+            });
+            const census = await read({
+                pids: [endingPid, siblingPid], selfPid: process.pid,
+                fields: ['cgroup', 'argv'], capturedAtMs: Date.now(),
+            });
+            if (census.status !== 'ok') throw new Error(`Census unavailable: ${census.reason}`);
+            expect(census.rows.find(row => row.pid === siblingPid)?.argv).toEqual(['/bin/cat']);
+            expect(census.rows.find(row => row.pid === endingPid)).toBeUndefined();
+            expect(census.partial?.find(row => row.pid === endingPid)).toBeUndefined();
+        } finally {
+            ending.stdin.end();
+            sibling.stdin.end();
+            await Promise.allSettled([endingClosed, siblingClosed]);
+        }
+    });
+
     it('refreshes command, principal and generation evidence without retaining private fields across observations', async () => {
         const pids = [42, 100];
         const files = new Map<string, string | Buffer>();
