@@ -3593,6 +3593,33 @@ describe('multi-Home Session creation composition', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('asks a new Side Chat about the item on screen, and generally where there is none', async () => {
+        const { AgentInput } = await import('@/components/sessions/agentInput');
+        const { SideChatDraft } = await import('../../sideChat/SideChatDraft');
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { usePublishCurrentUiContext } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+        const coreHttp = await createDraftSurfaceCoreHttpBoundary();
+        sessionHttpBoundary = url => coreHttp(new URL(url).pathname);
+        const arranged = await arrangeFocusedHomeA('side-chat-subject', { applyConnectionManager: true });
+        const scope = { serverId: arranged.homeAScopeId, accountId: 'account-a' };
+        function Item({ label }: Readonly<{ label: string | null }>) {
+            const enrichment = React.useMemo(() => label === null ? null
+                : { entity: { kind: 'workflow', label, reference: {} } }, [label]);
+            usePublishCurrentUiContext(enrichment);
+            return null;
+        }
+        const tree = (label: string | null) => <>
+            <Item label={label} />
+            <SideChatDraft scope={scope} onCreated={() => {}} onComposerAgentChange={() => {}} withdrawn={false} />
+        </>;
+        const screen = await renderMountedCurrentUiContext(tree('Release check'));
+        try {
+            await vi.waitFor(() => expect(screen.findByType(AgentInput).props.placeholder).toBe('newSession.seededInputPlaceholder'));
+            await screen.update(tree(null));
+            await vi.waitFor(() => expect(screen.findByType(AgentInput).props.placeholder).toBe('session.inputPlaceholder'));
+        } finally { await screen.unmount(); }
+    });
+
     it('fills the same Wizard draft when a person chooses a seeded intro suggestion', async () => {
         const { writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
         const { NewSessionWizard } = await import('../components/NewSessionWizard');
