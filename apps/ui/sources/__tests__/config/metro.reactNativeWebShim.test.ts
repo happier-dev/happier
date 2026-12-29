@@ -705,32 +705,16 @@ describe('metro.config.js (web)', () => {
         const rootNodeModules = resolve(repoRoot, 'node_modules');
         const config = loadMetroConfig(uiDir, { HAPPIER_UI_METRO_WATCH_MONOREPO_ROOT_NODE_MODULES: '0' });
 
-        const hoistedExpoModulesCore = resolve(rootNodeModules, 'expo-modules-core');
-        if (existsSync(hoistedExpoModulesCore)) {
-            expect(config.watchFolders).toContain(hoistedExpoModulesCore);
-        } else {
-            expect(config.watchFolders).not.toContain(hoistedExpoModulesCore);
-        }
-
-        const hoistedExpoSystemUi = resolve(rootNodeModules, 'expo-system-ui');
-        if (existsSync(hoistedExpoSystemUi)) {
-            expect(config.watchFolders).toContain(hoistedExpoSystemUi);
-        } else {
-            expect(config.watchFolders).not.toContain(hoistedExpoSystemUi);
-        }
-
-        const hoistedExpoConstants = resolve(rootNodeModules, 'expo-constants');
-        if (existsSync(hoistedExpoConstants)) {
-            expect(config.watchFolders).toContain(hoistedExpoConstants);
-        } else {
-            expect(config.watchFolders).not.toContain(hoistedExpoConstants);
-        }
-
-        const hoistedExpoCrypto = resolve(rootNodeModules, 'expo-crypto');
-        if (existsSync(hoistedExpoCrypto)) {
-            expect(config.watchFolders).toContain(hoistedExpoCrypto);
-        } else {
-            expect(config.watchFolders).not.toContain(hoistedExpoCrypto);
+        // An installed package can be a link into another folder, whose root is watched then.
+        const watched = config.watchFolders.filter((folder: string) => existsSync(folder)).map((folder: string) => realpathSync(folder));
+        for (const name of ['expo-modules-core', 'expo-system-ui', 'expo-constants', 'expo-crypto']) {
+            const hoisted = resolve(rootNodeModules, name);
+            if (!existsSync(hoisted)) {
+                expect(config.watchFolders).not.toContain(hoisted);
+                continue;
+            }
+            const installed = realpathSync(hoisted);
+            expect(watched.some((folder: string) => installed === folder || installed.startsWith(`${folder}/`)), name).toBe(true);
         }
     });
 

@@ -140,6 +140,8 @@ const expoNodeModuleStubsPlugin = {
 };
 
 export default defineConfig({
+    // The installed packages can be links to a folder outside this checkout.
+    server: { fs: { strict: false } },
     // Published TSX icon leaves omit React imports and use the same automatic runtime as Expo.
     oxc: { jsx: { runtime: 'automatic' } },
     define: {
