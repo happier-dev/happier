@@ -24,6 +24,10 @@ describe('extractWorkspaceFileMentions', () => {
         expect(extractWorkspaceFileMentions('Install react@19.0.0-rc.0 before editing @src/api.ts')).toEqual(['src/api.ts']);
     });
 
+    it('keeps an email address out of the referenced workspace files', () => {
+        expect(extractWorkspaceFileMentions('Email user@example.com about (@src/api.ts).')).toEqual(['src/api.ts']);
+    });
+
     it('ignores non-path mentions', () => {
         expect(extractWorkspaceFileMentions('Thanks @bob for the help')).toEqual([]);
     });
