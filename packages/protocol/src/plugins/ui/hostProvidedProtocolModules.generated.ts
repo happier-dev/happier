@@ -3160,6 +3160,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/sessions/messages/canonicalTurnDiffTool': () => import('../../sessions/messages/canonicalTurnDiffTool.js'),
     '@happier-dev/protocol/sessions/messages/coerceSessionUserPromptV1': () => import('../../sessions/messages/coerceSessionUserPromptV1.js'),
     '@happier-dev/protocol/sessions/messages/emptyCanonicalTurnDiffSuppression': () => import('../../sessions/messages/emptyCanonicalTurnDiffSuppression.js'),
+    '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1': () => import('../../sessions/messages/homePictureUploadIdsV1.js'),
     '@happier-dev/protocol/sessions/messages/messageActionReferenceV1': () => import('../../sessions/messages/messageActionReferenceV1.js'),
     '@happier-dev/protocol/sessions/messages/messageStructuredPresentationV1': () => import('../../sessions/messages/messageStructuredPresentationV1.js'),
     '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason': () => import('../../sessions/messages/pendingDeliveryBlockedReason.js'),

@@ -150,6 +150,7 @@ export type SessionLifecycleActionInputById = {
         permissionMode?: 'default' | 'plan' | 'read-only' | 'safe-yolo' | 'yolo' | undefined;
         allowedTools?: string[] | undefined;
         unlistedTools?: 'ask' | 'deny' | undefined;
+        homePictureUploadIds?: string[] | undefined;
         initialTriggers?: undefined | {
             preparedFinalSessionId: string;
             definitions: {
