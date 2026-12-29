@@ -35,6 +35,10 @@ type MountedSideChatOwner = Readonly<{
     close: (sessionId: string) => void;
 }>;
 
+export function isPresentedSideChatBody(chat: SideChat, isWindowPresented: (chat: SideChat) => boolean): boolean {
+    return isWindowPresented(chat) && isSideChatBodyVisible(chat, readSideChatBodyTakenOver(chat.address));
+}
+
 type SideChatSwitchInput = ReturnType<(typeof AppShellActionInputSchemas)[typeof SIDE_CHAT_ACTION_IDS.switch]['parse']>;
 type SideChatWindowInput = Readonly<{
     target: SideChatSwitchInput['target'];
@@ -141,7 +145,7 @@ export function invokeSideChatAction(actionId: SideChatActionId, input: unknown,
         const chats = owner.presentation.read();
         return { status: 'ready' as const, chats: chats.map((chat, index) => ({
             target: chat.address, collapsed: chat.collapsed,
-            bodyVisible: owner.isWindowPresented(chat) && isSideChatBodyVisible(chat, readSideChatBodyTakenOver(chat.address)), focused: index === chats.length - 1,
+            bodyVisible: isPresentedSideChatBody(chat, owner.isWindowPresented), focused: index === chats.length - 1,
         })) };
     }
 

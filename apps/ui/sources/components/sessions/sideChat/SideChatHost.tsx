@@ -15,6 +15,7 @@ import { DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX } from '@/components/navigati
 import { useComposerKeyboardLayout } from '@/components/sessions/keyboardAvoidance';
 import { resolveKeyboardHeightWithinScaffold } from '@/components/sessions/keyboardAvoidance/composerKeyboardGeometry';
 import { ReportComposerBandHeightContext, ReportComposerBottomSheetHeightContext } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardContext';
+import { findLast } from '@/utils/findLast';
 import { appendHostComposerAttachment, useSideChatBodyTakenOver } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -80,7 +81,7 @@ import { resolveSideChatFloatingMinHeight } from './sideChatFloatingMinHeight';
 import { SIDE_CHAT_CONTEXT_CHIP_MIN_HEIGHT, SideChatContextChip, SideChatSessionContext, SideChatSheetGrabber, SideChatWindowSurface, SideChatWindowTitle, type SideChatDraftIdentity, type SideChatPinTitle } from './SideChatWindowChrome';
 import { SIDE_CHAT_SHEET_LARGE as SHEET_LARGE, SIDE_CHAT_SHEET_MEDIUM as SHEET_MEDIUM, type SideChatSheetDetentChange } from './sideChatSheetDetent';
 import { useKeyboardShortcutHandlers } from '@/keyboard/KeyboardShortcutProvider';
-import { registerSideChatActionOwner } from './sideChatActionOwner';
+import { isPresentedSideChatBody, registerSideChatActionOwner } from './sideChatActionOwner';
 import { createSideChatLauncherDropTarget } from './sideChatEntityDrop';
 import { subscribeSideChatSessionRetirement } from '@/sync/domains/session/sideChatDeviceState';
 import { readSideChatDeviceState, saveSideChatDeviceState } from './sideChatDeviceState';
@@ -524,11 +525,11 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
         if (!presentation || !desktopRef.current) return;
         const current = draftPresented.current;
         const draftFrame = draftVisible && current?.owner === presentation ? current.frame : null;
-        const front = presentation.read().filter(chat => !chat.collapsed).at(-1);
+        const front = findLast(presentation.read(), chat => isPresentedSideChatBody(chat, isWindowPresented));
         const flip = (placement: SideChatPlacement) => placement === 'floating' ? 'docked' : 'floating';
         if (draftFrame && (!front || draftFrame.zOrder >= front.zOrder)) placeDraft(flip(draftFrame.placement));
         else if (front) placeChat(front.address.sessionId, flip(front.placement));
-    }, [draftVisible, placeChat, placeDraft, presentation]);
+    }, [draftVisible, isWindowPresented, placeChat, placeDraft, presentation]);
     useKeyboardShortcutHandlers(React.useMemo(() => presentation && desktop
         ? { 'sideChat.window.togglePlacement': toggleFrontPlacement } : NO_SHORTCUTS, [desktop, presentation, toggleFrontPlacement]));
     const setDraftCollapsed = React.useCallback((collapsed: boolean) => {

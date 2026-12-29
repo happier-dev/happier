@@ -687,6 +687,36 @@ it('moves the front window between Float and Dock from the keyboard command, as 
   }
 });
 
+it('docks the front visible Side Chat when the newest Session body is on the page', async () => {
+  let context: React.ContextType<typeof SideChatContext> = null;
+  let run: ReturnType<typeof useKeyboardCommand> | null = null;
+  const onPage = { serverId: 'home', sessionId: 'on-page' };
+  function Page() {
+    context = React.useContext(SideChatContext);
+    run = useKeyboardCommand();
+    useSessionComposerSeat(onPage, { placement: 'route', presented: true, focused: true });
+    return null;
+  }
+  getPersistenceStorage().set(deviceKey, JSON.stringify({ recents: [], rects: {}, placement: 'floating' }));
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<KeyboardShortcutProvider handlers={{}}>
+      <SideChatHost enabled><Page /></SideChatHost>
+    </KeyboardShortcutProvider>));
+    await act(async () => { context!.presentation!.open({ serverId: 'home', sessionId: 'visible' }); });
+    await act(async () => { context!.presentation!.open(onPage); });
+    await vi.waitFor(() => expect(container.querySelector('[data-testid="transcript-visible"]')).not.toBeNull());
+    expect(container.querySelector('[data-testid="transcript-on-page"]')).toBeNull();
+    await act(async () => { expect(run!('sideChat.window.togglePlacement')).toBe(true); });
+    expect(context!.presentation!.read().find(chat => chat.address.sessionId === 'visible')?.placement).toBe('docked');
+    expect(context!.presentation!.read().find(chat => chat.address.sessionId === onPage.sessionId)?.placement).toBe('floating');
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 it('admits actual Host Switcher selections before expanding an existing frame', async () => {
   const { createHomeGovernanceHarness, installHomeGovernanceBoundaries } = await import('@/dev/testkit/harness/homeGovernanceHarness');
   const { ActionsSettingsV1Schema } = await import('@happier-dev/protocol/actions/actionSettings');
