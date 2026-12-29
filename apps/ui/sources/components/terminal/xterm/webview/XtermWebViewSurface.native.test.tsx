@@ -305,16 +305,24 @@ describe('XtermWebViewSurface (native)', () => {
         expect(onInput).not.toHaveBeenCalled();
     });
 
-    it('forwards canonical selection-copy envelopes to the host', async () => {
+    it('forwards selection, clearing and explicit copy from the WebView', async () => {
+        const onSelectionChange = vi.fn();
         const onCopySelection = vi.fn();
         await renderScreen(React.createElement(XtermWebViewSurface, {
             fontSize: 12,
             lineHeightPx: 18,
             onInput: vi.fn(),
             onCopySelection,
+            onSelectionChange,
             onResize: vi.fn(),
             onReady: vi.fn(),
         }));
+
+        emitEnvelope({ v: 1, type: 'selection', payload: { text: 'selected output' } });
+        emitEnvelope({ v: 1, type: 'selection', payload: { text: null } });
+        emitEnvelope({ v: 1, type: 'selection', payload: { text: '' } });
+        expect(onSelectionChange.mock.calls).toEqual([['selected output'], ['']]);
+        expect(onCopySelection).not.toHaveBeenCalled();
 
         emitEnvelope({ v: 1, type: 'copySelection', payload: { text: 'selected output' } });
         expect(onCopySelection).toHaveBeenCalledWith('selected output');

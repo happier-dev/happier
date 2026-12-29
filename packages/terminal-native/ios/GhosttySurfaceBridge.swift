@@ -294,6 +294,11 @@ final class GhosttySurfaceBridge {
       _ = ghostty_surface_mouse_button(surface, GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_LEFT, GHOSTTY_MODS_NONE)
     case .ended, .cancelled:
       _ = ghostty_surface_mouse_button(surface, GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_LEFT, GHOSTTY_MODS_NONE)
+      if let text = readSelectionText(surface), !text.isEmpty {
+        emitEvent("selection", ["surfaceId": surfaceId(), "state": "ended", "text": text])
+      } else {
+        emitEvent("selection", ["surfaceId": surfaceId(), "state": "cleared"])
+      }
     default:
       break
     }
@@ -395,6 +400,7 @@ final class GhosttySurfaceBridge {
     emitEvent("selection", [
       "surfaceId": surfaceId(),
       "state": "ended",
+      "text": text,
     ])
     return [
       "selected": true,

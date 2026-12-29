@@ -58,6 +58,7 @@ export type XtermWebViewSurfaceProps = Readonly<{
     onInput: (data: string) => void;
     onPaste?: (data: string) => void | Promise<unknown>;
     onCopySelection?: (text: string) => void;
+    onSelectionChange?: (text: string) => void;
     onLink?: (url: string) => void;
     onResize: (cols: number, rows: number) => void;
     onReady: (cols: number, rows: number) => void;
@@ -83,10 +84,10 @@ function readTerminalSizePayload(value: unknown): TerminalSizePayload | null {
     return { cols, rows };
 }
 
-function readStringPayloadField(value: unknown, key: string): string | null {
+function readStringPayloadField(value: unknown, key: string, allowEmpty = false): string | null {
     if (!value || typeof value !== 'object') return null;
     const field = (value as Record<string, unknown>)[key];
-    return typeof field === 'string' && field.length > 0 ? field : null;
+    return typeof field === 'string' && (allowEmpty || field.length > 0) ? field : null;
 }
 
 function readBootErrorCode(value: unknown): string {
@@ -482,6 +483,7 @@ export const XtermWebViewSurface = React.forwardRef<XtermWebViewSurfaceHandle, X
                 if (!payload) return;
                 clearBootReadyTimeout();
                 readyRef.current = true;
+                props.onSelectionChange?.('');
                 onFindEngineRef.current?.(findBridge.engine);
                 postEnvelope({ v: 1, type: 'find.keybindings', payload: { signatures: findKeyboard.signatures } });
                 requestNativeFocus();
@@ -529,6 +531,12 @@ export const XtermWebViewSurface = React.forwardRef<XtermWebViewSurfaceHandle, X
                 const data = readStringPayloadField(decoded.payload, 'text');
                 if (!data) return;
                 void props.onPaste?.(data);
+                return;
+            }
+
+            if (decoded.type === 'selection') {
+                const text = readStringPayloadField(decoded.payload, 'text', true);
+                if (text !== null) props.onSelectionChange?.(text);
                 return;
             }
 

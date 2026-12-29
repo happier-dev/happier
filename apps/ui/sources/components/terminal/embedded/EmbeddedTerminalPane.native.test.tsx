@@ -85,6 +85,8 @@ vi.mock('react-native', async () => {
     });
 });
 
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
     return createUnistylesMock();
@@ -258,6 +260,28 @@ describe('EmbeddedTerminalPane native renderer selection', () => {
         });
         expect(surfaceState.xtermProps).toBeNull();
         expect(surfaceState.termuxProps).toBeNull();
+    });
+
+    it('offers Ask for selected phone terminal text and removes it when the selection clears', async () => {
+        platformState.os = 'ios';
+        resetSurfaceState();
+        const screen = await renderScreen(<EmbeddedTerminalPane
+            title="Terminal"
+            controller={makeController()}
+            terminalRef={{ current: null }}
+            focused
+            askSelection={{ scopeId: 'session:pane', sessionId: 'session', workspaceScope: {
+                serverId: 'server', machineId: 'machine', rootPath: '/repo',
+            } }}
+        />);
+        const selection = (surfaceState.xtermProps as { onSelectionChange?: (text: string) => void }).onSelectionChange;
+        expect(screen.findByTestId('selection-bar-ask')).toBeNull();
+        await act(async () => { selection?.('selected line\nsecond line'); });
+        expect(screen.findByTestId('selection-bar-ask')).not.toBeNull();
+        expect(screen.findByTestId('selection-bar-copy')).not.toBeNull();
+        await act(async () => { selection?.(''); });
+        expect(screen.findByTestId('selection-bar-ask')).toBeNull();
+        await screen.unmount();
     });
 
     it('routes xterm WebView paste envelopes through the terminal controller policy', async () => {

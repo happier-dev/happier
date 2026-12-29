@@ -597,6 +597,68 @@ export function buildXtermWebViewHtml(params: Readonly<{
         }
       }
 
+      function bindTerminalTouch(screen) {
+        if (!screen) return;
+        // Match xterm's touch hold gesture (700 ms). Touch end carries the elapsed
+        // time even on WebViews that do not dispatch a touch contextmenu event.
+        const holdMs = 700;
+        let previousTouch;
+        let heldTouch;
+        let touchStartedAt;
+        let pixelsPerRow;
+        let unscrolledPixels;
+        screen.addEventListener('touchstart', event => {
+          previousTouch = event.touches.length === 1 ? event.touches[0] : undefined;
+          heldTouch = previousTouch;
+          touchStartedAt = previousTouch ? event.timeStamp : undefined;
+          pixelsPerRow = screen.clientHeight / term.rows;
+          unscrolledPixels = 0;
+        }, { passive: true });
+        screen.addEventListener('touchmove', event => {
+          const touch = event.touches.length === 1 ? event.touches[0] : undefined;
+          // A resting finger trembles; it still holds while it stays on its row.
+          if (!touch || !heldTouch || Math.hypot(touch.clientX - heldTouch.clientX, touch.clientY - heldTouch.clientY) > pixelsPerRow / 2) {
+            touchStartedAt = undefined;
+          }
+          const previous = previousTouch;
+          previousTouch = touch;
+          if (!touch || !previous || previous.identifier !== touch.identifier) return;
+          const deltaY = previous.clientY - touch.clientY;
+          if (Math.abs(deltaY) <= Math.abs(touch.clientX - previous.clientX)) return;
+          if (!(pixelsPerRow > 0)) return;
+          event.preventDefault();
+          unscrolledPixels += deltaY;
+          const rows = Math.trunc(unscrolledPixels / pixelsPerRow);
+          if (rows !== 0) {
+            term.scrollLines(rows);
+            unscrolledPixels -= rows * pixelsPerRow;
+          }
+        }, { passive: false });
+        screen.addEventListener('touchcancel', () => {
+          previousTouch = undefined;
+          touchStartedAt = undefined;
+        }, { passive: true });
+        screen.addEventListener('touchend', event => {
+          const touch = previousTouch;
+          const startedAt = touchStartedAt;
+          previousTouch = undefined;
+          touchStartedAt = undefined;
+          if (!touch || startedAt === undefined || event.timeStamp - startedAt < holdMs) return;
+
+          // Use xterm's word selection at the touched cell and suppress the compatibility click.
+          event.preventDefault();
+          const rightClickSelectsWord = term.options.rightClickSelectsWord;
+          term.options.rightClickSelectsWord = true;
+          try {
+            screen.dispatchEvent(new MouseEvent('contextmenu', {
+              bubbles: true, cancelable: true, clientX: touch.clientX, clientY: touch.clientY, button: 2,
+            }));
+          } finally {
+            term.options.rightClickSelectsWord = rightClickSelectsWord;
+          }
+        }, { passive: false });
+      }
+
       async function boot() {
         const root = document.getElementById('root');
         if (!root) throw new Error('missing root element');
@@ -649,6 +711,7 @@ export function buildXtermWebViewHtml(params: Readonly<{
         } catch {}
 
         term.open(root);
+        bindTerminalTouch(term.element?.querySelector('.xterm-screen'));
         const cursorPolicy = registerXtermReadOnlyCursorPolicy(term, () => readOnly);
         if (mod.SearchAddon && DEFAULT_CONFIG.theme.findColors) {
           const search = new mod.SearchAddon();
@@ -692,6 +755,10 @@ export function buildXtermWebViewHtml(params: Readonly<{
           if (text) sendEnvelope({ v: 1, type: 'copySelection', payload: { text } });
           return false;
         });
+        term.onSelectionChange(() => {
+          sendEnvelope({ v: 1, type: 'selection', payload: { text: term.getSelection() } });
+        });
+
         term.onData((data) => {
           if (replayWritesInFlight > 0) return;
           if (INTERACTION_POLICY.committedImeOnly === true && typeof data === 'string' && data) {

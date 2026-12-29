@@ -13,7 +13,7 @@ import { TerminalKeyRail } from './keys/TerminalKeyRail';
 import { TerminalKeysSurface } from './keys/TerminalKeysSurface';
 import { useTerminalKeys } from './keys/useTerminalKeys';
 import type { EmbeddedTerminalPaneController } from './types';
-import { TerminalAskSelectionControls, type TerminalAskSelectionTarget } from './TerminalAskSelectionControls';
+import { TerminalAskSelectionControls, useTerminalSelectionNotifications, type TerminalAskSelectionTarget } from './TerminalAskSelectionControls';
 
 const loadXtermTerminalView = () => import('@/components/terminal/xterm/XtermTerminalView.web')
     .then((module) => module.XtermTerminalView);
@@ -57,14 +57,13 @@ export const EmbeddedTerminalPane = React.memo(function EmbeddedTerminalPaneWeb(
     const onCursorRowChange = React.useCallback((next: EmbeddedTerminalCursorRow | null) => {
         setCursorRow((current) => current?.top === next?.top && current?.height === next?.height ? current : next);
     }, []);
-    const selectionListeners = React.useRef(new Set<() => void>());
-    const onSelectionChange = React.useCallback(() => {
-        for (const listener of selectionListeners.current) listener();
-    }, []);
-    const subscribeSelection = React.useCallback((listener: () => void) => {
-        selectionListeners.current.add(listener);
-        return () => { selectionListeners.current.delete(listener); };
-    }, []);
+    const { notifySelection, subscribeSelection } = useTerminalSelectionNotifications();
+    const getSelection = React.useCallback(() => {
+        const handle = xtermRef.current;
+        const text = handle?.hasSelection() ? handle.getSelectionText() : '';
+        const range = text.trim().length > 0 ? handle?.getSelectionRange?.() : null;
+        return range ? { startLine: range.startRow, endLine: range.endRow, text, rect: range.rect } : null;
+    }, [xtermRef]);
     const keys = useTerminalKeys({
         onInput: props.controller.onInput,
         focusRenderer: React.useCallback(() => xtermRef.current?.focus?.(), [xtermRef]),
@@ -102,7 +101,7 @@ export const EmbeddedTerminalPane = React.memo(function EmbeddedTerminalPaneWeb(
                             onInput: showKeys ? keys.onInput : props.controller.onInput,
                             onPaste: props.controller.onPaste,
                             onCopySelection: (text: string) => props.controller.copySelection?.({ source: 'user-selection', text }),
-                            onSelectionChange: props.askSelection ? onSelectionChange : undefined,
+                            onSelectionChange: props.askSelection ? notifySelection : undefined,
                             onLink: props.controller.onLink,
                             onResize: props.controller.onResize,
                             onReady: props.controller.onReady,
@@ -115,7 +114,7 @@ export const EmbeddedTerminalPane = React.memo(function EmbeddedTerminalPaneWeb(
                     {props.askSelection ? (
                         <TerminalAskSelectionControls
                             target={props.askSelection}
-                            terminalRef={xtermRef}
+                            getSelection={getSelection}
                             subscribeSelection={subscribeSelection}
                             active={props.focused !== false}
                         />

@@ -8,6 +8,7 @@ import { t } from '@/text';
 import { useEmbeddedTerminalPresentation } from '@/components/terminal/embedded/useEmbeddedTerminalPresentation';
 import { useOpenTerminalUrl } from '@/components/terminal/embedded/useOpenTerminalUrl';
 import { useSessionViewerSourceAccountLifetime } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
+import { useWorkspaceScopeForSession } from '@/sync/domains/session/resolveWorkspaceScopeForSession';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
 import type { EmbeddedTerminalDockLocation } from './embeddedTerminalDocking';
@@ -98,7 +99,13 @@ export function useSessionEmbeddedTerminalPaneModel(props: SessionEmbeddedTermin
     const title = props.title ?? t('settings.terminal');
     const { revealHostRef, revealMark } = useSessionTerminalReveal({ title, focused: props.focused });
 
+    const workspaceScope = useWorkspaceScopeForSession(props.sessionId, serverId);
+    const askSelection = React.useMemo(() => workspaceScope
+        ? { scopeId: props.scopeId, workspaceScope, sessionId: props.sessionId }
+        : null, [props.scopeId, props.sessionId, workspaceScope]);
+
     return {
+        askSelection,
         revealHostRef,
         revealMark,
         controller: surfaceController,

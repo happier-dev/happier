@@ -101,6 +101,7 @@ async function bootXtermWebViewGuest(runtime: 'v8' | 'hermes' = 'v8') {
     let focusCount = 0;
     let fitCount = 0;
     let selection = '';
+    let selectionListener: (() => void) | undefined;
     let keyHandler: GuestKeyHandler | null = null;
     let linkHandler: ((event: unknown, uri: string) => void) | null = null;
     let resizeObserverCallback: (() => void) | null = null;
@@ -121,6 +122,7 @@ async function bootXtermWebViewGuest(runtime: 'v8' | 'hermes' = 'v8') {
         focus() { focusCount += 1; }
         hasSelection() { return selection.length > 0; }
         getSelection() { return selection; }
+        onSelectionChange(listener: () => void) { selectionListener = listener; }
         attachCustomKeyEventHandler(handler: GuestKeyHandler) {
             keyHandler = handler;
             super.attachCustomKeyEventHandler(handler);
@@ -188,7 +190,7 @@ async function bootXtermWebViewGuest(runtime: 'v8' | 'hermes' = 'v8') {
         pendingTimers: () => timers.size,
         focusCount: () => focusCount,
         fitCount: () => fitCount,
-        setSelection: (text: string) => { selection = text; },
+        setSelection: (text: string) => { selection = text; selectionListener?.(); },
         keyHandler: () => keyHandler,
         linkHandler: () => linkHandler,
         triggerResizeObserver: () => resizeObserverCallback?.(),
@@ -226,6 +228,7 @@ describe('buildXtermWebViewHtml', () => {
             constructor(options: ConstructorParameters<typeof Terminal>[0]) { super(options); terminal = this; }
             open() {}
             focus() {}
+            onSelectionChange() {}
             write(data: string | Uint8Array, callback?: () => void) {
                 parsed.push(new Promise<void>((resolve) => super.write(data, () => {
                     if (callback) completions.push(callback);
@@ -314,6 +317,11 @@ describe('buildXtermWebViewHtml', () => {
             expect(copy.event.preventDefault).toHaveBeenCalled();
             expect(guest.ofType('copySelection')).toEqual([
                 { v: 1, type: 'copySelection', payload: { text: 'selected output' } },
+            ]);
+            guest.setSelection('');
+            expect(guest.ofType('selection')).toEqual([
+                { v: 1, type: 'selection', payload: { text: 'selected output' } },
+                { v: 1, type: 'selection', payload: { text: '' } },
             ]);
         } finally {
             guest.terminal.dispose();
