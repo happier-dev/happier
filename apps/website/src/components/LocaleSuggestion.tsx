@@ -1,3 +1,4 @@
+import { useSectionViewed } from '../analytics/useSectionViewed';
 import { useEffect, useState, type CSSProperties } from 'react';
 
 import { LOCALE_META, pathForLocale, rememberLocaleChoice, suggestLocale, useHasChosenLocale, useI18n, useLocationHash, type Locale } from '../i18n';
@@ -36,6 +37,8 @@ const DISMISSED_KEY = 'happier.locale.dismissed';
 export function LocaleSuggestion() {
     const { locale: current, path, availableLocales } = useI18n();
     const hash = useLocationHash();
+    const [banner, setBanner] = useState<HTMLDivElement | null>(null);
+    useSectionViewed(banner);
     const [suggested, setSuggested] = useState<Locale | null>(null);
 
     useEffect(() => {
@@ -70,6 +73,7 @@ export function LocaleSuggestion() {
 
     return (
         <div
+            ref={setBanner}
             data-section="locale-suggestion"
             className="pointer-events-none absolute inset-x-0 z-30 flex -translate-y-full justify-center"
             style={{

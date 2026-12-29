@@ -29,7 +29,8 @@ const MILESTONES: Partial<Record<SectionName, () => void>> = {
 /**
  * Turns the single-page scroll into a nine-step funnel.
  *
- * One observer for the whole document rather than one hook per section: the page
+ * One observer for the document's static sections. The language offer mounts
+ * separately at the bottom of the viewport and registers its own node. The page
  * already runs IntersectionObservers for the showcase reveal
  * (HeroShowcase.tsx:30) and the feature panels, and adding nine more to fire
  * once each is a waste of a scroll frame on a page whose Core Web Vitals we are
@@ -39,12 +40,14 @@ const MILESTONES: Partial<Record<SectionName, () => void>> = {
  * attribute plus one entry in SECTION_NAMES — and events.test.ts fails if a
  * `data-section` value is not in that list.
  */
-export function useSectionViewed(): void {
+export function useSectionViewed(section?: HTMLElement | null): void {
     useEffect(() => {
         if (typeof IntersectionObserver === 'undefined') return;
 
         const seen = new Set<string>();
-        const nodes = Array.from(document.querySelectorAll<HTMLElement>('[data-section]'));
+        const nodes = section === undefined
+            ? Array.from(document.querySelectorAll<HTMLElement>('[data-section]:not([data-section="locale-suggestion"])'))
+            : section ? [section] : [];
         if (nodes.length === 0) return;
 
         const observer = new IntersectionObserver(
@@ -64,7 +67,7 @@ export function useSectionViewed(): void {
             // fire for a section taller than the viewport (the feature wall is),
             // and rootMargin trims the last sliver so a section that merely
             // grazes the fold during a fast scroll does not count as read.
-            { threshold: 0.01, rootMargin: '0px 0px -15% 0px' },
+            { threshold: 0.01, rootMargin: section ? '0px' : '0px 0px -15% 0px' },
         );
 
         function stopObserving() {
@@ -88,5 +91,5 @@ export function useSectionViewed(): void {
             unsubscribe();
             stopObserving();
         };
-    }, []);
+    }, [section]);
 }

@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { LocaleSuggestion } from '../components/LocaleSuggestion';
 import { DownloadBadges } from '../components/DownloadBadges';
 import { DESKTOP_PLATFORMS } from '../data/downloads';
 import { LocaleProvider } from '../i18n';
@@ -124,6 +125,49 @@ describe('site analytics interactions', () => {
             await unmount();
         }
         expect(active.size).toBe(0);
+    });
+
+    it('counts a language suggestion when it becomes visible after analytics starts', async () => {
+        vi.spyOn(navigator, 'languages', 'get').mockReturnValue(['ja-JP']);
+        const active = new Set<TestObserver>();
+        class TestObserver {
+            targets = new Set<Element>();
+            constructor(readonly callback: IntersectionObserverCallback, readonly options?: IntersectionObserverInit) {}
+            observe(target: Element) { this.targets.add(target); active.add(this); }
+            unobserve(target: Element) { this.targets.delete(target); }
+            disconnect() { this.targets.clear(); active.delete(this); }
+            takeRecords() { return []; }
+        }
+        vi.stubGlobal('IntersectionObserver', TestObserver);
+        const unmount = await mountEffects('<main data-section="hero"></main>');
+        const container = document.body.appendChild(document.createElement('div'));
+        const root = createRoot(container);
+        try {
+            await start();
+            await act(async () => root.render(
+                <LocaleProvider locale="en" path="/security" availableLocales={['en', 'ja']}>
+                    <LocaleSuggestion />
+                </LocaleProvider>,
+            ));
+            const suggestion = container.querySelector('[data-section="locale-suggestion"]')!;
+            expect(suggestion).toBeInstanceOf(HTMLElement);
+            const impressions = () => capture.mock.calls.filter(([name]) => name === 'section_viewed');
+            expect(impressions()).toEqual([]);
+            for (let delivery = 0; delivery < 2; delivery++) {
+                for (const observer of active) {
+                    const entries = Array.from(observer.targets, target => ({
+                        target,
+                        // The banner is at the bottom of the first viewport.
+                        isIntersecting: target === suggestion && !observer.options?.rootMargin?.includes('-'),
+                    }));
+                    observer.callback(entries as IntersectionObserverEntry[], observer as unknown as IntersectionObserver);
+                }
+            }
+            expect(impressions()).toEqual([['section_viewed', { section: 'locale-suggestion' }]]);
+        } finally {
+            await act(async () => root.unmount());
+            await unmount();
+        }
     });
 
     it.each([
