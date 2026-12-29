@@ -1121,6 +1121,7 @@ export {
   formatHappierLocalTimeInput,
   parseHappierLocalDateTime,
   resolveHappierFutureLocalDateTime,
+  resolveHappierLocalDayStart,
   toHappierLocalDateTimeDraft,
   type HappierLocalDateTimeDraft,
 } from '../presentation/form/localDateTimeValue.js';

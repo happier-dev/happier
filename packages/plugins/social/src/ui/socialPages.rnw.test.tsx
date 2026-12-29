@@ -2156,6 +2156,28 @@ describe('Growth → Social → New post', () => {
     expect(schedule).not.toHaveBeenCalled();
   });
 
+  it('keeps the first valid instant of a chosen day when local midnight is skipped', async () => {
+    const previousTimezone = process.env.TZ;
+    process.env.TZ = 'America/Santiago';
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-09-04T12:00:00Z'));
+    try {
+      const firstInstantOfDay = Date.parse('2026-09-06T04:00:00Z');
+      expect(new Date(firstInstantOfDay).getHours()).toBe(1);
+      expect(new Date(firstInstantOfDay - 1).getDate()).toBe(5);
+      const slot = vi.fn((_input: unknown) => ({ scheduledAt: Date.parse('2026-09-06T13:00:00Z') }));
+      const page = await liveComposer(['x'], () => ({ status: 'published' }), {}, { [SOCIAL_ACTIONS.nextSlot]: slot });
+      await page.press(await page.getByRole('radio', { name: 'Schedule' }));
+      await enterText('Date', '2026-09-06');
+      await enterText('Time', '10:00');
+      await page.press(await page.getByRole('button', { name: 'Next available slot' }));
+      expect(slot).toHaveBeenCalledWith(expect.objectContaining({ notBefore: firstInstantOfDay }));
+    } finally {
+      clock.mockRestore();
+      if (previousTimezone === undefined) delete process.env.TZ;
+      else process.env.TZ = previousTimezone;
+    }
+  });
+
   it('looks for a slot from the later day that was chosen, also after a first suggestion', async () => {
     const chosen = new Date(Date.now() + 9 * 86_400_000);
     const day = `${chosen.getFullYear()}-${String(chosen.getMonth() + 1).padStart(2, '0')}-${String(chosen.getDate()).padStart(2, '0')}`;

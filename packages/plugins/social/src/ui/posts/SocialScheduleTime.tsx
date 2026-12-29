@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Button, LocalDateTimeField, Stack, usePluginTranslation } from '@happier-dev/plugin-ui';
-import { formatHappierLocalTimeInput, parseHappierLocalDateTime, resolveHappierFutureLocalDateTime, toHappierLocalDateTimeDraft } from '@happier-dev/plugin-ui/components';
+import { formatHappierLocalTimeInput, parseHappierLocalDateTime, resolveHappierFutureLocalDateTime, resolveHappierLocalDayStart, toHappierLocalDateTimeDraft } from '@happier-dev/plugin-ui/components';
 
 /** Finds the next free slot at a local time, from the start of a later day the person chose. */
 export type ReadSocialSlot = (localTime: string, notBefore?: number) => Promise<number | null>;
@@ -28,8 +28,7 @@ export function useSocialScheduleTime(initialInstant: number, proposedLocalDay?:
       try {
         const parsed = parseHappierLocalDateTime(draft.fields);
         const localTime = parsed === null ? draft.fields.time : formatHappierLocalTimeInput(new Date(parsed));
-        const dayStart = draft.chosenDay === undefined ? null
-          : parseHappierLocalDateTime({ date: draft.chosenDay, time: '00:00' });
+        const dayStart = draft.chosenDay === undefined ? null : resolveHappierLocalDayStart(draft.chosenDay);
         const suggestedInstant = await (dayStart !== null && dayStart > Date.now() ? read(localTime, dayStart) : read(localTime));
         if (suggestedInstant !== null) {
           setDraft(current => current === draft
