@@ -248,6 +248,7 @@ type ImprovementCard = Readonly<{
     focus: number;
     previewFailures: ReadonlyMap<number, DesignImprovementPreviewFailure | undefined>;
     select(round: number): void;
+    refreshReview(): void;
     name: string;
     engines: { improve?: unknown; judge?: unknown; labels?: DesignPanelImproveEngineLabels };
     settle(candidate: DesignPanelCandidateSelection): Promise<DesignPanelCandidateSelection>;
@@ -256,7 +257,7 @@ type ImprovementCard = Readonly<{
 type VariantReviewTarget = Readonly<{
     variant: DesignPanelVariantRef;
     basis: DesignPanelReview['basis'];
-} & ({ state: 'unread' | 'reading' } | { state: 'failed'; message: string })>;
+} & ({ state: 'unread' | 'reading' | 'ready' } | { state: 'failed'; message: string })>;
 
 function PanelResults({ input, signal, rows: panelRows, improvement, readFocusedReview, reviewTargets, reviewFailure, retry, reopen, regenerate, current, previousBoardItemId, mode, tooLarge, refreshSelected, readPinned, stop, observationFailure, improveSetup, listEngines }: {
     input: MountInput;
@@ -267,7 +268,7 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
     listEngines: NonNullable<Parameters<typeof useDesignPanelEngines>[0]>;
     rows?: readonly PanelRow[];
     improvement?: ImprovementCard;
-    readFocusedReview(index: number, expectedState?: 'unread' | 'failed'): void;
+    readFocusedReview(index: number, expectedState?: 'unread' | 'failed' | 'ready'): void;
     reviewTargets: ReadonlyMap<number, VariantReviewTarget>;
     /** Why the design review did not run, in the host's words. */
     reviewFailure?: string;
@@ -439,6 +440,8 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
     function refreshVisible() {
         refreshExplore();
         if (focus && (!improvement || find(focus))) void refreshSelected(Number(focus)).catch(() => undefined);
+        if (improvement) improvement.refreshReview();
+        else if (focusedRow) readFocusedReview(focusedRow.index, 'ready');
     }
     const refreshOnActivity = useEffectEvent(refreshVisible);
     const refreshExploreOnMount = useEffectEvent(refreshExplore);
@@ -1055,7 +1058,8 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                 ended: improveTerminal?.ended, failure: failure ?? improveTerminal?.failure };
             root.render(<PanelResults input={input} signal={lifetime.signal}
                 improvement={{ view, candidates: improveCandidates, focus: selectedRound, select: selectRound, name,
-                    previewFailures: improvePreviewAttempts, engines: { improve: engines[0], judge: accepted.judgeEngine, labels: improveEngineLabels }, settle: settleImproved }}
+                    previewFailures: improvePreviewAttempts, engines: { improve: engines[0], judge: accepted.judgeEngine, labels: improveEngineLabels },
+                    settle: settleImproved, refreshReview: refreshImprovementReview }}
                 refreshSelected={refreshImproved} readPinned={readPinned} reopen={reopen}
                 readFocusedReview={readFocusedReview} reviewTargets={reviewTargets}
                 current={current} mode={mode} observationFailure={observationFailure}
@@ -1333,10 +1337,13 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
         }
         function readImprovementReview(ref: JudgeThread['canvas']['ref'], onRead: (notes: Map<string, JudgeNote[]>) => void) {
             const fail = (text: string) => retainCard(text, retry);
-            const load = () => { void readReview(ref, (notes, warning) => {
-                onRead(notes);
-                if (warning !== undefined) fail(warning);
-            }, fail); };
+            const load = () => {
+                readingImprovementReview = true;
+                void readReview(ref, (notes, warning) => {
+                    onRead(notes);
+                    if (warning !== undefined) fail(warning);
+                }, fail).finally(() => { readingImprovementReview = false; });
+            };
             const retry = () => {
                 if (lifetime.signal.aborted || observationFailure?.reload !== retry) return;
                 observationFailure = undefined;
@@ -1344,6 +1351,15 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                 load();
             };
             load();
+        }
+        let readingImprovementReview = false;
+        function refreshImprovementReview() {
+            if (pendingRun || !improvement || lifetime.signal.aborted || observationFailure?.reload || readingImprovementReview
+                || !improveRounds?.rounds.some(round => round.status === 'saved' && round.review)) return;
+            readImprovementReview(improvement.ref, notes => {
+                improvePublished = notes;
+                render();
+            });
         }
         function prepareReviews(summary: z.infer<typeof DesignPanelSummarySchema>) {
             const critique = summary.critique;
@@ -1362,7 +1378,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                 if (outcome) reviewTargets.set(outcome.index, { variant: judged, basis, state: 'unread' });
             }
         }
-        function readFocusedReview(index: number, expectedState: 'unread' | 'failed' = 'unread') {
+        function readFocusedReview(index: number, expectedState: 'unread' | 'failed' | 'ready' = 'unread') {
             const target = reviewTargets.get(index);
             if (!target || target.state !== expectedState || lifetime.signal.aborted) return;
             const { variant, basis } = target;
@@ -1371,8 +1387,8 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             if (expectedState === 'failed') render();
             void readReview(variant, (grouped, warning) => {
                 if (reviewTargets.get(index) !== reading) return;
-                if (warning !== undefined) reviewTargets.set(index, { variant, basis, state: 'failed', message: warning });
-                else reviewTargets.delete(index);
+                reviewTargets.set(index, warning === undefined ? { variant, basis, state: 'ready' }
+                    : { variant, basis, state: 'failed', message: warning });
                 const row = rows.get(index);
                 if (row?.variant.status !== 'ready') return;
                 const notes = grouped.get(designPanelVariantRevisionKey(variant)) ?? [];
@@ -1423,12 +1439,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             }
             if (improvement) {
                 render();
-                if (!lifetime.signal.aborted && improveRounds?.rounds.some(round => round.status === 'saved' && round.review)) {
-                    readImprovementReview(improvement.ref, notes => {
-                        improvePublished = notes;
-                        render();
-                    });
-                }
+                refreshImprovementReview();
                 return;
             }
             if (!summary.success) {

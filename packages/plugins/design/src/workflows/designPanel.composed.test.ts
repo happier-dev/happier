@@ -120,6 +120,7 @@ it.each([
     { judge: 'large_mixed_candidates', allFailed: false },
     { judge: 'large_captured_candidates', allFailed: false },
     { judge: 'partial_notes', allFailed: false },
+    { judge: 'activity_notes', allFailed: false },
     { judge: 'one_unreadable', allFailed: false },
     { judge: 'omitted_with_unreadable', allFailed: false },
     { judge: 'invalid_with_unreadable', allFailed: false },
@@ -176,7 +177,7 @@ it.each([
     const viewerWidthOnly = judge === 'viewer_width_only';
     const preferences = { breakpoints: [viewerWidthOnly ? 511 : 390], alwaysIncludePersonalBreakpoints: true };
     const largeCapturedCandidates = judge === 'large_captured_candidates';
-    const rendered = judge === 'rendered' || judge === 'partial_notes' || largeCapturedCandidates || viewerWidthOnly || Boolean(signedHome);
+    const rendered = judge === 'rendered' || judge === 'partial_notes' || judge === 'activity_notes' || largeCapturedCandidates || viewerWidthOnly || Boolean(signedHome);
     const session = { serverId: 'home', sessionId: originSessionId };
     const target = { ref: { serverId: 'home', artifactId: 'artifact' }, revision: { headerVersion: 1, bodyVersion: signedImprovement ? 1 : 3 },
         frames: [{ frameId: 'hero', frameRevision: 3 }] };
@@ -1084,6 +1085,7 @@ it.each([
         const noteRunIds: (string | undefined)[] = [];
         const interruptedNotes = new Set<string>();
         const previewReads: typeof target.revision[] = [];
+        let activate: (() => void) | undefined;
         const onOpenInDetails = vi.fn<Parameters<typeof mountDesignPanelWidget>[0]['onOpenInDetails']>();
         let receive: ((page: unknown) => void) | undefined;
         function deliver(page: unknown) {
@@ -1097,6 +1099,7 @@ it.each([
                 return { dispose() {} };
             } } : {}),
             onImplement: vi.fn(), onOpenInDetails,
+            onActivity(callback) { activate = callback; return () => { activate = undefined; }; },
             async readCandidate({ artifactId, revision }) {
                 if (artifactId === target.ref.artifactId) {
                     const firstRead = !previewReads.some(previous => previous.bodyVersion === revision.bodyVersion);
@@ -1181,7 +1184,8 @@ it.each([
         const review = () => element.querySelector<HTMLElement>('[role=group][aria-label="Design review"]');
         const notes = () => [...review()?.querySelectorAll<HTMLElement>('.dpc-note') ?? []];
         const tabs = () => [...element.querySelectorAll<HTMLButtonElement>('[role=tab]')];
-        return { element, review, notes, tabs, reads, notePages, noteRunIds, close, deliver, previewReads, onOpenInDetails };
+        return { element, review, notes, tabs, reads, notePages, noteRunIds, close, deliver, previewReads, onOpenInDetails,
+            activate: () => { if (!activate) throw new Error('Expected the mounted card to observe activity'); activate(); } };
     }
     async function observeArrivals(acceptedInputs: Record<string, unknown>) {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -1487,9 +1491,17 @@ it.each([
             expect(first.notePages).toEqual([null, null, '2']);
             expect(first.noteRunIds).toEqual([runId, runId, runId]);
             expect(retry()).toBeUndefined();
+            discussions.resolve(noteThreads[1]!);
+            await act(async () => first.activate());
+            await vi.waitFor(() => expect(first.notePages).toEqual([null, null, '2', null, '2']));
+            expect(first.notes().map(note => note.textContent)).toEqual([
+                expect.stringContaining('Round 2 heading'), 'Consider the overall flow',
+            ]);
+            await showRound(first, 1);
+            await vi.waitFor(() => expect(first.notes().map(note => note.textContent)).toEqual([expect.stringContaining('Round 1 heading')]));
+            expect(first.noteRunIds).toEqual([runId, runId, runId, runId, runId]);
             await first.close();
 
-            discussions.resolve(noteThreads[1]!);
             const runCount = store.list().length;
             const reopened = await openFinishedPanel(undefined, false, false, afterSaveRevision.bodyVersion);
             const button = (label: string) => [...reopened.element.querySelectorAll('button')]
@@ -2038,6 +2050,15 @@ No renderer was available, so it read the markup, not the rendering.` : text;
             await act(async () => card.notes()[0]!.click());
             expect(card.notes()[0]?.getAttribute('aria-pressed')).toBe('true');
             expect(card.reads).toEqual(candidates.slice(0, 2).map(({ variant }) => variant.artifactId));
+            if (judge === 'activity_notes') {
+                const artifactId = candidates[1]!.variant.artifactId;
+                const page = discussions.list(artifactId);
+                const anchored = page.discussions.find(row => row.firstMessage?.content && 'kind' in row.firstMessage.content)!;
+                discussions.resolve(anchored.id);
+                await act(async () => card.activate());
+                await vi.waitFor(() => expect(card.notes().map(note => note.textContent)).toEqual(['Consider the overall flow']));
+                expect(card.noteRunIds).toEqual(card.noteRunIds.map(() => runId));
+            }
         }
     }
     if (judge === 'failed') {
