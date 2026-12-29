@@ -1,4 +1,4 @@
-import { FORGE_REVIEW_PUBLICATION_ACTIONS_V1 } from '@happier-dev/protocol/reviews/comments/actions';
+import { FORGE_REVIEW_PUBLICATION_ACTIONS_V1 } from '@happier-dev/protocol/reviews/comments/forgePublicationActionsV1';
 /** Public identity and environment facts for authors consuming contributed Connected Account services. */
 import { CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1 } from '@happier-dev/protocol/agents/claude/connected-account-materialization';
 
