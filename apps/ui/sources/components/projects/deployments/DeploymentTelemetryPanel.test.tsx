@@ -2721,14 +2721,16 @@ describe('Environment Telemetry capability views', () => {
   });
 
   it('plots the reported money when there is no catalog price and presents coverage once', async () => {
+    // The collector's hours start on the clock's hour.
+    const hourStart = Math.floor(now / 3_600_000) * 3_600_000 - 3_600_000;
     const base = capabilityAnswers({ metrics: null, appLlmCost: now, exceptions: null });
     const { invoke } = collector(request => {
       if (!request.actionId.endsWith('/capture/costs/read')) return base(request);
       return { ok: true, source, since: now - 86_400_000, until: now,
-        items: [{ bucketStartMs: now - 3_600_000, route: null, provider: 'openai',
+        items: [{ bucketStartMs: hourStart, route: null, provider: 'openai',
           modelId: 'unlisted-for-axis-fixture', requestedModel: null, operation: 'chat', callCount: 1,
           tokens: { input: 900, output: 340, total: null, reasoning: null, cacheRead: null, cacheWrite: null },
-          tokenCategories: null, reportedCost: { amount: 0.06, currency: 'USD' }, firstSeenMs: now - 3_000_000, lastSeenMs: now - 180_000 }],
+          tokenCategories: null, reportedCost: { amount: 0.06, currency: 'USD' }, firstSeenMs: hourStart, lastSeenMs: hourStart + 180_000 }],
         coverage: { lostObservations: 1, reason: 'daemon_database_quota_exceeded', callCount: 1,
           tokenCategoryCallCount: 0, reportedCostCallCount: 1 } };
     });
