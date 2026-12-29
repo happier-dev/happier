@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { usePeripheralFeedDemand } from '@/sync/domains/state/storage';
 import { DaemonPetDiscoverResponseV1Schema, DaemonPetForgetLocalPackageResponseV1Schema, DaemonPetImportLocalPackageResponseV1Schema, PET_DAEMON_RPC_METHODS, type DaemonPetDiscoverRequestV1, type DaemonPetForgetLocalPackageRequestV1, type DaemonPetImportLocalPackageRequestV1 } from '@happier-dev/protocol/pets/daemonRpc';
 
@@ -330,16 +331,27 @@ export function PetsSettingsScreen() {
             // The persisted local-source record owns cleanup routing. Administration
             // selection only authorizes new discovery/import work, never relocation.
             const payload: DaemonPetForgetLocalPackageRequestV1 = { sourceKey: pet.previewAsset.sourceKey };
-            const raw = await machineRpcWithServerScope<unknown, DaemonPetForgetLocalPackageRequestV1>({
+            const cleanup = await machineRpcWithServerScope<unknown, DaemonPetForgetLocalPackageRequestV1>({
                 machineId: pet.previewAsset.target.machineId,
                 serverId: pet.previewAsset.target.serverId,
                 method: PET_DAEMON_RPC_METHODS.FORGET_LOCAL_PACKAGE,
                 payload,
                 signal: request.signal,
-            });
-            DaemonPetForgetLocalPackageResponseV1Schema.safeParse(raw);
+            }).then(
+                (raw) => {
+                    const response = DaemonPetForgetLocalPackageResponseV1Schema.safeParse(raw);
+                    return response.success ? response.data : { ok: false as const, errorCode: readRpcErrorCode(raw) };
+                },
+                (error: unknown) => ({ ok: false as const, errorCode: readRpcErrorCode(error) }),
+            );
+            if (!cleanup.ok && !request.signal.aborted) {
+                Modal.alert(
+                    t('settingsPets.removeFromDeviceDaemonErrorTitle'),
+                    cleanup.errorCode ? t('settingsPets.removeFromDeviceDaemonErrorSubtitle', { code: cleanup.errorCode }) : undefined,
+                );
+            }
         } catch {
-            // Removal from the device list is local user intent; daemon cleanup is best effort.
+            // Selection failed before the local removal could take effect.
         } finally {
             finishRequest(requestKey, request);
         }

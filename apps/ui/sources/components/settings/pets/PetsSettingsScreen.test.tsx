@@ -320,7 +320,11 @@ vi.mock('@/utils/platform/desktopHost', async (importOriginal) => {
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     return createTextModuleMock({
-        translate: (key: string) => `${translationPrefix}:${key}`,
+        translate: (key: string, args?: { code?: string }) => (
+            key === 'settingsPets.removeFromDeviceDaemonErrorSubtitle' && args?.code
+                ? `${translationPrefix}:${key} (${args.code})`
+                : `${translationPrefix}:${key}`
+        ),
         translateLoose: (key: string) => `${translationPrefix}:${key}`,
         getPreferredLanguage: () => translationPrefix,
     });
@@ -1577,6 +1581,31 @@ describe('PetsSettingsScreen', () => {
         expect(removeLocalPetSourceSpy).toHaveBeenCalledWith(importedLocalPetMetadata.sourceKey);
         expect(applyLocalSettingsSpy).not.toHaveBeenCalled();
         expect(screen.findByTestId('settings-pets-select-source-local-blink-e2e-fixture')).toBeNull();
+    });
+
+    it('reports the daemon cleanup refusal and rediscovers the retained package after reopening', async () => {
+        localPetSourcesState.current = { [importedLocalPetMetadata.sourceKey]: importedLocalPetMetadata };
+        machineRpcWithServerScopeMock.mockImplementation(async ({ method }: { method: string }) => {
+            if (method === PET_DAEMON_RPC_METHODS.FORGET_LOCAL_PACKAGE) {
+                return { ok: false, errorCode: 'rate_limited', error: 'Pet removal is rate limited.' };
+            }
+            if (method === PET_DAEMON_RPC_METHODS.DISCOVER_PACKAGES) {
+                return { ok: true, pets: [{ ...importedLocalPet, packageFormat: PET_PACKAGE_FORMAT_CODEX_ATLAS_V1 }] };
+            }
+            return null;
+        });
+        const { Modal } = await import('@/modal');
+        const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
+        const screen = await renderScreen(<PetsSettingsScreen />);
+
+        await screen.pressByTestIdAsync('settings-pets-remove-from-device-blink-e2e-fixture');
+        expect(screen.findByTestId('settings-pets-select-source-local-blink-e2e-fixture')).toBeNull();
+        expect(Modal.alert).toHaveBeenCalledWith(expect.any(String), expect.stringContaining('rate_limited'));
+
+        await act(async () => { screen.unmount(); });
+        const reopened = await renderScreen(<PetsSettingsScreen />);
+        await reopened.pressByTestIdAsync('settings-pets-detect-codex-pets');
+        expect(reopened.findByTestId('settings-pets-select-source-local-blink-e2e-fixture')).not.toBeNull();
     });
 
     it('deduplicates repeated remove presses while daemon removal is running', async () => {
