@@ -81,14 +81,23 @@ test('captures only the destination when navigating during analytics startup', a
     assert.equal(started, 1);
     assert.deepEqual(captures, [['$pageview', '/destination']]);
 
+    const show = async (persisted) => act(async () => {
+      window.dispatchEvent(new window.PageTransitionEvent('pageshow', { persisted }));
+    });
+    await show(false);
+    assert.deepEqual(captures, [['$pageview', '/destination']]);
+    await show(true);
+    assert.deepEqual(captures, [['$pageview', '/destination'], ['$pageview', '/destination']]);
+
     analytics.optOut();
+    await show(true);
     window.history.pushState(null, '', '/private');
     await act(async () => root.render(createElement(Analytics)));
     analytics.optIn();
     window.history.pushState(null, '', '/next');
     await act(async () => root.render(createElement(Analytics)));
     assert.equal(started, 1);
-    assert.deepEqual(captures, [['$pageview', '/destination'], ['$pageview', '/next']]);
+    assert.deepEqual(captures, [['$pageview', '/destination'], ['$pageview', '/destination'], ['$pageview', '/next']]);
   } finally {
     await act(async () => root.unmount());
   }
