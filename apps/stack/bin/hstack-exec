@@ -495,8 +495,8 @@ emergency_memory() { local total; total=$(memory_gb MemTotal); if [ "${total:-0}
 # had more than 7 GB, the largest kind 13, and that with files the system gives up when memory gets short.
 needed_memory() { echo 12; }
 
-# What has to be free on the disk, in GB. The small runs measured on 27 December 2026 wrote 0.3 to 2.6 GB.
-needed_disk() { if [ "$1" = small ]; then echo 12; else echo 20; fi; }
+# What has to be free on the disk, in GB. The runs measured in December 2026 wrote 0.3 to 3.1 GB, and 8.6 GB always stay free.
+needed_disk() { echo 12; }
 
 # Places of this worker no run holds.
 free_here() { # size places
@@ -510,7 +510,7 @@ free_here() { # size places
 # Sets how many runs of this size can start here now, by places, memory and disk, and the room for them: the free memory in
 # GB, or four times the disk above what a run needs if that is less, as a run takes about 4 GB of disk where it takes 16 GB of memory.
 count_room() { # size places
-  free=$(free_here "$1" "$2"); room=$((($(disk_left_mb) / 1000 - $(needed_disk "$1")) * 4))
+  free=$(free_here "$1" "$2"); room=$((($(disk_left_mb) / 1000 - $(needed_disk)) * 4))
   [ "$room" -lt "${memory:-$room}" ] || room=${memory:-$room}
   fit=$((room / $(needed_memory))); [ "$fit" -ge 1 ] || fit=1; [ "$fit" -le "$free" ] || fit=$free
 }
@@ -537,7 +537,7 @@ probe_worker() { # caller size needs places
   [ "$(uname)" = Linux ] || { echo 'not Linux, used only by name'; return; }
   [ "$1" != "$(hostname)" ] || { echo 'this computer'; return; }
   command -v pnpm >/dev/null || { echo 'pnpm is missing'; return; }
-  disk=$(( $(disk_left_mb) / 1000 )); [ "$disk" -ge "$(needed_disk "$2")" ] || { echo "$disk GB of disk left ($(($(free_disk_mb "$HOME") / 1000)) free, less what runs that just started will write), needs $(needed_disk "$2")"; return; }
+  disk=$(( $(disk_left_mb) / 1000 )); [ "$disk" -ge "$(needed_disk)" ] || { echo "$disk GB of disk left ($(($(free_disk_mb "$HOME") / 1000)) free, less what runs that just started will write), needs $(needed_disk)"; return; }
   why=$(lacks "$3"); [ -z "$why" ] || { echo "$why"; return; }
   # Only against a collapse: more runs than cores still finish sooner than runs that wait.
   load=$(cut -d. -f1 /proc/loadavg); [ "$load" -lt $(($(nproc) * 5 / 2)) ] || { echo "load $load, takes runs below $(($(nproc) * 5 / 2))"; return; }
@@ -596,7 +596,7 @@ serve() { # checkout-id folder wait size places needs command...
         place=$size-$place; exec 5>"places/$place"; lock -n 5 || continue
         # Counted at once, so that runs that start together see each other; what is kept for this one doesn't count against it.
         touch "places/$place.start"
-        [ "$wait" = 0 ] && floor=$(needed_disk "$size")000 || floor=8600; [ "$size" = small ] && own=1500 uses=2 || own=4000 uses=6
+        [ "$wait" = 0 ] && floor=$(needed_disk)000 || floor=8600; [ "$size" = small ] && own=1500 uses=2 || own=4000 uses=6
         free_memory "$(emergency_memory)"
         if [ $(($(disk_left_mb) + own)) -ge "$floor" ] && { [ -z "$(memory_gb MemTotal)" ] || [ $((memory + uses)) -ge "$needed" ]; }; then break 2; fi
         exec 5>&-; break
@@ -854,7 +854,7 @@ reasons() { for one in "$own"/probe.*; do echo "  ${one##*/probe.}: $(tail -n 1 
 # A worker says that its places are taken only when it has the memory, the disk and the rest for the run.
 why_none() { # answers
   if cat "$@" 2>/dev/null | grep -qE ' are taken$| is next$|^[0-9]+ [0-9]+$'; then echo 'every worker is full; waiting'; return; fi
-  echo "no worker fits this run now, it needs $(needed_memory) GB of memory and $(needed_disk "$size") GB of disk$([ "$needs" = - ] || echo ", and ${needs//,/ }"); waiting"
+  echo "no worker fits this run now, it needs $(needed_memory) GB of memory and $(needed_disk) GB of disk$([ "$needs" = - ] || echo ", and ${needs//,/ }"); waiting"
 }
 
 # Waits if at least so many others have waited longer for the same thing, until the one that many places before takes a place
