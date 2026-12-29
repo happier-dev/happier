@@ -1506,9 +1506,7 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
     }
 
     for (const item of overlapSkips) {
-        // Only a delivery that Home asks the provider to repeat needs a durable overlap decision.
-        collectTriggerDisposition(entries, item.trigger, skipped("overlap_coalesced"),
-            waiting !== null || retryable ? { id: eventOccurrenceDispositionId(item) } : undefined);
+        collectTriggerDisposition(entries, item.trigger, skipped("overlap_coalesced"), { id: eventOccurrenceDispositionId(item) });
     }
     await appendAutomationTriggerDispositionsInTx(tx, {
         accountId, observedAt: new Date(event.observationReceivedAt), entries, sourceMachineId: event.sourceMachineId,

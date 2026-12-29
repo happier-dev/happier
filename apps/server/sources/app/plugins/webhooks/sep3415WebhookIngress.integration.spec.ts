@@ -15,6 +15,7 @@ import {
     sealAutomationTriggerDefinitionStoredEnvelopeV1,
 } from "@happier-dev/protocol";
 import type { AutomationEventFilterV1 } from "@happier-dev/protocol/automations/automationEventFilterV1";
+import type { AutomationOverlapPolicyV1 } from "@happier-dev/protocol/automations/automationTriggerDefinition";
 import { AutomationDefinitionDetailSchema, AutomationDefinitionListResponseSchema, AutomationV3RunListResponseSchema } from "@happier-dev/protocol/automations/automationApiV3";
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from "@happier-dev/protocol/automations/automationWorkflowRecipeV2";
 import { formatPluginWebhookEndpointIdV1 } from "@happier-dev/protocol/plugins/webhooks/endpointV1";
@@ -111,6 +112,7 @@ async function seedOfflineAutomationTriggerFixture(
     filter: AutomationEventFilterV1 | null = null,
     existingAccount?: Readonly<{ id: string; encryptionMode?: string }>,
     source?: Readonly<{ serverId: string; eventName: string; delivery: "webhook" }>,
+    overlapPolicy?: AutomationOverlapPolicyV1,
 ) {
     const account = existingAccount ?? await db.account.create({
         data: { publicKey: randomUUID(), encryptionMode: "plain" },
@@ -185,6 +187,7 @@ async function seedOfflineAutomationTriggerFixture(
                         sourceConfig: source ?? { serverId: "linear-server", event: "issues.opened" },
                         displayLabel: "MCP event",
                         filter,
+                        ...(overlapPolicy ? { overlapPolicy } : {}),
                         maximumObservationAgeMs: null,
                     },
                 }),
@@ -984,7 +987,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
     });
 
     it("admits an MCP webhook event into one Run with the same occurrence identity as Machine delivery", async () => {
-        const fixture = await seedOfflineAutomationTriggerFixture();
+        const fixture = await seedOfflineAutomationTriggerFixture(null, undefined, undefined, "skip_duplicate");
         const reader = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
         const artifact = await db.artifact.create({ data: {
             id: randomUUID(),
@@ -1162,9 +1165,15 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             expect(badBodyRes.statusCode).toBe(400);
             expect(await db.automationRun.findMany({ where: { automationId: fixture.automation.id } })).toHaveLength(1);
 
-            // The default overlap policy still admits a distinct occurrence.
+            // A signed delivery coalesced during an active Run keeps that result after the Run ends.
             const nextEvent = Buffer.from(JSON.stringify({ ...event, eventId: "evt_http_route_002", cursor: "cur_http_2" }));
             expect((await postSigned("msg_http_2", nextEvent)).statusCode).toBe(202);
+            await expect(db.automationRun.count({ where: { automationId: fixture.automation.id } })).resolves.toBe(1);
+            await db.automationRun.update({ where: { id: runsAfterFirst[0]!.id }, data: { state: "succeeded", finishedAt: new Date() } });
+            expect((await postSigned("msg_http_2", nextEvent)).statusCode).toBe(202);
+            await expect(db.automationRun.count({ where: { automationId: fixture.automation.id } })).resolves.toBe(1);
+            const freshEvent = Buffer.from(JSON.stringify({ ...event, eventId: "evt_http_route_003", cursor: "cur_http_3" }));
+            expect((await postSigned("msg_http_3", freshEvent)).statusCode).toBe(202);
             await expect(db.automationRun.count({ where: { automationId: fixture.automation.id } })).resolves.toBe(2);
             await expect(db.automationRun.count({ where: { automationId: other.automation.id } })).resolves.toBe(0);
         } finally {
@@ -1513,6 +1522,8 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
                 where: { automationId: overlapFixture.automation.id }, data: { state: "succeeded", finishedAt: new Date() },
             });
             expect((await postEvent(overlapFixture.opaqueRouteId, acceptedOverlap)).statusCode).toBe(202);
+            expect(await db.automationRun.count({ where: { automationId: overlapFixture.automation.id } })).toBe(1);
+            expect((await postEvent(overlapFixture.opaqueRouteId, { ...acceptedOverlap, eventId: "evt_overlap_3" })).statusCode).toBe(202);
             expect(await db.automationRun.count({ where: { automationId: overlapFixture.automation.id } })).toBe(2);
 
             const runningSibling = await seedHttpEndpoint({});
