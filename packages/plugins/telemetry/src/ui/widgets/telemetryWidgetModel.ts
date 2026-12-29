@@ -214,14 +214,21 @@ export function readTelemetryWidgetFigure(
   seriesId: string = metric,
 ) {
   const value = readMetricValue(metric, read);
-  const series = readTelemetryWidgetSeries(read, seriesId, intervalMetricValue(metric));
-  if (series && value === null && (metric === 'p95' || metric === 'errorRate')
-    && measurementsOf(read)?.reasons.includes('gap')) {
-    let latest = null;
-    for (const point of series.points) {
-      if (point.y !== null && (latest === null || point.x >= latest.x)) latest = point;
+  const pick = intervalMetricValue(metric);
+  const series = readTelemetryWidgetSeries(read, seriesId, pick);
+  const measurements = measurementsOf(read);
+  if (value === null && (metric === 'p95' || metric === 'errorRate')
+    && measurements?.basis === 'metric_points' && measurements.reasons.includes('gap')) {
+    let latestUntil = -Infinity;
+    let latestValue = null;
+    for (const interval of read.trend) {
+      const measured = pick(interval);
+      if (measured != null && interval.until >= latestUntil) {
+        latestUntil = interval.until;
+        latestValue = measured;
+      }
     }
-    if (latest !== null) return { value: latest.y, series, latestMeasuredInterval: true };
+    if (latestValue !== null) return { value: latestValue, series, latestMeasuredInterval: true };
   }
   return { value, series, latestMeasuredInterval: false };
 }

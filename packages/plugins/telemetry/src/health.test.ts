@@ -13,6 +13,7 @@ import { createCaptureSqliteFixture, createCaptureSqliteWalFixture } from './tes
 import type { NormalizedMetricPoint } from './otlp/types.js';
 import { readKeyFlowWindow, readKeyFlowWindows } from './health.js';
 import { runTelemetryCollector } from './telemetry/runner.js';
+import { readTelemetryWidgetFigure } from './ui/widgets/telemetryWidgetModel.js';
 
 function histogram(status: number, counts: string[]): NormalizedMetricPoint {
     return { metricType: 'histogram', name: 'http.server.request.duration', unit: 's', temporality: 'delta',
@@ -198,6 +199,37 @@ describe('published selected key-flow reads', () => {
             const quiet = await host.invokeAction(action, { ...input, since: 2000, until: 3000, measure: read.measure });
             expect(quiet).not.toHaveProperty('selectedServiceName');
             expect(quiet).toMatchObject({ result: { status: 'unknown' }, routes: [], trend: [] });
+        } finally { await host.dispose(); await lease.release(); fixture.close(); }
+    });
+
+    it('shows the only measured p95 interval when a gap makes the full window unknown', async () => {
+        const fixture = createCaptureSqliteFixture();
+        for (const migration of captureMigrations) await migration.up(fixture.db);
+        const storage = { daemon: { database: async () => fixture.db } } as unknown as PluginServices['storage'];
+        const deploymentDatabases = { admitTelemetryRead: async () => ({
+            environment: { serverId: 'home', environmentId: 'app', revision: 1 }, collectorMachineId: 'collector',
+            capabilities: resolveDeploymentTelemetryCapabilitiesV1({ metrics: true }),
+        }) } as unknown as PluginServices['deploymentDatabases'];
+        const lease = await localCaptureBackground.acquireRuntime({ signal: new AbortController().signal, services: { storage } });
+        const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN,
+            services: { storage, deploymentDatabases } });
+        try {
+            const stored = (metric: NormalizedMetricPoint) => ({ kind: 'metric' as const, worktree: 'environment:app', metric });
+            await lease.runtime.store.write([
+                stored({ ...histogram(200, ['100', '0', '0']), count: '100' }),
+                stored({ ...histogram(200, ['0', '0', '100']), count: '100',
+                    startTimeUnixNano: '3000000000', timeUnixNano: '4000000000' }),
+            ]);
+            const action = databaseActionLocalIdV1(database.TELEMETRY_METRICS_READ_ACTION_ID_V1);
+            const reply = database.TelemetryMetricsReadResultV1Schema.parse(await host.invokeAction(action, {
+                serverId: 'home', environmentId: 'app', serviceName: 'checkout', since: 1000, until: 4000,
+                measure: { kind: 'http', statistic: 'p95' },
+            }));
+            expect(reply.result.measurements?.reasons).toContain('gap');
+            expect(reply.trend).toEqual([expect.objectContaining({ since: 1000, until: 2000, p95: expect.closeTo(9.5) })]);
+            expect(readTelemetryWidgetFigure('p95', reply)).toMatchObject({
+                value: expect.closeTo(9.5), series: null, latestMeasuredInterval: true,
+            });
         } finally { await host.dispose(); await lease.release(); fixture.close(); }
     });
 
