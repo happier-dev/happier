@@ -138,7 +138,7 @@ it('loads only new Viewed pages and starts from the beginning for a new head or 
             localInstanceKey: 'github.com',
             configuration: { v: 1, token: encodeGithubTriageConfiguration({ v: 1, scope: { kind: 'repository', repositoryKey: repository } })! },
         },
-        localRef: { kindId: 'pull-request', entryId: '1284', collisionScope: buildGithubCollisionScope(GITHUB_FIXTURE_REPOSITORY_ID) },
+        localRef: { kindId: 'pull-request', entryId: '1284', collisionScope: buildGithubCollisionScope(GITHUB_FIXTURE_REPOSITORY_ID)! },
         routingToken: repository, revision: { baseSha, headSha: headOid },
     });
     if (!comparisonSource) throw new Error('Expected GitHub comparison source');
@@ -173,7 +173,7 @@ it('loads only new Viewed pages and starts from the beginning for a new head or 
     let limit = 100;
     const { fileViewedActions } = comparisonSource.locator;
     const params = { actions: fileViewedActions, getReadLimit: () => limit, isCurrent: () => true,
-        execute: (invocation: typeof fileViewedActions.read) => invocation.action.localId === fileViewedActions.read.action.localId
+        execute: (invocation: Parameters<Parameters<typeof acquireScmFileViewedSource>[0]['execute']>[0]) => invocation.action.localId === fileViewedActions.read.action.localId
             ? readGithubFileViewed(invocation.input, stub.context) : setGithubFileViewed(invocation.input, stub.context),
     };
     const first = acquireScmFileViewedSource({ ...params, scopeKey: 'viewed-account-a' });
