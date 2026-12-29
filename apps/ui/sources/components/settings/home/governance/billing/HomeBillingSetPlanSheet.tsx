@@ -270,7 +270,7 @@ export function HomeBillingSetPlanSheet(
         title: plan.name,
         ...(description ? { description } : {}),
         ...(priced && !lower ? { trailing: priced } : {}),
-        disabled: lower || (mode.kind === 'polar' && current),
+        disabled: lower || (mode.kind === 'polar' && (current || !plan.monthlyAvailable)),
       },
     ];
   });

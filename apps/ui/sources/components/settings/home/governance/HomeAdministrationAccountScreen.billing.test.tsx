@@ -305,6 +305,28 @@ describe('a person’s Plan & usage', () => {
     ]);
   });
 
+  it('does not offer to switch the current annual-only Polar tier to monthly', async () => {
+    const catalogue = homePlansFixture({ planIds: ['plus', 'pro'] });
+    const home = await addHome({
+      person: {
+        ...polarPerson(),
+        effective: { planId: 'plus', source: 'polar', endsAt: null },
+        providerPlans: [
+          { planId: 'plus', source: 'polar', endsAt: RENEWS_AT, renews: true, interval: 'year' },
+        ],
+      },
+      plans: { body: { ...catalogue, plans: catalogue.plans.map(plan => plan.id === 'plus'
+        ? { ...plan, prices: [{ interval: 'year', amountMinor: 6_900, currency: 'usd' }] }
+        : plan) } },
+    });
+    const screen = await renderWithBilling(home);
+    await openSheet(screen, 'home-billing-person-set-plan', 'home-billing-set-plan-body');
+    const plusOptions = screen.tree.root.findAllByProps({ testID: 'home-billing-set-plan-plan:plus' });
+    const unavailable = plusOptions.length === 0 || plusOptions.some(row =>
+      row.props.disabled === true || row.props.accessibilityState?.disabled === true);
+    expect(unavailable, 'the current annual-only tier has no monthly product to switch to').toBe(true);
+  });
+
   it('uses the Polar payer’s tier even while a grant supplies their current benefits', async () => {
     const home = await addHome({
       person: {

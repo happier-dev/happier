@@ -38,6 +38,7 @@ export type HomeBillingPlanChoice = Readonly<{
   name: string;
   /** "$6.99" for a month, where this app shows prices; `null` for Cloud Free and wherever it shows none. */
   price: string | null;
+  monthlyAvailable: boolean;
   limits: AccountLimitsV1;
 }>;
 
@@ -58,14 +59,16 @@ export function homeBillingPlanChoices(
       id: null,
       name: homeBillingPlanTitle(null, plans),
       price: null,
+      monthlyAvailable: false,
       limits: plans.baseLimits,
     },
     ...plans.plans.map((plan) => {
-      const price = priced ? monthlyPrice(plan) : null;
+      const price = monthlyPrice(plan);
       return {
         id: plan.id,
         name: plan.name,
-        price: price
+        monthlyAvailable: price != null,
+        price: priced && price
           ? formatMinorAmount(price.amountMinor, price.currency, locale)
           : null,
         limits: plan.limits,
