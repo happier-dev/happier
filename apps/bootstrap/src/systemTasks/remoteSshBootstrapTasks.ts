@@ -56,7 +56,7 @@ export async function resolveRemoteSshHostTrustDefault(params: Readonly<{
   });
   const keyscan = await runCommandCapture({ ...keyscanInvocation, ...(params.signal ? { signal: params.signal } : {}) });
   if (keyscan.status !== 0 || !keyscan.stdout.trim()) {
-    throw new Error(redactSshText(keyscan.stderr || 'Failed to resolve SSH host key.'));
+    throw new SystemTaskExecutionError('native_ssh_host_key_unavailable', redactSshText(keyscan.stderr || 'Failed to resolve SSH host key.'));
   }
 
   const scanned = extractFirstScannedSshKnownHostLine(keyscan.stdout);

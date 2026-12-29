@@ -59,7 +59,12 @@ export function mapRemoteSshTaskToChecklistExecution(params: Readonly<{
     const currentStepId = typeof snapshot.currentStepId === 'string' && snapshot.currentStepId.trim().length > 0
         ? snapshot.currentStepId.trim()
         : null;
-    const currentItemId = currentStepId ? stepToItem.get(currentStepId) ?? null : null;
+    // A step without a row of its own (copying the command line) is part of the row that was reached last.
+    const currentItemId = currentStepId
+        ? stepToItem.get(currentStepId) ?? snapshot.events
+            .map((event) => stepToItem.get(resolveSystemTaskEventStepId(event as { stepId?: unknown }) ?? ''))
+            .findLast((itemId) => itemId !== undefined) ?? null
+        : null;
     const currentIndex = currentItemId
         ? engagedItems.findIndex((item) => item.id === currentItemId)
         : -1;

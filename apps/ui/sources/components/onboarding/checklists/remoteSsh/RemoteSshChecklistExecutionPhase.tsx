@@ -35,7 +35,8 @@ export const RemoteSshChecklistExecutionPhase = React.memo(function RemoteSshChe
     const result = props.activeTaskSnapshot?.result;
     const resultMessage = props.activeTaskSnapshot?.status === 'canceled'
         ? t('status.canceled')
-        : result && !result.ok ? resolveSystemTaskFailureMessage(result.error) ?? result.error.code : null;
+        // The first line says what failed. What the other computer printed after it is in the row's details.
+        : result && !result.ok ? (resolveSystemTaskFailureMessage(result.error) ?? result.error.code).split('\n', 1)[0] : null;
 
     return (
         <View testID={props.testID} style={styles.root}>

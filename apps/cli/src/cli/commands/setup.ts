@@ -23,6 +23,7 @@ import { isInteractiveTerminal, promptInput } from '@/terminal/prompts/promptInp
 import { promptMultipleChoice } from '@/terminal/prompts/promptMultipleChoice';
 import type { CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import type { PrivateHomeKeySignup, runCliAccountServiceSetupEntry } from '@/auth/accountService/cliAccountServiceSetupEntry';
+import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { isPrivateHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 import { warnAboutPrivateHomeHttp } from '@/server/warnAboutPrivateHomeHttp';
 import { isLoopbackServerHost } from '@/server/serverUrlClassification';
@@ -246,7 +247,7 @@ async function promptForExistingHomeTargetArgs(
 
 async function runHappyCliStep(
     args: readonly string[],
-    opts?: Readonly<{ env?: NodeJS.ProcessEnv; signal?: AbortSignal; stdio?: StdioOptions }>,
+    opts?: Readonly<{ env?: NodeJS.ProcessEnv; signal?: AbortSignal; stdio?: StdioOptions; onStderr?: (text: string) => void }>,
 ): Promise<number> {
     const { spawnHappyCLI } = await import('@/utils/spawnHappyCLI');
     const child = spawnHappyCLI([...args], {
@@ -255,8 +256,11 @@ async function runHappyCliStep(
         signal: opts?.signal,
         shell: false,
     });
+    child.stderr?.setEncoding('utf8').on('data', (text: string) => opts?.onStderr?.(text));
     return await new Promise<number>((resolve) => {
-        child.once('exit', (code) => resolve(typeof code === 'number' ? code : 1));
+        child.once('exit', (code) => { if (code === 0) resolve(0); });
+        // A failure waits for the last of its output, which can come after 'exit'.
+        child.once('close', (code) => resolve(typeof code === 'number' ? code : 1));
         child.once('error', () => resolve(1));
     });
 }
@@ -530,13 +534,16 @@ async function continueSetupForSelectedHome(input: Readonly<{
         display: string;
     }>): Promise<SetupContinuationOutcome | null> => {
         const display = step.display;
-        const exitCode = await input.runHappyCliStepFn(
-            step.argv,
-            input.signal ? { signal: input.signal } : undefined,
-        );
+        let stderr = '';
+        const exitCode = await input.runHappyCliStepFn(step.argv, {
+            ...(input.signal ? { signal: input.signal } : {}),
+            onStderr: (text) => { stderr += text; },
+        });
         if (exitCode !== 0) {
             if (input.quiet || input.authenticatedHomeCreateContinuation) {
-                throw Object.assign(new Error(`Setup step failed (exit ${exitCode}): ${display}`), {
+                throw Object.assign(new Error([
+                    `Setup step failed (exit ${exitCode}): ${display}`, redactBugReportSensitiveText(stderr.trim()),
+                ].filter(Boolean).join('\n')), {
                     code: 'home_create_reconciliation_failed',
                 });
             }
@@ -676,7 +683,7 @@ export async function handleSetupCommand(
     const argsForRun = planMode ? args.slice(1) : args;
     const assumeYesFlag = argsForRun.includes('--yes');
     // Under --yes a step can't wait for an answer. With --json its output leaves stdout to the one JSON result.
-    const stepStdio: StdioOptions = quiet ? 'ignore'
+    const stepStdio: StdioOptions = quiet ? ['ignore', 'ignore', 'pipe']
         : json ? ['ignore', 2, 2]
             : assumeYesFlag && !authenticatedHomeCreateContinuation ? ['ignore', 'inherit', 'inherit'] : 'inherit';
     const runHappyCliStepFn = deps.runHappyCliStepFn

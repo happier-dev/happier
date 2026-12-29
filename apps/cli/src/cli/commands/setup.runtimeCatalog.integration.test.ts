@@ -1,7 +1,7 @@
 import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -2121,6 +2121,34 @@ function withoutAgentCliPathOverrides(): () => void {
     });
   });
 
+  it('keeps the reason of a step that failed after the Home was made', async () => {
+    await withTempDir('happier-setup-quiet-step-reason-', async (homeDir) => {
+      envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: 'https://new-relay.example.test', HAPPIER_ACTIVE_SERVER_ID: undefined });
+      const { handleSetupCommand } = await importHandleSetupCommand();
+      // Only the child process is a stand-in: it fails the way a real step does, with its reason on stderr.
+      const spawnCli = await import('@/utils/spawnHappyCLI');
+      const spawned = vi.spyOn(spawnCli, 'spawnHappyCLI').mockImplementation((_args, options) => spawn(
+        process.execPath, ['-e', "console.error('The Home did not answer.'); process.exitCode = 1"], options ?? {},
+      ));
+      try {
+        await expect(handleSetupCommand(['--relay-url', 'https://new-relay.example.test', '--yes'], {
+          quiet: true,
+          invocation: 'authenticated-home-create-continuation',
+          applyServerSelectionFromArgs: async () => ['--yes'],
+          readCredentialsFn: async () => ({ encryption: { type: 'legacy', secret: new Uint8Array([1]) }, token: 't' } as any),
+          readMachineRegistrationFn: async () => ({ machineId: 'mid_123', confirmedByServer: true }),
+          isInteractiveTerminalFn: () => false,
+          isUserServiceManagerAvailableFn: () => true,
+          readBackgroundServiceSetupGuidanceFn: async () => createBackgroundServiceSetupGuidance({
+            targetServerUrl: 'https://new-relay.example.test', exactDefaultServiceExists: true, exactDefaultServiceRunning: false,
+          }),
+        })).rejects.toThrow(/Setup step failed \(exit 1\): .*service start\nThe Home did not answer\./);
+      } finally {
+        spawned.mockRestore();
+      }
+    });
+  });
+
   it('does not switch the default release-channel when setup is later cancelled by keeping conflicting services', async () => {
     await withTempDir('happier-setup-guided-decline-after-switch-', async (homeDir) => {
       envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: 'https://relay.example.test', HAPPIER_ACTIVE_SERVER_ID: undefined });
@@ -3242,7 +3270,7 @@ function withoutAgentCliPathOverrides(): () => void {
         }, controller.signal);
 
         expect(accountServiceEntry).toHaveBeenCalledWith(expect.objectContaining({ signal: controller.signal }));
-        expect(childSteps).toHaveBeenCalledWith(expect.any(Array), undefined);
+        expect(childSteps).toHaveBeenCalledWith(expect.any(Array), expect.not.objectContaining({ signal: expect.anything() }));
       });
     });
 

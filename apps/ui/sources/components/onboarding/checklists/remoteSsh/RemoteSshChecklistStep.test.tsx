@@ -1,4 +1,6 @@
 import { createdSshHomeDescriptor } from '@/dev/testkit/harness/personalHomeOverSshHost';
+import { buildRemoteSshChecklistItems } from './buildRemoteSshChecklistItems';
+import { mapRemoteSshTaskToChecklistExecution } from './mapRemoteSshTaskToChecklistExecution';
 import { createManualSystemTaskRunner } from '@/dev/testkit/harness/manualSystemTaskRunner';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
@@ -916,6 +918,40 @@ describe('RemoteSshChecklistStep', () => {
         });
 
         expect(runnerHarness.respondSpy).toHaveBeenCalledWith(expect.any(String), { replaceExistingServices: true });
+    });
+
+    it.each(['running', 'failed'] as const)('keeps the row of the step it is in while the command line is copied (%s)', async (status) => {
+        const failure = 'Remote payload transfer failed (exit 1).';
+        const snapshot = {
+            status,
+            currentStepId: 'ssh.payload.transfer',
+            latestMessage: 'Transferring',
+            awaitingInput: false,
+            events: ['ssh.trust', 'remote.cli.install', 'ssh.transport.ready', 'ssh.payload.transfer']
+                .map((stepId) => ({ type: 'progress', stepId, message: stepId })),
+            result: status === 'failed'
+                ? { ok: false, error: { code: 'remote_command_failed', message: `${failure}\nError: boom\n    at remoteInternals (/tmp/x.js:1:1)` } }
+                : null,
+        } as any;
+        const runnerHarness = createRunner({ snapshot });
+        let primary: { onPress: (() => void) | (() => Promise<void>) } | null = null;
+        const screen = await renderScreen(React.createElement(RemoteSshChecklistStep, {
+            testID: 'remote-ssh-step', mode: 'remoteRelayHost', relayUrl: 'https://relay.example.test',
+            runner: runnerHarness.runner, initialDraft: { username: 'dev', host: 'example.test' },
+            onWizardPrimaryChange: (state) => { primary = state as any; },
+        }));
+        for (let press = 0; press < 2; press++) {
+            await act(async () => { await primary?.onPress(); });
+            await flushHookEffects({ cycles: 3, turns: 3 });
+        }
+        const items = buildRemoteSshChecklistItems({ mode: 'remoteRelayHost' });
+        const rows = mapRemoteSshTaskToChecklistExecution({
+            snapshot, items, selectedIds: items.map((item) => item.id), errorTitle: 'Error',
+        });
+        expect([rows.trust_host?.status, rows.install_cli?.status]).toEqual(['done', status === 'failed' ? 'error' : 'running']);
+        // What the other computer's program printed belongs to the row's details, not on the page above Retry.
+        if (status === 'failed') expect(screen.getTextContent()).toContain(failure);
+        expect(screen.getTextContent()).not.toContain('remoteInternals');
     });
 
     it('asks a new host key in the one trust sheet, never inline, and continues with the trusted key', async () => {
