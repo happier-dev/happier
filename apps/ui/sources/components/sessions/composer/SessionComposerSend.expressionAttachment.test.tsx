@@ -365,4 +365,39 @@ describe('Main Session composer send', () => {
             await screen.unmount();
         }
     });
+    it('offers Unicode but no installed expressions when asking a saved walkthrough', async () => {
+        const { ASSET_PACK_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+        const { writeExistingSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const pack = {
+            id: 'a28631b6-3bee-459b-9319-de162a7ebc7a', title: 'Review emoji', headerVersion: 1, bodyVersion: 1,
+            isDecrypted: true as const, ownerAccountId: 'account-a', access: 'owner' as const, rawHeader: { v: 1, kind: ASSET_PACK_ARTIFACT_KIND_V1, title: 'Review emoji' },
+            body: JSON.stringify({ kind: 'asset', itemType: 'emoji', version: '1',
+                items: [{ id: 'review-wave', label: 'wave', mediaType: 'image/png', contentBase64: 'Z2lm' }] }),
+            seq: 2, createdAt: 1, updatedAt: 1,
+        };
+        promptArtifacts.replaceStoredRow(createPlainArtifactHttpFixture(pack, 'account-a'));
+        const { scope, openSession } = await prepareMainComposer();
+        const screen = await openSession();
+        await act(async () => storage.getState().applyArtifacts([pack]));
+        const input = () => screen.tree.findAllByType('AgentInput' as React.ElementType).at(-1)!;
+        const suggestions = () => input().props.autocompleteSuggestions[':'](':wave', new AbortController().signal, () => {});
+        try {
+            expect(await suggestions()).toEqual(expect.arrayContaining([
+                expect.objectContaining({ expressionRef: expect.objectContaining({ assetId: 'review-wave' }) }),
+                expect.objectContaining({ text: '👋' }),
+            ]));
+            await act(async () => {
+                writeExistingSessionDraft({ scope, sessionId: 's1', patch: { text: ':wave',
+                    routing: { recipient: { mode: 'scm_diff_summary', recipient: null,
+                        target: { cwd: '/tmp', resultId: 'saved', expectedRevision: 4, startNew: true } } } },
+                    materializationIntent: 'userEdit' });
+            });
+            expect(input().props.onExpressionAttachment).toBeNull();
+            expect(await suggestions()).toContainEqual(expect.objectContaining({ text: '👋' }));
+            expect(await suggestions()).not.toContainEqual(expect.objectContaining({ expressionRef: expect.anything() }));
+        } finally {
+            await screen.unmount();
+        }
+    });
+
 });

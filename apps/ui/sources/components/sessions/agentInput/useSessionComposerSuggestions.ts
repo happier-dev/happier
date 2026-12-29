@@ -17,13 +17,14 @@ export function useSessionComposerSuggestions(options: Readonly<{
     /** The Session's Account: its installed packs answer `:shortcode:`. */
     accountLifetime: ServerAccountScopeLifetime | null;
     kinds: readonly ComposerSuggestionKindId[];
+    expressionAttachments?: boolean;
     composerReferenceHost: ComposerReferenceSearchHost | null;
     actionController: Readonly<{ listSlashCommands(): readonly PluginContributedActionDescriptor[] }>;
     skillSource: SkillComposerSource | null;
     compaction?: AgentSessionCompactionCapability | null;
     compactionAvailability?: AgentSessionCompactionAvailabilityV1;
 }>): Readonly<Record<ComposerSuggestionTrigger, ActiveSuggestionsHandler>> {
-    const { sessionId, sessionAddress, accountLifetime, kinds, composerReferenceHost, actionController, skillSource, compaction, compactionAvailability } = options;
+    const { sessionId, sessionAddress, accountLifetime, kinds, expressionAttachments, composerReferenceHost, actionController, skillSource, compaction, compactionAvailability } = options;
     const nativeSkillChange = useSessionSelector(sessionId, undefined,
         session => kinds.includes('skill') ? session?.agentState?.nativeCatalogChangesV1?.skills : undefined);
     const references = React.useMemo(() => composerReferenceHost && kinds.includes('composerReference')
@@ -44,7 +45,7 @@ export function useSessionComposerSuggestions(options: Readonly<{
     }), [sessionId, kinds, accountLifetime, slashHost, actionController, compaction, compactionAvailability]);
     // `:shortcode:` reads the bundled Unicode catalog and the Session Account's installed packs.
     const expression = React.useCallback<ActiveSuggestionsHandler>((query, signal, onUpdate) => resolveSessionComposerSuggestions(sessionId, query, {
-        kinds, signal, onUpdate, composerReferenceHost: null, accountLifetime,
-    }), [sessionId, kinds, accountLifetime]);
+        kinds, signal, onUpdate, composerReferenceHost: null, accountLifetime, expressionAttachments,
+    }), [sessionId, kinds, accountLifetime, expressionAttachments]);
     return React.useMemo(() => ({ '@': at, '$': skill, '/': slash, ':': expression }), [at, skill, slash, expression]);
 }

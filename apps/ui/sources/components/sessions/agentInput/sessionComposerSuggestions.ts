@@ -30,6 +30,7 @@ export function resolveSessionComposerSuggestions(
     query: string,
     options: Readonly<{
         kinds: readonly ComposerSuggestionKindId[];
+        expressionAttachments?: boolean;
         signal: AbortSignal;
         /** The Session's Account, for its installed expression packs and saved commands. */
         accountLifetime?: ServerAccountScopeLifetime | null;
@@ -44,6 +45,7 @@ export function resolveSessionComposerSuggestions(
 ): Promise<AutocompleteSuggestion[]> {
     return getSuggestions(typeof session === 'string' ? session : session.sessionId, query, {
         kinds: options.kinds,
+        expressionAttachments: options.expressionAttachments,
         // Files are workspace state, not session state: the session supplies the machine and
         // the folder, and the search is addressed by those. Resolved per call, not captured,
         // so a session that only becomes resolvable mid-composition starts offering files

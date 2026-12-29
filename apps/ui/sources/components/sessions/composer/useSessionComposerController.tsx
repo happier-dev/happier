@@ -7531,6 +7531,7 @@ export function useSessionComposerController({
         sessionAddress: companionAddress,
         accountLifetime: sessionAccountLifetime,
         kinds: SESSION_COMPOSER_SUGGESTION_KINDS,
+        expressionAttachments: canAttachExpression,
         composerReferenceHost,
         actionController: composerPluginActionController,
         skillSource: sessionComposerSkillSource,
