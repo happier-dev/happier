@@ -379,7 +379,7 @@ describe('exact requester pending activation target (real SQLite)', () => {
             expect(await materialize()).toMatchObject({ ok: true, didMaterialize: false, pendingCount: 1, pendingBlockedCount: 1 });
             // The person keeps the words; nothing reaches the Agent.
             expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: f.session.id, localId: input.localId } } }))
-                .toMatchObject({ status: 'queued', deliveryState: 'blocked', deliveryBlockedReason: 'session_input_target_unavailable' });
+                .toMatchObject({ status: 'queued', deliveryState: 'blocked', deliveryBlockedReason: 'host_retired_before_dispatch' });
             expect(await db.sessionMessage.count({ where: { sessionId: f.session.id } })).toBe(0);
             expect(await enqueuePendingMessage({ ...f.input, localId: randomUUID() })).toMatchObject({ ok: false });
             return;

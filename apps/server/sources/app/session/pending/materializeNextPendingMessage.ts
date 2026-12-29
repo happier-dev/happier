@@ -259,8 +259,9 @@ async function blockPendingClaimInTx(params: {
 
 /**
  * A publisher whose Machine access was withdrawn starts no new turn. Its unclaimed
- * input stays the person's unsent words, held with the access reason, so the
- * runner has nothing left to admit and the access-loss end can proceed.
+ * input stays the person's unsent words, held as never dispatched, so the runner
+ * has nothing left to admit and the access-loss end can proceed. The App says the
+ * withdrawal while access is missing; after a new grant the next publisher releases it.
  */
 async function holdWithdrawnPublisherPendingInputInTx(params: {
     tx: Tx;
