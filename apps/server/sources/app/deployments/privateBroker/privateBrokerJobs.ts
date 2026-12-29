@@ -220,7 +220,7 @@ export function registerPrivateBrokerJobRoutes(
         return { ok: true, entryDigest: withdrawal.entryDigest };
     });
 
-    app.post(BROKER_SESSIONS_PATH, createPrivateBrokerSessions(store, settings, http, {
+    app.post(BROKER_SESSIONS_PATH, createPrivateBrokerSessions(store, settings, http, materialize, {
         admit: input => admitBrokerPress({ ...input, readOAuthMode }),
         readPressDigest: readBrokerSignedPressDigest,
         closing: closing.signal,

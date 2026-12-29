@@ -26,6 +26,7 @@ import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherP
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { createHomeCloudPublisherHost } from '@/app/session/cloud/createHomeCloudPublisherHost';
 import { startHomeCloudPublisherHost } from '@/app/session/cloud/startHomeCloudPublisherHost';
+import { sendWorkflowHomeOriginInput } from '@/app/workflows/sendWorkflowHomeOriginInput';
 import { db } from '@/storage/db';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createAccountTokenForTests, createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -887,7 +888,9 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: { ve
                     const beforeSlowStop = brokerStopReplies.length;
                     const stopping = stop(slow.sessionId);
                     try {
-                        await vi.waitFor(() => expect(brokerStopRequests).toContain(slow.sessionId), { timeout: 5000 });
+                        await vi.waitFor(() => expect(brokerStopReplies.slice(beforeSlowStop)).toEqual([
+                            { ok: true, result: { status: 'notRunning' } },
+                        ]), { timeout: 5000 });
                         releaseFirstReceipt.resolve();
                         const response = await stopping;
                         expect(response.json(), response.body).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
@@ -941,6 +944,13 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: { ve
                         await sendingFollowUp;
                     }
 
+                    const idle = await startForStop(followUpStartPrompt);
+                    await vi.waitFor(async () => {
+                        expect(await db.session.findUnique({
+                            where: { id: idle.sessionId }, select: { latestTurnStatus: true, active: true },
+                        })).toEqual({ latestTurnStatus: 'completed', active: true });
+                    }, { timeout: 5000 });
+
                     const live = await startForStop(withdrawnStartPrompt);
                     await vi.waitFor(async () => {
                         const receipt = await storage.database.query('SELECT result FROM broker_operation WHERE operation_id = $1', [live.startOperationId]);
@@ -961,7 +971,81 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: { ve
                     const wrongSession = await directStop(submitToken, randomUUID());
                     expect(wrongSession.statusCode).toBe(403);
                     expect(wrongSession.json(), wrongSession.body).toMatchObject({ ok: false, errorCode: 'broker_operation_unavailable' });
+                    const machineId = randomUUID();
+                    const installationId = randomUUID();
+                    const runId = randomUUID();
+                    const invocationRecordId = randomUUID();
+                    await db.machine.create({ data: { id: machineId, accountId, metadata: '{}', installationId } });
+                    await db.automationRun.create({ data: {
+                        id: runId, accountId, linkedAccountId: accountId, originKind: 'direct', causeKind: null, originSessionId: live.sessionId,
+                        state: 'running', scheduledAt: new Date(), dueAt: new Date(), claimedByMachineId: machineId,
+                        leaseExpiresAt: new Date(Date.now() + 60_000),
+                        workflowCustodyState: 'pending', workflowAcceptedSnapshotEnvelope: '{}',
+                        assignments: { create: { machineId, admittedMachineInstallationId: installationId, priority: 0 } },
+                        workflowInvocations: { create: { id: invocationRecordId, sequence: 0n, memberOrdinal: 0n,
+                            lifecycle: 'running', contentEnvelope: '{}' } },
+                    } });
+                    const workflow = {
+                        runId, accountId, machineId, installationId,
+                        authentication: { authority: 'account_automation' as const, authenticationEvidence: undefined, env: process.env },
+                        openPublisher: recovery.openPublisher, cancelTurn: recovery.cancelAdmittedTurn,
+                        reportPublicationFailure(error: unknown) { throw error; },
+                    };
+                    expect(await sendWorkflowHomeOriginInput(workflow)).toEqual({ kind: 'home', sessionId: live.sessionId });
+                    const pendingBefore = await db.sessionPendingMessage.count({ where: { sessionId: live.sessionId } });
+                    expect.soft(await sendWorkflowHomeOriginInput({
+                        ...workflow, input: { invocationRecordId, text: 'Workflow follow-up' },
+                    })).toEqual({ kind: 'refused', code: 'broker_signer_unavailable' });
+                    expect.soft(await db.sessionPendingMessage.count({ where: { sessionId: live.sessionId } })).toBe(pendingBefore);
+
+                    const pictureStartId = randomUUID();
+                    const pictureStartInput = { ...input, creationKey: randomUUID(), homePictureUploadIds: [randomUUID()] };
+                    const pictureStart = await prepareInstalledBrokerPress(authority, {
+                        brokerId, actionId, sessionId: pictureStartId, entries: [selected], proofLifetimeMs, input: pictureStartInput,
+                    });
+                    if (!pictureStart) throw new Error('Expected the App to sign the start with a picture');
+                    const startedWithPicture = await stopHome.inject({
+                        method: 'POST', url: `/v1/actions/${actionId}`, headers,
+                        payload: { v: 1, requestId: randomUUID(), input: pictureStartInput, brokerPress: pictureStart.press },
+                    });
+                    expect.soft(startedWithPicture.json(), startedWithPicture.body).toMatchObject({
+                        execution: { ok: false, errorCode: 'session_input_picture_target_unavailable' },
+                    });
+                    expect.soft(await db.session.count({ where: { id: pictureStartId } })).toBe(0);
+
+                    const sendPicture = { sessionId: live.sessionId, localId: randomUUID(),
+                        message: 'A message with a picture', homePictureUploadIds: [randomUUID()] };
+                    const picturePress = await prepareInstalledBrokerPress(authority, {
+                        brokerId, actionId: action, sessionId: live.sessionId, entries: [selected], proofLifetimeMs, input: sendPicture,
+                    });
+                    if (!picturePress) throw new Error('Expected the App to sign the message with a picture');
+                    const picture = await stopHome.inject({
+                        method: 'POST', url: `/v1/actions/${action}`, headers,
+                        payload: { v: 1, requestId: sendPicture.localId, input: sendPicture, brokerPress: picturePress.press },
+                    });
+                    expect.soft(picture.json(), picture.body).toMatchObject({
+                        execution: { ok: false, errorCode: 'session_input_picture_target_unavailable' },
+                    });
+                    expect.soft(await db.sessionPendingMessage.count({ where: { sessionId: live.sessionId, localId: sendPicture.localId } })).toBe(0);
+
+                    const waiting = { sessionId: idle.sessionId, localId: randomUUID(), message: 'A waiting message' };
+                    const waitingJob = await prepareInstalledBrokerPress(authority, {
+                        brokerId, actionId: action, sessionId: idle.sessionId, entries: [selected], proofLifetimeMs, input: waiting,
+                    });
+                    if (!waitingJob) throw new Error('Expected the App to sign the waiting message');
+                    const submit = (payload: Record<string, unknown>) => broker.app.inject({
+                        method: 'POST', url: BROKER_SESSIONS_PATH, headers: { authorization: `Bearer ${submitToken}` },
+                        payload: { startOperationId: idle.startOperationId, sessionId: idle.sessionId, ...payload },
+                    });
+                    const admitted = await submit({ kind: 'admit-send', job: waitingJob });
+                    expect(admitted.json(), admitted.body).toMatchObject({ ok: true });
                     await withdrawEntry();
+                    const beforeWaitingSend = providerPaths.length;
+                    const dispatch = await submit({
+                        kind: 'send', admission: admitted.json().result, localId: waiting.localId, message: waiting.message, turnId: randomUUID(),
+                    });
+                    expect.soft(dispatch.json(), dispatch.body).toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
+                    expect.soft(providerPaths).toHaveLength(beforeWaitingSend);
                     const beforeWithdrawnStop = brokerStopReplies.length;
                     const response = await stop(live.sessionId);
                     expect(response.json(), response.body).toMatchObject({ execution: { ok: true, result: { stopped: true } } });

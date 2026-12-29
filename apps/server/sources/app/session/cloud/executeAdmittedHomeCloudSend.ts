@@ -30,6 +30,11 @@ export async function executeAdmittedHomeCloudSend(params: Readonly<{
 }>): Promise<ActionExecuteResult> {
     const { input, placement, requester } = params;
     const uploadIds = 'homePictureUploadIds' in input ? input.homePictureUploadIds : undefined;
+    const brokerStartOperationId = params.sendMetadata?.runtime?.cloudBrokerStartOperationId;
+    if (uploadIds?.length && brokerStartOperationId) {
+        return { ok: false, errorCode: 'session_input_picture_target_unavailable',
+            error: 'session_input_picture_target_unavailable', effectAttempted: false };
+    }
     const context = projectHomeCloudActionContext(requester, params.context);
     const actionId = SESSION_MESSAGE_SEND_ACTION_ID_V1;
     const admission = resolveSessionMessageSendAdmission(context,
@@ -65,7 +70,6 @@ export async function executeAdmittedHomeCloudSend(params: Readonly<{
                         return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
                     }
                 }
-                const brokerStartOperationId = params.sendMetadata?.runtime?.cloudBrokerStartOperationId;
                 let brokerSendAdmission: PrivateBrokerSendAdmission | undefined;
                 if (brokerStartOperationId) {
                     const result = await admitHomeCloudBrokerSend({

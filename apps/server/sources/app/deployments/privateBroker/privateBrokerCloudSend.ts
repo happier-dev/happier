@@ -8,7 +8,7 @@ import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/cry
 import type { admitBrokerPress, readBrokerSignedPressDigest } from './privateBrokerJobs';
 import { privateBrokerSessionAcceptedSchema, type privateBrokerSessionRequestSchema } from './privateBrokerSessionContract';
 import type { connectPrivateBrokerStore } from './privateBrokerStore';
-import { brokerUnavailable, runConsumedPrivateBrokerOperation } from './runPrivateBrokerOperation';
+import { brokerFailure, brokerUnavailable, runConsumedPrivateBrokerOperation } from './runPrivateBrokerOperation';
 
 type SessionRequest = z.output<typeof privateBrokerSessionRequestSchema>;
 type Store = Awaited<ReturnType<typeof connectPrivateBrokerStore>>;
@@ -38,6 +38,7 @@ export function createPrivateBrokerCloudSend(
             const parsed = SessionSendMessagePublicInputSchema.safeParse(job.input);
             if (!parsed.success || !('message' in parsed.data) || !parsed.data.localId
                 || parsed.data.sessionId !== sessionId || proof.requester.sessionId !== sessionId) return brokerUnavailable();
+            if (parsed.data.homePictureUploadIds?.length) return brokerFailure('session_input_picture_target_unavailable');
             const { localId, message } = parsed.data;
             const { operationId } = proof;
             const digest = (pressDigest: string) => digestSend(homeId, startOperationId, sessionId, pressDigest, localId, message);

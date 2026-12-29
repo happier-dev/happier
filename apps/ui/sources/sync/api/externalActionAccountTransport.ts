@@ -1097,10 +1097,14 @@ export async function executeWithStagedHomeSessionPictures(params: Readonly<{
     sessionId: string;
     input: Readonly<Record<string, unknown>>;
     submission: HomeSessionPictureSubmission;
+    brokerStartOperationId?: string;
     context: ActionExecutorContext;
     execute: (input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>;
 }>): Promise<ActionExecuteResult> {
     const { request, assertCurrent, context, execute, input, sessionId, submission } = params;
+    if (params.brokerStartOperationId) {
+        return { ...failure('session_input_picture_target_unavailable'), effectAttempted: false };
+    }
     const pictures = createHomeSessionPictureUpload(request, { sessionId }, context.signal);
     const alreadyStaged = submission.uploadIds !== undefined;
     let issued = false;

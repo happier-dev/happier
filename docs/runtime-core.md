@@ -1472,6 +1472,15 @@ vendor runtime for the lifetime of the response. A retained Start binds the
 vendor Session to the Home Session. The Broker masks credential text before
 streaming observations, and Home publishes them through its Session owners.
 
+Broker-backed Cloud Sessions accept text input. A Workflow follow-up needs a
+signed Send admission before Home queues it. The Broker resolves the Session's
+current credential before a waiting Send starts. A reply already running can
+finish after credential withdrawal. Editing or removing Pending input changes
+the Home queue. If the Broker already admitted the Send, it can still execute
+the original text. After restoring a Broker database from backup, reconcile
+earlier Sends and their outcomes before resuming execution. Sends settled after
+the backup may otherwise run again.
+
 ## Native Agent seam
 
 In 0.3 development, the Codex app-server contribution enables the native

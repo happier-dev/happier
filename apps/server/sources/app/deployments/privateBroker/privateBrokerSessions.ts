@@ -11,7 +11,6 @@ import { RuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metada
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { isPluginError } from '@happier-dev/protocol/plugins/errorPredicate';
 import { AgentSessionConfigurationSnapshotV1Schema } from '@happier-dev/protocol/runtime';
-import type { ConnectedAccountMaterialization } from '@happier-dev/cli-common/connectedAccounts';
 import type { AgentSessionOpenRequest, AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
@@ -21,8 +20,9 @@ import { readHomeCloudStartSelection } from '@/app/session/cloud/prepareAdmitted
 import { readCloudModelInventory, requireHomeCloudModelProbe } from '@/app/session/cloud/readHomeCloudAgentModels';
 import { projectHomeCloudRuntimeConfiguration } from '@/app/session/cloud/projectHomeCloudOpenConfiguration';
 
+import type { BrokerEntryRow } from './privateBrokerStore';
 import { openBrokerNdjson } from './privateBrokerNdjson';
-import { createBrokerEntryRenewal } from './privateBrokerEntryRenewal';
+import type { createBrokerEntryRenewal } from './privateBrokerEntryRenewal';
 import { createPrivateBrokerCloudSend } from './privateBrokerCloudSend';
 import { bindPrivateBrokerCloudInvocation, openPrivateBrokerCloudRuntime, reportBrokerCloudCleanupFailure } from './openPrivateBrokerCloudRuntime';
 import { privateBrokerSessionAcceptedSchema, privateBrokerSessionEventSchema, privateBrokerSessionReadingSchema, privateBrokerSessionRequestSchema } from './privateBrokerSessionContract';
@@ -50,9 +50,9 @@ function failure(error: unknown) {
 
 export function createPrivateBrokerSessions(
     store: BrokerStore, settings: JobSettings, http: Parameters<typeof createBrokerEntryRenewal>[2],
+    materialize: ReturnType<typeof createBrokerEntryRenewal>,
     { admit, readPressDigest, closing }: { admit: typeof admitBrokerPress; readPressDigest: typeof readBrokerSignedPressDigest; closing: AbortSignal },
 ) {
-    const materialize = createBrokerEntryRenewal<ConnectedAccountMaterialization>(store, settings, http);
     type Connection = Pick<StartRecord, 'homeId' | 'sessionId'> & {
         opened: Opened;
         signal: AbortSignal;
@@ -146,7 +146,7 @@ export function createPrivateBrokerSessions(
 
     async function send(
         { opened, signal }: Connection, operationId: string,
-        prompt: string, inputId: string, turnId: string,
+        prompt: string, inputId: string, turnId: string, row?: BrokerEntryRow,
     ) {
         const outcome = Promise.withResolvers<z.output<typeof privateBrokerSessionAcceptedSchema> | ReturnType<typeof brokerFailure>>();
         const input: AgentSessionSendRequest = { inputIds: [inputId], input: { text: prompt }, delivery: { kind: 'newTurn', turnId } };
@@ -157,7 +157,7 @@ export function createPrivateBrokerSessions(
         });
         const lost = () => outcome.resolve(brokerUncertain());
         signal.addEventListener('abort', lost, { once: true });
-        void opened.run(() => opened.runtime.send(input, { signal }), signal, operationId).then(result => {
+        void opened.run(() => opened.runtime.send(input, { signal }), signal, operationId, row).then(result => {
             outcome.resolve(result.status === 'admitted' ? brokerUncertain() : brokerFailure(result.diagnostic.code));
         }, error => outcome.resolve(failure(error)));
         try { return await outcome.promise; }
@@ -237,6 +237,10 @@ export function createPrivateBrokerSessions(
             }
             const original = SessionSpawnNewHomeActionInputV2Schema.safeParse(job.input);
             const sessionId = proof.requester.sessionId;
+            if (original.success && original.data.homePictureUploadIds?.length) {
+                refuse(brokerFailure('session_input_picture_target_unavailable'));
+                return reply;
+            }
             const prompt = original.success ? original.data.initialInput?.text : undefined;
             if (!original.success || !sessionId || !prompt || admitted.entries.length !== 1) {
                 refuse();
@@ -321,7 +325,11 @@ export function createPrivateBrokerSessions(
             const connection = open.get(startOperationId);
             reply.send(await cloudSend.dispatch(input, homeId, connection && {
                 signal: connection.signal,
-                send: (operationId, message, localId, turnId) => send(connection, operationId, message, localId, turnId),
+                async send(operationId, message, localId, turnId) {
+                    const retained = await readStart(startOperationId, sessionId, homeId).catch(brokerUnavailable);
+                    if (!retained.ok) return retained;
+                    return await send(connection, operationId, message, localId, turnId, retained.row);
+                },
             }));
             return reply;
         }

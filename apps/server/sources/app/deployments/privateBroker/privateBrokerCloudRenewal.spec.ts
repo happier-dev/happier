@@ -1,6 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 
-import type { ConnectedAccountMaterialization } from '@happier-dev/cli-common/connectedAccounts';
 import { createFetchPluginHttpRuntime } from '@happier-dev/cli-common/plugins/http';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { createBrokerEntrySealContextV1, type BrokerEntryHeaderV1 } from '@happier-dev/protocol/broker/brokerJobV1';
@@ -37,7 +36,7 @@ it('masks each Cloud Session response and log when two invocations overlap durin
                     ref: { service: agent.credentialService, accountId: 'fixture-account' },
                 } satisfies BrokerEntryHeaderV1;
                 const expires = 'fixture-expired-private-material';
-                const renewed = 'fixture-renewed-private-material';
+                let renewed = 'fixture-renewed-private-material';
                 const envelope = await sealBrokerEntrySecret(key, createBrokerEntrySealContextV1(scope, key.keyId),
                     { credentialValues: { accessToken: expires }, configurationValues: {} });
                 const digest = randomUUID();
@@ -65,7 +64,7 @@ it('masks each Cloud Session response and log when two invocations overlap durin
                     refresh,
                 };
                 const http = createFetchPluginHttpRuntime(async () => { throw new Error('Unexpected HTTP request'); });
-                const materialize = createBrokerEntryRenewal<ConnectedAccountMaterialization>(store, { key }, http);
+                const materialize = createBrokerEntryRenewal(store, { key }, http);
                 const invocation = bindPrivateBrokerCloudInvocation({
                     agent: { ...agent, credential }, row, materialize, http, accountId,
                     signal: lifetime.signal, sessionId: 'fixture-session', operationId: 'fixture-operation',
@@ -102,6 +101,12 @@ it('masks each Cloud Session response and log when two invocations overlap durin
                     expect(JSON.stringify(firstResult.response) === maskedReply, 'first response masks credential material').toBe(true);
                     expect(JSON.stringify(secondResult.response) === maskedReply, 'second response masks credential material').toBe(true);
                     expect([firstResult.correctHeader, secondResult.correctHeader]).toEqual([true, true]);
+
+                    renewed = 'fixture-renewed-again';
+                    const third = await call('third');
+                    expect(third.correctHeader).toBe(true);
+                    expect(JSON.stringify(third.response)).toBe(maskedReply);
+                    expect(refresh).toHaveBeenCalledTimes(2);
                 } finally {
                     releaseRefresh.resolve();
                     await first.catch(() => undefined);

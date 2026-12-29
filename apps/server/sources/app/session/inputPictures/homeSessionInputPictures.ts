@@ -128,7 +128,9 @@ export async function stageHomeSessionInputPicture(input: AuthenticatedPictureOw
             if (error instanceof PluginError) return null;
             throw error;
         });
-        if (!metadata) return { ok: false, error: 'session_input_picture_target_unavailable' };
+        if (!metadata || metadata.ownerEnvelope.v.runtime?.cloudBrokerStartOperationId) {
+            return { ok: false, error: 'session_input_picture_target_unavailable' };
+        }
         const selection = readRetainedHomeCloudSelection(metadata.ownerEnvelope.v, metadata.hasTurn);
         const pictures = selection && await readHomeCloudAgentInputPictures(selection.identity);
         if (!pictures || input.bytes.byteLength > pictures.maxFileBytes) {

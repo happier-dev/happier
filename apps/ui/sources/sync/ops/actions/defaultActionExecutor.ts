@@ -7549,9 +7549,13 @@ function deferActionPort<T>(create: () => T): () => T {
       if (!accountContext || machineContext || !sessionId || source.kind !== 'session' || source.sessionId !== sessionId || !isRecord(input)) {
         return buildUnavailableSessionInputTargetFailureV1();
       }
+      const session = storage.getState().sessions[sessionId];
+      const brokerStartOperationId = session && areServerProfileIdentifiersEquivalent(session.serverId, accountContext.serverId)
+        ? session[SESSION_OWNER_METADATA_PROJECTION]?.ownerMetadata.runtime?.cloudBrokerStartOperationId
+        : undefined;
       const result = await executeWithStagedHomeSessionPictures({
         request: accountContext.request, assertCurrent: () => accountContext.assertCurrent(),
-        sessionId, input, submission: composerSubmission.homePictureSubmission,
+        sessionId, input, submission: composerSubmission.homePictureSubmission, brokerStartOperationId,
         context: resolved, execute: executeHere,
       });
       return projectVoiceApprovalGuidance(resolved, actionId, result);
@@ -8602,8 +8606,10 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
       }
     };
     const submission = composer.homePictureSubmission;
+    const session = api.scoped ? storage.getState().sessions[target.sessionId] : undefined;
+    const brokerStartOperationId = session?.[SESSION_OWNER_METADATA_PROJECTION]?.ownerMetadata.runtime?.cloudBrokerStartOperationId;
     return executeWithStagedHomeSessionPictures({ request: api.transport.request, assertCurrent, sessionId: target.sessionId,
-      input, submission, context, execute: async (value, actionContext) => {
+      input, submission, brokerStartOperationId, context, execute: async (value, actionContext) => {
         const input = submission.retainedSendInput ?? value;
         await submission.onSendPrepared?.(SessionSendMessageInputSchema.parse(input));
         assertCurrent();

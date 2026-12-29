@@ -1,7 +1,6 @@
 import { openNativeAgentSessionUntilAbort } from '@happier-dev/agent-session-host';
 import { createNativeAgentSessionPublications } from '@happier-dev/agent-session-host/nativeAgentSessionPublications';
 import { createUnavailablePluginServices } from '@happier-dev/agent-session-host/pluginServices';
-import type { ConnectedAccountMaterialization } from '@happier-dev/cli-common/connectedAccounts';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ConnectedAccountReadContext } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -30,12 +29,12 @@ type BrokerCloudInvocationInput = Readonly<{
     accountId: string;
     operationId: string;
     row: BrokerEntryRow;
-    materialize: ReturnType<typeof createBrokerEntryRenewal<ConnectedAccountMaterialization>>;
+    materialize: ReturnType<typeof createBrokerEntryRenewal>;
     http: NonNullable<Parameters<typeof createHomeCloudInvocationServices>[0]['httpAdapter']>;
 }>;
 
 export function bindPrivateBrokerCloudInvocation(params: BrokerCloudInvocationInput) {
-    const { agent, sessionId, signal, row, http } = params;
+    const { agent, sessionId, signal, http } = params;
     const plugin = { id: agent.identity.pluginId, version: agent.identity.pluginVersion };
     const contribution = { id: agent.localId, qualifiedId: buildQualifiedPluginContributionKey({
         pluginId: plugin.id, localId: agent.localId,
@@ -48,7 +47,7 @@ export function bindPrivateBrokerCloudInvocation(params: BrokerCloudInvocationIn
         accountId: params.accountId, requestId: params.operationId,
         authentication: { authority: 'present_user' as const, authenticationEvidence: undefined, env: process.env },
     };
-    const invocation: HomeCloudInvocation = {
+    const invocation = (row: BrokerEntryRow): HomeCloudInvocation => ({
         requester: startRequester, signal,
         async materialize(purpose, operand, options) {
             const { ref, authenticationModeId, settings } = row.scope;
@@ -100,9 +99,10 @@ export function bindPrivateBrokerCloudInvocation(params: BrokerCloudInvocationIn
             if (!material.ok) throw new PluginError({ code: material.errorCode, effectAttempted: false });
             return material.grant;
         },
-    };
-    const run = <T>(effect: () => T | Promise<T>, signal = params.signal, requestId = params.operationId) =>
-        services.run({ ...invocation, requester: { ...startRequester, requestId }, signal }, effect);
+    });
+    const run = <T>(
+        effect: () => T | Promise<T>, signal = params.signal, requestId = params.operationId, row = params.row,
+    ) => services.run({ ...invocation(row), requester: { ...startRequester, requestId }, signal }, effect);
     return { services, run };
 }
 

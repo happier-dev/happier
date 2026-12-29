@@ -2851,6 +2851,18 @@ describe('default Action executor mode and catalog contracts', () => {
       expect(await pictureExecutor.execute('session.message.send', { ...scopedPictureInput, sessionId: 'other-session' }, { surface: 'ui' }))
         .toMatchObject({ ok: false, errorCode: 'session_input_target_unavailable' });
       expect(stagedPictures).toEqual([]);
+      const ownerMetadata = { v: 1 as const, runtime: { cloudBrokerStartOperationId: 'hosted-operation' } };
+      storage.setState({ sessions: { ...storage.getState().sessions, 'external-send': {
+        ...session, [SESSION_OWNER_METADATA_PROJECTION]: {
+          kind: 'owner', ownerMetadataEnvelope: { t: 'plain', v: ownerMetadata }, ownerMetadata,
+        },
+      } } });
+      const inputsBeforePictureRefusal = sentInputs.length;
+      expect(await pictureExecutor.execute('session.message.send', scopedPictureInput, { surface: 'ui' }))
+        .toMatchObject({ ok: false, errorCode: 'session_input_picture_target_unavailable', effectAttempted: false });
+      expect(stagedPictures).toEqual([]);
+      expect(sentInputs).toHaveLength(inputsBeforePictureRefusal);
+      storage.setState({ sessions: { ...storage.getState().sessions, 'external-send': session } });
       outcome = SessionMessageSendResultV1Schema.parse({ status: 'accepted', localId: scopedPictureInput.localId });
       losePictureReceipt = true;
       expect(await pictureExecutor.execute('session.message.send', scopedPictureInput, { surface: 'ui' }))

@@ -77,6 +77,9 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
         || !retained.ownerEnvelope.v.runtime?.cloudBrokerStartOperationId)) {
         throw new PluginError({ code: 'broker_operation_unavailable', effectAttempted: false });
     }
+    if (uploadIds?.length && (brokerProof || (retained && retained.ownerEnvelope.v.runtime?.cloudBrokerStartOperationId))) {
+        throw new PluginError({ code: 'session_input_picture_target_unavailable', effectAttempted: false });
+    }
     const scope = { kind: 'creation' as const, creationKey: identity.creationKey };
     await retireUnboundHomeSessionInputPictures({
         actorAccountId: requester.accountId, authentication: requester.authentication, scope, keepUploadIds: uploadIds,
