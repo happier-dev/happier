@@ -317,9 +317,10 @@ export async function executeSessionComposerResolution(args: Readonly<{
     const qa = args.resolved.reviewMode === 'qa';
     if (qa || instructions.length === 0) {
       if (!accountScope || !isAccountCurrent() || !args.openExecutionRunDraft) return false;
-      clearAcceptedComposer(args);
       args.openExecutionRunDraft(qa ? reviewQaStartSeed({ scope: accountScope, sessionId: args.sessionId, instructions })
         : { scope: accountScope, sessionId: args.sessionId, actionId: 'review.start' });
+      // The launcher shares the Session draft; consume only the parent composer's command.
+      args.setMessage('');
       return true;
     }
 

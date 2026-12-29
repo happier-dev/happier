@@ -10,7 +10,7 @@ import { buildExecutionRunActionDraftInputForUi } from '@/sync/domains/actions/b
 import { createExecutionRunLauncherDetailsTab, resolveExecutionRunLauncherIntentForAction } from './executionRunLauncherModel';
 
 export type ExecutionRunLauncherDraftSeed = Readonly<{ scope: ServerAccountScope }> & (
-    /** `input` prefills the form and replaces its unsent draft. Without it the form opens as the person left it. */
+    /** `input` prefills the form. A seed without instructions keeps the person's draft text. */
     | Readonly<{ sessionId: string; actionId: ActionId; input?: Record<string, unknown> }>
     | Readonly<{ sessionId: null; actionId: 'review.start'; input: Record<string, unknown> }>
 );
@@ -25,9 +25,10 @@ export function prepareExecutionRunLauncherDraft(seed: ExecutionRunLauncherDraft
     const intent = resolveExecutionRunLauncherIntentForAction(seed.actionId) ?? 'review';
     if (!seed.input) return createExecutionRunLauncherDetailsTab(intent);
     const roleId = typeof seed.input.roleId === 'string' ? seed.input.roleId : null;
+    const instructions = typeof seed.input.instructions === 'string' ? seed.input.instructions : '';
     writeExistingSessionDraft({ scope: seed.scope, sessionId: seed.sessionId, patch: {
         executionRunLauncher: { key: executionRunLauncherDraftKey({ intent, roleId }), patch: {
-            text: typeof seed.input.instructions === 'string' ? seed.input.instructions : '',
+            ...(instructions.trim() ? { text: instructions } : {}),
             selection: StrictJsonValueSchema.parse({
                 identity: { correlationId: randomUUID(), inputLocalId: randomUUID() },
                 actionInput: seed.input,
