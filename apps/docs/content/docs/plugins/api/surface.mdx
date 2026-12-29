@@ -3,8 +3,8 @@ title: Public API surface
 description: Every symbol the Plugin SDK exports and the entrypoint it comes from — generated from the SDK's own api-surface projection.
 ---
 
-The SDK exports **5,377 symbols** across **70 entrypoints**:
-2,047 values and 3,330 types. This page is the index — it answers
+The SDK exports **5,379 symbols** across **70 entrypoints**:
+2,048 values and 3,331 types. This page is the index — it answers
 "does this exist, and where do I import it from", which is the question a type
 definition file cannot answer until you already know the answer.
 
@@ -52,7 +52,7 @@ catch.
 | `@happier-dev/plugin-sdk/database/operation-results` | author | any | 5 | 0 |
 | `@happier-dev/plugin-sdk/database/statement-table` | author | any | 3 | 0 |
 | `@happier-dev/plugin-sdk/database/value-draft` | author | any | 3 | 1 |
-| `@happier-dev/plugin-sdk/deployment-targets` | author | any | 2 | 4 |
+| `@happier-dev/plugin-sdk/deployment-targets` | author | any | 2 | 5 |
 | `@happier-dev/plugin-sdk/errors` | author | any | 14 | 2 |
 | `@happier-dev/plugin-sdk/events` | author | any | 68 | 38 |
 | `@happier-dev/plugin-sdk/exec` | author | daemon | 2 | 19 |
@@ -65,7 +65,7 @@ catch.
 | `@happier-dev/plugin-sdk/machine-provisioners` | author | any | 71 | 54 |
 | `@happier-dev/plugin-sdk/machine-provisioners/lima` | author | daemon | 14 | 5 |
 | `@happier-dev/plugin-sdk/machine-provisioners/ssh` | author | daemon | 10 | 1 |
-| `@happier-dev/plugin-sdk/managed-services` | author | daemon | 6 | 39 |
+| `@happier-dev/plugin-sdk/managed-services` | author | daemon | 7 | 39 |
 | `@happier-dev/plugin-sdk/managed-services/native` | author | daemon | 4 | 5 |
 | `@happier-dev/plugin-sdk/manifest` | author | any | 13 | 58 |
 | `@happier-dev/plugin-sdk/mcp` | author | daemon | 2 | 47 |
@@ -297,13 +297,13 @@ Anywhere. Source: `src/database/value-draft/index.ts`.
 
 </Accordion>
 
-<Accordion title="@happier-dev/plugin-sdk/deployment-targets — 6 exports">
+<Accordion title="@happier-dev/plugin-sdk/deployment-targets — 7 exports">
 
 Anywhere. Source: `src/deployment-targets/index.ts`.
 
 **Values** — `VERCEL_DEPLOYMENT_HOSTED_HTTP_SCOPE_V1`, `VERCEL_DEPLOYMENT_PLUGIN_ID_V1`
 
-**Types** — `DeploymentTargetOwnedVariableV1`, `DeploymentTargetVariableMetadataV1`, `DeploymentTargetVariablesSyncInputV1`, `DeploymentTargetVariablesSyncResultV1`
+**Types** — `DeploymentTargetCreateInputV1`, `DeploymentTargetOwnedVariableV1`, `DeploymentTargetVariableMetadataV1`, `DeploymentTargetVariablesSyncInputV1`, `DeploymentTargetVariablesSyncResultV1`
 
 </Accordion>
 
@@ -425,11 +425,11 @@ Daemon only. Source: `src/machine-provisioners/ssh/index.ts`.
 
 </Accordion>
 
-<Accordion title="@happier-dev/plugin-sdk/managed-services — 45 exports">
+<Accordion title="@happier-dev/plugin-sdk/managed-services — 46 exports">
 
 Daemon only. Source: `src/managed-services/index.ts`.
 
-**Values** — `ManagedDependencyDescriptorSchema`, `ManagedServiceLocalIdSchema`, `projectUnavailableManagedDependency`, `readManagedDependencyExecutable`, `readManagedServiceEndpointUrl`, `toManagedServiceResponse`
+**Values** — `HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1`, `ManagedDependencyDescriptorSchema`, `ManagedServiceLocalIdSchema`, `projectUnavailableManagedDependency`, `readManagedDependencyExecutable`, `readManagedServiceEndpointUrl`, `toManagedServiceResponse`
 
 **Types** — `ManagedDependenciesService`, `ManagedDependencyContribution`, `ManagedDependencyDescriptor`, `ManagedDependencyReady`, `ManagedDependencyStatus`, `ManagedExecutableRef`, `ManagedServiceAttachClientAccess`, `ManagedServiceClientAccess`, `ManagedServiceCredentialBinding`, `ManagedServiceEndpointHostPolicy`, `ManagedServiceEndpointUrlFacts`, `ManagedServiceEndpointUrlRejection`, `ManagedServiceEndpointUrlResult`, `ManagedServiceErrorCode`, `ManagedServiceHandle`, `ManagedServiceHealthCheck`, `ManagedServiceHttpHealthAlternative`, `ManagedServiceHttpHealthJsonPropertyRequirement`, `ManagedServiceHttpHealthResponse`, `ManagedServiceLocalId`, `ManagedServiceMaterializationInjection`, `ManagedServiceNativeInstanceV1`, `ManagedServiceNativeLifecycleV1`, `ManagedServiceNativeLogCursorV1`, `ManagedServiceNativeLogPageV1`, `ManagedServiceNativeLogReadV1`, `ManagedServiceNativeLogResultV1`, `ManagedServiceNativeLogWatchV1`, `ManagedServiceNativeObservationV1`, `ManagedServiceRequest`, `ManagedServiceResponse`, `ManagedServices`, `ManagedServiceSnapshot`, `ManagedServiceSpec`, `ManagedServiceUnavailableReasonV1`, `ManagedWorkloadControlResultV1`, `ManagedWorkloadHandleV1`, `ManagedWorkloadObservationV1`, `ManagedWorkloadResultV1`
 

@@ -8831,8 +8831,12 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.speedFix.unusedCss'
     | 'plugins.seo.speedFix.unusedJavascript'
     | 'plugins.seo.ui.16m'
+    | 'plugins.seo.ui.1ChangedPageCompared'
     | 'plugins.seo.ui.1DayAgo'
+    | 'plugins.seo.ui.1Keyword'
+    | 'plugins.seo.ui.1NeedsYou'
     | 'plugins.seo.ui.1Page'
+    | 'plugins.seo.ui.1PageChangedButTooFew'
     | 'plugins.seo.ui.1PagespeedRun'
     | 'plugins.seo.ui.1TargetPageSet'
     | 'plugins.seo.ui.1WeekBehind'
@@ -8953,6 +8957,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.chromeHasNo28Day'
     | 'plugins.seo.ui.chromeUsers'
     | 'plugins.seo.ui.classicSearchResults'
+    | 'plugins.seo.ui.click2'
+    | 'plugins.seo.ui.click3'
     | 'plugins.seo.ui.clicks'
     | 'plugins.seo.ui.clicks2'
     | 'plugins.seo.ui.clicks3'
@@ -8974,6 +8980,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.connectDeploymentsToCrawlAfter'
     | 'plugins.seo.ui.connectDeploymentsToGrowth'
     | 'plugins.seo.ui.connected'
+    | 'plugins.seo.ui.conversion'
     | 'plugins.seo.ui.conversionGoalEvent'
     | 'plugins.seo.ui.conversions'
     | 'plugins.seo.ui.coreWebVitals'
@@ -9005,7 +9012,11 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.crawlsRunOnADeploy'
     | 'plugins.seo.ui.critical'
     | 'plugins.seo.ui.critical2'
+    | 'plugins.seo.ui.criticalIssue'
     | 'plugins.seo.ui.criticalIssues'
+    | 'plugins.seo.ui.criticalWarning'
+    | 'plugins.seo.ui.criticalWarningInfo'
+    | 'plugins.seo.ui.criticalWarningInfoSoFar'
     | 'plugins.seo.ui.criticalWarnings'
     | 'plugins.seo.ui.criticalWarningsInfo'
     | 'plugins.seo.ui.criticalWarningsInfoSoFar'
@@ -9111,6 +9122,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.homeEncryptedLogin'
     | 'plugins.seo.ui.homeGscCredential'
     | 'plugins.seo.ui.howAShareLooks'
+    | 'plugins.seo.ui.impression2'
     | 'plugins.seo.ui.impressions'
     | 'plugins.seo.ui.impressions2'
     | 'plugins.seo.ui.impressionsInThe7Days'
@@ -9179,6 +9191,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.measuresOnePageTheSame'
     | 'plugins.seo.ui.measuringLcpBlockingTimeAnd'
     | 'plugins.seo.ui.medium'
+    | 'plugins.seo.ui.mentionedFor1MeasuredQuestion'
     | 'plugins.seo.ui.mentionedForMeasuredQuestions'
     | 'plugins.seo.ui.mentionsCount'
     | 'plugins.seo.ui.metric'
@@ -9252,6 +9265,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.nothingWasSentToIndexnow'
     | 'plugins.seo.ui.nowOn'
     | 'plugins.seo.ui.of'
+    | 'plugins.seo.ui.of1Page'
+    | 'plugins.seo.ui.of1Page2'
     | 'plugins.seo.ui.ofPages'
     | 'plugins.seo.ui.ofPages2'
     | 'plugins.seo.ui.off'
@@ -9283,6 +9298,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.over1000'
     | 'plugins.seo.ui.overview'
     | 'plugins.seo.ui.overviewCitedFor'
+    | 'plugins.seo.ui.overviewCitedFor1'
     | 'plugins.seo.ui.overviewNotMeasured'
     | 'plugins.seo.ui.overviewSiteCited'
     | 'plugins.seo.ui.overviewSiteNotCited'
@@ -9336,6 +9352,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.queue'
     | 'plugins.seo.ui.quoteYourPagesInAi'
     | 'plugins.seo.ui.rankedByTheTimeEach'
+    | 'plugins.seo.ui.readFromThe1PageAlready'
     | 'plugins.seo.ui.readFromThePagesAlready'
     | 'plugins.seo.ui.readingBotVisits'
     | 'plugins.seo.ui.readingCrawledPages'
@@ -9393,6 +9410,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.scheduleDeployReviews'
     | 'plugins.seo.ui.scheduledCrawl'
     | 'plugins.seo.ui.search'
+    | 'plugins.seo.ui.search1Playbook'
+    | 'plugins.seo.ui.search1Query'
     | 'plugins.seo.ui.searchAdd'
     | 'plugins.seo.ui.searchAddKeywordsWithAi'
     | 'plugins.seo.ui.searchAiAnswersAndSocial'
@@ -9422,6 +9441,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.severity'
     | 'plugins.seo.ui.show'
     | 'plugins.seo.ui.shownWhenIsOnline'
+    | 'plugins.seo.ui.signUp'
     | 'plugins.seo.ui.signUps'
     | 'plugins.seo.ui.since'
     | 'plugins.seo.ui.sinceLastDeploy'
@@ -9507,6 +9527,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.userDirectedRetrieval'
     | 'plugins.seo.ui.userRetrieval'
     | 'plugins.seo.ui.visit'
+    | 'plugins.seo.ui.visit2'
     | 'plugins.seo.ui.visits'
     | 'plugins.seo.ui.visits2'
     | 'plugins.seo.ui.visitsAndConversionsThatStarted'
@@ -10135,6 +10156,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.telemetry.exceptions.verification.inconclusive'
     | 'plugins.telemetry.exceptions.verification.noTraffic'
     | 'plugins.telemetry.exceptions.verification.observedTraffic'
+    | 'plugins.telemetry.exceptions.verification.observedTraffic.one'
     | 'plugins.telemetry.exceptions.verification.recurred'
     | 'plugins.telemetry.exceptions.verification.verified'
     | 'plugins.telemetry.exceptions.waterfall'
@@ -20850,8 +20872,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.speedFix.unusedCss",
   "plugins.seo.speedFix.unusedJavascript",
   "plugins.seo.ui.16m",
+  "plugins.seo.ui.1ChangedPageCompared",
   "plugins.seo.ui.1DayAgo",
+  "plugins.seo.ui.1Keyword",
+  "plugins.seo.ui.1NeedsYou",
   "plugins.seo.ui.1Page",
+  "plugins.seo.ui.1PageChangedButTooFew",
   "plugins.seo.ui.1PagespeedRun",
   "plugins.seo.ui.1TargetPageSet",
   "plugins.seo.ui.1WeekBehind",
@@ -20972,6 +20998,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.chromeHasNo28Day",
   "plugins.seo.ui.chromeUsers",
   "plugins.seo.ui.classicSearchResults",
+  "plugins.seo.ui.click2",
+  "plugins.seo.ui.click3",
   "plugins.seo.ui.clicks",
   "plugins.seo.ui.clicks2",
   "plugins.seo.ui.clicks3",
@@ -20993,6 +21021,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.connectDeploymentsToCrawlAfter",
   "plugins.seo.ui.connectDeploymentsToGrowth",
   "plugins.seo.ui.connected",
+  "plugins.seo.ui.conversion",
   "plugins.seo.ui.conversionGoalEvent",
   "plugins.seo.ui.conversions",
   "plugins.seo.ui.coreWebVitals",
@@ -21024,7 +21053,11 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.crawlsRunOnADeploy",
   "plugins.seo.ui.critical",
   "plugins.seo.ui.critical2",
+  "plugins.seo.ui.criticalIssue",
   "plugins.seo.ui.criticalIssues",
+  "plugins.seo.ui.criticalWarning",
+  "plugins.seo.ui.criticalWarningInfo",
+  "plugins.seo.ui.criticalWarningInfoSoFar",
   "plugins.seo.ui.criticalWarnings",
   "plugins.seo.ui.criticalWarningsInfo",
   "plugins.seo.ui.criticalWarningsInfoSoFar",
@@ -21130,6 +21163,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.homeEncryptedLogin",
   "plugins.seo.ui.homeGscCredential",
   "plugins.seo.ui.howAShareLooks",
+  "plugins.seo.ui.impression2",
   "plugins.seo.ui.impressions",
   "plugins.seo.ui.impressions2",
   "plugins.seo.ui.impressionsInThe7Days",
@@ -21198,6 +21232,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.measuresOnePageTheSame",
   "plugins.seo.ui.measuringLcpBlockingTimeAnd",
   "plugins.seo.ui.medium",
+  "plugins.seo.ui.mentionedFor1MeasuredQuestion",
   "plugins.seo.ui.mentionedForMeasuredQuestions",
   "plugins.seo.ui.mentionsCount",
   "plugins.seo.ui.metric",
@@ -21271,6 +21306,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.nothingWasSentToIndexnow",
   "plugins.seo.ui.nowOn",
   "plugins.seo.ui.of",
+  "plugins.seo.ui.of1Page",
+  "plugins.seo.ui.of1Page2",
   "plugins.seo.ui.ofPages",
   "plugins.seo.ui.ofPages2",
   "plugins.seo.ui.off",
@@ -21302,6 +21339,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.over1000",
   "plugins.seo.ui.overview",
   "plugins.seo.ui.overviewCitedFor",
+  "plugins.seo.ui.overviewCitedFor1",
   "plugins.seo.ui.overviewNotMeasured",
   "plugins.seo.ui.overviewSiteCited",
   "plugins.seo.ui.overviewSiteNotCited",
@@ -21355,6 +21393,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.queue",
   "plugins.seo.ui.quoteYourPagesInAi",
   "plugins.seo.ui.rankedByTheTimeEach",
+  "plugins.seo.ui.readFromThe1PageAlready",
   "plugins.seo.ui.readFromThePagesAlready",
   "plugins.seo.ui.readingBotVisits",
   "plugins.seo.ui.readingCrawledPages",
@@ -21412,6 +21451,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.scheduleDeployReviews",
   "plugins.seo.ui.scheduledCrawl",
   "plugins.seo.ui.search",
+  "plugins.seo.ui.search1Playbook",
+  "plugins.seo.ui.search1Query",
   "plugins.seo.ui.searchAdd",
   "plugins.seo.ui.searchAddKeywordsWithAi",
   "plugins.seo.ui.searchAiAnswersAndSocial",
@@ -21441,6 +21482,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.severity",
   "plugins.seo.ui.show",
   "plugins.seo.ui.shownWhenIsOnline",
+  "plugins.seo.ui.signUp",
   "plugins.seo.ui.signUps",
   "plugins.seo.ui.since",
   "plugins.seo.ui.sinceLastDeploy",
@@ -21526,6 +21568,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.userDirectedRetrieval",
   "plugins.seo.ui.userRetrieval",
   "plugins.seo.ui.visit",
+  "plugins.seo.ui.visit2",
   "plugins.seo.ui.visits",
   "plugins.seo.ui.visits2",
   "plugins.seo.ui.visitsAndConversionsThatStarted",
@@ -22154,6 +22197,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.telemetry.exceptions.verification.inconclusive",
   "plugins.telemetry.exceptions.verification.noTraffic",
   "plugins.telemetry.exceptions.verification.observedTraffic",
+  "plugins.telemetry.exceptions.verification.observedTraffic.one",
   "plugins.telemetry.exceptions.verification.recurred",
   "plugins.telemetry.exceptions.verification.verified",
   "plugins.telemetry.exceptions.waterfall",
