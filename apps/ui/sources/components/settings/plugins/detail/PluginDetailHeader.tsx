@@ -14,7 +14,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { PageHeader, type PageHeaderMetaFact, type PageHeaderPrimaryAction } from '@/components/ui/layout/PageHeader';
 import { PageHeaderMarkIcon } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { PageHeaderMenu, PageHeaderStateSwitch, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
-import { readBundledPluginDescription, readBundledPluginName, resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
+import { readablePluginVersion, readBundledPluginDescription, readBundledPluginName, resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import { t } from '@/text';
 
 import type { InstalledPluginEntry } from '../model/pluginMarketplaceModel';
@@ -77,7 +77,7 @@ export function resolvePluginDetailFacts(
         ? 'trusted'
         : provenance?.trustPolicy ?? installed.source.trustPolicy;
     const sourceKind = provenance?.sourceKind ?? installed.source.kind;
-    const version = projection?.version ?? installed.version;
+    const version = readablePluginVersion(projection?.version ?? installed.version ?? '');
     const omissions = describePluginContentOmissions(installed.source.notImported);
     // The status the plugin reports, with its detail (often the reason, e.g. what failed).
     const statusLabel = projection?.status?.label ?? null;
