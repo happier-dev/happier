@@ -9,7 +9,8 @@ import { ExecutionRunGetRequestSchema, ExecutionRunGetResponseSchema, withExecut
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope, readConfirmedRpcForbiddenFailure } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
-import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import { completeActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
+import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 
@@ -34,6 +35,8 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 import { createUiAccountActionTransport } from './accountActionTransport';
+import { confirmOwnUiRefusal, reissueConfirmedActionRequest } from './executeMachineActionAtDaemon';
+import { bindPresentUserActionConfirmation } from './presentUserConfirmation';
 import { isUiAccountActionForeignMachine } from './accountActionDeps';
 import { readForeignMachineRole } from '@/sync/domains/machines/canManageMachine';
 import { resolveMachineForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
@@ -162,6 +165,7 @@ export function createUiExecutionRunActionDeps(
     account?: LazyActionAccountContext,
     /** Starts a Session whose process is gone. Nothing comes back once it answers. */
     startSession?: (sessionId: string, opts: NonNullable<ExecutionRunOptions>) => Promise<Readonly<{ ok: false; errorCode: string; error: string }> | null>,
+    readConfirmationPresenter?: () => ActionExecutorDeps['presentUserActionConfirmation'],
 ): UiExecutionRunActionDeps {
     const withRunRequestSignal = <T>(opts: ExecutionRunOptions, run: (opts: NonNullable<ExecutionRunOptions>) => Promise<T>) =>
         withActionAccountRequestSignal(account, opts?.signal, signal => run({ ...opts, signal }));
@@ -225,26 +229,41 @@ export function createUiExecutionRunActionDeps(
         if (opts.externalActionTarget && (opts.externalActionTarget.kind !== 'machine'
             || opts.externalActionTarget.machineId !== machineId)) return refuse('target_not_local');
         let issued = false;
-        const result = await requesterAction({ actionId, input,
-            context: { serverId: account.serverId, runtimeAccountId: account.accountId,
-                surface: opts.surface, authority: opts.authority, actionCaller: opts.actionCaller,
-                actionRequestId: opts.actionRequestId, externalActionTarget: opts.externalActionTarget ?? { kind: 'machine', machineId },
-                onTransportIssued: () => { issued = true; opts.onTransportIssued?.(); },
-                ...(opts.externalActionCredential ? { externalActionCredential: opts.externalActionCredential } : {}),
-                ...(opts.effectiveCallerPermissionMode !== undefined ? { callerPermissionMode: opts.effectiveCallerPermissionMode } : {}),
-                ...(opts.callerInputConstraints ? { callerInputConstraints: opts.callerInputConstraints } : {}),
-                ...(opts.workspaceWrites ? { workspaceWrites: opts.workspaceWrites } : {}),
-                ...(opts.originSessionId ?? sessionId ? { defaultSessionId: opts.originSessionId ?? sessionId ?? undefined } : {}),
-                ...(opts.signal ? { signal: opts.signal } : {}),
-            } });
+        const context: ActionExecutorContext = {
+            serverId: account.serverId, runtimeAccountId: account.accountId,
+            serverIdentityId: account.serverIdentityId,
+            surface: opts.surface, authority: opts.authority, actionCaller: opts.actionCaller,
+            actionRequestId: opts.actionRequestId, externalActionTarget: opts.externalActionTarget ?? { kind: 'machine', machineId },
+            onTransportIssued: () => { issued = true; opts.onTransportIssued?.(); },
+            ...(opts.externalActionCredential ? { externalActionCredential: opts.externalActionCredential } : {}),
+            ...(opts.effectiveCallerPermissionMode !== undefined ? { callerPermissionMode: opts.effectiveCallerPermissionMode } : {}),
+            ...(opts.callerInputConstraints ? { callerInputConstraints: opts.callerInputConstraints } : {}),
+            ...(opts.workspaceWrites ? { workspaceWrites: opts.workspaceWrites } : {}),
+            ...(opts.originSessionId ?? sessionId ? { defaultSessionId: opts.originSessionId ?? sessionId ?? undefined } : {}),
+            ...(opts.signal ? { signal: opts.signal } : {}),
+        };
+        const dispatch = async (input: unknown, context: ActionExecutorContext) => {
+            const result = await requesterAction({ actionId, input, context });
+            return result && typeof result === 'object' && 'ok' in result && result.ok === true && 'result' in result
+                ? result.result : result;
+        };
+        let result = await dispatch(input, context);
+        const carried = readActionFailureEnvelope(result);
+        if (carried?.errorCode === 'action_interactive_review_required'
+            && actionId === 'execution.run.start' && readRecord(input).intent === 'side_question') {
+            // The Machine reviewed this Run, which has different operands from the Session's Side Question.
+            const answered = await confirmOwnUiRefusal(actionId, input, context, carried, readConfirmationPresenter?.(),
+                async (confirmedInput, reviewDigest) => completeActionResult(await dispatch(confirmedInput,
+                    bindPresentUserActionConfirmation(actionId, confirmedInput, reissueConfirmedActionRequest(context), reviewDigest))));
+            result = answered.ok ? answered.result : answered;
+        }
         const refusal = readActionFailureEnvelope(result);
         if (refusal) {
             const projected = projectExecutionRunMachineAdmissionFailure(refusal);
             if (projected !== refusal) return actionId === 'execution.run.start' && !issued ? markRunStartNotIssued(projected) : projected;
         }
         if (actionId === 'execution.run.start' && !issued) return markRunStartNotIssued(result);
-        return result && typeof result === 'object' && 'ok' in result && result.ok === true && 'result' in result
-            ? result.result : result;
+        return result;
     };
     return {
         detachedSessionDelete: ({ input, context }) => withActionAccountRequestSignal(account, context.signal,

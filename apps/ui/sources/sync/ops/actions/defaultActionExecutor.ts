@@ -39,7 +39,7 @@ import { captureAppActionAutomationPresentation } from './actionAutomationSkipNo
 import { resolveApprovalReplayRoute } from './approvalReplayRoute';
 import { projectExternalSessionReadAfterAddressV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { confirmOwnUiRefusal, executeMachineActionAtDaemon, reissueConfirmedActionRequest, isUiMachineOwnedAdmissionAction as isMachineOwnedAdmissionAction,
-  readUiAdmittedActionId as readAdmittedActionId } from './executeMachineActionAtDaemon';
+  readCarriedReview, readUiAdmittedActionId as readAdmittedActionId } from './executeMachineActionAtDaemon';
 import { createUiPreparedSessionBirthV1 } from './preparedSessionBirth';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, isAccountModeDowngradeUnverifiedError, readRpcRequestDisposition } from '@happier-dev/sync-client';
@@ -3679,7 +3679,7 @@ function deferActionPort<T>(create: () => T): () => T {
     ...createUiExecutionRunActionDeps(accountContext?.accountLifetime.scope, accountContext, accountContext
       // Home can still list a Session as running after its process was lost, so its own word doesn't count here.
       ? async (sessionId, context) => await startSession(accountContext,
-        await readAccountSessionControlTarget(accountContext, sessionId, context.signal), context) : undefined),
+        await readAccountSessionControlTarget(accountContext, sessionId, context.signal), context) : undefined, readConfirmationPresenter),
     sessionDelete: createUiSessionDeleteAction(accountContext),
     resolveSessionSpawnAgentInventorySelection: args => resolveSessionSpawnAgentInventorySelectionForActions({ ...args,
       signal: accountContext?.invocationSignal, accountLifetime: accountContext?.accountLifetime }),
@@ -7471,6 +7471,8 @@ function deferActionPort<T>(create: () => T): () => T {
   /** Shows the review a receiving executor carried back, and sends it the person's answer. */
   const confirmCarriedReview = async (actionId: ActionId, input: unknown, context: ActionExecutorContext, refused: ActionExecuteResult,
     askAgain = false): Promise<ActionExecuteResult> => {
+    if (actionId === 'subagents.side_question.start' && !refused.ok
+      && readRecord(readCarriedReview(refused)?.preview).actionId === 'execution.run.start') return refused;
     // An encrypted person's yes to Workflow files is saved here: the other computer can neither read nor write it.
     const files = actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && context.requesterReviewRequired ? readReviewedWorkflowFilesV1(refused) : null;
     const workspaceRefId = context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget.project?.workspaceRefId : undefined;

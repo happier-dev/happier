@@ -210,6 +210,62 @@ it.each([
         .resolves.toMatchObject({ runId: 'conversation' });
 });
 
+it.each(['accept', 'decline'] as const)('uses the child Run review for a Side Question: %s', async decision => {
+    await loadSyncSingletonForTests();
+    const homeId = 'srv_side_question_review';
+    const serverId = await homes.addHome({ name: 'Side Question Review', serverUrl: 'https://side-question-review.test',
+        serverIdentityId: homeId, accountId: 'requester', currentAccount: true });
+    const sessionId = 'side-question-session';
+    const machineId = 'machine';
+    const actionId = 'execution.run.start';
+    const metadata = { machineId, path: '/repo', host: 'question.test', homeDir: '/home/test', flavor: 'codex' };
+    const session = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true, metadata });
+    homes.answer(serverId, `/v2/sessions/${sessionId}`, { body: { session } });
+
+    const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
+    const { ActionsSettingsV1Schema } = await import('@happier-dev/protocol/actions/actionSettings');
+    const { ActionExecuteFailureSchema } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+    const launch = vi.fn(async () => ({ runId: 'mine', callId: 'call', sidechainId: 'side' }));
+    const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } } });
+    const receiver = createActionExecutor({ readActionsSettings: () => settings, executionRunStart: launch });
+    const requests: string[] = [];
+    const boundary = await answerExternalActionAccountForHome(homes, serverId, {
+        machineId, sessionId, actionId, tokenEpoch: 0,
+        failure: result => ActionExecuteFailureSchema.safeParse(result).data ?? null,
+        async execute(input, { invocation, envelope }) {
+            requests.push(envelope.requestId!);
+            expect(input).toMatchObject({ sessionId, intent: 'side_question', instructions: 'Why?' });
+            const answer = await receiver.execute(actionId, input, {
+                runtimeAccountId: 'requester', serverId: homeId, serverIdentityId: homeId,
+                surface: invocation.surface, authority: invocation.authority, actionCaller: invocation.caller,
+                actionRequestId: envelope.requestId, externalActionTarget: envelope.target,
+                ...(invocation.presentUserConfirmation ? { presentUserConfirmation: invocation.presentUserConfirmation } : {}),
+            });
+            return answer.ok ? answer.result : answer;
+        },
+    });
+    homes.answer(serverId, 'GET /v1/machines', { body: [boundary.machine] });
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+    storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId, metadata, active: true })]);
+    const present = vi.fn(async () => decision === 'accept');
+    const executor = createDefaultActionExecutor({ presentUserActionConfirmation: present });
+    const answer = await createFrontDoorActionExecute(executor)('subagents.side_question.start',
+        { sessionId, question: 'Why?' },
+        { serverId, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+    expect(present).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ actionId,
+        preview: expect.objectContaining({ actionId, actionArgs: expect.objectContaining({ intent: 'side_question' }) }) }));
+    if (decision === 'accept') {
+        expect(answer, JSON.stringify(answer)).toMatchObject({ ok: true, result: { runId: 'mine', callId: 'call', sidechainId: 'side' } });
+        expect(launch).toHaveBeenCalledTimes(1);
+        expect(new Set(requests).size).toBe(2);
+    } else {
+        expect(answer).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+        expect(launch).not.toHaveBeenCalled();
+        expect(requests).toHaveLength(1);
+    }
+});
+
 it("asks about another person's stopped Session on the reader's own computer, with their ready Agent", async () => {
     await loadSyncSingletonForTests();
     const serverId = await homes.addHome({ name: 'Shared question', serverUrl: 'https://shared-question.test',
