@@ -2692,18 +2692,32 @@ describe('declared settings owner', () => {
         const status = { ok: true, root: '/private/voice/diagnostics', settings: readVoiceDiagnosticsSettings(account.voice), artifacts: [],
             health: { captureFailure: false, cleanup: { status: 'healthy', code: null, ownedEntryCount: 0 } },
             backupPolicy: { status: 'best_effort', storage: 'private_cache', mechanism: 'cachedir_tag', automaticSync: 'not_implemented' } };
-        settingsMachineRpc.mockResolvedValue(status);
+        const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
+        const statusMethod = RPC_METHODS.DAEMON_VOICE_DIAGNOSTICS_STATUS;
+        const downloadInitMethod = RPC_METHODS.DAEMON_VOICE_DIAGNOSTICS_ARTIFACT_DOWNLOAD_INIT;
+        const artifactId = 'abcdef12-dead-beef';
+        settingsMachineRpc.mockImplementation(async ({ method }) => {
+            if (method === statusMethod) return status;
+            if (method === downloadInitMethod) {
+                return { success: false, error: 'transfer_not_found', errorCode: 'transfer_not_found' };
+            }
+            throw new Error(`Unexpected diagnostics RPC: ${method}`);
+        });
         const { readVoiceDiagnosticsRuntimeStatus } = await import('@/voice/diagnostics/runtimeStatus');
         const { projectVoiceProcessingDisclosures } = await import('@/voice/settings/projectVoiceProcessingDisclosures');
         expect(await owner.action({ actionId: 'settings.invoke', input: { anchor: 'voicePrivacy.diagnosticsLocation' } }))
             .toEqual({ anchor: 'voicePrivacy.diagnosticsLocation', status: 'completed', value: {
                 daemonStatus: status, clientRuntime: readVoiceDiagnosticsRuntimeStatus(), processingDisclosures: projectVoiceProcessingDisclosures(account.voice),
             } });
-        expect(await owner.action({ actionId: 'settings.invoke', input: { anchor: 'voicePrivacy.diagnosticsExport', input: { kind: 'diagnostics_export', artifactId: 'missing', machineId: 'different' } } }))
+        expect(await owner.action({ actionId: 'settings.invoke', input: { anchor: 'voicePrivacy.diagnosticsExport', input: { kind: 'diagnostics_export', artifactId, machineId: 'different' } } }))
             .toMatchObject({ status: 'unavailable', reason: 'execution_machine_changed' });
-        expect(await owner.action({ actionId: 'settings.invoke', input: { anchor: 'voicePrivacy.diagnosticsExport', input: { kind: 'diagnostics_export', artifactId: 'missing', machineId: 'voice-machine' } } }))
+        expect(await owner.action({ actionId: 'settings.invoke', input: { anchor: 'voicePrivacy.diagnosticsExport', input: { kind: 'diagnostics_export', artifactId, machineId: 'voice-machine' } } }))
             .toMatchObject({ status: 'unavailable', reason: 'diagnostics_artifact_not_found' });
-        expect(settingsMachineRpc.mock.calls.every(([request]) => request.machineId === 'voice-machine' && request.method === 'daemon.voiceDiagnostics.status')).toBe(true);
+        expect(settingsMachineRpc).toHaveBeenCalledTimes(2);
+        expect(settingsMachineRpc).toHaveBeenNthCalledWith(1, expect.objectContaining({ machineId: 'voice-machine', method: statusMethod }));
+        expect(settingsMachineRpc).toHaveBeenNthCalledWith(2, expect.objectContaining({
+            machineId: 'voice-machine', method: downloadInitMethod, payload: { artifactId, intent: 'user_confirmed_export' },
+        }));
         expect(owner.openedInteractions).toEqual([]);
         expect(owner.account()).toEqual(account);
     });
