@@ -2243,10 +2243,15 @@ it.each(['submitted', 'machineService', 'machineServiceMultipleWatchers', 'machi
             await act(async () => { await alternate.press(add); });
         } else if (outcome === 'catalogRepublishedDuringWrite') {
             const { t } = await import('@/text');
-            const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
             const occurrenceId = 'machine-services-republished';
+            const saveThroughOpenSheet = settleThroughSheet(0);
             let firstSave: Promise<void> | undefined;
-            await act(async () => { firstSave = settleThroughSheet(0)({ kind: 'completed', input: setupInput }); });
+            await act(async () => {
+                firstSave = expect(saveThroughOpenSheet({ kind: 'completed', input: setupInput })).rejects.toMatchObject({
+                    code: 'event_watcher_not_owned',
+                    message: t('projects.deployments.monitoring.addCheckCollectorOwnership'),
+                });
+            });
             await waitForHomeGovernance(() => expect(refusedByHome).toBe(1));
             await act(async () => {
                 localCatalog = healthSetupFixture(connection.serverId, serverIdentityId, true,
@@ -2262,18 +2267,12 @@ it.each(['submitted', 'machineService', 'machineServiceMultipleWatchers', 'machi
                 refuseRepublishedWrite.resolve();
                 await firstSave;
             });
-            await waitForHomeGovernance(() => expect(screen!.findByType(SurfaceStateCard).props)
-                .toMatchObject({
-                    diagnosticCode: 'event_watcher_not_owned',
-                    reason: t('projects.deployments.monitoring.addCheckCollectorOwnership'),
-                    action: { label: t('common.retry') },
-                }));
             expect(workflows.rows.size).toBe(0);
             expect(onClose).not.toHaveBeenCalled();
-            await act(async () => screen!.findByType(SurfaceStateCard).props.action.onPress());
-            await waitForHomeGovernance(() => expect(modal).toHaveBeenCalledTimes(2));
-            await act(async () => { await settleThroughSheet(1)({ kind: 'completed', input: setupInput }); });
+            expect(modal).toHaveBeenCalledTimes(1);
+            await act(async () => { await saveThroughOpenSheet({ kind: 'completed', input: setupInput }); });
             await waitForHomeGovernance(() => expect(onClose).toHaveBeenCalledTimes(1));
+            expect(modal).toHaveBeenCalledTimes(1);
             expect(workflows.rows.size).toBe(1);
             return;
         } else if (watcherOwnershipChanged || watcherRefreshedDuringWrite) {
