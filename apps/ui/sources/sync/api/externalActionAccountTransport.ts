@@ -399,6 +399,14 @@ export function readConfirmedOwnExecutorKeyPin(account: LazyActionAccountContext
     return machine && readOwnMachineExecutorKeyPinV1({ homeId: account.serverIdentityId, accountId: account.accountId, contentRoot, machine });
 }
 
+function readOfflineActionMachineFailure(machine: MachinePublishedRowV1 | null | undefined): ActionExecuteFailure | null {
+    if (!machine || !isMachineReportedOfflineV1(machine)) return null;
+    return {
+        ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false,
+        details: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' },
+    };
+}
+
 /**
  * The pin for a sign-in to the person's own computer. Until the Account is enrolled, a computer paired before 0.3 can't
  * have the binding yet, so the key its content names still counts there. A computer without one that is offline has to
@@ -413,9 +421,10 @@ async function readOwnSignInExecutorKeyPin(
         const confirmed = readConfirmedOwnExecutorKeyPin(account, machine);
         const pin = confirmed || holdsReplacedAccountKeys(account.credentials)
             || (await account.resolveAccountEncryption(signal)).identity?.pqEnrollmentAvailable ? confirmed : readOpenedExecutorKeyPin(account, machineId);
-        if (!pin && machine && isMachineReportedOfflineV1(machine)) throw createActionExecuteFailureError({ ok: false,
-            errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false,
-            details: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } });
+        if (!pin) {
+            const offline = readOfflineActionMachineFailure(machine);
+            if (offline) throw createActionExecuteFailureError(offline);
+        }
         return pin;
     }
     return readOpenedExecutorKeyPin(account, machineId);
@@ -3086,9 +3095,13 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     if (acquiredWorkflowComputer && accountMode === 'e2ee'
         && custody?.custodian.accountId !== account.accountId) return failure('admission_unavailable');
     if (custody && !scopedController && !foreignCustody && custody.resourceMode !== accountMode) return failure('admission_unavailable');
-    if (!telemetryRead && !deploymentCarrierDispatch && needsCustody && !custody?.installationId) return failure('content_unavailable');
-    if (!restrictedSpawn && !restrictedWorkflow && !restrictedRunOrReview && !telemetryRead && !deploymentCarrierDispatch
-        && (foreignCustody || params.invocation) && !custody?.installationPublicKey) return failure('content_unavailable');
+    const missingInstallation = needsCustody && !custody?.installationId;
+    const missingInstallationKey = !restrictedSpawn && !restrictedWorkflow && !restrictedRunOrReview
+        && (foreignCustody || params.invocation) && !custody?.installationPublicKey;
+    if (!telemetryRead && !deploymentCarrierDispatch && (missingInstallation || missingInstallationKey)) {
+        const offline = runtimeDemand && custody?.managed === false ? readOfflineActionMachineFailure(homeRead?.machine) : null;
+        return offline ?? failure('content_unavailable');
+    }
     const foreignInput = foreignCustody && params.foreignCustodyInput ? await params.foreignCustodyInput(params.signal, custody.custodian.accountId) : null;
     if (foreignInput && 'ok' in foreignInput) return foreignInput;
     const preparedSpawnInput = sessionInput

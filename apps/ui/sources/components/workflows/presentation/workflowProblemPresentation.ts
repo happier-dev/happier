@@ -31,7 +31,7 @@ import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { isWorkflowOperationErrorCode, WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { t } from '@/text';
 import { formatWorkflowFieldLabel } from './workflowValuePresentation';
-import { resolveRequesterAccountMaterialCauseCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { readMachineAvailabilityReason, resolveRequesterAccountMaterialCauseCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import type { TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { DiscussionErrorCodeV1Schema } from '@happier-dev/protocol/discussions/api';
 import { discussionFailureLabel } from '@/components/discussions/discussionFailureLabel';
@@ -360,8 +360,13 @@ export function resolveWorkflowProblemPresentation(
     const causeCode = actionFailure?.failureCause?.errorCode;
     const connectionUnavailable = problem.code === 'storage_unavailable'
         && (isHomeUnreachableFailureCode(causeCode) || isMachineUnreachableFailureCode(causeCode));
-    if (actionFailure && (connectionUnavailable || (problem.code === null && (refusedAtAuthorization || problem.repair === 'retry')))) {
-        const presented = presentActionExecutionFailure(actionFailure, problem.message, { closedCodesOnly: true });
+    const machineUnavailable = problem.code === 'target_unavailable' && readMachineAvailabilityReason(actionFailure?.details) !== undefined;
+    if (actionFailure && (machineUnavailable || connectionUnavailable
+        || (problem.code === null && (refusedAtAuthorization || problem.repair === 'retry')))) {
+        const presented = presentActionExecutionFailure(actionFailure, problem.message, {
+            closedCodesOnly: true,
+            ...(machineUnavailable && target?.machineName ? { machine: { displayName: target.machineName } } : {}),
+        });
         const refused = isActionTurnedOffErrorCode(actionFailure.errorCode)
             || describeActionExecutionPrerequisite(actionFailure.errorCode) !== null
             || refusedAtAuthorization;

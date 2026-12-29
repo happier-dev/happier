@@ -27,6 +27,7 @@ import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } 
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installShippedNativeFrameScheduler } from '@/dev/testkit/legend/shippedNativeLegendRuntime';
 import { resolveAbsolutePath } from '@/utils/path/pathUtils';
+import { createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import type { NewSessionSimplePanelProps } from '@/components/sessions/new/components/NewSessionSimplePanel';
@@ -72,7 +73,7 @@ afterEach(async () => {
     vi.unstubAllGlobals();
 });
 
-async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rejected' | 'admitted' | 'not-sent' | 'unknown' | 'delayed' | 'refused' | 'admission-unavailable' | 'not-admitted' | 'stop-before-issue' | 'stop-after-issue' | 'stop-unreachable' | 'managed-computer', holdFirstMissingRead = false, anotherRound = false, inlineRound = false, newSession = false) {
+async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rejected' | 'admitted' | 'not-sent' | 'unknown' | 'delayed' | 'refused' | 'admission-unavailable' | 'not-admitted' | 'stop-before-issue' | 'stop-after-issue' | 'stop-unreachable' | 'managed-computer' | 'offline-missing-key' | 'online-missing-key' | 'offline-home-refusal', holdFirstMissingRead = false, anotherRound = false, inlineRound = false, newSession = false) {
     vi.stubGlobal('React', React);
     installShippedNativeFrameScheduler();
     await loadSyncSingletonForTests();
@@ -134,6 +135,21 @@ async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rej
         credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }) },
         request: async (url, init) => {
             const path = new URL(String(url)).pathname;
+            if ((currentOutcome === 'offline-missing-key' || currentOutcome === 'online-missing-key')
+                && path === '/v1/machines/read-batch') {
+                return createMachineReadBatchResponseFixture(JSON.parse(String(init?.body)), id => id === external.machine.id ? {
+                    ...external.projectMachineRow(init), active: currentOutcome === 'online-missing-key',
+                    presenceProtocolVersion: 1, installationPublicKey: null,
+                } : null);
+            }
+            if (currentOutcome === 'offline-home-refusal'
+                && path === bindExternalActionExecutionAuthorizationHttpPathV1('workflow.run.start')) {
+                const { envelope } = externalActionExecutionAuthorizationRequestSchemaForActionV1('workflow.run.start')
+                    .parse(JSON.parse(String(init?.body)));
+                const { payload, statusCode } = projectExternalActionHttpError('target_unavailable', envelope.requestId,
+                    undefined, undefined, undefined, { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' });
+                return json(payload, statusCode);
+            }
             const managedResponse = managedHome?.handle(path, init);
             if (managedResponse) return managedResponse;
             if (currentOutcome === 'not-admitted' && path === '/v1/actions/workflow.run.start') {
@@ -700,6 +716,30 @@ describe('Run start response-loss through the real composer, authenticated HTTP 
         await expect(h.owner.execute({ actionId: 'workflow.run.start', input: h.input, context: h.context })).resolves.toMatchObject({ admission: 'existing' });
         expect(h.counts().admissions).toBe(1);
     });
+    it.each(['offline-missing-key', 'offline-home-refusal'] as const)(
+        'names the offline computer when Start receives %s',
+        async outcome => {
+            const h = await harness(outcome);
+            await h.screen.pressByTestIdAsync('workflow-run-inputs-run');
+            await act(async () => { await h.pending(); });
+            expect(h.screen.findByTestId('workflow-run-inputs-reason-text')?.props.children).toBe('errors.machineNotAnsweringNamed(machine=tester.local)');
+            await h.screen.pressByTestIdAsync('workflow-run-inputs-start-problem-details');
+            expect(h.screen.getTextContent()).toContain('target_unavailable');
+            expect(h.screen.getTextContent()).toContain('machine_offline');
+            expect(h.counts()).toEqual({ admissions: 0, reads: 0, dispatches: 0 });
+        },
+    );
+
+    it('keeps the private-content reason when the online computer is missing its installation key', async () => {
+        const h = await harness('online-missing-key');
+        await h.screen.pressByTestIdAsync('workflow-run-inputs-run');
+        await act(async () => { await h.pending(); });
+        expect(h.screen.findByTestId('workflow-run-inputs-reason-text')?.props.children).toBe('workflows.contentUnavailable');
+        await h.screen.pressByTestIdAsync('workflow-run-inputs-start-problem-details');
+        expect(h.screen.getTextContent()).toContain('content_unavailable');
+        expect(h.counts()).toEqual({ admissions: 0, reads: 0, dispatches: 0 });
+    });
+
     it('keeps a confirmed not-sent refusal in the composer with its reason and retry available', async () => {
         const h = await harness('not-sent');
         await h.screen.pressByTestIdAsync('workflow-run-inputs-run');
