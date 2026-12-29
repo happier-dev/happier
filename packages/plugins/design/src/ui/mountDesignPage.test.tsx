@@ -315,7 +315,7 @@ it.each([
     expect(focused.root.querySelector('[data-focused-comment]')?.textContent).toContain('Try the lighter blue.');
 });
 
-it('shows pushed replies and archive in the open System thread', async () => {
+it.each(['open thread', 'list push', 'archive before open', 'failed refresh'] as const)('follows System discussion changes (%s)', async scenario => {
     const { root, artifact, context } = studioFixture(390);
     const home = await createDesignMixFixture();
     onTestFinished(() => home.dispose());
@@ -330,38 +330,69 @@ it('shows pushed replies and archive in the open System thread', async () => {
     }) as { discussion: { id: string }; firstMessage: { id: string } };
     const discussionId = thread.discussion.id;
     const listeners = new Set<(event: ResourceSubscriptionEvent) => void>();
+    const listListeners = new Set<(event: ResourceSubscriptionEvent) => void>();
     let archived = false;
+    let refuseRefresh = false;
     const { DiscussionDetailsResultV1Schema } = await import('@happier-dev/plugin-sdk/actions');
     await act(() => mountDesignPageFixture({ ...context, subPath: 'system/system', hostApi: {
         async executeAction(id: string, input: Parameters<typeof home.executeNative>[1]) {
             if (id === 'artifact.get') return { artifact: { ...artifact, artifactId: 'system', access: 'owner', storageMode: 'plain',
                 header: { kind: system.kind, title: 'Studio kit' }, body: JSON.stringify(system) } };
+            if (refuseRefresh && id === 'discussion.get') throw new Error('Refresh failed');
             const response = await home.executeNative(id, input);
             if (id !== 'discussion.get' || !archived) return response;
             const summary = DiscussionDetailsResultV1Schema.parse(response);
             return { ...summary, discussion: { ...summary.discussion, archivedAt: 3,
                 capabilities: { ...summary.discussion.capabilities, archive: false, restore: true, postMessages: false } } };
         },
-        async watchResource(resource: { hostRead: string; input: { discussionId?: string } }, listener: (event: ResourceSubscriptionEvent) => void) {
+        async watchResource(resource: { hostRead: string; input: { discussionId?: string; anchorCanvasArtifactId?: string } }, listener: (event: ResourceSubscriptionEvent) => void) {
             if (resource.hostRead === 'discussion.get' && resource.input.discussionId === discussionId) listeners.add(listener);
-            return { dispose() { listeners.delete(listener); } };
+            if (resource.hostRead === 'discussion.list' && resource.input.anchorCanvasArtifactId === 'system') listListeners.add(listener);
+            return { dispose() { listeners.delete(listener); listListeners.delete(listener); } };
         },
     } }));
     await act(async () => root.querySelector<HTMLButtonElement>('button[aria-label="Comment"]')!.click());
     const selected = [...root.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.includes('Can we soften the accent?'))!;
     const sheet = selected.closest('.dce')!;
+    const push = (subscribers = listeners) => act(async () => {
+        for (const listener of subscribers) {
+            listener({ version: 1, subscriptionId: 'thread', kind: 'invalidated', digest: `sha256:${'a'.repeat(64)}` });
+        }
+    });
+    if (scenario === 'list push') {
+        await home.executeNative('discussion.create', {
+            creationLocalId: 'second-thread', title: 'Review spacing', anchor,
+            firstMessage: { localId: 'second-first', content: { v: 1, parts: [{ t: 'text', text: 'Can we widen the footer?' }] } },
+        });
+        await push(listListeners);
+        expect(sheet.textContent).toContain('Can we widen the footer?');
+        return;
+    }
+    if (scenario === 'archive before open') archived = true;
     await act(async () => selected.click());
+    if (scenario === 'archive before open') {
+        expect(sheet.querySelector('.dce-thread .msgs')?.textContent).toContain('Can we soften the accent?');
+        expect(sheet.querySelector('textarea[aria-label="Comment"]')).toBeNull();
+        return;
+    }
     const draft = sheet.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]')!;
     expect(draft).toBeTruthy();
     await act(async () => {
         Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(draft, 'A draft still in progress');
         draft.dispatchEvent(new Event('input', { bubbles: true }));
     });
-    const push = () => act(async () => {
-        for (const listener of listeners) {
-            listener({ version: 1, subscriptionId: 'thread', kind: 'invalidated', digest: `sha256:${'a'.repeat(64)}` });
-        }
-    });
+    if (scenario === 'failed refresh') {
+        refuseRefresh = true;
+        await push();
+        const retry = sheet.querySelector<HTMLButtonElement>('[role="alert"] button');
+        expect(retry).not.toBeNull();
+        expect(draft.value).toBe('A draft still in progress');
+        refuseRefresh = false;
+        await act(async () => retry!.click());
+        expect(sheet.querySelector('[role="alert"]')).toBeNull();
+        expect(sheet.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]')?.value).toBe(draft.value);
+        return;
+    }
     await home.executeNative('discussion.reply', {
         discussionId, replyTarget: { kind: 'message', messageId: thread.firstMessage.id },
         localId: 'remote-reply', content: { v: 1, parts: [{ t: 'text', text: 'The other editor suggests lighter blue.' }] },

@@ -13,6 +13,7 @@ type Props = Pick<ComponentProps<typeof DesignCommentComposer>,
   'presentation' | 'where' | 'target' | 'itemEncryptionMode' | 'executeAction' | 'presentFailure' | 'signal' | 'onClose'> & Readonly<{
     focus?: DesignStudioProposal;
     watchDiscussion?: DesignEditorMountInput['watchDiscussion'];
+    watchDiscussions?: DesignEditorMountInput['watchDiscussions'];
   }>;
 type ListPage = NonNullable<Awaited<ReturnType<typeof readDesignCanvasDiscussions>>>;
 type ThreadSource = Readonly<{
@@ -21,13 +22,13 @@ type ThreadSource = Readonly<{
   canReply: boolean;
 }>;
 type OpenedThread = { source: ThreadSource; messages: readonly DiscussionOpenedMessageV1[] };
-type Selection = 'new' | ThreadSource | { focus: DesignStudioProposal };
+type Selection = 'new' | { id: string } | { focus: DesignStudioProposal };
 
 const readError = () => say('plugins.design.ui.thisDiscussionCouldNotBe', 'This discussion could not be opened.');
 const noThreadDemand = () => undefined;
 
 export function DesignSystemComments(props: Props) {
-  const { executeAction, target, signal, where, presentFailure, watchDiscussion } = props;
+  const { executeAction, target, signal, where, presentFailure, watchDiscussion, watchDiscussions } = props;
   const { serverId, artifactId } = target.ref;
   const accountId = props.presentation.surface.accountScope?.accountId;
   const [selection, select] = useState<Selection | null>(() => props.focus ? { focus: props.focus } : null);
@@ -49,8 +50,8 @@ export function DesignSystemComments(props: Props) {
     const active = AbortSignal.any([signal, controller.signal]);
     setLoading(true);
     setError(undefined);
-    const read = async (refreshSource: boolean) => {
-      if (!selection) {
+    const read = async () => {
+      if (!discussionId) {
         const next = await readDesignCanvasDiscussions(executeAction, { serverId, artifactId }, { state, cursor }, active);
         if (!next) throw new Error(readError());
         if (!active.aborted) setPage(previous => cursor && previous ? {
@@ -58,21 +59,13 @@ export function DesignSystemComments(props: Props) {
         } : next);
         return;
       }
-      let source: ThreadSource;
-      if (discussionId && (refreshSource || 'focus' in selection)) {
-        const result = DiscussionDetailsResultV1Schema.parse(await executeAction('discussion.get', { discussionId }, { signal: active }));
-        const summary = result.discussion;
-        const ref = summary.anchor?.kind === 'canvas' ? summary.anchor.canvas.ref : null;
-        if (result.serverId !== serverId || summary.id !== discussionId || ref?.serverId !== serverId || ref.artifactId !== artifactId)
-          throw new Error(readError());
-        source = { id: discussionId, resolved: summary.archivedAt !== null,
-          canReply: summary.capabilities.postMessages };
-      } else if ('id' in selection) {
-        source = selection;
-      } else {
-        return;
-      }
-      const result = await readDesignDiscussionMessages(executeAction, serverId, { discussionId: source.id }, active);
+      const { serverId: openedServer, discussion: summary } = DiscussionDetailsResultV1Schema.parse(
+        await executeAction('discussion.get', { discussionId }, { signal: active }));
+      const ref = summary.anchor?.kind === 'canvas' ? summary.anchor.canvas.ref : null;
+      if (openedServer !== serverId || summary.id !== discussionId || ref?.serverId !== serverId || ref.artifactId !== artifactId)
+        throw new Error(readError());
+      const source = { id: discussionId, resolved: summary.archivedAt !== null, canReply: summary.capabilities.postMessages };
+      const result = await readDesignDiscussionMessages(executeAction, serverId, { discussionId }, active);
       if (!active.aborted) {
         if (!result?.messages.some(message => message.seq === 1)) throw new Error(readError());
         setOpened(current => {
@@ -85,14 +78,16 @@ export function DesignSystemComments(props: Props) {
     };
     let reading = false;
     let invalidated = false;
-    const refresh = (refreshSource: boolean) => {
+    const refresh = () => {
       if (active.aborted) return;
       if (reading) {
-        invalidated ||= refreshSource;
+        invalidated = true;
         return;
       }
       reading = true;
-      void read(refreshSource).catch(async error => {
+      void read().then(() => {
+        if (!active.aborted) setError(undefined);
+      }, async error => {
         const text = await failureText(error, readError(), presentFailure, active);
         if (!active.aborted) setError(text);
       }).finally(() => {
@@ -101,20 +96,26 @@ export function DesignSystemComments(props: Props) {
         setLoading(false);
         if (invalidated) {
           invalidated = false;
-          refresh(true);
+          refresh();
         }
       });
     };
     let subscription: Awaited<ReturnType<NonNullable<Props['watchDiscussion']>>> | undefined;
-    if (discussionId && watchDiscussion) {
-      void watchDiscussion(discussionId, () => refresh(true), { signal: active }).then(async opened => {
+    const watch = discussionId ? watchDiscussion?.(discussionId, refresh, { signal: active })
+      : watchDiscussions?.(artifactId, () => {
+        if (active.aborted) return;
+        if (cursor) setCursor(undefined);
+        else refresh();
+      }, { signal: active });
+    if (watch) {
+      void watch.then(async opened => {
         if (active.aborted) await opened.dispose();
         else subscription = opened;
       }).catch(() => {
         // The thread can still be opened when the host cannot watch it.
-      }).then(() => refresh(false));
+      }).then(refresh);
     } else {
-      refresh(false);
+      refresh();
     }
     return () => {
       controller.abort();
@@ -122,7 +123,7 @@ export function DesignSystemComments(props: Props) {
         // The abort already retired this sheet's ownership of the watch.
       });
     };
-  }, [artifactId, cursor, executeAction, presentFailure, request, selection, serverId, signal, state, watchDiscussion]);
+  }, [artifactId, cursor, executeAction, presentFailure, request, selection, serverId, signal, state, watchDiscussion, watchDiscussions]);
 
   const threads = useMemo(() => page?.threads.flatMap(({ first, archived, messageSeq }) => {
     const { comment } = projectDesignDiscussionMessage(first, accountId);
@@ -145,11 +146,15 @@ export function DesignSystemComments(props: Props) {
     messages: opened.messages.flatMap(message => projectDesignDiscussionMessage(message, accountId).comment ?? []),
   } : null;
   const retryRead = () => retry(previous => previous + 1);
+  const retryNotice = error ? <div className="dce-empty" role="alert">{error}
+    <button type="button" className="dce-btn ghost" onClick={retryRead}>{say('plugins.design.ui.retry', 'Retry')}</button>
+  </div> : null;
   return (
     <DesignFeedbackFlowSheet presentation={props.presentation} title={say('plugins.design.ui.commentsOn', 'Comments on {place}', { place: where })} onClose={props.onClose}>
       {!showingList ? <button type="button" className="dce-btn ghost" aria-label={say('plugins.design.ui.back', 'Back')} onClick={showList}>
         {say('plugins.design.ui.back', 'Back')}
       </button> : null}
+      {!showingList && (posting || thread) ? retryNotice : null}
       {showingList ? <DesignDiscussionDemand.Provider value={{
         openThread: noThreadDemand, state, loading, error, locked: page?.locked, retry: retryRead,
         selectState(next) {
@@ -160,10 +165,7 @@ export function DesignSystemComments(props: Props) {
         },
         loadMore: !loading && page?.next ? () => setCursor(page.next!) : undefined,
       }}>
-        <DesignCommentsList threads={threads} touch onOpen={id => {
-          const summary = page?.threads.find(thread => thread.first.discussionId === id);
-          if (summary) select({ id, resolved: summary.archived, canReply: summary.capabilities.postMessages });
-        }} />
+        <DesignCommentsList threads={threads} touch onOpen={id => select({ id })} />
         {state === 'active' ? <button type="button" className="dce-btn secondary" onClick={() => select('new')}>
           {say('plugins.design.ui.addAComment', 'Add a comment')}
         </button> : null}
@@ -192,9 +194,7 @@ export function DesignSystemComments(props: Props) {
             created.current = undefined;
           }}
           onClose={showList} />
-      ) : error ? <div className="dce-empty" role="alert">{error}
-        <button type="button" className="dce-btn ghost" onClick={retryRead}>{say('plugins.design.ui.retry', 'Retry')}</button>
-      </div> : <div className="dce-empty" role="status">{say('plugins.design.ui.loadingDiscussions', 'Loading discussions…')}</div>}
+      ) : retryNotice ?? <div className="dce-empty" role="status">{say('plugins.design.ui.loadingDiscussions', 'Loading discussions…')}</div>}
     </DesignFeedbackFlowSheet>
   );
 }
