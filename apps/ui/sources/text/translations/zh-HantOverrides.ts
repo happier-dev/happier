@@ -8725,6 +8725,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               connected_account_not_lent: "此工作階段中的執行只能使用你啟動時選擇的自己的 AI 帳號，不能使用團隊憑證或帳號池。請選擇其中一個帳號，或使用其他帳號啟動新的工作階段。",
               lent_accounts_session_restart_required: "Happier 已在這台電腦上重新啟動。請停止此工作階段，然後傳送一則訊息以繼續。之後其中的執行即可恢復正常。",
               context_source_unavailable: "主工作階段的上下文無法使用，因此未能啟動新的工作階段。",
+              mention_reference_unresolved: "此訊息提及的某項內容無法使用。請變更或移除該提及，然後再試一次。",
               database_transaction_timeout: "伺服器在建立此工作階段時逾時。請嘗試重新啟動工作階段。",
               home_refused_session_request: "你的 Home 未接受建立此工作階段的請求。Home 和這台機器上的 Happier 版本可能不同。請更新兩者，然後重試。",
               SOURCE_RUNTIME_RELOAD_REQUIRED: "需要在這台機器上重新載入 Happier，才能開始此步驟",

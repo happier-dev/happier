@@ -190,6 +190,8 @@ function resolveSessionStartupFailureCause(
     if (code === 'workflow_startup_owner_absent') return t('workflows.problem.interruptedSessionStartup');
     if (code === 'workflow_startup_discovery_unavailable') return t('workflows.problem.interruptedSessionDiscoveryUnavailable');
     if (code === 'context_source_unavailable') return t('session.startFailure.cause.context_source_unavailable');
+    // A Skill, file or other mention that is gone; the message can't be delivered as written.
+    if (code === 'mention_reference_unresolved' || code === 'composer_reference_unavailable') return t('session.startFailure.cause.mention_reference_unresolved');
     if (code === 'connected_service_profile_missing') return t('connectedServices.authSwitch.errors.profileMissing');
     // The account a member picked for a start on another person's Machine (the export owner's refusals).
     if (code === 'connected_account_own_machine_required' || code === 'connected_account_not_lendable' || code === 'access_only_expired' || code === 'access_only_expiry_unavailable') {

@@ -10987,6 +10987,7 @@ const enSession = {
       connected_account_not_lent: 'Runs in this session can only use your own AI accounts that you chose when you started it, not a Team credential or an account pool. Choose one of those accounts, or start a new session with another one.',
       lent_accounts_session_restart_required: 'Happier restarted on this computer. Stop this session and send a message to continue it. Then its runs work again.',
       context_source_unavailable: "The new session couldn’t start because the lead session’s context was unavailable.",
+      mention_reference_unresolved: "Something this message mentions isn’t available. Change or remove the mention, then try again.",
       database_transaction_timeout: "The server timed out while creating this session. Try starting it again.",
       home_refused_session_request: "Your Home didn’t accept the request to create this session. Happier on your Home and on this machine may be different versions. Update both, then try again.",
       SOURCE_RUNTIME_RELOAD_REQUIRED: 'This machine needs a Happier reload before the step can start',

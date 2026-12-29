@@ -9994,6 +9994,7 @@ export const zhHans: TranslationStructure = {
         connected_account_not_lent: "此会话中的运行只能使用你启动会话时选择的自己的 AI 账户，不能使用团队凭据或账户池。请选择其中一个账户，或使用其他账户启动新会话。",
         lent_accounts_session_restart_required: "Happier 已在这台电脑上重新启动。请停止此会话，然后发送一条消息以继续。之后其中的运行即可恢复正常。",
         context_source_unavailable: "主会话的上下文不可用，无法启动新会话。",
+        mention_reference_unresolved: "此消息提及的某项内容不可用。请更改或移除该提及，然后重试。",
         database_transaction_timeout: "服务器在创建此会话时超时。请尝试重新启动会话。",
         home_refused_session_request: "你的 Home 未接受创建此会话的请求。Home 和这台机器上的 Happier 版本可能不同。请更新两者，然后重试。",
         SOURCE_RUNTIME_RELOAD_REQUIRED: "需要在这台机器上重新加载 Happier，才能开始此步骤",

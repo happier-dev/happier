@@ -1313,6 +1313,12 @@ describe('a Session whose Agent account refused queued input: one message and on
         }
     });
 
+    it.each(['mention_reference_unresolved', 'composer_reference_unavailable'])('says that a mention holds a message back, not the Session\'s settings (%s)', async (code) => {
+        await useLanguage('en');
+        expect(presentSessionActivationFailure(null, issue({ code }))).toEqual({
+            message: t('session.startFailure.cause.mention_reference_unresolved'), recovery: null });
+    });
+
     it('is said once: the Session-level answer carries the typed cause and the blocked row paints no notice', async () => {
         await useLanguage('en');
         const session = { activeAt: 100, pendingActivationAuthorization: failed, pendingActivationFailureDetails: reconnect };
