@@ -854,6 +854,12 @@ test('a case that needs a built package did not run, and an older failure of it 
   file('released', "it('sees the released version', () => { throw new Error('The released checkout was not found beside this one.'); }); it('is one', () => expect(value).toBe(1));");
   commit('test: compare with the released version', 'RELEASED');
   assert.deepEqual((await tests()).failures, {});
+  const without = ["ENOENT: no such file or directory, open '/a/dist/index.d.ts'", "ENOENT: no such file or directory, lstat '/a/dist'",
+    "example.ts(1,30): error TS2307: Cannot find module '@happier-dev/plugin-sdk' or its type declarations.", 'Could not resolve "@happier-dev/plugin-sdk"', 'Real built SDK closure is missing storage',
+    'this browser ignored minimumFontSize (1px); use a full Chrome via HAPPIER_TEST_CHROMIUM_PATH'];
+  file('without', without.map((text, at) => `it('lacks ${at}', () => { throw new Error(${JSON.stringify(text)}); });`).join(' '));
+  commit('test: read what a worker does not have', 'WITHOUT');
+  assert.deepEqual((await tests()).failures, {});
   // Each case answers for itself: what really fails beside it stays red.
   file('beside', `${imports}${start('/a/dist/index.js')} it('is two', () => expect(value).toBe(2)); it('names a folder', () => { throw new Error('wrote to dist/ twice'); });`);
   commit('test: fail beside the built one', 'BESIDE');
