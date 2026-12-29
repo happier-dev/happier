@@ -13,7 +13,7 @@ import { readWorkflowStepInputIndexV1 } from '@happier-dev/protocol/workflows/wo
 import type { WorkflowActionFieldBindingV1, WorkflowActionValueReferenceV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
 import { listWorkflowActionTextInputIndexesV1, renderWorkflowActionTextV1, type WorkflowActionTextEncodingV1 } from '@happier-dev/protocol/workflows/workflowActionTextV1';
 import { describePreparedReviewForPrompt } from './preparedReviewPrompt';
-import { compactWorkflowPromptContext, projectWorkflowPromptContext, renderWorkflowPromptContext, type WorkflowPromptResultSource } from './workflowPromptContext';
+import { compactWorkflowPromptContext, projectWorkflowPromptContext, renderWorkflowPromptContext, type WorkflowPromptContext, type WorkflowPromptResultSource } from './workflowPromptContext';
 import { isWorkflowJsonObject, type WorkflowJsonValue } from './workflowValues';
 import { deriveMetricSeriesRange, evaluateWorkflowMetricSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 
@@ -486,6 +486,7 @@ export type MaterializedWorkflowStepInput = Readonly<{
   text: string;
   /** Full leaf-rendered prompt frozen at its original admission. */
   renderedText?: string;
+  compactForInstructions?: (maxChars: number) => string | null;
   displayText?: string;
   references: WorkflowStepComposerDocument['references'];
   attachments: WorkflowStepComposerDocument['attachments'];
@@ -499,6 +500,7 @@ export async function materializeWorkflowStepInput(params: Readonly<{
   references: readonly WorkflowValueReference[];
   imageReferences?: readonly WorkflowAuthoredResultReference[];
   retainedInput?: WorkflowAuthoredInputV1;
+  compactForRunStart?: boolean;
   runtime: WorkflowValueResolutionRuntime;
   reviewContext?: Readonly<{ runId: string; invocationRecordId: string }>;
   /** Immutable Automation origin, carried only for prompt presentation. */
@@ -563,9 +565,9 @@ export async function materializeWorkflowStepInput(params: Readonly<{
   const promptContext = (await Promise.all(resolvedInputs.map(async entry => projectWorkflowPromptContext({ ...entry,
     ...(entry.reference.kind === 'result' && runtime.resolveResultSource
       ? { resultSource: await runtime.resolveResultSource(entry.reference.producer, entry.reference.path) } : {}) })))).flat();
-  const render = () => {
+  const render = (projection = promptContext) => {
     const authored = values.length === 0 ? params.document.text
-      : `${params.document.text}\n\n${renderWorkflowPromptContext(promptContext)}`;
+      : `${params.document.text}\n\n${renderWorkflowPromptContext(projection)}`;
     return params.reviewContext === undefined ? authored
       : `${authored}\n\nThis step requires human review. You may publish a provisional result with workflow.run.invocations.publish_draft using ${JSON.stringify({ runId: params.reviewContext.runId, invocation: { recordId: params.reviewContext.invocationRecordId } })} and value. Read the exact invocation and use its current content revision as expectedContentRevision. Publishing does not approve the result or continue the workflow.`;
   };
@@ -579,39 +581,50 @@ export async function materializeWorkflowStepInput(params: Readonly<{
   for (const { entry, stored } of preparedReviews) {
     entry.value = describePreparedReviewForPrompt(stored, Buffer.byteLength(render(), 'utf8'));
   }
-  let text = render();
-  while (Buffer.byteLength(text, 'utf8') > MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES) {
-    const index = resolvedInputs.findIndex((entry) => entry.reference.kind === 'session_context'
-      && isWorkflowJsonObject(entry.value) && Array.isArray(entry.value.turns) && entry.value.turns.length > 0);
-    if (index < 0) {
-      const compacted = compactWorkflowPromptContext(promptContext, render, text);
-      if (compacted === null) throw new WorkflowInputResolutionError('workflow_input_too_large');
-      text = compacted;
-      continue;
+  const fitPrompt = (
+    projection: WorkflowPromptContext[], inputs: typeof resolvedInputs, projectedValues: WorkflowJsonValue[],
+    text: string, maxChars?: number,
+  ) => {
+    const fits = (candidate: string) => Buffer.byteLength(candidate, 'utf8') <= MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES
+      && (maxChars === undefined || candidate.trim().length <= maxChars);
+    const renderProjection = () => render(projection);
+    while (!fits(text)) {
+      const index = inputs.findIndex((entry) => entry.reference.kind === 'session_context'
+        && isWorkflowJsonObject(entry.value) && Array.isArray(entry.value.turns) && entry.value.turns.length > 0);
+      if (index < 0) {
+        const compacted = compactWorkflowPromptContext(projection, renderProjection, text, maxChars);
+        if (compacted === null) return null;
+        text = compacted;
+        continue;
+      }
+      const entry = inputs[index]!;
+      const context = WorkflowSessionContextV1Schema.parse(entry.value);
+      const projected = projection.find(projected => projected.reference === entry.reference);
+      const dropOldestTurns = (count: number) => {
+        entry.value = { ...context, turns: context.turns.slice(count), truncated: true };
+        projectedValues[index] = entry.value;
+        if (projected) projected.value = entry.value;
+        return renderProjection();
+      };
+      // Removing Session turns reduces the encoded array. Find the same first
+      // fitting suffix without reparsing and rendering every discarded prefix.
+      text = dropOldestTurns(context.turns.length);
+      if (!fits(text)) continue;
+      let first = 1;
+      let last = context.turns.length;
+      while (first < last) {
+        const middle = first + Math.floor((last - first) / 2);
+        const candidate = dropOldestTurns(middle);
+        if (fits(candidate)) last = middle;
+        else first = middle + 1;
+      }
+      text = dropOldestTurns(first);
     }
-    const entry = resolvedInputs[index]!;
-    const context = WorkflowSessionContextV1Schema.parse(entry.value);
-    const projected = promptContext.find(projected => projected.reference === entry.reference);
-    const dropOldestTurns = (count: number) => {
-      entry.value = { ...context, turns: context.turns.slice(count), truncated: true };
-      values[index] = entry.value;
-      if (projected) projected.value = entry.value;
-      return render();
-    };
-    // Removing Session turns reduces the encoded array. Find the same first
-    // fitting suffix without reparsing and rendering every discarded prefix.
-    text = dropOldestTurns(context.turns.length);
-    if (Buffer.byteLength(text, 'utf8') > MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES) continue;
-    let first = 1;
-    let last = context.turns.length;
-    while (first < last) {
-      const middle = first + Math.floor((last - first) / 2);
-      const candidate = dropOldestTurns(middle);
-      if (Buffer.byteLength(candidate, 'utf8') <= MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES) last = middle;
-      else first = middle + 1;
-    }
-    text = dropOldestTurns(first);
-  }
+    return text;
+  };
+  const rendered = render();
+  const text = fitPrompt(promptContext, resolvedInputs, values, rendered);
+  if (text === null) throw new WorkflowInputResolutionError('workflow_input_too_large');
   const projectionByReference = new Map<WorkflowValueReference, typeof promptContext>();
   for (const projected of promptContext) {
     if (preparedReviews.some(({ entry }) => entry === projected)) continue;
@@ -627,6 +640,11 @@ export async function materializeWorkflowStepInput(params: Readonly<{
   }
   return {
     text,
+    ...(params.compactForRunStart ? {
+      compactForInstructions: (maxChars: number) => fitPrompt(
+        promptContext.map(entry => ({ ...entry })), resolvedInputs.map(entry => ({ ...entry })), [...values], text, maxChars,
+      ),
+    } : {}),
     displayText: params.document.displayText ?? params.document.text,
     references: params.document.references.filter((mention) => mention.kind !== MENTION_KIND_V1.workflowInput),
     attachments: params.document.attachments,

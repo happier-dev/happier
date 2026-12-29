@@ -119,22 +119,32 @@ const preservesPromptResult = ({ reference }: WorkflowPromptContext) =>
   reference.kind === 'result' && reference.preserveInPrompt === true;
 
 /** Reduce only the prompt projection. Exact values and source custody remain at their existing owners. */
-export function compactWorkflowPromptContext(entries: WorkflowPromptContext[], render: () => string, rendered: string): string | null {
+export function compactWorkflowPromptContext(
+  entries: WorkflowPromptContext[], render: () => string, rendered: string, maxChars?: number,
+): string | null {
+  let bytes = Buffer.byteLength(rendered, 'utf8');
+  let chars = maxChars === undefined ? 0 : rendered.trim().length;
+  const fits = () => bytes <= MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES && (maxChars === undefined || chars <= maxChars);
+  const measure = (entry: WorkflowPromptContext) => {
+    const text = renderWorkflowPromptContext([entry]);
+    return { bytes: Buffer.byteLength(text, 'utf8'), chars: text.length };
+  };
   // Preserve the original question/request and the newest Discussion item. Older
   // messages become source references before any individual body is shortened.
   const discussionEntries = entries.filter(entry => isWorkflowJsonObject(entry.source) && entry.source.readAction === 'discussion.read');
   const older = discussionEntries.slice(0, -1).filter(entry => !entry.incomplete && !preservesPromptResult(entry));
   if (older.length > 0) {
-    let bytes = Buffer.byteLength(rendered, 'utf8');
     for (const entry of older) {
       // The canonical writer frames entries independently, so this delta is
       // exact. Marking a tiny value incomplete can grow it: keep authored order
       // and stop at the first fit instead of assuming monotonic prefix sizes.
-      const originalBytes = Buffer.byteLength(renderWorkflowPromptContext([entry]), 'utf8');
+      const original = measure(entry);
       entry.value = null;
       entry.incomplete = true;
-      bytes += Buffer.byteLength(renderWorkflowPromptContext([entry]), 'utf8') - originalBytes;
-      if (bytes <= MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES) break;
+      const next = measure(entry);
+      bytes += next.bytes - original.bytes;
+      chars += next.chars - original.chars;
+      if (fits()) break;
     }
     return render();
   }
@@ -148,7 +158,7 @@ export function compactWorkflowPromptContext(entries: WorkflowPromptContext[], r
       && entry.value !== null)
     .map(entry => {
       const text = typeof entry.value === 'string' ? entry.value : JSON.stringify(entry.value);
-      return { entry, text, renderedBytes: Buffer.byteLength(renderWorkflowPromptContext([entry]), 'utf8') };
+      return { entry, text, size: measure(entry) };
     })
     .filter(candidate => candidate.text.length > 1);
   if (candidates.length === 0) return null;
@@ -156,9 +166,8 @@ export function compactWorkflowPromptContext(entries: WorkflowPromptContext[], r
   // allowance; this introduces no second budget or per-source limit. Track the
   // exact per-entry rendered byte delta incrementally so multi-entry compaction
   // converges in one pass instead of re-rendering the entire prompt per halving.
-  let bytes = Buffer.byteLength(rendered, 'utf8');
   let compacted = false;
-  while (bytes > MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES) {
+  while (!fits()) {
     let largest = candidates[0]!;
     for (let i = 1; i < candidates.length; i += 1) {
       if (candidates[i]!.text.length > largest.text.length) largest = candidates[i]!;
@@ -168,9 +177,10 @@ export function compactWorkflowPromptContext(entries: WorkflowPromptContext[], r
     largest.entry.value = nextText;
     largest.entry.incomplete = true;
     largest.text = nextText;
-    const nextEntryBytes = Buffer.byteLength(renderWorkflowPromptContext([largest.entry]), 'utf8');
-    bytes += nextEntryBytes - largest.renderedBytes;
-    largest.renderedBytes = nextEntryBytes;
+    const next = measure(largest.entry);
+    bytes += next.bytes - largest.size.bytes;
+    chars += next.chars - largest.size.chars;
+    largest.size = next;
     compacted = true;
   }
   return compacted ? render() : null;

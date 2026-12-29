@@ -5105,6 +5105,7 @@ async function executeStepBlock(
       document: persistedInput?.document ?? effectiveStep.document,
       ...(persistedInput ? { retainedInput: persistedInput } : {}),
       imageReferences: step.imageInputs,
+      compactForRunStart: executionTarget.kind === 'detached_run',
       references: persistedInput
         ? persistedInput.input.map((value) => ({ kind: 'literal' as const, value }))
         : recoveryInput?.kind === 'replacement'
