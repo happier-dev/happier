@@ -26741,6 +26741,10 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
     problem: {
         sessionReplyTimedOut: 'Agent nie odpowiedział na czas.',
         interruptedSessionStartup: "Happier zatrzymał się podczas uruchamiania sesji. Rozpocznij nowe wykonanie, aby spróbować ponownie.",
+        testNotSetUp: "Nie udało się przygotować testu.",
+        testsFailed: "Co najmniej jeden test nie został zaliczony.",
+        browserCheckNotMet: "Strona nie odpowiadała temu, co sprawdzano w przeglądarce.",
+        noMatchingTests: "Brak pasujących testów.",
         interruptedSessionDiscoveryUnavailable: "Happier nie znalazł sesji, której uruchamianie zostało przerwane.",
         preExecution: {
             machineCheckFailed: "Happier nie mógł sprawdzić maszyny używanej przez ten przepływ pracy.",

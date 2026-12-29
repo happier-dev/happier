@@ -33,6 +33,7 @@ import { mediaKeyboardTranslations } from './mediaKeyboardTranslations';
 import { machineSharing } from './features/machineSharing.de';
 import { approvalProfileConnections } from './features/approvalProfileConnections.de';
 import { sideQuestion } from './features/sideQuestion.de';
+import { workflowSuites } from './features/workflowSuites.de';
 import { bundledContentDe } from './bundledContent/de';
 import { sessionHooks } from './features/sessionHooks.de';
 import { mcpOAuthConsent } from './features/mcpOAuthConsent.de';
@@ -23584,6 +23585,7 @@ settingsSession: {
    ...machineSharing,
    ...approvalProfileConnections,
    ...sideQuestion,
+   ...workflowSuites,
    ...bundledContentDe,
    sessionHooks,
    ...mcpOAuthConsent,

@@ -5823,7 +5823,8 @@ it.each([
       else expect(progressFor('unready').reason?.code).toBe('workflow_not_set_up');
       const at = storage.run().finishedAt;
       const member = (blockId: keyof typeof childRefs, outcome: string) =>
-        ({ blockId, outcome, workflowRef: childRefs[blockId], at });
+        ({ blockId, outcome, workflowRef: childRefs[blockId], at,
+          ...(outcome === 'not_run' ? {} : { invocationId: rowFor(storage, blockId, runCrypto)!.id }) });
       await expect(owner.execute({ actionId: 'workflow.run.summaries', input: { runIds: [runId] },
         context: { surface: 'rpc', authority: 'account_automation' },
       })).resolves.toEqual({ runSummaries: [{ runId, purpose: 'suite',

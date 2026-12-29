@@ -1,0 +1,48 @@
+import { createWorkflowSuiteTranslations } from '../workflowSuiteTranslations.shared';
+
+export const workflowSuites = createWorkflowSuiteTranslations({
+    word: {
+        passed: 'Superada', failed: 'Fallida', secondTry: 'Superada al segon intent', notSetUp: 'Sense preparar', notRun: 'Sense executar',
+        skipped: 'Omesa', notChosen: 'No triada', running: 'En curs', waiting: 'En espera', stopped: 'Aturada',
+        testsFailed: 'Proves fallides',
+    },
+    headline: {
+        failed: ({ count, total }) => total === 1 ? 'La prova ha fallat' : count === 1 ? `Ha fallat 1 de ${total} proves` : `Han fallat ${count} de ${total} proves`,
+        allPassed: ({ count }) => count === 1 ? 'La prova s’ha superat' : `S’han superat les ${count} proves`,
+        nothingMatched: 'Cap prova no coincideix',
+        nothingRan: 'No s’ha executat res.',
+        couldNotStart: ({ count }) => count === 1 ? '1 prova no s’ha pogut preparar.' : `${count} proves no s’han pogut preparar.`,
+        othersPassed: ({ count }) => count === 1 ? 'L’altra s’ha superat.' : `Les altres ${count} s’han superat.`,
+        secondTry: ({ count }) => count === 1 ? '1 ha necessitat un segon intent.' : `${count} han necessitat un segon intent.`,
+        noTestRan: 'No s’ha executat cap prova.',
+        stepStoppedAll: ({ step }) => `${step} no ha acabat, així que no s’ha executat cap prova.`,
+        stepStoppedTest: ({ step }) => `${step} no ha acabat, així que la prova no s’ha executat.`,
+        failedAt: ({ step }) => `S’ha aturat a ${step}.`,
+        nothingKnown: 'Encara no se sap res de l’app.',
+        passedButUnanswered: ({ count }) => count === 1 ? 'La prova s’ha superat, però l’app ha demanat una cosa que no estava preparada.' : `${count} proves s’han superat, però l’app ha demanat una cosa que no estava preparada.`,
+        doneSoFar: ({ done, total }) => `${done} de ${total} proves acabades.`,
+        finishedBefore: ({ done, total }) => `Havien acabat ${done} de ${total} proves.`,
+        failedSoFar: ({ count }) => count === 1 ? '1 fallida.' : `${count} fallides.`,
+    },
+    counts: {
+        countFailed: ({ count }) => count === 1 ? '1 fallida' : `${count} fallides`, countNotSetUp: ({ count }) => `${count} sense preparar`,
+        countSecondTry: ({ count }) => `${count} al segon intent`, countPassed: ({ count }) => count === 1 ? '1 superada' : `${count} superades`,
+        countRunning: ({ count }) => `${count} en curs`, countWaiting: ({ count }) => `${count} en espera`,
+        countNotRun: ({ count }) => `${count} sense executar`, countSkipped: ({ count }) => count === 1 ? '1 omesa' : `${count} omeses`,
+    },
+    tests: 'Proves',
+    setup: 'Preparació',
+    seeWhatStopped: 'Mostra què ho ha aturat',
+    row: ({ number }) => `Fila ${number}`,
+    resultsUnavailable: 'No s’han pogut llegir els resultats de les proves.',
+    unanswered: ({ request }) => `No hi havia cap resposta preparada per a ${request}. Afegeix-la a la preparació i torna a executar.`,
+    problem: { notSetUp: 'Les proves no s’han pogut preparar, així que encara no se sap res de l’app.', testsFailed: 'Ha fallat almenys una prova.' },
+    basis: {
+        code: 'Codi', address: 'Adreça', chosenTests: 'Proves triades',
+        commit: ({ commit }) => `Commit ${commit}`,
+        chosenOf: ({ chosen, total }) => `${chosen} de ${total}`,
+        onlyFailed: 'Només les que havien fallat', onlyChosen: 'Només les triades per a aquesta execució',
+        onlyChanged: 'Només les dels fitxers modificats', changesUnknown: 'Totes, perquè no es coneixien tots els fitxers modificats',
+        gone: ({ count }) => count === 1 ? '1 ja no és al conjunt' : `${count} ja no són al conjunt`,
+    },
+});

@@ -75,6 +75,7 @@
   "check-square": "CheckmarkSquare01Icon",
   "checks": "TickDouble01Icon",
   "circle": "CircleIcon",
+  "circle-dashed": "CircleDashedIcon",
   "circle-half": "ContrastIcon",
   "clipboard": "ClipboardIcon",
   "clock": "Clock01Icon",

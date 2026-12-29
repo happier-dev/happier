@@ -83,6 +83,7 @@ export const WORDS_SHARED_WITH_ENGLISH: Readonly<Record<string, ReadonlySet<stri
         'deployment',
         'labels',
         'builds', 'trivial',
+        'tests',
         'tester',
     ]),
     es: new Set([
@@ -132,6 +133,7 @@ export const WORDS_SHARED_WITH_ENGLISH: Readonly<Record<string, ReadonlySet<stri
         'parent',
         'verdict',
         'builds',
+        'tests',
     ]),
     it: new Set([
         'account', 'app', 'audio', 'aurora', 'auto', 'avatar', 'backend', 'backup', 'badge', 'bio', 'bot', 'branch',

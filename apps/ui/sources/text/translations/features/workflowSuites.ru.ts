@@ -1,0 +1,48 @@
+import { createWorkflowSuiteTranslations } from '../workflowSuiteTranslations.shared';
+
+export const workflowSuites = createWorkflowSuiteTranslations({
+    word: {
+        passed: 'Пройден', failed: 'Не пройден', secondTry: 'Пройден со второй попытки', notSetUp: 'Не подготовлен', notRun: 'Не запускался',
+        skipped: 'Пропущен', notChosen: 'Не выбран', running: 'Выполняется', waiting: 'Ожидает', stopped: 'Остановлено',
+        testsFailed: 'Тесты не пройдены',
+    },
+    headline: {
+        failed: ({ count, total }) => total === 1 ? 'Тест не пройден' : `Не пройдено тестов: ${count} из ${total}`,
+        allPassed: ({ count }) => count === 1 ? 'Тест пройден' : `Все тесты пройдены (${count})`,
+        nothingMatched: 'Подходящих тестов нет',
+        nothingRan: 'Ничего не запускалось.',
+        couldNotStart: ({ count }) => count === 1 ? 'Не удалось подготовить 1 тест.' : `Не удалось подготовить тестов: ${count}.`,
+        othersPassed: ({ count }) => count === 1 ? 'Другой пройден.' : `Остальные пройдены: ${count}.`,
+        secondTry: ({ count }) => `Со второй попытки: ${count}.`,
+        noTestRan: 'Ни один тест не запускался.',
+        stepStoppedAll: ({ step }) => `Шаг «${step}» не завершился, поэтому ни один тест не запускался.`,
+        stepStoppedTest: ({ step }) => `Шаг «${step}» не завершился, поэтому тест не запускался.`,
+        failedAt: ({ step }) => `Остановился на шаге «${step}».`,
+        nothingKnown: 'О приложении пока ничего не известно.',
+        passedButUnanswered: ({ count }) => count === 1 ? 'Тест пройден, но приложение запросило то, что не было подготовлено.' : `Пройдено тестов: ${count}, но приложение запросило то, что не было подготовлено.`,
+        doneSoFar: ({ done, total }) => `Готово тестов: ${done} из ${total}.`,
+        finishedBefore: ({ done, total }) => `Успело завершиться тестов: ${done} из ${total}.`,
+        failedSoFar: ({ count }) => `Не пройдено: ${count}.`,
+    },
+    counts: {
+        countFailed: ({ count }) => `Не пройдено: ${count}`, countNotSetUp: ({ count }) => `Не подготовлено: ${count}`,
+        countSecondTry: ({ count }) => `Со второй попытки: ${count}`, countPassed: ({ count }) => `Пройдено: ${count}`,
+        countRunning: ({ count }) => `Выполняется: ${count}`, countWaiting: ({ count }) => `Ожидает: ${count}`,
+        countNotRun: ({ count }) => `Не запускалось: ${count}`, countSkipped: ({ count }) => `Пропущено: ${count}`,
+    },
+    tests: 'Тесты',
+    setup: 'Подготовка',
+    seeWhatStopped: 'Посмотреть причину',
+    row: ({ number }) => `Строка ${number}`,
+    resultsUnavailable: 'Не удалось прочитать результаты тестов.',
+    unanswered: ({ request }) => `Для запроса ${request} не был подготовлен ответ. Добавьте его в подготовку и запустите снова.`,
+    problem: { notSetUp: 'Не удалось подготовить тесты, поэтому о приложении пока ничего не известно.', testsFailed: 'Не пройден хотя бы один тест.' },
+    basis: {
+        code: 'Код', address: 'Адрес', chosenTests: 'Выбранные тесты',
+        commit: ({ commit }) => `Коммит ${commit}`,
+        chosenOf: ({ chosen, total }) => `${chosen} из ${total}`,
+        onlyFailed: 'Только не пройденные ранее', onlyChosen: 'Только выбранные для этого запуска',
+        onlyChanged: 'Только для изменённых файлов', changesUnknown: 'Все, потому что не все изменённые файлы были известны',
+        gone: ({ count }) => `Больше нет в наборе: ${count}`,
+    },
+});

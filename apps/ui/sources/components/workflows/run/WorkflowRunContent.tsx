@@ -30,6 +30,9 @@ import {
 import {
     type WorkflowMaterializedLeafV1} from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import {
+    isWorkflowNotSetUpCodeV1,
+    WORKFLOW_NOT_SET_UP,
+    WORKFLOW_TESTS_FAILED,
     type WorkflowInvocationRecoveryV1,
     type WorkflowInvocationRecoveryAvailabilityV1,
     type WorkflowRunInvocationIndexV1,
@@ -79,6 +82,7 @@ import {
     type WorkflowFailureRemedy,
 } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { t } from '@/text';
+import { useStableValueBySignature } from '@/components/sessions/transcript/items/stableValueBySignature';
 import { projectWorkflowFlow, resolveWorkflowFlowScopedNodeId, type WorkflowFlowProjection } from '@/components/workflows/flow/workflowFlowProjection';
 import { WorkflowFlowView } from '@/components/workflows/flow/WorkflowFlowView';
 import { WorkflowRunStateMark } from '@/components/workflows/presentation/WorkflowLifecycleStatus';
@@ -124,6 +128,19 @@ import {
     type WorkflowInvocationStructureEntry,
     type WorkflowOccurrenceCoordinate,
 } from './workflowInvocationStructure';
+import { WorkflowSuiteResults, type WorkflowSuiteTestRow } from './WorkflowSuiteResults';
+import type { WorkflowSuiteResultsRead } from './useWorkflowSuiteResults';
+import {
+    countWorkflowSuiteTests,
+    describeWorkflowSuiteBasis,
+    describeWorkflowSuiteOutcome,
+    describeWorkflowTestOutcome,
+    projectWorkflowRecordedStatuses,
+    projectWorkflowSuiteTests,
+    readWorkflowCommandLastLine,
+    type WorkflowSuiteBasis,
+    type WorkflowSuiteTest,
+} from './workflowSuiteResult';
 import { workflowRunStyles as styles } from './workflowRunStyles';
 import { WorkflowRunNeedsYouDock } from './WorkflowRunNeedsYouDock';
 import { SelectionListFilterChips } from '@/components/ui/selectionList/SelectionListFilterChips';
@@ -168,6 +185,8 @@ import { describeWorkflowRunFailedStep, formatQuietSkippedRunRowSubtitle, format
  * caller was handed, and a control shows the durable intent it submitted rather
  * than claiming the effect already applied.
  */
+
+const NO_SUITE_TESTS: readonly WorkflowSuiteTest[] = Object.freeze([]);
 
 export type WorkflowRunDetailView = 'activity' | 'flow' | 'steps';
 
@@ -248,6 +267,10 @@ export type WorkflowRunContentProps = Readonly<{
     /** The frozen definition this Run was admitted with, when it has been read. */
     definition: WorkflowDefinitionV1 | null;
     frozenChildren?: Readonly<Record<string, WorkflowDefinitionV1>>;
+    /** What became of a suite's tests, from their owner (`useWorkflowSuiteResults`); absent when this Run is no suite. */
+    suiteResults?: WorkflowSuiteResultsRead | null;
+    /** The tests this Run was asked for and what it ran against, from its accepted context. */
+    testBasis?: WorkflowSuiteBasis;
     /** Accepted execution identities, never today's role or engine defaults. */
     materializedLeaves?: readonly WorkflowMaterializedLeafV1[];
     /** Frozen accepted-context fact, prepared by the Run read owner. */
@@ -662,7 +685,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     // opened from the header, and no step pane prints its raw record (U8 R4 R1, R2).
     const producedReviewId = props.resultReview?.reviewId ?? null;
     const finalOutputIsReview = props.resultReview?.isResult === true;
-    const reviewerStatuses = React.useMemo(() => projectWorkflowReviewerStatuses(props.resultReview?.reviewers), [props.resultReview?.reviewers]);
+    const reviewers = React.useMemo(() => projectWorkflowReviewerStatuses(props.resultReview?.reviewers), [props.resultReview?.reviewers]);
     const router = useRouter();
     const selectPage = React.useCallback((id: string) => {
         if (id === 'flow' || id === 'steps' || id === 'activity') props.onChangeView(id);
@@ -761,6 +784,22 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             })),
         [structureProjector, structureProgressById, props.invocationStructure, props.invocations],
     );
+    const runEnded = isTerminalWorkflowRunState(props.run.state)
+        && !isWorkflowRunStopPending({ ...props.run, cancelRequested: props.cancelRequested });
+    const suiteResults = props.suiteResults ?? null;
+    const selection = props.testBasis?.selection;
+    const suiteTests = React.useMemo(() => props.definition === null || suiteResults === null ? NO_SUITE_TESTS
+        : projectWorkflowSuiteTests({ definition: props.definition, settled: runEnded, memberResults: suiteResults.results,
+            selection, invocations: props.invocations, structure: derivedStructure }),
+    [derivedStructure, props.definition, props.invocations, runEnded, selection, suiteResults]);
+    const suiteCounts = React.useMemo(() => countWorkflowSuiteTests(suiteTests), [suiteTests]);
+    // A step row says the outcome its owner recorded (a reviewer's coverage, a test's result) instead of its lifecycle.
+    const projectedStatuses = React.useMemo(() => projectWorkflowRecordedStatuses({ definition: props.definition, reviewers,
+        tests: suiteTests, invocations: props.invocations, structure: derivedStructure, progressById: structureProgressById }),
+    [derivedStructure, props.definition, props.invocations, reviewers, structureProgressById, suiteTests]);
+    // Rows keep their identity through live updates that change no recorded status.
+    const recordedStatuses = useStableValueBySignature(projectedStatuses,
+        [...projectedStatuses].map(([id, status]) => `${id}:${status.label}`).join('|'));
     const held = props.run.heldStep;
     const permissionHold = held?.kind === 'child_session_permission' ? held : null;
     const attentionRows = React.useMemo(
@@ -928,9 +967,9 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             progressByInvocationId: structureProgressById,
             projection: flowProjection,
             formatOccurrence: formatMapOccurrence,
-            reviewerStatuses,
+            recordedStatuses,
         });
-    }, [derivedStructure, flowProjection, formatMapOccurrence, props.invocations, props.view, structureProgressById, reviewerStatuses]);
+    }, [derivedStructure, flowProjection, formatMapOccurrence, props.invocations, props.view, structureProgressById, recordedStatuses]);
 
     /**
      * The terminal primary action (UX §3.3).
@@ -951,6 +990,11 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     // A Stop in progress and an unresolved failure lookup both defer the settled outcome.
     const hasSettledOutcome = isTerminalWorkflowRunState(props.run.state)
         && !stopPending && props.firstFailedInvocationResolution === 'resolved';
+    const purpose = props.definition?.purpose;
+    // A test Run names the very step that stopped it, never the Setup group or the test around that step.
+    const stoppedLeafId = purpose === undefined || props.run.state !== 'failed' ? undefined
+        : suiteTests.find((test) => test.status === 'failed')?.stoppedInvocationId
+            ?? props.invocations.find((row) => row.lifecycle === 'failed' && derivedStructure.get(row.id)?.coverageKind === 'executable')?.id;
     const terminalOutcome = React.useMemo((): Readonly<{
         kind: 'open_result'; invocationId: string; sourceRunId?: string;
     } | {
@@ -960,7 +1004,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     }> | null => {
         if (!hasSettledOutcome) return null;
         if (props.firstFailedInvocationId !== null) {
-            return { kind: 'see_failures', invocationId: props.failurePresentation?.invocationId
+            return { kind: 'see_failures', invocationId: stoppedLeafId ?? props.failurePresentation?.invocationId
                 ?? selectWorkflowRunFailureInvocation({ invocations: props.invocations, structure: derivedStructure,
                     firstFailedInvocationId: props.firstFailedInvocationId })?.id ?? props.firstFailedInvocationId };
         }
@@ -982,7 +1026,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         return props.finalOutputInvocationId === undefined || props.finalOutputInvocationId === null
             ? null
             : { kind: 'open_result', invocationId: props.finalOutputInvocationId };
-    }, [derivedStructure, hasSettledOutcome, props.definition, props.failurePresentation, props.finalOutputInvocationId, props.finalOutputSource, props.firstFailedInvocationId, props.invocations, props.resultLabel, props.run.state]);
+    }, [derivedStructure, hasSettledOutcome, props.definition, props.failurePresentation, props.finalOutputInvocationId, props.finalOutputSource, props.firstFailedInvocationId, props.invocations, props.resultLabel, props.run.state, stoppedLeafId]);
     // A finished Run's Report reads its authored final output under the outcome (Plan D UD4); a Run whose answer
     // is a Review keeps WorkflowRunReview in that place. It reads only the Run's own result, never a step body.
     const runReport = React.useMemo(() => (
@@ -1019,8 +1063,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         definition: props.definition,
         projection: flowProjection,
         project: structureProjector,
-        reviewerStatuses,
-    }), [navigationScope, props.definition, flowProjection, structureProjector, reviewerStatuses]);
+        recordedStatuses,
+    }), [navigationScope, props.definition, flowProjection, structureProjector, recordedStatuses]);
     const attentionWaitsForYou = React.useCallback((invocation: WorkflowRunInvocationIndexV1) => (
         isWorkflowWaitForYouHold(invocation.lifecycle, { blockKind: invocationBlockKind(invocation) })
     ), [invocationBlockKind]);
@@ -1098,6 +1142,21 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const failedStep = props.run.state === 'failed' || props.run.state === 'interrupted'
         ? describeWorkflowRunFailedStep(failedStepFacts?.step ?? null) : null;
     const failedStepLabel = failedStep?.reference ?? null;
+    /** Which step stopped a test and why, down to the command's own last words. */
+    const readStop = (invocationId: string): Readonly<{ step: string | null; cause: string | null }> | null => {
+        const invocation = props.invocations.find((row) => row.id === invocationId);
+        const progress = structureProgressById?.get(invocationId) ?? null;
+        const failure = invocation === undefined ? null : projectWorkflowRunFailure({ run: props.run, invocation, progress,
+            structure: derivedStructure, projection: flowProjection, machineName: props.machineName,
+            machineHomeDirectory: props.workspaceHomeDirectory ?? null });
+        return failure === null ? null : { step: failure.step?.name ?? null,
+            cause: readWorkflowCommandLastLine(progress?.result) ?? formatWorkflowRunFailureCauseLine(failure) };
+    };
+    const describeStop = (invocationId: string): string | null => {
+        const stop = readStop(invocationId);
+        return [stop?.step, stop?.cause].filter(Boolean).join(' · ') || null;
+    };
+    const testStop = stoppedLeafId === undefined ? null : readStop(stoppedLeafId);
     // The failed step's card says its cause and when its choices appear while that step is open beside the Run; the
     // page says them when no pane shows that card: on a phone, with nothing open, or with another step open.
     // Stop stays the page's own next step.
@@ -1112,8 +1171,18 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         ? resolveWorkflowRunProblemPresentation(props.run, undefined, props.machineName) : null;
     const stoppedOrigin = props.run.state === 'paused' && failurePresentation?.recovery.failureCause?.kind === 'reported_failure'
         && failurePresentation.recovery.failureCause.code === 'held_by_person';
-    const failureReason = runProblem?.message ?? (stoppedOrigin ? t('errors.sessionHeldByPerson')
+    // The service and address an app asked for with no prepared answer stands on the Run itself, not on a test.
+    const unansweredRequest = props.run.errorCode === 'browser_request_unanswered'
+        ? [...structureProgressById?.values() ?? []].find((progress) => progress.reason?.code === 'browser_request_unanswered')?.reason?.message
+        : undefined;
+    const failureReason = unansweredRequest ? t('workflowSuites.unanswered', { request: unansweredRequest })
+        // Each test's row says its own cause.
+        : suiteCounts.failed + suiteCounts.not_set_up > 0 ? null
+        : testStop !== null ? failureOpen && !phone ? null : testStop.cause
+        : runProblem?.message ?? (stoppedOrigin ? t('errors.sessionHeldByPerson')
         : ((props.run.state !== 'failed' && props.run.state !== 'interrupted') || failurePresentation == null || failureStepBeside
+            // A cause this device can't open was still recorded.
+            || props.mapUnavailable === 'locked'
             ? null : formatWorkflowRunFailureCauseLine(failurePresentation)));
     const failureReasonPending = failureReason === null
         && (props.run.state === 'failed' || props.run.state === 'interrupted')
@@ -1140,6 +1209,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         loopOutcome: props.loopOutcome,
         catalogRef: props.catalogRef,
         state: props.run.state,
+        errorCode: props.run.errorCode,
         startWaitReason: props.run.startWaitReason,
         workflowCustodyState: props.run.workflowCustodyState,
         cancelRequested: props.cancelRequested,
@@ -1236,6 +1306,26 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             }),
         }),
     });
+    // A test Run is read by its tests: how many failed, how many never got ready, and whether anything ran at all.
+    const stoppedStep = testStop?.step ?? failedStepFacts?.step?.name ?? null;
+    const testHeadline = stopPending || outcomeIsAttention || props.run.hasFailedSteps && props.run.state === 'succeeded' ? null
+        : purpose === 'test' ? describeWorkflowTestOutcome({ run: props.run, stoppedStep })
+            : suiteResults === null ? null : describeWorkflowSuiteOutcome({ run: props.run, counts: suiteCounts, stoppedStep });
+    const headlineWord = testHeadline?.word ?? outcomeWord;
+    const headlineLine = testHeadline === null ? outcomeLine : testHeadline.sentence === '' ? testHeadline.word
+        : t('workflows.run.outcomeLine', testHeadline);
+    const testRow = (test: WorkflowSuiteTest): WorkflowSuiteTestRow => {
+        const entry = test.invocationId === null ? undefined : derivedStructure.get(test.invocationId);
+        return {
+            ...test,
+            name: flowProjection?.nodesById.get(test.blockId)?.label ?? t('workflows.page.blocks.menuRun'),
+            rowName: test.rowIndex === null ? null : (entry && formatOccurrence(entry.occurrence, 'repetition'))
+                ?? t('workflowSuites.row', { number: test.rowIndex + 1 }),
+            cause: test.stoppedInvocationId === null ? null : describeStop(test.stoppedInvocationId),
+            elapsed: formatWorkflowInvocationElapsedLabel(test.invocationId === null ? undefined
+                : structureProgressById?.get(test.invocationId)?.timing),
+        };
+    };
     const failureHandlerRan = React.useMemo(() => {
         if (props.run.state !== 'failed' || !props.definition?.onRunFailure?.length) return false;
         const handlers = new Set(props.definition.onRunFailure.map(block => block.id));
@@ -1350,10 +1440,22 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             invocations: props.invocations,
             invocationHistoryComplete: props.invocationHistoryComplete,
         });
+        // A test only knows that something inside it stopped; the step that did has the reason.
+        const code = projected.failureCause?.kind === 'reported_failure' ? projected.failureCause.code : null;
+        if (projected.failureCause?.kind === 'reported_failure' && (code === WORKFLOW_NOT_SET_UP || code === WORKFLOW_TESTS_FAILED)) {
+            const stopped = suiteTests.find((test) => test.invocationId === selectedInvocation?.id)?.stoppedInvocationId;
+            const stop = stopped == null ? null : describeStop(stopped);
+            if (stop !== null) return { ...projected, failureCause: { ...projected.failureCause, headline: stop } };
+        }
+        // A test's command says what is missing in its own last line; "The command failed." only repeats the mark.
+        const commandLine = purpose === undefined ? null : readWorkflowCommandLastLine(props.selectedInvocationProgress?.result);
+        if (commandLine !== null && projected.failureCause?.kind === 'reported_failure') {
+            return { ...projected, failureCause: { ...projected.failureCause, headline: commandLine } };
+        }
         return props.preparedRecovery === undefined || props.preparedRecovery === projected.preparedRecovery
             ? projected
             : { ...projected, preparedRecovery: props.preparedRecovery };
-    }, [failurePresentation, props.invocationHistoryComplete, props.invocations, props.machineLastSeenAt, machineLabel, props.machineName, props.machineReachable, props.preparedRecovery, props.run, selectedInvocation, props.selectedInvocationProgress, props.selectedInvocationRecoveryAvailability, props.workspaceHomeDirectory]);
+    }, [failurePresentation, props.invocationHistoryComplete, props.invocations, props.machineLastSeenAt, machineLabel, props.machineName, props.machineReachable, props.preparedRecovery, props.run, selectedInvocation, props.selectedInvocationProgress, props.selectedInvocationRecoveryAvailability, props.workspaceHomeDirectory, purpose, suiteTests, structureProgressById, derivedStructure, flowProjection]);
     const selectedWorkspace = recovery.workspace;
     const workspaceSourceBlockLabel = selectedWorkspace?.sourceBlockId === null
         || selectedWorkspace?.sourceBlockId === undefined
@@ -1487,7 +1589,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             key="see-failures"
             testID={`${testIDPrefix}-see-failures`}
             onPress={(event) => selectInvocation(terminalOutcome.invocationId, event)}
-            label={t('workflows.run.seeFailures')}
+            label={t(isWorkflowNotSetUpCodeV1(props.run.errorCode) ? 'workflowSuites.seeWhatStopped' : 'workflows.run.seeFailures')}
             {...(headerPrimaryAction === 'outcome' ? { tone: 'primary' as const } : {})}
             size="md"
         />
@@ -1664,15 +1766,15 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                         <WorkflowRunStateMark presentation={outcomePresentation} testID={`${testIDPrefix}-outcome-mark`} />
                     </View>
                     {/* The status word and its sentence change in place with one cross-fade (07 §M1). */}
-                    <WordCrossFade wordKey={outcomeWord} style={styles.outcomeSentenceSlot}>
+                    <WordCrossFade wordKey={headlineWord} style={styles.outcomeSentenceSlot}>
                     <Text testID={`${testIDPrefix}-outcome`} style={styles.outcomeSentence}>
                         {/* The status word leads in the heading weight; the sentence after it reads as
                             prose (lab run-A). The semantic tone also colours the leading mark. */}
-                        {outcomeLine.startsWith(outcomeWord) ? <>
+                        {headlineLine.startsWith(headlineWord) ? <>
                             <Text style={[styles.outcomeWord, outcomePresentation.variant === 'neutral' ? null
-                                : { color: theme.colors.state[outcomePresentation.variant].textForeground }]}>{outcomeWord}</Text>
-                            {outcomeLine.slice(outcomeWord.length)}
-                        </> : outcomeLine}
+                                : { color: theme.colors.state[outcomePresentation.variant].textForeground }]}>{headlineWord}</Text>
+                            {headlineLine.slice(headlineWord.length)}
+                        </> : headlineLine}
                     </Text>
                     </WordCrossFade>
                 </View>
@@ -1683,7 +1785,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                     {props.waitingMachine.reason}
                 </Text> : null}
                 {/* The failed step the outcome names by its number, by its title (WAVE-ACCEPT-1118D c1). */}
-                {failedStep?.title ? <Text testID={`${testIDPrefix}-failed-step-title`} numberOfLines={1}
+                {failedStep?.title && testHeadline === null ? <Text testID={`${testIDPrefix}-failed-step-title`} numberOfLines={1}
                     style={[styles.provenance, styles.outcomeDetail]}>{failedStep.title}</Text> : null}
                 {failureHandlerRan ? <Text style={[styles.provenance, styles.outcomeDetail]}>
                     {t('workflows.run.failureHandlerRan')}
@@ -1744,7 +1846,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 ) : phone && props.embedded !== true && outcomeUndecided ? <View style={styles.headerControlsHeld} /> : null}
                 {props.run.state === 'skipped' ? (
                     <View testID={`${testIDPrefix}-quiet-skipped`} style={styles.headerControls}>
-                        <Text testID={`${testIDPrefix}-quiet-skipped-summary`} style={styles.metric}>
+                        {testHeadline === null ? <Text testID={`${testIDPrefix}-quiet-skipped-summary`} style={styles.metric}>
                             {formatQuietSkippedRunRowSubtitle({
                                 skippedReason: props.run.skippedReason ?? props.run.errorCode,
                                 skippedSummary: props.run.skippedSummary,
@@ -1752,7 +1854,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                                 sessionPlacement: props.sessionPlacement,
                                 machineLabel: props.machineName,
                             })}
-                        </Text>
+                        </Text> : null}
                         {props.onRunAgainAnyway ? (
                             <ToolbarButton
                                 testID={`${testIDPrefix}-run-again-anyway`}
@@ -1941,6 +2043,13 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 </View>
             )}
 
+            {suiteTests.length === 0 && suiteResults?.retry === undefined ? null : <WorkflowSuiteResults
+                tests={suiteTests.map(testRow)} counts={suiteCounts} settled={runEnded}
+                facts={props.testBasis === undefined ? [] : describeWorkflowSuiteBasis(props.testBasis, suiteTests)}
+                selectedInvocationId={props.selectedInvocationId} onSelect={selectInvocation} onRetry={suiteResults?.retry}
+                testIDPrefix={`${testIDPrefix}-suite`}
+                style={[styles.section, pageSectionStyle, phone ? null : styles.onTitleEdge]} />}
+
             {runReport === null ? null : <WorkflowRunReportCard report={runReport} referenceLabel={runReportReference}
                 testIDPrefix={`${testIDPrefix}-report`}
                 style={[styles.section, pageSectionStyle, phone ? null : styles.onTitleEdge]} />}
@@ -2035,11 +2144,11 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         // The state and its execution time are said once, here (DESIGN-16 D5): "Attempt 1 · Completed · 5 min".
         // The time is the opened progress's own execution timing, never the index's admission timestamps.
         const lifecycle = selectedInvocation?.lifecycle;
-        const reviewerStatus = entry?.blockId == null ? undefined : reviewerStatuses.get(entry.blockId);
+        const recorded = selectedInvocation === null ? undefined : recordedStatuses.get(selectedInvocation.id);
         const parts = [block?.kind === 'wait' ? undefined : identity, entry === undefined ? undefined : formatOccurrence(entry.occurrence),
             block?.kind === 'wait' || attempt === undefined ? undefined : describeWorkflowInvocationAttempt(attempt).label,
             // A held result's card says its state on its own line; the header doesn't say it again.
-            reviewerStatus?.detail ?? (lifecycle === undefined || (lifecycle === 'waiting_for_review' && block?.kind !== 'wait' && props.renderReviewCard !== undefined) ? undefined
+            recorded?.detail ?? recorded?.label ?? (lifecycle === undefined || (lifecycle === 'waiting_for_review' && block?.kind !== 'wait' && props.renderReviewCard !== undefined) ? undefined
                 : selectedInvocation !== null && attentionWaitsForYou(selectedInvocation) ? t('workflows.review.waitTitle')
                     : describeWorkflowInvocationLifecycle(lifecycle, { blockKind: props.selectedInvocationProgress?.blockKind ?? block?.kind }).label),
             formatWorkflowInvocationElapsedLabel(props.selectedInvocationProgress?.timing) ?? undefined];
@@ -2054,7 +2163,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         };
     }, [attentionWaitsForYou, derivedStructure, formatOccurrence, presentEngine, props.definition, props.frozenChildren, setupMachine,
         props.materializedLeaves, props.selectedInvocationId, props.selectedInvocationProgress?.attempt,
-        props.selectedInvocationProgress?.blockKind, props.selectedInvocationProgress?.timing, selectedInvocation, reviewerStatuses]);
+        props.selectedInvocationProgress?.blockKind, props.selectedInvocationProgress?.timing, selectedInvocation, recordedStatuses]);
     const selectedDetailSubtitle = selectedDetail.subtitle;
     // A step with no recovery choice still has a way forward on this page: the action the Run itself offers
     // (Stop while it is open, Run again once it has ended, else the workflow it came from). The card names
@@ -2066,7 +2175,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             : onRunAgain !== undefined ? runAgainFolded ? 'run_again' : null
                 : props.sourceAction ? 'open_workflow' : null;
     // A running Run gets past a failed attempt by itself, so its card doesn't say to stop it.
-    const goesOn = props.waitingMachine != null || props.run.state === 'running';
+    // A test is not something to resume: it is run again.
+    const goesOn = props.waitingMachine != null || props.run.state === 'running' || purpose !== undefined;
     const stepTitle = selectedInvocation === null ? undefined : invocationLabel(selectedInvocation) ?? undefined;
     const detailProps = React.useMemo((): WorkflowSelectedDetailInput | null => (
         props.selectedInvocationId === null ? null : {
@@ -2338,7 +2448,9 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const notStartedLabel = !isTerminalWorkflowRunState(props.run.state) ? t('workflows.invocationState.pending')
         : props.invocationsLoaded && props.invocationHistoryComplete
             ? props.run.state === 'succeeded' ? t('workflows.invocationState.skipped')
-                : props.run.state === 'failed' ? t('workflows.run.notReached') : undefined
+                : props.run.state === 'failed'
+                    // A test's steps say it in the word their test's row says it.
+                    ? purpose === undefined ? t('workflows.run.notReached') : t('workflowSuites.word.notRun') : undefined
             : undefined;
 
     // The queued Run's header already says what it waits for. No invocation can
@@ -2358,7 +2470,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             contentContainerStyle={[styles.root, outlineColumnStyle, props.contentContainerStyle]}>
             {header}
             <View style={phone ? pageSectionStyle : [pageSectionStyle, styles.documentInset]}><WorkflowRunSteps runId={props.run.id} machineId={props.run.machineId} serverId={props.serverId}
-                reviewerStatuses={reviewerStatuses}
+                recordedStatuses={recordedStatuses}
                 invocationStatusContext={invocationStatusContext}
                 notStartedLabel={notStartedLabel}
                 {...(replay === undefined ? {} : { reusedInvocations: replay.reused })}

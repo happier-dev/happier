@@ -126,7 +126,7 @@ function InboxWorkflowRunRow(props: Readonly<{
     // Only a Run that still waits is reviewed; a stopped or finished one is opened, and says which by its
     // own state mark (the same ended glyph the Run page draws), never the hold's hand (DESIGN-14 D8).
     const settled = summary !== undefined && summary !== null && isTerminalWorkflowRunState(summary.state);
-    const settledMarker = settled && summary ? describeWorkflowRunState(summary.state).marker : null;
+    const settledMarker = settled && summary ? describeWorkflowRunState(summary).marker : null;
     // A wide row says its state in the status column and nothing more under the title: "Workflow run"
     // under every sibling repeated one word down the list. A narrow row (no state column, lab
     // `inbox-I2`) keeps the kind on its line beneath, with its age.

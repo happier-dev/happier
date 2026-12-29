@@ -1,0 +1,48 @@
+import { createWorkflowSuiteTranslations } from '../workflowSuiteTranslations.shared';
+
+export const workflowSuites = createWorkflowSuiteTranslations({
+    word: {
+        passed: 'Aprovado', failed: 'Falhou', secondTry: 'Aprovado à segunda tentativa', notSetUp: 'Não preparado', notRun: 'Não executado',
+        skipped: 'Ignorado', notChosen: 'Não escolhido', running: 'Em execução', waiting: 'Em espera', stopped: 'Parado',
+        testsFailed: 'Testes falharam',
+    },
+    headline: {
+        failed: ({ count, total }) => total === 1 ? 'O teste falhou' : count === 1 ? `1 de ${total} testes falhou` : `${count} de ${total} testes falharam`,
+        allPassed: ({ count }) => count === 1 ? 'O teste foi aprovado' : `Todos os ${count} testes foram aprovados`,
+        nothingMatched: 'Nenhum teste corresponde',
+        nothingRan: 'Nada foi executado.',
+        couldNotStart: ({ count }) => count === 1 ? 'Não foi possível preparar 1 teste.' : `Não foi possível preparar ${count} testes.`,
+        othersPassed: ({ count }) => count === 1 ? 'O outro foi aprovado.' : `Os outros ${count} foram aprovados.`,
+        secondTry: ({ count }) => count === 1 ? '1 precisou de uma segunda tentativa.' : `${count} precisaram de uma segunda tentativa.`,
+        noTestRan: 'Nenhum teste foi executado.',
+        stepStoppedAll: ({ step }) => `${step} não terminou, por isso nenhum teste foi executado.`,
+        stepStoppedTest: ({ step }) => `${step} não terminou, por isso o teste não foi executado.`,
+        failedAt: ({ step }) => `Parou em ${step}.`,
+        nothingKnown: 'Ainda não se sabe nada sobre a app.',
+        passedButUnanswered: ({ count }) => count === 1 ? 'O teste foi aprovado, mas a app pediu algo que não estava preparado.' : `${count} testes foram aprovados, mas a app pediu algo que não estava preparado.`,
+        doneSoFar: ({ done, total }) => `${done} de ${total} testes concluídos.`,
+        finishedBefore: ({ done, total }) => `Tinham terminado ${done} de ${total} testes.`,
+        failedSoFar: ({ count }) => count === 1 ? '1 falhou.' : `${count} falharam.`,
+    },
+    counts: {
+        countFailed: ({ count }) => count === 1 ? '1 falhou' : `${count} falharam`, countNotSetUp: ({ count }) => count === 1 ? '1 não preparado' : `${count} não preparados`,
+        countSecondTry: ({ count }) => `${count} à segunda tentativa`, countPassed: ({ count }) => count === 1 ? '1 aprovado' : `${count} aprovados`,
+        countRunning: ({ count }) => `${count} em execução`, countWaiting: ({ count }) => `${count} em espera`,
+        countNotRun: ({ count }) => count === 1 ? '1 não executado' : `${count} não executados`, countSkipped: ({ count }) => count === 1 ? '1 ignorado' : `${count} ignorados`,
+    },
+    tests: 'Testes',
+    setup: 'Preparação',
+    seeWhatStopped: 'Ver o que o parou',
+    row: ({ number }) => `Linha ${number}`,
+    resultsUnavailable: 'Não foi possível ler os resultados dos testes.',
+    unanswered: ({ request }) => `Não havia resposta preparada para ${request}. Adiciona-a à preparação e executa de novo.`,
+    problem: { notSetUp: 'Não foi possível preparar os testes, por isso ainda não se sabe nada sobre a app.', testsFailed: 'Pelo menos um teste falhou.' },
+    basis: {
+        code: 'Código', address: 'Endereço', chosenTests: 'Testes escolhidos',
+        commit: ({ commit }) => `Commit ${commit}`,
+        chosenOf: ({ chosen, total }) => `${chosen} de ${total}`,
+        onlyFailed: 'Só os que falharam antes', onlyChosen: 'Só os escolhidos para esta execução',
+        onlyChanged: 'Só os dos ficheiros alterados', changesUnknown: 'Todos, porque os ficheiros alterados não eram totalmente conhecidos',
+        gone: ({ count }) => count === 1 ? '1 já não está no conjunto' : `${count} já não estão no conjunto`,
+    },
+});

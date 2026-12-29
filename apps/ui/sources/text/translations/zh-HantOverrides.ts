@@ -28,6 +28,7 @@ import { mediaKeyboardTranslations } from './mediaKeyboardTranslations';
 import { machineSharing } from './features/machineSharing.zh-Hant';
 import { approvalProfileConnections } from './features/approvalProfileConnections.zh-Hant';
 import { sideQuestion } from './features/sideQuestion.zh-Hant';
+import { workflowSuites } from './features/workflowSuites.zh-Hant';
 import { bundledContentZhHant } from './bundledContent/zh-Hant';
 import { sessionHooks } from './features/sessionHooks.zh-Hant';
 import { mcpOAuthConsent } from './features/mcpOAuthConsent.zh-Hant';
@@ -17858,6 +17859,7 @@ settingsSession: {
   ...machineSharing,
   ...approvalProfileConnections,
   ...sideQuestion,
+  ...workflowSuites,
   ...bundledContentZhHant,
   sessionHooks,
   ...mcpOAuthConsent,

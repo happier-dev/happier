@@ -26649,6 +26649,10 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
     problem: {
         sessionReplyTimedOut: 'エージェントから時間内に応答がありませんでした。',
         interruptedSessionStartup: "セッションの起動中に Happier が停止しました。新しい実行を開始して、もう一度お試しください。",
+        testNotSetUp: "テストを準備できませんでした。",
+        testsFailed: "1件以上のテストが不合格でした。",
+        browserCheckNotMet: "ページがブラウザーの確認内容と一致しませんでした。",
+        noMatchingTests: "該当するテストがありません。",
         interruptedSessionDiscoveryUnavailable: "Happier は、起動が中断されたセッションを見つけられませんでした。",
         preExecution: {
             machineCheckFailed: "Happier はこのワークフローで使うマシンを確認できませんでした。",

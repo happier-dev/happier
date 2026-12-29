@@ -8046,6 +8046,7 @@ definition:
       runSummaries: [{ runId, purpose: 'suite', outcome: 'failed',
         memberResults: ['failed', 'not_set_up', 'passed', 'not_run'].map((outcome, position) => ({
           workflowRef: childRefs[position], blockId: `test-${position}`, outcome, at: run.finishedAt,
+          ...(outcome === 'not_run' ? {} : { invocationId: `member-${position}` }),
         })),
       }],
     });

@@ -8,6 +8,7 @@ import {
   selectWorkflowAnnouncement,
   type WorkflowAnnouncement,
   type WorkflowAnnouncementState,
+  type WorkflowAnnouncementTerminalKind,
   type WorkflowStructuralEdit,
 } from './workflowAnnouncementSelection';
 
@@ -19,6 +20,12 @@ import {
  * timer, no elapsed-time window and no second live region.
  */
 
+function terminalWord(terminal: WorkflowAnnouncementTerminalKind): string {
+  if (terminal === 'not_set_up') return t('workflowSuites.word.notSetUp');
+  if (terminal === 'tests_failed') return t('workflowSuites.word.testsFailed');
+  return t(`workflows.runState.${terminal}`);
+}
+
 export function formatWorkflowAnnouncement(
   announcement: WorkflowAnnouncement,
   resolveBlockLabel: (blockId: string) => string,
@@ -29,10 +36,10 @@ export function formatWorkflowAnnouncement(
       // the person, so the exact count is withheld and only the state is said.
       return announcement.attentionCount > 0 && announcement.attentionHasMore !== true
         ? t('workflows.a11y.terminalWithAttention', {
-          state: t(`workflows.runState.${announcement.terminal}`),
+          state: terminalWord(announcement.terminal),
           count: announcement.attentionCount,
         })
-        : t('workflows.a11y.terminal', { state: t(`workflows.runState.${announcement.terminal}`) });
+        : t('workflows.a11y.terminal', { state: terminalWord(announcement.terminal) });
     case 'attention':
       // Same construction the visible needs-you header uses: loaded rows are
       // stated as loaded so a reader never mistakes them for the total.

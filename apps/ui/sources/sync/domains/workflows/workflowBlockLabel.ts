@@ -19,8 +19,8 @@ export function workflowBlockReferenceLabel(block: WorkflowBlock, fallbackLabel?
     case 'code':
     case 'finish':
     case 'parallel':
-    case 'group':
     case 'if': return workflowBlockKindLabel(block.kind);
+    case 'group': return block.purpose === 'setup' ? t('workflowSuites.setup') : workflowBlockKindLabel(block.kind);
     case 'action': {
       // A Machine setup leaf is named after the software it installs, not the Action's generic title.
       const packages = readWorkflowSetupInstallPackagesV1(block)?.requested;

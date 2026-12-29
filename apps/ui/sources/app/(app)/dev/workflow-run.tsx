@@ -2,10 +2,13 @@ import { useLocalSearchParams } from 'expo-router';
 import * as React from 'react';
 
 import { WorkflowRunSpecimen } from '@/components/dev/workflowRun/WorkflowRunSpecimen';
+import { isWorkflowSuiteRunScene, WorkflowSuiteRunSpecimen } from '@/components/dev/workflowRun/WorkflowSuiteRunSpecimen';
 
-/** Dev-only: Run detail specimen (workflows lab run-R1). `?scene=failed|succeeded|offline|asleep|paused`. */
+/** Dev-only: Run detail specimen (workflows lab run-R1). `?scene=failed|succeeded|offline|asleep|paused`, or `?suite=mixed|running|…` for a suite's Run. */
 export default function WorkflowRunDevScreen() {
-  const params = useLocalSearchParams<{ scene?: string }>();
+  const params = useLocalSearchParams<{ scene?: string; suite?: string; view?: string }>();
+  if (isWorkflowSuiteRunScene(params.suite)) return <WorkflowSuiteRunSpecimen scene={params.suite}
+    initialView={params.view === 'steps' || params.view === 'activity' ? params.view : 'flow'} />;
   return (
     <WorkflowRunSpecimen
       scene={

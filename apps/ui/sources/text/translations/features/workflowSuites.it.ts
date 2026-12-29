@@ -1,0 +1,48 @@
+import { createWorkflowSuiteTranslations } from '../workflowSuiteTranslations.shared';
+
+export const workflowSuites = createWorkflowSuiteTranslations({
+    word: {
+        passed: 'Superato', failed: 'Non superato', secondTry: 'Superato al secondo tentativo', notSetUp: 'Non preparato', notRun: 'Non eseguito',
+        skipped: 'Saltato', notChosen: 'Non scelto', running: 'In corso', waiting: 'In attesa', stopped: 'Interrotto',
+        testsFailed: 'Test non superati',
+    },
+    headline: {
+        failed: ({ count, total }) => total === 1 ? 'Il test non è stato superato' : count === 1 ? `1 test su ${total} non superato` : `${count} test su ${total} non superati`,
+        allPassed: ({ count }) => count === 1 ? 'Il test è stato superato' : `Tutti i ${count} test superati`,
+        nothingMatched: 'Nessun test corrisponde',
+        nothingRan: 'Non è stato eseguito nulla.',
+        couldNotStart: ({ count }) => count === 1 ? 'Non è stato possibile preparare 1 test.' : `Non è stato possibile preparare ${count} test.`,
+        othersPassed: ({ count }) => count === 1 ? 'L’altro è stato superato.' : `Gli altri ${count} sono stati superati.`,
+        secondTry: ({ count }) => count === 1 ? '1 ha richiesto un secondo tentativo.' : `${count} hanno richiesto un secondo tentativo.`,
+        noTestRan: 'Nessun test è stato eseguito.',
+        stepStoppedAll: ({ step }) => `${step} non è terminato, quindi nessun test è stato eseguito.`,
+        stepStoppedTest: ({ step }) => `${step} non è terminato, quindi il test non è stato eseguito.`,
+        failedAt: ({ step }) => `Si è fermato a ${step}.`,
+        nothingKnown: 'Dell’app non si sa ancora nulla.',
+        passedButUnanswered: ({ count }) => count === 1 ? 'Il test è stato superato, ma l’app ha chiesto qualcosa che non era preparato.' : `${count} test sono stati superati, ma l’app ha chiesto qualcosa che non era preparato.`,
+        doneSoFar: ({ done, total }) => `${done} test su ${total} terminati.`,
+        finishedBefore: ({ done, total }) => `Erano terminati ${done} test su ${total}.`,
+        failedSoFar: ({ count }) => count === 1 ? '1 non superato.' : `${count} non superati.`,
+    },
+    counts: {
+        countFailed: ({ count }) => count === 1 ? '1 non superato' : `${count} non superati`, countNotSetUp: ({ count }) => count === 1 ? '1 non preparato' : `${count} non preparati`,
+        countSecondTry: ({ count }) => `${count} al secondo tentativo`, countPassed: ({ count }) => count === 1 ? '1 superato' : `${count} superati`,
+        countRunning: ({ count }) => `${count} in corso`, countWaiting: ({ count }) => `${count} in attesa`,
+        countNotRun: ({ count }) => count === 1 ? '1 non eseguito' : `${count} non eseguiti`, countSkipped: ({ count }) => count === 1 ? '1 saltato' : `${count} saltati`,
+    },
+    tests: 'Test',
+    setup: 'Preparazione',
+    seeWhatStopped: 'Vedi cosa l’ha fermato',
+    row: ({ number }) => `Riga ${number}`,
+    resultsUnavailable: 'Impossibile leggere i risultati dei test.',
+    unanswered: ({ request }) => `Nessuna risposta era preparata per ${request}. Aggiungila alla preparazione, poi esegui di nuovo.`,
+    problem: { notSetUp: 'Non è stato possibile preparare i test, quindi dell’app non si sa ancora nulla.', testsFailed: 'Almeno un test non è stato superato.' },
+    basis: {
+        code: 'Codice', address: 'Indirizzo', chosenTests: 'Test scelti',
+        commit: ({ commit }) => `Commit ${commit}`,
+        chosenOf: ({ chosen, total }) => `${chosen} su ${total}`,
+        onlyFailed: 'Solo quelli non superati prima', onlyChosen: 'Solo quelli scelti per questa esecuzione',
+        onlyChanged: 'Solo quelli dei file modificati', changesUnknown: 'Tutti, perché i file modificati non erano noti per intero',
+        gone: ({ count }) => count === 1 ? '1 non fa più parte della suite' : `${count} non fanno più parte della suite`,
+    },
+});

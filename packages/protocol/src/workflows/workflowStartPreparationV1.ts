@@ -21,7 +21,8 @@ import { resolveWorkflowAcceptedStepSelectionV1 } from './workflowStepSelectionV
 export type WorkflowResolvedSessionTargetV1 = Readonly<{ address: ActionSessionAddressV1; machineId: string }>;
 export type ResolveWorkflowSessionTargetV1 = (value: JsonValue) => Promise<WorkflowResolvedSessionTargetV1 | null>;
 
-function listWorkflowSuiteTestsV1(definition: WorkflowDefinitionV1) {
+/** A suite's tests in authored order; its setup, cleanup and failure steps are not tests. */
+export function listWorkflowSuiteTestsV1(definition: WorkflowDefinitionV1) {
   const tests: Extract<WorkflowBlock, { kind: 'workflow' }>[] = [];
   const visit = (blocks: readonly WorkflowBlock[]) => {
     for (const block of blocks) {

@@ -10,6 +10,7 @@ import { formatWorkflowOccurrenceLabel, projectWorkflowInvocationStructure, proj
 import { projectWorkflowFlow } from '../flow/workflowFlowProjection';
 import { projectReviewRoundReviewers } from '@/components/reviews/reviewRoundReviewers';
 import { projectWorkflowReviewerStatuses } from './workflowRunReviewResult';
+import { projectWorkflowRecordedStatuses } from './workflowSuiteResult';
 
 /**
  * The public invocation index deliberately withholds authored block ids
@@ -49,7 +50,8 @@ describe('projectWorkflowInvocationStructure', () => {
             reviewerOutcomes: [{ reviewerId: 'step-1-reviewer-1', outcome: 'completed' }],
         }, undefined);
         const structure = projectWorkflowInvocationStructure({ definition, invocations });
-        const state = projectWorkflowFlowRunStates({ invocations, structure, reviewerStatuses: projectWorkflowReviewerStatuses(reviewers) }).get('step-1-reviewer-1')?.[0];
+        const state = projectWorkflowFlowRunStates({ invocations, structure, recordedStatuses: projectWorkflowRecordedStatuses({ definition,
+            reviewers: projectWorkflowReviewerStatuses(reviewers), tests: [], invocations, structure, progressById: undefined }) }).get('step-1-reviewer-1')?.[0];
         expect(state).toMatchObject({ lifecycle: 'failed', statusPresentation: {
             variant: 'neutral', marker: { kind: 'icon', icon: 'check-circle' },
         } });
@@ -64,7 +66,8 @@ describe('projectWorkflowInvocationStructure', () => {
                 reason: { run: 'launch_failed', errorCode: 'provider_model_not_found' } }],
         }, undefined);
         const structure = projectWorkflowInvocationStructure({ definition, invocations });
-        const state = projectWorkflowFlowRunStates({ invocations, structure, reviewerStatuses: projectWorkflowReviewerStatuses(reviewers) }).get('step-1-reviewer-1')?.[0];
+        const state = projectWorkflowFlowRunStates({ invocations, structure, recordedStatuses: projectWorkflowRecordedStatuses({ definition,
+            reviewers: projectWorkflowReviewerStatuses(reviewers), tests: [], invocations, structure, progressById: undefined }) }).get('step-1-reviewer-1')?.[0];
         const { t } = await import('@/text');
         expect(state).toMatchObject({ lifecycle: 'completed', statusPresentation: {
             label: t('settingsProviders.errors.modelNotFoundTitle'),

@@ -33,6 +33,7 @@ import { mediaKeyboardTranslations } from './mediaKeyboardTranslations';
 import { machineSharing } from './features/machineSharing.ca';
 import { approvalProfileConnections } from './features/approvalProfileConnections.ca';
 import { sideQuestion } from './features/sideQuestion.ca';
+import { workflowSuites } from './features/workflowSuites.ca';
 import { bundledContentCa } from './bundledContent/ca';
 import { sessionHooks } from './features/sessionHooks.ca';
 import { mcpOAuthConsent } from './features/mcpOAuthConsent.ca';
@@ -22338,6 +22339,7 @@ La meva pregunta: `,
    ...machineSharing,
    ...approvalProfileConnections,
    ...sideQuestion,
+   ...workflowSuites,
    ...bundledContentCa,
    sessionHooks,
    ...mcpOAuthConsent,

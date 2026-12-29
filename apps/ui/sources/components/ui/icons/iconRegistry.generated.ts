@@ -70,6 +70,7 @@ import { CheckCircleIcon } from 'phosphor-react-native/src/icons/CheckCircle';
 import { CheckIcon } from 'phosphor-react-native/src/icons/Check';
 import { CheckSquareIcon } from 'phosphor-react-native/src/icons/CheckSquare';
 import { ChecksIcon } from 'phosphor-react-native/src/icons/Checks';
+import { CircleDashedIcon } from 'phosphor-react-native/src/icons/CircleDashed';
 import { CircleHalfIcon } from 'phosphor-react-native/src/icons/CircleHalf';
 import { CircleIcon } from 'phosphor-react-native/src/icons/Circle';
 import { ClipboardIcon } from 'phosphor-react-native/src/icons/Clipboard';
@@ -360,6 +361,7 @@ export const ICON_REGISTRY = {
     get 'check-square'() { return CheckSquareIcon; },
     get 'checks'() { return ChecksIcon; },
     get 'circle'() { return CircleIcon; },
+    get 'circle-dashed'() { return CircleDashedIcon; },
     get 'circle-half'() { return CircleHalfIcon; },
     get 'clipboard'() { return ClipboardIcon; },
     get 'clipboard-arrow-in'() { return ArrowSquareInIcon; },

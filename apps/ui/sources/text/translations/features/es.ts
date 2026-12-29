@@ -26652,6 +26652,10 @@ const es = translated(workflowValueReferenceTranslations.es, {
     problem: {
         sessionReplyTimedOut: 'El agente no respondió a tiempo.',
         interruptedSessionStartup: "Happier se detuvo al iniciar la sesión. Inicia una nueva ejecución para volver a intentarlo.",
+        testNotSetUp: "No se pudo preparar la prueba.",
+        testsFailed: "Falló al menos una prueba.",
+        browserCheckNotMet: "La página no coincidía con la comprobación del navegador.",
+        noMatchingTests: "Ninguna prueba coincide.",
         interruptedSessionDiscoveryUnavailable: "Happier no pudo encontrar la sesión cuyo inicio se interrumpió.",
         preExecution: {
             machineCheckFailed: "Happier no pudo comprobar la máquina que usa este flujo de trabajo.",

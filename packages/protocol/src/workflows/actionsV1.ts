@@ -627,6 +627,8 @@ const WorkflowSuiteMemberResultV1Schema = lazyZodSchema(() => z.strictObject({
   /** Outermost to innermost iteration, using the retained zero-based index. */
   row: z.optional(z.array(z.strictObject({ blockId: WorkflowBlockIdSchema, index: z.number().check(z.int(), z.nonnegative()) }))),
   outcome: WorkflowTestOutcomeV1Schema,
+  /** The current attempt, absent for a test the Run never entered. */
+  invocationId: z.optional(WorkflowInvocationRecordIdSchema),
   at: z.string().check(z.iso.datetime()),
 }));
 export type WorkflowSuiteMemberResultV1 = z.infer<typeof WorkflowSuiteMemberResultV1Schema>;

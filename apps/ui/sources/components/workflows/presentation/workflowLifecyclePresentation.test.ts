@@ -76,6 +76,19 @@ describe('describeWorkflowInvocationLifecycle', () => {
             terminal: true, marker: { kind: 'icon', icon: 'warning-circle' },
         });
     });
+    it.each(['workflow_not_set_up', 'browser_request_unanswered', 'browser_request_rules_unsupported'] as const)(
+        'never shows a test Run that could not be set up as failed (%s)', errorCode => {
+            const presented = describeWorkflowRunState({ state: 'failed', errorCode, failureUnseen: true });
+            expect(presented).toMatchObject({ label: 'workflowSuites.word.notSetUp', variant: 'neutral', terminal: true });
+            expect(presented.marker).not.toEqual(describeWorkflowRunState('failed').marker);
+        });
+    it('says that tests failed rather than that the Run did', () => {
+        expect(describeWorkflowRunState({ state: 'failed', errorCode: 'workflow_tests_failed', failureUnseen: true }))
+            .toMatchObject({ label: 'workflowSuites.word.testsFailed', variant: 'danger', terminal: true });
+        // A test's code on a Run that did not end that way changes nothing.
+        expect(describeWorkflowRunState({ state: 'cancelled', errorCode: 'workflow_not_set_up' }).label)
+            .toBe('workflows.runState.cancelled');
+    });
     it('presents every canonical Run state, including an unsettled review wait', () => {
         for (const state of WORKFLOW_RUN_STATES_V1) {
             expect(describeWorkflowRunState(state)).toMatchObject({ state, label: `workflows.runState.${state}` });

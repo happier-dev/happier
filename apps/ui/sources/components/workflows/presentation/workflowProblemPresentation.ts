@@ -9,6 +9,8 @@ import {
     readWorkflowOperationProblemCopyV1,
     WORKFLOW_RUN_REQUESTER_MACHINE_ACCESS_REDUCED_V1,
     WORKFLOW_OPERATION_PROBLEM_COPY_V1,
+    WORKFLOW_TESTS_FAILED,
+    isWorkflowNotSetUpCodeV1,
     readWorkflowProjectFilesCopyProblemCopyV1,
     type WorkflowOperationErrorCodeV1,
     type WorkflowProgressEnvelopeV1,
@@ -233,7 +235,10 @@ const WORKFLOW_PROBLEM_SHAPES = {
 } as const satisfies Readonly<Record<WorkflowOperationErrorCodeV1, Omit<WorkflowProblemShape, 'messageKey'>>>;
 
 function workflowProblemShape(code: WorkflowOperationErrorCodeV1): WorkflowProblemShape {
-    return { ...WORKFLOW_PROBLEM_SHAPES[code], messageKey: WORKFLOW_OPERATION_PROBLEM_COPY_V1[code].key };
+    return { ...WORKFLOW_PROBLEM_SHAPES[code],
+        // A test says what its outcome means for the app, not which part of the machinery reported it.
+        messageKey: isWorkflowNotSetUpCodeV1(code) ? 'workflowSuites.problem.notSetUp'
+            : code === WORKFLOW_TESTS_FAILED ? 'workflowSuites.problem.testsFailed' : WORKFLOW_OPERATION_PROBLEM_COPY_V1[code].key };
 }
 
 const UNAVAILABLE_TARGET = workflowProblemShape('target_unavailable');

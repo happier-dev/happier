@@ -1,0 +1,117 @@
+import * as React from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createWorkflowSuiteRunFixture, type WorkflowSuiteRunFixture } from '@/dev/testkit/fixtures/workflowSuiteRunFixtures';
+import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
+import { ModalProvider } from '@/modal';
+
+import { WorkflowRunContent } from './WorkflowRunContent';
+
+vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () => ({
+    splitStreamingRevealTextParts: () => { throw new Error('Unexpected vendor Markdown reveal in suite test'); },
+}));
+vi.mock('react-native', async () => {
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock();
+});
+vi.mock('@/utils/web/radixCjs', async () => {
+    const { createRadixCjsModuleMock } = await import('@/dev/testkit/mocks/radixCjs');
+    return createRadixCjsModuleMock();
+});
+vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
+vi.mock('react-native-unistyles', async () => {
+    const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
+    return createUnistylesMock();
+});
+vi.mock('@/text', async () => {
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    return createTextModuleMock({ translate: (key, params) => (params ? `${key}(${Object.values(params).join(', ')})` : key) });
+});
+vi.mock('@legendapp/list/react-native', async (importOriginal) => {
+    const { createCapturingLegendListMock } = await import('@/dev/testkit/mocks/legendList');
+    return createCapturingLegendListMock({ original: await importOriginal<Record<string, unknown>>(), renderItems: false }).module;
+});
+
+afterEach(async () => { await standardCleanup(); });
+
+type ContentProps = React.ComponentProps<typeof WorkflowRunContent>;
+
+async function renderSuite(suite: WorkflowSuiteRunFixture, overrides: Partial<ContentProps> = {}) {
+    const props: ContentProps = {
+        run: suite.run, definition: suite.definition, frozenChildren: suite.frozenChildren,
+        invocations: suite.invocations, invocationsLoaded: true, invocationHistoryComplete: true, invocationProgressById: suite.progressById,
+        suiteResults: { results: suite.memberResults },
+        testBasis: { ...(suite.selection ? { selection: suite.selection } : {}), branch: null, commit: null, address: null },
+        firstFailedInvocationId: suite.firstFailedInvocationId, firstFailedInvocationResolution: 'resolved',
+        selectedInvocationId: null, onSelectInvocation: () => {}, view: 'activity', onChangeView: () => {},
+        ...overrides,
+    };
+    return renderScreen(React.createElement(WorkflowRunContent, props), {
+        wrapper: ({ children }) => <ModalProvider><AppPaneProvider>{children}</AppPaneProvider></ModalProvider>,
+    });
+}
+
+const outcomeOf = (screen: Awaited<ReturnType<typeof renderSuite>>) => screen.getTextContent(screen.findHostByTestId('workflow-run-outcome')!);
+
+describe('a suite of tests on its Run page', () => {
+    it('leads with how many tests failed and lists the failure, then the unprepared test with its concrete reason', async () => {
+        const onSelectInvocation = vi.fn();
+        const screen = await renderSuite(createWorkflowSuiteRunFixture({ state: 'failed', errorCode: 'workflow_tests_failed', tests: [
+            { id: 'green', name: 'Search', outcome: 'passed' },
+            { id: 'setup', name: 'Profile', outcome: 'not_set_up', stop: { code: 'command_failed', stderr: 'npm run seed\nlocal-setup-exit-19\n' } },
+            { id: 'red', name: 'Checkout', outcome: 'failed' },
+        ] }), { onSelectInvocation });
+        const outcome = outcomeOf(screen);
+        expect(outcome).toContain('workflowSuites.headline.failed(1, 3)');
+        const text = screen.getTextContent();
+        const at = (word: string) => text.indexOf(word, text.indexOf('workflowSuites.tests'));
+        expect(at('Checkout')).toBeLessThan(at('Profile'));
+        expect(at('Profile')).toBeLessThan(at('Search'));
+        expect(text).toContain('Seed the shop · local-setup-exit-19');
+        // The row opens the step that has the reason, not the test that only knows something inside it stopped.
+        await screen.pressByTestIdAsync('workflow-run-suite-test-setup|');
+        expect(onSelectInvocation).toHaveBeenCalledWith('test-setup-seed');
+    });
+
+    it('says a stopped shared setup kept every test from running, and never that a test failed', async () => {
+        const onSelectInvocation = vi.fn();
+        const screen = await renderSuite(createWorkflowSuiteRunFixture({ state: 'failed', errorCode: 'workflow_not_set_up',
+            sharedSetup: { stop: { code: 'command_failed' } }, tests: [
+                { id: 'a', name: 'Checkout', outcome: 'not_run' }, { id: 'b', name: 'Search', outcome: 'not_run' }] }), { onSelectInvocation });
+        const outcome = outcomeOf(screen);
+        expect(outcome).toContain('workflowSuites.word.notSetUp');
+        expect(outcome).toContain('workflowSuites.headline.stepStoppedAll(Start the app)');
+        expect(outcome).not.toContain('runState.failed');
+        expect(screen.getTextContent()).toContain('workflowSuites.counts.countNotRun(2)');
+        expect(screen.getTextContent()).not.toContain('workflows.run.notReached');
+        // The way to the reason leads to the step that has it, not to the Setup around it.
+        await screen.pressByTestIdAsync('workflow-run-see-failures');
+        expect(onSelectInvocation).toHaveBeenCalledWith('start-app');
+    });
+
+    it('keeps the written order while tests still run, so no row moves under the pointer', async () => {
+        const screen = await renderSuite(createWorkflowSuiteRunFixture({ state: 'running', tests: [
+            { id: 'a', name: 'First', outcome: 'passed' }, { id: 'b', name: 'Second', outcome: 'running' },
+            { id: 'c', name: 'Third', outcome: 'failed' }, { id: 'd', name: 'Fourth', outcome: 'waiting' }] }));
+        const text = screen.getTextContent();
+        const at = ['First', 'Second', 'Third', 'Fourth'].map((name) => text.indexOf(name, text.indexOf('workflowSuites.tests')));
+        expect([...at].sort((left, right) => left - right)).toEqual(at);
+        expect(outcomeOf(screen)).toContain('workflowSuites.headline.doneSoFar(2, 4)');
+    });
+
+    it('names the service and address the app asked for when no answer was prepared', async () => {
+        const screen = await renderSuite(createWorkflowSuiteRunFixture({ state: 'failed', errorCode: 'browser_request_unanswered',
+            unanswered: 'stripe · POST /v1/charges', tests: [{ id: 'a', name: 'Checkout', outcome: 'passed' }] }));
+        expect(outcomeOf(screen)).toContain('workflowSuites.word.notSetUp');
+        expect(screen.getTextContent(screen.findHostByTestId('workflow-run-failure-reason')!)).toBe('workflowSuites.unanswered(stripe · POST /v1/charges)');
+    });
+
+    it('says what it can without the content, on a device that cannot open it', async () => {
+        const suite = createWorkflowSuiteRunFixture({ state: 'failed', errorCode: 'workflow_not_set_up', tests: [{ id: 'a', outcome: 'not_set_up' }] });
+        const screen = await renderSuite(suite, { definition: null, suiteResults: null, invocationProgressById: undefined, mapUnavailable: 'locked' });
+        expect(outcomeOf(screen)).toContain('workflowSuites.word.notSetUp');
+        expect(screen.findByTestId('workflow-run-suite')).toBeNull();
+        expect(screen.findByTestId('workflow-run-failure-reason')).toBeNull();
+    });
+});

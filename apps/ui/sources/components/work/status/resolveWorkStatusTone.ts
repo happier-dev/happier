@@ -105,7 +105,7 @@ export function describeWorkerUpdateHeadline(
 // The approved FIN hold/stop words are presentation inputs until its protocol seam lands.
 export type WorkStatusRunState = WorkflowRunStateV1 | 'waiting_for_review' | 'cancel_requested';
 export type WorkStatusStepLifecycle = WorkflowInvocationLifecycleV1 | 'waiting_for_review';
-export type WorkStatusWorkflowOutcome = 'exhausted' | 'declared' | 'completed_with_failures'
+export type WorkStatusWorkflowOutcome = 'exhausted' | 'declared' | 'completed_with_failures' | 'not_set_up'
     | 'source_unavailable' | 'target_unavailable';
 
 type WorkflowFacts = Readonly<{
@@ -348,6 +348,10 @@ export function isTerminalWorkflowInvocationLifecycle(lifecycle: WorkflowInvocat
 }
 
 function presentWorkflow(state: string, shape: StatusShape, facts: WorkflowFacts): WorkStatusPresentation {
+    // Tests whose setup stopped them say nothing about the app: news when unseen, never a failure's rose.
+    if (facts.outcome === 'not_set_up' && !(facts.inAttentionWindow === true && facts.invocationAttentionRequired === true)) return {
+        ...workStatus(facts.failureUnseen === true ? 'finished_unseen' : 'not_set_up', { bucket: 'finished', tone: 'neutral' }, facts.word,
+            facts.failureUnseen === true ? 'update' : null), glyph: 'neutral' };
     if (facts.failureUnseen === true) return workStatus(state,
         { bucket: facts.inAttentionWindow === true && facts.invocationAttentionRequired === true ? 'needs_you' : shape.bucket, tone: 'danger' }, facts.word,
         facts.invocationAttentionRequired === true ? 'decision' : 'update');

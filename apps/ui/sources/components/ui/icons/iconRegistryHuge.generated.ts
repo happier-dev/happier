@@ -61,6 +61,7 @@ import CircleArrowDown01Icon from '@hugeicons/core-free-icons/CircleArrowDown01I
 import CircleArrowRight01Icon from '@hugeicons/core-free-icons/CircleArrowRight01Icon';
 import CircleArrowUp01Icon from '@hugeicons/core-free-icons/CircleArrowUp01Icon';
 import CircleArrowUpLeftIcon from '@hugeicons/core-free-icons/CircleArrowUpLeftIcon';
+import CircleDashedIcon from '@hugeicons/core-free-icons/CircleDashedIcon';
 import CircleIcon from '@hugeicons/core-free-icons/CircleIcon';
 import ClipboardCopyIcon from '@hugeicons/core-free-icons/ClipboardCopyIcon';
 import ClipboardIcon from '@hugeicons/core-free-icons/ClipboardIcon';
@@ -348,6 +349,7 @@ export const HUGE_ICON_REGISTRY = {
     get 'check-square'() { return CheckmarkSquare01Icon; },
     get 'checks'() { return TickDouble01Icon; },
     get 'circle'() { return CircleIcon; },
+    get 'circle-dashed'() { return CircleDashedIcon; },
     get 'circle-half'() { return ContrastIcon; },
     get 'clipboard'() { return ClipboardIcon; },
     get 'clipboard-arrow-in'() { return ClipboardCopyIcon; },

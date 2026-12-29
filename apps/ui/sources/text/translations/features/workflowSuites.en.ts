@@ -1,0 +1,48 @@
+import { createWorkflowSuiteTranslations } from '../workflowSuiteTranslations.shared';
+
+export const workflowSuites = createWorkflowSuiteTranslations({
+    word: {
+        passed: 'Passed', failed: 'Failed', secondTry: 'Passed on a second try', notSetUp: 'Not set up', notRun: 'Not run',
+        skipped: 'Skipped', notChosen: 'Not chosen', running: 'Running', waiting: 'Waiting', stopped: 'Stopped',
+        testsFailed: 'Tests failed',
+    },
+    headline: {
+        failed: ({ count, total }) => total === 1 ? 'The test failed' : `${count} of ${total} tests failed`,
+        allPassed: ({ count }) => count === 1 ? 'The test passed' : `All ${count} tests passed`,
+        nothingMatched: 'No tests matched',
+        nothingRan: 'Nothing was run.',
+        couldNotStart: ({ count }) => count === 1 ? '1 test couldn’t be set up.' : `${count} tests couldn’t be set up.`,
+        othersPassed: ({ count }) => count === 1 ? 'The other one passed.' : `The other ${count} passed.`,
+        secondTry: ({ count }) => count === 1 ? '1 needed a second try.' : `${count} needed a second try.`,
+        noTestRan: 'No test ran.',
+        stepStoppedAll: ({ step }) => `${step} didn’t finish, so no test ran.`,
+        stepStoppedTest: ({ step }) => `${step} didn’t finish, so the test didn’t run.`,
+        failedAt: ({ step }) => `It stopped at ${step}.`,
+        nothingKnown: 'Nothing is known about the app yet.',
+        passedButUnanswered: ({ count }) => count === 1 ? 'The test passed, but the app asked for something that wasn’t prepared.' : `${count} tests passed, but the app asked for something that wasn’t prepared.`,
+        doneSoFar: ({ done, total }) => `${done} of ${total} tests done.`,
+        finishedBefore: ({ done, total }) => `${done} of ${total} tests had finished.`,
+        failedSoFar: ({ count }) => `${count} failed.`,
+    },
+    counts: {
+        countFailed: ({ count }) => `${count} failed`, countNotSetUp: ({ count }) => `${count} not set up`,
+        countSecondTry: ({ count }) => `${count} on a second try`, countPassed: ({ count }) => `${count} passed`,
+        countRunning: ({ count }) => `${count} running`, countWaiting: ({ count }) => `${count} waiting`,
+        countNotRun: ({ count }) => `${count} not run`, countSkipped: ({ count }) => `${count} skipped`,
+    },
+    tests: 'Tests',
+    setup: 'Setup',
+    seeWhatStopped: 'See what stopped it',
+    row: ({ number }) => `Row ${number}`,
+    resultsUnavailable: 'Couldn’t read the test results.',
+    unanswered: ({ request }) => `No answer was prepared for ${request}. Add one to the setup, then run again.`,
+    problem: { notSetUp: 'The tests couldn’t be set up, so nothing is known about the app yet.', testsFailed: 'One or more tests failed.' },
+    basis: {
+        code: 'Code', address: 'Address', chosenTests: 'Chosen tests',
+        commit: ({ commit }) => `Commit ${commit}`,
+        chosenOf: ({ chosen, total }) => `${chosen} of ${total}`,
+        onlyFailed: 'Only the ones that failed before', onlyChosen: 'Only the ones picked for this run',
+        onlyChanged: 'Only the ones for the changed files', changesUnknown: 'All of them, because the changed files weren’t fully known',
+        gone: ({ count }) => count === 1 ? '1 is no longer in the suite' : `${count} are no longer in the suite`,
+    },
+});

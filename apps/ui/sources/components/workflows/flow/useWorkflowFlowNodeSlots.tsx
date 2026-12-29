@@ -339,7 +339,7 @@ function createNodeSlots(props: FlowNodeInputs) {
                                 blockKind={node.kind}
                                 context={props.invocationStatusContext}
                                 chrome="plain"
-                                markerOnly={!props.stateWordShown || runState.statusPresentation?.variant !== 'warning' && (runState.lifecycle === 'completed' || runState.lifecycle === 'failed'
+                                markerOnly={!props.stateWordShown || runState.statusPresentation?.named !== true && (runState.lifecycle === 'completed' || runState.lifecycle === 'failed'
                                     || workflowLifecycleAwaitsDecision(runState.lifecycle))}
                             />}
                         </View>
@@ -427,7 +427,7 @@ function createNodeSlots(props: FlowNodeInputs) {
                                             // The mark alone: in a lane the state's words would take the
                                             // row from the item's own name (DESIGN-15 R2); the card above
                                             // and the row's label already say it.
-                                            markerOnly={occurrence.statusPresentation?.variant !== 'warning'}
+                                            markerOnly={occurrence.statusPresentation?.named !== true}
                                         />
                                     </View>
                                 </HappierPressable>

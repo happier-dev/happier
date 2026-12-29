@@ -26223,6 +26223,10 @@ const de = translated(workflowValueReferenceTranslations.de, {
     problem: {
         sessionReplyTimedOut: 'Der Agent hat nicht rechtzeitig geantwortet.',
         interruptedSessionStartup: "Happier wurde beim Start der Session unterbrochen. Starte einen neuen Lauf, um es erneut zu versuchen.",
+        testNotSetUp: "Der Test ließ sich nicht vorbereiten.",
+        testsFailed: "Mindestens ein Test ist fehlgeschlagen.",
+        browserCheckNotMet: "Die Seite entsprach nicht der Browserprüfung.",
+        noMatchingTests: "Keine passenden Tests.",
         interruptedSessionDiscoveryUnavailable: "Happier konnte die Session aus dem unterbrochenen Start nicht finden.",
         preExecution: {
             machineCheckFailed: "Happier konnte den Rechner dieses Workflows nicht prüfen.",

@@ -2915,10 +2915,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           if (block.kind === 'workflow' && Object.hasOwn(accepted.frozenChildren, block.workflowRef)) {
             const attempts = occurrences.get(pathKey(block.id, scope)) ?? [];
             const memberOutcome = attempts.length || finished ? readWorkflowTestOutcomeV1(attempts) : undefined;
-            const at = attempts.find(({ index }) => index.lifecycle !== 'superseded')?.index.updatedAt ?? run.finishedAt;
+            const current = attempts.find(({ index }) => index.lifecycle !== 'superseded')?.index;
+            const at = current?.updatedAt ?? run.finishedAt;
             if (memberOutcome && at) {
               const row = scope.flatMap(marker => marker.kind === 'iteration' ? [{ blockId: marker.blockId, index: marker.index }] : []);
-              memberResults.push({ workflowRef: block.workflowRef, blockId: block.id, ...(row.length ? { row } : {}), outcome: memberOutcome, at });
+              memberResults.push({ workflowRef: block.workflowRef, blockId: block.id, ...(row.length ? { row } : {}), outcome: memberOutcome,
+                ...(current ? { invocationId: current.id } : {}), at });
             }
           }
           if (block.kind === 'parallel') {

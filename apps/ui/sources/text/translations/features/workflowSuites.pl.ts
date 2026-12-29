@@ -1,0 +1,48 @@
+import { createWorkflowSuiteTranslations } from '../workflowSuiteTranslations.shared';
+
+export const workflowSuites = createWorkflowSuiteTranslations({
+    word: {
+        passed: 'Zaliczony', failed: 'Niezaliczony', secondTry: 'Zaliczony za drugim razem', notSetUp: 'Nieprzygotowany', notRun: 'Nieuruchomiony',
+        skipped: 'Pominięty', notChosen: 'Niewybrany', running: 'W toku', waiting: 'Czeka', stopped: 'Zatrzymano',
+        testsFailed: 'Testy niezaliczone',
+    },
+    headline: {
+        failed: ({ count, total }) => total === 1 ? 'Test nie został zaliczony' : `Niezaliczone testy: ${count} z ${total}`,
+        allPassed: ({ count }) => count === 1 ? 'Test zaliczony' : `Wszystkie testy zaliczone (${count})`,
+        nothingMatched: 'Brak pasujących testów',
+        nothingRan: 'Nic nie uruchomiono.',
+        couldNotStart: ({ count }) => count === 1 ? 'Nie udało się przygotować 1 testu.' : `Nie udało się przygotować ${count} testów.`,
+        othersPassed: ({ count }) => count === 1 ? 'Drugi został zaliczony.' : `Pozostałe zaliczone: ${count}.`,
+        secondTry: ({ count }) => `Za drugim razem: ${count}.`,
+        noTestRan: 'Nie uruchomiono żadnego testu.',
+        stepStoppedAll: ({ step }) => `${step} – krok się nie zakończył, więc nie uruchomiono żadnego testu.`,
+        stepStoppedTest: ({ step }) => `${step} – krok się nie zakończył, więc testu nie uruchomiono.`,
+        failedAt: ({ step }) => `Zatrzymał się na kroku ${step}.`,
+        nothingKnown: 'O aplikacji jeszcze nic nie wiadomo.',
+        passedButUnanswered: ({ count }) => count === 1 ? 'Test zaliczony, ale aplikacja poprosiła o coś, czego nie przygotowano.' : `Zaliczone testy: ${count}, ale aplikacja poprosiła o coś, czego nie przygotowano.`,
+        doneSoFar: ({ done, total }) => `Gotowe testy: ${done} z ${total}.`,
+        finishedBefore: ({ done, total }) => `Zakończone testy: ${done} z ${total}.`,
+        failedSoFar: ({ count }) => `Niezaliczone: ${count}.`,
+    },
+    counts: {
+        countFailed: ({ count }) => `Niezaliczone: ${count}`, countNotSetUp: ({ count }) => `Nieprzygotowane: ${count}`,
+        countSecondTry: ({ count }) => `Za drugim razem: ${count}`, countPassed: ({ count }) => `Zaliczone: ${count}`,
+        countRunning: ({ count }) => `W toku: ${count}`, countWaiting: ({ count }) => `Czekają: ${count}`,
+        countNotRun: ({ count }) => `Nieuruchomione: ${count}`, countSkipped: ({ count }) => `Pominięte: ${count}`,
+    },
+    tests: 'Testy',
+    setup: 'Przygotowanie',
+    seeWhatStopped: 'Zobacz, co zatrzymało',
+    row: ({ number }) => `Wiersz ${number}`,
+    resultsUnavailable: 'Nie udało się odczytać wyników testów.',
+    unanswered: ({ request }) => `Nie przygotowano odpowiedzi dla ${request}. Dodaj ją do przygotowania i uruchom ponownie.`,
+    problem: { notSetUp: 'Nie udało się przygotować testów, więc o aplikacji jeszcze nic nie wiadomo.', testsFailed: 'Co najmniej jeden test nie został zaliczony.' },
+    basis: {
+        code: 'Kod', address: 'Adres', chosenTests: 'Wybrane testy',
+        commit: ({ commit }) => `Commit ${commit}`,
+        chosenOf: ({ chosen, total }) => `${chosen} z ${total}`,
+        onlyFailed: 'Tylko te wcześniej niezaliczone', onlyChosen: 'Tylko wybrane do tego uruchomienia',
+        onlyChanged: 'Tylko te dla zmienionych plików', changesUnknown: 'Wszystkie, bo nie znano wszystkich zmienionych plików',
+        gone: ({ count }) => `Nie ma już w zestawie: ${count}`,
+    },
+});

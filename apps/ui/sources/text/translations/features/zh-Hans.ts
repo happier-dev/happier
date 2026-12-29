@@ -26589,6 +26589,10 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
     problem: {
         sessionReplyTimedOut: '智能体未能及时回复。',
         interruptedSessionStartup: "Happier 在启动会话时停止了。请开始一次新的运行以重试。",
+        testNotSetUp: "测试无法准备好。",
+        testsFailed: "至少有一个测试未通过。",
+        browserCheckNotMet: "页面与浏览器检查不符。",
+        noMatchingTests: "没有匹配的测试。",
         interruptedSessionDiscoveryUnavailable: "Happier 找不到启动中断的会话。",
         preExecution: {
             machineCheckFailed: "Happier 无法检查此工作流使用的机器。",

@@ -215,7 +215,7 @@ const AUTOMATION_RUN_STATE_TRANSLATION_KEYS = {
 } as const satisfies Record<AutomationRunStateV3, TranslationKey>;
 
 export function formatAutomationRunStateLabel(run: Pick<AutomationV3RunListItem, 'state' | 'workflowRunState'> & Partial<Pick<AutomationV3RunListItem, 'errorCode'>>): string {
-    if (run.workflowRunState !== undefined) return describeWorkflowRunState(run.workflowRunState).label;
+    if (run.workflowRunState !== undefined) return describeWorkflowRunState({ state: run.workflowRunState, errorCode: run.errorCode }).label;
     const state = t(AUTOMATION_RUN_STATE_TRANSLATION_KEYS[run.state]);
     if (run.errorCode !== WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1) return state;
     const cause = t('workflows.run.stoppedByMachineOwner');

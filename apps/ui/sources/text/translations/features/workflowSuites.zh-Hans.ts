@@ -1,0 +1,48 @@
+import { createWorkflowSuiteTranslations } from '../workflowSuiteTranslations.shared';
+
+export const workflowSuites = createWorkflowSuiteTranslations({
+    word: {
+        passed: '通过', failed: '未通过', secondTry: '第二次尝试通过', notSetUp: '未准备好', notRun: '未运行',
+        skipped: '已跳过', notChosen: '未选择', running: '运行中', waiting: '等待中', stopped: '已停止',
+        testsFailed: '测试未通过',
+    },
+    headline: {
+        failed: ({ count, total }) => total === 1 ? '测试未通过' : `${total} 个测试中有 ${count} 个未通过`,
+        allPassed: ({ count }) => count === 1 ? '测试已通过' : `全部 ${count} 个测试通过`,
+        nothingMatched: '没有匹配的测试',
+        nothingRan: '未运行任何内容。',
+        couldNotStart: ({ count }) => `${count} 个测试无法准备好。`,
+        othersPassed: ({ count }) => `其余 ${count} 个已通过。`,
+        secondTry: ({ count }) => `${count} 个在第二次尝试时通过。`,
+        noTestRan: '没有运行任何测试。',
+        stepStoppedAll: ({ step }) => `“${step}”未完成，因此没有运行任何测试。`,
+        stepStoppedTest: ({ step }) => `“${step}”未完成，因此没有运行该测试。`,
+        failedAt: ({ step }) => `停在“${step}”。`,
+        nothingKnown: '目前对应用还一无所知。',
+        passedButUnanswered: ({ count }) => `${count} 个测试通过，但应用请求了未准备的内容。`,
+        doneSoFar: ({ done, total }) => `已完成 ${done}/${total} 个测试。`,
+        finishedBefore: ({ done, total }) => `当时已完成 ${done}/${total} 个测试。`,
+        failedSoFar: ({ count }) => `${count} 个未通过。`,
+    },
+    counts: {
+        countFailed: ({ count }) => `${count} 个未通过`, countNotSetUp: ({ count }) => `${count} 个未准备好`,
+        countSecondTry: ({ count }) => `${count} 个第二次通过`, countPassed: ({ count }) => `${count} 个通过`,
+        countRunning: ({ count }) => `${count} 个运行中`, countWaiting: ({ count }) => `${count} 个等待中`,
+        countNotRun: ({ count }) => `${count} 个未运行`, countSkipped: ({ count }) => `${count} 个已跳过`,
+    },
+    tests: '测试',
+    setup: '准备',
+    seeWhatStopped: '查看停止原因',
+    row: ({ number }) => `第 ${number} 行`,
+    resultsUnavailable: '无法读取测试结果。',
+    unanswered: ({ request }) => `没有为 ${request} 准备响应。请在准备步骤中添加，然后重新运行。`,
+    problem: { notSetUp: '测试无法准备好，因此目前对应用还一无所知。', testsFailed: '至少有一个测试未通过。' },
+    basis: {
+        code: '代码', address: '地址', chosenTests: '所选测试',
+        commit: ({ commit }) => `提交 ${commit}`,
+        chosenOf: ({ chosen, total }) => `${chosen}/${total}`,
+        onlyFailed: '仅之前未通过的', onlyChosen: '仅为本次运行选择的',
+        onlyChanged: '仅与更改文件相关的', changesUnknown: '全部，因为无法完全确定更改的文件',
+        gone: ({ count }) => `${count} 个已不在测试集中`,
+    },
+});

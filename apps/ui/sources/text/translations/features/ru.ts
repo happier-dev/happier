@@ -26752,6 +26752,10 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
     problem: {
         sessionReplyTimedOut: 'Агент не ответил вовремя.',
         interruptedSessionStartup: "Happier остановился при запуске сессии. Начните новый запуск, чтобы повторить попытку.",
+        testNotSetUp: "Не удалось подготовить тест.",
+        testsFailed: "Не пройден хотя бы один тест.",
+        browserCheckNotMet: "Страница не соответствовала проверке в браузере.",
+        noMatchingTests: "Подходящих тестов нет.",
         interruptedSessionDiscoveryUnavailable: "Happier не удалось найти сессию, запуск которой был прерван.",
         preExecution: {
             machineCheckFailed: "Happier не смог проверить машину, которую использует этот рабочий процесс.",

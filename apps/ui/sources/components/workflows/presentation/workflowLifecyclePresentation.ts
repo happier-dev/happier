@@ -301,6 +301,9 @@ export type WorkflowRunStatePresentation = Readonly<{
     attentionLabel: string | null;
 }>;
 
+/** Nothing is known about the app yet: an open, broken ring instead of a verdict (QA lab `qsetup`). */
+export const NOT_SET_UP_MARKER: WorkflowLifecycleMarker = icon('circle-dashed');
+
 const WORKFLOW_RUN_STATE_SHAPES: Readonly<Record<
     WorkflowRunStateV1,
     Readonly<{ marker: WorkflowLifecycleMarker }>
@@ -322,6 +325,17 @@ const WORKFLOW_RUN_STATE_SHAPES: Readonly<Record<
     outcome_uncertain: { marker: icon('question') },
 };
 
+/**
+ * What a step row says when its outcome's owner knows more than its lifecycle: a reviewer's coverage, a test's
+ * outcome. It replaces the lifecycle's word and mark everywhere the row is drawn.
+ */
+export type WorkflowRecordedStatus = Pick<WorkflowLifecyclePresentation, 'label' | 'variant' | 'marker'> & Readonly<{
+    /** The whole sentence, for the opened step, when it says more than `label`. */
+    detail?: string;
+    /** The mark alone doesn't say it, so a row that shows only marks says this one's word too. */
+    named: boolean;
+}>;
+
 export function describeWorkflowRunState(
     run: WorkflowRunStateV1 | WorkflowRunWorkStatusSummary,
     context?: WorkflowRunWorkStatusContext,
@@ -341,6 +355,7 @@ export function describeWorkflowRunState(
             ? WORKFLOW_RUN_STATE_SHAPES.waiting_for_review.marker
             // A Run that finished with failed steps isn't a success, and didn't fail as a whole either.
             : facts.outcome === 'completed_with_failures' ? icon('warning-circle')
+            : facts.outcome === 'not_set_up' ? NOT_SET_UP_MARKER
             // Nothing starts on an offline Machine: the Run waits for it, as a queued one does.
             : state === 'claimed' && status.state === 'disconnected' ? WORKFLOW_RUN_STATE_SHAPES.queued.marker
             : markerOnMachine(shape.marker, facts.machineStatus),

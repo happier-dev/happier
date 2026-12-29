@@ -1,0 +1,48 @@
+import { createWorkflowSuiteTranslations } from '../workflowSuiteTranslations.shared';
+
+export const workflowSuites = createWorkflowSuiteTranslations({
+    word: {
+        passed: '合格', failed: '不合格', secondTry: '2回目で合格', notSetUp: '準備できず', notRun: '未実行',
+        skipped: 'スキップ', notChosen: '対象外', running: '実行中', waiting: '待機中', stopped: '停止',
+        testsFailed: 'テスト不合格',
+    },
+    headline: {
+        failed: ({ count, total }) => total === 1 ? 'テストは不合格でした' : `${total}件中${count}件のテストが不合格`,
+        allPassed: ({ count }) => count === 1 ? 'テストは合格しました' : `${count}件のテストすべてに合格`,
+        nothingMatched: '一致するテストなし',
+        nothingRan: '何も実行されませんでした。',
+        couldNotStart: ({ count }) => `${count}件のテストは準備できませんでした。`,
+        othersPassed: ({ count }) => `ほかの${count}件は合格しました。`,
+        secondTry: ({ count }) => `${count}件は2回目で合格しました。`,
+        noTestRan: 'テストは実行されませんでした。',
+        stepStoppedAll: ({ step }) => `「${step}」が完了しなかったため、テストは実行されませんでした。`,
+        stepStoppedTest: ({ step }) => `「${step}」が完了しなかったため、このテストは実行されませんでした。`,
+        failedAt: ({ step }) => `「${step}」で止まりました。`,
+        nothingKnown: 'アプリについてはまだ何もわかっていません。',
+        passedButUnanswered: ({ count }) => `${count}件のテストは合格しましたが、アプリが準備されていないものを要求しました。`,
+        doneSoFar: ({ done, total }) => `${total}件中${done}件のテストが完了。`,
+        finishedBefore: ({ done, total }) => `${total}件中${done}件のテストが完了していました。`,
+        failedSoFar: ({ count }) => `${count}件が不合格。`,
+    },
+    counts: {
+        countFailed: ({ count }) => `不合格 ${count}`, countNotSetUp: ({ count }) => `準備できず ${count}`,
+        countSecondTry: ({ count }) => `2回目で合格 ${count}`, countPassed: ({ count }) => `合格 ${count}`,
+        countRunning: ({ count }) => `実行中 ${count}`, countWaiting: ({ count }) => `待機中 ${count}`,
+        countNotRun: ({ count }) => `未実行 ${count}`, countSkipped: ({ count }) => `スキップ ${count}`,
+    },
+    tests: 'テスト',
+    setup: '準備',
+    seeWhatStopped: '止まった理由を見る',
+    row: ({ number }) => `${number}行目`,
+    resultsUnavailable: 'テスト結果を読み取れませんでした。',
+    unanswered: ({ request }) => `${request} への応答が準備されていませんでした。準備に追加してから、もう一度実行してください。`,
+    problem: { notSetUp: 'テストを準備できなかったため、アプリについてはまだ何もわかっていません。', testsFailed: '1件以上のテストが不合格でした。' },
+    basis: {
+        code: 'コード', address: 'アドレス', chosenTests: '対象のテスト',
+        commit: ({ commit }) => `コミット ${commit}`,
+        chosenOf: ({ chosen, total }) => `${total}件中${chosen}件`,
+        onlyFailed: '前回不合格のものだけ', onlyChosen: 'この実行で選んだものだけ',
+        onlyChanged: '変更されたファイルに関するものだけ', changesUnknown: '変更ファイルをすべて把握できなかったため、全件',
+        gone: ({ count }) => `${count}件はもうスイートにありません`,
+    },
+});

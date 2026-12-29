@@ -26610,6 +26610,10 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
     problem: {
         sessionReplyTimedOut: '代理程式未能及時回覆。',
         interruptedSessionStartup: "Happier 在啟動工作階段時停止了。請開始一次新的執行以重試。",
+        testNotSetUp: "測試無法準備好。",
+        testsFailed: "至少有一個測試未通過。",
+        browserCheckNotMet: "頁面與瀏覽器檢查不符。",
+        noMatchingTests: "沒有符合的測試。",
         interruptedSessionDiscoveryUnavailable: "Happier 找不到啟動中斷的工作階段。",
         preExecution: {
             machineCheckFailed: "Happier 無法檢查此工作流程使用的機器。",

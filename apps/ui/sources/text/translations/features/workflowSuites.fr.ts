@@ -1,0 +1,48 @@
+import { createWorkflowSuiteTranslations } from '../workflowSuiteTranslations.shared';
+
+export const workflowSuites = createWorkflowSuiteTranslations({
+    word: {
+        passed: 'Réussi', failed: 'Échoué', secondTry: 'Réussi au deuxième essai', notSetUp: 'Non préparé', notRun: 'Non exécuté',
+        skipped: 'Ignoré', notChosen: 'Non choisi', running: 'En cours', waiting: 'En attente', stopped: 'Arrêté',
+        testsFailed: 'Tests échoués',
+    },
+    headline: {
+        failed: ({ count, total }) => total === 1 ? 'Le test a échoué' : count === 1 ? `1 test sur ${total} a échoué` : `${count} tests sur ${total} ont échoué`,
+        allPassed: ({ count }) => count === 1 ? 'Le test a réussi' : `Les ${count} tests ont réussi`,
+        nothingMatched: 'Aucun test ne correspond',
+        nothingRan: 'Rien n’a été exécuté.',
+        couldNotStart: ({ count }) => count === 1 ? '1 test n’a pas pu être préparé.' : `${count} tests n’ont pas pu être préparés.`,
+        othersPassed: ({ count }) => count === 1 ? 'L’autre a réussi.' : `Les ${count} autres ont réussi.`,
+        secondTry: ({ count }) => count === 1 ? '1 a eu besoin d’un deuxième essai.' : `${count} ont eu besoin d’un deuxième essai.`,
+        noTestRan: 'Aucun test n’a été exécuté.',
+        stepStoppedAll: ({ step }) => `${step} ne s’est pas terminé, donc aucun test n’a été exécuté.`,
+        stepStoppedTest: ({ step }) => `${step} ne s’est pas terminé, donc le test n’a pas été exécuté.`,
+        failedAt: ({ step }) => `Il s’est arrêté à ${step}.`,
+        nothingKnown: 'On ne sait encore rien de l’app.',
+        passedButUnanswered: ({ count }) => count === 1 ? 'Le test a réussi, mais l’app a demandé quelque chose qui n’était pas préparé.' : `${count} tests ont réussi, mais l’app a demandé quelque chose qui n’était pas préparé.`,
+        doneSoFar: ({ done, total }) => `${done} tests sur ${total} terminés.`,
+        finishedBefore: ({ done, total }) => `${done} tests sur ${total} étaient terminés.`,
+        failedSoFar: ({ count }) => count === 1 ? '1 a échoué.' : `${count} ont échoué.`,
+    },
+    counts: {
+        countFailed: ({ count }) => count === 1 ? '1 échoué' : `${count} échoués`, countNotSetUp: ({ count }) => count === 1 ? '1 non préparé' : `${count} non préparés`,
+        countSecondTry: ({ count }) => `${count} au deuxième essai`, countPassed: ({ count }) => count === 1 ? '1 réussi' : `${count} réussis`,
+        countRunning: ({ count }) => `${count} en cours`, countWaiting: ({ count }) => `${count} en attente`,
+        countNotRun: ({ count }) => count === 1 ? '1 non exécuté' : `${count} non exécutés`, countSkipped: ({ count }) => count === 1 ? '1 ignoré' : `${count} ignorés`,
+    },
+    tests: 'Tests',
+    setup: 'Préparation',
+    seeWhatStopped: 'Voir ce qui l’a arrêté',
+    row: ({ number }) => `Ligne ${number}`,
+    resultsUnavailable: 'Impossible de lire les résultats des tests.',
+    unanswered: ({ request }) => `Aucune réponse n’était préparée pour ${request}. Ajoutez-la à la préparation, puis relancez.`,
+    problem: { notSetUp: 'Les tests n’ont pas pu être préparés, on ne sait donc encore rien de l’app.', testsFailed: 'Au moins un test a échoué.' },
+    basis: {
+        code: 'Code', address: 'Adresse', chosenTests: 'Tests choisis',
+        commit: ({ commit }) => `Commit ${commit}`,
+        chosenOf: ({ chosen, total }) => `${chosen} sur ${total}`,
+        onlyFailed: 'Seulement ceux qui avaient échoué', onlyChosen: 'Seulement ceux choisis pour cette exécution',
+        onlyChanged: 'Seulement ceux des fichiers modifiés', changesUnknown: 'Tous, car les fichiers modifiés n’étaient pas entièrement connus',
+        gone: ({ count }) => count === 1 ? '1 ne fait plus partie de la suite' : `${count} ne font plus partie de la suite`,
+    },
+});

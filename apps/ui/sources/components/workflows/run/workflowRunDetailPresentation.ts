@@ -366,7 +366,9 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
         ? presentSessionStartupFailureRecovery([runtimeIssue?.code, reason?.failureCause?.errorCode, reason?.code, reason?.message])
         : null;
     const headline = failed && params.progress?.reason
-        ? deploymentRefusal ?? (params.progress.reason.code === 'workflow_step_timeout' ? t('workflows.recovery.stepTimedOut') : null)
+        ? deploymentRefusal ?? (params.progress.reason.code === 'browser_request_unanswered' && params.progress.reason.message
+            ? t('workflowSuites.unanswered', { request: params.progress.reason.message }) : null)
+            ?? (params.progress.reason.code === 'workflow_step_timeout' ? t('workflows.recovery.stepTimedOut') : null)
             ?? describeWorkflowResultContractFailure(params.progress.reason.code)
             ?? readOtherPersonRefusalForViewV1(params.progress.reason.message)
             ?? describeWorkflowStepSignInRefusal(params.progress.reason.code, params.progress.reason.message)
@@ -915,7 +917,8 @@ export function formatWorkflowRunOutcomeSentence(params: Readonly<{
                 : t('workflows.run.failedStepOnlySentence', { step: params.failure.step });
         }
         return workKept ? t('workflows.run.failedSentence')
-            : nothingFinished ? t('workflows.run.nothingFinishedSentence') : formatWorkflowRunStateLabel(run.state);
+            : nothingFinished ? t('workflows.run.nothingFinishedSentence')
+                : formatWorkflowRunStateLabel({ state: run.state, errorCode: run.errorCode });
     }
     // An interrupted Run says what stopped and that finished work is kept (07 §6.1).
     if (run.state === 'interrupted') {
@@ -1062,6 +1065,7 @@ export function workflowRunOutcomeIsAttention(params: Readonly<{
 
 export function formatWorkflowRunOutcomeLabel(params: Readonly<{
     state: WorkflowRunStateV1;
+    errorCode?: WorkflowRunSummaryV1['errorCode'];
     startWaitReason?: WorkflowRunSummaryV1['startWaitReason'];
     coverage: WorkflowRunCoverage;
     historyComplete?: boolean;
@@ -1104,7 +1108,7 @@ export function formatWorkflowRunOutcomeLabel(params: Readonly<{
     }
     const state = params.state === 'claimed' && params.coverage.observedLeafCounts.completed > 0 ? 'running' : params.state;
     const startWaitReason = params.state === 'running' ? params.startWaitReason : undefined;
-    return describeWorkflowRunState({ state, startWaitReason }, {
+    return describeWorkflowRunState({ state, startWaitReason, errorCode: params.errorCode }, {
         machineStatus: params.machineStatus, machineName: params.machineName,
         machineNamePending: params.machineNamePending, computerStart: params.computerStart,
         ...(state === 'queued' || state === 'claimed' ? { machineReachable: params.machineReachable } : {}),

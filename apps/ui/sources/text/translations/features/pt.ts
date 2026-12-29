@@ -26698,6 +26698,10 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
     problem: {
         sessionReplyTimedOut: 'O agente não respondeu a tempo.',
         interruptedSessionStartup: "O Happier parou ao iniciar a sessão. Inicie uma nova execução para tentar novamente.",
+        testNotSetUp: "Não foi possível preparar o teste.",
+        testsFailed: "Pelo menos um teste falhou.",
+        browserCheckNotMet: "A página não correspondia à verificação do navegador.",
+        noMatchingTests: "Nenhum teste corresponde.",
         interruptedSessionDiscoveryUnavailable: "O Happier não encontrou a sessão cuja inicialização foi interrompida.",
         preExecution: {
             machineCheckFailed: "O Happier não conseguiu verificar a máquina usada por este fluxo de trabalho.",

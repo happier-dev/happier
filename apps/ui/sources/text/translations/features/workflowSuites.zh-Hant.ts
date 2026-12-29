@@ -1,0 +1,48 @@
+import { createWorkflowSuiteTranslations } from '../workflowSuiteTranslations.shared';
+
+export const workflowSuites = createWorkflowSuiteTranslations({
+    word: {
+        passed: '通過', failed: '未通過', secondTry: '第二次嘗試通過', notSetUp: '未準備好', notRun: '未執行',
+        skipped: '已略過', notChosen: '未選擇', running: '執行中', waiting: '等待中', stopped: '已停止',
+        testsFailed: '測試未通過',
+    },
+    headline: {
+        failed: ({ count, total }) => total === 1 ? '測試未通過' : `${total} 個測試中有 ${count} 個未通過`,
+        allPassed: ({ count }) => count === 1 ? '測試已通過' : `全部 ${count} 個測試通過`,
+        nothingMatched: '沒有符合的測試',
+        nothingRan: '未執行任何內容。',
+        couldNotStart: ({ count }) => `${count} 個測試無法準備好。`,
+        othersPassed: ({ count }) => `其餘 ${count} 個已通過。`,
+        secondTry: ({ count }) => `${count} 個在第二次嘗試時通過。`,
+        noTestRan: '沒有執行任何測試。',
+        stepStoppedAll: ({ step }) => `「${step}」未完成，因此沒有執行任何測試。`,
+        stepStoppedTest: ({ step }) => `「${step}」未完成，因此沒有執行該測試。`,
+        failedAt: ({ step }) => `停在「${step}」。`,
+        nothingKnown: '目前對應用程式還一無所知。',
+        passedButUnanswered: ({ count }) => `${count} 個測試通過，但應用程式要求了未準備的內容。`,
+        doneSoFar: ({ done, total }) => `已完成 ${done}/${total} 個測試。`,
+        finishedBefore: ({ done, total }) => `當時已完成 ${done}/${total} 個測試。`,
+        failedSoFar: ({ count }) => `${count} 個未通過。`,
+    },
+    counts: {
+        countFailed: ({ count }) => `${count} 個未通過`, countNotSetUp: ({ count }) => `${count} 個未準備好`,
+        countSecondTry: ({ count }) => `${count} 個第二次通過`, countPassed: ({ count }) => `${count} 個通過`,
+        countRunning: ({ count }) => `${count} 個執行中`, countWaiting: ({ count }) => `${count} 個等待中`,
+        countNotRun: ({ count }) => `${count} 個未執行`, countSkipped: ({ count }) => `${count} 個已略過`,
+    },
+    tests: '測試',
+    setup: '準備',
+    seeWhatStopped: '查看停止原因',
+    row: ({ number }) => `第 ${number} 列`,
+    resultsUnavailable: '無法讀取測試結果。',
+    unanswered: ({ request }) => `沒有為 ${request} 準備回應。請在準備步驟中加入，然後重新執行。`,
+    problem: { notSetUp: '測試無法準備好，因此目前對應用程式還一無所知。', testsFailed: '至少有一個測試未通過。' },
+    basis: {
+        code: '程式碼', address: '位址', chosenTests: '所選測試',
+        commit: ({ commit }) => `提交 ${commit}`,
+        chosenOf: ({ chosen, total }) => `${chosen}/${total}`,
+        onlyFailed: '僅先前未通過的', onlyChosen: '僅為本次執行選擇的',
+        onlyChanged: '僅與變更檔案相關的', changesUnknown: '全部，因為無法完全確定變更的檔案',
+        gone: ({ count }) => `${count} 個已不在測試組中`,
+    },
+});

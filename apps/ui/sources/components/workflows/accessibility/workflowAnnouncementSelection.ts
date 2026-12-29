@@ -18,6 +18,8 @@ export type WorkflowAnnouncementTerminalKind =
   | 'completed'
   | 'completed_with_failures'
   | 'failed'
+  | 'not_set_up'
+  | 'tests_failed'
   | 'outcome_uncertain'
   | 'paused'
   | 'interrupted';

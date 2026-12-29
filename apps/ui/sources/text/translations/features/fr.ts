@@ -26790,6 +26790,10 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
     problem: {
         sessionReplyTimedOut: 'L’agent n’a pas répondu à temps.',
         interruptedSessionStartup: "Happier s’est arrêté pendant le démarrage de la session. Lance une nouvelle exécution pour réessayer.",
+        testNotSetUp: "Le test n’a pas pu être préparé.",
+        testsFailed: "Au moins un test a échoué.",
+        browserCheckNotMet: "La page ne correspondait pas à la vérification du navigateur.",
+        noMatchingTests: "Aucun test ne correspond.",
         interruptedSessionDiscoveryUnavailable: "Happier n’a pas retrouvé la session dont le démarrage a été interrompu.",
         preExecution: {
             machineCheckFailed: "Happier n’a pas pu vérifier la machine utilisée par ce flux de travail.",

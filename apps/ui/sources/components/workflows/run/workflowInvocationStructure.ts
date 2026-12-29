@@ -16,7 +16,7 @@ import type {
     WorkflowProgressEnvelopeV1,
     WorkflowRunInvocationIndexV1,
 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { classifyWorkflowInvocationCoverage, type WorkflowInvocationCoverageKind } from '@/components/workflows/presentation/workflowLifecyclePresentation';
+import { classifyWorkflowInvocationCoverage, type WorkflowInvocationCoverageKind, type WorkflowRecordedStatus } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { t } from '@/text';
 import {
     indexWorkflowFlowRunStates,
@@ -975,7 +975,8 @@ function projectWorkflowFlowRepetitions(
 export function projectWorkflowFlowRunStates(params: Readonly<{
     invocations: readonly WorkflowRunInvocationIndexV1[];
     structure: ReadonlyMap<string, WorkflowInvocationStructureEntry>;
-    reviewerStatuses?: ReadonlyMap<string, import('./workflowRunReviewResult').WorkflowReviewerStatus>;
+    /** By invocation: what the outcome's owner recorded instead of the bare lifecycle. */
+    recordedStatuses?: ReadonlyMap<string, WorkflowRecordedStatus>;
     progressByInvocationId?: ReadonlyMap<string, WorkflowProgressEnvelopeV1>;
     projection?: WorkflowFlowProjection;
     /** Names a row's occurrence ("Item 3"); omitted where only the state is drawn. */
@@ -1008,7 +1009,7 @@ export function projectWorkflowFlowRunStates(params: Readonly<{
             nodeId,
             invocationId: invocation.id,
             lifecycle: invocation.lifecycle,
-            ...(entry.blockId == null || !params.reviewerStatuses?.has(entry.blockId) ? {} : { statusPresentation: params.reviewerStatuses.get(entry.blockId) }),
+            ...(params.recordedStatuses?.has(invocation.id) !== true ? {} : { statusPresentation: params.recordedStatuses.get(invocation.id) }),
             attempt: invocation.attempt,
             ...(occurrenceLabel === undefined ? {} : { occurrenceLabel }),
             ...(repetitions.length === 0 ? {} : { repetitions }),

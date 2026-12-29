@@ -23,6 +23,7 @@ import {
     describeWorkflowInvocationAttempt,
     workflowLifecycleAwaitsDecision,
     type WorkflowInvocationLifecycleContext,
+    type WorkflowRecordedStatus,
 } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { isTerminalWorkflowInvocationLifecycle } from '@/components/work/status/resolveWorkStatusTone';
 import { Text } from '@/components/ui/text/Text';
@@ -38,7 +39,6 @@ import { useActionFieldOptionsForMachine } from '@/components/sessions/actions/u
 import type { WorkflowInvocationStructureEntry } from './workflowInvocationStructure';
 import { listWorkflowReusedFlowNodeIds, readWorkflowLoopOccurrenceItem, walkWorkflowInvocationAncestry } from './workflowInvocationStructure';
 import { workflowRunStyles as styles } from './workflowRunStyles';
-import type { WorkflowReviewerStatus } from './workflowRunReviewResult';
 
 type StepOccurrenceFact = Readonly<{
     invocation: WorkflowRunInvocationIndexV1;
@@ -65,7 +65,7 @@ const EMPTY_DROPDOWN_ITEMS: readonly never[] = Object.freeze([]);
 const ignoreDocumentEdit = () => {};
 
 export const WorkflowRunOccurrenceSelector = React.memo(function WorkflowRunOccurrenceSelector(props: Readonly<{
-    reviewerStatus?: WorkflowReviewerStatus;
+    recordedStatuses?: ReadonlyMap<string, WorkflowRecordedStatus>;
     invocationStatusContext?: WorkflowInvocationLifecycleContext;
     invocations: readonly WorkflowRunInvocationIndexV1[];
     selectedInvocationId: string | null;
@@ -98,10 +98,10 @@ export const WorkflowRunOccurrenceSelector = React.memo(function WorkflowRunOccu
                 title: props.label(invocation),
                 checked: invocation.id === props.selectedInvocationId,
                 rightElement: <>{elapsed === null ? null : <Text style={styles.provenance}>{elapsed}</Text>}
-                    <WorkflowLifecycleStatus lifecycle={invocation.lifecycle} presentation={props.reviewerStatus} blockKind={props.blockKind} context={props.invocationStatusContext} chrome="plain" /></>,
+                    <WorkflowLifecycleStatus lifecycle={invocation.lifecycle} presentation={props.recordedStatuses?.get(invocation.id)} blockKind={props.blockKind} context={props.invocationStatusContext} chrome="plain" /></>,
             };
         });
-    }, [open, props.blockKind, props.invocationStatusContext, props.invocations, props.label, props.progressById, props.reviewerStatus, props.selectedInvocationId, props.testIDPrefix]);
+    }, [open, props.blockKind, props.invocationStatusContext, props.invocations, props.label, props.progressById, props.recordedStatuses, props.selectedInvocationId, props.testIDPrefix]);
     return <DropdownMenu open={open} onOpenChange={setOpen} items={items}
         selectedId={props.selectedInvocationId}
         onSelect={(id) => { setOpen(false); props.onSelectInvocation(id); }}
@@ -141,7 +141,7 @@ const EMPTY_WORKFLOW_VALIDATION: WorkflowDraftValidation = Object.freeze({
 
 /** Frozen Run document, presented by the same recursive owner as authoring. */
 export function WorkflowRunSteps(props: Readonly<{
-    reviewerStatuses?: ReadonlyMap<string, WorkflowReviewerStatus>;
+    recordedStatuses?: ReadonlyMap<string, WorkflowRecordedStatus>;
     invocationStatusContext?: WorkflowInvocationLifecycleContext;
     runId: string;
     /** The Run owner's settled label for a leaf absent from complete history. */
@@ -222,7 +222,7 @@ export function WorkflowRunSteps(props: Readonly<{
         ? selectedEntry.blockId : null;
     const presentationContext = React.useMemo(() => ({}), [draft, acceptedByBlockId, props.frozenChildren,
         props.sessionDisplayLabelsById, presentEngine, props.invocationStatusContext,
-        props.runId, props.machineId, props.serverId, props.testIDPrefix, props.notStartedLabel, props.reviewerStatuses, sourceKey, preferredLanguage]);
+        props.runId, props.machineId, props.serverId, props.testIDPrefix, props.notStartedLabel, props.recordedStatuses, sourceKey, preferredLanguage]);
     const [previousPresentations] = React.useState(() => ({ current: new Map<string, StepPresentation>() }));
     const { byBlock, factsByBlock } = React.useMemo(() => {
         const byBlock = new Map<string, WorkflowRunInvocationIndexV1[]>();
@@ -381,11 +381,11 @@ export function WorkflowRunSteps(props: Readonly<{
                     : <>
                     {elapsed === null ? null : <Text style={styles.provenance}>{elapsed}</Text>}
                     <WorkflowLifecycleStatus lifecycle={displayedOccurrence.lifecycle} blockKind={block?.kind ?? null} context={props.invocationStatusContext}
-                        presentation={props.reviewerStatuses?.get(blockId)}
-                        markerOnly={!props.reviewerStatuses?.has(blockId) && workflowLifecycleAwaitsDecision(displayedOccurrence.lifecycle)} />
+                        presentation={props.recordedStatuses?.get(displayedOccurrence.id)}
+                        markerOnly={!props.recordedStatuses?.has(displayedOccurrence.id) && workflowLifecycleAwaitsDecision(displayedOccurrence.lifecycle)} />
                 </>,
                 occurrenceSelector: occurrences.length > 1 ? <WorkflowRunOccurrenceSelector
-                    reviewerStatus={props.reviewerStatuses?.get(blockId)}
+                    recordedStatuses={props.recordedStatuses}
                     invocations={occurrences} selectedInvocationId={selected?.id ?? null}
                     onSelectInvocation={selectInvocation} label={label} blockKind={block?.kind ?? null} testIDPrefix={`${props.testIDPrefix}-${blockId}`}
                     progressById={props.progressById}

@@ -26730,6 +26730,10 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
     problem: {
         sessionReplyTimedOut: 'L’agent no ha respost a temps.',
         interruptedSessionStartup: "Happier s’ha aturat mentre iniciava la sessió. Inicia una execució nova per tornar-ho a provar.",
+        testNotSetUp: "La prova no s’ha pogut preparar.",
+        testsFailed: "Ha fallat almenys una prova.",
+        browserCheckNotMet: "La pàgina no coincidia amb la comprovació del navegador.",
+        noMatchingTests: "Cap prova coincideix.",
         interruptedSessionDiscoveryUnavailable: "Happier no ha pogut trobar la sessió de l’inici interromput.",
         preExecution: {
             machineCheckFailed: "Happier no ha pogut comprovar la màquina que fa servir aquest flux de treball.",

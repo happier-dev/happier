@@ -15,6 +15,9 @@ import {
     type WorkflowRunAutomationSummariesResultV1,
     WorkflowRunCombinedSummariesResultV1Schema,
     type WorkflowRunCombinedSummariesResultV1,
+    WorkflowRunAddressedSummariesRequestV1Schema,
+    WorkflowRunAddressedSummariesResultV1Schema,
+    type WorkflowSuiteMemberResultV1,
     type WorkflowRunAcceptedContextV1,
     type WorkflowRunGetResultV1,
 } from '@happier-dev/protocol/workflows/actionsV1';
@@ -276,6 +279,18 @@ export async function summarizeWorkflowCombinedRuns(params: Readonly<{
         value => WorkflowRunCombinedSummariesResultV1Schema.parse(value),
         params,
     );
+}
+
+/** What became of each test of one suite's Run, from the owner that decides it. */
+export async function readWorkflowSuiteMemberResults(params: Readonly<{
+    runId: string; signal?: AbortSignal; accountLifetime?: ServerAccountScopeLifetime | null;
+}>): Promise<readonly WorkflowSuiteMemberResultV1[]> {
+    const { runSummaries } = await executeWorkflowSummariesAction(
+        WorkflowRunAddressedSummariesRequestV1Schema.parse({ runIds: [params.runId] }),
+        value => WorkflowRunAddressedSummariesResultV1Schema.parse(value),
+        params,
+    );
+    return runSummaries.find(summary => summary.runId === params.runId)?.memberResults ?? [];
 }
 
 /** Shared read windows; starter membership belongs to SessionListFilterV1. */

@@ -38,7 +38,7 @@ import type {
 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowRunAcceptedContextV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { isInternalTaskReferenceV1 } from '@happier-dev/triage-protocol/v1';
-import { createWorkflowRunUsageAccumulatorV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { createWorkflowRunUsageAccumulatorV1, isWorkflowNotSetUpCodeV1, WORKFLOW_TESTS_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ClipboardWriteResultSchema } from '@happier-dev/protocol/actions/clipboardActionFamily';
@@ -97,6 +97,9 @@ import {
 import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
 import { useWorkflowRunResultReview } from '../run/WorkflowRunReview';
 import { resolveWorkflowRunReport } from '../run/workflowRunReport';
+import { useWorkflowSuiteResults } from '../run/useWorkflowSuiteResults';
+import { readWorkflowSuiteBasis } from '../run/workflowSuiteResult';
+import { useCalledWorkflowNames } from '../presentation/useCalledWorkflowNames';
 import { workflowHasCollectOutcomesPolicy, workflowRunMayProduceReview } from '../run/workflowRunReviewResult';
 import {
     resolveWorkflowRecoveryChoices,
@@ -369,12 +372,12 @@ function isDefinitivePermissionDecisionPreIssuanceResponse(response: Readonly<{
 }
 
 function resolveAnnouncementTerminal(
-    state: WorkflowRunSummaryV1['state'],
+    { state, errorCode }: Pick<WorkflowRunSummaryV1, 'state' | 'errorCode'>,
     knownFailure: boolean,
 ): WorkflowAnnouncementTerminalKind | null {
     switch (state) {
         case 'succeeded': return knownFailure ? 'completed_with_failures' : 'completed';
-        case 'failed': return 'failed';
+        case 'failed': return isWorkflowNotSetUpCodeV1(errorCode) ? 'not_set_up' : errorCode === WORKFLOW_TESTS_FAILED ? 'tests_failed' : 'failed';
         case 'outcome_uncertain': return 'outcome_uncertain';
         case 'paused': return 'paused';
         case 'interrupted': return 'interrupted';
@@ -1212,6 +1215,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         activelyViewed && !historyOnly && summary?.state === 'queued');
     const visibleDefinition = contentBelongsToActiveScope ? definition : null;
     const visibleAcceptedContext = contentBelongsToActiveScope ? acceptedContext : null;
+    const calledWorkflowNames = useCalledWorkflowNames(visibleDefinition, accountLifetime);
     const subject = visibleAcceptedContext && 'subject' in visibleAcceptedContext ? visibleAcceptedContext.subject : undefined;
     const task = subject && isInternalTaskReferenceV1(subject) ? subject : undefined;
     const taskEntries = React.useMemo(() => task === undefined ? [] : [task], [task]);
@@ -1517,8 +1521,12 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         if (invocationWindow?.loaded) setAnnouncementsEnabled(true);
     }, [invocationWindow?.loaded]);
     const announcementProjection = React.useMemo(() => visibleDefinition === null ? null
-        : projectWorkflowFlow(visibleDefinition, visibleAcceptedContext?.frozenChildren, undefined, { presentation: 'run' }),
-    [visibleAcceptedContext?.frozenChildren, visibleDefinition]);
+        : projectWorkflowFlow(visibleDefinition, visibleAcceptedContext?.frozenChildren, calledWorkflowNames, { presentation: 'run' }),
+    [calledWorkflowNames, visibleAcceptedContext?.frozenChildren, visibleDefinition]);
+    const suiteResults = useWorkflowSuiteResults({ run: summary, definition: visibleDefinition, invocations: allInvocations,
+        structure: invocationStructure, accountLifetime, enabled: activelyViewed });
+    const testBasis = React.useMemo(() => visibleAcceptedContext === null || visibleDefinition?.purpose !== 'suite' ? undefined
+        : readWorkflowSuiteBasis(visibleAcceptedContext), [visibleAcceptedContext, visibleDefinition?.purpose]);
     const failureInvocation = selectWorkflowRunFailureInvocation({ invocations: allInvocations, structure: invocationStructure,
         firstFailedInvocationId: visibleFirstFailedInvocation?.id ?? null, runState: summary?.state })
         ?? visibleAttentionInvocations[0] ?? null;
@@ -1571,7 +1579,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             : invocationStructure.get(selectedInvocationId)?.nodeId ?? selectedInvocationId,
         blockingIssue: null,
         attentionCount: visibleAttentionInvocations.length,
-        terminal: summary === null ? null : resolveAnnouncementTerminal(summary.state, invocationCoverage.knownFailure),
+        terminal: summary === null ? null : resolveAnnouncementTerminal(summary, invocationCoverage.knownFailure),
         changedRowCount,
         selectedRowChanged: selectedInvocationId !== null
             && previousLifecyclesRef.current.get(selectedInvocationId) !== allInvocations.find((entry) => entry.id === selectedInvocationId)?.lifecycle,
@@ -2843,6 +2851,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 mapUnavailable={visibleDefinition !== null || loadState === 'loading' ? undefined
                     : loadProblem?.code === 'content_unavailable' ? 'locked' : 'absent'}
                 frozenChildren={visibleAcceptedContext?.frozenChildren}
+                suiteResults={suiteResults}
+                testBasis={testBasis}
                 materializedLeaves={visibleAcceptedContext?.materializedLeaves}
                 rolesChangedForRun={(visibleAcceptedContext?.roleOverrides?.length ?? 0) > 0}
                 taskLink={taskLink}

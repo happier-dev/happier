@@ -26713,6 +26713,10 @@ const it = translated(workflowValueReferenceTranslations.it, {
     problem: {
         sessionReplyTimedOut: 'L’agente non ha risposto in tempo.',
         interruptedSessionStartup: "Happier si è arrestato durante l’avvio della sessione. Avvia una nuova esecuzione per riprovare.",
+        testNotSetUp: "Non è stato possibile preparare il test.",
+        testsFailed: "Almeno un test non è stato superato.",
+        browserCheckNotMet: "La pagina non corrispondeva al controllo del browser.",
+        noMatchingTests: "Nessun test corrispondente.",
         interruptedSessionDiscoveryUnavailable: "Happier non ha trovato la sessione il cui avvio è stato interrotto.",
         preExecution: {
             machineCheckFailed: "Happier non ha potuto verificare la macchina usata da questo flusso di lavoro.",

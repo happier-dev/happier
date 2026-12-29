@@ -334,7 +334,7 @@ const AddToBoardList = React.memo(function AddToBoardList(props: Readonly<{
         const workflowRuns = activeServerId ? runs.rows.flatMap((row) => (row.summary ? [option(
             { kind: 'workflow_run', qualifiedId: { serverId: activeServerId, id: row.id } },
             formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(row.metadata)),
-            `${describeWorkflowRunState(row.summary.state).label} · ${formatRelativeTimeShort(Date.parse(row.summary.createdAt), nowMs)}`,
+            `${describeWorkflowRunState(row.summary).label} · ${formatRelativeTimeShort(Date.parse(row.summary.createdAt), nowMs)}`,
             glyph('tree-structure'),
         )] : [])) : [];
         const machines: SelectionListOption[] = [];
