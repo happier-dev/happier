@@ -99,7 +99,13 @@ export const AgentRetentionRow = React.memo(function AgentRetentionRow({ row, ta
         }
         const result = await target.setCleanup({ agentId, olderThanDays, expectedCurrentDays,
             ...(reviewedBatch ? { reviewedBatch } : {}) }, reviewedBatch !== undefined);
-        if (result.ok) return onCleanupChanged(agentId, result.value);
+        if (result.ok) {
+            onCleanupChanged(agentId, result.value);
+            if (result.value.applicationFailure) {
+                Modal.alert(t('common.warning'), t('machineStorage.localHistory.cleanupApplicationFailed'));
+            }
+            return;
+        }
         // Other Sessions are due than the person saw: they see the new number before anything moves.
         if (result.errorCode === 'local_history_batch_changed') return saveCleanup(selection);
         showFailure(result);

@@ -86,6 +86,7 @@ export const localHistory = {
     cleanupDatabase: 'This agent stores sessions in its database. You can delete them through the agent.',
     cleanupOn: ({ days }: { days: string }) => `When Happier starts, it moves sessions older than ${days} to Trash.`,
     cleanupPreviewIncomplete: 'Happier couldn’t check all session links. Try again before turning on cleanup.',
+    cleanupApplicationFailed: 'The cleanup period was saved. The first move to Trash did not finish.',
     databaseDeleteInUse: 'Stop the active session or its active child sessions, then try deleting it again.',
     databaseDeleteActivityUnavailable: 'Happier couldn’t verify whether this session or its child sessions are active. Try again.',
     keep: 'Keep longer',

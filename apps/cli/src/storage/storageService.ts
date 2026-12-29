@@ -31,6 +31,7 @@ import { runWithScmCommandOperation } from '@/scm/commandOperation';
 import { isDeepStrictEqual } from 'node:util';
 import { storagePolicyUnavailableError } from './storagePolicy';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
+import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
 import type { MachineStorageDockerPruneInputV1 } from '@happier-dev/protocol/storage/storageV1';
 import type { createStorageDockerPruneForHost } from './dockerPrune';
 import type { createStorageDockerForHost } from './dockerStorage';
@@ -643,8 +644,13 @@ export function createStorageService(deps: StorageServiceDeps) {
                 throw Object.assign(new Error('Local History cleanup period changed'), { code: 'local_history_policy_changed' });
             }
             if (!('policy' in result)) throw storagePolicyUnavailableError();
-            const applied = batch ? await operations.applyAgentCleanup(batch.items, options.actor, batch.find) : null;
-            return { olderThanDays, applied };
+            try {
+                const applied = batch ? await operations.applyAgentCleanup(batch.items, options.actor, batch.find) : null;
+                return { olderThanDays, applied };
+            } catch (error) {
+                return { olderThanDays, applied: null,
+                    applicationFailure: { errorCode: readActionErrorCodeV1(error) ?? 'local_history_cleanup_failed' } };
+            }
         },
         async retainAgentSessionsView(signal?: AbortSignal) {
             assertActive(signal);

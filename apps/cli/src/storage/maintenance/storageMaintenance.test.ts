@@ -278,6 +278,7 @@ describe('one due-time storage maintenance owner with real retained files', () =
     const target = { machineId: 'machine', agentId: 'pi' };
     const actor: StorageOperationActor = { accountId: 'custodian', custodianAccountId: 'custodian', kind: 'person',
       assertCurrent: async () => {}, assertCurrentAuthority: async () => {} };
+    let volumeRefreshUnavailable = false;
     function service() {
       const history = createLocalHistoryService({ machineId: 'machine', activeServerDir: f.home,
         discover: async () => [source], now: Date.now, publishKeptDueAtMs() {} });
@@ -285,6 +286,9 @@ describe('one due-time storage maintenance owner with real retained files', () =
         resourcesPolicy: f.resourcesPolicy, custodianAccountId: actor.accountId, localHistory: async () => history,
         catalog: { happyHomeDir: f.home, activeServerDir: f.home, tempRoot: join(f.home, 'absent-temp'),
           readProjects: () => ({ status: 'ready', projects: [] }), readInUsePaths: () => ({ reliable: true, paths: [retained] }) },
+        refreshVolumes: async () => {
+          if (volumeRefreshUnavailable) throw Object.assign(new Error('Fixture volume refresh unavailable'), { code: 'EIO' });
+        },
         readVolumes: () => [{ id: 'fixture', label: 'Fixture', mount: scratch, totalBytes: 1_000_000, availableBytes: 500_000 }],
         maintenance: { subscribeVolumes: f.subscribeVolumes, isIdle: f.isIdle, subscribeIdle: f.subscribeIdle,
           isOnPower: f.isOnPower, subscribePower: f.subscribeIdle, logs: f.logs, recordings: f.recordings,
@@ -338,6 +342,19 @@ describe('one due-time storage maintenance owner with real retained files', () =
         .resolves.toEqual({ olderThanDays: null, applied: null });
       f.setIdlePower(true, true);
       expect(walks()).toBe(5);
+
+      const afterOptOut = await write('after-opt-out.jsonl');
+      const retryPreview = await running.localHistoryCleanupPreview({ ...target, olderThanDays: 30 }, { actor });
+      if (!('reviewedBatch' in retryPreview)) throw new Error('Expected a reviewed batch');
+      expect(retryPreview.count).toBe(1);
+      volumeRefreshUnavailable = true;
+      const result = await running.localHistoryCleanupSet({
+        ...target, olderThanDays: 30, expectedCurrentDays: null, reviewedBatch: retryPreview.reviewedBatch,
+      }, { actor });
+      expect(await fs.readFile(afterOptOut, 'utf8')).toBe('fixture Agent transcript');
+      const published = await running.localHistoryStatus({ machineId: 'machine', includeCleanupCapabilities: true });
+      expect(result).toEqual({ olderThanDays: 30, applied: null, applicationFailure: { errorCode: 'EIO' } });
+      expect(published.sources[0]?.olderThanDays).toBe(30);
     } finally { running.dispose(); tagIndex.available = true; }
   });
 

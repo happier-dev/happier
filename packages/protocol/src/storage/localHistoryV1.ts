@@ -110,6 +110,8 @@ export const LocalHistoryCleanupSetInputV1Schema = lazyZodSchema(() => z.strictO
 export type LocalHistoryCleanupSetInputV1 = z.infer<typeof LocalHistoryCleanupSetInputV1Schema>;
 export const LocalHistoryCleanupSetResultV1Schema = lazyZodSchema(() => z.strictObject({
     olderThanDays: z.nullable(days()), applied: z.nullable(PileApplyResultV1Schema),
+    /** The period was saved, but the reviewed immediate move did not return a result. */
+    applicationFailure: z.optional(z.strictObject({ errorCode: text() })),
 }));
 
 /** A shorter policy admits sessions that were previously kept. */

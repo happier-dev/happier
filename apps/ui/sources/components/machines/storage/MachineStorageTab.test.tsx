@@ -764,6 +764,31 @@ describe('MachineStorageTab', () => {
             expect(modal.current!.spies.confirm).not.toHaveBeenCalled();
         });
 
+        it('shows the saved cleanup period and warns when the first move did not finish', async () => {
+            const { screen } = await mountLogs({
+                sources: [{ source: pi, label: 'Pi', ...files, ...allowed }], rows: piRows(),
+                answer: rpc => {
+                    if (rpc.method === LOCAL_HISTORY_ACTION.preview) return { count: 1, bytes: 64, reviewedBatch: 'first-batch' };
+                    if (rpc.method === LOCAL_HISTORY_ACTION.setCleanup) {
+                        return { olderThanDays: 90, applied: null, applicationFailure: { errorCode: 'EIO' } };
+                    }
+                    return undefined;
+                },
+            });
+            modal.current!.spies.confirm.mockResolvedValueOnce(true);
+            await seen(() => expect(screen.findByTestId(`${cleanupId}.trigger`)).not.toBeNull());
+            await screen.pressByTestIdAsync(`${cleanupId}.trigger`);
+            await seen(() => expect(screen.findByTestId(`${cleanupId}:90`)).not.toBeNull());
+            await screen.pressByTestIdAsync(`${cleanupId}:90`);
+            await seen(() => expect(modal.current!.spies.alert).toHaveBeenCalledWith(
+                t('common.warning'), t('machineStorage.localHistory.cleanupApplicationFailed'),
+            ));
+            expect(screen.getTextContent()).toContain(t('machineStorage.localHistory.cleanupOn', {
+                days: t('machineStorage.localHistory.days', { days: 90 }),
+            }));
+            expect(screen.findByTestId('local-history-session-old-one')).not.toBeNull();
+        });
+
         it('can turn cleanup off after the last log has gone to Trash', async () => {
             const writes: unknown[] = [];
             const { screen } = await mountLogs({
