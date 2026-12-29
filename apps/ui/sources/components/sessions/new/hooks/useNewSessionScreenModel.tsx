@@ -5079,8 +5079,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
             ? temporaryComputerTargetScope.accountId : null,
         exportPackage: exportTemporaryComputerPackage,
         onActiveChange: setTemporaryComputerLaunchActive,
-        // Embedded, there is no screen to leave: the page stays where it is.
-        onLeave: embeddedInHost ? () => undefined : () => safeRouterBack({ router, navigation, fallbackHref: '/' }),
+        onLeave: embeddedInHost
+            ? embeddedHost?.onLeavePendingLaunch ?? (() => undefined)
+            : () => safeRouterBack({ router, navigation, fallbackHref: '/' }),
     };
     const launchPresentation = resolveNewSessionLaunchPresentation({
         temporaryComputerLaunchActive,

@@ -80,6 +80,8 @@ export type NewSessionEmbeddedHost = Readonly<{
     composerPanelRef?: React.RefObject<View | null>;
     /** Opens a Session named by the composer's started line (Docked also folds its card as it goes). */
     onOpenStartedSession?: (href: string) => void;
+    /** Leaves the pending launch presentation while keeping its draft open in the host. */
+    onLeavePendingLaunch?: () => void;
     /**
      * A host that fixes part of the creation (the embed's new chat): the composer offers only what
      * the profile allows and hides the pickers it decides. Narrowing only; the grant enforces.

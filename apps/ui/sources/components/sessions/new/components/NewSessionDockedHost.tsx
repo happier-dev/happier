@@ -382,6 +382,7 @@ const DockedComposer = React.memo(function DockedComposer({ shown, reportPageCov
         ...shell.host,
         documentActive: shell.retained,
         onOpenStartedSession: openCreated,
+        onLeavePendingLaunch: fold,
         composerPanelRef: panelRef,
         // After the draft's own actions, on its title line (a Bot's name) or else its status row.
         statusTrailingActions: <DockedHostActions phone={phone} onFold={fold} onClose={dismiss} />,
