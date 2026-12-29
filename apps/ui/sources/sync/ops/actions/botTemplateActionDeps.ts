@@ -1,6 +1,6 @@
 import { createBotTemplateActionExecuteV1, readBotTemplateAuthorDraftV1, listSharedBotTemplateSummariesV1, type BotTemplateOperationPortV1 } from '@happier-dev/protocol/bots/templates/botTemplateOperations';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
-import { BotTemplateArtifactHeaderV1StoredSchema, resolveBotTemplateArtifactReleaseSourceV2, readBotTemplateArtifactV1, type BotTemplateDraftV1, type BotTemplateContentV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import { BotTemplateArtifactHeaderV1StoredSchema, readBotTemplateArtifactV1, type BotTemplateDraftV1, type BotTemplateContentV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { buildAccountPetCreateRequestV1 } from '@happier-dev/protocol/pets/importActionV1';
 import { listAccountPets, readAccountPetSpritesheet } from '@/sync/api/pets/apiAccountPets';
 import type { BotTemplateOpenInputV1, BotTemplateDraftResultV1, BotTemplateInstance } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
@@ -53,20 +53,17 @@ export async function readUiBotTemplatePet(serverId: string, accountPetId: strin
     } finally { account.dispose(); }
 }
 
-/** Follow offers need only the addressed released header, through the existing Account codec. */
-export async function readUiBotTemplateReleaseHeader(input: Readonly<{
-    serverId: string; artifactId: string; expectedAccountId: string;
+/** Template controls need only the addressed header, through the existing Account codec. */
+export async function readUiBotTemplateHeader(input: Readonly<{
+    serverId: string; artifactId: string; expectedAccountId: string; fresh?: boolean;
 }>, signal?: AbortSignal) {
     const account = await captureLazyActionAccountContext(input.serverId, signal);
     try {
         if (account.accountId !== input.expectedAccountId) return unavailable('action_account_scope_changed');
-        const row = await account.readArtifactHeader(input.artifactId, { signal });
-        const header = BotTemplateArtifactHeaderV1StoredSchema.safeParse(row?.rawHeader ?? row?.header);
-        // Whose template it is travels with the row, never inside the template's own header.
-        if (!header.success || header.data.state !== 'released') return null;
-        const source = resolveBotTemplateArtifactReleaseSourceV2({ serverId: input.serverId, artifactId: input.artifactId, header: header.data });
-        return { title: header.data.title, version: header.data.version, author: row?.ownerDisplayName ?? null,
-            registrySource: source.kind === 'registry' ? source : null };
+        const row = await account.readArtifactHeader(input.artifactId, { signal, fresh: input.fresh });
+        if (row === null) return null;
+        const header = BotTemplateArtifactHeaderV1StoredSchema.safeParse(row.rawHeader ?? row.header);
+        return header.success ? { header: header.data, author: row.ownerDisplayName ?? null } : undefined;
     } finally { account.dispose(); }
 }
 
