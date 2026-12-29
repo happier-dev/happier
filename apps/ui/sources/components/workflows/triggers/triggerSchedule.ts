@@ -64,8 +64,11 @@ export function presentSpentOnceSchedule(trigger: OnceScheduleSource, historyRun
         const time = formatOnceScheduleInstant(scheduledAt);
         if (state === 'missed') return { state, line: t('workflows.triggers.once.missedOn', { time }) };
         if (state === 'stopped') return { state, line: t('workflows.triggers.once.stoppedOn', { time }) };
-        if (runState === 'succeeded' || trigger.spentOnceRun?.startedAt != null) {
-            return { state: 'done', line: t('workflows.triggers.once.ranOn', { time }) };
+        const startedAt = trigger.spentOnceRun?.startedAt;
+        if (runState === 'succeeded' || startedAt != null) {
+            return { state: 'done', line: t('workflows.triggers.once.ranOn', {
+                time: startedAt == null ? time : formatOnceScheduleInstant(startedAt),
+            }) };
         }
     }
     return { state: 'unknown', line: t('workflows.triggers.once.noMoreOccurrences') };

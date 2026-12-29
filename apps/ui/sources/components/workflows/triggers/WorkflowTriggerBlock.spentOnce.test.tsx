@@ -193,6 +193,22 @@ it('leaves the outcome and the way to run it again to an open History, which sta
   await screen.unmount();
 });
 
+it('shows the actual start for a completed one-time schedule', async () => {
+  const startedAt = scheduledAt + 17 * 60_000;
+  const screen = await renderScreen(block(
+    { ...once, remainingOccurrences: 0, nextRunAt: null, spentOnceRun: { runState: 'succeeded', startedAt } },
+    readScheduleWhen(once.schedule),
+    null,
+  ));
+  expect(screen.getTextContent()).toContain(
+    t('workflows.triggers.once.ranOn', { time: formatOnceScheduleInstant(startedAt) }),
+  );
+  expect(screen.getTextContent()).not.toContain(
+    t('workflows.triggers.once.ranOn', { time: formatOnceScheduleInstant(scheduledAt) }),
+  );
+  await screen.unmount();
+});
+
 it('keeps an armed one-time trigger and a recurring one as they are', async () => {
   const armed = await renderScreen(
     block(
