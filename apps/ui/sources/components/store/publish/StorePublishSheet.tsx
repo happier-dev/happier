@@ -650,7 +650,8 @@ export function StorePublishSheet(
           {crewCopy ? <View testID="store.publish.included" style={styles.section}>
             <Text variant="label" emphasis="semiBold">{t('crews.included')}</Text>
             <ListPresentationProvider value="page" pageInsets="contained">
-              <PortableCrewContents copy={crewCopy} scope={props.scope} hints={false} testID="store.publish.crew" />
+              <PortableCrewContents copy={crewCopy} omittedRoleRows={crew?.omittedRoleRows} scope={props.scope}
+                hints={false} testID="store.publish.crew" />
             </ListPresentationProvider>
           </View> : null}
           {content}

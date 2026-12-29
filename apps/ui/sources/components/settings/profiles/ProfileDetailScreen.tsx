@@ -34,6 +34,8 @@ import { LegacyProfileMigrationFlow } from '@/components/profiles/migration/Lega
 import { resolveProfileMigrationConflict } from '@/components/profiles/migration/status';
 import { useSetupPlacementMachineMissing } from '@/components/profiles/edit/SlimProfilePlacementFields';
 import type { AcknowledgePresetSave, PresetIdentityEditor } from '@/components/profiles/edit/SlimProfileEditForm';
+import { describeCrewUsage } from '@/components/settings/crews/crewRowPresentation';
+import { useCrewCollection, useScopedCrewActions } from '@/components/settings/crews/useCrewCollection';
 import { getProfileDisplayName } from '@/components/profiles/profileDisplay';
 import { useProfilesListModel } from '@/components/profiles/useProfilesListModel';
 import { showDocumentShareSheet } from '@/components/sharing/documents/showDocumentShareSheet';
@@ -309,6 +311,10 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
     const { canEdit, canShare } = readArtifactAccessCapabilities(storedArtifact);
     const viewOnly = !isDraft && !removed && !canEdit;
     const offline = useSavedPresetOffline(isDraft ? null : accountScope);
+    const showCrewUsage = !isDraft && !removed && canEdit && !offline;
+    const crewActions = useScopedCrewActions(addressedScope?.serverId, showCrewUsage);
+    const crews = useCrewCollection(crewActions.api, showCrewUsage && crewActions.ready);
+    const crewUsage = describeCrewUsage(crews.items, mark => mark.setup?.kind === 'preset' && mark.setup.presetId === profile.id);
     // The authoring owner opens the ordinary New Session draft with this Preset chosen, docked or full page, and shows any refusal.
     const startSession = React.useCallback(() => {
         const lifetime = credentialLifetime ?? captureActiveServerAccountScopeLifetime();
@@ -651,6 +657,7 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
             startDisabledReason={placementMachineMissing ? t('machine.removedMachine') : undefined}
             menuActions={offline || removed ? [] : menuActions}
             profileFacts={profileFacts}
+            crewUsage={crewUsage}
             lastUsed={!isDraft && !builtIn && listModel.lastUsedProfile === profile.id}
         />
         {!isDraft && !removed ? (
@@ -718,6 +725,7 @@ const ProfileDetailHeader = React.memo(function ProfileDetailHeader(props: Reado
     startDisabledReason?: string;
     menuActions: readonly PageHeaderMenuAction[];
     profileFacts: string;
+    crewUsage: string | null;
     lastUsed: boolean;
 }>) {
     const { profile, collection, identity } = props;
@@ -733,6 +741,7 @@ const ProfileDetailHeader = React.memo(function ProfileDetailHeader(props: Reado
     ] : [
         { key: 'summary', text: props.profileFacts, testID: 'settings.profiles.detail.summary' },
         ...(status ? [{ key: 'status', text: status }] : []),
+        ...(props.crewUsage ? [{ key: 'usedByCrews', text: props.crewUsage }] : []),
         ...(props.lastUsed ? [{ key: 'lastUsed', text: t('profilesPage.lastUsed'),
             testID: 'settings.profiles.detail.lastUsed' }] : []),
     ];

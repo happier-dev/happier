@@ -88,11 +88,12 @@ function entryParams(href: Href): Readonly<Record<string, unknown>> | null {
 
 export function NewSessionShellHostProvider(props: React.PropsWithChildren) {
     const mode = useSetting('newSessionPresentationModeV1');
+    const startWithWizard = useSetting('useEnhancedSessionWizard');
     const scope = useActiveServerAccountScope();
     const scopeKey = scope ? serverAccountScopeKeySuffix(scope) : '';
     const [openedScopeKey, setOpenedScopeKey] = React.useState<string | null>(null);
     const [visible, setVisible] = React.useState(false);
-    const enabled = mode === 'docked';
+    const enabled = mode === 'docked' && !startWithWizard;
     const composerMounted = enabled && openedScopeKey === scopeKey;
     const retained = composerMounted && visible;
     const { host: embeddedHost, replaceParams, markDemanded } = useNewSessionEmbeddedHostState(undefined, {

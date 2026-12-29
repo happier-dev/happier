@@ -15,6 +15,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
+import { useElapsedTime } from '@/hooks/ui/useElapsedTime';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { WorkflowRunInvocationHistoryRead } from '@/components/workflows/run/useWorkflowRunInvocationHistory';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
@@ -249,9 +250,12 @@ export function WorkflowStepIoOutputPane(
         output: t('usage.tokenMix.output'),
       })
     : null;
+  const startedAtMs = run.state === 'ready' ? run.startedAtMs : undefined;
+  const elapsedSeconds = useElapsedTime(startedAtMs);
+  const durationSeconds = startedAtMs !== undefined ? elapsedSeconds : run.state === 'ready' ? run.durationSeconds : undefined;
   const metricParts: string[] = [];
-  if (run.state === 'ready' && run.durationSeconds !== undefined) {
-    metricParts.push(`${run.durationSeconds.toFixed(1)}s`);
+  if (durationSeconds !== undefined) {
+    metricParts.push(`${durationSeconds.toFixed(1)}s`);
   }
   if (usageLabel) {
     metricParts.push(usageLabel);

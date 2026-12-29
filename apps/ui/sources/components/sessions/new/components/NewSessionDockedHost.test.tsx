@@ -179,6 +179,21 @@ it('focuses the presented Home composer for an ordinary entry but docks a seeded
   }
 });
 
+it('opens the Wizard route from the shell when both Wizard and Docked are selected', async () => {
+  await account.restore({ settings: { newSessionPresentationModeV1: 'docked', useEnhancedSessionWizard: true } });
+  boundary.pathname = '/session/s-existing';
+  const screen = await renderScreen(<Journey />);
+  try {
+    await screen.pressByTestIdAsync('open-dock');
+    expect(screen.tree.root.findByType('DockState' as never).props.visible).toBe(false);
+    expect(boundary.push).toHaveBeenCalledWith(expect.objectContaining({ pathname: '/new' }));
+  } finally {
+    await screen.unmount();
+    await account.reset();
+    boundary.pathname = '/';
+  }
+});
+
 it('keeps the entry router the Session list and the open Session hold while the dock opens', async () => {
   await account.restore({ settings: { newSessionPresentationModeV1: 'docked', glassPreset: 'solid' } });
   boundary.pathname = '/session/s-existing';

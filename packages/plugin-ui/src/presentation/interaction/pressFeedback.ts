@@ -22,7 +22,11 @@ import { HAPPIER_MOTION_V1 } from './motion.js';
  * Web-only: how long a paint (fill or outline) eases toward its new colour. The theme runtime sets the variable to
  * 0ms for the first paint after a palette switch, so every painted surface lands on the new palette with its ink.
  */
-export const HAPPIER_PAINT_FADE_DURATION_CSS = `var(--happier-hover-fade-duration, ${HAPPIER_MOTION_V1.hoverMs}ms)`;
+export function happierPaintFadeDurationCss(fallbackMs: number): string {
+  return `var(--happier-hover-fade-duration, ${fallbackMs}ms)`;
+}
+
+export const HAPPIER_PAINT_FADE_DURATION_CSS = happierPaintFadeDurationCss(HAPPIER_MOTION_V1.hoverMs);
 
 export const HAPPIER_PRESS_FEEDBACK_V1 = Object.freeze({
   scale: 0.97,

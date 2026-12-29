@@ -258,6 +258,7 @@ export type WorkflowRunStepOutput = Readonly<{
     usage?: NonNullable<WorkflowRunInvocationFact['opened']>['progress']['usage'];
     /** Recorded wall-clock seconds between invocation creation and last update. */
     durationSeconds?: number;
+    startedAtMs?: number;
     /** The recorded zero-based attempt from the exact selected invocation. */
     attempt?: string;
     failure?: unknown;
@@ -287,7 +288,8 @@ export function projectWorkflowRunStepOutput(input: Readonly<{
             : typeof progress.result === 'string' ? progress.result : JSON.stringify(progress.result, null, 2);
         const createdMs = fact?.createdAt ? Date.parse(fact.createdAt) : Number.NaN;
         const updatedMs = fact?.updatedAt ? Date.parse(fact.updatedAt) : Number.NaN;
-        const durationSeconds = Number.isFinite(createdMs) && Number.isFinite(updatedMs)
+        const startedAtMs = fact?.lifecycle === 'running' && Number.isFinite(createdMs) ? createdMs : undefined;
+        const durationSeconds = startedAtMs === undefined && Number.isFinite(createdMs) && Number.isFinite(updatedMs)
             ? Math.max(0, (updatedMs - createdMs) / 1000)
             : undefined;
         const attempt = fact?.attempt;
@@ -300,6 +302,7 @@ export function projectWorkflowRunStepOutput(input: Readonly<{
             ...(progress.reason !== undefined ? { reason: progress.reason } : {}),
             ...(actionInputFailure === null ? {} : { actionInputFailure }),
             ...(progress.usage !== undefined ? { usage: progress.usage } : {}),
+            ...(startedAtMs !== undefined ? { startedAtMs } : {}),
             ...(durationSeconds !== undefined ? { durationSeconds } : {}),
             ...(attempt !== undefined ? { attempt } : {}),
             retry,

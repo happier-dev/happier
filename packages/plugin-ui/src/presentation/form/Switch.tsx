@@ -5,6 +5,7 @@ import { HappierPressable } from '../interaction/Pressable.js';
 import { useHappierHitArea } from '../interaction/hitArea.js';
 import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, happierFocusRingStyle } from '../interaction/focusVisible.js';
 import { HAPPIER_MOTION_V1 } from '../interaction/motion.js';
+import { happierPaintFadeDurationCss } from '../interaction/pressFeedback.js';
 import { HAPPIER_SWITCH_METRICS } from './switchMetrics.js';
 import type { HappierFocusable, HappierStyleProp } from '../portableTypes.js';
 import type { HappierHitReach } from '../../environment/interactiveTarget.js';
@@ -85,7 +86,7 @@ type WebTransitionStyle = ViewStyle & {
 
 const TRACK_TRANSITION: WebTransitionStyle = {
   transitionProperty: 'background-color',
-  transitionDuration: `${HAPPIER_MOTION_V1.fastMs}ms`,
+  transitionDuration: happierPaintFadeDurationCss(HAPPIER_MOTION_V1.fastMs),
   transitionTimingFunction: HAPPIER_MOTION_V1.standardEasingCss,
 };
 const THUMB_TRANSITION: WebTransitionStyle = {

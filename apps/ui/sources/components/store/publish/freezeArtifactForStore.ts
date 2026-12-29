@@ -208,9 +208,9 @@ export async function freezeArtifactForStore(
       if (registryKind === 'crew') {
         const crew = readCrewArtifactV1(candidate);
         if (!crew) return null;
-        const { copy, removed: omissions, mcpServerIds } = await projectPortableCrewV1(crew, readCrewPublicationSources(scope, signal));
+        const { copy, removed: omissions, mcpServerIds, omittedRoleRows } = await projectPortableCrewV1(crew, readCrewPublicationSources(scope, signal));
         candidate = { ...candidate, body: JSON.stringify(copy) };
-        crewFacts = { crewId: artifactId, copy, omissions, authoredNeeds: crew.needs, mcpServerIds,
+        crewFacts = { crewId: artifactId, copy, omissions, authoredNeeds: crew.needs, mcpServerIds, omittedRoleRows,
           roles: copy.roles.length, presets: copy.presets.length,
           rows: copy.crew.members.length + Number(!!copy.crew.lead),
           ...(copy.crew.needs ? { needs: copy.crew.needs } : {}) };

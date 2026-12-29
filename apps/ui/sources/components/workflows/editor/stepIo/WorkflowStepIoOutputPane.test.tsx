@@ -86,6 +86,45 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
     standardCleanup();
   });
 
+  it('updates elapsed time without another invocation update while the step is running', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-09T10:00:02.000Z'));
+      mockFactRef.current = {
+        id: 'inv-1', contentRevision: 1, lifecycle: 'running',
+        createdAt: '2026-12-09T10:00:00.000Z',
+        updatedAt: '2026-12-09T10:00:02.000Z',
+        opened: { index: { contentRevision: 1 }, progress: {} },
+      };
+      const screen = await renderScreen(
+        <StatefulOutputPane
+          draftStore={createWorkflowEditorReadable(sampleDraft)}
+          blockId="analyze"
+          onChange={vi.fn()}
+          editable={false}
+          runId="run-1"
+          runDefinition={sampleDefinition}
+          runHistory={emptyHistory}
+          runLifetime={null}
+          invocationId="inv-1"
+          occurrencePath={{ blockId: 'analyze', scope: [] }}
+          pinScope={null}
+          pins={[]}
+          testIDPrefix="test"
+        />,
+      );
+      try {
+        expect(screen.getTextContent()).toContain('2.0s');
+        await act(async () => { vi.advanceTimersByTime(2000); });
+        expect(screen.getTextContent()).toContain('4.0s');
+      } finally {
+        await screen.unmount();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('switches between Preview, Table, JSON, and Schema formats and renders invocation duration, tokens, and attempts', async () => {
     mockFactRef.current = {
       id: 'inv-1',

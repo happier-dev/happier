@@ -6607,6 +6607,43 @@ describe('WorkflowRunScreen', () => {
         });
     });
 
+    it('shows the exact interrupted recovery choices without opening a step', async () => {
+        Object.assign(platformViewport, { width: 390, height: 900 });
+        const run = createWorkflowRunSummaryFixture({
+            state: 'interrupted', revision: 5, machineId: 'machine-1', origin: { kind: 'direct' },
+            availability: { cancel: true, pause: false },
+        });
+        const root = createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333333', lifecycle: 'failed' });
+        const step = createWorkflowInvocationIndexFixture({
+            id: '44444444-4444-4444-8444-444444444444', parentRecordId: root.id, sequence: '1', lifecycle: 'failed',
+        });
+        const detail = {
+            index: step, parentRevision: run.revision,
+            progress: WorkflowProgressEnvelopeV1Schema.parse({
+                kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: '0',
+                logicalInvocationRecordId: step.id, invocationPath: { blockId: 'analyze', scope: [] },
+                reason: { code: 'step_failed', message: 'Failed' },
+                execution: { kind: 'detached_run', runId: 'retained-execution', localInputId: 'in-1', runtimeSelection: {} },
+            }),
+        };
+        nativeRecoveryEvidence.set(step.id, { activity: 'not_active', canReattach: false, canContinueConversation: true });
+        detailActions.getInvocation.mockResolvedValue({ invocation: detail });
+        keyInvocationReads([root, step], new Map([[step.id, detail.progress]]));
+        const screen = await renderRunScreen({ run, invocations: [root, step], failedInvocation: step, failedInvocationDetails: [detail] });
+
+        await vi.waitFor(() => expect(readContentProps()?.firstFailedInvocationResolution).toBe('resolved'));
+        expect(readContentProps()?.selectedInvocationId).toBeNull();
+        expect(readContentProps()?.failurePresentation?.recovery).toMatchObject({
+            canRetrySameConversation: true, canRetryFreshAgent: true,
+        });
+        const next = screen.findByTestId('workflow-run-failure-next')?.props.children;
+        expect(next).toContain(t('workflows.recovery.resumeSameConversation'));
+        expect(next).toContain(t('workflows.recovery.startFresh'));
+        expect(next).not.toContain(t('workflows.recovery.nextStop'));
+        expect(nativeRecoveryReads).toEqual([step.id]);
+        await screen.unmount();
+    });
+
     it('NDP-04: gates coldAttention on heldCount/invocationAttentionRequired, skips redundant getInvocation, routes interrupted directly, and scopes review buffer selector', async () => {
         Object.assign(platformViewport, { width: 1440, height: 900 });
         // 1) Running Run with heldCount: 0 & invocationAttentionRequired: false skips coldAttention,

@@ -17,7 +17,7 @@ import {
 } from '@/components/roles/catalog/useRoleCatalog';
 import { useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
 import { useCrewCollection, useScopedCrewActions } from '@/components/settings/crews/useCrewCollection';
-import { joinList } from '@/utils/text/joinList';
+import { describeCrewUsage } from '@/components/settings/crews/crewRowPresentation';
 import { useRoleSessionCount } from '@/components/roles/catalog/useRoleSessionCount';
 import { useRoleMark } from '@/components/roles/catalog/useRoleMark';
 import { describeRoleRunsAs, describeRoleSource } from '@/components/roles/catalog/rolePresentation';
@@ -229,7 +229,7 @@ const RoleDetail = React.memo(function RoleDetail(
   // The crews that start somebody with it: deleting the role leaves them without one.
   const crewActions = useScopedCrewActions(undefined, ownRole);
   const crews = useCrewCollection(crewActions.api, ownRole && crewActions.ready);
-  const crewNames = crews.items.filter(crew => crew.marks.some(mark => mark.roleId === entry.roleId)).map(crew => crew.name);
+  const crewUsage = describeCrewUsage(crews.items, mark => mark.roleId === entry.roleId);
 
   React.useEffect(() => {
     recordRoleCollectionVisit(entry.roleId);
@@ -346,9 +346,7 @@ const RoleDetail = React.memo(function RoleDetail(
     ...(sessionCount > 0
       ? [{ key: 'usedBy', text: t('roles.settings.usedBySessions', { count: sessionCount }) }]
       : []),
-    ...(crewNames.length > 0
-      ? [{ key: 'usedByCrews', text: t('roles.settings.usedByCrews', { count: crewNames.length, names: joinList(crewNames) }) }]
-      : []),
+    ...(crewUsage ? [{ key: 'usedByCrews', text: crewUsage }] : []),
     ...(entry.viewOnly
       ? [{ key: 'readOnly', text: t('roles.settings.readOnly') }]
       : []),

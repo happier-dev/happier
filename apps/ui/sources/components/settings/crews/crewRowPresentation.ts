@@ -13,9 +13,15 @@ import { readSetupAuthoringSelection, readSetupEngine } from '@/components/sessi
 import { getPermissionModeLabel } from '@/sync/domains/permissions/permissionModeOptions';
 import { findRoleDisplayName, resolveRoleDisplayName, roleDisplayName, type RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
 import { t } from '@/text';
+import { joinList } from '@/utils/text/joinList';
 
 import type { CrewSummary } from './crewEditorActions';
 import type { RoleCatalogState } from '@/components/roles/catalog/useRoleCatalog';
+
+export function describeCrewUsage(crews: readonly CrewSummary[], uses: (mark: CrewSummary['marks'][number]) => boolean): string | null {
+    const names = crews.filter(crew => crew.marks.some(uses)).map(crew => crew.name);
+    return names.length > 0 ? t('roles.settings.usedByCrews', { count: names.length, names: joinList(names) }) : null;
+}
 
 /** A Role the catalog does not list is only called unavailable once that catalog has answered. */
 export function crewRowTitle(row: Pick<CrewRowV1, 'label' | 'roleId'>, role: RoleCatalogEntry | undefined,

@@ -60,6 +60,7 @@ it('keeps shell paint and a retained pane on the resolved system or explicit the
         const { DEFAULT_THEME_PROFILES_LOCAL_STATE } = await import('@/theme/profiles/themeProfilePersistence');
         const selection = { themeProfiles: DEFAULT_THEME_PROFILES_LOCAL_STATE, style: null };
         initializeThemeRuntimeAppearance({ ...selection, themePreference: 'adaptive' }, { light: lightTheme, dark: darkTheme });
+        const { Switch } = await import('@/components/ui/forms/Switch.web');
         const { useGlassSurfaceColor } = await import('./useGlassSurfaceColor');
         const { RetainedPanelSurface } = await import('@/components/ui/panels/RetainedPanelSurface');
         const { GlassMaterialSettingsProvider } = await import('./useGlassMaterialSettings');
@@ -76,7 +77,7 @@ it('keeps shell paint and a retained pane on the resolved system or explicit the
         }
         function Shell({ active }: Readonly<{ active: boolean }>) {
             useWebRootCanvasPresentation(false);
-            return <><Card id="shell" /><RetainedPanelSurface isActive={active} hiddenMode="activity">
+            return <><Card id="shell" /><Switch value accessibilityLabel="Schedule enabled" /><RetainedPanelSurface isActive={active} hiddenMode="activity">
                 <Card id="pane" />
             </RetainedPanelSurface></>;
         }
@@ -129,6 +130,10 @@ it('keeps shell paint and a retained pane on the resolved system or explicit the
 
         vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] });
         const hoverDuration = () => document.documentElement.style.getPropertyValue('--happier-hover-fade-duration');
+        const track = host.querySelector<HTMLElement>('[data-surface="switch"][data-part="track"]')!;
+        const trackDuration = () => Number.parseFloat(getComputedStyle(track).transitionDuration);
+        const normalTrackDuration = trackDuration();
+        expect(normalTrackDuration).toBeGreaterThan(0);
         try {
             await act(async () => {
                 appearance.mode = 'light';
@@ -137,8 +142,10 @@ it('keeps shell paint and a retained pane on the resolved system or explicit the
             expect(UnistylesRuntime.themeName).toBe('light');
             vi.advanceTimersToNextFrame();
             expect(hoverDuration()).toBe('0ms');
+            expect(trackDuration()).toBe(0);
             vi.advanceTimersToNextFrame();
             expect(hoverDuration()).toBe('');
+            expect(trackDuration()).toBe(normalTrackDuration);
 
             await act(async () => {
                 await transitionThemeRuntimeSelection({ ...selection, themePreference: 'dark', systemTheme: 'light' }, true);

@@ -1554,6 +1554,32 @@ describe('Profile editor acknowledged save', () => {
         expect(alerts).not.toHaveBeenCalled();
     });
 
+    it('names the Crews that use a Preset on its detail page before deletion', async () => {
+        const source = { ...createEmptyCustomProfile(), name: 'Release prep' };
+        const target = { kind: 'profile', profileId: source.id } as const;
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'alice', encryptionMode: 'plain' });
+        const save = await setupAcknowledgedSave({ artifacts, initialRecord: {
+            v: 1, id: source.id, definition: { kind: 'inline', profile: source },
+            enabled: true, promptStack: [], skillSeeds: [], secretBindings: {},
+        } });
+        const execute = createFrontDoorActionExecute();
+        const caller = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+            serverId: save.scope.serverId, expectedAccountId: save.scope.accountId } as const;
+        for (const [name, usesPreset] of [['Release Crew', true], ['Research Crew', false]] as const) {
+            const result = await execute(CREW_CREATE_ACTION_ID_V1, { crew: { name, members: [
+                { rowId: 'review', as: 'session', label: 'Reviewer', job: '',
+                    ...(usesPreset ? { setup: { kind: 'preset', presetId: source.id, presetName: source.name } } : {}) },
+            ] } }, caller);
+            if (!result.ok) throw new Error(`Crew create was refused: ${result.errorCode}`);
+        }
+        const screen = await renderScreen(<ProfileDetailScreen target={target} />);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(
+            t('roles.settings.usedByCrews', { count: 1, names: 'Release Crew' }),
+        ));
+        expect(screen.getTextContent()).not.toContain('Research Crew');
+        await screen.unmount();
+    });
+
     it('saves and reopens a Crew selected from the Preset Starts as catalog', async () => {
         const source = { ...createEmptyCustomProfile(), name: 'Release prep' };
         const target = { kind: 'profile', profileId: source.id } as const;

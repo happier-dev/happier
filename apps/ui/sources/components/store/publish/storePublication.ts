@@ -1,5 +1,5 @@
 import type { PortableStartOmissionV1 } from '@happier-dev/protocol/artifacts/portableStartArtifactsV1';
-import type { PortableCrewV1 } from '@happier-dev/protocol/artifacts/portableCrewV1';
+import type { PortableCrewOmittedRoleRowV1, PortableCrewV1 } from '@happier-dev/protocol/artifacts/portableCrewV1';
 import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import type { SetupNeedsV1 } from '@happier-dev/protocol/sessions/creation/setupNeedsV1';
 import {
@@ -31,6 +31,7 @@ export type StorePublication = Readonly<{
     /** The private Crew this copy was read from. */
     crewId: string;
     copy: PortableCrewV1;
+    omittedRoleRows?: readonly PortableCrewOmittedRoleRowV1[];
     roles: number;
     presets: number;
     rows: number;

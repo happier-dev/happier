@@ -14,6 +14,8 @@ import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaem
 import { clearDaemonMergedProjectionCacheForTests } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { AppShellPluginUiProjectionValueProvider, type AppShellPluginUiProjectionValue } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
+import { PortableCrewContents } from '@/components/settings/crews/PortableCrewContents';
+import { t } from '@/text';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { renderHook, renderScreen } from '@/dev/testkit';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -90,6 +92,24 @@ async function openNeeds(connectedAccounts: SetupNeedsV1['connectedAccounts'], s
 }
 
 describe('what a published Crew works best with', () => {
+    it('shows the member whose Role is missing in the author preview and omits it from the portable copy', async () => {
+        const { copy, omittedRoleRows } = await projectPortableCrewV1({ name: 'Release crew', members: [
+            { rowId: 'builder', as: 'session', label: 'Builder', job: 'Build' },
+            { rowId: 'inspector', as: 'session', roleId: 'deleted-role', job: 'Inspect' },
+            { rowId: 'reviewer', as: 'session', label: 'Reviewer', job: 'Review' },
+        ] }, { role: async () => null, preset: async () => null, crew: async () => null });
+        const screen = await renderScreen(
+            <ListPresentationProvider value="page">
+                <PortableCrewContents copy={copy} omittedRoleRows={omittedRoleRows} scope={null} hints={false} testID="publish-crew" />
+            </ListPresentationProvider>,
+        );
+        expect(screen.getTextContent()).toContain(t('roles.rail.unavailableRole'));
+        expect(screen.getTextContent()).toContain('Builder');
+        expect(screen.getTextContent()).toContain('Reviewer');
+        expect(copy.crew.members.map(row => row.label)).toEqual(['Builder', 'Reviewer']);
+        await screen.unmount();
+    });
+
     it('offers software and only the public tool name from a preset used by the Crew', async () => {
         const preset = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'release', name: 'Release',
             createdAt: 1, updatedAt: 1, needs: {
