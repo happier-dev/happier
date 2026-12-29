@@ -999,6 +999,32 @@ it.each(['route', 'project file', 'session file'] as const)(
   expect(executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.read)).toHaveLength(1);
 });
 
+it('keeps the repository import form and its draft through a warm resize', async () => {
+  const { root } = await mountStudio({ width: 1440, subPath: REPO_PATH,
+    async workAction(id) {
+      if (id === DESIGN_ACTION_IDS.read) return repoOpen(repoWork('In Git', 58), '1');
+      throw new Error(id);
+    },
+  });
+  const uploads = await openInsertPanel(root, 'uploads');
+  await act(async () => insertChoice(uploads, 'Import assets…').click());
+  const form = () => root.querySelector<HTMLFormElement>('form[aria-label="Import assets"]')!;
+  const original = form();
+  expect(original).not.toBeNull();
+  original.querySelector<HTMLInputElement>('input[name="folder"]')!.value = 'icons/brand';
+  original.querySelector<HTMLSelectElement>('select[name="folder-svg-mode"]')!.value = 'keep-original';
+
+  for (const width of [390, 1440]) {
+    await act(async () => { window.innerWidth = width; window.dispatchEvent(new Event('resize')); });
+    expect(root.querySelector('.dce-touch') !== null).toBe(width === 390);
+    expect(form() === original).toBe(true);
+    expect(new FormData(form()).get('folder')).toBe('icons/brand');
+    expect(new FormData(form()).get('folder-svg-mode')).toBe('keep-original');
+  }
+  await act(async () => button(form(), 'Close').click());
+  expect(form()).toBeNull();
+});
+
 it('saves queued repo edits against the acknowledged predecessor and keeps the draft on a Git conflict', async () => {
   const image = createDesignPackageAssetV1('image/svg+xml', new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>'));
   const initial = repoWork('In Git', 58);

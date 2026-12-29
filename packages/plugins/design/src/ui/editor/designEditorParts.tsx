@@ -356,7 +356,7 @@ export function useDesignSheetOpener(covered: boolean) {
   }, [covered]);
 }
 
-/** The shared phone sheet: medium detent by default, the canvas stays live above it. Escape closes it. */
+/** The shared editor sheet can become a modal while keeping its body mounted. Escape closes it. */
 export function DesignSheet(props: {
   label: string;
   title?: string;
@@ -364,13 +364,14 @@ export function DesignSheet(props: {
   count?: number;
   /** fit: the sheet hugs its content up to the large height (a comment thread); medium and large are fixed. */
   detent: 'fit' | 'medium' | 'large';
+  desktopModal?: boolean;
   children: ReactNode;
   /** Absent for a sheet that is the surface itself (the Fill form): its grabber only marks the edge. */
   onClose?: () => void;
 }) {
   const titleId = useId();
   const sheet = useRef<HTMLDivElement>(null);
-  const { onClose } = props;
+  const { onClose, desktopModal } = props;
   useEffect(() => {
     if (onClose && !sheet.current?.contains(document.activeElement)) sheet.current?.focus({ preventScroll: true });
   }, []); // eslint-disable-line react-hooks/exhaustive-deps -- once, as the sheet opens
@@ -382,12 +383,16 @@ export function DesignSheet(props: {
         event.preventDefault();
         onClose();
       } } : {})}
-      className={`dce-sheet ${props.detent}`}
-      role={props.onClose ? 'dialog' : 'region'}
+      className={desktopModal ? 'dce-libmodal' : `dce-sheet ${props.detent}`}
+      role={onClose ? 'dialog' : 'region'}
+      aria-modal={desktopModal || undefined}
+      onClick={desktopModal && onClose ? event => {
+        if (event.target === event.currentTarget) onClose();
+      } : undefined}
       aria-label={props.label}
       aria-labelledby={props.title ? titleId : undefined}
     >
-      {props.onClose && !props.title ? (
+      {desktopModal ? null : onClose && !props.title ? (
         <button
           type="button"
           className="grab"
@@ -399,7 +404,7 @@ export function DesignSheet(props: {
       ) : (
         <span className="grab" aria-hidden="true"><i /></span>
       )}
-      <div className="sbody">
+      <div className={desktopModal ? 'dce-libsave' : 'sbody'}>
         {props.title ? <div className="dce-sheethead">
           <h2 id={titleId}>{props.title}</h2>
           {props.count ? <em>{props.count}</em> : null}

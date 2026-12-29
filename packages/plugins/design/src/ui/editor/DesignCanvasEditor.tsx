@@ -1871,13 +1871,6 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     event.currentTarget.value = '';
     if (file) props.onImportFigma?.(file);
   }} /> : null;
-  const editorSheet = (label: string, close: () => void, body: ReactNode) => chrome === 'touch'
-    ? <DesignSheet label={label} detent="large" onClose={close}>{body}</DesignSheet>
-    : <div className="dce-libmodal" role="dialog" aria-modal="true" aria-label={label}
-        onKeyDown={event => { if (event.key === 'Escape') close(); }}
-        onClick={event => { if (event.target === event.currentTarget) close(); }}>
-        {body}
-      </div>;
   const librarySave = librarySheet && props.library?.save ? (
     <PluginUiProvider hostApi={props.library.save.presentation.hostApi} context={props.library.save.presentation.surface}>
       <DesignSaveToLibrary key={librarySheet.id} open={librarySheet.open} save={props.library.save} work={work} source={librarySheet.source}
@@ -1895,7 +1888,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     : insertBody;
   const closeAssetImport = () => setImportAssetsOpen(false);
   const assetImport = importAssetsOpen && canvasInsert && (props.importAssets || props.onImportRepoFolder)
-    ? editorSheet(say('plugins.design.ui.importAssets', 'Import assets'), closeAssetImport, <div className="dce-libsave">
+    ? <DesignSheet label={say('plugins.design.ui.importAssets', 'Import assets')} detent="large" desktopModal={chrome !== 'touch'} onClose={closeAssetImport}>
       {props.importAssets ? <div className="dce-libsave-body">
         <DesignAssetImportPicker signal={props.importAssets.signal} defaultMode="keep-original" executeAction={props.importAssets.executeAction} onOpenPack={props.importAssets.onOpenPack} onImport={async ({ items }) => {
           const inserted = await placeMedia(target => props.importAssets!.onImport(items, target), true);
@@ -1905,19 +1898,20 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       </div> : null}
       <DesignAssetImportFolder onImport={props.onImportRepoFolder} chooseImport={props.chooseRepoFolderImport}
         hasCheckout={props.hasRepoFolderCheckout} onClose={closeAssetImport} />
-    </div>) : null;
+    </DesignSheet> : null;
   const libraryBehind = props.library?.behind.length ? props.library.behind : undefined;
 
   const headerEndInset = props.headerEndInsetPx
     ? ({ '--dce-ttop-end': `${props.headerEndInsetPx}px` } as CSSProperties)
     : undefined;
-  // Library Save keeps the same mounted form while the canvas and its controls switch layouts.
+  // These dialogs keep their forms mounted while the canvas and its controls switch layouts.
   const renderEditor = (body: ReactNode) => (
     <div ref={editorScope} className={`dce dce-${chrome}`} data-appearance={props.appearance}
       data-main-page={chrome === 'touch' && mainPageOpen || undefined} data-focus={focus && !mainPageOpen ? 'on' : undefined}
       style={headerEndInset}>
       {body}
       {!mainPageOpen ? librarySave : null}
+      {!mainPageOpen ? assetImport : null}
     </div>
   );
   if (chrome === 'touch' && filling && !mainPageOpen) {
@@ -2114,7 +2108,6 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         {sheet === 'inspector' ? <DesignSheet label={say('plugins.design.ui.inspector', 'Inspector')} detent="large" onClose={() => setSheet(null)}>{inspectorBody}</DesignSheet> : null}
         {improveSheet}
         {insertSurface}
-        {assetImport}
         </> : null}
         {sheet === 'share' && share ? <DesignSheet label={say('plugins.design.ui.share', 'Share')} detent="fit" onClose={() => setSheet(null)}>
           <DesignShareChoices choices={share} onChosen={() => setSheet(null)} />
@@ -2492,7 +2485,6 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       )}
       {detailsFoot}
       {improveSheet}
-      {assetImport}
       </>}
     </>
   );
