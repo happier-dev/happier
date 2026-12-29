@@ -10,6 +10,7 @@ import type { RestartSessionRunnerResultV1 } from '@happier-dev/protocol/session
 
 import { presentApprovalFailure } from '@/components/tools/shell/approvals/useApprovalDecisionHandler';
 import { readOpenSessionStopHoldFailure, tryShowSessionStopDaemonUnavailable, type SessionStopRetryPresentation } from '@/components/sessions/sessionStopArchiveFlow';
+import { getHomeSessionPictureFailureLabelKey } from '@/components/sessions/pending/sessionInputFailureLabel';
 import { presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { readRestartResultBodyKey } from '@/components/sessions/sessionRunner/staleSessionRunnerNoticePresentation';
 import { SESSION_INPUT_PENDING_QUEUE_SUPPORT_UNKNOWN_ERROR_CODE } from '@/sync/domains/session/input/types';
@@ -27,9 +28,13 @@ import { getErrorMessage } from '@/utils/errors/getErrorMessage';
  */
 
 /** A refused Send is no approval: missing access keeps the app's shared sentence, not the one about a decided Ask. */
-function presentComposerFailure(error: unknown, message: string, fallback: string): ReturnType<typeof presentApprovalFailure> {
+function presentComposerFailure(error: unknown, message: string, fallback: string, homePicture = false): ReturnType<typeof presentApprovalFailure> {
     if (typeof error === 'object' && error !== null) {
         const code = 'errorCode' in error ? error.errorCode : 'code' in error ? error.code : null;
+        if (homePicture && typeof code === 'string') {
+            const pictureLabel = getHomeSessionPictureFailureLabelKey(code);
+            if (pictureLabel) return { reason: t(pictureLabel), code };
+        }
         if (code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING) {
             return { reason: presentSessionStartupFailureCause(code) ?? message, code };
         }
@@ -86,7 +91,8 @@ export function isComposerHomeUnreachable(failure: unknown): boolean {
 }
 
 /** A thrown Send or Action failure; the HappyError keeps the Action's `errorCode` and `details`. */
-export function alertComposerError(error: unknown, stopRetry?: SessionStopRetryPresentation, session?: ComposerSessionMachine): void {
+export function alertComposerError(error: unknown, stopRetry?: SessionStopRetryPresentation,
+    session?: ComposerSessionMachine, homePicture = false): void {
     if (stopRetry && error instanceof HappyError && tryShowSessionStopDaemonUnavailable(error, stopRetry)) return;
     const cause = error instanceof HappyError ? error.failureCause : undefined;
     if (error instanceof HappyError && cause?.phase === SESSION_TURN_CANCEL_ACTION_ID_V1
@@ -102,7 +108,7 @@ export function alertComposerError(error: unknown, stopRetry?: SessionStopRetryP
     }
     const fallback = getErrorMessage(error) || t('errors.failedToSendMessage');
     const message = resolveActionExecutionErrorMessage(error, fallback, { closedCodesOnly: true });
-    const { reason, code } = presentComposerFailure(error, message, t('common.requestFailed'));
+    const { reason, code } = presentComposerFailure(error, message, t('common.requestFailed'), homePicture);
     showComposerSendFailure(error instanceof HappyError ? error : {}, reason, code ?? readRpcErrorCode(error) ?? null, session);
 }
 
@@ -114,7 +120,7 @@ function readNamedMachineRefusal(code: string | null, details: unknown): string 
 
 /** A settled Action or Session submit refusal, with the producer's typed cause. */
 export function alertComposerActionResultFailure(result: unknown, session?: ComposerSessionMachine,
-    alert?: Parameters<typeof alertActionFailure>[1]): void {
+    alert?: Parameters<typeof alertActionFailure>[1], homePicture = false): void {
     const record = typeof result === 'object' && result !== null ? result as Readonly<Record<string, unknown>> : {};
     const fallback = t('common.requestFailed');
     if (record.ok === true) {
@@ -152,7 +158,7 @@ export function alertComposerActionResultFailure(result: unknown, session?: Comp
     const message = record.type === 'send_failed' || record.type === 'rejected'
         ? resolveActionExecutionErrorMessage(record, fallback, { closedCodesOnly: true })
         : resolveActionExecutionFailureMessage(result, fallback) ?? fallback;
-    const { reason, code } = presentComposerFailure(record, message, fallback);
+    const { reason, code } = presentComposerFailure(record, message, fallback, homePicture);
     showComposerSendFailure(record, reason, code, session, alert);
 }
 

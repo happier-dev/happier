@@ -6122,6 +6122,9 @@ const enAttachments = {
     noClipboardImageBody: 'Copy an image, then paste it as an attachment.',
     sourceMissingBody: 'The source file is missing. Remove this attachment and re-attach the file.',
     uploadGoneBody: 'The uploaded file is no longer on that computer. Send again to upload it once more.',
+    homePictureInvalid: 'This picture could not be uploaded. Check its file type and size.',
+    homePictureUploadUnavailable: 'Picture upload is unavailable. Try again or send without the picture.',
+    homePictureEncryptionMismatch: 'An end-to-end encrypted Session cannot receive pictures for Cursor on this Home.',
     recoveryFailedBody: 'Draft attachments could not be restored. Your saved data has been kept. Re-open the draft when storage is available.',
   },
   upload: {

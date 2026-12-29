@@ -2,6 +2,7 @@ import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/contr
 import { MODEL_IMAGE_INPUT_UNSUPPORTED_CODE, type SessionInputAdmissionRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { SESSION_MACHINE_NOT_SHARED_ERROR_CODE_V1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { PRIVATE_BINARY_STORAGE_UNAVAILABLE_CODE_V1 } from '@happier-dev/protocol/storage/binaryBlobV1';
 import type { TranslationKeyNoParams } from '@/text';
 
 /** Run-launch failures and unconfirmed submission outcomes surfaced by the draft or Start Action. */
@@ -71,6 +72,25 @@ export function createSessionInputFailureError(code: SessionInputFailureCode): E
 export function getSessionInputFailureLabelKey(error: unknown): TranslationKeyNoParams | null {
     const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
     return isSessionInputFailureCode(code) ? sessionInputFailureLabelKeys[code] : null;
+}
+
+/** Copy for a refused picture submission to a Cursor Session hosted by Home. */
+export function getHomeSessionPictureFailureLabelKey(code: unknown): TranslationKeyNoParams | null {
+    switch (code) {
+        case 'session_encryption_mode_mismatch':
+        case 'storage_policy_requires_plaintext':
+            return 'attachments.alerts.homePictureEncryptionMismatch';
+        case 'session_input_picture_invalid':
+            return 'attachments.alerts.homePictureInvalid';
+        case 'session_input_picture_target_unavailable':
+            return 'attachments.alerts.homePictureUploadUnavailable';
+        case 'storage_policy_requires_e2ee':
+            return 'settingsAccount.encryptionRequiredByHome';
+        case PRIVATE_BINARY_STORAGE_UNAVAILABLE_CODE_V1:
+            return 'artifacts.storageUnavailable';
+        default:
+            return null;
+    }
 }
 
 /** The legacy attachment rejection also covers unreadable files. Only this cause calls for a model change. */

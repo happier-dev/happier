@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { withAuthenticatedTestApp, type createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { auth } from '@/app/auth/auth';
+import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { HOME_PICTURE_UPLOAD_IDS_META_KEY } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
@@ -36,7 +37,7 @@ function postPicture(app: ReturnType<typeof createAuthenticatedTestApp>, token: 
     });
 }
 
-async function createHomeSession(accountId: string): Promise<string> {
+async function createHomeSession(accountId: string, accountEncryptionMode: 'plain' | 'e2ee' = 'plain'): Promise<string> {
     const providerSessionId = 'bc-00000000-0000-0000-0000-000000000075';
     const birth = await createHomeCloudSessionBirth({
         homeId: await getOrCreateServerIdentityId(),
@@ -52,7 +53,7 @@ async function createHomeSession(accountId: string): Promise<string> {
         },
         descriptor: { v: 1, agentId: 'cursor', agent: { source: 'cloud', providerSessionId } },
         providerSessionId,
-        birth: { accountId, tag: randomUUID(), accountEncryptionMode: 'plain', defaultAccountMode: 'plain', storagePolicy: 'optional' },
+        birth: { accountId, tag: randomUUID(), accountEncryptionMode, defaultAccountMode: 'plain', storagePolicy: 'optional' },
     });
     if (birth.kind !== 'created') throw new Error('Expected a retained Home Session');
     return birth.session.id;
@@ -78,11 +79,11 @@ describe('Home Session picture upload admission and custody', () => {
     });
     afterAll(async () => harness?.close());
 
-    it('reads the admitted picture on a blocked Home message through Pending', async () => {
-        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+    it('reads the admitted picture on a blocked plain Home message for an encrypted Account through Pending', async () => {
+        const { accountId } = await createRotatedE2eeAccount();
         const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const sessionId = await createHomeSession(owner.id);
-        const ownerToken = await personToken(owner.id);
+        const sessionId = await createHomeSession(accountId, 'e2ee');
+        const ownerToken = await personToken(accountId);
         const outsiderToken = await personToken(outsider.id);
         const authentication = createPresentUserSessionAccessAuthentication();
         await withApp(async app => {
@@ -95,15 +96,15 @@ describe('Home Session picture upload admission and custody', () => {
             const unrelatedId = await stage();
             const localId = 'blocked-picture';
             expect(await enqueueAdmittedHomeCloudInput({
-                placement: { kind: 'home', accountId: owner.id, homeId: await getOrCreateServerIdentityId(), sessionId },
-                requester: { accountId: owner.id, authentication, requestId: randomUUID() },
+                placement: { kind: 'home', accountId, homeId: await getOrCreateServerIdentityId(), sessionId },
+                requester: { accountId, authentication, requestId: randomUUID() },
                 localId,
                 text: '',
                 pictures: { scope: { kind: 'session', sessionId }, uploadIds: [uploadId], maxFileBytes: png.length },
                 reportPublicationFailure: error => { throw error; },
             })).toMatchObject({ ok: true, didWrite: true });
             expect(await blockPendingDelivery({
-                actorUserId: owner.id, sessionId, authentication, localId, reason: 'session_input_target_unavailable',
+                actorUserId: accountId, sessionId, authentication, localId, reason: 'session_input_target_unavailable',
             })).toMatchObject({ ok: true, didUpdate: true });
             const queue = await app.inject({
                 method: 'GET', url: `/v2/sessions/${sessionId}/pending`,
@@ -126,17 +127,39 @@ describe('Home Session picture upload admission and custody', () => {
         });
     });
 
-    it('refuses an encrypted uploader Account or an encrypted target Session before capturing any bytes', async () => {
-        const plain = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const encrypted = await createRotatedE2eeAccount();
-        const sessionId = await createHomeSession(plain.id);
+    it('refuses an encrypted target Session before capturing any bytes', async () => {
+        const { accountId } = await createRotatedE2eeAccount();
+        const sessionId = await createHomeSession(accountId, 'e2ee');
         await db.session.update({ where: { id: sessionId }, data: { encryptionMode: 'e2ee' } });
         await withApp(async app => {
-            const draft = await postPicture(app, await personToken(encrypted.accountId), { creationKey: randomUUID() });
-            const target = await postPicture(app, await personToken(plain.id), { sessionId });
-            const refusal = { error: 'session_encryption_mode_mismatch' };
-            const uploads = await db.uploadedFile.count({ where: { accountId: { in: [plain.id, encrypted.accountId] } } });
-            expect([draft.json(), target.json(), uploads]).toEqual([refusal, refusal, 0]);
+            const refused = await postPicture(app, await personToken(accountId), { sessionId });
+            expect(refused.statusCode, refused.body).toBe(404);
+            expect(refused.json()).toEqual({ error: 'session_encryption_mode_mismatch' });
+            expect(await db.uploadedFile.count({ where: { accountId } })).toBe(0);
+        });
+    });
+
+    it('erases private draft and Session picture bytes with their encrypted Account', async () => {
+        const { accountId } = await createRotatedE2eeAccount();
+        const sessionId = await createHomeSession(accountId, 'e2ee');
+        const token = await personToken(accountId);
+        await withApp(async app => {
+            const uploads = [];
+            const scopes: Record<string, string>[] = [{ creationKey: randomUUID() }, { sessionId }];
+            for (const scope of scopes) {
+                const uploaded = await postPicture(app, token, scope);
+                expect(uploaded.statusCode, uploaded.body).toBe(200);
+                const { uploadId } = uploaded.json<{ uploadId: string }>();
+                const row = await db.uploadedFile.findUniqueOrThrow({ where: { id: uploadId } });
+                expect(Buffer.from(await readPrivateFile(row.path))).toEqual(png);
+                uploads.push(row);
+            }
+
+            await expect(deleteAccountForErasure({ accountId })).resolves.toMatchObject({ status: 'deleted' });
+            for (const { id, path } of uploads) {
+                await expect(db.uploadedFile.findUnique({ where: { id } })).resolves.toBeNull();
+                await expect(readPrivateFile(path)).rejects.toThrow();
+            }
         });
     });
 

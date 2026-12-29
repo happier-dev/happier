@@ -7,6 +7,7 @@ import { getAttachmentDraftsSnapshotForKey, loadAttachmentDraftsForKey, retainAt
 import { assertAttachmentDraftSourcesAvailable, type AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
 import { resolveSessionAttachmentDraftScope, sessionAttachmentDraftKey } from '@/components/sessions/attachments/sessionAttachmentDraftStore';
 import { settleNewSessionFirstTurnLaunch } from '@/components/sessions/new/navigation/presentCreatedNewSession';
+import { getHomeSessionPictureFailureLabelKey } from '@/components/sessions/pending/sessionInputFailureLabel';
 import { Modal } from '@/modal';
 import type { HomeSessionPictureSubmission } from '@/sync/api/homeSessionInputPictures';
 import { readConflictingSessionMessageArrival } from '@/sync/api/session/sessionMessageInvocationApi';
@@ -146,7 +147,10 @@ async function resend({ sessionId, scope, message, executor, drafts, readRow, on
         // Only a definite refusal of a message that was never in doubt may say it wasn't sent.
         const refused = message.pendingLaunch.state === 'failed' && !conflicts && !isActionOutcomeUnknownErrorCodeV1(failureCode)
             && (admission === null || admission.kind === 'unaccepted' && admission.receipt?.status === 'rejected');
-        const label = refused ? getSessionInputFailureLabelKey({ code: failureCode }) : null;
+        const label = refused
+            ? (pictureSubmission ? getHomeSessionPictureFailureLabelKey(failureCode) : null)
+                ?? getSessionInputFailureLabelKey({ code: failureCode })
+            : null;
         if (!label) settleNewSessionFirstTurnLaunch({ sessionId, localId: message.localId, settlement: { state: 'unresolved' } });
         Modal.alert(t(label ? 'newSession.initialInputRejectedTitle' : 'newSession.initialInputNotConfirmedTitle'),
             t(label ?? 'newSession.initialInputNotConfirmed'));

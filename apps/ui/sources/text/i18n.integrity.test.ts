@@ -115,6 +115,16 @@ describe('i18n integrity', () => {
             }
         }
     });
+    it('localizes each Home picture refusal in every supported locale', () => {
+        for (const [locale, root] of Object.entries({ ca, de, es, fr, it: itLocale, ja, pl, pt, ru, zhHans, zhHant })) {
+            for (const key of ['homePictureInvalid', 'homePictureUploadUnavailable', 'homePictureEncryptionMismatch'] as const) {
+                const message = root.attachments.alerts[key];
+                expect(message, `${locale}: ${key}`).toMatch(/\S/);
+                expect(message, `${locale}: ${key}`).not.toBe(en.attachments.alerts[key]);
+            }
+        }
+        expect(zhHant.attachments.alerts.homePictureEncryptionMismatch).not.toBe(zhHans.attachments.alerts.homePictureEncryptionMismatch);
+    });
     it('resolves every canonical Action family title at each public locale root', () => {
         for (const family of Object.keys(ACTION_ID_FAMILIES_V1) as ActionIdFamilyV1[]) {
             const key = actionIdFamilyTitleKey(family);

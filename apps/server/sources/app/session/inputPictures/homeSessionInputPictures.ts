@@ -26,7 +26,6 @@ import {
     discardAccountPrivateFileCandidate,
     discardAfterRefusal,
     homeSessionInputPictureUploadPrefix,
-    PrivateUploadAccountModeMismatchError,
     isAccountPrivateFileUploadActiveInTx,
     settleAccountPrivateFileUploadInTx,
     writeAccountPrivateFileCandidate,
@@ -144,16 +143,11 @@ export async function stageHomeSessionInputPicture(input: AuthenticatedPictureOw
         path: `home-session-input-pictures/${randomUUID()}-${fingerprint(input.bytes)}`,
         writingReuseKey: writingPrefix + stagedScope,
         rejectedReuseKey: rejectedPrefix + scope,
-        requirePlainAccount: true,
         deleteIfUnrecorded: true,
     } as const;
     const captured = await writeAccountPrivateFileCandidate({
         ...candidate, bytes: input.bytes, storedSizeBytes: BigInt(input.bytes.byteLength),
-    }).catch(error => {
-        if (error instanceof PrivateUploadAccountModeMismatchError) return null;
-        throw error;
     });
-    if (!captured) return encryptedRefusal();
     try {
         const settled = await inTx(async tx => {
             if (sessionId !== null) {

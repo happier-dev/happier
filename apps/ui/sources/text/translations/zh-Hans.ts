@@ -6284,6 +6284,9 @@ export const zhHans: TranslationStructure = {
       noClipboardImageBody: "请先复制图片，然后将其粘贴为附件。",
       sourceMissingBody: "源文件丢失。请移除此附件并重新添加文件。",
       uploadGoneBody: "已上传的文件已不在那台电脑上。重新发送即可再次上传。",
+      homePictureInvalid: "无法上传这张图片。请检查文件类型和大小。",
+      homePictureUploadUnavailable: "图片上传不可用。请重试，或发送不带图片的消息。",
+      homePictureEncryptionMismatch: "在此 Home 上，端到端加密的会话无法接收发给 Cursor 的图片。",
       recoveryFailedBody: "无法恢复草稿附件。已保存的数据已保留。存储可用后，请重新打开草稿。",
     },
     upload: {

@@ -6861,6 +6861,9 @@ localTailscale: {
       noClipboardImageBody: "画像をコピーしてから、添付ファイルとして貼り付けてください。",
       sourceMissingBody: "元のファイルが見つかりません。この添付ファイルを削除して、ファイルを添付し直してください。",
       uploadGoneBody: "アップロードしたファイルは、そのコンピューターにもうありません。もう一度送信すると、再度アップロードされます。",
+      homePictureInvalid: "この画像をアップロードできませんでした。ファイルの種類とサイズを確認してください。",
+      homePictureUploadUnavailable: "画像のアップロードを利用できません。もう一度試すか、画像を添付せずに送信してください。",
+      homePictureEncryptionMismatch: "この Home では、エンドツーエンドで暗号化されたセッションで Cursor に画像を送れません。",
       recoveryFailedBody: "下書きの添付ファイルを復元できませんでした。保存済みデータは保持されています。ストレージが利用可能になったら、下書きを開き直してください。",
     },
     upload: {

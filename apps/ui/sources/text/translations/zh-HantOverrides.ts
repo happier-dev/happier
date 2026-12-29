@@ -1468,7 +1468,14 @@ function plural({ count, singular, plural }: { count: number; singular: string; 
 
 
 const zhHantOverrides: DeepPartial<TranslationStructure> = {
-    attachments: { upload: { waiting: ({ machine }: { machine: string }) => `正在等待 ${machine} 接收檔案`, cancel: "取消上傳" } },
+    attachments: {
+        upload: { waiting: ({ machine }: { machine: string }) => `正在等待 ${machine} 接收檔案`, cancel: "取消上傳" },
+        alerts: {
+            homePictureInvalid: "無法上傳這張圖片。請檢查檔案類型和大小。",
+            homePictureUploadUnavailable: "圖片上傳無法使用。請重試，或傳送不含圖片的訊息。",
+            homePictureEncryptionMismatch: "在此 Home 上，端對端加密的工作階段無法接收傳給 Cursor 的圖片。",
+        },
+    },
     localModels: localModelsTranslations['zh-Hant'],
     sessionRowLayout: {
         title: "自訂列",

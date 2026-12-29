@@ -530,6 +530,51 @@ describe('SessionView attachments gating', () => {
   });
 
   it.each([
+    ['session_encryption_mode_mismatch', true, 'attachments.alerts.homePictureEncryptionMismatch'],
+    ['storage_policy_requires_plaintext', true, 'attachments.alerts.homePictureEncryptionMismatch'],
+    ['session_encryption_mode_mismatch', false, 'common.requestFailed'],
+  ] as const)('reports %s for a Home composer Send with picture=%s', async (code, withPicture, expectedReason) => {
+    featureEnabledState['attachments.uploads'] = true;
+    featureEnabledState['attachments.homeSessionPictures'] = true;
+    attachmentsTransferAvailableState.value = false;
+    sessionState.session = createSessionFixture({ ...sessionState.session, runtimePlacement: { kind: 'home' }, pendingVersion: 0,
+      metadata: { path: '', host: '', flavor: 'cursor',
+        runtimeDescriptorV1: { v: 1, agentId: 'cursor', agent: { source: 'cloud', providerSessionId: 'cursor-session' } },
+      },
+    });
+    applySessionFixture();
+    const screen = await renderScreen(<AppPaneProvider><SessionView id="s1" /></AppPaneProvider>, true);
+    const composer = () => screen.tree.findByType(AgentInput);
+    const previousAnswer = answerHome;
+    const posts: string[] = [];
+    answerHome = async (url, init) => {
+      const { pathname } = new URL(String(url));
+      if (init?.method === 'POST' && pathname === '/v1/session-input-pictures') {
+        posts.push('picture');
+        return Response.json({ error: code }, { status: 404 });
+      }
+      if (init?.method === 'POST' && pathname === `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${SESSION_MESSAGE_SEND_ACTION_ID_V1}`) {
+        posts.push('send');
+        const request = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init.body)));
+        return Response.json({ v: 1, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, requestId: request.requestId,
+          execution: { ok: false, errorCode: code, error: code } });
+      }
+      return previousAnswer(url, init);
+    };
+    await renderer.act(async () => {
+      composer().props.onChangeText('Explain this');
+      if (withPicture) {
+        await composer().props.onAttachmentsAdded([], { sources: [{
+          kind: 'memory', name: 'picture.png', mimeType: 'image/png', bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+        }] });
+      }
+    });
+    await sendComposerAndWaitForTerminal(composer());
+    await waitForHomeGovernance(() => expect(modalAlertSpy.mock.lastCall?.[1]).toBe(expectedReason));
+    expect(posts).toEqual([withPicture ? 'picture' : 'send']);
+  });
+
+  it.each([
     ['rejoins a picture Send after reopening and clears its draft on late Home confirmation', false, false],
     ['settles a picture Send with its original input before sending the edited draft', true, false],
     ['clears a replayed picture Send on a definite outer Action refusal and sends the edited draft', true, true],

@@ -721,14 +721,14 @@ export function useSessionComposerController({
     // Set by the status line's Home fact below.
     const reportHomeUnansweredRef = React.useRef<(unanswered: boolean) => boolean>(() => false);
     const presentSessionActionOutcome = React.useCallback((error: unknown, lifetime: typeof sessionAccountLifetime, stopRetry?: SessionStopRetryPresentation,
-        machine?: ComposerSessionMachine) => {
+        machine?: ComposerSessionMachine, homePicture = false) => {
         if (!lifetime?.isCurrent() || !composerPresentationMountedRef.current) return;
         const pendingApproval = error instanceof HappyError
             && error.code === 'approval_request_created'
             && ActionApprovalRequestCreatedResultSchema.safeParse(error.details).success;
         if (pendingApproval) Modal.alert(t('approvals.title'), getErrorMessage(error) || t('errors.failedToSendMessage'));
         else if (isComposerHomeUnreachable(error) && reportHomeUnansweredRef.current(true)) return;
-        else alertComposerError(error, stopRetry, machine);
+        else alertComposerError(error, stopRetry, machine, homePicture);
     }, []);
     const sessionAccountScopeKey = sessionAccountScope
         ? serverAccountScopeKeySuffix(sessionAccountScope)
@@ -8191,7 +8191,8 @@ export function useSessionComposerController({
                         ...(sessionMachineRecord && !isEmbedWindowContext() ? { openMachine: () => router.push(admitInternalRouteHref(
                             machineCollectionHref({ serverId: outboundAccountLifetime.scope.serverId, machineId: sessionMachineRecord.id }))) } : {}),
                     });
-                    const presentDeliveryRefusal = (result: SubmitSessionUserMessageResult, message: SentMessageAddress, submittedDraftText: string) => {
+                    const presentDeliveryRefusal = (result: SubmitSessionUserMessageResult, message: SentMessageAddress,
+                        submittedDraftText: string, homePicture = false) => {
                         if (!redirectTargets) {
                             if (!isEmbedWindowContext() && !isReadOnly) {
                                 const presentation = resolveResumeFailurePresentation(result, t('session.resumeFailed'));
@@ -8212,7 +8213,7 @@ export function useSessionComposerController({
                                         && activeComposerRefRef.current.kind === 'session') handleAgentInputSend(sendOptions);
                                 } } : {}),
                             }, isActionOutcomeUnknownErrorCodeV1(result.errorCode)
-                                ? (...alert) => alertUntilSentMessageAtHome(message, ...alert) : undefined);
+                                ? (...alert) => alertUntilSentMessageAtHome(message, ...alert) : undefined, homePicture);
                             return;
                         }
                         const errorCode = result.errorCode ?? result.type;
@@ -8504,7 +8505,7 @@ export function useSessionComposerController({
                                     presentDeliveryRefusal({ type: 'send_failed', persistence: 'none', errorCode, errorMessage,
                                         ...(!result.ok ? { failureCause: result.failureCause, details: result.details, requestId: result.requestId }
                                             : { details: admission?.receipt }),
-                                        wake: { attempted: false, state: 'not_needed' } }, message, composerMessage);
+                                        wake: { attempted: false, state: 'not_needed' } }, message, composerMessage, true);
                                     return;
                                 }
                             }
@@ -9848,7 +9849,9 @@ export function useSessionComposerController({
                                         // published by canonical Pending or the transcript.
                                         if (didObserveHomeHandoff
                                             || acceptCanonicalOutboundHandoff(submittedLocalId, clearAttachmentsAfterProjectionHandoff)) {
-                                            if (!isActionOutcomeUnknownErrorCodeV1(result.errorCode) && !isEmbedWindowContext()) alertComposerActionResultFailure(result);
+                                            if (!isActionOutcomeUnknownErrorCodeV1(result.errorCode) && !isEmbedWindowContext()) {
+                                                alertComposerActionResultFailure(result, undefined, undefined, homePictureSubmission !== undefined);
+                                            }
                                             return { status: 'accepted' };
                                         }
                                         if (result.persistence === 'none') {
@@ -9858,7 +9861,8 @@ export function useSessionComposerController({
                                                 restoreAfterFailedOutboundHandoff(attachmentDraftsForRestore);
                                             }
                                         }
-                                        presentDeliveryRefusal(result, { ...sentMessage, localId: submittedLocalId }, submittedComposerText);
+                                        presentDeliveryRefusal(result, { ...sentMessage, localId: submittedLocalId }, submittedComposerText,
+                                            homePictureSubmission !== undefined);
                                         return {
                                             status: 'rejected',
                                             reason: {
@@ -9876,7 +9880,8 @@ export function useSessionComposerController({
                                 } catch (e) {
                                     if (didObserveHomeHandoff) {
                                         if (!(e instanceof AttachmentUploadCancelled)) {
-                                            presentSessionActionOutcome(e, outboundAccountLifetime, undefined, readRefusedSessionMachine());
+                                            presentSessionActionOutcome(e, outboundAccountLifetime, undefined, readRefusedSessionMachine(),
+                                                homePictureSubmission !== undefined);
                                         }
                                         return { status: 'accepted' };
                                     }
@@ -9890,7 +9895,8 @@ export function useSessionComposerController({
                                         restoreAfterFailedOutboundHandoff(attachmentDraftsForRestore);
                                     }
                                     if (redirectTargets) throw e;
-                                    presentSessionActionOutcome(e, outboundAccountLifetime, undefined, readRefusedSessionMachine());
+                                    presentSessionActionOutcome(e, outboundAccountLifetime, undefined, readRefusedSessionMachine(),
+                                        homePictureSubmission !== undefined);
                                     const code = readRpcErrorCode(e);
                                     if (code) submissionResult = { ok: false, errorCode: code, error: code };
                                     return { status: 'rejected' };

@@ -2337,7 +2337,10 @@ describe('External Home-domain reads on an encrypted Account', () => {
     it('sends an uncertain Home picture input as new through the Pending recovery route', () =>
         exerciseCursorRuntime({ branch: 'pictures_send_as_new' }), 300_000);
 
-    async function exerciseCursorRuntime({ branch }: (typeof cursorRuntimeCases | typeof cursorPublicationFailureCases)[number] | { branch: 'key_removed' | 'cancel_silent' | 'read_refused' | 'encrypted_rotation' | 'pictures' | 'pictures_limit' | 'pictures_send_as_new' | 'pictures_captionless' }) {
+    it('sends Start and later pictures to Cursor in a plain Session on an encrypted Account', () =>
+        exerciseCursorRuntime({ branch: 'encrypted_pictures' }), 300_000);
+
+    async function exerciseCursorRuntime({ branch }: (typeof cursorRuntimeCases | typeof cursorPublicationFailureCases)[number] | { branch: 'key_removed' | 'cancel_silent' | 'read_refused' | 'encrypted_rotation' | 'pictures' | 'pictures_limit' | 'pictures_send_as_new' | 'pictures_captionless' | 'encrypted_pictures' }) {
         const losesFirst = branch === 'pictures_send_as_new' || branch === 'lost_first' || branch === 'lost_first_encrypted' || branch === 'interrupted_first';
         const answersQueued = branch === 'answer_queue';
         const reopenLostAnswer = branch === 'answer_reopen' || branch === 'answer_reopen_restart';
@@ -2356,6 +2359,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
             sessionId: 'NEW."id"',
         } : null;
         const pictures = branch === 'pictures';
+        const encryptedPictures = branch === 'encrypted_pictures';
         const takeUpFails = branch === 'take_up_failed';
         const checksModels = branch === 'model_start' || branch === 'model_send';
         const selectedModelId = 'composer-2';
@@ -2368,7 +2372,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const pullRequestUrl = 'https://example.test/repo/pull/42';
         const turnsEncryptionOn = branch === 'encryption_turned_on' ? await createSavedSecretWriteRecipient(57) : null;
         const rotated = turnsEncryptionOn?.rotated
-            ?? (rotatesDuringStream || branch === 'encrypted' || branch === 'renewed' || branch === 'lost_first_encrypted' || branch === 'answer_write_encrypted' ? await createRotatedE2eeAccount() : null);
+            ?? (rotatesDuringStream || encryptedPictures || branch === 'encrypted' || branch === 'renewed' || branch === 'lost_first_encrypted' || branch === 'answer_write_encrypted' ? await createRotatedE2eeAccount() : null);
         const owner = rotated ? { id: rotated.accountId } : await db.account.create({ data: { encryptionMode: 'plain' } });
         const stamp = new Date();
         if (rotated) await db.account.update({ where: { id: owner.id }, data: {
@@ -2584,7 +2588,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 registerSavedSecretResourceRoutes(targetApp);
                 if (branch === 'refusal' || branch === 'unknown' || branch === 'renewed' || branch === 'embed' || turnsEncryptionOn
                     || losesFirst || branch === 'conversation_lost') sessionPendingRoutes(targetApp);
-                if (branch === 'pictures_send_as_new') registerHomeSessionInputPictureRoutes(targetApp);
+                if (encryptedPictures || branch === 'pictures_send_as_new') registerHomeSessionInputPictureRoutes(targetApp);
                 if (branch === 'embed') {
                     registerAccountApiTokenManagementRoutes(targetApp);
                     registerSessionListingRoutes(targetApp);
@@ -2733,6 +2737,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 expect(denied.json()).toMatchObject({ execution: { ok: false, errorCode: 'cloud_credential_missing' } });
                 expect(vendorRequests).toEqual([]);
                 expect(await db.session.count({ where: { accountId: owner.id } })).toBe(0);
+                if (encryptedPictures) expect(await db.uploadedFile.count({ where: { accountId: owner.id } })).toBe(0);
                 const saved = await save({ t: 'plain', v: { ...storedContent.v, cloudSessionCredential: {
                     credentialRevision: encrypted.credentialRevision, values: { apiKey: syntheticVendorCanary },
                 } } });
@@ -2932,8 +2937,10 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     BEGIN SELECT RAISE(ABORT, 'fixture cloud publication write failed'); END`);
                 onTestFinished(async () => { await db.$executeRawUnsafe('DROP TRIGGER IF EXISTS reject_cloud_publication'); });
             }
+            const consentedDraft = encryptedPictures ? await upload(draftTarget, startHeaders) : null;
             const started = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1,
-                branch === 'saved_default' || branch === 'saved_yolo' || branch === 'empty_default' ? unnamedInput : startInput,
+                consentedDraft ? { ...startInput, creationKey, homePictureUploadIds: [consentedDraft] }
+                    : branch === 'saved_default' || branch === 'saved_yolo' || branch === 'empty_default' ? unnamedInput : startInput,
                 branch === 'default' || branch === 'empty_default' ? await program(['default'])
                     : branch === 'model_start' ? await modelToken(selectedModelId) : startHeaders, targetApp);
             expect(started.statusCode, started.body).toBe(200);
@@ -3697,8 +3704,14 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 await endRuntime();
                 return;
             }
-            if (branch === 'pictures_captionless') {
+            if (encryptedPictures || branch === 'pictures_captionless') {
                 await waitForReply('reply from run-1');
+                if (encryptedPictures) {
+                    await expect(db.account.findUnique({ where: { id: owner.id } })).resolves.toMatchObject({ encryptionMode: 'e2ee' });
+                    await expect(db.session.findUnique({ where: { id: sessionId } })).resolves.toMatchObject({ encryptionMode: 'plain' });
+                    expect(start.initialInput?.status).toBe('accepted');
+                    expect(vendorSubmissions.at(0)?.input).toMatchObject({ prompt: { text: 'first prompt', images: [image] } });
+                }
                 const uploadId = await upload(new URLSearchParams({ sessionId }), startHeaders);
                 const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, {
                     sessionId, message: '', homePictureUploadIds: [uploadId],

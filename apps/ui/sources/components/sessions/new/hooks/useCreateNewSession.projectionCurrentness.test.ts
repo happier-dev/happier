@@ -631,7 +631,11 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         { mode: 'Retry when the same ID contains the staged picture', prompt: 'Describe the picture', retry: true, conflict: 'same-picture' },
         { mode: 'Retry with saved upload IDs and no local original', prompt: '', retry: true, missingOriginal: true },
         { mode: 'uncertain Start when the same ID contains text only', prompt: 'Describe the picture', retry: true, initialConflict: true },
-    ])('starts Cursor on Home with a picked picture and $mode', async ({ prompt, retry, conflict, missingOriginal, initialConflict }) => {
+        { mode: 'invalid picture on Start', prompt: '', retry: false, startRefusal: 'session_input_picture_invalid' },
+        { mode: 'unavailable upload on Retry', prompt: '', retry: true, retryUploadRefused: true },
+        { mode: 'unavailable upload on Retry after an unconfirmed Start', prompt: '', retry: true, retryUploadRefused: true, unresolvedStart: true },
+    ])('starts Cursor on Home with a picked picture and $mode', async ({ prompt, retry, conflict, missingOriginal, initialConflict,
+        startRefusal, retryUploadRefused, unresolvedStart }) => {
         const { useNewSessionAttachmentsController } = await import('../attachments/useNewSessionAttachmentsController');
         const { useNewSessionComposerDocument } = await import('./screenModel/useNewSessionComposerDocument');
         const { writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
@@ -676,7 +680,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 })).session;
                 return Response.json({ session: { ...session, runtimePlacement: { kind: 'home' } } });
             }
-            if (initialConflict && url.pathname === `/v2/sessions/${sessionId}/pending`) {
+            if ((initialConflict || unresolvedStart) && url.pathname === `/v2/sessions/${sessionId}/pending`) {
                 return Response.json({ pending: [], discarded: [], pendingVersion: 0 });
             }
             const sent = retries[0];
@@ -701,9 +705,11 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 const targetSession = url.searchParams.get('sessionId');
                 if (targetSession !== null) {
                     retryUploads.push({ sessionId: targetSession, ...upload });
+                    if (retryUploadRefused) return Response.json({ error: 'session_input_picture_target_unavailable' }, { status: 404 });
                     return Response.json({ uploadId: `staged-retry-picture-${retryUploads.length}` });
                 }
                 received.push({ creationKey: url.searchParams.get('creationKey'), ...upload });
+                if (startRefusal) return Response.json({ error: startRefusal }, { status: 400 });
                 return Response.json({ uploadId: 'staged-start-picture' });
             }
             if (url.pathname.startsWith('/v1/session-input-pictures/') && init?.method === 'DELETE') {
@@ -728,7 +734,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 const start = SessionSpawnNewHomeActionInputV2Schema.parse(request.input);
                 received.push(start);
                 created = true;
-                if (initialConflict && start.creationKey) initialLocalId = buildSessionSpawnInitialInputLocalIdV1({
+                if ((initialConflict || unresolvedStart) && start.creationKey) initialLocalId = buildSessionSpawnInitialInputLocalIdV1({
                     sessionCreationTag: deriveSessionCreationTagV1({
                         callerCreationNamespace: PRESENT_USER_SESSION_CREATION_NAMESPACE, creationKey: start.creationKey,
                     }),
@@ -737,7 +743,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                     execution: { ok: true, result: { type: 'success', disposition: 'created',
                         sessionId, executionTarget: { kind: 'home', homeId: runtime.serverIdentityId },
                         organizationPlacement: { sectionId: null, tagIds: [] },
-                        initialInput: initialConflict ? { status: 'outcomeUnknown', localId: initialLocalId, code: 'outcome_unknown' }
+                        initialInput: initialConflict || unresolvedStart ? { status: 'outcomeUnknown', localId: initialLocalId, code: 'outcome_unknown' }
                             : retry ? { status: 'rejected', code: 'session_input_storage_unavailable' }
                             : { status: 'accepted', localId: 'first-home-picture' } } } });
             }
@@ -752,7 +758,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 pendingMessages: messages, discardedMessages: discarded });
         }
         const promptStore = createNewSessionPromptStore(prompt);
-        const draftId = '578ed375-3972-45d3-83ae-fdc1948cde6e';
+        const draftId = globalThis.crypto.randomUUID();
         writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'seeded', draft: {
             input: prompt, selectedMachineId: null, selectedPath: '', agentType: 'cursor', agentTarget: target,
             selectedProfileId: null, selectedSecretId: null, permissionMode: 'default', acpSessionModeId: null, updatedAt: 1,
@@ -790,6 +796,13 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             expect(composer.getCurrent().document.readCurrentDocumentSnapshot()?.references).toHaveLength(1);
             expect(received).toEqual([]);
             await act(async () => { composer.getCurrent().controller.handleSend(); });
+            if (startRefusal) {
+                const { Modal } = await import('@/modal');
+                await vi.waitFor(() => expect(Modal.alert).toHaveBeenLastCalledWith('common.error', 'attachments.alerts.homePictureInvalid', undefined));
+                expect(received).toEqual([{ creationKey: expect.any(String), bytes: [...bytes] }]);
+                expect(composer.getCurrent().controller.agentInputAttachments).toEqual([expect.objectContaining({ label: 'first.png' })]);
+                return;
+            }
             await vi.waitFor(() => expect(received).toHaveLength(2));
             expect(received).toEqual([
                 { creationKey: expect.any(String), bytes: [...bytes] },
@@ -833,8 +846,23 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                         expect(notice.findByTestId(`pendingMessages.retrySend:${localId}`)).toBeTruthy();
                         return;
                     }
+                    const { Modal } = await import('@/modal');
+                    const previousAlertCount = vi.mocked(Modal.alert).mock.calls.length;
                     await notice.pressByTestIdAsync(`pendingMessages.retrySend:${localId}`);
                     const readFirstTurn = () => storage.getState().sessionPending[sessionId]?.messages.find(row => row.localId === localId);
+                    if (retryUploadRefused) {
+                        await vi.waitFor(() => {
+                            expect(Modal.alert).toHaveBeenCalledTimes(previousAlertCount + 1);
+                            expect(Modal.alert).toHaveBeenLastCalledWith(...(unresolvedStart
+                                ? ['newSession.initialInputNotConfirmedTitle', 'newSession.initialInputNotConfirmed']
+                                : ['newSession.initialInputRejectedTitle', 'attachments.alerts.homePictureUploadUnavailable']));
+                        });
+                        expect(readFirstTurn()?.pendingLaunch?.state).toBe(unresolvedStart ? 'unresolved' : 'failed');
+                        expect(retryUploads).toEqual([{ sessionId, bytes: [...bytes] }]);
+                        expect(retries).toEqual([]);
+                        expect(readPictureNames()).toEqual(['first.png']);
+                        return;
+                    }
                     if (conflict === 'text-only' || conflict === 'different-picture') {
                         await vi.waitFor(() => expect(readFirstTurn()?.pendingLaunch?.state).toBe('unresolved'));
                         expect(readPictureNames()).toEqual(['first.png']);

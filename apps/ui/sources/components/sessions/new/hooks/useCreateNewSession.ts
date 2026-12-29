@@ -137,6 +137,7 @@ import {
     projectSettledNewSessionFirstTurn,
     settleNewSessionFirstTurnLaunch,
 } from '@/components/sessions/new/navigation/presentCreatedNewSession';
+import { getHomeSessionPictureFailureLabelKey } from '@/components/sessions/pending/sessionInputFailureLabel';
 import {
     CreatedNewSessionCompletionError,
     createCreatedNewSessionCompletion,
@@ -2115,7 +2116,8 @@ export function useCreateNewSession(params: Readonly<{
                             });
                             submittedLaunch.attemptId(null);
                         }
-                        const reason = resolveSessionSpawnNewActionFailureMessage(result);
+                        const pictureLabel = homeStartPictureSubmission ? getHomeSessionPictureFailureLabelKey(result.errorCode) : null;
+                        const reason = pictureLabel ? t(pictureLabel) : resolveSessionSpawnNewActionFailureMessage(result);
                         const isHeldDraft = () => submittedLaunch.isSubmittedDraftShown()
                             && readLaunchIntent(latestParamsRef.current) === submittedIntent.signature;
                         if (result.errorCode === 'cloud_credential_missing' && isHeldDraft()
@@ -2151,7 +2153,9 @@ export function useCreateNewSession(params: Readonly<{
                                 launchDialogs.alert(t('common.error'), t('attachments.alerts.recoveryFailedBody'));
                             }
                         }
-                        const rejectionLabel = getFirstTurnRefusalLabelKey(initialInput);
+                        const pictureLabel = homeStartPictureSubmission && initialInput.status === 'rejected'
+                            ? getHomeSessionPictureFailureLabelKey(initialInput.code) : null;
+                        const rejectionLabel = pictureLabel ?? getFirstTurnRefusalLabelKey(initialInput);
                         const message = t(rejectionLabel ?? 'newSession.initialInputNotConfirmed');
                         launchDialogs.alert(t(rejectionLabel
                             ? 'newSession.initialInputRejectedTitle' : 'newSession.initialInputNotConfirmedTitle'),

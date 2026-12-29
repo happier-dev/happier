@@ -216,6 +216,60 @@ beforeEach(async () => {
 });
 afterEach(async () => { account?.dispose(); account = null; vi.useRealTimers(); await homes.reset(); });
 
+it('uploads a draft picture only after the encrypted Account has allowed a plain Home Start', async () => {
+    const { SESSION_SPAWN_NEW_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+    const { SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1 } = await import('@happier-dev/protocol/account/settings/savedSecretResourceActionIdsV1');
+    const { SHARED_SAVED_SECRET_ACTION_PATHS_V1 } = await import('@happier-dev/protocol/account/settings/savedSecretResourceActionsV1');
+    const { executeAccountHomeCloudAction } = await import('./externalActionAccountTransport');
+    const captured = await captureEncryptedActionHome(new Uint8Array(32).fill(41));
+    const ref = { service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' }, accountId: 'cursor-profile' };
+    const creationKey = 'picture-start';
+    const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1]);
+    const uploadId = 'staged-picture';
+    const picturePath = '/v1/session-input-pictures';
+    const consentPath = SHARED_SAVED_SECRET_ACTION_PATHS_V1[SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1];
+    const startPath = '/v1/actions/' + SESSION_SPAWN_NEW_ACTION_ID_V1;
+    let allowed = false;
+    homes.answer(serverId, consentPath, { select: input => {
+        expect(input).toMatchObject({ purpose: 'cloud_session', ref });
+        return { body: { resources: [], ...(allowed ? { cloudSelection: 'ready' } : {}) } };
+    } });
+    homes.answer(serverId, `POST ${picturePath}`, { select: (_input, request) => {
+        expect(new URL(request.url).searchParams.get('creationKey')).toBe(creationKey);
+        expect(request.init?.body).toEqual(bytes.buffer);
+        return { body: { uploadId } };
+    } });
+    homes.answer(serverId, startPath, { select: body => {
+        const { requestId, input } = ExternalActionRequestEnvelopeV1Schema.parse(body);
+        expect(input).toMatchObject({ creationKey, homePictureUploadIds: [uploadId] });
+        return { body: { v: 1, actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, requestId, execution: { ok: true, result: {
+            type: 'success', disposition: 'created', sessionId: 'new-cursor-session',
+            executionTarget: { kind: 'home', homeId: binding.serverIdentityId }, organizationPlacement: { sectionId: null, tagIds: [] },
+            initialInput: { status: 'accepted', localId: 'first-input' },
+        } } } };
+    } });
+    const start = () => executeAccountHomeCloudAction({
+        account: captured, requestId: 'cursor-start-picture', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1,
+        input: {
+            agentTarget: { kind: 'agent', identity: { pluginId: ref.service.pluginId, localId: 'cursor' } },
+            directory: { kind: 'managed' }, sessionPlacement: { kind: 'home' }, creationKey,
+            connectedServices: { v: 2, bindingsByServiceId: {
+                'happier.agent.cursor/cursor-account': { source: 'connected', selection: 'profile', profileId: ref.accountId },
+            } },
+            initialInput: { text: 'Start with this picture' },
+        },
+        pictureSubmission: { drafts: [{ id: 'picked-picture', status: 'pending',
+            source: { kind: 'memory', name: 'photo.png', mimeType: 'image/png', bytes } }] },
+    });
+    const startRequests = () => homes.requests.filter(({ path }) =>
+        path === consentPath || path === startPath || path.startsWith(picturePath + '?')).map(({ path }) => path.split('?')[0]);
+    await expect(start()).resolves.toMatchObject({ ok: false, errorCode: 'cloud_credential_missing', effectAttempted: false });
+    expect(startRequests()).toEqual([consentPath]);
+    allowed = true;
+    await expect(start()).resolves.toMatchObject({ ok: true, result: { initialInput: { status: 'accepted' } } });
+    expect(startRequests()).toEqual([consentPath, consentPath, picturePath, startPath]);
+});
+
 const encryptedHomeUrl = 'https://encrypted-action.test';
 async function captureEncryptedActionHome(secret: Uint8Array, accountScopedWriteV2At: number | null = null,
     rotated?: Readonly<{
