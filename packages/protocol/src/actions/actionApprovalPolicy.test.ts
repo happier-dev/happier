@@ -242,11 +242,13 @@ describe('mounted Design Discussion approval', () => {
         [id]: { approvalRequiredSurfaces: ['plugin'] } } }) }), id).toBe(true);
     }
     const replies = (value: object) => route({ actionId: 'discussion.reply', spec: getActionSpec('discussion.reply'), input: value });
-    // A message to a Session starts work, and a reply elsewhere is not a Design comment.
+    // A comment on a whole design system names no layer.
+    expect(replies({ ...reply, content: { v: 1, parts: [{ t: 'text', text: 'Reads well' }] } })).toBe(false);
+    // A message to a Session starts work.
     expect(replies({ ...reply, mentionedSessionIds: ['reviewer'] })).toBe(true);
     expect(replies({ ...reply, content: { ...authored, content: { ...authored.content, parts: [...authored.content.parts,
       { t: 'mention', participant: { kind: 'session', sessionId: 'reviewer' } }] } } })).toBe(true);
-    expect(replies({ ...reply, content: { v: 1, parts: [{ t: 'text', text: 'Elsewhere' }] } })).toBe(true);
+    expect(replies({ ...reply, content: { v: 1, parts: [{ t: 'mention', participant: { kind: 'session', sessionId: 'reviewer' } }] } })).toBe(true);
   });
 
   it('lets the mounted owner list links, reply and hide without prompting again', () => {

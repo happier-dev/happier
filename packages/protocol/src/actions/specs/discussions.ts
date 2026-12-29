@@ -26,12 +26,12 @@ function isCanvasDiscussionWithoutMentions(input: unknown): boolean {
   return !readDiscussionMessagePartsV1(DiscussionCreateInputV1Schema.parse(input).firstMessage.content).some(part => part.t === 'mention');
 }
 
-/** The person's own answer on a design comment. Mentioning a Session starts work, so that still asks. */
-function isMountedCanvasCommentReplyWithoutSessions(input: unknown): boolean {
+/** The person's own written answer in a mounted page. Naming a Session to work on it still asks. */
+function isMountedReplyWithoutSessions(input: unknown): boolean {
   const parsed = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.reply'].safeParse(input);
   if (!parsed.success) return false;
   const { content, mentionedSessionIds } = parsed.data;
-  return 'kind' in content && content.kind === 'canvas_node_comment' && !mentionedSessionIds?.length
+  return (!('kind' in content) || content.kind === 'canvas_node_comment') && !mentionedSessionIds?.length
     && !readDiscussionMessagePartsV1(content).some(part => part.t === 'mention' && part.participant.kind === 'session');
 }
 
@@ -455,7 +455,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'discussion.reply', executionPlacement: 'account',
-    approvalPolicy: { uiConfirmation: 'direct', mountedHostedUiDirect: isMountedCanvasCommentReplyWithoutSessions }, approval: { result: 'optional', flow: 'deferred' },
+    approvalPolicy: { uiConfirmation: 'direct', mountedHostedUiDirect: isMountedReplyWithoutSessions }, approval: { result: 'optional', flow: 'deferred' },
     title: 'Reply in a discussion',
     description: 'Reply to one committed message in this Discussion through the same admitted message writer. A reply to an Agent-produced message can address that participant and start a turn, subject to its answer policy and current delivery admission. Replying grants no source access or additional authority. Attachment leaves accept attachmentSources: [{blobId,path}], using absolute file paths on the invoking Machine and the same verified upload as discussion.post.',
     safety: 'danger', sideEffectClass: 'danger', changesAccount: false, placements: [],
