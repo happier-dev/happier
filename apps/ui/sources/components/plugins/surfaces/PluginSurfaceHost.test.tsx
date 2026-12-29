@@ -4658,10 +4658,10 @@ describe('PluginSurfacePlacementHost', () => {
         } finally { await screen.unmount(); }
     });
 
-    it.each([['appPage', 'none'], ['appPage', 'beingMade'], ['appPage', 'off'], ['appPage', 'withoutPlugin'],
-        ['settingsPage', 'none'], ['settingsPage', 'beingMade'], ['settingsPage', 'off'], ['settingsPage', 'withoutPlugin'],
+    it.each([['appPage', 'none', false], ['appPage', 'beingMade', false], ['appPage', 'off', false], ['appPage', 'withoutPlugin', false],
+        ['settingsPage', 'none', false], ['settingsPage', 'beingMade', false], ['settingsPage', 'off', false], ['settingsPage', 'withoutPlugin', false],
         ['appPage', 'none', true], ['appPage', 'off', true], ['settingsPage', 'none', true], ['settingsPage', 'off', true]] as const)(
-        'gives the Channels %s its cause and one way on while no computer can answer (%s, Home refusal %s)', async (container, computers, refused: boolean = false) => {
+        'gives the Channels %s its cause and one way on while no computer can answer (%s, Home refusal %s)', async (container, computers, refused) => {
         const { renderSurface } = await import('../../../../../../packages/plugins/channels/src/ui/renderSurface');
         const { PluginSettingsPageHost, PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
         const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/channels/src/manifest');
