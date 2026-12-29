@@ -2605,7 +2605,7 @@ describe('VoiceAgentManager', () => {
     const createBackend: BackendFactory = ({ modelId, functionTools }) => {
       if (modelId === 'commit-model') return commitBackend;
       return createPromptCaptureBackend([{ responseText: 'Ok, sending that now.',
-        functionCalls: [{ t: 'sendSessionMessage', args: { message: 'Please do X.' } }],
+        functionCalls: [{ t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Please do X.' } }],
       }], { functionTools });
     };
 
@@ -2806,7 +2806,7 @@ describe('VoiceAgentManager', () => {
       async onSend(request, publish) {
         // The replacement is active: an idle-only rejection would not prove
         // that the retained callback cannot queue into a later generation.
-        await expect(chatBackend.callLateAction({ t: 'sendSessionMessage', args: { message: 'must not run' } }))
+        await expect(chatBackend.callLateAction({ t: 'sendSessionMessage', args: { sessionTitle: null, message: 'must not run' } }))
           .rejects.toThrow('no longer accepting Actions');
         publish({ kind: 'message-delta', turnId: request.delivery.turnId, channel: 'assistant', text: 'clean' });
         publish({ kind: 'turn-complete', turnId: request.delivery.turnId });
@@ -3754,7 +3754,7 @@ describe('VoiceAgentManager', () => {
   it('withholds pre-call native Action narration from semantic speech and the final Voice reply', async () => {
     const manager = new VoiceAgentManager({ createBackend: ({ functionTools }) => createPromptCaptureBackend([{
       responseText: 'I will send that to the session now.',
-      functionCalls: [{ t: 'sendSessionMessage', args: { message: 'Please investigate.' } }],
+      functionCalls: [{ t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Please investigate.' } }],
     }], { functionTools }) });
     const started = await manager.start({
       backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
@@ -3893,7 +3893,7 @@ describe('VoiceAgentManager', () => {
       if (modelId === 'commit-model') return commitBackend;
       expect(functionTools, 'one native Voice discovery envelope at the Agent boundary').toHaveLength(1);
       return createPromptCaptureBackend([{ responseText: 'Hello.',
-        functionCalls: [{ t: 'sendSessionMessage', args: { message: 'Do X.' } }],
+        functionCalls: [{ t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Do X.' } }],
       }], { functionTools });
     };
 
@@ -4225,12 +4225,12 @@ describe('VoiceAgentManager', () => {
           publish({ kind: 'turn-complete', turnId: request.delivery.turnId });
           return;
         }
-        const invalid = await tools[0].call({ t: 'sendSessionMessage', args: { sessionId: null, message: 'private content' } });
+        const invalid = await tools[0].call({ t: 'sendSessionMessage', args: { message: 'private content' } });
         expect(invalid).toMatchObject({ ok: false, errorCode: 'invalid_parameters', details: {
-          issues: expect.arrayContaining([expect.objectContaining({ path: ['sessionId'], expected: 'string' })]),
+          issues: expect.arrayContaining([expect.objectContaining({ path: ['sessionTitle'] })]),
         } });
         expect(JSON.stringify(invalid)).not.toContain('private content');
-        await expect(tools[0].call({ t: 'sendSessionMessage', args: { message: 'Repaired request' } }, { callId: 'repaired-request' }))
+        await expect(tools[0].call({ t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Repaired request' } }, { callId: 'repaired-request' }))
           .resolves.toMatchObject({ ok: false, errorCode: 'action_transport_unavailable' });
         publish({ kind: 'turn-complete', turnId: request.delivery.turnId });
       },
@@ -4255,7 +4255,7 @@ describe('VoiceAgentManager', () => {
   it('reports invalid structured welcome Action fields without exposing queued narration', async () => {
     const manager = new VoiceAgentManager({ createBackend: ({ functionTools }) => createPromptCaptureBackend([{
       responseText: 'Hello! I will send that now.',
-      functionCalls: [{ t: 'sendSessionMessage', args: { message: 123 } }],
+      functionCalls: [{ t: 'sendSessionMessage', args: { sessionTitle: null, message: 123 } }],
     }], { functionTools }) });
     const started = await manager.start({
       backendTarget: { kind: 'builtInAgent', agentId: 'claude' },

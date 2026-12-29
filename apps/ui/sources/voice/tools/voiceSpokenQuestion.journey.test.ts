@@ -145,7 +145,9 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
                 const asks = actionId !== 'action.spec.get';
                 const answered = await daemon.execute(actionId, input, { serverId, serverIdentityId: 'srv_voice_asks', runtimeAccountId: accountId,
                     actionCaller: { kind: 'host' }, surface: asks ? 'voice' : invocation?.surface ?? 'ui', authority: asks ? 'present_user' : 'account_automation',
-                    ...(asks ? { actionRequestId: requestId, voiceActionTransport: 'mounted_client', externalActionTarget: { kind: 'machine', machineId: MACHINE } } as const : {}),
+                    ...(asks ? { actionRequestId: requestId, externalActionTarget: { kind: 'machine', machineId: MACHINE } } as const : {}),
+                    // Send reaches this daemon with its native input after the App binds the Voice recipient.
+                    ...(asks && actionId !== 'session.message.send' ? { voiceActionTransport: 'mounted_client' as const } : {}),
                     actionsSettings: normalizeActionsSettingsV1({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['voice'] } } }) });
                 return answered.ok ? answered.result : answered;
             } });
@@ -697,7 +699,7 @@ describe('What Voice asks aloud before it does something', () => {
 
     it('keeps names and paths it may not share out of the question and says that they are on the screen', async () => {
         await begin({ shareSessionSummary: false, shareFilePaths: false, shareDeviceInventory: false }, SESSION);
-        const asked = await call.calls('sendSessionMessage', { message: 'Look at /work/blue/notes.md', reply: 'none' });
+        const asked = await call.calls('sendSessionMessage', { sessionTitle: null, message: 'Look at /work/blue/notes.md', reply: 'none' });
         expect(asked, JSON.stringify(asked)).toMatchObject({ status: 'success', output: { kind: 'approval_request_created' } });
         const heard = JSON.stringify(asked);
         for (const hidden of ['Blue notes', 'notes.md', 'Desk']) expect(heard).not.toContain(hidden);
@@ -706,7 +708,7 @@ describe('What Voice asks aloud before it does something', () => {
 
     it('names the Session a message goes to when it may', async () => {
         await begin({ shareSessionSummary: true }, SESSION);
-        const asked = await call.calls('sendSessionMessage', { message: 'Ship it', reply: 'none' });
+        const asked = await call.calls('sendSessionMessage', { sessionTitle: null, message: 'Ship it', reply: 'none' });
         for (const fact of ['Blue notes', 'Ship it']) expect(asked.summary).toContain(fact);
         expect(asked.summary).not.toContain(t('voiceSurface.approvalDetailsOnScreen'));
     });

@@ -102,7 +102,7 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
     const metadataFor = (id: string) => ({ path: '/work', host: 'target', machineId: TARGET_MACHINE,
         summary: { text: id === TARGET ? TARGET_TITLE : id === OPEN ? 'Open notes' : 'Drafted notes', updatedAt: 1 } });
     const targetId = unnamed ? TARGET : OPEN;
-    const recipient = unnamed ? {} : { sessionTitle: TARGET_TITLE };
+    const recipient = { sessionTitle: unnamed ? null : TARGET_TITLE };
     const ids = [OPEN, DRAFTED, TARGET];
     const sessions = Object.fromEntries(ids.map(id => [id, createSessionFixture({ id, serverId, active: true,
         encryptionMode: 'plain', metadata: metadataFor(id) })]));
@@ -691,7 +691,7 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
 
     it('takes the card back on Stop, so a later tap sends nothing', async () => {
         const recordingId = await held.record();
-        const reply = await held.inReply('sendSessionMessage', { message: 'What is this?', reply: 'wait',
+        const reply = await held.inReply('sendSessionMessage', { sessionTitle: null, message: 'What is this?', reply: 'wait',
             heldItem: { kind: 'recording', recordingId } });
         const card = await held.card();
         // Answered with the words that say nothing was sent yet, while the card waits.
@@ -714,7 +714,7 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         const uploading = new Promise<void>(resolve => { uploadDone = resolve; });
         const finish = upload.getMockImplementation()!;
         upload.mockImplementation(async request => { await uploading; return finish(request); });
-        const reply = await held.inReply('sendSessionMessage', { message: 'What is this?', reply: 'wait',
+        const reply = await held.inReply('sendSessionMessage', { sessionTitle: null, message: 'What is this?', reply: 'wait',
             heldItem: { kind: 'recording', recordingId } });
         const approving = (await held.card()).approve();
         await vi.waitFor(() => expect(upload).toHaveBeenCalled());
@@ -847,7 +847,7 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         try {
             await vi.waitFor(() => expect(bar.getTextContent()).toContain(t('voicePresence.captions.muted')));
             const heldItem = { kind: 'recording', recordingId: await held.record() };
-            await act(async () => { await held.call('sendSessionMessage', { message: 'What is this?', reply: 'none', heldItem }); });
+            await act(async () => { await held.call('sendSessionMessage', { sessionTitle: null, message: 'What is this?', reply: 'none', heldItem }); });
             const card = await held.card();
             await vi.waitFor(() => expect(bar.getTextContent()).toContain(t('voicePresence.captions.needsYou')));
             expect(bar.getTextContent()).not.toContain(t('voicePresence.captions.muted'));

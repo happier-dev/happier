@@ -20,7 +20,7 @@ export const DEFAULT_VOICE_ASSISTANT_NAME = 'Happier Voice';
 
 export const GLOBAL_VOICE_AGENT_STARTUP_INSTRUCTIONS_ID =
   'happier.global_voice_agent';
-export const GLOBAL_VOICE_AGENT_STARTUP_INSTRUCTIONS_REVISION = 26;
+export const GLOBAL_VOICE_AGENT_STARTUP_INSTRUCTIONS_REVISION = 27;
 
 const VOICE_AGENT_DIRECT_IDENTITY_RULE =
   'Speak as the coding assistant directly, not as a coordinator or wrapper.';
@@ -414,7 +414,7 @@ export function buildLocalVoiceAgentSystemPrompt(params?: Readonly<{
             '- Report the settled result in this turn after the function returns. approval_request_created is pending approval, not execution or success. Follow its voiceApprovalGuidance before inviting a decision. Do not wait for a separate Voice tool-results message or repeat a successful Action to obtain its result.',
             ...(actionSpecs.some(spec => spec.bindings?.voiceClientToolName === 'sendSessionMessage'
               && !params?.disabledActionIds?.includes(spec.id)) ? [
-              '- For sendSessionMessage, put the words to deliver in the string field message. For example, “Ask Monday checklist which tests failed” uses {"sessionTitle":"Monday checklist","message":"Which tests failed?","reply":"wait"} as its arguments. The App resolves sessionTitle. Omit it for an unnamed send to the bound Session.',
+              '- For sendSessionMessage, put the words to deliver in the string field message. For example, “Ask Monday checklist which tests failed” uses {"sessionTitle":"Monday checklist","message":"Which tests failed?","reply":"wait"} as its arguments. The App resolves sessionTitle. For “Tell it to run the tests”, use {"sessionTitle":null,"message":"Run the tests."}.',
             ] : []),
             ...(directActionToolNames.length ? [
               '- These Actions run through the Happier Voice host. Use the Voice tools for Session creation, Session messages, app settings, and request discovery or decisions; native coding tools retain their own authority and do not gain Voice delegation.',

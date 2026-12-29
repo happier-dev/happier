@@ -886,7 +886,7 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
     const { sendVoiceTextTurn } = await loadSendVoiceTextTurnWithProductionBinding();
 
     turnReplies = index => index === 0
-      ? { assistantText: 'I will send that now.', actions: [{ t: 'sendSessionMessage', args: { message: 'hello' } }] }
+      ? { assistantText: 'I will send that now.', actions: [{ t: 'sendSessionMessage', args: { sessionTitle: null, message: 'hello' } }] }
       : { assistantText: 'Done.', actions: [] };
 
     await sendVoiceTextTurn({
@@ -930,7 +930,7 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
       });
       const result = await handlers.action_execute!({
         actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
-        input: { message: 'hello' },
+        input: { sessionTitle: null, message: 'hello' },
       }, { serverId, effectId: 'voice-send', ...(turnOrigin ? { turnOrigin } : {}),
         // The App sends by itself only while it goes on with what the person asked.
         ...(turnOrigin === 'synthetic' ? { personTurnSeq: 1 } : {}) });
@@ -950,7 +950,7 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
     const { voiceTextTurnPendingPort } = await import('@/voice/binding/sendVoiceSessionComposerText');
     turnReplies = index => index === 9
       ? { assistantText: 'The requested messages were sent.', actions: [] }
-      : { assistantText: 'Round ' + (index + 1), actions: [{ t: 'sendSessionMessage', args: { message: 'hello-' + (index + 1) } }] };
+      : { assistantText: 'Round ' + (index + 1), actions: [{ t: 'sendSessionMessage', args: { sessionTitle: null, message: 'hello-' + (index + 1) } }] };
 
     const admitted = await voiceTextTurnPendingPort.enqueuePendingMessage({
       conversationSessionId: 'carrier-s1', text: 'keep sending', localId: 'bounded-tool-input',
@@ -990,7 +990,7 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
     });
 
     turnReplies = index => index === 0
-      ? { assistantText: 'I will send that now.', actions: [{ t: 'sendSessionMessage', args: { message: 'hello on Home B' } }] }
+      ? { assistantText: 'I will send that now.', actions: [{ t: 'sendSessionMessage', args: { sessionTitle: null, message: 'hello on Home B' } }] }
       : { assistantText: 'Done.', actions: [] };
 
     await sendVoiceTextTurn({

@@ -53,7 +53,7 @@ function queueAction(effectId: string, action: VoiceAssistantAction, replayCount
   ]);
 }
 function queueSend(effectId: string, message: string, args: Record<string, unknown> = {}, replayCount = 1) {
-  queueAction(effectId, { t: 'sendSessionMessage', args: { ...args, message } }, replayCount);
+  queueAction(effectId, { t: 'sendSessionMessage', args: { sessionTitle: null, ...args, message } }, replayCount);
 }
 function targetPendingRequests(sessionId = 's1') {
   return localVoicePendingEnqueue.mock.calls.map(([request]) => request).filter(request => request.sessionId === sessionId);
@@ -82,7 +82,7 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
           // reader, rather than this fixture, must refuse an absent effect id.
           return { streamId: input.streamId, events: [{ t: 'voice_output', output: {
             v: 1, kind: 'side_effect', turnId: input.streamId, seq: 0,
-            action: { t: 'sendSessionMessage', args: { message: 'Must not send' } },
+            action: { t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Must not send' } },
           } }], nextCursor: 1, done: true };
         }
         const events = outputs.get(input.streamId);
@@ -348,7 +348,7 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
             payload: { reviewedClick: { locator: 'submit', field: { locator: 'field', value: 'ready' } } }, timeoutMs: 1000,
           } } } } },
       { t: 'voice_output', output: { v: 1, kind: 'side_effect', turnId: streamId, seq: 1,
-        effectId: 'following-send', action: { t: 'sendSessionMessage', args: { message: 'Must not send' } } } },
+        effectId: 'following-send', action: { t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Must not send' } } } },
       finalEvent(streamId, 2),
     ]);
     queueFinal();
@@ -522,7 +522,7 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
       voiceSessionBinding: binding, currentSessionAddress: binding.conversationSessionAddress,
       resolveSessionId: () => binding.conversationSessionId,
     });
-    const direct = JSON.parse(await tools.sendSessionMessage({ message: 'Create another file' }, {
+    const direct = JSON.parse(await tools.sendSessionMessage({ sessionTitle: null, message: 'Create another file' }, {
       serverId: localVoiceHomeId, callId: 'direct-carrier-send',
     }));
     expect(direct).toMatchObject({ ok: false, errorCode: 'voice_conversation_target_forbidden' });
@@ -573,7 +573,7 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
       currentSessionAddress: carrier ? binding.conversationSessionAddress : { serverId: localVoiceHomeId, sessionId: 's1' },
       resolveSessionId: () => 's1',
     });
-    const result = JSON.parse(await tools.sendSessionMessage!({ message: 'Create another file' }, {
+    const result = JSON.parse(await tools.sendSessionMessage!({ sessionTitle: null, message: 'Create another file' }, {
       serverId: localVoiceHomeId, callId: 'direct-session-send',
     }));
     expect(result).toMatchObject(carrier
@@ -620,8 +620,8 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
     turns.push(streamId => [
       ...['First message', 'Second message'].map((message, seq): ExecutionRunTurnStreamEvent => ({
         t: 'voice_output', output: { v: 1, kind: 'side_effect', turnId: streamId, seq, effectId: 'send-' + seq,
-          action: route === 'named' ? { t: 'sendSessionMessage', args: { message } }
-            : { t: 'action_execute', args: { actionId: 'session.message.send', input: { message } } } },
+          action: route === 'named' ? { t: 'sendSessionMessage', args: { sessionTitle: null, message } }
+            : { t: 'action_execute', args: { actionId: 'session.message.send', input: { sessionTitle: null, message } } } },
       })),
       finalEvent(streamId, 2),
     ]);
@@ -649,7 +649,7 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
     turns.push(streamId => [
       ...['Review the build', 'Check the logs'].map((message, seq): ExecutionRunTurnStreamEvent => ({
         t: 'voice_output', output: { v: 1, kind: 'side_effect', turnId: streamId, seq, effectId: 'wait-send-' + seq,
-          action: { t: 'sendSessionMessage', args: { message, reply: 'wait' } } },
+          action: { t: 'sendSessionMessage', args: { sessionTitle: null, message, reply: 'wait' } } },
       })),
       finalEvent(streamId, 2),
     ]);
@@ -701,7 +701,7 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
         action: { t: 'action_execute', args: { actionId: 'session.user_action.answer',
           input: { sessionId: 's1', requestId: 'req_plan', decision: 'approve' } } } } },
       { t: 'voice_output', output: { v: 1, kind: 'side_effect', turnId: streamId, seq: 1, effectId: 'dependent-send',
-        action: { t: 'sendSessionMessage', args: { message: 'Continue after approval' } } } },
+        action: { t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Continue after approval' } } } },
       finalEvent(streamId, 2),
     ]);
     queueFinal();

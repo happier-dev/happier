@@ -286,7 +286,7 @@ describe('streamVoiceAgentTurn', () => {
                     streamId: 'stream-1',
                     events: [
                         { t: 'delta' as const, textDelta: 'Hello ' },
-                        { t: 'done' as const, assistantText: 'Hello world', actions: [{ t: 'sendSessionMessage', args: { message: 'Do it' } }] },
+                        { t: 'done' as const, assistantText: 'Hello world', actions: [{ t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Do it' } }] },
                     ],
                     nextCursor: 2,
                     done: true,
@@ -304,13 +304,13 @@ describe('streamVoiceAgentTurn', () => {
             'speech_segment', 'side_effect', 'turn_final',
         ]);
         expect(onOutputEvent.mock.calls.map(([output]) => output.event.seq)).toEqual([0, 1, 2]);
-        expect(result.actions).toEqual([{ t: 'sendSessionMessage', args: { message: 'Do it' } }]);
+        expect(result.actions).toEqual([{ t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Do it' } }]);
         expect(readVoiceAgentActionEffectId(result.actions[0])).toBe('stream-1:legacy:1:0');
     });
 
     it('returns and publishes a replayed stable side effect only once', async () => {
         const onOutputEvent = vi.fn(async (_output: VoiceAgentAcceptedOutputV1) => {});
-        const action = { t: 'sendSessionMessage' as const, args: { message: 'Do it once' } };
+        const action = { t: 'sendSessionMessage' as const, args: { sessionTitle: null, message: 'Do it once' } };
         const handle = {
             transcriptEpoch: 0,
             backend: 'daemon',
@@ -362,7 +362,7 @@ describe('streamVoiceAgentTurn', () => {
                                 turnId: 'stream-replay',
                                 seq: 2,
                                 effectId: 'effect-late',
-                                action: { t: 'sendSessionMessage', args: { message: 'Too late' } },
+                                action: { t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Too late' } },
                             },
                         },
                     ],

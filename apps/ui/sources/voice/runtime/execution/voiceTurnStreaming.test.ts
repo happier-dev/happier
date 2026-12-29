@@ -1317,20 +1317,20 @@ describe('Voice streaming through retained initialization, execution transport a
         const f = await createStreamingFixture();
         f.setEvents([
             { t: 'voice_output', output: { v: 1, kind: 'side_effect', turnId: 'streaming-turn', seq: 0,
-                effectId: 'effect-normalized', action: { t: 'sendSessionMessage', args: { message: 'Do it' } } } },
+                effectId: 'effect-normalized', action: { t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Do it' } } } },
             { t: 'voice_output', output: { v: 1, kind: 'turn_final', turnId: 'streaming-turn', seq: 1, text: 'Working on it.' } },
         ]);
         const result = await f.transport.sendTurn(f.controlSessionId, 'hello');
-        expect(result).toEqual({ assistantText: 'Working on it.', actions: [{ t: 'sendSessionMessage', args: { message: 'Do it' } }] });
+        expect(result).toEqual({ assistantText: 'Working on it.', actions: [{ t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Do it' } }] });
         expect(readVoiceAgentActionEffectId(result.actions[0])).toBe('effect-normalized');
     });
 
     it('uses the canonical client read-loop and distinct client-turn effect identity when eager speech is disabled', async () => {
         const f = await createStreamingFixture({ streaming: false });
-        f.setEvents([{ t: 'done', assistantText: 'legacy reply', actions: [{ t: 'sendSessionMessage', args: { message: 'Legacy action' } }] }]);
+        f.setEvents([{ t: 'done', assistantText: 'legacy reply', actions: [{ t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Legacy action' } }] }]);
         const first = await f.transport.sendTurn(f.controlSessionId, 'hello');
         const second = await f.transport.sendTurn(f.controlSessionId, 'again');
-        expect(first).toEqual({ assistantText: 'legacy reply', actions: [{ t: 'sendSessionMessage', args: { message: 'Legacy action' } }] });
+        expect(first).toEqual({ assistantText: 'legacy reply', actions: [{ t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Legacy action' } }] });
         expect(readVoiceAgentActionEffectId(first.actions[0])).toBe(`${f.fixture.sessionId}:client:1:0`);
         expect(readVoiceAgentActionEffectId(second.actions[0])).toBe(`${f.fixture.sessionId}:client:2:0`);
         expect(f.reads.map(read => read.cursor)).toEqual([0, 0]);

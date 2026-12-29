@@ -370,8 +370,8 @@ describe('local conversation voice adapter', () => {
         ? Promise.resolve(Response.json({ pending: {} })) : enqueue(request));
     }
     const tools = {
-      send: { t: 'sendSessionMessage', args: { message: 'Please run the checks.' } },
-      blockedSend: { t: 'sendSessionMessage', args: { message: 'This must not go out.' } },
+      send: { t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Please run the checks.' } },
+      blockedSend: { t: 'sendSessionMessage', args: { sessionTitle: null, message: 'This must not go out.' } },
       lookup: { t: 'listMachines', args: {} },
       brief: { t: 'requestVoiceBrief', args: {} },
     };
@@ -461,7 +461,7 @@ describe('local conversation voice adapter', () => {
     }
   });
 
-  it.each(['before', 'after', 'next round', 'no lookup', 'failed beside', 'failed next', 'titles off',
+  it.each(['before', 'after', 'next round', 'no lookup', 'correct missing recipient', 'failed beside', 'failed next', 'titles off',
     'typed automatic', 'speech off', 'unheard approval'] as const)(
     'reports the accepted send and any remaining work (%s)', async lookupOrder => {
     const storage = await getStorage();
@@ -481,7 +481,7 @@ describe('local conversation voice adapter', () => {
           config: { ...config, tts: { ...config.tts, provider: 'device', autoSpeakReplies: true } } } } } } });
     const checkMessage = 'Please run the checks.';
     const sent = titlesAllowed ? `${t('session.askRecord.sentTo')} Marigold` : t('session.askRecord.sent');
-    const sendAction = { t: 'sendSessionMessage', args: { message: checkMessage } };
+    const sendAction = { t: 'sendSessionMessage', args: { sessionTitle: null, message: checkMessage } };
     const lookupAction = { t: 'listMachines', args: {} };
     const approvalId = '8743107f-75d2-47a3-847c-39959b805e29';
     const approval = lookupOrder === 'unheard approval' ? ApprovalRequestSchema.parse({
@@ -499,19 +499,35 @@ describe('local conversation voice adapter', () => {
     const actionsByRound = lookupOrder === 'next round' || lookupOrder === 'failed next' ? [firstActions, [lookupAction]] : [firstActions];
     const providerReply = !canSpeak ? 'I sent the message to Marigold.' : failed ? 'I could not list the machines.'
       : 'The test machine is available.';
-    const noLookup = lookupOrder === 'no lookup' || !canSpeak;
-    const direct = lookupOrder === 'no lookup' ? await (async () => {
+    const correctMissingRecipient = lookupOrder === 'correct missing recipient';
+    const noLookup = lookupOrder === 'no lookup' || correctMissingRecipient || !canSpeak;
+    const direct = canSpeak && noLookup ? await (async () => {
       const { bindDirectVoiceTurn } = await import('../../../../../cli/src/agent/voice/agent/directVoiceTurn');
       const { createBackgroundTaskStreaming } = await import('../../../../../cli/src/providers/broker/backgroundTaskStreaming');
       let requests = 0;
       return bindDirectVoiceTurn(tools => createBackgroundTaskStreaming({
         tools, protocol: 'openai_chat_completions',
-        async post() {
+        async post(body) {
           requests += 1;
-          const delta = requests === 1 ? { content: 'The checks already passed.', tool_calls: [{ index: 0, id: 'send', type: 'function',
-            function: { name: VOICE_ACTION_FUNCTION_NAME, arguments: JSON.stringify(sendAction) } }] }
-            : requests === 2 ? {} : { content: 'The call is still open.' };
-          return new Response(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: requests === 1 ? 'tool_calls' : 'stop' }] })}\n\ndata: [DONE]\n\n`,
+          if (correctMissingRecipient && requests === 2) {
+            expect(localVoiceSessionSend).not.toHaveBeenCalled();
+            const toolResult = Array.isArray(body.messages) ? body.messages.find(message =>
+              message && typeof message === 'object' && !Array.isArray(message) && message.role === 'tool') : undefined;
+            expect(toolResult).toMatchObject({ tool_call_id: 'send', content: expect.any(String) });
+            const { content } = toolResult as { content: string };
+            expect(JSON.parse(content)).toMatchObject({
+              ok: false, errorCode: 'invalid_parameters',
+              details: { issues: [expect.objectContaining({ path: ['sessionTitle'] })] },
+            });
+          }
+          const call = requests === 1 || (correctMissingRecipient && requests === 2);
+          const action = correctMissingRecipient && requests === 1
+            ? { t: 'sendSessionMessage', args: { message: checkMessage } }
+            : correctMissingRecipient ? { ...sendAction, args: { ...sendAction.args, sessionTitle: 'Marigold' } } : sendAction;
+          const delta = call ? { content: 'The checks already passed.', tool_calls: [{ index: 0, id: requests === 1 ? 'send' : 'corrected', type: 'function',
+            function: { name: VOICE_ACTION_FUNCTION_NAME, arguments: JSON.stringify(action) } }] }
+            : requests === (correctMissingRecipient ? 3 : 2) ? {} : { content: 'The call is still open.' };
+          return new Response(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: call ? 'tool_calls' : 'stop' }] })}\n\ndata: [DONE]\n\n`,
             { headers: { 'content-type': 'text/event-stream' } });
         },
       }));
@@ -549,7 +565,7 @@ describe('local conversation voice adapter', () => {
       return responder(request);
     });
     try {
-      await send(noLookup ? 'Tell it to run the checks.' : approval
+      await send(correctMissingRecipient ? 'Tell Marigold to run the checks.' : noLookup ? 'Tell it to run the checks.' : approval
         ? 'Tell it to run the checks and check my open approvals.'
         : 'Tell it to run the checks, and which machines are available?', 'send-and-lookup');
       const followUps = providerInputs.map(parseVoiceToolResultsFollowUp).filter(result => result !== null);

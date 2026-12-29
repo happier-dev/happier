@@ -184,7 +184,7 @@ describe('VoiceAgentOutputEventV1', () => {
         ? { v: 1, kind: 'display_status', turnId: 'turn-1', seq: state.nextSeq, statusId: `status-${index}`, text }
         : { v: 1, kind: 'speech_segment', turnId: 'turn-1', seq: state.nextSeq, segmentId: `segment-${index}`, text }).state;
     }
-    const action = { t: 'sendSessionMessage', args: { message: 'Do it' } } as const;
+    const action = { t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Do it' } } as const;
     const event = { v: 1, kind: 'side_effect', turnId: 'turn-1', seq: state.nextSeq,
       effectId: 'late-effect', action } as const;
     const result = ingestVoiceAgentOutputEventV1(state, event);
@@ -285,7 +285,7 @@ describe('VoiceAgentOutputEventV1', () => {
     const events = [
       { v: 1, kind: 'speech_segment', turnId: 'turn-1', seq: 0, segmentId: 'seg-1', text: 'Hello' },
       { v: 1, kind: 'display_status', turnId: 'turn-1', seq: 1, statusId: 'status-1', text: 'Checking…' },
-      { v: 1, kind: 'side_effect', turnId: 'turn-1', seq: 2, effectId: 'effect-1', action: { t: 'sendSessionMessage', args: { message: 'Do it' } } },
+      { v: 1, kind: 'side_effect', turnId: 'turn-1', seq: 2, effectId: 'effect-1', action: { t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Do it' } } },
       { v: 1, kind: 'turn_final', turnId: 'turn-1', seq: 3, text: 'Hello' },
     ];
 
@@ -346,7 +346,7 @@ describe('VoiceAgentOutputEventV1', () => {
   it('makes finalization terminal so replayed finals and late side effects cannot double-persist or execute', () => {
     let result = ingestVoiceAgentOutputEventV1(createVoiceAgentOutputTurnV1('turn-1'), {
       v: 1, kind: 'side_effect', turnId: 'turn-1', seq: 0, effectId: 'effect-1',
-      action: { t: 'sendSessionMessage', args: { message: 'Do it' } },
+      action: { t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Do it' } },
     });
     expect(result.effects).toHaveLength(1);
     result = ingestVoiceAgentOutputEventV1(result.state, {
@@ -362,7 +362,7 @@ describe('VoiceAgentOutputEventV1', () => {
     }).effects).toEqual([]);
     expect(ingestVoiceAgentOutputEventV1(finalized, {
       v: 1, kind: 'side_effect', turnId: 'turn-1', seq: 2, effectId: 'effect-late',
-      action: { t: 'sendSessionMessage', args: { message: 'Run twice' } },
+      action: { t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Run twice' } },
     }).effects).toEqual([]);
   });
 

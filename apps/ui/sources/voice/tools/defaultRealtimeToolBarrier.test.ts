@@ -135,7 +135,7 @@ describe('default realtime tool barrier integration', () => {
         readouts.push({ hostText, continueAfterReadout });
       },
     });
-    const input = actionId === 'session.message.send' ? { sessionId: 'session-1', message: 'Check the van' } : { artifactId: 'request-1', decision: 'approve' };
+    const input = actionId === 'session.message.send' ? { sessionTitle: 'Check the van', message: 'Check the van' } : { artifactId: 'request-1', decision: 'approve' };
     try {
       await barrier.run({ responseId: 'response-1', calls: [call({ toolName, arguments: toolName === 'action_execute' ? { actionId, input } : input })] });
       expect(readouts).toEqual([{ hostText: says, continueAfterReadout: continuesAfterReadout }]);
@@ -149,18 +149,18 @@ describe('default realtime tool barrier integration', () => {
     const continueResponse = vi.fn(async () => {});
     const barrier = createRealtimeToolBarrierForVoiceHandlers({
       handlers: { sendSessionMessage: async input => {
-        const { sessionId } = input as { sessionId: string };
-        return JSON.stringify(sessionId === 'Canal' && status === 'rejected'
+        const { sessionTitle } = input as { sessionTitle: string };
+        return JSON.stringify(sessionTitle === 'Canal' && status === 'rejected'
           ? { ok: true, status, code: 'session_input_target_unavailable' }
-          : { ok: true, status: 'accepted', localId: sessionId, title: sessionId });
+          : { ok: true, status: 'accepted', localId: sessionTitle, title: sessionTitle });
       } },
       readRedactionPrefs: () => ({ shareFilePaths: false, shareSessionSummary: true, sharePermissionRequests: false }),
       submitResults: async () => {}, continueResponse,
     });
     try {
       await barrier.run({ responseId: 'response-1', calls: [
-        call({ callId: 'second', order: 1, toolName: 'sendSessionMessage', arguments: { sessionId: 'Canal', message: 'Test' } }),
-        call({ callId: 'first', toolName: 'sendSessionMessage', arguments: { sessionId: 'Ridge', message: 'Test' } }),
+        call({ callId: 'second', order: 1, toolName: 'sendSessionMessage', arguments: { sessionTitle: 'Canal', message: 'Test' } }),
+        call({ callId: 'first', toolName: 'sendSessionMessage', arguments: { sessionTitle: 'Ridge', message: 'Test' } }),
       ] });
       expect(continueResponse.mock.calls).toEqual([[
         'response-1', expect.any(AbortSignal), expect.anything(), undefined, `Sent to Ridge\n${finalText}`,

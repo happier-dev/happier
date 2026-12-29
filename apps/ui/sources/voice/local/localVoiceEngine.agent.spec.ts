@@ -2646,7 +2646,7 @@ describe('local voice engine agent behavior', () => {
         const message = 'Run the checks.';
         const send = (streamId: string, sessionTitle?: string) => createTurnReadReply({ streamId, assistantText: '',
             actions: [attachVoiceAgentActionEffectId({ t: 'sendSessionMessage',
-                args: { ...(sessionTitle === undefined ? {} : { sessionTitle }), message, reply: 'none' } }, streamId)],
+                args: { sessionTitle: sessionTitle ?? null, message, reply: 'none' } }, streamId)],
         });
         const results: Array<ReturnType<typeof parseVoiceToolResultsFollowUp> | string> = [];
         const followUp = (streamId: string, response: ReturnType<typeof createTurnReadReply>) => {

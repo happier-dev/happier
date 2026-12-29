@@ -554,7 +554,7 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
         return JSON.parse(answer());
       };
       const { address } = call;
-      const { localId: _first, ...sent } = await useTool('sendSessionMessage', { message: 'Add a test' });
+      const { localId: _first, ...sent } = await useTool('sendSessionMessage', { sessionTitle: null, message: 'Add a test' });
       expect(storage.getState().sessionPending[address.sessionId]?.messages).toEqual([expect.objectContaining({ text: 'Add a test' })]);
       // The person cuts off the App's sentence, then asks for another send.
       await waitForTestEvent(FakeWebSocket.subscribe, () => expect(socket.sent.map(value => JSON.parse(value)))
@@ -564,7 +564,7 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
       }
       await say('next-item', 'Tell it to check the van too');
       // Asking for the answer too sends the same way.
-      expect(await useTool('sendSessionMessage', { message: 'Check the van', reply: 'wait' }, 'send-and-wait'))
+      expect(await useTool('sendSessionMessage', { sessionTitle: null, message: 'Check the van', reply: 'wait' }, 'send-and-wait'))
         .toEqual({ ...sent, ok: true, localId: expect.any(String) });
       expect(storage.getState().sessionPending[address.sessionId]?.messages.map(({ text }) => text)).toEqual(['Add a test', 'Check the van']);
       expect(await useTool('getSessionActivity', { sessionId: address.sessionId })).toMatchObject({ ok: true, active: true });
@@ -590,7 +590,7 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
         await waitForTestEvent(environment.subscribeNetwork, () => expect(call.messages.length).toBeGreaterThan(heard));
       };
       const send = async (id: string, recipient: Record<string, unknown> = {}, canonical = false) => {
-        const input = { ...recipient, message: 'Add a note' };
+        const input = { sessionTitle: null, ...recipient, message: 'Add a note' };
         emit({ type: 'response.created', event_id: `${id}-created`, response: { id, status: 'in_progress' } });
         emit({ type: 'response.function_call_arguments.done', event_id: `${id}-arguments`, response_id: id,
           call_id: id, name: canonical ? 'action_execute' : 'sendSessionMessage',
@@ -655,7 +655,7 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
       const useSend = (id: string, message: string, sessionTitle?: string) => {
         emit({ type: 'response.created', event_id: `${id}-created`, response: { id, status: 'in_progress' } });
         emit({ type: 'response.function_call_arguments.done', event_id: `${id}-arguments`, response_id: id,
-          call_id: id, name: 'sendSessionMessage', arguments: JSON.stringify({ sessionTitle, message }) });
+          call_id: id, name: 'sendSessionMessage', arguments: JSON.stringify({ sessionTitle: sessionTitle ?? null, message }) });
         emit({ type: 'response.done', event_id: `${id}-done`, response: { id, status: 'completed' } });
       };
       emit({ type: 'input_audio_buffer.committed', event_id: 'committed', item_id: 'person' });
@@ -778,7 +778,7 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
       emit('spoken', { type: 'input_audio_buffer.committed', item_id: 'person' });
       emit('heard', { type: 'conversation.item.input_audio_transcription.completed', item_id: 'person',
         transcript: 'Tell it to run the tests, then tell it to update the changelog' });
-      callTool('first', { message: 'Run the tests', reply: 'wait' });
+      callTool('first', { sessionTitle: null, message: 'Run the tests', reply: 'wait' });
       if (ends === 'never sent') {
         await waitForTestEvent(FakeWebSocket.subscribe, () => expect(requests()).toBe(1));
         expect(JSON.parse(output('first'))).toMatchObject({ status: 'rejected', code: 'session_input_target_update_required' });
@@ -805,7 +805,7 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
       await waitForTestEvent(FakeWebSocket.subscribe, () => expect(requests()).toBe(asked + 1));
       expect(sentences()).toHaveLength(1);
       // Telling the outcome is still the person's turn, so the second thing they asked for goes out in it.
-      callTool('second', { message: 'Update the changelog' });
+      callTool('second', { sessionTitle: null, message: 'Update the changelog' });
       await waitForTestEvent(FakeWebSocket.subscribe, () => expect(output('second')).toBeDefined());
       expect(output('second')).not.toContain('voice_tool_requires_user_input');
       expect(received).toHaveLength(2);

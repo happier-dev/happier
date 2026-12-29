@@ -219,8 +219,8 @@ const sessionSendMessageVoiceInputFieldsSchema = lazyZodSchema(() => z.extend(z.
     'Use return to send the answer back later to the Session the person is in. This single call asks and sets up the return for approval. Use wait to report the answer in this Voice conversation. Use none to send without an answer. From Home, offer wait.',
   )),
   heldItem: z.optional(VoiceHeldItemV1Schema).check(z.describe(VOICE_HELD_ITEM_DESCRIPTION)),
-  sessionTitle: z.optional(z.string().check(z.trim(), z.minLength(1))).check(z.describe(
-    'The name exactly as the person said it, even if it is not in the list. Omit only if the person used no name and means the open Session.',
+  sessionTitle: z.nullable(z.string().check(z.trim(), z.minLength(1))).check(z.describe(
+    'The Session name exactly as spoken. Use null only when no name was spoken and the person means the open Session.',
   )),
   serverId: z.optional(z.string().check(z.trim(), z.minLength(1))).check(z.describe(
     'With sessionTitle, the ID of the Home the person named.',
@@ -340,7 +340,7 @@ function createSessionMessageActionSpecs(): readonly [
     prompting: { voiceHotPath: true },
     bindings: { voiceClientToolName: 'sendSessionMessage', mcpToolName: 'session_message_send' },
     examples: {
-      voice: { argsExample: '{"message":"Please inspect the latest changes.","reply":"wait"}' },
+      voice: { argsExample: '{"sessionTitle":null,"message":"Please inspect the latest changes.","reply":"wait"}' },
     },
     surfaces: {
       ui: true,

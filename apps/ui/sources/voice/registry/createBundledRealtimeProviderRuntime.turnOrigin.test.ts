@@ -328,7 +328,7 @@ describe('realtime response origin and canonical approval', () => {
         expect(writes).toBe(asked ? 1 : 0);
         expect(approvals.list()).toHaveLength(asked ? 0 : 1);
         const message = { arguments_json: JSON.stringify({ actionId: 'session.message.send',
-          input: { message: 'Run the tests.' } }) };
+          input: { sessionTitle: null, message: 'Run the tests.' } }) };
         options.onIncomingEvent?.({ type: 'client_tool_call', client_tool_call: {
           tool_call_id: 'eleven-message', tool_name: 'action_execute', parameters: message,
         } });

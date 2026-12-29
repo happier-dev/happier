@@ -650,6 +650,14 @@ export function createVoiceToolHandlers(
         details: { nextStep: 'This message was not sent. Follow the earlier refusal’s next step and wait for the person’s answer before sending. Earlier messages in this turn keep their own results.' },
       }, { canonicalResult });
     }
+    const hasTitle = input?.sessionTitle !== undefined && input.sessionTitle !== null;
+    if (sends || (actionId === SESSION_OPEN_ACTION_ID_V1 && input?.sessionTitle !== undefined)) {
+      const spec = getActionSpec(actionId);
+      const parsed = (spec.surfaceBindings?.voice?.inputSchema ?? spec.inputSchema).safeParse(input);
+      if (!parsed.success) {
+        return serializeVoiceActionExecuteResult(actionId, actionInputValidationFailure(parsed.error), { canonicalResult });
+      }
+    }
     const humanReturn = sends && input?.reply === 'return';
     const boundAddress = humanReturn ? currentAddress : null;
     if (humanReturn) {
@@ -669,26 +677,16 @@ export function createVoiceToolHandlers(
       }
     }
     const opensOrSends = sends || actionId === SESSION_OPEN_ACTION_ID_V1;
-    const addressedSend = sends && (input?.sessionId !== undefined || input?.serverId !== undefined);
-    const hasTitle = input?.sessionTitle !== undefined;
-    if (opensOrSends && (hasTitle || addressedSend)) {
-      const spec = getActionSpec(actionId);
-      const parsed = (spec.surfaceBindings?.voice?.inputSchema ?? spec.inputSchema).safeParse(input);
-      if (!parsed.success) {
-        return serializeVoiceActionExecuteResult(actionId, actionInputValidationFailure(parsed.error), { canonicalResult });
-      }
-    }
     const recipientId = input?.sessionId;
     const hasSelector = recipientId !== undefined && typeof recipientId !== 'string';
-    const invalidRecipient = hasTitle ? hasSelector : input?.serverId !== undefined
-      || (recipientId !== undefined && (!hasSelector || sendTurn !== undefined));
+    const invalidRecipient = hasTitle ? hasSelector : input?.serverId !== undefined || recipientId !== undefined;
     if (sends && invalidRecipient) {
       return refuseRecipient({
         ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters',
         details: { nextStep: voiceSendAskWhichSession },
       });
     }
-    if (opensOrSends && input?.sessionTitle !== undefined) {
+    if (opensOrSends && hasTitle && input) {
       const sessionTitle = normalizeId(input.sessionTitle);
       const normalizedTitle = normalizeVoiceSessionLookupTitle(sessionTitle);
       const requestedServerId = normalizeId(input.serverId);
@@ -728,6 +726,10 @@ export function createVoiceToolHandlers(
       input = { ...operands, sessionId: resolution.address.sessionId };
       parameters = input;
       ctx = { ...ctx, serverId: resolution.address.serverId };
+    } else if (sends && input) {
+      const { sessionTitle: _openSession, ...operands } = input;
+      input = operands;
+      parameters = input;
     }
     const hasNaturalSessionReference = Boolean(
       normalizeId(input?.sessionId) || normalizeId(input?.sessionTitle),
@@ -837,7 +839,8 @@ export function createVoiceToolHandlers(
     const invoke = (sendExecute = executeWithReply, signal = ctx?.signal) => executeSpokenAction(sendExecute, allRuns ? 'action.options.resolve' : actionId, allRuns
       ? allRunsInput : actionInput, {
         surface: 'voice',
-        voiceActionTransport: 'mounted_client',
+        // A send's Voice operands have already been validated and bound to the native Action input.
+        ...(sends ? {} : { voiceActionTransport: 'mounted_client' as const }),
         ...(actionId === 'session.spawn_new' ? { onSessionCreationPrepared: (selection: Parameters<typeof readVoiceSpawnAlternative>[0]) => {
           spawnAgentTarget = selection.agentTarget;
           spawnSelection = selection;

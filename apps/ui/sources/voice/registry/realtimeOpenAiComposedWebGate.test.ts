@@ -2817,6 +2817,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     { billingMode: 'byo', opening: 'listen', recipient: 'unique', invalidRecipient: null },
     { billingMode: 'byo', opening: 'welcome', recipient: 'ambiguous', invalidRecipient: null },
     { billingMode: 'happier', opening: 'listen', recipient: 'ambiguous', invalidRecipient: null },
+    { billingMode: 'happier', opening: 'listen', recipient: 'unique', invalidRecipient: 'missing title' },
     { billingMode: 'byo', opening: 'listen', recipient: 'unique', invalidRecipient: 'ID and Home' },
     { billingMode: 'byo', opening: 'listen', recipient: 'unique', invalidRecipient: 'title and selector' },
     { billingMode: 'byo', opening: 'listen', recipient: 'unique', invalidRecipient: 'Home without a title' },
@@ -2865,7 +2866,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     const providerId = openAiEntry().providerId;
     const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
     const provider = voice.providers[providerId]!;
-    const hosted = billingMode === 'happier' && recipient === 'ambiguous';
+    const hosted = billingMode === 'happier' && (recipient === 'ambiguous' || invalidRecipient === 'missing title');
     await environment.configureVoice({ ...(hosted ? acceptHostedVoiceProcessing(voice) : voice),
       providerId: hosted ? HAPPIER_HOSTED_VOICE_PROVIDER_ID : providerId,
       privacy: { ...voice.privacy, shareSessionSummary: true, shareFilePaths: true },
@@ -2930,7 +2931,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       if (opening !== 'listen') {
         expect(responseRequests()).toBe(1);
         responseCreated('opening');
-        toolCall('opening', 'opening-write', 'sendSessionMessage', { message: 'Unexpected startup message' });
+        toolCall('opening', 'opening-write', 'sendSessionMessage', { sessionTitle: null, message: 'Unexpected startup message' });
         expect(await result('opening-write')).toMatchObject({ ok: false, errorCode: 'voice_tool_requires_user_input' });
         await waitForTestEvent(subscribe, () => transport.sent, () => responseRequests() === 2);
         responseCreated('opening_followup');
@@ -2940,11 +2941,22 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       emit({ type: 'input_audio_buffer.committed', event_id: 'person_committed', item_id: 'person_input' });
       emit({ type: 'conversation.item.input_audio_transcription.completed', event_id: 'person_final', item_id: 'person_input',
         transcript: 'Send a message to Realtime checks' });
-      if (invalidRecipient) {
+      if (invalidRecipient === 'missing title') {
+        const requestCount = responseRequests();
+        responseCreated('missing_recipient');
+        toolCall('missing_recipient', 'unaddressed-write', 'action_execute', {
+          actionId: 'session.message.send', input: { message: 'plan to check the crimson envelope' },
+        });
+        expect(await result('unaddressed-write')).toMatchObject({
+          ok: false, errorCode: 'invalid_tool_call', details: { issues: [expect.objectContaining({ path: ['sessionTitle'] })] },
+        });
+        expect(execute).not.toHaveBeenCalled();
+        await waitForTestEvent(subscribe, () => transport.sent, () => responseRequests() > requestCount);
+      } else if (invalidRecipient) {
         const targets = {
-          'ID and Home': { sessionId: recipientId, serverId },
+          'ID and Home': { sessionTitle: null, sessionId: recipientId, serverId },
           'title and selector': { sessionTitle: title, sessionId: { selector: 'sessions', addresses: [{ sessionId: recipientId, serverId }] } },
-          'Home without a title': { serverId },
+          'Home without a title': { sessionTitle: null, serverId },
         };
         let requestCount = responseRequests();
         responseCreated('invalid_recipient');
@@ -2955,7 +2967,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         await waitForTestEvent(subscribe, () => transport.sent, () => responseRequests() > requestCount);
         requestCount = responseRequests();
         responseCreated('retry_invalid');
-        toolCall('retry_invalid', 'unnamed-retry', 'sendSessionMessage', { message: 'Hello' });
+        toolCall('retry_invalid', 'unnamed-retry', 'sendSessionMessage', { sessionTitle: null, message: 'Hello' });
         expect(await result('unnamed-retry')).toMatchObject({ ok: false, errorCode: 'voice_tool_requires_user_input' });
         expect(refusal).toMatchObject({ ok: false, errorCode: 'invalid_parameters',
           details: { nextStep: expect.stringMatching(/ask which Session/i) } });

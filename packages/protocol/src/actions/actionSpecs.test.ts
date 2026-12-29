@@ -184,7 +184,8 @@ it('advertises a Session name for a named Voice send and allows the bound Sessio
   expect(parameters.properties).not.toHaveProperty('sessionId');
   const accepts = new Ajv2020({ strict: false, validateFormats: false }).compile(parameters);
   expect(accepts({ sessionTitle: 'Release notes', message: 'The checks passed.' })).toBe(true);
-  expect(accepts({ message: 'Run the tests.' })).toBe(true);
+  expect(accepts({ sessionTitle: null, message: 'Run the tests.' })).toBe(true);
+  expect(accepts({ message: 'Run the tests.' })).toBe(false);
 });
 
 it('advertises the distinction between returning an answer later and waiting in Voice on the reply parameter', () => {
