@@ -660,6 +660,7 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
         getSummary: () => summary,
         refreshSnapshot: refreshInventoryNow,
         ensureFreshSnapshot: ensureFreshInventory,
+        isInventoryEnabled,
         onWatcherCountChanged: (count) => {
             activeInventoryWatchers = count;
             updateInventoryDemand();

@@ -38,7 +38,7 @@ export function MachineServiceWatchMenu(props: Readonly<{
     testID: `machine-services-watch-candidate:${choice.candidateId}`,
     title: choice.name,
     subtitle: choice.watched ? t('machineServices.watch.alreadyWatched')
-      : [choice.identityLine, t(`machineServices.state.${choice.phase}`)].filter(Boolean).join(' · '),
+      : [choice.identityLine, choice.listenerPresence ?? t(`machineServices.state.${choice.phase}`)].filter(Boolean).join(' · '),
     category: machineServiceKindLabel(choice.kind),
     checked: picked.has(choice.candidateId),
     disabled: choice.watched,

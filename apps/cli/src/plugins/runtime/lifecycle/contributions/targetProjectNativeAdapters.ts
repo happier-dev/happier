@@ -19,6 +19,7 @@ import { authorizePluginExecLaunchForHost, readPluginExecProcessCustodyForHost, 
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import { isProjectNativeProcessUncertain } from '../../exec/errors';
 import { captureNativeComposeDefinition, type NativeComposeDefinitionCapture } from '@/daemon/local/services/launch/nativeComposeImport';
+import { isListenerAdapter, listenerAdapter, observeListener, type ListenerInventory } from '@happier-dev/plugins-machine-services/manifest';
 
 export { isProjectNativeProcessUncertain };
 
@@ -47,6 +48,7 @@ export type ProjectNativeAdapterProductionInputV1 = Readonly<{
 export type ProjectNativeServiceLifecycleInputV1 = ProjectNativeAdapterProductionInputV1 | Readonly<{
     /** Exact host-admitted Machine, without a Project or Workspace root. */
     machine: Readonly<{ serverId: string; machineId: string }>;
+    listenerInventory?: ListenerInventory;
     root?: never;
     environment?: Readonly<Record<string, string>>;
     signal?: AbortSignal;
@@ -74,6 +76,7 @@ export type ProjectNativeAdapterProductionResultV1 = Readonly<{
     kind: 'ready'; production: ProjectNativeAdapterProductionV1;
 }> | PluginProjectNativeFailureV1;
 export type ProjectNativeServiceLifecycleCaptureV1 = Readonly<{ kind: 'ready'; lifecycle: ManagedServiceNativeLifecycleV1;
+    observe?: import('../../invocation/services/managedProcessSupervisor').ProjectBuiltinNativeLifecycle['observe'];
     /** Explicit adoption, bound to this exact retained watch and invocation. */
     captureComposeDefinition?(profiles: readonly string[], options?: PluginCancellationOptions): Promise<NativeComposeDefinitionCapture>;
     /** The plugin's exec/shell launch for this exact retained resource, authorized by its own invocation Exec. */
@@ -304,6 +307,9 @@ export async function resolveProjectNativeAdapter(params: Readonly<{
             const admittedInput: ProjectNativeServiceLifecycleInputV1 = input.machine
                 ? { ...input, machine: Object.freeze({ ...input.machine }) } : input;
             const machine = admittedInput.machine;
+            const bundledServices = target?.source.kind === 'bundled' && reference.pluginId === listenerAdapter.pluginId;
+            const listener = bundledServices && isListenerAdapter(reference);
+            const listenerInventory = bundledServices && admittedInput.machine ? admittedInput.listenerInventory : undefined;
             const matchesInstance = (candidate: ManagedServiceNativeInstanceV1) => retained !== null && matches(candidate.adapter) && candidate.nativeResourceId === retained.nativeResourceId;
             let production: ProjectNativeAdapterProductionV1 | undefined;
             let released = false;
@@ -319,7 +325,9 @@ export async function resolveProjectNativeAdapter(params: Readonly<{
                     if (acquired.kind !== 'ready') throw new PluginError({ code: acquired.code, details: { kind: acquired.kind } });
                     production = acquired.production;
                 }
-                return production.invocationContext;
+                if (!listenerInventory) return production.invocationContext;
+                return listener ? { ...production.invocationContext, listenerInventory }
+                    : { ...production.invocationContext, correlateListeners: true };
             };
             const exactInstance = (candidate: ManagedServiceNativeInstanceV1) => {
                 if (!matchesInstance(candidate)) throw new ProjectNativeAdapterInvocationError('native_adapter_reference_mismatch');
@@ -351,6 +359,10 @@ export async function resolveProjectNativeAdapter(params: Readonly<{
                 return subscription;
             }
             return { kind: 'ready', release: async () => { released = true; await production?.release(); },
+                ...(retained && listener ? { observe: (emit, options) => {
+                    assertAvailable(options);
+                    return observeListener(retained, emit, listenerInventory, options?.signal);
+                } } : {}),
                 ...(lifecycle.composeSource && retained ? { async captureComposeDefinition(profiles: readonly string[], options?: PluginCancellationOptions) {
                     assertAvailable(options);
                     const invocation = context();

@@ -23,6 +23,8 @@ import { createMachineServicePreflightMatcher, projectMachineServicePreflightRow
 import { isMachineServiceCustodian, selectVisibleMachineProjectServices, type MachineServiceDisclosureRequest } from './machineServiceDisclosure';
 import { machineServiceAdmissionFailure } from './machineServiceFailure';
 import { watchMachineServices } from './machineServiceWatch';
+import { isListenerAdapter, listenerAdapter, type ListenerDiscoveryEvidence, type ListenerInventory,
+    type ListenerSocket } from '@happier-dev/plugins-machine-services/manifest';
 
 type Invocation = Parameters<NonNullable<ActionExecutorDeps['machineServiceAction']>>[0] & MachineServiceDisclosureRequest;
 type ServiceHandle = ProjectManagedServiceHandle | MachineManagedServiceHandle
@@ -49,6 +51,7 @@ export function createMachineServicesRuntime(input: Readonly<{
     onSummary?(summary: MachineManagedServicesSummaryV1): void;
     readMetadata(): MachineMetadataFieldReadV1;
     captureMetadataPort(): MachineMetadataFieldPortV1;
+    readListenerInventory?(): ListenerInventory | undefined;
     demandLatestUsage?(): (() => void) | undefined;
     restoreEnvironmentServices?(owner: ResolvedExecutablePluginRuntimeRegistry['projectManagedServices'], signal: AbortSignal,
         observations: Pick<ResolvedExecutablePluginRuntimeRegistry, 'readHealthAlertSource' | 'currentDomainEdgeObservation' | 'readTelemetryCollectorEndpoint'>,
@@ -192,13 +195,15 @@ export function createMachineServicesRuntime(input: Readonly<{
                 if (incumbent && incumbent.authority !== 'machine') continue;
                 const selected = await lease.registry.resolveProjectNativeAdapter(watch.adapter, 'nativeServiceLifecycle');
                 if (selected.kind !== 'ready' || !watchCurrent(watch)) continue;
-                const captured = selected.lease.captureNativeServiceLifecycle(watch, { machine: target, signal: lifetime.signal });
+                const captured = selected.lease.captureNativeServiceLifecycle(watch, { machine: target, signal: lifetime.signal,
+                    listenerInventory: input.readListenerInventory?.() });
                 if (captured.kind !== 'ready') continue;
                 // The semantic owner takes release custody, including failed/pending establishment.
                 try {
                     const initialObservation = discovery?.registry === lease.registry
                         ? discovery.observations.get(machineServiceNativeIdentityKeyV1(watch)) : undefined;
                     const established = await owner.superviseMachine({ ...target, watch, lifecycle: captured.lifecycle, signal: lifetime.signal,
+                        observe: captured.observe,
                         ...(initialObservation ? { initialObservation } : {}),
                         isCurrent: () => watchCurrent(watch) && selected.lease.isCurrent(), releaseObservation: captured.release,
                         ...(captured.launchServiceExec ? { launchServiceExec: captured.launchServiceExec } : {}) });
@@ -305,31 +310,56 @@ export function createMachineServicesRuntime(input: Readonly<{
             return { rows: projectedRows, handles };
         } finally { await lease.release(); }
     }
-    async function discover(registry: ResolvedExecutablePluginRuntimeRegistry, adapters?: readonly PluginContributionIdentityV1[],
+    async function discover(registry: ResolvedExecutablePluginRuntimeRegistry, canDiscoverListeners: boolean, adapters?: readonly PluginContributionIdentityV1[],
         signal?: AbortSignal, observe?: (instance: ManagedServiceNativeInstanceV1, observation: ManagedServiceNativeObservationV1) => void): Promise<Extract<MachineServicesDiscoveryResultV1, { kind: 'snapshot' }>> {
         // Join the same restored Environment ownership used by list/detail before offering watches.
         await ensureEnvironmentServices();
-        const references = adapters ?? registry.contributes.activationTargets.flatMap(target =>
+        const declared = registry.contributes.activationTargets.flatMap(target =>
             target.manifest.contributes.projectNativeAdapters.filter(declaration => declaration.roles.includes('nativeServiceLifecycle'))
                 .map(declaration => ({ pluginId: target.pluginId, localId: declaration.id })));
+        const requested = (adapters ?? declared)
+            .filter(reference => canDiscoverListeners || !isListenerAdapter(reference));
+        const listenerInventory = requested.some(isListenerAdapter) ? input.readListenerInventory?.() : undefined;
+        const requestedKey = (reference: PluginContributionIdentityV1) => JSON.stringify([reference.pluginId, reference.localId]);
+        const requestedKeys = new Set(requested.map(requestedKey));
+        const references = listenerInventory && adapters
+            ? [...requested, ...declared.filter(reference => reference.pluginId === listenerAdapter.pluginId && !requestedKeys.has(requestedKey(reference)))]
+            : requested;
+        const ownedProcesses = new Set<number>();
+        const ownedSockets = new Set<string>();
+        const listenerProcesses = new Map<string, number>();
         const admittedRows = new Map((readIntent()?.watches.watches ?? [])
             .map(watch => [machineServiceNativeIdentityKeyV1(watch), rows.unknown(watch, target.machineId)] as const));
         // Captures own independent invocation lifetimes. Join every release before returning,
         // including cancellation, then assemble results in declaration order.
         const discoveries = await Promise.allSettled(references.map(async reference => {
+            const requestedAdapter = requestedKeys.has(requestedKey(reference));
             const candidates: MachineServiceDiscoveryCandidateV1[] = [];
             const failures: Extract<MachineServicesDiscoveryResultV1, { kind: 'snapshot' }>['failures'] = [];
             signal?.throwIfAborted();
             try {
                 const selected = await registry.resolveProjectNativeAdapter(reference, 'nativeServiceLifecycle');
                 if (selected.kind !== 'ready') { failures.push({ adapter: reference, code: selected.code }); return { candidates, failures }; }
-                const captured = selected.lease.captureNativeServiceLifecycle(null, { machine: target, ...(signal ? { signal } : {}) });
+                const captured = selected.lease.captureNativeServiceLifecycle(null, { machine: target, ...(signal ? { signal } : {}),
+                    listenerInventory });
                 if (captured.kind !== 'ready') { failures.push({ adapter: reference, code: captured.code }); return { candidates, failures }; }
                 try {
                     if (!captured.lifecycle.discover) { failures.push({ adapter: reference, code: 'native_adapter_unsupported' }); return { candidates, failures }; }
                     const result = await captured.lifecycle.discover(target, signal ? { signal } : undefined);
                     if (result.kind !== 'ready' && result.kind !== 'partial') { failures.push({ adapter: reference, code: (result as Extract<typeof result, { code: string }>).code }); return { candidates, failures }; }
                     for (const candidate of result.candidates) {
+                        if (listenerInventory && reference.pluginId === listenerAdapter.pluginId) {
+                            if ('listenerEvidence' in candidate) {
+                                const { processId, socketIds } = candidate.listenerEvidence as ListenerDiscoveryEvidence;
+                                if (processId !== undefined) ownedProcesses.add(processId);
+                                for (const id of socketIds ?? []) ownedSockets.add(id);
+                            }
+                            if (isListenerAdapter(reference) && 'listenerSocket' in candidate) {
+                                const { pid } = candidate.listenerSocket as ListenerSocket;
+                                if (pid !== undefined) listenerProcesses.set(candidate.instance.nativeResourceId, pid);
+                            }
+                        }
+                        if (!requestedAdapter) continue;
                         const incumbent = registry.projectManagedServices.resolveNativeService(candidate.instance, target);
                         if (incumbent && incumbent.authority !== 'machine') continue;
                         const admittedRow = admittedRows.get(machineServiceNativeIdentityKeyV1(candidate.instance));
@@ -358,9 +388,10 @@ export function createMachineServicesRuntime(input: Readonly<{
         for (const discovery of discoveries) {
             if (discovery.status === 'rejected') throw discovery.reason;
             candidates.push(...discovery.value.candidates);
-            failures.push(...discovery.value.failures);
+            failures.push(...discovery.value.failures.filter(failure => requestedKeys.has(requestedKey(failure.adapter))));
         }
-        return { kind: 'snapshot', candidates, failures };
+        return { kind: 'snapshot', candidates: candidates.filter(candidate => !isListenerAdapter(candidate.adapter)
+            || !ownedSockets.has(candidate.nativeResourceId) && !ownedProcesses.has(listenerProcesses.get(candidate.nativeResourceId) ?? 0)), failures };
     }
     const accountingFailure = (error: unknown, signal?: AbortSignal) => {
         preserveUnconfirmedNativeProcess(error);
@@ -629,12 +660,13 @@ export function createMachineServicesRuntime(input: Readonly<{
                 if (!lease) return machineServiceAdmissionFailure('service.registry');
                 const observations = new Map<string, ManagedServiceNativeObservationV1>();
                 try {
-                    if (request.actionId === 'machines.services.discovery') result = await discover(lease.registry,
+                    const canDiscoverListeners = await isMachineServiceCustodian(target, request);
+                    if (request.actionId === 'machines.services.discovery') result = await discover(lease.registry, canDiscoverListeners,
                         'adapter' in parsed.data && parsed.data.adapter ? [parsed.data.adapter] : undefined, request.signal);
                     else if ('candidateId' in parsed.data || 'selection' in parsed.data) {
                         const watched = await watchMachineServices({ selection: parsed.data, target, registry: lease.registry,
                             port: metadataPort, signal: request.signal, revision,
-                            discover: adapters => discover(lease.registry, adapters, request.signal,
+                            discover: adapters => discover(lease.registry, canDiscoverListeners, adapters, request.signal,
                                 (instance, observation) => observations.set(machineServiceNativeIdentityKeyV1(instance), observation)),
                         });
                         if ('ok' in watched) return watched;

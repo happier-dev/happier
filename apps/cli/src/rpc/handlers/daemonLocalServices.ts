@@ -40,7 +40,7 @@ export type DaemonLocalServicesMachineRpcRoutes = Pick<DaemonLocalServicePreview
     readScope?: 'restricted_runner_workspace';
     localServicesInventory?:
         & Pick<LocalServiceInventoryRoutes, 'getSnapshot' | 'refreshSnapshot'>
-        & Partial<Pick<LocalServiceInventoryRoutes, 'watchSnapshot' | 'watchLauncherSnapshot' | 'watchSessionProgramSummary' | 'getSummary'>>
+        & Partial<Pick<LocalServiceInventoryRoutes, 'watchSnapshot' | 'watchLauncherSnapshot' | 'watchSessionProgramSummary' | 'getSummary' | 'listenerInventory'>>
         | null;
     localServicesLauncher?: Pick<LocalServiceLauncherRoutes, 'getSnapshot'> & Partial<Pick<LocalServiceLauncherRoutes, 'startTarget' | 'leaves' | 'prepareStartApproval' | 'bindStartOperations'>> | null;
     localServicesPreview?: LocalServicePreviewRoutes | null;

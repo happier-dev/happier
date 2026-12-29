@@ -4151,6 +4151,7 @@ export class ApiMachineClient {
     private getMachineServicesBinding() {
         return this.machineServicesBinding ??= createApiMachineServicesBinding({ profileId: this.machineRuntimeServerId,
             machineId: this.machine.id, readMetadata: () => this.getMachineMetadataSnapshot(),
+            readListenerInventory: () => this.hostResourceRoutes?.localServicesInventory?.listenerInventory,
             demandLatestUsage: () => this.machineVitalsSampler?.demand('service_list'),
             readInstalledRuntime: async signal => {
                 const runtime = await this.resolveInstalledAccountRuntime(signal);

@@ -1,4 +1,5 @@
 import { machineServiceNativeIdentityKeyV1 } from '@happier-dev/protocol/machines/machineServiceWatchesV1';
+import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { type DeploymentReviewServiceV1, type MachineServiceNativeRuntimeFactsV1 } from '@happier-dev/protocol/local/services/nativeRuntimeFactsV1';
 import { type MachineServiceDiscoveryCandidateV1, type MachineServiceRowV1 } from '@happier-dev/protocol/actions/specs/machine/services';
 import { deploymentStrategyLabel } from '@/components/projects/deployments/deploymentPresentation';
@@ -103,8 +104,13 @@ export function machineServiceKind(
 }
 
 export function machineServiceKindLabel(kind: string): string {
-  return kind === 'systemd' || kind === 'compose' ? t(`machineServices.kind.${kind}`)
+  return kind === 'systemd' || kind === 'compose' || kind === 'listener' ? t(`machineServices.kind.${kind}`)
     : kind === 'docker-container' ? t('machineServices.kind.dockerContainer') : kind;
+}
+
+export function isMachineServiceListener(row: Pick<MachineServiceRowV1, 'nativeInstance'>): boolean {
+  const adapter = row.nativeInstance?.adapter;
+  return adapter?.pluginId === HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 && adapter.localId === 'listener';
 }
 
 /**
@@ -181,7 +187,7 @@ export function machineServiceStateSpeaks(state: MachineServiceRowV1['state']): 
  */
 export type MachineServiceHealthQualifier = 'noCheck' | 'notVerified' | 'failing' | 'degraded';
 export function machineServiceHealthQualifier(
-  row: Pick<MachineServiceRowV1, 'state' | 'health' | 'native'>,
+  row: Pick<MachineServiceRowV1, 'state' | 'health' | 'native' | 'nativeInstance'>,
 ): MachineServiceHealthQualifier | null {
   if (row.state !== 'running' || (!row.health && !row.native) || row.health?.expectedDown) return null;
   switch (row.health?.status) {
@@ -189,6 +195,7 @@ export function machineServiceHealthQualifier(
     case 'down': return 'failing';
     case 'degraded': return 'degraded';
   }
+  if (isMachineServiceListener(row)) return null;
   if (row.native?.readiness === 'ready') return null;
   return row.native?.readiness === 'not_ready' ? 'notVerified' : 'noCheck';
 }
@@ -342,6 +349,7 @@ export type MachineServiceWatchChoice = Readonly<{
   /** The line a person can read for this identity; a Compose or container tuple has none and stays an operand. */
   identityLine: string | null;
   phase: MachineServiceDiscoveryCandidateV1['observation']['phase'];
+  listenerPresence?: string;
   /** Already on this page as a watched service: shown, never picked twice. */
   watched: boolean;
 }>;
@@ -363,10 +371,14 @@ export function machineServiceWatchChoices(
   // An unresolved container is named only by a generated hash: nothing here lets a person choose it.
   return candidates.filter(candidate => candidate.nameResolution !== 'unresolved_environment').map((candidate): MachineServiceWatchChoice => {
     const identity = machineServiceNativeIdentityKeyV1(candidate);
+    const listener = isMachineServiceListener({ nativeInstance: candidate });
     return {
       candidateId: candidate.candidateId, revision: candidate.revision, name: candidate.name,
       kind: candidate.adapter.localId, nativeResourceId: candidate.nativeResourceId,
-      identityLine: candidate.adapter.localId === 'compose' || candidate.adapter.localId === 'docker-container' ? null : candidate.nativeResourceId, phase: candidate.observation.phase,
+      identityLine: listener || candidate.adapter.localId === 'compose' || candidate.adapter.localId === 'docker-container'
+        ? null : candidate.nativeResourceId,
+      phase: candidate.observation.phase,
+      ...(listener ? { listenerPresence: listenerPresenceLabel(candidate.observation.phase) } : {}),
       watched: watched.has(identity),
     };
   }).sort((left, right) => left.kind.localeCompare(right.kind) || left.name.localeCompare(right.name));
@@ -407,8 +419,14 @@ export function machineServiceExpectedStop(
   }
 }
 
+function listenerPresenceLabel(phase: MachineServiceDiscoveryCandidateV1['observation']['phase'] | undefined): string {
+  const presence = phase === 'running' ? 'present' : phase === 'stopped' ? 'gone' : 'stale';
+  return t(`machineServices.listener.${presence}`);
+}
+
 /** A service's state word: a stop the person asked for reads as that stop, otherwise the service's own state. */
-export function machineServiceStateLabel(row: Pick<MachineServiceRowV1, 'state' | 'health'>): string {
+export function machineServiceStateLabel(row: Pick<MachineServiceRowV1, 'state' | 'health' | 'native' | 'nativeInstance'>): string {
+  if (isMachineServiceListener(row)) return listenerPresenceLabel(row.native?.phase);
   const expectedStop = machineServiceExpectedStop(row);
   return expectedStop ? t(`machineServices.expectedDown.${expectedStop}`) : t(`machineServices.state.${row.state}`);
 }

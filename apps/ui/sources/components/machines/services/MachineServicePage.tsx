@@ -50,8 +50,10 @@ import {
   machineServiceGroupEnvironmentId,
   machineServiceGroupOf,
   machineServiceHealthQualifier,
+  isMachineServiceListener,
   machineServiceIcon,
   machineServiceIdentityLine,
+  machineServiceStateLabel,
   machineServiceStateTone,
   machineServiceRunFacts,
   machineServiceExpectedStop,
@@ -396,7 +398,7 @@ function MachineServicePresent(props: Readonly<{
         <MachineServiceUsageHistory serverId={props.serverId} machineId={props.machineId} serviceId={service.serviceId}
           active={props.active} replicas={historyReplicas} />
       )}
-      <ItemGroup
+      {isMachineServiceListener(service) ? null : <ItemGroup
         title={t('machineServices.logs.title')}
         description={t('machineServices.logs.description', { service: serviceName })}
         surface="none"
@@ -409,7 +411,7 @@ function MachineServicePresent(props: Readonly<{
           active={props.active}
           onOpenEnvironment={openEnvironment}
         />
-      </ItemGroup>
+      </ItemGroup>}
       {configuration ? (
         // Configuration (lab dCtr, after Logs): a label beside each reported value, what qualifies it beneath; several values list.
         <ItemGroup title={t('machineServices.configuration.title')}
@@ -557,7 +559,7 @@ function serviceFacts(service: MachineServiceRowV1, detail: MachineServiceDetail
   const qualifier = machineServiceHealthQualifier(service);
   // A stop the person asked for is that stop, in no warning tone (lab `services/states` "Stopped by you").
   const tone = expectedStop ? 'secondary' : qualifier === 'failing' || qualifier === 'degraded' ? 'warning' : machineServiceStateTone(service.state);
-  const state = expectedStop ? t(`machineServices.expectedDown.${expectedStop}`) : t(`machineServices.state.${service.state}`);
+  const state = machineServiceStateLabel(service);
   const facts: FactStripFact[] = [{
     key: 'health',
     label: t('machineServices.facts.health'),

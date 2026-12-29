@@ -10,10 +10,12 @@ import { InlineCode } from '@/components/ui/text/InlineCode';
 import { t } from '@/text';
 
 import {
+  isMachineServiceListener,
   machineServiceExpectedStop,
   machineServiceHealthQualifier,
   machineServiceIdentityLine,
   machineServiceRunFacts,
+  machineServiceStateLabel,
   machineServiceStateSpeaks,
   machineServiceStateTone,
 } from './machineServicesPresentation';
@@ -123,7 +125,8 @@ export function machineServiceByline(
   usage?: MachineServiceRowV1['usage'],
 ): React.ReactNode {
   const qualifier = machineServiceHealthQualifier(row);
-  const health = qualifier ? t('machineServices.health.running', { health: t(`machineServices.health.${qualifier}`) }) : null;
+  const health = qualifier ? t(`machineServices.health.${qualifier}`) : null;
+  const healthLine = health && !isMachineServiceListener(row) ? t('machineServices.health.running', { health }) : health;
   const run = runFactsInColumns ? NO_RUN_FACTS : machineServiceRunFacts(row, Date.now());
   // A wrapping line keeps the figure beside its unit: this formatter joins them with a non-breaking space.
   const memory = run.memoryBytes === null ? null : formatAppDataBytes(run.memoryBytes, { kind: 'memory' });
@@ -140,7 +143,8 @@ export function machineServiceByline(
  */
 export function machineServiceBylineLead(row: MachineServiceRowV1, stateInColumn = false): React.ReactNode {
   if (stateInColumn) return null;
-  return machineServiceExpectedStop(row) !== null || machineServiceStateSpeaks(row.state) ? <MachineServiceStateWord row={row} /> : null;
+  return isMachineServiceListener(row) || machineServiceExpectedStop(row) !== null || machineServiceStateSpeaks(row.state)
+    ? <MachineServiceStateWord row={row} /> : null;
 }
 
 /**
@@ -153,7 +157,7 @@ export function MachineServiceStateWord(props: Readonly<{ row: MachineServiceRow
   return (
     <Status
       tone={speaks ? machineServiceStateTone(props.row.state) : 'secondary'}
-      label={expectedStop ? t(`machineServices.expectedDown.${expectedStop}`) : t(`machineServices.state.${props.row.state}`)}
+      label={machineServiceStateLabel(props.row)}
       presentation="inline"
     />
   );

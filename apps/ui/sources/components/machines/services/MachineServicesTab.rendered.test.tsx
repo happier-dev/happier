@@ -775,6 +775,24 @@ describe('MachineServicesTab rendered production wiring', () => {
             || request.path === '/v1/actions/machines.terminal.open' || request.path === '/v1/actions/machines.services.unwatch')).toBe(false);
     });
 
+    it.each([['running', 'Present'], ['stopped', 'Gone'], ['unknown', 'Stale']] as const)(
+        'renders listener presence (%s) without offering lifecycle controls or a logs section', async (phase, label) => {
+        const row = service('127.0.0.1:8080', {
+            nativeInstance: { adapter: { pluginId: 'happier.machine.services', localId: 'listener' }, nativeResourceId: '["tcp","127.0.0.1",8080]' },
+            native: { phase, readiness: 'not_reported' },
+            capabilities: { start: false, stop: false, restart: false, logs: false, accounting: false, exec: false },
+        });
+        answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] }));
+        machineTransport.rpc.mockResolvedValue({ kind: 'service', service: row });
+        const { screen } = await mount({ params: { id: 'services', page: 'service', service: row.serviceId } });
+        await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-facts')).not.toBeNull());
+        for (const id of ['machine-service-start', 'machine-service-stop', 'machine-service-restart']) {
+            expect(screen.findHostByTestId(id), id).toBeNull();
+        }
+        expect(screen.getTextContent()).not.toContain('Logs');
+        expect(screen.getTextContent()).toContain(label);
+    });
+
     it.each(['offline', 'missing-generation', 'not-watched', 'watched', 'no-exec'] as const)('keeps Service entries bound to the available operands (%s)', async condition => {
         await shareWith('manage');
         const row = service('Web', condition === 'missing-generation' ? { generation: null }

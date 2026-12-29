@@ -23,6 +23,7 @@ export function createApiMachineServicesBinding(input: Readonly<{
     machineId: string;
     readMetadata(): MachineMetadataFieldReadV1;
     captureMetadataPort(): MachineMetadataFieldPortV1;
+    readListenerInventory?: Parameters<typeof createMachineServicesRuntime>[0]['readListenerInventory'];
     demandLatestUsage?: Parameters<typeof createMachineServicesRuntime>[0]['demandLatestUsage'];
     restoreEnvironmentServices?: Parameters<typeof createMachineServicesRuntime>[0]['restoreEnvironmentServices'];
     readInstalledRuntime?: Parameters<typeof attachInfrastructureServiceHealthNotices>[0]['readInstalledRuntime'];
@@ -44,6 +45,7 @@ export function createApiMachineServicesBinding(input: Readonly<{
                 const serverId = await resolveServerProfileHomeIdentityId(input.profileId);
                 return serverId ? createMachineServicesRuntime({ target: { serverId, machineId: input.machineId },
                     readMetadata: input.readMetadata, captureMetadataPort: input.captureMetadataPort,
+                    readListenerInventory: input.readListenerInventory,
                     demandLatestUsage: input.demandLatestUsage,
                     onSummary: input.publishSummary,
                     restoreEnvironmentServices: input.restoreEnvironmentServices }) : null;

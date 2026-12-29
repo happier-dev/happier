@@ -70,11 +70,12 @@ const lifecycle: ManagedServiceNativeLifecycleV1 = {
             if (!listed.complete) return { kind: 'unavailable', code: 'docker_discovery_unavailable' };
             const ids = listed.stdout.split(/\r?\n/u).filter(Boolean).map(line => line.split('\t', 2))
                 .filter(([, project]) => !project).map(([id]) => id!);
-            const rows = await inspectDockerContainers(ids, context, options);
+            const rows = await inspectDockerContainers(ids, context, options, true);
             if (!rows) return { kind: 'unavailable', code: 'docker_discovery_unavailable' };
             return { kind: 'ready', failures: [], candidates: rows.filter(isStandalone).map(row => ({
                 instance: { adapter, nativeResourceId: JSON.stringify([engineId, row.id]) },
                 name: displayName(row), observation: observe(row),
+                ...(row.socketIds ? { listenerEvidence: { socketIds: row.socketIds } } : {}),
             })) };
         } catch (error) { return dockerFailure(error, options); }
     },

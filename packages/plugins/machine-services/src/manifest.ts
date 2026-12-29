@@ -13,6 +13,7 @@ import { monitorActions } from './monitorWebhooks.js';
 import { monitorCapabilityContributions, monitorDefinitions, monitorKinds, monitorObserved } from './monitorDefinitions.js';
 import { composeRuntime } from './compose.js';
 import { dockerRuntime } from './docker.js';
+import { listenerAdapter, listenerRuntime } from './listener.js';
 import { HealthCheckSourceConfigV1ProtocolSchema, HealthCheckSetupInputV1ProtocolSchema,
     HealthCheckSetupPreviewInputV1ProtocolSchema, HealthCheckSetupPreviewResultV1ProtocolSchema,
     HealthCheckHttpConfigV1ProtocolSchema } from '@happier-dev/plugin-sdk';
@@ -163,8 +164,12 @@ export const plugin = definePlugin({
         systemd: { declaration: { files: [], roles: ['nativeServiceLifecycle'] }, runtime: systemdRuntime },
         compose: { declaration: { files: [], roles: ['nativeServiceLifecycle'] }, runtime: composeRuntime },
         'docker-container': { declaration: { files: [], roles: ['nativeServiceLifecycle'] }, runtime: dockerRuntime },
+        [listenerAdapter.localId]: { declaration: { files: [], roles: ['nativeServiceLifecycle'] }, runtime: listenerRuntime },
     },
 });
 
 export const PLUGIN_MANIFEST = plugin.manifest;
 export const manifest = PLUGIN_MANIFEST;
+export { isListenerAdapter, listenerAdapter, listenerResourceId, observeListener,
+    type ListenerDiscoveryEvidence, type ListenerInventory, type ListenerSocket, type ListenerSocketSnapshot } from './listener.js';
+export { readDockerPortBindings } from './dockerRuntime.js';

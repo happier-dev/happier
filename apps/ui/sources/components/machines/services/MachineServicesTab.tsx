@@ -44,6 +44,7 @@ import {
   machineServiceIcon,
   machineServiceGroupOf,
   machineServiceStateSpeaks,
+  machineServiceStateLabel,
   machineServiceExpectedStop,
   machineServiceReadFreshness,
 } from './machineServicesPresentation';
@@ -286,7 +287,7 @@ function MachineServicesList(
       fields: machineServiceColumnFields<ServicesListItem>((item) => item.kind === 'service' ? item.row : null, list.usageFor),
       accessibilityLabel: (item) => item.kind === 'environment'
         ? `${environmentTitle(item.environmentId)}, ${t('machineServices.environmentRow.services', { count: item.rows.length })}`
-        : `${machineServiceDisplayName(item.row)}, ${t(`machineServices.state.${item.row.state}`)}`,
+        : `${machineServiceDisplayName(item.row)}, ${machineServiceStateLabel(item.row)}`,
       testID: (item) => item.kind === 'environment'
         ? `machine-services-environment-${item.environmentId}` : `machine-service-${item.row.serviceId}`,
       columnTitles: { title: t('machineServices.columns.service'), titleMeta: t('machineServices.columns.port') },

@@ -1,6 +1,7 @@
 import { isLocalServiceInventoryTargetV1, projectLocalServiceMachineSummaryV1, type LocalServiceMachineSummaryV1, type LocalServiceSessionProgramSummaryV1 } from '@happier-dev/protocol/local/services/inventory/v1';
 import { LocalServiceLauncherSnapshotV1Schema, type LocalServiceLauncherScopeV1, type LocalServiceLauncherSnapshotV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { listenerResourceId, type ListenerInventory, type ListenerSocket } from '@happier-dev/plugins-machine-services/manifest';
 
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { createParkWatch, type ParkWatchResult } from '@/daemon/lifecycle/parkWatch';
@@ -21,6 +22,8 @@ export type LocalServiceInventoryWatchResult = ParkWatchResult<NormalizedLocalSe
 
 /** The Machine list is its owner's: a read that arrived over a transport passes its `ingress` and is judged here. */
 export type LocalServiceInventoryRoutes = Readonly<{
+    /** In-process source for an already admitted bundled Machine service. */
+    listenerInventory: ListenerInventory;
     getSummary?(ingress?: RpcHandlerContext): Promise<LocalServiceMachineSummaryV1>;
     /** Latest observation, including silent timestamp updates, without awaiting a new scan. */
     readCurrentSnapshot(): NormalizedLocalServiceInventorySnapshot;
@@ -80,11 +83,34 @@ export function createLocalServiceInventoryRoutes(input: Readonly<{
      * inventory nobody has scanned. Coalesced by the same single flight as `refreshSnapshot`.
      */
     ensureFreshSnapshot?: () => Promise<void>;
+    isInventoryEnabled?: () => boolean;
     /** Fired whenever the parked-watcher count changes, so the runtime can follow demand. */
     onWatcherCountChanged?: (count: number) => void;
     observeLauncherScopes?: (scopes: readonly LocalServiceLauncherScopeV1[], signal?: AbortSignal) => Promise<() => void>;
 }>): LocalServiceInventoryRoutes & Readonly<{ hasLifecycleDemand(): boolean }> {
     const watches = createParkWatch({ onWatcherCountChanged: input.onWatcherCountChanged });
+    const listenerSnapshots = new WeakMap<NormalizedLocalServiceInventorySnapshot, ReadonlyMap<string, ListenerSocket>>();
+    const readListenerSnapshot = () => {
+        const snapshot = input.registry.getSnapshot();
+        if (snapshot.generatedAt === 0 || snapshot.refreshState === 'error' || input.isInventoryEnabled?.() === false) return null;
+        const retained = listenerSnapshots.get(snapshot);
+        if (retained) return retained;
+        const sockets = new Map<string, ListenerSocket>();
+        for (const entry of snapshot.entries) {
+            // A successful scan keeps missing entries for inventory history. Only current
+            // listeners witness presence. A failed scan never reaches this projection.
+            if (entry.state !== 'listening') continue;
+            const name = entry.labels.find(label => label.source === 'user')?.text.trim();
+            const socket = { protocol: entry.protocol, address: entry.address.host, port: entry.port,
+                pid: entry.provenance?.process?.pid, ...(name ? { name } : {}) };
+            const id = listenerResourceId(socket);
+            const existing = sockets.get(id);
+            if (!existing) sockets.set(id, socket);
+            else if (existing.pid !== socket.pid) sockets.set(id, { ...existing, pid: undefined });
+        }
+        listenerSnapshots.set(snapshot, sockets);
+        return sockets;
+    };
     let subscribedLaunchers = 0;
     const readFor = async <T>(ingress: RpcHandlerContext | undefined, read: () => T | Promise<T>): Promise<T> => {
         if (!ingress) return await read();
@@ -97,6 +123,17 @@ export function createLocalServiceInventoryRoutes(input: Readonly<{
     };
 
     return {
+        listenerInventory: {
+            async read() {
+                await input.ensureFreshSnapshot?.();
+                return readListenerSnapshot();
+            },
+            observe(listener) {
+                const unsubscribe = input.registry.subscribe(() => listener(readListenerSnapshot()));
+                const releaseDemand = watches.retainDemand();
+                return () => { unsubscribe(); releaseDemand(); };
+            },
+        },
         getSummary: ingress => readFor(ingress, input.getSummary ?? (() => projectLocalServiceMachineSummaryV1(input.registry.getSnapshot()))),
         readCurrentSnapshot: input.registry.getSnapshot,
         getSnapshot: ingress => readFor(ingress, async () => {
