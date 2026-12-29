@@ -534,7 +534,7 @@ it('hands off one exact Panel frame from a retained Design package with no Mix s
     } finally { await f.dispose(); }
 });
 
-it.each([true, false])('applies a packaged image from another Work when bytes match: %s', async sameBytes => {
+it.each([true, false])('applies a packaged image from another Work and reuses matching bytes: %s', async sameBytes => {
     const destinationPicture = { assetId: 'cover', mime: 'image/png', bytes: Uint8Array.of(1) };
     const sourcePicture = sameBytes ? { ...destinationPicture, assetId: 'source-cover' }
         : { ...destinationPicture, bytes: Uint8Array.of(2) };
@@ -568,28 +568,32 @@ it.each([true, false])('applies a packaged image from another Work when bytes ma
         const handoff = { ...input, sessionId: session.sessionId, idempotencyKey: 'implement-mix' };
         if (sameBytes) {
             await expect(f.invoke(ids.mixHandoff, handoff)).resolves.toMatchObject({ kind: 'sendResult' });
-            await f.invoke(ids.mixApply, input);
-            const saved = f.rows.get('destination')!;
-            expect(saved.assets).toEqual(['cover']);
-            expect(saved.parameters).toContainEqual(expect.objectContaining({ kind: 'image', defaultAssetId: 'cover' }));
-            const tree = saved.frames[frameId]!.layerTree;
-            expect(tree.nodes.card).toMatchObject({ children: [expect.any(String), 'copy'] });
-            const parent = tree.nodes.card;
-            if (parent?.kind !== 'element') throw new Error('Expected the destination layer');
-            const copiedImage = parent.children[0]!;
-            const copied = tree.nodes[copiedImage];
-            if (copied?.kind !== 'element') throw new Error('Expected the copied image');
-            expect(copied).toMatchObject({ tag: 'img', assetId: 'cover' });
-            expect(designMediaCreditParts(copied)).toContainEqual({ text: 'Ada', href: 'https://example.com/ada' });
-            expect(projectDesignPlacementParameters(saved, frameId, copiedImage)).toMatchObject([
-                { value: { kind: 'asset', assetId: 'cover' }, edited: false },
-            ]);
         } else {
-            await expect(f.invoke(ids.mixApply, input)).rejects.toMatchObject({ code: 'design_mix_asset_unavailable' });
-            expect(f.revisions.get('destination')).toEqual(revision);
             await expect(f.invoke(ids.mixHandoff, handoff)).rejects.toMatchObject({ code: 'design_mix_asset_unavailable' });
             expect(f.sends).toHaveLength(0);
         }
+        f.artifactReads.length = 0;
+        await expect(f.invoke(ids.mixApply, input)).resolves.toMatchObject({ kind: 'applied' });
+        const assetId = sameBytes ? 'cover' : createDesignPackageAssetV1(sourcePicture.mime, sourcePicture.bytes).assetId;
+        expect(f.artifactReads.filter(id => id === 'first')).toHaveLength(sameBytes ? 1 : 2);
+        const saved = f.rows.get('destination')!;
+        expect(saved.assets).toEqual(sameBytes ? ['cover'] : ['cover', assetId]);
+        expect(saved.parameters).toContainEqual(expect.objectContaining({ kind: 'image', defaultAssetId: assetId }));
+        const tree = saved.frames[frameId]!.layerTree;
+        expect(tree.nodes.card).toMatchObject({ children: [expect.any(String), 'copy'] });
+        const parent = tree.nodes.card;
+        if (parent?.kind !== 'element') throw new Error('Expected the destination layer');
+        const copiedImage = parent.children[0]!;
+        const copied = tree.nodes[copiedImage];
+        if (copied?.kind !== 'element') throw new Error('Expected the copied image');
+        expect(copied).toMatchObject({ tag: 'img', assetId });
+        expect(designMediaCreditParts(copied)).toContainEqual({ text: 'Ada', href: 'https://example.com/ada' });
+        expect(projectDesignPlacementParameters(saved, frameId, copiedImage)).toMatchObject([
+            { value: { kind: 'asset', assetId }, edited: false },
+        ]);
+        const reopened = decodeDesignPackageV1(f.storedBodyAt('destination', f.revisions.get('destination')!).bytes!);
+        expect(reopened.assets.get('cover')?.bytes).toEqual(destinationPicture.bytes);
+        expect(reopened.assets.get(assetId)?.bytes).toEqual(sourcePicture.bytes);
     } finally { await f.dispose(); }
 });
 
@@ -639,6 +643,41 @@ it.each(['font-family', 'font'] as const)('copies the packaged face used in %s i
             ...input.destination, revision: f.revisions.get('destination')!, frameRevision: f.rows.get('destination')!.frames[frameId]!.frameRevision,
         }, proposal: { localId: 'font-mix' } })).rejects.toMatchObject({ code: 'design_mix_asset_unavailable' });
         expect(f.proposals).toHaveLength(0);
+    } finally { await f.dispose(); }
+});
+
+it('carries a picture from a Panel drawing whose destination never used it, and Undo removes it', async () => {
+    const picture = createDesignPackageAssetV1('image/png', Uint8Array.of(137, 80, 78, 71));
+    const f = await createDesignMixFixture({ pictures: [picture], team: true });
+    try {
+        const source = f.rows.get('first')!;
+        source.assets = [picture.assetId];
+        const tree = importDesignHtml('<img alt="Panel cover">');
+        const nodeId = tree.roots[0]!;
+        const layer = tree.nodes[nodeId];
+        if (layer?.kind !== 'element') throw new Error('Expected the picture layer');
+        layer.assetId = picture.assetId;
+        source.frames[frameId]!.layerTree = tree;
+        const input = { destination: pinned('destination'), variants: [{ ...pinned('first'), selections: [
+            { nodeId, target: { kind: 'insert', parentId: 'card', index: 0 } },
+            { nodeId, target: { kind: 'insert', parentId: 'card', index: 1 } },
+        ] }] };
+        await expect(f.invoke(ids.mixApply, { ...input, proposal: { localId: 'picture-mix' } }))
+            .rejects.toMatchObject({ code: 'design_mix_asset_unavailable' });
+        expect(f.proposals).toHaveLength(0);
+        await expect(f.invoke(ids.mixApply, input)).resolves.toMatchObject({ kind: 'applied' });
+        const savedRevision = f.revisions.get('destination')!;
+        const reopened = decodeDesignPackageV1(f.storedBodyAt('destination', savedRevision).bytes!);
+        expect([...reopened.assets.keys()]).toEqual([picture.assetId]);
+        expect(reopened.assets.get(picture.assetId)?.bytes).toEqual(picture.bytes);
+        const saved = DesignWorkV1Schema.parse(JSON.parse(reopened.snapshot));
+        expect(saved.assets).toEqual([picture.assetId]);
+        const copies = Object.values(saved.frames[frameId]!.layerTree.nodes).filter(node => node.kind === 'element' && node.tag === 'img');
+        expect(copies).toEqual([expect.objectContaining({ assetId: picture.assetId }), expect.objectContaining({ assetId: picture.assetId })]);
+        await f.invoke(ids.restore, { ref: input.destination.ref, expectedRevision: savedRevision, bodyVersion: revision.bodyVersion });
+        const restored = f.storedBodyAt('destination', f.revisions.get('destination')!);
+        expect(restored.bytes).toBeUndefined();
+        expect(f.rows.get('destination')!.assets).toEqual([]);
     } finally { await f.dispose(); }
 });
 

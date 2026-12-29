@@ -11,7 +11,7 @@ import { projectNativeJsonValueForTransport, ProtocolComposerAttachmentAuthorVal
 import { PluginSessionInputIdempotencyKeyV1Schema } from '@happier-dev/plugin-sdk/sessions';
 
 import { collectDesignFontFaces } from '../artifacts/designFontClosure.js';
-import { encodeDesignPackageV1, fontFaceIdentityKey, includeDesignWorkAssetIds, prepareDesignWorkMedia,
+import { designPackageAssetIdFromSha256, encodeDesignPackageV1, fontFaceIdentityKey, includeDesignWorkAssetIds, prepareDesignWorkMedia,
     type DesignPackageAssetV1, type DesignPackageFontFaceV1 } from '../artifacts/designPackageV1.js';
 import { designId } from '../artifacts/designMarkup.js';
 import { buildDesignHandoffBundle } from '../artifacts/designExport.js';
@@ -215,6 +215,12 @@ export function prepareMix(input: MixInput, opened: { destination: MixFrame; sou
             }
             const assetId = destinationImages.get(digest);
             if (assetId !== undefined) return assetId;
+            const mime = source.mimeByAssetId?.get(id);
+            if (mime !== undefined) {
+                const carried = carryAsset(part, id, designPackageAssetIdFromSha256(mime, digest));
+                destinationImages.set(digest, carried);
+                return carried;
+            }
         }
         unavailableAsset(part);
     }

@@ -4291,7 +4291,7 @@ describe('Design Panel journeys from the mounted card', () => {
         expect(reopened.element.querySelector('[aria-label="Previous exploration"]')).toBeNull();
     });
 
-    it('previews and applies a picked image backed by identical bytes in the destination', async () => {
+    it.each(['already used', 'never used'] as const)('previews and applies a picked image %s by the destination drawing', async usage => {
         const bytes = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
         const pictures = ['local-cover', 'source-cover'].map(assetId => ({ assetId, mime: 'image/png', bytes }));
         const native = await createDesignMixFixture({ targetSession, pictures });
@@ -4301,7 +4301,7 @@ describe('Design Panel journeys from the mounted card', () => {
             const source = pinned(artifactId);
             const work = native.rows.get(artifactId)!;
             const assetId = pictures[index]!.assetId;
-            work.assets = [assetId];
+            work.assets = index === 1 || usage === 'already used' ? [assetId] : [];
             if (index === 1) {
                 const { layerTree } = work.frames[frameId]!;
                 layerTree.nodes.cover = { kind: 'element', namespace: 'html', tag: 'img', children: [],
@@ -4334,9 +4334,12 @@ describe('Design Panel journeys from the mounted card', () => {
         await page.click('Apply to Pricing');
         expect(native.revisions.get('destination')?.bodyVersion).toBe(2);
         const saved = native.rows.get('destination')!;
-        expect(saved.assets).toEqual(['local-cover']);
+        const assetId = usage === 'already used' ? 'local-cover' : createDesignPackageAssetV1('image/png', bytes).assetId;
+        expect(saved.assets).toEqual([assetId]);
         expect(Object.values(saved.frames[frameId]!.layerTree.nodes))
-            .toContainEqual(expect.objectContaining({ tag: 'img', assetId: 'local-cover' }));
+            .toContainEqual(expect.objectContaining({ tag: 'img', assetId }));
+        const reopened = decodeDesignPackageV1(native.storedBodyAt('destination', native.revisions.get('destination')!).bytes!);
+        expect(reopened.assets.get(assetId)?.bytes).toEqual(bytes);
     });
 
     it('can remove an uncopiable part and still mix the retained selection', async () => {
