@@ -50,6 +50,8 @@ export type WorkflowActionCliInput = Readonly<{
   hasWorkflowFlag: (flag: string) => boolean;
   /** Whether whole-input JSON or an Action field flag already supplies this field. */
   supplies: (path: string) => boolean;
+  /** Reads a top-level Action field before the workflow binds its shorthand. */
+  readSuppliedField: (key: string) => unknown;
   /** Composes the canonical Action input once the workflow resolved its own fields. */
   compose: (resolved: Readonly<Record<string, unknown>>) => ComposedActionCliInput;
 }>;
@@ -123,6 +125,9 @@ export function parseWorkflowActionCliInput(
     hasWorkflowFlag: (flag: string) => workflowFlagsSeen.has(flag),
     supplies: (path: string) => Object.prototype.hasOwnProperty.call(parsed.callerOverlay, path)
       || (parsed.canonicalBase !== null && Object.prototype.hasOwnProperty.call(parsed.canonicalBase, path)),
+    readSuppliedField: (key: string) => Object.hasOwn(parsed.callerOverlay, key)
+      ? parsed.callerOverlay[key]
+      : parsed.canonicalBase?.[key],
     compose: (resolved) => {
       const overlap = Object.keys(resolved).filter((path) => (
         Object.prototype.hasOwnProperty.call(parsed.callerOverlay, path)

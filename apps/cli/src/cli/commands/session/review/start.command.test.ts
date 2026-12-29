@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { BROWSER_VIEWPORT_PRESETS } from '@happier-dev/protocol/browser/input/v1';
+import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 
 import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
 
@@ -23,7 +25,50 @@ vi.mock('@/session/actions/ensureCliActionPolicySettings', () => ({
 }));
 
 describe('happier session review start command', () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => {
+    vi.clearAllMocks();
+    execute.mockReset();
+  });
+
+  const testers = [
+    { kind: 'session', session: { serverId: 'home', sessionId: 'tester-one' } },
+    { kind: 'session', session: { serverId: 'home', sessionId: 'tester-two' } },
+  ];
+  const qa = ['review', 'start', 'sess-review', '--qa', '--testers', JSON.stringify(testers),
+    '--instructions', 'Save and reload.', '--target-size', 'phone', '--json'];
+  const app = { url: 'http://localhost:5173/ledger' };
+  const deps = { readCredentialsFn: async () => ({ token: 'test-token', encryption: null, credentialProvenance: 'api_token' as const }) };
+
+  it('sends a single Try it step through the existing review action and returns its refusal unchanged', async () => {
+    execute.mockResolvedValueOnce({ ok: false, errorCode: 'action_disabled', error: 'Review is disabled.' });
+    const { handleSessionCommand } = await import('../handleSessionCommand');
+    const output = captureConsoleJsonOutput();
+    try {
+      await handleSessionCommand([...qa, '--app', app.url], deps);
+      const { width, height } = BROWSER_VIEWPORT_PRESETS.phone;
+      expect(execute).toHaveBeenCalledExactlyOnceWith('review.start', ReviewStartInputSchema.parse({
+        sessionId: 'sess-review-1', reviewers: testers, instructions: 'Save and reload.',
+        steps: [{ kind: 'try', reviewers: testers, instructions: 'Save and reload.',
+          tryIt: { app, targets: [{ targetId: 'phone', kind: 'browser', viewport: { width, height } }] } }],
+      }), expect.objectContaining({ surface: 'cli', defaultSessionId: 'sess-review-1' }));
+      expect(output.json()).toMatchObject({ ok: false, kind: 'session_review_start', error: { code: 'action_disabled' } });
+    } finally {
+      output.restore();
+    }
+  });
+
+  it('surfaces the review input refusal for a missing app address', async () => {
+    const { handleSessionCommand } = await import('../handleSessionCommand');
+    const output = captureConsoleJsonOutput();
+    try {
+      await handleSessionCommand(qa, deps);
+      expect(output.json()).toMatchObject({ ok: false, kind: 'session_review_start',
+        error: { code: 'invalid_arguments', message: expect.stringContaining('tryIt.app') } });
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      output.restore();
+    }
+  });
   it('returns the admitted Workflow and Review round for a composed selection', async () => {
     const run = { id: 'review-workflow', sourceArtifactId: null, ownerAccountId: 'account', visibleTeamId: null,
       attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null,
