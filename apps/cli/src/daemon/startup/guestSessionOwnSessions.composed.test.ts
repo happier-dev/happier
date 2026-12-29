@@ -840,6 +840,30 @@ it.each<Begins>(['the Agent goes on by itself', 'somebody types in its terminal'
   expect(await db.sessionPendingMessage.count({ where: { sessionId: unsharedId } })).toBe(0);
 }, 180_000);
 
+it("waits for the original input in a plain guest's other Session on this computer", async () => {
+  const actionId = 'session.input.result.get';
+  const journey = await openGuestJourney('plain', { [actionId]: {}, 'session.message.send': {} }, 'admin');
+  const { fixture, guest, issued, unsharedId } = journey;
+  const { home } = fixture;
+  const sessionId = await createSession(home, { accountId: guest.accountId, machineId: home.machineId, active: true });
+  const agent = await runAgent(fixture, journey, guest.accountId);
+  await agent.ask();
+  await agent.begin('the Agent goes on by itself');
+
+  const localId = 'first-prompt';
+  const sent = await agent.act('session.message.send', { sessionId, localId, message: 'First prompt', reply: 'none' });
+  expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true });
+  const waited = await agent.act(actionId, { sessionId, localId, timeoutSeconds: 1 });
+  expect(waited, JSON.stringify(waited)).toMatchObject({
+    ok: true, result: { ok: true, sessionId, localId, result: { kind: 'pending' } },
+  });
+  const bindings = issued.flatMap(item => item && 'authorization' in item ? [item.authorization.binding] : []);
+  expect(bindings).toContainEqual(expect.objectContaining({ actionId, target: { kind: 'session', sessionId } }));
+
+  const refused = await agent.act(actionId, { sessionId: unsharedId, localId, timeoutSeconds: 1 });
+  expect(refused).toMatchObject({ ok: false });
+}, 180_000);
+
 it.each<Begins>(['the Agent goes on by itself', 'somebody types in its terminal'])("posts in a Discussion and messages another Session in the owner's own Session when %s", async begins => {
   const fixture = await openHome();
   const { home } = fixture;
