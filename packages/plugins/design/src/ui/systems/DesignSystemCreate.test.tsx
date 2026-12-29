@@ -449,6 +449,7 @@ describe('Design system sources and the run', () => {
 
     it('adds a published System as blend evidence at the selected version', async () => {
         const pointer = { sourceId: 'community', itemId: 'published-system', version: '2.0.0' };
+        let listedVersion = pointer.version;
         const summary = { ...pointer, kind: 'designSystem', title: 'Published system' };
         const repoSystem = blendDesignSystem({ evidence: [repoEvidence] }).system;
         const system = { ...repoSystem, designMarkdown: '# Published guidance',
@@ -457,12 +458,17 @@ describe('Design system sources and the run', () => {
         const executeAction: ExecuteDesignAction = async (id, input) => {
             if (id === 'registries.sources.list') return { sources: [{ id: pointer.sourceId, title: 'Community' }] };
             if (id === REGISTRY_ITEMS_LIST_ACTION_ID_V1) {
-                return { pages: [{ sourceId: pointer.sourceId, status: { state: 'ok' }, items: [summary], nextCursor: null }] };
+                return { pages: [{ sourceId: pointer.sourceId, status: { state: 'ok' }, items: [{ ...summary, version: listedVersion }], nextCursor: null }] };
             }
             if (id === REGISTRY_ITEMS_READ_ACTION_ID_V1) {
-                expect(input).toEqual({ kind: 'designSystem', ...pointer });
-                return { item: { summary, fetchedAt: 1, payload: { kind: 'designSystem', state: 'published', version: pointer.version,
-                    contentBase64: Buffer.from(freezePublishedDesignSystemV1(system, undefined)).toString('base64') } } };
+                const { version } = input as { version: string };
+                expect([pointer.version, '3.0.0']).toContain(version);
+                const revisionSystem = version === pointer.version ? system : {
+                    ...system, designMarkdown: '# Updated spacing',
+                    tokenModes: system.tokenModes.map(mode => ({ ...mode, tokens: { '--sc-spacing-lg': '24px' } })),
+                };
+                return { item: { summary: { ...summary, version }, fetchedAt: 1, payload: { kind: 'designSystem', state: 'published', version,
+                    contentBase64: Buffer.from(freezePublishedDesignSystemV1(revisionSystem, undefined)).toString('base64') } } };
             }
             if (id === DESIGN_ACTION_IDS.blend) return blendDesignSystem(input as never);
             throw new Error(id);
@@ -473,14 +479,25 @@ describe('Design system sources and the run', () => {
             await view.render();
             await act(async () => view.button('Registry').click());
             await flush();
-            await act(async () => view.button('Published system').click());
-            await act(async () => [...view.container.querySelectorAll<HTMLButtonElement>('.dss-drw button')].find(button => button.textContent === 'Add')!.click());
+            const addPublished = async () => {
+                const item = [...view.container.querySelectorAll<HTMLButtonElement>('.dss-drw button')]
+                    .find(button => button.textContent?.includes('Published system'))!;
+                await act(async () => item.click());
+                await act(async () => [...view.container.querySelectorAll<HTMLButtonElement>('.dss-drw button')].find(button => button.textContent === 'Add')!.click());
+            };
+            await addPublished();
+            listedVersion = '3.0.0';
+            await act(async () => view.button('Registry').click());
+            await flush();
+            await addPublished();
             await act(async () => view.button('Extract').click());
             await flush();
             expect(onBlended).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-                evidence: [expect.objectContaining({ source: 'registry', revision: pointer.version })],
+                evidence: [expect.objectContaining({ source: 'registry', revision: pointer.version }),
+                    expect.objectContaining({ source: 'registry', revision: '3.0.0' })],
                 result: expect.objectContaining({ system: expect.objectContaining({
                     tokenModes: expect.arrayContaining([expect.objectContaining({ id: 'paper', tokens: expect.objectContaining({ '--sc-primary': '#C4471F' }) })]),
+                    provenance: expect.arrayContaining([pointer.version, '3.0.0'].map(revision => expect.objectContaining({ source: 'community#published-system', revision }))),
                 }) }),
             }));
         } finally { await view.unmount(); }

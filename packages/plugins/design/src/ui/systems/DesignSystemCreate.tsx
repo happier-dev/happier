@@ -192,7 +192,7 @@ function Drawer({ kind, props, machineId, sourceSession, onAdd, onFiles }: {
     const addRegistry = async (item: DesignRegistryItem) => {
         try {
             const input = { kind: 'registry' as const, ...pinnedRegistryInput(item) };
-            onAdd([{ id: `registry-${item.sourceId}-${item.itemId}`, kind: 'registry', name: item.title, detail: say('plugins.design.ui.registry3', 'Registry · {sourceId}', { sourceId: registry.sourceTitle(item.sourceId) }), input }]);
+            onAdd([{ id: `registry-${JSON.stringify([input.sourceId, input.itemId, input.version])}`, kind: 'registry', name: item.title, detail: say('plugins.design.ui.registry3', 'Registry · {sourceId}', { sourceId: registry.sourceTitle(item.sourceId) }), input }]);
         } catch (error) {
             const reason = await refusalText(error, say('plugins.design.ui.thisListingCouldNotBe', 'This listing could not be added.'));
             if (!signal.aborted) setMessage(reason);
