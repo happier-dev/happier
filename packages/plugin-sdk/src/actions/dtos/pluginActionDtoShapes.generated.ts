@@ -5519,6 +5519,13 @@ export type ActionDtoShape_150c4ca5a29dc795 = [
         termsUrl?: string;
     }
 ][0];
+export type ActionDtoShape_151188e1aa339eb9 = [
+    {
+        nativeId: string;
+        managedId: string;
+        deletion?: 'native_delete_blocked' | 'pending' | undefined;
+    }
+][0];
 export type ActionDtoShape_15331326e46695f8 = [
     {
         profile: unknown;
@@ -6900,9 +6907,6 @@ export type ActionDtoShape_1aef9e03349add5e = [
         launchId?: 'device_code' | 'primary' | undefined;
     }
 ][0];
-export type ActionDtoShape_1af2b2565d70f680 = [
-    undefined | ActionDtoShape_c17468abb24aa389[]
-][0];
 export type ActionDtoShape_1afb6e8880d71268 = [
     {
         slotId: string;
@@ -7200,6 +7204,14 @@ export type ActionDtoShape_1c45c0a890577139 = [
     {
         [x: string]: unknown;
         kind: 'manualImport';
+    }
+][0];
+export type ActionDtoShape_1c460821e4aa9d2c = [
+    {
+        providerId: string;
+        status: 'checked' | 'pending' | 'unavailable';
+        lastCheckedAt: null | number;
+        items: ActionDtoShape_151188e1aa339eb9[];
     }
 ][0];
 export type ActionDtoShape_1c588002ae2b9f43 = [
@@ -11079,6 +11091,9 @@ export type ActionDtoShape_2c7c72069f0d9fe0 = [
         kind: 'user';
         userId: string;
     }
+][0];
+export type ActionDtoShape_2c7dae358d1d6b55 = [
+    undefined | ActionDtoShape_1c460821e4aa9d2c[]
 ][0];
 export type ActionDtoShape_2c89421a3510e698 = [
     {
@@ -30288,12 +30303,6 @@ export type ActionDtoShape_7a1e2184b7fb9bf8 = [
         effectiveStateMode: 'isolated' | 'shared' | null;
     }
 ][0];
-export type ActionDtoShape_7a240c6532591e90 = [
-    {
-        nativeId: string;
-        managedId: string;
-    }
-][0];
 export type ActionDtoShape_7a2fa199974b9934 = [
     undefined | ActionDtoShape_c97304a3344dc932
 ][0];
@@ -48219,14 +48228,6 @@ export type ActionDtoShape_c16947f82397d5ce = [
 ][0];
 export type ActionDtoShape_c169c8c5d0f4889d = [
     null | undefined | ActionDtoShape_f1237afbefcfc0da | ActionDtoShape_6fbb721597e63812
-][0];
-export type ActionDtoShape_c17468abb24aa389 = [
-    {
-        providerId: string;
-        status: 'checked' | 'pending' | 'unavailable';
-        lastCheckedAt: null | number;
-        items: ActionDtoShape_7a240c6532591e90[];
-    }
 ][0];
 export type ActionDtoShape_c1763d9c55e25687 = [
     {

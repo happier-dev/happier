@@ -8943,6 +8943,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.cumulativeLayoutShift'
     | 'plugins.seo.ui.currentEnvironment'
     | 'plugins.seo.ui.dataThrough'
+    | 'plugins.seo.ui.dataforseoAccount'
     | 'plugins.seo.ui.dataforseoUsEnglish'
     | 'plugins.seo.ui.daysAgo'
     | 'plugins.seo.ui.declaredCanonical'
@@ -9014,7 +9015,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.goalEvent'
     | 'plugins.seo.ui.good'
     | 'plugins.seo.ui.googleAiOverviews'
-    | 'plugins.seo.ui.googleBing'
     | 'plugins.seo.ui.googleChoseADifferentCanonical'
     | 'plugins.seo.ui.googleHasNoApiTo'
     | 'plugins.seo.ui.googleLoadsThePageOnce'
@@ -9099,6 +9099,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.lookUpMetrics'
     | 'plugins.seo.ui.low'
     | 'plugins.seo.ui.manyImpressionsCtrWellUnder'
+    | 'plugins.seo.ui.marketExample'
     | 'plugins.seo.ui.measureAiMentions'
     | 'plugins.seo.ui.measuresOnePageTheSame'
     | 'plugins.seo.ui.measuringLcpBlockingTimeAnd'
@@ -9207,10 +9208,10 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.over1000'
     | 'plugins.seo.ui.overview'
     | 'plugins.seo.ui.overviewCounts'
-    | 'plugins.seo.ui.overviewMarket'
     | 'plugins.seo.ui.overviewRange'
     | 'plugins.seo.ui.overviewSiteCited'
     | 'plugins.seo.ui.overviewSiteNotCited'
+    | 'plugins.seo.ui.overviewTotalPrice'
     | 'plugins.seo.ui.p75AtOrUnder'
     | 'plugins.seo.ui.p75BetweenAnd'
     | 'plugins.seo.ui.p75Daily'
@@ -9373,6 +9374,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.startAListByHand'
     | 'plugins.seo.ui.state'
     | 'plugins.seo.ui.status'
+    | 'plugins.seo.ui.stillMissing'
     | 'plugins.seo.ui.structuredData'
     | 'plugins.seo.ui.submitChangedPagesFrom'
     | 'plugins.seo.ui.submitChangedPagesFromThe'
@@ -9409,9 +9411,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.thisSiteCouldNotBe'
     | 'plugins.seo.ui.timeToFirstByte'
     | 'plugins.seo.ui.title'
-    | 'plugins.seo.ui.to'
     | 'plugins.seo.ui.toCountConversionsYourHome'
-    | 'plugins.seo.ui.toVsTo'
     | 'plugins.seo.ui.today'
     | 'plugins.seo.ui.today2'
     | 'plugins.seo.ui.tooFewSamplesYet'
@@ -20862,6 +20862,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.cumulativeLayoutShift",
   "plugins.seo.ui.currentEnvironment",
   "plugins.seo.ui.dataThrough",
+  "plugins.seo.ui.dataforseoAccount",
   "plugins.seo.ui.dataforseoUsEnglish",
   "plugins.seo.ui.daysAgo",
   "plugins.seo.ui.declaredCanonical",
@@ -20933,7 +20934,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.goalEvent",
   "plugins.seo.ui.good",
   "plugins.seo.ui.googleAiOverviews",
-  "plugins.seo.ui.googleBing",
   "plugins.seo.ui.googleChoseADifferentCanonical",
   "plugins.seo.ui.googleHasNoApiTo",
   "plugins.seo.ui.googleLoadsThePageOnce",
@@ -21018,6 +21018,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.lookUpMetrics",
   "plugins.seo.ui.low",
   "plugins.seo.ui.manyImpressionsCtrWellUnder",
+  "plugins.seo.ui.marketExample",
   "plugins.seo.ui.measureAiMentions",
   "plugins.seo.ui.measuresOnePageTheSame",
   "plugins.seo.ui.measuringLcpBlockingTimeAnd",
@@ -21126,10 +21127,10 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.over1000",
   "plugins.seo.ui.overview",
   "plugins.seo.ui.overviewCounts",
-  "plugins.seo.ui.overviewMarket",
   "plugins.seo.ui.overviewRange",
   "plugins.seo.ui.overviewSiteCited",
   "plugins.seo.ui.overviewSiteNotCited",
+  "plugins.seo.ui.overviewTotalPrice",
   "plugins.seo.ui.p75AtOrUnder",
   "plugins.seo.ui.p75BetweenAnd",
   "plugins.seo.ui.p75Daily",
@@ -21292,6 +21293,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.startAListByHand",
   "plugins.seo.ui.state",
   "plugins.seo.ui.status",
+  "plugins.seo.ui.stillMissing",
   "plugins.seo.ui.structuredData",
   "plugins.seo.ui.submitChangedPagesFrom",
   "plugins.seo.ui.submitChangedPagesFromThe",
@@ -21328,9 +21330,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.thisSiteCouldNotBe",
   "plugins.seo.ui.timeToFirstByte",
   "plugins.seo.ui.title",
-  "plugins.seo.ui.to",
   "plugins.seo.ui.toCountConversionsYourHome",
-  "plugins.seo.ui.toVsTo",
   "plugins.seo.ui.today",
   "plugins.seo.ui.today2",
   "plugins.seo.ui.tooFewSamplesYet",

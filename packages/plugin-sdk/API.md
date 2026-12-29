@@ -1004,6 +1004,7 @@
 | `./actions` | `databaseActionLocalIdV1` | value | any |
 | `./actions` | `databaseActionMetadata` | value | any |
 | `./actions` | `databaseActionOperationClass` | value | any |
+| `./actions` | `formatQualifiedPluginActionId` | value | any |
 | `./actions` | `getActionSpec` | value | any |
 | `./actions` | `getPluginMachineExecutionRouting` | value | any |
 | `./actions` | `isDatabaseActionIdV1` | value | any |
@@ -1088,6 +1089,7 @@
 | `./agents` | `AuthoredAgentCapabilitySurfaceV2` | type | any |
 | `./agents` | `AuthoredAgentSessionCapabilitiesV2` | type | any |
 | `./agents` | `AuthoredAgentSessionOpenRouteV2` | type | any |
+| `./agents` | `CLAUDE_CLI_DIRECTORY_FLAGS` | value | any |
 | `./agents` | `CLAUDE_CLOUD_SWITCH_ENV_KEYS` | value | any |
 | `./agents` | `CLAUDE_CLOUD_SWITCH_NAME` | value | any |
 | `./agents` | `CLAUDE_REMOTE_DEBUG_CATEGORIES` | value | any |
@@ -1114,6 +1116,7 @@
 | `./agents` | `PluginHostOwnedAgentDeclaration` | type | any |
 | `./agents` | `buildAgentTargetKeyV2` | value | any |
 | `./agents` | `buildClaudePredecessorMessageMeta` | value | any |
+| `./agents` | `countClaudeCliOptionValues` | value | any |
 | `./agents` | `isValidClaudeRemoteAdvancedOptionsJson` | value | any |
 | `./agents` | `normalizeClaudeRemoteAdvancedOptionsJson` | value | any |
 | `./agents` | `normalizeClaudeUnifiedTerminalHost` | value | any |
@@ -1475,6 +1478,8 @@
 | `./agents/runtime` | `ForkResultV1` | type | daemon |
 | `./agents/runtime` | `ForkSessionMetadata` | type | any |
 | `./agents/runtime` | `ForkSurfaceV1` | type | daemon |
+| `./agents/runtime` | `GEMINI_ACP_CREDENTIALS_UNAVAILABLE` | value | daemon |
+| `./agents/runtime` | `GEMINI_ACP_VERTEX_CONFIGURATION_INCOMPLETE` | value | daemon |
 | `./agents/runtime` | `GoalControlFailure` | type | daemon |
 | `./agents/runtime` | `HandoffAvailabilityRequestV1` | type | daemon |
 | `./agents/runtime` | `HandoffAvailabilityV1` | type | daemon |
@@ -1520,6 +1525,7 @@
 | `./agents/runtime` | `RuntimeOutboundTranscriptUsageObservationV1` | type | daemon |
 | `./agents/runtime` | `SESSION_EVENT_ACTION_SIDECAR_KEY` | value | daemon |
 | `./agents/runtime` | `SESSION_OPEN_URL_ACTION_LABEL_KEYS` | value | daemon |
+| `./agents/runtime` | `STEER_REQUIRES_OWN_TURN` | value | daemon |
 | `./agents/runtime` | `SessionContextUsageSnapshotV1` | type | any |
 | `./agents/runtime` | `SessionContextUsageSnapshotV1Schema` | value | daemon |
 | `./agents/runtime` | `SessionGoalControlFailureV1` | type | any |
@@ -1619,6 +1625,7 @@
 | `./agents/runtime` | `readAgentSessionRuntimeRetryAttempt` | value | daemon |
 | `./agents/runtime` | `readAgentStartupFailureCode` | value | daemon |
 | `./agents/runtime` | `readCodexAppServerTransport` | value | daemon |
+| `./agents/runtime` | `readCodexSpendLimitCode` | value | daemon |
 | `./agents/runtime` | `readDistinctNativeForkChildSessionId` | value | daemon |
 | `./agents/runtime` | `readLegacyCodexRuntimeHandle` | value | daemon |
 | `./agents/runtime` | `readNonBlankOpaqueIdentifier` | value | daemon |
@@ -1858,6 +1865,7 @@
 | `./connected-accounts` | `ConnectedAccountState` | type | daemon |
 | `./connected-accounts` | `ConnectedAccountsService` | type | any |
 | `./connected-accounts` | `ConnectedServiceCredentialRecordV1` | type | any |
+| `./connected-accounts` | `ConnectedServiceCredentialRevisionV1Schema` | value | any |
 | `./connected-accounts` | `ConnectedServiceId` | type | any |
 | `./connected-accounts` | `ConnectedServiceLimitCategoryV1Schema` | value | any |
 | `./connected-accounts` | `ConnectedServiceQuotaRecoveryCreditDetailsByIdV1` | type | any |
@@ -2319,6 +2327,7 @@
 | `./database` | `TELEMETRY_ANALYTICS_VISIT_MEASURES_V1` | value | any |
 | `./database` | `TELEMETRY_COSTS_READ_ACTION_ID_V1` | value | any |
 | `./database` | `TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1` | value | any |
+| `./database` | `TELEMETRY_EVENTS_BOT_TRAFFIC_ACTION_ID_V1` | value | any |
 | `./database` | `TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1` | value | any |
 | `./database` | `TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1` | value | any |
 | `./database` | `TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1` | value | any |
@@ -2392,6 +2401,7 @@
 | `./errors` | `ActionFailureCauseV1ProtocolSchema` | value | any |
 | `./errors` | `ActionFailureCauseV1Schema` | value | any |
 | `./errors` | `PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE` | value | any |
+| `./errors` | `PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE` | value | any |
 | `./errors` | `PluginError` | value | any |
 | `./errors` | `SessionGoalControlDiagnosticStage` | type | any |
 | `./errors` | `isActionApprovalDeclinedErrorCode` | value | any |
@@ -2586,6 +2596,7 @@
 | `./fs` | `parseConnectedAccountNativeHomeState` | value | daemon |
 | `./fs` | `placeArrivingFile` | value | any |
 | `./fs` | `readConnectedAccountNativeHomeState` | value | daemon |
+| `./fs` | `readWorkspacePathSpellingV1` | value | daemon |
 | `./fs` | `removeHappierTempDirAsync` | value | daemon |
 | `./fs` | `reportTempDirCleanupFailure` | value | daemon |
 | `./fs` | `resolveConfiguredNativeHomePath` | value | daemon |
@@ -2717,6 +2728,7 @@
 | `./machine-provisioners` | `MachineProvisionerDimensionOptionV1` | type | any |
 | `./machine-provisioners` | `MachineProvisionerDimensionV1` | type | any |
 | `./machine-provisioners` | `MachineProvisionerGuestHomeV1` | type | any |
+| `./machine-provisioners` | `MachineProvisionerInventoryDeleteResultV1` | type | any |
 | `./machine-provisioners` | `MachineProvisionerNativeCauseV1` | type | any |
 | `./machine-provisioners` | `MachineProvisionerNativeCauseV1Schema` | value | any |
 | `./machine-provisioners` | `MachineProvisionerNativeCredentialApplyInputV1` | type | any |
@@ -2841,6 +2853,7 @@
 | `./machine-provisioners/ssh` | `materializeSshIdentityPrivateKeyToTempFile` | value | daemon |
 | `./machine-provisioners/ssh` | `observeMachineProvisionerSshHost` | value | any |
 | `./machine-provisioners/ssh` | `parseRemoteHostWorkspaceBindingV1` | value | daemon |
+| `./machine-provisioners/ssh` | `readOpenSshSignInFailure` | value | daemon |
 | `./machine-provisioners/ssh` | `resolveMachineProvisionerSshBootstrap` | value | any |
 | `./managed-services` | `ManagedDependenciesService` | type | daemon |
 | `./managed-services` | `ManagedDependencyContribution` | type | any |
@@ -3297,8 +3310,10 @@
 | `./protocol` | `SessionPullRequestWatchStateV1Schema` | value | any |
 | `./protocol` | `TRANSCRIPT_ANNOTATION_ATTACHMENT_IDENTITY_V1` | value | any |
 | `./protocol` | `TRIAGE_COMPOSITE_IDENTIFIER_PATTERN_V1` | value | any |
+| `./protocol` | `TRIAGE_INTERNAL_TASK_GET_ACTION_LOCAL_ID_V1` | value | any |
 | `./protocol` | `TRIAGE_SINGLE_LINE_STRING_PATTERN_V1` | value | any |
 | `./protocol` | `TRIAGE_SOURCE_INSTANCE_ID_PATTERN_V1` | value | any |
+| `./protocol` | `TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1` | value | any |
 | `./protocol` | `TodoAssigneeV1ProtocolSchema` | value | any |
 | `./protocol` | `TodoClaimAttemptBindingV1ProtocolSchema` | value | any |
 | `./protocol` | `TodoClaimMutationV1ProtocolSchema` | value | any |
@@ -3591,6 +3606,7 @@
 | `./resources` | `isPluginTranscriptActivityContentTypeV1` | value | any |
 | `./resources` | `openZipEntriesV1` | value | any |
 | `./resources` | `projectArtifactFolderTreeV1` | value | any |
+| `./resources` | `readArtifactRevisionDisplayAuthorV1` | value | any |
 | `./resources` | `readDesignMdDocumentV1` | value | any |
 | `./resources` | `readDesignPreviewPhotoDeliveryV1` | value | any |
 | `./resources` | `readIconifyJsonV1` | value | any |
@@ -3741,12 +3757,14 @@
 | `./scm` | `ScmCommitCreateRequest` | type | any |
 | `./scm` | `ScmCommitCreateResponse` | type | any |
 | `./scm` | `ScmCommitHookContentChanges` | type | any |
+| `./scm` | `ScmCommitOidSchema` | value | any |
 | `./scm` | `ScmCommitPublication` | type | any |
 | `./scm` | `ScmCommitResolveOutcomeRequest` | type | any |
 | `./scm` | `ScmCommitResolveOutcomeResponse` | type | any |
 | `./scm` | `ScmCommitUndoLastRequest` | type | any |
 | `./scm` | `ScmCommitUndoLastResponse` | type | any |
 | `./scm` | `ScmComparison` | type | any |
+| `./scm` | `ScmComparisonCaptureOutputSchema` | value | any |
 | `./scm` | `ScmComparisonSchema` | value | any |
 | `./scm` | `ScmComparisonSource` | type | any |
 | `./scm` | `ScmComparisonSourceProtocolSchema` | value | any |
@@ -3933,6 +3951,7 @@
 | `./scm` | `parseScmPatchPaths` | value | any |
 | `./scm` | `parseScmRemoteUrl` | value | any |
 | `./scm` | `parseUnifiedDiffHunks` | value | any |
+| `./scm` | `readScmHostingRepositoryIdentityFromWebUrl` | value | any |
 | `./scm` | `resolveScmReviewBranchPushTarget` | value | any |
 | `./scm` | `resolveScmScopedChangedPaths` | value | any |
 | `./scm` | `reviewBranchNameFor` | value | any |
@@ -3984,6 +4003,7 @@
 | `./scm/backend` | `mapSaplingScmErrorCode` | value | any |
 | `./scm/backend` | `projectScmBackendFailure` | value | daemon |
 | `./scm/backend` | `readCurrentBackendRuntimeServices` | value | daemon |
+| `./scm/backend` | `readGitScmSshFailure` | value | any |
 | `./scm/backend` | `readUntrackedFileStats` | value | daemon |
 | `./scm/backend` | `resolveBackendCommandMaxOutputBytes` | value | daemon |
 | `./scm/backend` | `resolveScmBackendCapabilities` | value | any |
@@ -4233,6 +4253,7 @@
 | `./sessions` | `projectSessionRuntimeFailureCause` | value | daemon |
 | `./sessions` | `projectSessionSpawnNewActionInputV2` | value | daemon |
 | `./sessions` | `readAgentStartupFailureDetails` | value | daemon |
+| `./sessions` | `readContextCompactionFailurePreview` | value | any |
 | `./sessions` | `readHappierStructuredInputV1FromMeta` | value | any |
 | `./sessions` | `readLeadingSlashCommandName` | value | any |
 | `./sessions` | `readPendingLocalId` | value | any |
@@ -5213,8 +5234,10 @@
 | `./voice` | `createVoiceRecordSchema` | value | any |
 | `./voice` | `resolveVoiceProviderLanguagePreference` | value | any |
 | `./voice` | `withVoiceSchemaField` | value | any |
+| `./voice/client` | `COMPUTER_NORMALIZED_COORDINATE_SPACE_V1` | value | any |
 | `./voice/client` | `HAPPIER_VOICE_BINDING_NONCE_DYNAMIC_VARIABLE` | value | client |
 | `./voice/client` | `HAPPIER_VOICE_LEASE_ID_DYNAMIC_VARIABLE` | value | client |
+| `./voice/client` | `NORMALIZED_IMAGE_SIZE_V1` | value | any |
 | `./voice/client` | `OpenAiRealtimeWebSocketDriverInput` | type | client |
 | `./voice/client` | `PluginVoiceAgentSessionRealtimeService` | type | client |
 | `./voice/client` | `RealtimeVoiceProviderProtocol` | type | client |
@@ -5230,6 +5253,7 @@
 | `./voice/client` | `VoiceGuidanceAvailability` | type | client |
 | `./voice/client` | `VoiceHostTextPlayback` | type | client |
 | `./voice/client` | `VoiceHostedConversationService` | type | client |
+| `./voice/client` | `VoiceMediaImagePart` | type | any |
 | `./voice/client` | `VoiceMediaStreamHandle` | type | client |
 | `./voice/client` | `VoiceMicSession` | type | client |
 | `./voice/client` | `VoiceMicrophoneMode` | type | client |
@@ -5250,6 +5274,7 @@
 | `./voice/client` | `VoiceRealtimePreparation` | type | client |
 | `./voice/client` | `VoiceRealtimeToolCall` | type | client |
 | `./voice/client` | `VoiceRealtimeToolCallV1Schema` | value | client |
+| `./voice/client` | `VoiceRealtimeToolDelivery` | type | any |
 | `./voice/client` | `VoiceRealtimeToolResult` | type | client |
 | `./voice/client` | `VoiceRealtimeToolResultV1Schema` | value | client |
 | `./voice/client` | `VoiceRuntimePlatform` | type | client |
@@ -5279,6 +5304,7 @@
 | `./voice/client` | `normalizeVoiceFailureCode` | value | client |
 | `./voice/client` | `projectVoiceRealtimeToolResultOutput` | value | client |
 | `./voice/client` | `readOpenAiRealtimeIdentity` | value | client |
+| `./voice/client` | `resizeImageMark` | value | any |
 | `./voice/speech` | `SpeechProviderRuntime` | type | daemon |
 | `./voice/speech` | `VoiceProviderCatalogItem` | type | daemon |
 | `./voice/speech` | `VoiceSpeechCatalogDeclaration` | type | daemon |
