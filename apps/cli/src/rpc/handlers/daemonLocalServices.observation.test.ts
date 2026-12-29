@@ -105,7 +105,7 @@ it('pushes only the requested Session program count and ports without requesting
     registry.replaceSnapshot(snapshot);
     const ensureFreshSnapshot = vi.fn(async () => {});
     const onWatcherCountChanged = vi.fn();
-    const routes = createLocalServiceInventoryRoutes({ registry, ensureFreshSnapshot, onWatcherCountChanged });
+    const routes = createLocalServiceInventoryRoutes({ registry, accountId: 'custodian', machineId, ensureFreshSnapshot, onWatcherCountChanged });
     const rpc = new RpcHandlerManager({ scopePrefix: machineId, localMachineId: machineId, encryptionMode: 'plain', logger() {},
         authorizeRequest: request => authorizeMachineRpcRequest(request, {
             machineId, resolveCustodianAccountId: async () => 'custodian', resolveInstallationId: () => 'installation_1',

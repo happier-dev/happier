@@ -45,11 +45,10 @@ export type LocalServiceInventoryRoutes = Readonly<{
     }>, ingress?: RpcHandlerContext): Promise<LocalServiceInventoryWatchResult>;
     watchSessionProgramSummary(input: Readonly<{
         sessionId: string;
-        guest?: boolean;
         includePrograms?: true;
         held?: LocalServiceSessionProgramSummaryV1;
         signal?: AbortSignal;
-    }>): Promise<ParkWatchResult<LocalServiceSessionProgramSummaryV1>>;
+    }>, ingress?: RpcHandlerContext): Promise<ParkWatchResult<LocalServiceSessionProgramSummaryV1>>;
     /** The same parked owner, restricted to the caller's already-admitted launcher projection. */
     watchLauncherSnapshot(input: Readonly<{
         targets: LocalServiceLauncherSnapshotV1['targets'];
@@ -172,16 +171,22 @@ export function createLocalServiceInventoryRoutes(input: Readonly<{
                 return result.changed && base ? { ...result, base } : result;
             } finally { release?.(); }
         }),
-        watchSessionProgramSummary(request) {
+        async watchSessionProgramSummary(request, ingress) {
+            const guest = await assertLocalServiceReadCustody(
+                { accountId: input.accountId, machineId: input.machineId ?? '', context: ingress },
+                { sessionProgramSummaryId: request.sessionId },
+            ) !== undefined;
             let previousPrograms: ReturnType<typeof input.registry.getSnapshot>['backgroundPrograms'];
             let previousFailures: ReturnType<typeof input.registry.getSnapshot>['recordedProgramFailures'];
             let previousEntries: ReturnType<typeof input.registry.getSnapshot>['entries'] | undefined;
-            let summary: LocalServiceSessionProgramSummaryV1 = { runningCount: 0, ports: [] };
+            let summary: LocalServiceSessionProgramSummaryV1 = {
+                runningCount: 0, ports: [], ...(request.includePrograms ? { programs: [] } : {}),
+            };
             const isNewer = () => {
                 const { backgroundPrograms: programs, recordedProgramFailures, entries: inventoryEntries } = input.registry.getSnapshot();
-                const failures = request.guest ? undefined : recordedProgramFailures;
+                const failures = guest ? undefined : recordedProgramFailures;
                 // A guest opens ports from the launcher list, so only the ports listed there count for them.
-                const entries = request.guest ? inventoryEntries : undefined;
+                const entries = guest ? inventoryEntries : undefined;
                 if (programs !== previousPrograms || failures !== previousFailures || entries !== previousEntries) {
                     previousPrograms = programs;
                     previousFailures = failures;
@@ -192,7 +197,7 @@ export function createLocalServiceInventoryRoutes(input: Readonly<{
                     let hasUnlistedProgram = false;
                     const ports = new Set<number>();
                     const projectedPrograms: LocalServiceSessionProgramSummaryV1['programs'] =
-                        request.guest && request.includePrograms ? [] : undefined;
+                        request.includePrograms ? [] : undefined;
                     for (const program of programs ?? []) {
                         if (program.sessionId !== request.sessionId) continue;
                         runningCount += 1;
@@ -208,7 +213,7 @@ export function createLocalServiceInventoryRoutes(input: Readonly<{
                     }
                     summary = {
                         // The guest notice compares this count with the Session's visible ports.
-                        runningCount: request.guest ? ports.size + Number(hasUnlistedProgram) : runningCount,
+                        runningCount: guest ? ports.size + Number(hasUnlistedProgram) : runningCount,
                         ...(exitedCount > 0 ? { exitedCount } : {}),
                         ports: [...ports].sort((a, b) => a - b),
                         ...(projectedPrograms ? { programs: projectedPrograms.sort((a, b) => a.id.localeCompare(b.id)) } : {}),

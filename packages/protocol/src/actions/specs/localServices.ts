@@ -15,7 +15,7 @@ import {
 } from '../../local/services/actions/v1.js';
 import { DaemonLocalServiceInventorySnapshotRequestV1Schema, DaemonLocalServiceInventorySnapshotResponseV1Schema,
   DaemonLocalServiceInventoryRefreshRequestV1Schema, LocalServiceInventoryCountResponseV1Schema,
-  LocalServiceInventorySnapshotV1Schema } from '../../local/services/inventory/v1.js';
+  DaemonLocalServiceInventoryWatchRequestV1Schema, LocalServiceInventorySnapshotV1Schema, LocalServiceInventorySessionProgramsResultV1Schema } from '../../local/services/inventory/v1.js';
 import {
   DaemonLocalServiceLauncherHistoryClearResponseV1Schema,
   DaemonLocalServiceLauncherLeafRequestV1Schema,
@@ -62,6 +62,15 @@ const RuntimeLocalServiceMachineInputSchema = lazyZodSchema(() => z.looseObject(
     sessionId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
     workspaceId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
   }));
+
+const SESSION_PROGRAMS_PROJECTION = 'session_programs';
+
+export const LocalServiceInventorySessionProgramsInputV1Schema = lazyZodSchema(() => z.strictObject({
+  machineId: DaemonLocalServiceInventoryWatchRequestV1Schema.shape.machineId,
+  sessionId: DaemonLocalServiceInventoryWatchRequestV1Schema.shape.sessionProgramSummary.def.innerType.shape.sessionId,
+  workspaceId: RuntimeLocalServiceMachineInputSchema.shape.workspaceId,
+  projection: z.literal(SESSION_PROGRAMS_PROJECTION),
+}));
 
 const RuntimeLocalServiceLauncherActionInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(z.extend(RuntimeLocalServiceMachineInputSchema, {
   targetId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
@@ -177,6 +186,16 @@ export function createLocalServiceActionCliProjection(actionId: RuntimeActionIdV
       action: actionCliDerivedDefault(kind),
       ...((value as Readonly<Record<string, unknown>>).requestId === undefined ? { requestId: actionCliDerivedDefault(context.invocationId) } : {}) }),
   };
+  if (actionId === 'localServices.inventory.list') {
+    const inputSchema = lazyZodSchema(() => z.strictObject({
+      machineId: DaemonLocalServiceInventorySnapshotRequestV1Schema.shape.machineId,
+      sessionId: z.optional(LocalServiceInventorySessionProgramsInputV1Schema.shape.sessionId),
+      projection: z.optional(z.enum(['count', SESSION_PROGRAMS_PROJECTION])),
+    }));
+    return { ...base, inputSchema, wholeInputSchema: lazyZodSchema(() => z.union([
+      LocalServiceInventorySessionProgramsInputV1Schema, DaemonLocalServiceInventorySnapshotRequestV1Schema,
+    ])) };
+  }
   const domain = resolveLocalServiceDomainActionRpcBinding(actionId);
   const inputSchema = domain?.requestSchema ?? DaemonLocalServiceLauncherStartRequestV1Schema;
   return { ...base, inputSchema, wholeInputSchema: inputSchema };
@@ -226,7 +245,7 @@ export const LOCAL_SERVICES_RUNTIME_ACTION_TITLES: RuntimeActionSpecFamily['titl
 
 export const LOCAL_SERVICES_RUNTIME_ACTION_DESCRIPTIONS: Readonly<Partial<Record<RuntimeActionIdV1, string>>> = Object.freeze({
   'projects.service.relocate': 'Stop the exact current service, prepare current files, then start on the reviewed destination. Supply sourceMachineId from the reviewed source checkout, independently of currentTarget and selectedTarget. A failed start leaves the service stopped; sharing must be reviewed again.',
-  'localServices.inventory.list': 'List the local services detected on a machine.',
+  'localServices.inventory.list': 'List local services on a Machine, or use projection "session_programs" with a sessionId to list its running programs.',
   'localServices.inventory.refresh': 'Refresh the detected local services inventory.',
   'localServices.launcher.snapshot': 'Read the current local service launcher state.',
   'localServices.launcher.start': 'Start a managed local service from a launch target.',
@@ -257,6 +276,7 @@ export const LOCAL_SERVICES_RUNTIME_ACTION_DESCRIPTIONS: Readonly<Partial<Record
 export const LOCAL_SERVICES_RUNTIME_ACTION_INPUT_SCHEMAS = lazyActionSpecRecord(() => Object.freeze({
   'projects.service.relocate': ProjectServiceRelocateInputV1Schema,
   'localServices.inventory.list': lazyZodSchema(() => z.union([
+    LocalServiceInventorySessionProgramsInputV1Schema,
     z.strictObject({ ...RuntimeLocalServiceMachineInputSchema.shape, projection: z.literal('count') }),
     z.looseObject({ ...RuntimeLocalServiceMachineInputSchema.shape, projection: z.optional(z.never()) }),
   ])),
@@ -283,7 +303,9 @@ export const LOCAL_SERVICES_RUNTIME_ACTION_INPUT_SCHEMAS = lazyActionSpecRecord(
 
 export const LOCAL_SERVICES_RUNTIME_ACTION_OUTPUT_SCHEMAS = lazyActionSpecRecord(() => Object.freeze({
   'projects.service.relocate': ProjectServiceRelocateResultV1Schema,
-  'localServices.inventory.list': lazyZodSchema(() => z.union([LocalServiceInventoryCountResponseV1Schema, LocalServiceInventorySnapshotV1Schema])),
+  'localServices.inventory.list': lazyZodSchema(() => z.union([
+    LocalServiceInventorySessionProgramsResultV1Schema, LocalServiceInventoryCountResponseV1Schema, LocalServiceInventorySnapshotV1Schema,
+  ])),
   'localServices.inventory.refresh': LocalServiceInventorySnapshotV1Schema,
   'localServices.launcher.snapshot': LocalServiceLauncherSnapshotV1Schema,
   'localServices.launcher.start': DaemonLocalServiceLauncherStartResponseV1Schema,

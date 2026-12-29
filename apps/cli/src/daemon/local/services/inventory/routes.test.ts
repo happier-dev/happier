@@ -127,9 +127,14 @@ describe('createLocalServiceInventoryRoutes', () => {
         });
         const database = classified(5432, 'system', true);
         registry.replaceSnapshot({ ...snapshotAt(1_000), entries: [database], backgroundPrograms: [program('database', 10, 5432)] });
-        const routes = createLocalServiceInventoryRoutes({ registry });
+        const routes = createLocalServiceInventoryRoutes({ registry, accountId: 'owner', machineId: 'machine-a' });
         const read = async (guest: boolean) => {
-            const result = await routes.watchSessionProgramSummary({ sessionId: 'session-a', guest });
+            const result = await routes.watchSessionProgramSummary({ sessionId: 'session-a' }, guest ? {
+                machineAdmission: { actorAccountId: 'guest', custodianAccountId: 'owner', machineId: 'machine-a',
+                    installationId: 'installation-a', role: 'use', encryptionMode: 'plain' },
+                ownSessionReadId: 'session-a', signal: new AbortController().signal,
+                verifyMachineAdmissionCurrent: async () => true,
+            } : undefined);
             if (!result.changed) throw new Error('missing summary');
             return result.snapshot;
         };

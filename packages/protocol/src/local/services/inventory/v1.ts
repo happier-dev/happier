@@ -323,6 +323,11 @@ export const LocalServiceSessionProgramSummaryV1Schema = lazyZodSchema(() => z.s
 }));
 export type LocalServiceSessionProgramSummaryV1 = z.infer<typeof LocalServiceSessionProgramSummaryV1Schema>;
 
+/** The finite Session inventory Action always requests the projected rows. */
+export const LocalServiceInventorySessionProgramsResultV1Schema = lazyZodSchema(() => z.strictObject({
+  summary: z.required(LocalServiceSessionProgramSummaryV1Schema, { programs: true }),
+}));
+
 export const DaemonLocalServiceSessionProgramSummaryWatchResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('changed', [
   z.strictObject({ protocolVersion: z.literal(1), changed: z.literal(true), summary: LocalServiceSessionProgramSummaryV1Schema }),
   z.strictObject({ protocolVersion: z.literal(1), changed: z.literal(false) }),

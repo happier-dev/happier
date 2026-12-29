@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { DaemonLocalServiceSessionProgramSummaryWatchResponseV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
 import { LocalServiceActionResultV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
@@ -39,6 +40,13 @@ import { createSessionNotificationContextFixture } from '@/testkit/backends/sess
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { registerDaemonLocalServicesMachineRpcHandlers } from './daemonLocalServices';
+import { findCompiledActionCliCommand, listCompiledActionCliCommands } from '@/cli/actions/compiledCommands';
+import { runCompiledActionCliCommand } from '@/cli/actions/executeCommand';
+import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
+import { createRequesterHopFixture } from '@/testkit/auth/requesterHop';
+import { createCliLocalServiceActionDeps } from '@/session/actions/cliActionDeps/localServices';
+import type { ActionExecutorContext } from '@happier-dev/protocol';
+import type { ProcessTreeTerminationInput, ProcessTreeTerminationResult } from '@/processes/terminate/terminateProcessTree';
 
 const attribution = (accountId: string) => ({
   serverId: 'home-a',
@@ -55,7 +63,7 @@ const attribution = (accountId: string) => ({
  * custody store), which returns the context the daemon already holds for a tracked Session.
  */
 describe("Services ingress admission of a guest's own Session", () => {
-  const setup = () => {
+  const setup = (stopBackgroundProgramTree?: (input: ProcessTreeTerminationInput) => Promise<ProcessTreeTerminationResult>) => {
     const guestSession: TrackedSession = {
       trackingKey: legacyPidSessionTrackingKey(4101),
       pid: 4101,
@@ -103,7 +111,7 @@ describe("Services ingress admission of a guest's own Session", () => {
     });
     const seen: (RpcHandlerContext['requesterSessionBootstrap'] | null)[] = [];
     const runtime = createLocalServicesDaemonRuntime({ machineId: 'machine_1', accountId: 'custodian',
-      startLoop: false, inventoryEnabled: () => true });
+      startLoop: false, inventoryEnabled: () => true, stopBackgroundProgramTree });
     const { inventoryRegistry } = runtime;
     const ownProgram = { id: 'guest-worker', sessionId: 'guest-session', workspacePath: '/guest',
       pid: 4102, label: 'Guest worker', command: 'guest-worker', status: 'running' as const, ports: [] };
@@ -197,11 +205,12 @@ describe("Services ingress admission of a guest's own Session", () => {
       machineAdmission: { actorAccountId, custodianAccountId: 'custodian', machineId: 'machine_1',
         installationId: 'installation_1', role: 'use', encryptionMode: 'plain' },
     });
-    const asGuest = (method: string, params: unknown, requestId?: string) => rpc.handleRequest({
+    const asAccount = (actorAccountId: string, method: string, params: unknown, requestId?: string) => rpc.handleRequest({
       method: `machine_1:${method}`, params, requestId,
-      machineAdmission: { actorAccountId: 'guest', custodianAccountId: 'custodian', machineId: 'machine_1',
-        installationId: 'installation_1', role: 'use', encryptionMode: 'plain' },
+      machineAdmission: { actorAccountId, custodianAccountId: 'custodian', machineId: 'machine_1',
+        installationId: 'installation_1', role: actorAccountId === 'custodian' ? 'manage' : 'use', encryptionMode: 'plain' },
     });
+    const asGuest = (method: string, params: unknown, requestId?: string) => asAccount('guest', method, params, requestId);
     const watch = (sessionId: string, held?: unknown, requestId?: string) =>
       asGuest(RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH,
         { machineId: 'machine_1', sessionProgramSummary: { sessionId, includePrograms: true, held } }, requestId);
@@ -215,7 +224,7 @@ describe("Services ingress admission of a guest's own Session", () => {
       v: 1, machineId: 'machine_1', generatedAt: generatedAt++, refreshState: 'idle',
       entries: listening ? listenerEntries : [], diagnostics: [], backgroundPrograms: programs,
     });
-    return { start, seen, releases, summary, publishPrograms, asGuest, watch, stop, publish, ownProgram, listener, runtime, inventoryRegistry, rpc };
+    return { start, seen, releases, summary, publishPrograms, asAccount, asGuest, watch, stop, publish, ownProgram, listener, runtime, inventoryRegistry, rpc, sessionAccounts };
   };
 
   it('lets an admitted guest read the program summary only for their own Session', async () => {
@@ -247,6 +256,107 @@ describe("Services ingress admission of a guest's own Session", () => {
     await guestSummary(1, []);
     publishPrograms(false, 0);
     await guestSummary(0, []);
+  });
+
+  it('lists an admitted guest’s own programs through the CLI and Agent Action and reopens after targeted Stop', async () => {
+    const stoppedPids: number[] = [];
+    const { asAccount, publish, stop, ownProgram, runtime, sessionAccounts } = setup(async ({ targets }) => {
+      stoppedPids.push(...targets.map(({ pid }) => pid));
+      publish([sibling, foreign]);
+      return { status: 'complete', outcomes: [] };
+    });
+    const selected = { ...ownProgram, startedAt: 1000 };
+    const sibling = { ...ownProgram, id: 'guest-sibling', pid: 4103 };
+    const foreign = { ...ownProgram, id: 'owner-private-worker', sessionId: 'owner-session', pid: 5103 };
+    publish([selected, sibling, foreign]);
+    const actors = createRequesterHopFixture({
+      installed: { accountId: 'custodian' }, requester: { accountId: 'guest' },
+      foreign: { accountId: 'foreign' }, sessionId: selected.sessionId,
+    });
+    const executorFor = (actor: typeof actors.installed) => createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      readActionsSettings: () => normalizeActionsSettingsV1(null),
+      ...createCliLocalServiceActionDeps({ credentials: actor.credentials, serverId: 'home-a' }, {
+        projectHomeId: 'home-a', projectHomeAdmission: async () => null, withProjectHome: run => run(),
+        executionRunActionFailure: (errorCode, error = errorCode) => ({ ok: false, errorCode, error }),
+        // This replaces the Home RPC transport, including its admission envelope.
+        callMachineAction: async ({ method, request }) => readMachineActionRpcResult(await asAccount(actor.accountId, method, request)),
+      }),
+    });
+    const guest = executorFor(actors.requester);
+    const agent: ActionExecutorContext = { surface: 'agent', actionCaller: actors.agentSession,
+      authority: 'present_user', defaultSessionId: selected.sessionId, defaultSessionMachineId: 'machine_1',
+      serverId: 'home-a', runtimeAccountId: actors.requester.accountId };
+    const scoped = { machineId: 'machine_1', sessionId: selected.sessionId, projection: 'session_programs' };
+    const path = ['services', 'inventory', 'list'];
+    const command = findCompiledActionCliCommand(path, listCompiledActionCliCommands());
+    if (!command) throw new Error('Named inventory list command is missing');
+    const readCli = async () => {
+      const output = captureStdoutJsonOutput<{ ok: boolean; data: { summary: { programs: { id: string }[] } } }>();
+      const exitCode = process.exitCode;
+      try {
+        await runCompiledActionCliCommand({ command,
+          argv: [...path, '--json', '--server-id', 'home-a', '--input-json', JSON.stringify(scoped)],
+          deps: { readCredentialsForServerIdFn: async () => actors.requester.credentials,
+            getServerProfileFn: async () => ({ id: 'home-a', name: 'Selected Home', serverUrl: 'https://selected-home.example',
+              webappUrl: 'https://selected-home.example', createdAt: 1, updatedAt: 1, lastUsedAt: 1 }),
+            createExecutorFn: () => ({ execute: guest.execute,
+              resolveSessionTarget: async (sessionId) => ({ ok: true as const, sessionId, machineId: 'machine_1' }) }),
+          },
+        });
+        return output.json();
+      } finally {
+        output.restore();
+        process.exitCode = exitCode;
+      }
+    };
+    try {
+      const listed = await readCli();
+      expect(listed, JSON.stringify(listed)).toMatchObject({ ok: true, data: { summary: { programs: [
+        { id: sibling.id, label: sibling.label, ports: [] }, { id: selected.id, label: selected.label, ports: [] },
+      ] } } });
+      await expect(guest.execute(command.actionId, scoped, agent)).resolves.toMatchObject({ ok: true, result: listed.data });
+      const held = await sessionAccounts.resolveSessionAccountContext(selected.sessionId);
+      if (!held) throw new Error('Expected the Agent Session to hold requester custody');
+      try {
+        const ingress: RpcHandlerContext = {
+          requesterSessionBootstrap: held.bootstrap, signal: new AbortController().signal,
+          machineAdmission: { machineId: 'machine_1', installationId: 'installation_1', actorAccountId: actors.requester.accountId,
+            custodianAccountId: actors.installed.accountId, role: 'use', encryptionMode: 'plain' },
+          verifyMachineAdmissionCurrent: async () => true,
+        };
+        const nativeAgent = createActionExecutor({
+          ...createUnavailableActionTransportDeps(),
+          readActionsSettings: () => normalizeActionsSettingsV1(null),
+          runtimeActionExecute: createLocalServicesDaemonRuntimeActionExecutor({ routes: runtime, ingress,
+            featureGate: { isEnabled: () => true, async refresh() {} } }),
+        });
+        await expect(nativeAgent.execute(command.actionId, scoped, agent)).resolves.toMatchObject({ ok: true, result: listed.data });
+        await expect(nativeAgent.execute(command.actionId, { ...scoped, sessionId: foreign.sessionId }, agent))
+          .resolves.toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
+      } finally {
+        await sessionAccounts.releaseSessionAccountContext(held);
+      }
+      const owner = executorFor(actors.installed);
+      const ownerContext: ActionExecutorContext = { ...agent, actionCaller: { kind: 'host' },
+        surface: 'cli', runtimeAccountId: actors.installed.accountId };
+      await expect(owner.execute(command.actionId, { machineId: 'machine_1' }, ownerContext))
+        .resolves.toMatchObject({ ok: true, result: { machineId: 'machine_1' } });
+      await expect(owner.execute(command.actionId, { ...scoped, sessionId: foreign.sessionId }, ownerContext))
+        .resolves.toMatchObject({ ok: true, result: { summary: { programs: [{ id: foreign.id }] } } });
+      await expect(guest.execute(command.actionId, { machineId: 'machine_1' }, agent))
+        .resolves.toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
+      await expect(guest.execute(command.actionId, { ...scoped, sessionId: foreign.sessionId }, agent))
+        .resolves.toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
+      await expect(executorFor(actors.foreign).execute(command.actionId, scoped, { ...agent, runtimeAccountId: actors.foreign.accountId }))
+        .resolves.toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
+      const returnedId = listed.data.summary.programs[1]!.id;
+      expect(LocalServiceActionResultV1Schema.parse(await stop(returnedId))).toMatchObject({ status: 'succeeded' });
+      expect(stoppedPids).toEqual([selected.pid]);
+      expect(await readCli()).toMatchObject({ ok: true, data: { summary: { programs: [{ id: sibling.id }] } } });
+    } finally {
+      await runtime.stop();
+    }
   });
 
   it('watches only the guest Session’s program occurrences through replacements and port changes', async () => {

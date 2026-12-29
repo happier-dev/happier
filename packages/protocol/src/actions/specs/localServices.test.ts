@@ -23,6 +23,18 @@ const LOCAL_SERVICE_ACTION_BINDINGS = [
 ] as const;
 
 describe('local-services runtime Action specs', () => {
+  it('advertises the explicit Session programs projection to Agent and MCP callers', () => {
+    const selection = { machineId: 'machine_1', sessionId: 'session_1', projection: 'session_programs' };
+    for (const surface of ['agent', 'mcp'] as const) {
+      const definition = getActionDefinitionForCatalogSurface({ id: 'localServices.inventory.list', surface });
+      expect(definition).not.toBeNull();
+      const validate = compileActionInputJsonSchema(definition!.inputSchema);
+      expect(validate(selection)).toBe(true);
+      expect(validate({ ...selection, sessionId: undefined })).toBe(false);
+      expect(validate({ machineId: selection.machineId, projection: 'count' })).toBe(true);
+    }
+  });
+
   it('exposes finite Restart to agents and MCP with its dangerous default approval', () => {
     for (const surface of ['agent', 'mcp'] as const) {
       expect(getActionDefinitionForCatalogSurface({ id: 'localServices.actions.restartManaged', surface })).not.toBeNull();

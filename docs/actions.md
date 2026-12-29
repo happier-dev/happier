@@ -325,6 +325,16 @@ received Machine or inventory summaries first, then make at most one scalar read
 per mounted Session address and target Machine, without retry or a full-inventory
 fallback. Project rails use held summaries only.
 
+The same list Action accepts `projection: 'session_programs'` with a
+`machineId` and `sessionId`. In the CLI, pass all three through
+`happier services inventory list --json --input-json`. The finite read uses the
+existing Session inventory watch without a held summary and returns
+`{summary}` with the Session's program occurrence IDs, labels, and admitted
+ports. The IDs can be used to select the exact occurrence for Stop. A shared
+Machine guest with Use can read their own Session only. Full Machine inventory
+and Machine counts require custody. A daemon that serves Session summaries
+without program rows returns an update-required result for this projection.
+
 In unreleased 0.3 UI source, `captureLazyActionAccountContext` binds an Action to
 its explicit Home and Account rather than the focused Sync transport lifetime.
 Refreshing that Account's bearer preserves the captured authority when its
