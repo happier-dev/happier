@@ -44,8 +44,11 @@ export function matchesInstalledRestrictedWorkflowStartScope(
   authorization: ExternalActionExecutionAuthorizationV1,
 ): boolean {
   const { binding, requesterAccountContext } = authorization;
-  return Boolean(scope && !scope.managedEnrollment && isRestrictedWorkflowStartBindingV1(binding)
-    && isInstalledRestrictedDestination(scope, binding) && !binding.sealsRequesterSignIn
+  // A Full installation can receive a guest's signed Restricted grant without a Restricted sign-in.
+  const restrictedDestination = scope === undefined
+    ? binding.restrictedTarget === true && binding.accountId !== binding.custodianAccountId
+    : scope !== null && !scope.managedEnrollment && isInstalledRestrictedDestination(scope, binding);
+  return Boolean(restrictedDestination && isRestrictedWorkflowStartBindingV1(binding) && !binding.sealsRequesterSignIn
     && (binding.accountEncryptionMode === 'e2ee' ? requesterAccountContext?.installationId === binding.installationId
       : !requesterAccountContext));
 }
