@@ -673,6 +673,7 @@ type _SessionHostServicesMustStayNarrowAndProviderNeutral = AssertTrue<
     keyof AgentSessionHostServices,
     | 'publishWorkStatus'
     | 'observesTurnUsage'
+    | 'bindTurnUsage'
     | 'sessionHooks'
     | 'nativeLaunch'
     | 'startsRemote'
