@@ -25,7 +25,7 @@ type Observation = Readonly<{ key: string; lifetime: ServerAccountScopeLifetime;
  * re-reads when the enabled Agents change.
  */
 export function useLlmTaskRunnerAutoResolution(params: Readonly<{
-    task: LlmTaskIdV1;
+    task: LlmTaskIdV1 | null;
     machineId: string | null;
     serverId: string | null;
     permissionMode: LlmTaskPermissionMode;
@@ -39,10 +39,10 @@ export function useLlmTaskRunnerAutoResolution(params: Readonly<{
     const key = JSON.stringify([params.task, params.machineId, params.serverId, params.permissionMode, params.sessionAgentTargetKey]);
     const [observation, setObservation] = React.useState<Observation | null>(null);
     const [checking, setChecking] = React.useState(false);
-    const active = params.enabled && params.machineId !== null && params.serverId !== null && lifetime !== null;
+    const active = params.enabled && params.task !== null && params.machineId !== null && params.serverId !== null && lifetime !== null;
 
     React.useEffect(() => {
-        if (!active || !params.machineId || !params.serverId || !lifetime) return;
+        if (!active || !params.task || !params.machineId || !params.serverId || !lifetime) return;
         const { machineId, serverId, task, permissionMode, sessionAgentTargetKey } = params;
         const abort = new AbortController();
         let account: Awaited<ReturnType<typeof captureLazyActionAccountContext>> | null = null;

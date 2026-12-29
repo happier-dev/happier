@@ -2,6 +2,7 @@ import * as React from 'react';
 import { resolveCodingPromptBehaviorV1 } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import type { LlmTaskRunnerChoiceV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
+import { resolveLlmTaskRunnerChoiceV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
 
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -32,10 +33,14 @@ import { getSessionTitleGeneratorChoices, readSessionTitleGeneratorChoice } from
 
 const refs = BACKGROUND_TASKS_SETTINGS.settings;
 
-function MemoryRunnerEditor({ memory }: Readonly<{ memory: ReturnType<typeof useMachineMemorySettings> }>) {
+function MemoryRunnerEditor({ memory, backgroundDefault }: Readonly<{
+    memory: ReturnType<typeof useMachineMemorySettings>;
+    backgroundDefault: LlmTaskRunnerChoiceV1 | null | undefined;
+}>) {
     const { administrationTargetSelection, executionTarget: target, access, settings, writeHintRunner } = memory;
     const { ready, approval } = memory.action;
     const choice = settings.hints.summarizerRunner;
+    const effectiveChoice = resolveLlmTaskRunnerChoiceV1({ task: 'memory_hints', taskChoice: choice, backgroundDefault });
     const disabled = !ready || approval.approvalPending;
     function update(summarizerRunner: LlmTaskRunnerChoiceV1 | null | undefined) {
         void writeHintRunner(summarizerRunner);
@@ -44,7 +49,7 @@ function MemoryRunnerEditor({ memory }: Readonly<{ memory: ReturnType<typeof use
         <>
             <MachineAdministrationTargetSelector selection={administrationTargetSelection} testIDPrefix="background-tasks-memory-machine" presentation="chip" />
             {access !== 'ready' ? <Item title={t(access === 'pending' ? 'common.loading' : 'common.unavailable')} /> : <>
-                <LlmTaskRunnerPicker task="memory_hints" value={choice} onChange={update} unsetMeansAuto={false} disabled={disabled}
+                <LlmTaskRunnerPicker task="memory_hints" value={effectiveChoice} onChange={update} unsetMeansAuto={choice !== null} disabled={disabled}
                     machineId={target?.machine.id ?? null} serverId={target?.serverId ?? null}
                     testIDPrefix="background-tasks-memory-runner" />
                 {choice !== undefined && <Item title={t('settingsBackgroundTasks.useDefault')} disabled={disabled} onPress={() => update(undefined)} />}
@@ -84,7 +89,7 @@ export function BackgroundTasksSettingsView() {
 
     const visibleRunners = BACKGROUND_RUNNER_SETTINGS.filter(({ task }) =>
         (task !== 'memory_hints' || memoryEnabled) && (task !== 'scm_commit_message' || scmEnabled));
-    const rows = [{ task: 'session_title' as const, setting: refs.defaultRunner }, ...visibleRunners];
+    const rows = [{ task: null, setting: refs.defaultRunner }, ...visibleRunners];
     const byAnchor: Record<string, LlmTaskRunnerChoiceV1 | null | undefined> = {
         [refs.defaultRunner.anchor]: defaultRunner,
         [refs.sessionTitleRunner.anchor]: titleRunner,
@@ -95,14 +100,17 @@ export function BackgroundTasksSettingsView() {
     const renderRunner = ({ task, setting }: (typeof rows)[number]) => {
         const open = expanded === setting.anchor;
         const choice = byAnchor[setting.anchor];
-        const isDefault = setting === refs.defaultRunner;
+        const isDefault = task === null;
         const isVoice = task === 'voice_cleanup';
         const isMemory = task === 'memory_hints';
         const isCommit = task === 'scm_commit_message';
         const off = isVoice ? voiceRunner === null : isCommit ? !commitMessagesOn : isMemory && choice === null;
         const usesDefault = !isDefault && !off && choice == null;
+        const effectiveChoice = task ? resolveLlmTaskRunnerChoiceV1({
+            task, taskChoice: usesDefault ? undefined : off ? null : choice, backgroundDefault: defaultRunner,
+        }) : choice;
         const summary = isMemory && memory.access !== 'ready' ? t('settingsBackgroundTasks.perMachine')
-            : backgroundRunnerSummary(isVoice && usesDefault ? defaultRunner : choice, isDefault ? 'auto' : off ? 'off' : 'inherit');
+            : backgroundRunnerSummary(isVoice && usesDefault ? effectiveChoice : choice, isDefault ? 'auto' : off ? 'off' : 'inherit');
         const choose = async (next: LlmTaskRunnerChoiceV1 | null) => {
             const saved = await setSetting(setting, isVoice && next === null ? 'inherit' : projectNativeJsonValueForTransport(next));
             if (saved && isCommit && off) await setSetting(SOURCE_CONTROL_SETTINGS.settings.commitMessageGenerator, true);
@@ -113,11 +121,11 @@ export function BackgroundTasksSettingsView() {
             header={({ headerProps }) => <SettingRow setting={setting} {...headerProps} testID={`background-tasks-${setting.anchor}`}
                 subtitle={setting === refs.sessionTitleRunner ? backgroundTitleNote : undefined}
                 detail={summary} />}>
-            {isMemory ? <MemoryRunnerEditor memory={memory} /> : <>
-                <LlmTaskRunnerPicker task={task} value={choice} unsetMeansAuto={isDefault}
+            {isMemory ? <MemoryRunnerEditor memory={memory} backgroundDefault={defaultRunner} /> : <>
+                <LlmTaskRunnerPicker task={task} value={effectiveChoice} unsetMeansAuto={!off}
                     machineId={target?.machine.id ?? null} serverId={target?.serverId ?? null}
                     onChange={next => { void choose(next); }}
-                    testIDPrefix={`background-tasks-${task}`} />
+                    testIDPrefix={`background-tasks-${task ?? 'default-runner'}`} />
                 {!usesDefault && (!isDefault || choice != null) && <Item
                     title={t(isDefault ? 'settingsBackgroundTasks.resetToAuto' : 'settingsBackgroundTasks.useDefault')}
                     onPress={() => { void choose(null); }} />}

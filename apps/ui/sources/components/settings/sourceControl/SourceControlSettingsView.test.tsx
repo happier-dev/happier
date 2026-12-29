@@ -738,7 +738,7 @@ describe('SourceControlSettingsView', () => {
     it('draws an opened runner as a labelled row of its group, not a bare select', async () => {
         const { BackgroundTasksSettingsView } = await import('../llmTasks/BackgroundTasksSettingsView');
         const screen = await renderView(<BackgroundTasksSettingsView />);
-        const runnerRows = () => screen.findAll((node) => /^background-tasks-session_title-.+-row$/.test(String(node.props?.testID ?? '')));
+        const runnerRows = () => screen.findAll((node) => /^background-tasks-default-runner-.+-row$/.test(String(node.props?.testID ?? '')));
         expect(runnerRows()).toHaveLength(0);
         await act(async () => { screen.pressRowByTitle('settingsBackgroundTasks.defaultRunner'); });
         expect(runnerRows().length).toBeGreaterThan(0);
