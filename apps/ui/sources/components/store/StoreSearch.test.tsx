@@ -60,6 +60,7 @@ it.each(['Themes', 'Store search'])('shows completed Open VSX rows on %s while C
     const { BUILT_IN_REGISTRY_SOURCES_V1 } = await import('@happier-dev/protocol/registries');
     const { APP_HAPPIER_COMMUNITY_SOURCE: community } = await import('@/registries/appRegistrySources');
     const { StoreThemeKind } = await import('./StoreKindScreen');
+    const { storeThemeSummary } = await import('./catalog/storeThemes');
     const openVsx = BUILT_IN_REGISTRY_SOURCES_V1.find(source => source.format === 'open-vsx')!;
     const openVsxUrl = new URL(openVsx.url);
     const held = createDeferred<Response>();
@@ -91,7 +92,7 @@ it.each(['Themes', 'Store search'])('shows completed Open VSX rows on %s while C
     let current!: { titles: readonly string[]; loading: boolean };
     const screen = await renderScreen(surface === 'Themes'
         ? <StoreThemeKind input={{ query, sourceIds }} demand={{ presented: true }}>
-            {list => { current = { titles: list.items.map(item => item.title), loading: list.loading }; return null; }}
+            {list => { current = { titles: list.items.map(item => storeThemeSummary(item).title), loading: list.loading }; return null; }}
         </StoreThemeKind>
         : <StoreSearch kind="theme" initialQuery={query} demand={{ presented: true }} sourceIds={sourceIds} fields={fields}>
             {state => {
@@ -109,7 +110,7 @@ it.each(['Themes', 'Store search'])('shows completed Open VSX rows on %s while C
     let healthyTitles: readonly string[] = [];
     // The control consumes the same Open VSX read and proves its page has already been decoded and projected.
     const control = await renderScreen(<StoreThemeKind input={{ query, sourceIds: [openVsx.id] }} demand={{ presented: true }}>
-        {list => { healthyTitles = list.items.map(item => item.title); return null; }}
+        {list => { healthyTitles = list.items.map(item => storeThemeSummary(item).title); return null; }}
     </StoreThemeKind>);
     await waitForHomeGovernance(() => expect(healthyTitles).toEqual(['Palette']));
     const whileCommunityPending = current;

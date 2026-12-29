@@ -12,6 +12,8 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 
 import { RegistryActionFailure } from './registryActionFailure';
 
+type PendingRegistryRead = { controller: AbortController; retry?: (key: string, ids: readonly string[], refresh: boolean) => Promise<void> | undefined };
+
 /** Reads share the mounted approval/currentness owner and retain last-known data during refresh. */
 export function useRegistryActionRead<T, K extends RegistryActionIdV1>(actionId: K, input: unknown,
     parse: (value: ReturnType<(typeof REGISTRY_ACTION_OUTPUT_SCHEMAS_V1)[K]['parse']>, previous: T | null, refreshedSourceIds?: readonly string[]) => T, revision?: unknown, enabled = true,
@@ -58,7 +60,7 @@ export function useRegistryActionRead<T, K extends RegistryActionIdV1>(actionId:
     const latest = React.useRef(state);
     latest.current = state;
     const generation = React.useRef(0);
-    const pending = React.useRef<{ controller: AbortController; retry?: (key: string, ids: readonly string[], refresh: boolean) => Promise<void> | undefined } | null>(null);
+    const pending = React.useRef<PendingRegistryRead | null>(null);
     const lastSearch = React.useRef<{ scopeKey: string; revision: unknown; query: string; debounce: boolean } | null>(null);
     const load = React.useCallback(async (force: boolean, refreshedSourceIds?: readonly string[]) => {
         const readKey = JSON.stringify([scopeKey, inputKey, revision]);
@@ -73,7 +75,7 @@ export function useRegistryActionRead<T, K extends RegistryActionIdV1>(actionId:
         }
         if (!execution.ready || recovery?.resolving) return;
         const controller = new AbortController();
-        const operation: NonNullable<typeof pending.current> = { controller };
+        const operation: PendingRegistryRead = { controller };
         pending.current = operation;
         const previous = latest.current;
         const explicitRetry = force;

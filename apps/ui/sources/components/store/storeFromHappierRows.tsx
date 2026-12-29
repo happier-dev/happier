@@ -74,7 +74,7 @@ export function useBundledCrewRows(query: string, enabled: boolean, mark: 'stack
       mark: <CrewCopyMark copy={starter.copy} size={CARD_MARK_PX} presentation={mark} />,
       facts: { extra: [crewCopyRosterNames(starter.copy)] },
       open: makeOwn, add: makeOwn, addLabel: t('crews.makeMyOwn') };
-  }).filter(row => matchesStoreShelfQuery(query, row.title, row.description, ...row.facts?.extra ?? [])),
+  }).filter(row => matchesStoreShelfQuery(query, row.title, row.description, ...(row.facts?.extra ?? []).map(fact => typeof fact === 'string' ? fact : fact.text))),
   [query, enabled, mark, starters, openDraft, scope]);
 }
 

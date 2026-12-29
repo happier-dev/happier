@@ -1,8 +1,7 @@
 import * as React from 'react';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ingestPluginManifestV2, type PluginManifestV2 } from '@happier-dev/protocol/plugins/manifest';
-import type { PluginMachineMaterializationV1 } from '@happier-dev/protocol/plugins/availability';
+import { PluginPortableReleaseManifestV1Schema, type PluginMachineMaterializationV1, type PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plugins/availability';
 import type { CompactAppDestination } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { createPluginAccountAvailabilityReaderStore, type PluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/reader';
 import { readIndexedBundledDeclarationManifest } from '../../../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
@@ -58,14 +57,19 @@ function unselectedState(need: Readonly<{ kind: 'choose' | 'noMachine' }>): Plug
 }
 
 /** The declaration this App ships for a plugin, as the Account answers it. */
-function shippedManifest(name: string): PluginManifestV2 {
-    const ingestion = ingestPluginManifestV2(readIndexedBundledDeclarationManifest(
+function shippedManifest(name: string): PluginPortableReleaseManifestV1 {
+    return PluginPortableReleaseManifestV1Schema.parse(readIndexedBundledDeclarationManifest(
         resolve(import.meta.dirname, `../../../../../../cli/assets/bundled-plugin-manifests/${name}.json`)));
-    if (!ingestion.ok) throw new Error(`Invalid shipped manifest: ${name}`);
-    return ingestion.manifest;
 }
 
-function reported(declaration: PluginManifestV2): PluginMachineMaterializationV1 {
+/** The included plugins on this page all name their description by key. */
+function shippedDescription(pluginId: string): string {
+    const description = BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION[pluginId]?.description;
+    if (!description || typeof description === 'string') throw new Error(`Missing localized description: ${pluginId}`);
+    return description.fallback;
+}
+
+function reported(declaration: PluginPortableReleaseManifestV1): PluginMachineMaterializationV1 {
     return { pluginId: declaration.id, version: declaration.version, serverIdentityId: 'server-a', machineId: 'studio',
         materializationId: 'studio-copy', sourceClass: 'versionedArchive', portableRelease: true, uiArtifacts: [],
         enabled: true, trustState: 'trusted', observedAt: 1 };
@@ -75,7 +79,7 @@ function answerAccount(name: string, reportedByComputer = false): string {
     const declaration = shippedManifest(name);
     account.reader = {
         ...createPluginAccountAvailabilityReaderStore().bind({ serverId: 'server-a', accountId: 'account-a' }),
-        readCurrentSettingsDeclaration: () => ({ kind: 'available', declaration }),
+        readCurrentSettingsDeclaration: () => ({ kind: 'available', availabilityCursor: 1, declaration }),
         readMaterializations: () => ({ kind: 'available', availabilityCursor: 1, intentReads: [], snapshots: [],
             materializations: reportedByComputer ? [reported(declaration)] : [] }),
     } as PluginAccountAvailabilityReader;
@@ -84,8 +88,8 @@ function answerAccount(name: string, reportedByComputer = false): string {
 
 function appPage(pluginId: string, localId: string, title: string, contextual?: true): CompactAppDestination {
     return { contextual, kind: 'plugin', container: 'appPage', id: `plugin:${pluginId}:${localId}`, destination: { pluginId, localId },
-        title, icon: 'puzzle-piece', order: 0, placement: 'rail', activation: 'navigate',
-        routePath: `/plugins/${pluginId}/${localId}`, availability: 'available' } as CompactAppDestination;
+        title, icon: 'puzzle-piece', order: 0, placement: { kind: 'rail', region: 'plugins' }, activation: 'navigate',
+        routePath: `/plugins/${pluginId}/${localId}`, availability: 'available' };
 }
 
 const renderPage = (pluginId: string, state = unselectedState({ kind: 'noMachine' })) => renderScreen(
@@ -100,7 +104,7 @@ describe('a plugin that ships with Happier, in a Home with no computer', () => {
         const screen = await renderPage(id);
         const text = screen.getTextContent();
         expect(text).toContain('KLIPY');
-        expect(text).toContain(BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION[id]!.description!.fallback);
+        expect(text).toContain(shippedDescription(id));
         expect(text).not.toContain('common.unavailable');
         // GIF search runs from the App: nothing to add first.
         expect(screen.findByTestId('settings.plugins.detail.readOnlySnapshot')).toBeNull();
