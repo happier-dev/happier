@@ -1911,6 +1911,7 @@
     "sources/components/sessions/files/views/sessionFilesViewTestkit.ts",
     "sources/components/sessions/files/views/sessionFilesViewsTestHelpers.ts",
     "sources/components/sessions/follow/SessionAutoFollowPreferencesSection.tsx",
+    "sources/components/sessions/follow/SessionFollowRouteAvailability.tsx",
     "sources/components/sessions/follow/SessionFollowUnavailableNotice.tsx",
     "sources/components/sessions/follow/useSessionAutoFollowPreferences.ts",
     "sources/components/sessions/guidance/SessionGettingStartedGuidance.tsx",

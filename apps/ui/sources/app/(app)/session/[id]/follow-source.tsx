@@ -4,9 +4,8 @@ import { Stack, useLocalSearchParams, useRouter, type Href } from '@/components/
 
 import { FollowEditorPage } from '@/components/sessions/follow/FollowEditorPage';
 import { SessionFollowSourcesEditor } from '@/components/sessions/follow/SessionFollowSourcesEditor';
-import { SessionFollowUnavailableNotice } from '@/components/sessions/follow/SessionFollowUnavailableNotice';
+import { SessionFollowRouteAvailability } from '@/components/sessions/follow/SessionFollowRouteAvailability';
 import { SessionInvalidLinkFallback } from '@/components/sessions/shell/SessionInvalidLinkFallback';
-import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { buildScopedSessionRouteHref, readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -30,7 +29,6 @@ export function SessionFollowSourceScreen() {
     const serverId = readSessionRouteServerId(params);
     // A Session source's id, or another source kind's qualified key (`followSourceKey`).
     const sourceKey = normalizeSessionId(params.source);
-    const enabled = useFeatureEnabled('sessions.following', { scopeKind: 'spawn', serverId: serverId ?? '' });
     const destinationMachineId = useSessionSelector(sessionId ?? '', serverId ?? undefined, selectSessionOwnerMachineId);
     const back = React.useCallback(() => {
         if (!sessionId || !serverId) return;
@@ -38,9 +36,7 @@ export function SessionFollowSourceScreen() {
     }, [router, serverId, sessionId]);
     if (!sessionId || !serverId || !sourceKey) return <SessionInvalidLinkFallback />;
     const header = <Stack.Screen options={{ headerShown: true, title: t('session.follow.sources.title') }} />;
-    if (!enabled) return <>{header}<SessionFollowUnavailableNotice onBack={back} /></>;
-    return <>
-        {header}
+    return <SessionFollowRouteAvailability serverId={serverId} header={header} onBack={back}>
         <SessionFollowSourcesEditor
             destination={{ id: sessionId }}
             serverId={serverId}
@@ -52,7 +48,7 @@ export function SessionFollowSourceScreen() {
                     footerTestID="session-follow-source-footer">{parts.body}</FollowEditorPage>,
             }}
         />
-    </>;
+    </SessionFollowRouteAvailability>;
 }
 
 export { SessionFollowSourceScreen as WorkspaceRouteBody };

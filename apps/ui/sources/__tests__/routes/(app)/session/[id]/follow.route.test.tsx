@@ -13,7 +13,7 @@ const probe = vi.hoisted(() => ({ answer: 'ready' as 'ready' | 'disabled' | 'uns
 const getServerFeaturesSnapshot = vi.hoisted(() => vi.fn());
 
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
-    params: { id: 's1', serverId: 'home-a' },
+    params: { id: 's1', serverId: 'home-a', direction: 'followers', source: 'source-session' },
     router: {
         push: vi.fn(),
         back: vi.fn(),
@@ -84,6 +84,28 @@ describe('direct session Follow route', () => {
             expect(screen.findByTestId('session-follow-unavailable')).toBeNull();
         },
     );
+
+    describe.each([
+        ['People', () => import('@/app/(app)/session/[id]/follow-people')],
+        ['Source', () => import('@/app/(app)/session/[id]/follow-source')],
+    ] as const)('the %s Follow child route', (_title, load) => {
+        it.each([
+            ['pending', 'session-follow-checking'],
+            ['unreachable', 'session-follow-unreachable.back'],
+            ['disabled', 'session-follow-unavailable.back'],
+        ] as const)('presents the %s state for the addressed Home', async (answer, testId) => {
+            probe.answer = answer;
+            const { default: Route } = await load();
+            const screen = await renderScreen(<Route />);
+            await flushHookEffects();
+            expect(screen.findByTestId(testId)).not.toBeNull();
+            if (answer === 'unreachable') {
+                getServerFeaturesSnapshot.mockClear();
+                await screen.pressByTestIdAsync('session-follow-unreachable.retry');
+                expect(getServerFeaturesSnapshot).toHaveBeenCalledWith({ serverId: 'home-a', force: true });
+            }
+        });
+    });
 
     it('offers the canonical feature probe again when it could not reach the Home', async () => {
         probe.answer = 'unreachable';
