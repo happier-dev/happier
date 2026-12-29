@@ -6317,7 +6317,7 @@ it.each([
       await storage.execute({ operation: 'cancel', runId, expectedRevision: storage.run().revision });
       expect(storage.run().state).toBe('cancelled');
       expect(storage.rows()).toEqual([]);
-      await expect(readSummary()).resolves.toEqual({ runSummaries: [{ runId, purpose: 'test', outcome: 'not_run' }] });
+      await expect(readSummary()).resolves.toEqual({ runSummaries: [{ runId, purpose: 'test', outcome: 'not_run', at: storage.run().finishedAt }] });
       return;
     }
     const sessionInput = sessionInputBoundary({
@@ -6396,7 +6396,7 @@ it.each([
       }
       try {
         await expect(readSummary(transport ? createWorkflowRunStorageClient({ token: 'test-token', serverHttpBaseUrl: home })
-          : { execute: reads })).resolves.toEqual({ runSummaries: [{ runId, purpose: 'suite',
+          : { execute: reads })).resolves.toEqual({ runSummaries: [{ runId, purpose: 'suite', at: storage.run().finishedAt,
           outcome: scenario === 'mixed tests' ? 'failed' : 'not_set_up',
           errorCode: expected.reason, failedStepTitle: scenario === 'mixed tests' ? checkTitle : setupTitle,
           memberResults: scenario === 'mixed tests'
@@ -6416,11 +6416,11 @@ it.each([
       expect(reads.mock.calls.map(([operation]) => operation.operation)).toEqual(['summaries']);
     }
     if (scenario === 'passed') {
-      await expect(readSummary()).resolves.toEqual({ runSummaries: [{ runId, purpose: 'test', outcome: 'passed' }] });
+      await expect(readSummary()).resolves.toEqual({ runSummaries: [{ runId, purpose: 'test', outcome: 'passed', at: storage.run().finishedAt }] });
     }
     if (scenario === 'standalone') {
       await expect(readSummary()).resolves.toEqual({ runSummaries: [{
-        runId, purpose: 'test', outcome: 'failed', errorCode: 'workflow_tests_failed', failedStepTitle: checkTitle,
+        runId, purpose: 'test', outcome: 'failed', errorCode: 'workflow_tests_failed', failedStepTitle: checkTitle, at: storage.run().finishedAt,
       }] });
     }
     if (scenario === 'loop') {

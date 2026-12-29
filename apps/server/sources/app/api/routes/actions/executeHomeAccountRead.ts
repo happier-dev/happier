@@ -31,7 +31,7 @@ import { projectSessionSummaryV1 } from "@happier-dev/protocol/sessions/control/
 import { USAGE_PRICE_ACTION_IDS } from "@happier-dev/protocol/usage/usageActionIdsV1";
 import { projectUsageModelPriceDelivery, UsageModelPriceReadInputSchema } from "@happier-dev/protocol/usage/usageModelPriceDelivery";
 import {
-    WorkflowActionInputSchemasV1, WorkflowRunSummariesRequestV1Schema, workflowRunSummariesRequireAccountContentV1,
+    WorkflowActionInputSchemasV1, workflowRunSummariesRequireAccountContentV1,
 } from "@happier-dev/protocol/workflows/actionsV1";
 
 import { listHomeActionArtifacts } from "@/app/artifacts/listHomeActionArtifacts";
@@ -107,7 +107,7 @@ type HomeAccountRead = Readonly<{
 
 async function executeHomeWorkflowRunRead(
     action: Readonly<{ actionId: "workflow.run.list"; input: ReturnType<typeof WorkflowActionInputSchemasV1["workflow.run.list"]["parse"]> }>
-        | Readonly<{ actionId: typeof WORKFLOW_RUN_SUMMARY_ACTION_ID_V1; input: ReturnType<typeof WorkflowRunSummariesRequestV1Schema.parse> }>,
+        | Readonly<{ actionId: typeof WORKFLOW_RUN_SUMMARY_ACTION_ID_V1; input: ReturnType<typeof WorkflowActionInputSchemasV1[typeof WORKFLOW_RUN_SUMMARY_ACTION_ID_V1]["parse"]> }>,
     request: FastifyRequest,
     context: ActionExecutorContext,
 ): Promise<ActionExecuteResult> {
@@ -319,7 +319,7 @@ const accountReadPorts = new Map<ActionId, HomeAccountRead>([
     [WORKFLOW_RUN_SUMMARY_ACTION_ID_V1, { content: "clear", externalHttp: true, allowsExplicitMachine: true,
         requiresAccountContentForInput: workflowRunSummariesRequireAccountContentV1,
         execute: (input, request, context) => executeHomeWorkflowRunRead({
-            actionId: WORKFLOW_RUN_SUMMARY_ACTION_ID_V1, input: WorkflowRunSummariesRequestV1Schema.parse(input),
+            actionId: WORKFLOW_RUN_SUMMARY_ACTION_ID_V1, input: WorkflowActionInputSchemasV1[WORKFLOW_RUN_SUMMARY_ACTION_ID_V1].parse(input),
         }, request, context) }],
     [DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, { content: "account", externalHttp: true, execute: listHomeDeploymentEnvironments }],
     [DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, { content: "account", externalHttp: true, execute: getHomeDeploymentEnvironment }],

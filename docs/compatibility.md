@@ -12938,6 +12938,18 @@ and suite member result. The authorized caller opens the retained definition and
 progress. For encrypted Accounts, Home still serves the sealed page. Earlier
 strict addressed-result readers require a matching caller build. The storage
 request, response and saved formats keep their shapes.
+The same answer can carry `at`, when a finished test or suite ended, and
+`missingControl` (`locator`, `ambiguous`) for a failed step whose control a
+repair can replace. The locator is private content like the step title: the
+caller reads it from the opened definition, and Home never receives it.
+
+In development 0.3, `workflow.run.summaries` also accepts `repositoryWorkflows`
+(Project, branch and file) as an Action input. The caller derives the lookup
+keys with the Account's material before it asks Home; `lastRun` is null for a
+detached checkout and without that material. Home's own request schema refuses
+the names. `workflow.definition.list` reports the listed files' branch and
+checkout in an optional `repoSource`; it is absent for a detached checkout, for
+a folder without Git and from an earlier computer.
 
 In development 0.3, a Machine owner can pass `projection: 'machine_control'`
 and the exact `machineId` to `workflow.run.list`. Each foreign Run that can

@@ -102,6 +102,14 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
     }
     return refuse('source_unavailable');
   };
+  const readBranch = async () => {
+    const readHead = () => runScmCommand({ bin: 'git', cwd: params.rootPath, args: ['symbolic-ref', '--quiet', 'HEAD'], signal: context.signal });
+    const head = await (params.workspaceSource ? runWithWorkspaceSourceDemand(params.workspaceSource, readHead) : readHead());
+    context.signal?.throwIfAborted();
+    if (head.exitCode === 1) return null;
+    const branchRef = 'refs/heads/';
+    if (head.success && head.stdout.startsWith(branchRef)) return head.stdout.slice(branchRef.length).replace(/\r?\n$/u, '');
+  };
   const read = async (workflow: string, commit?: string) => {
     const identity = repositoryIdentity(workflow);
     const bytes = await (commit === undefined ? readBytes(identity.path) : readCommitBytes(identity.path, commit));
@@ -127,15 +135,7 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
       ...workflowDocumentRefusalDetails(file.failure), workflow: file.workflow, path: file.path, digest: file.digest,
       ...('yaml' in file ? { yaml: file.yaml } : {}),
     });
-    const checkout = params.checkout;
-    const readBranch = async () => {
-      const readHead = () => runScmCommand({ bin: 'git', cwd: params.rootPath, args: ['symbolic-ref', '--quiet', 'HEAD'], signal: context.signal });
-      const head = await (params.workspaceSource ? runWithWorkspaceSourceDemand(params.workspaceSource, readHead) : readHead());
-      context.signal?.throwIfAborted();
-      if (head.exitCode === 1) return null;
-      const branchRef = 'refs/heads/';
-      if (head.success && head.stdout.startsWith(branchRef)) return head.stdout.slice(branchRef.length).replace(/\r?\n$/u, '');
-    };
+    const { checkout } = params;
     const [trust, branch] = await Promise.all([readTrust(), checkout === undefined || commit !== undefined ? undefined : readBranch()]);
     const reviewedDigest = commit !== undefined && trust.earlierDigestsByPath?.[file.path]?.includes(file.digest)
       ? file.digest : trust.digestsByPath[file.path];
@@ -152,6 +152,9 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
     },
     captureTrust: readTrust,
     async list() {
+      // The files are the answer; where they stand is read beside them and left out when Git can't say.
+      const source = params.checkout === undefined ? undefined : readBranch()
+        .then(branch => branch ? { branch, checkout: params.checkout! } : undefined, () => undefined);
       const listed = FilesystemListDirectoryOutputSchema.parse(await execute('daemon.filesystem.listDirectory', {
         path: WORKFLOW_REPOSITORY_DIRECTORY_V1,
       }));
@@ -199,7 +202,7 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
           entries[i] = { ...entry, consent: resolveWorkflowRepositoryConsentV1(trust.digestsByPath[entry.path], entry.digest) };
         }
       }
-      return { entries, truncated: listed.truncated === true };
+      return { entries, truncated: listed.truncated === true, source: await source };
     },
     async update(input: WorkflowRepositoryDefinitionUpdateRequestV1) {
       const identity = repositoryIdentity(input.workflow);

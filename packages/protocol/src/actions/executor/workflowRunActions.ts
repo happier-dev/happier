@@ -54,7 +54,8 @@ import { workflowBlockOrdinalV1 } from '../../workflows/workflowStepLabel.js';
 import { walkWorkflowBlocks } from '../../workflows/workflowDefinitionEditV1.js';
 import { isWorkflowDecisionPromptStatic, workflowChildLists, workflowDefinitionInvocationBlocksV1, workflowWaitAsksForAnswerV1 } from '../../workflows/workflowV1.js';
 import type { WorkflowInvocationPathV1 } from '../../workflows/workflowProgressV1.js';
-import { WorkflowRunAddressedSummariesResultV1Schema, type WorkflowSuiteMemberResultV1 } from '../../workflows/actionsV1.js';
+import { WorkflowRunAddressedSummariesResultV1Schema, WorkflowRunRepositorySummariesResultV1Schema, type RepositoryWorkflowRunSummariesResultV1,
+  type WorkflowSuiteMemberResultV1 } from '../../workflows/actionsV1.js';
 import { AutomationRunPreExecutionFailureV1Schema, isAutomationRunPreExecutionFailureDetailCodeV1, openAutomationRunFailureDetailStoredEnvelopeV1,
   parseAutomationRunFailureDetailStoredEnvelopeV1 } from '../../automations/automationRunFailureDetailStoredContent.js';
 import { createWorkflowRunUsageAccumulatorV1, WORKFLOW_CODE_RUNTIME_PROBE_PHASE_V1, WORKFLOW_INVOCATION_LIFECYCLES_V1, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, type WorkflowAuthoredInputV1, type WorkflowInvocationLifecycleV1, type WorkflowProgressEnvelopeV1, type WorkflowTargetUnavailableDetailsV1, type WorkflowUsageV1, type WorkflowInvocationRecoveryAvailabilityV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1, classifyWorkflowHoldV1, readWorkflowOperationProblemCopyV1, isWorkflowDraftPublicationLifecycleV1, applyWorkflowInvocationFactV1 } from '../../workflows/workflowProgressV1.js';
@@ -89,7 +90,9 @@ import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, withoutUnchosenWorkflowCloneV1
 import type { MachineSetupApplyInputV1, MachineSetupUpdatesRolloutInputV1 } from '../../machines/managed/actionsV1.js';
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '../../machines/managed/actionIdsV1.js';
 import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1, projectWorkflowListedRepositorySourceV1 } from '../../workflows/workflowDefinitionRefV1.js';
-import { deriveAdmittedRepositoryWorkflowLookupKeyV1, projectRepositoryWorkflowLookupSourceV1 } from '../../workflows/repositoryWorkflowLookupV1.js';
+import { deriveAdmittedRepositoryWorkflowLookupKeyV1, prepareRepositoryWorkflowRunSummariesV1, projectRepositoryWorkflowLookupSourceV1,
+  type RepositoryWorkflowLookupSourceV1 } from '../../workflows/repositoryWorkflowLookupV1.js';
+import { deriveRepositoryWorkflowLookupKeyV1 } from '../../crypto/keyDerivation.js';
 import { AccountRecipientKeyUnavailableError } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { deriveAccountXWingDraft11PublicKey } from '../../crypto/xWingDraft11.js';
 import { projectWorkflowRepositoryDefinitionV1, resolveWorkflowDefinitionRefV1,
@@ -2875,6 +2878,41 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     return WorkflowProgressEnvelopeV1Schema.parse(opened.content);
   };
 
+  /**
+   * The keys are made here, where the Account's key material is, so an encrypted Account's file and branch names never
+   * travel. Without that material no key exists and every file has the ordinary "no result yet".
+   */
+  const summarizeRepositoryWorkflows = async (
+    sources: readonly RepositoryWorkflowLookupSourceV1[], context: ActionExecutorContext,
+  ): Promise<RepositoryWorkflowRunSummariesResultV1> => {
+    const { signal } = context;
+    const homeId = context.serverIdentityId ?? context.externalActionExecutionAuthorization?.binding.serverIdentityId
+      ?? await deps.resolveSubjectServerId?.(signal);
+    const current = await readEncryption(signal);
+    const account = current.witness.mode === 'plain' ? { mode: 'plain' as const } : { mode: 'e2ee' as const,
+      ...('material' in current && current.material ? { contentRoot: current.material.material.contentRoot } : {}),
+      ...('readPredecessorHistory' in current && current.readPredecessorHistory ? { readPredecessorHistory: current.readPredecessorHistory } : {}) };
+    const scope = homeId ? { homeId, accountId: await deps.resolveAccountId(signal) } : undefined;
+    const lastRuns = new Map<string, RepositoryWorkflowRunSummariesResultV1['repositoryWorkflowSummaries'][number]['lastRun']>();
+    if (scope) {
+      const request = await prepareRepositoryWorkflowRunSummariesV1(scope, sources, account);
+      let keys = request.repositoryWorkflowLookupKeys;
+      while (keys.length > 0) {
+        const page = WorkflowRunRepositorySummariesResultV1Schema.parse(await deps.storage.execute({
+          operation: 'summaries', request: { ...request, repositoryWorkflowLookupKeys: keys },
+          pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,
+        }, signal ? { signal } : {}));
+        if (page.repositorySummaries.length === 0) throw workflowError('content_unavailable');
+        for (const { repositoryWorkflowLookupKey, lastRun } of page.repositorySummaries) lastRuns.set(repositoryWorkflowLookupKey, lastRun);
+        keys = page.remainingRepositoryWorkflowLookupKeys;
+      }
+    }
+    return { repositoryWorkflowSummaries: sources.map(source => {
+      const key = scope && deriveRepositoryWorkflowLookupKeyV1({ ...scope, ...source }, account);
+      return { ...source, lastRun: key && lastRuns.get(key) || null };
+    }) };
+  };
+
   const projectAddressedRunSummaries = async (raw: unknown, runIds: readonly string[], signal?: AbortSignal) => {
     const page = record(raw);
     const requested = new Set(runIds);
@@ -2920,19 +2958,20 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const roots = (children.get(null) ?? []).map(openRow);
       const finished = isTerminalAutomationRunStateV3(run.state);
       const locate = createWorkflowAuthoredOccurrenceLocatorV1(accepted.definition, accepted.frozenChildren);
-      type AuthoredOccurrence = NonNullable<ReturnType<typeof locate>>;
-      const failureByRow = new Map<string, AuthoredOccurrence | undefined>();
+      type FailedStep = NonNullable<ReturnType<typeof locate>> & Readonly<{ progress: WorkflowProgressEnvelopeV1 }>;
+      const failureByRow = new Map<string, FailedStep | undefined>();
       // Reuse the same retained page and opened facts for the Run and its members.
-      const firstFailedStep = (row: RetainedRow): AuthoredOccurrence | undefined => {
+      const firstFailedStep = (row: RetainedRow): FailedStep | undefined => {
         const { index } = row;
         if (index.lifecycle === 'superseded') return undefined;
         if (failureByRow.has(index.id)) return failureByRow.get(index.id);
-        let first: AuthoredOccurrence | undefined;
+        let first: FailedStep | undefined;
         if (index.lifecycle === 'failed') {
-          const { blockKind, invocationPath } = openRow(row).progress;
+          const { progress } = openRow(row);
+          const { blockKind, invocationPath } = progress;
           if (blockKind === 'step' || blockKind === 'action' || blockKind === 'code' || blockKind === 'wait') {
             const authored = locate(invocationPath);
-            if (authored?.block.kind === blockKind && !authored.inCleanup) first = authored;
+            if (authored?.block.kind === blockKind && !authored.inCleanup) first = { ...authored, progress };
           }
         }
         for (const child of children.get(index.id) ?? []) {
@@ -2946,13 +2985,19 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         const { current, outcome, errorCode } = attempts.length || finished
           ? readWorkflowTestSettlementV1(attempts, settledRun) : {};
         const failed = outcome === 'failed' || outcome === 'not_set_up';
-        const failedStepTitle = failed && current ? firstFailedStep(current)?.block.name : undefined;
+        const failedStep = failed && current ? firstFailedStep(current) : undefined;
+        const failedStepTitle = failedStep?.block.name;
+        const reason = failedStep?.progress.reason?.code;
+        const repairable = failedStep && readWorkflowLocatorRepairTargetV1(accepted.definition, accepted.frozenChildren,
+          failedStep.progress.invocationPath, reason);
         return { current: current?.index, summary: { outcome,
           ...(errorCode ? { errorCode } : {}), ...(failedStepTitle ? { failedStepTitle } : {}),
+          ...(repairable ? { missingControl: { locator: repairable.locator, ambiguous: reason === 'selector_ambiguous' } } : {}),
         } };
       };
       const { summary } = summarize(roots, finished ? run : undefined);
-      if (purpose === 'test') return { runId, purpose, ...summary };
+      const at = finished && run.finishedAt ? { at: run.finishedAt } : {};
+      if (purpose === 'test') return { runId, purpose, ...summary, ...at };
 
       type Scope = WorkflowInvocationPathV1['scope'];
       const pathKey = (blockId: string, scope: Scope) => JSON.stringify([blockId, scope.map(marker => marker.kind === 'iteration'
@@ -3018,7 +3063,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         }
       };
       visit(workflowDefinitionInvocationBlocksV1(accepted.definition), []);
-      return { runId, purpose, ...summary, memberResults };
+      return { runId, purpose, ...summary, ...at, memberResults };
     }));
     return WorkflowRunAddressedSummariesResultV1Schema.parse({ runSummaries, nextCursor: page.nextCursor });
   };
@@ -4989,6 +5034,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         && !args.context.externalActionExecutionAuthorization;
       if (target !== undefined && !hostWorkflowRun) throw workflowError('target_unavailable');
       try {
+        if ('repositoryWorkflows' in args.input) return await summarizeRepositoryWorkflows(args.input.repositoryWorkflows, args.context);
         const raw = await deps.storage.execute({
           operation: 'summaries', request: args.input, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,
         }, args.context.signal ? { signal: args.context.signal } : {});

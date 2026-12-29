@@ -8451,7 +8451,7 @@ definition:
     });
     const input = WorkflowRunSummariesRequestV1Schema.parse({ runIds: [runId] });
     expect(await owner.execute({ actionId: 'workflow.run.summaries', input, context: {} })).toEqual({
-      runSummaries: [{ runId, purpose: 'suite', outcome: 'failed', errorCode: 'workflow_tests_failed',
+      runSummaries: [{ runId, purpose: 'suite', outcome: 'failed', errorCode: 'workflow_tests_failed', at: run.finishedAt,
         memberResults: ['failed', 'not_set_up', 'passed', 'not_run'].map((outcome, position) => ({
           workflowRef: childRefs[position], blockId: `test-${position}`, outcome, at: run.finishedAt,
           ...(outcome === 'not_set_up' ? { errorCode: 'workflow_not_set_up' } : {}),
@@ -8460,6 +8460,96 @@ definition:
       }],
     });
     expect(reads).toEqual(['summaries']);
+  });
+
+  it.each(['plain', 'e2ee'] as const)('names the control a failed test missed, and keeps it from the Home (%s)', async mode => {
+    const stored = runSnapshot();
+    const { encryption, census } = await currentRunAccountFixture(mode);
+    const locator = 'role=button[name="Save filter"]';
+    const literal = (value: unknown) => ({ kind: 'literal', value });
+    const click = { kind: 'action', id: 'save', name: 'Save the filter', actionId: 'browser.automation.click', input: {
+      v: literal(1), automationRequestId: literal('click'), browserSessionId: literal('ledger'), viewId: literal('ledger'),
+      navigationGeneration: literal(0), requestedBy: literal('user'), requesterRef: literal({ kind: 'user', id: census.ownerAccountId }),
+      actionKind: literal('click'), payload: literal({ locator, button: 'left' }) } };
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({
+      definition: { version: 1, purpose: 'test', blocks: [click] }, admission: { kind: 'user' },
+      effects: { resolveTargetAvailability: async () => true, readActionContract: async actionId =>
+        freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))) },
+      context: { source: { kind: 'inline' }, inputs: {}, machineId: 'machine-a', executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } },
+        origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+    });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    const finishedAt = stored.run.updatedAt;
+    const reasons = ['selector_not_found', 'selector_ambiguous', 'navigation_failed'];
+    const page = { runs: [] as unknown[], acceptedEnvelopesByRunId: {} as Record<string, unknown>, keyCensusByRunId: {} as Record<string, unknown>,
+      rootProgressByRunId: {} as Record<string, unknown>, invocationProgressByRunId: {} as Record<string, unknown> };
+    for (const id of reasons) {
+      const key = await prepareWorkflowRunDataKeyV1({ accountId: census.ownerAccountId, encryption, census: { ...census, runId: id }, randomBytes });
+      const wrapped = key.recipientKeyEnvelopes[0]?.encryptedDataKey ?? null;
+      const row = (rowId: string, parentRecordId: string | null, sequence: string, progress: object) => {
+        const index = WorkflowRunInvocationIndexV1Schema.parse({ id: rowId, runId: id, sequence, parentRecordId, memberOrdinal: '0',
+          attempt: '0', contentRevision: '0', lifecycle: 'failed', createdAt: finishedAt, updatedAt: finishedAt });
+        return { index, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+          ...key.runCrypto, randomBytes, binding: { v: 1, purpose: 'invocation_progress', accountId: census.ownerAccountId, runId: id,
+            recordId: rowId, sequence, parentRecordId, memberOrdinal: '0', attempt: '0' },
+          progress: WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', attempt: '0', logicalInvocationRecordId: rowId, ...progress }),
+        })) };
+      };
+      const root = row(`${id}-root`, null, '0', { blockKind: 'root', invocationPath: { blockId: '$root', scope: [] }, reason: { code: 'workflow_tests_failed' } });
+      page.runs.push({ ...stored.run, id, state: 'failed', finishedAt });
+      page.acceptedEnvelopesByRunId[id] = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        ...key.runCrypto, randomBytes, binding: { v: 1, purpose: 'accepted_snapshot', accountId: census.ownerAccountId, runId: id },
+        acceptedSnapshot: accepted.snapshot }));
+      page.keyCensusByRunId[id] = { ...census, runId: id, dataEncryptionKey: wrapped, callerDataEncryptionKey: wrapped };
+      page.rootProgressByRunId[id] = root;
+      page.invocationProgressByRunId[id] = [root, row(`${id}-step`, `${id}-root`, '1', { blockKind: 'action',
+        invocationPath: { blockId: 'save', scope: [] }, reason: { code: id } })];
+    }
+    const requests: unknown[] = [];
+    const owner = createWorkflowAccountRunActionOwner({
+      ...ownerDeps({ execute: async operation => { requests.push(operation); return page; } }),
+      resolveEncryption: async () => encryption, randomBytes,
+    });
+    const failed = { purpose: 'test', outcome: 'failed', errorCode: 'workflow_tests_failed', failedStepTitle: 'Save the filter', at: finishedAt };
+    expect(await owner.execute({ actionId: 'workflow.run.summaries', input: { runIds: reasons }, context: {} })).toEqual({ runSummaries: [
+      { runId: 'selector_not_found', ...failed, missingControl: { locator, ambiguous: false } },
+      { runId: 'selector_ambiguous', ...failed, missingControl: { locator, ambiguous: true } },
+      { runId: 'navigation_failed', ...failed },
+    ] });
+    expect(requests).toHaveLength(1);
+    expect(JSON.stringify(requests)).not.toContain('Save filter');
+    if (mode === 'e2ee') expect(JSON.stringify(page)).not.toContain('Save filter');
+  });
+
+  it.each(['plain', 'e2ee', 'e2ee without its key material'] as const)('finds the newest Run of named repository files without naming them to the Home (%s)', async mode => {
+    const { encryption } = await currentRunAccountFixture(mode === 'plain' ? 'plain' : 'e2ee');
+    const file = (name: string, branch: string | null = 'feature-coupon') => ({ projectIdentity: 'acme/shop', branch, normalizedRef: `repo:.happier/workflows/${name}.yaml` });
+    const [cart, coupon, detached] = [file('cart'), file('coupon'), file('cart', null)];
+    const red = { runId: 'run-coupon', state: 'failed', errorCode: 'workflow_tests_failed' };
+    const requests: string[] = [];
+    const owner = createWorkflowAccountRunActionOwner({
+      ...ownerDeps({ execute: async operation => {
+        requests.push(JSON.stringify(operation));
+        if (operation.operation !== 'summaries' || !('repositoryWorkflowLookupKeys' in operation.request)) throw new Error('unexpected_storage_operation');
+        // One answer per page: the reader follows what is left. The second file asked is the red one.
+        const [first, ...rest] = operation.request.repositoryWorkflowLookupKeys;
+        return { repositorySummaries: [{ repositoryWorkflowLookupKey: first, lastRun: rest.length === 0 ? red : null }],
+          remainingRepositoryWorkflowLookupKeys: rest };
+      } }),
+      resolveEncryption: async () => mode === 'e2ee without its key material' ? { kind: 'available', witness: encryption.witness } : encryption,
+    });
+    const read = (context: ActionExecutorContext) => owner.execute({ actionId: 'workflow.run.summaries', input: { repositoryWorkflows: [cart, detached, coupon] }, context });
+    const locked = mode === 'e2ee without its key material';
+    expect(await read({ serverIdentityId: runFixtureHomeId })).toEqual({ repositoryWorkflowSummaries: [
+      { ...cart, lastRun: null }, { ...detached, lastRun: null }, { ...coupon, lastRun: locked ? null : red } ] });
+    expect(requests).toHaveLength(locked ? 0 : 2);
+    for (const request of requests) expect(request).not.toMatch(/acme|coupon|cart/);
+
+    requests.length = 0;
+    expect(await read({})).toMatchObject({ repositoryWorkflowSummaries: [{ lastRun: null }, { lastRun: null }, { lastRun: null }] });
+    expect(requests).toEqual([]);
+    expect(WorkflowRunSummariesRequestV1Schema.safeParse({ repositoryWorkflows: [cart] }).success).toBe(false);
   });
 
   it('allows host-owned Workflow Runs to read automation summaries while keeping API-restricted targets refused', async () => {

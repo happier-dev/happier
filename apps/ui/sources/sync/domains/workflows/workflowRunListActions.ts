@@ -19,8 +19,8 @@ import {
     WorkflowRunAddressedSummariesResultV1Schema,
     type WorkflowRunAddressedSummariesResultV1,
     type WorkflowSuiteMemberResultV1,
-    WorkflowRunSummariesResultV1Schema,
-    type WorkflowRunRepositorySummariesResultV1,
+    RepositoryWorkflowRunSummariesResultV1Schema,
+    type RepositoryWorkflowRunSummariesResultV1,
     type WorkflowRunAcceptedContextV1,
     type WorkflowRunGetResultV1,
 } from '@happier-dev/protocol/workflows/actionsV1';
@@ -29,8 +29,7 @@ import type {
     WorkflowRunSummaryV1,
 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowRunIdV1Schema } from '@happier-dev/protocol/workflows/workflowIdsV1';
-import { prepareRepositoryWorkflowRunSummariesV1, type RepositoryWorkflowLookupSourceV1 } from '@happier-dev/protocol/workflows/repositoryWorkflowLookupV1';
-import { deriveRepositoryWorkflowLookupKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import type { RepositoryWorkflowLookupSourceV1 } from '@happier-dev/protocol/workflows/repositoryWorkflowLookupV1';
 
 import { callWorkflowAction } from './callWorkflowAction';
 import { WorkflowActionError } from './workflowActionError';
@@ -291,63 +290,16 @@ export type RepositoryWorkflowRunSource = RepositoryWorkflowLookupSourceV1;
 export type RepositoryWorkflowRunSummary = Readonly<{
     source: RepositoryWorkflowRunSource;
     /** The newest settled Run; null when none is recorded for this file on this branch. */
-    lastRun: WorkflowRunRepositorySummariesResultV1['repositorySummaries'][number]['lastRun'];
+    lastRun: RepositoryWorkflowRunSummariesResultV1['repositoryWorkflowSummaries'][number]['lastRun'];
 }>;
 
-/** The newest settled Run of each repository Workflow, in one read. An encrypted Account's lookup keys are made here, on the device. */
+/** The newest settled Run of each repository Workflow, in one read. An encrypted Account's lookup keys are made on the device, by the Action itself. */
 export async function summarizeRepositoryWorkflowRuns(params: Readonly<{
     sources: readonly RepositoryWorkflowRunSource[]; signal?: AbortSignal; accountLifetime?: ServerAccountScopeLifetime | null;
 }>): Promise<readonly RepositoryWorkflowRunSummary[]> {
-    const accountLifetime = params.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : params.accountLifetime;
-    if (!accountLifetime?.isCurrent()) {
-        throw new WorkflowActionError({ message: 'action_account_scope_changed', rawCode: 'action_account_scope_changed' });
-    }
-    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
-    const context = await captureLazyActionAccountContext(accountLifetime.scope.serverId, params.signal, undefined, accountLifetime.scope);
-    let request: Awaited<ReturnType<typeof prepareRepositoryWorkflowRunSummariesV1>>;
-    const sourcesByKey = new Map<string, RepositoryWorkflowRunSource>();
-    const summaries: RepositoryWorkflowRunSummary[] = [];
-    try {
-        const homeId = context.serverIdentityId;
-        // Without the Home's identity no key can match; the sources stay unanswered.
-        if (!homeId) return summaries;
-        const { encryption } = await context.resolveAccountEncryption(params.signal);
-        const { resolveAccountScopedStorageContext } = await import('@/sync/encryption/accountStorageContext');
-        const storage = await resolveAccountScopedStorageContext(context.credentials, { encryption, request: context.request,
-            serverId: context.serverId, serverUrl: context.endpointUrl, usage: 'identity', signal: params.signal });
-        context.assertCurrent();
-        const account = storage.mode === 'plain' ? { mode: storage.mode } : { mode: storage.mode,
-            contentRoot: storage.material.contentRoot, readPredecessorHistory: storage.readPredecessorHistory };
-        const scope = { homeId, accountId: context.accountId };
-        request = await prepareRepositoryWorkflowRunSummariesV1(scope, params.sources, account);
-        for (const source of params.sources) {
-            const key = deriveRepositoryWorkflowLookupKeyV1({ ...scope, ...source }, account);
-            if (key) sourcesByKey.set(key, source);
-            // A detached checkout has no key and so no recorded Run: that is an answer, not a failed read.
-            else summaries.push({ source, lastRun: null });
-        }
-    } finally {
-        context.dispose();
-    }
-    let repositoryWorkflowLookupKeys = request.repositoryWorkflowLookupKeys;
-    while (repositoryWorkflowLookupKeys.length > 0) {
-        const page: WorkflowRunRepositorySummariesResultV1 = await executeWorkflowSummariesAction(
-            WorkflowRunSummariesRequestV1Schema.parse({ ...request, repositoryWorkflowLookupKeys }),
-            value => {
-                const result = WorkflowRunSummariesResultV1Schema.parse(value);
-                if ('repositorySummaries' in result) return result;
-                throw new WorkflowActionError({ message: 'content_unavailable', rawCode: 'content_unavailable' });
-            },
-            { accountLifetime, ...(params.signal ? { signal: params.signal } : {}) },
-        );
-        for (const { repositoryWorkflowLookupKey, lastRun } of page.repositorySummaries) {
-            const source = sourcesByKey.get(repositoryWorkflowLookupKey);
-            if (source) summaries.push({ source, lastRun });
-        }
-        if (page.repositorySummaries.length === 0) break;
-        repositoryWorkflowLookupKeys = page.remainingRepositoryWorkflowLookupKeys;
-    }
-    return summaries;
+    const { repositoryWorkflowSummaries } = await executeWorkflowSummariesAction(
+        { repositoryWorkflows: params.sources }, value => RepositoryWorkflowRunSummariesResultV1Schema.parse(value), params);
+    return repositoryWorkflowSummaries.map(({ lastRun, ...source }) => ({ source, lastRun }));
 }
 
 /** How a test's or a suite's Run ended, and where it stopped when that is known. A Run of an ordinary Workflow has only its id. */

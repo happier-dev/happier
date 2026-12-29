@@ -27,7 +27,7 @@ const initial = document('Before review');
 const changed = document('After edit');
 const roots: string[] = [];
 
-async function fixture(projectDirectory?: string) {
+async function fixture(projectDirectory?: string, checkout?: Parameters<typeof createRepositoryWorkflowDefinitions>[0]['checkout']) {
   const rootPath = projectDirectory ?? await mkdtemp(join(tmpdir(), 'happier-repo-workflow-'));
   if (!projectDirectory) roots.push(rootPath);
   await mkdir(join(rootPath, '.happier/workflows'), { recursive: true });
@@ -47,7 +47,7 @@ async function fixture(projectDirectory?: string) {
     executeConfiguredFilesystemEffect({ workingDirectory: rootPath,
       accessPolicy: { kind: 'restrictedRoots', roots: [rootPath] } }, { actionId, input }, context.signal);
   const open = (token: string, context: ActionExecutorContext) => createRepositoryWorkflowDefinitions({
-    context, project, rootPath, executeFilesystem,
+    context, project, rootPath, executeFilesystem, checkout,
     trust: createProjectSetupTrustClient({ credentials: { token, encryption: null }, serverHttpBaseUrl: 'https://home.example' }),
   });
   const action = (token: string, context: ActionExecutorContext) => {
@@ -94,6 +94,27 @@ describe('repository Workflow save', () => {
     expect(result).not.toMatchObject({ repoWorkflows: expect.arrayContaining([
       expect.objectContaining({ path: broken, title: expect.anything() }),
     ]) });
+  });
+
+  it('says on which branch and Project the listed files stand, and nothing for a detached checkout or a folder without Git', async () => {
+    const list = async (rootPath: string) => {
+      const checkout = { projectKey: 'shop', workspace: { serverId: 'home', workspaceId: 'shop-main', machineId: 'machine', rootPath } };
+      const { action } = await fixture(rootPath, checkout);
+      return { checkout, listed: await action('author', person)({ actionId: 'workflow.definition.list', input: { repositoryOnly: true }, context: person }) };
+    };
+    const repository = createGitWorkspace();
+    const withoutGit = await mkdtemp(join(tmpdir(), 'happier-repo-workflow-'));
+    roots.push(repository, withoutGit);
+    runGit(repository, ['commit', '--allow-empty', '-m', 'Start']);
+    runGit(repository, ['checkout', '-b', 'fix/cart']);
+    const onBranch = await list(repository);
+    expect(onBranch.listed).toMatchObject({ repoWorkflows: [{ workflow }], repoSource: { branch: 'fix/cart', checkout: onBranch.checkout } });
+    runGit(repository, ['checkout', '--detach']);
+    for (const rootPath of [repository, withoutGit]) {
+      const { listed } = await list(rootPath);
+      expect(listed).toMatchObject({ repoWorkflows: [{ workflow }] });
+      expect(listed).not.toHaveProperty('repoSource');
+    }
   });
 
   it('reads an approved base in a Project subfolder, including a base that needs fetching', async () => {

@@ -2,6 +2,7 @@ import { WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_AC
 import { WORKFLOW_SUBJECTS_LIST_ACTION_ID_V1 } from '../actionIds.js';
 import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowDefinitionGetRequestV1Schema,
   WorkflowDefinitionUpdateRequestV1Schema, WorkflowRunWaitSnapshotV1Schema, workflowActionAddressesRepositoryV1, type WorkflowRepositoryDefinitionGetResultV1,
+  type WorkflowListedRepositoryLocationV1,
   type WorkflowRepositoryDefinitionSummaryV1, type WorkflowRepositoryDefinitionUpdateRequestV1 } from '../../workflows/actionsV1.js';
 import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1.js';
 import { resolveWorkflowRunStartInputsV1, WorkflowInputErrorV1 } from '../../workflows/workflowStartPreparationV1.js';
@@ -234,7 +235,7 @@ type DefinitionActions = Readonly<{
 
 type RepositoryDefinitionActions = Readonly<{
   list: (context: WorkflowActionExecuteArgs['context'], ingress?: WorkflowIngressContextV1) => Promise<{
-    entries: WorkflowRepositoryDefinitionSummaryV1[]; truncated: boolean;
+    entries: WorkflowRepositoryDefinitionSummaryV1[]; truncated: boolean; source?: WorkflowListedRepositoryLocationV1;
   }>;
   get: (workflow: string, context: WorkflowActionExecuteArgs['context'],
     ingress?: WorkflowIngressContextV1, commit?: string) => Promise<WorkflowRepositoryDefinitionGetResultV1>;
@@ -379,6 +380,7 @@ export function createWorkflowActionExecutor(deps: Readonly<{
         return WorkflowActionOutputSchemasV1[actionId].parse({
           ...WorkflowActionOutputSchemasV1[actionId].parse(library),
           repoWorkflows: catalog.entries, ...(catalog.truncated ? { repoWorkflowsTruncated: true } : {}),
+          ...(catalog.source ? { repoSource: catalog.source } : {}),
         });
       }
       if (actionId === 'workflow.definition.get') {

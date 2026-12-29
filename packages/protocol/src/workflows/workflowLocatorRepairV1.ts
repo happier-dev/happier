@@ -113,14 +113,14 @@ export const WorkflowLocatorRepairSearchV1Schema = lazyZodSchema(() => z.strictO
   previousSearchRunId: z.optional(WorkflowRunIdV1Schema),
 }));
 
-const LocatorV1Schema = lazyZodSchema(() => z.union([z.string(), z.record(z.string(), StrictJsonValueSchema)])
+export const WorkflowLocatorV1Schema = lazyZodSchema(() => z.union([z.string(), z.record(z.string(), StrictJsonValueSchema)])
   .check(z.refine(locator => readLiteralLocator(locator) !== null)));
 
 const capturedLocatorFields = () => ({
   occurrence: WorkflowInvocationRecordIdSchema,
   definitionRef: z.string(),
   leafId: z.string(),
-  oldLocator: LocatorV1Schema,
+  oldLocator: WorkflowLocatorV1Schema,
 });
 const WorkflowLocatorRepairCaptureV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ...capturedLocatorFields(), digest: WorkflowRepositoryDigestV1Schema }),
@@ -137,7 +137,7 @@ export type WorkflowLocatorRepairStepV1 = z.infer<typeof WorkflowLocatorRepairSt
 const reason = () => z.string().check(z.refine(reason => Boolean(reason.trim())));
 
 export const WorkflowLocatorRepairAnswerV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ occurrence: WorkflowInvocationRecordIdSchema, locator: LocatorV1Schema, reason: reason(),
+  z.strictObject({ occurrence: WorkflowInvocationRecordIdSchema, locator: WorkflowLocatorV1Schema, reason: reason(),
     requestId: z.string().check(z.minLength(1)) }),
   z.strictObject({ occurrence: WorkflowInvocationRecordIdSchema, noRepair: reason() }),
 ]));
@@ -146,7 +146,7 @@ export const WorkflowLocatorRepairResultV1Schema = lazyZodSchema(() => z.strictO
   kind: z.literal('locator_repair.v1'),
   repairs: z.array(z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('verified'), occurrence: WorkflowInvocationRecordIdSchema,
-      locator: LocatorV1Schema, reason: reason(), source: WorkflowLocatorRepairCaptureV1Schema }),
+      locator: WorkflowLocatorV1Schema, reason: reason(), source: WorkflowLocatorRepairCaptureV1Schema }),
     z.strictObject({ kind: z.literal('no_repair'), occurrence: WorkflowInvocationRecordIdSchema,
       reason: z.enum(['no_answer', 'no_replacement', 'browser_proof_unavailable', 'browser_proof_stale']), explanation: z.optional(reason()) }),
   ])),
