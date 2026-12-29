@@ -38,13 +38,14 @@ await import('@/sync/ops/actions/defaultActionExecutor');
 afterEach(() => standardCleanup());
 
 it.each([
-    { role: 'manage', refusal: null },
-    { role: 'use', refusal: null },
-    { role: 'use', refusal: 'machine_manage_required' },
-    { role: 'manage', refusal: 'terminal_unavailable' },
-    { role: 'manage', refusal: 'terminal_forbidden' },
-] as const)('settles a shared $role Shell through the real header and Action ($refusal)', async ({ role, refusal }) => {
-    let machine = createMachineFixture({ id: 'shared-shell', isShared: true, active: true, activeAt: Date.now(),
+    { role: 'manage', accessClass: 'full', refusal: null },
+    { role: 'use', accessClass: 'full', refusal: null },
+    { role: 'use', accessClass: 'full', refusal: 'machine_manage_required' },
+    { role: 'manage', accessClass: 'full', refusal: 'terminal_unavailable' },
+    { role: 'manage', accessClass: 'full', refusal: 'terminal_forbidden' },
+    { role: 'use', accessClass: 'restricted', refusal: null },
+] as const)('settles a $accessClass $role Shell through the real header and Action ($refusal)', async ({ role, accessClass, refusal }) => {
+    let machine = createMachineFixture({ id: 'shared-shell', isShared: true, accessClass, active: true, activeAt: Date.now(),
         metadata: { ...createMachineFixture().metadata!, homeDir: '/custodian/private' },
         access: { role, resourceMode: 'plain', accessState: 'ready', custodian: { accountId: 'alice', displayName: 'Alice' } } });
     const serverUrl = `https://shared-shell-${role}.test`;
@@ -109,6 +110,15 @@ it.each([
         await flushHookEffects();
         expect(listReads()).toHaveLength(0);
         await screen.update(body(true));
+        if (accessClass === 'restricted') {
+            await flushHookEffects();
+            expect(screen.findByTestId('machine-detail-presence')).not.toBeNull();
+            expect(authenticatedAccounts).toHaveLength(0);
+            expect(listReads()).toHaveLength(0);
+            expect(screen.findByTestId('machine-detail-open-terminal')).toBeNull();
+            expect(screen.findByTestId('machine-detail-shell-unavailable')).toBeNull();
+            return;
+        }
         if (refusal === 'machine_manage_required') {
             await vi.waitFor(() => expect(listReads()).toHaveLength(1));
             await flushHookEffects();

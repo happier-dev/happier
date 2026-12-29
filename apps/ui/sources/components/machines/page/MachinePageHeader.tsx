@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { resolveMachineKindGlyph } from '@/components/machines/machineKindGlyph';
-import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
+import { canManageMachine, isForeignMachineRestricted } from '@/sync/domains/machines/canManageMachine';
 import { openMachinePairingHelp } from '@/components/machines/add/openMachinePairingHelp';
 import { useThisComputerMachineId } from '@/components/machines/add/useMachineAddPaths';
 import { View } from 'react-native';
@@ -309,7 +309,7 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
     const machineId = machine?.id;
     const presented = useLayoutPresentationActive();
     const machineShell = useMachineShellAvailability({ serverId: target.serverId, machineId,
-        enabled: presented && online === true });
+        enabled: presented && online === true && !isForeignMachineRestricted(machine, machineAccountScope?.accountId) });
     const machineName = props.managedIdentity && machine
         ? getMachineDisplayName({ ...machine, managedName: props.managedIdentity.name }, []) : target.machineName;
     const handleOpenTerminal = React.useCallback(() => {
