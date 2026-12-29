@@ -411,7 +411,7 @@ describe('Runner acquisition of an Agent from a creator-added marketplace source
 
   it.each([{ credential: 'endpoint-secret' }, { credential: null }])('installs using the endpoint profile with credential $credential', async ({ credential }) => {
     const fixture = await createSampleAgentNpmFixture(PRIVATE_REGISTRY_ORIGIN);
-    const getJson = vi.fn(fixture.client.getJson);
+    const getJson = vi.fn<NonNullable<typeof boundary.client>['getJson']>(fixture.client.getJson);
     boundary.client = { ...fixture.client, getJson };
     boundary.snapshot = fixture.snapshot;
     boundary.acceptedAuthorizations = ['Bearer creator-secret', 'Bearer endpoint-secret'];

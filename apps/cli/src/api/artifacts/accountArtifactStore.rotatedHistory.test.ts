@@ -217,6 +217,9 @@ describe('accountArtifactStore writes to an Artifact encrypted before a recovery
         switch (new URL(url).pathname) {
           case '/v1/artifacts/read': return artifactReadResponse(body, id => id === doc.id ? doc : null);
           case '/v1/artifacts/doc/revisions/1/restore':
+            if (!body || typeof body !== 'object' || !('provenance' in body) || typeof body.provenance !== 'string') {
+              throw new Error('Expected the sealed provenance in the restore request');
+            }
             expect(open(body.provenance, provenanceKey)).toMatchObject({ artifactId: doc.id, bodyVersion: restoredRevision.bodyVersion,
               provenance: { savedBy, source, restoredFromBodyVersion } });
             return { status: 200, data: { success: true, ...restoredRevision } };

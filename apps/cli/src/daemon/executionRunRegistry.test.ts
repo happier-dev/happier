@@ -572,7 +572,7 @@ describe('executionRunRegistry', () => {
       inputTurns: { occurrenceId: 'occurrence', last: { ...last, inputIds: [...last.inputIds] },
         ...(working ? { current: { turnId: 'working', inputIds: ['second-input'], state: 'active' } } : {}) },
       publishedTurn: { turnId: last.turnId, occurrenceId: 'occurrence', status: 'succeeded' },
-    } as const;
+    } satisfies Parameters<typeof registry.retainExecutionRunState>[0];
     await registry.retainExecutionRunState(state);
     await registry.writeExecutionRunMarker({
       pid: process.pid, runId: state.runId, happySessionId: state.sessionId, callId: state.callId,

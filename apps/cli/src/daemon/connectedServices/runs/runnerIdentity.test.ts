@@ -137,7 +137,7 @@ it('reopens a resting detached Run with the replacement controller occurrence', 
           ? { occurrenceId: occurrence, isCurrent: () => current } : null,
     }) as unknown as ApiMachineClient,
   });
-  const request = { runnerPid: process.pid, runId: checkpoint.runId, requesterHome: true };
+  const request: Parameters<typeof capture>[0] = { runnerPid: process.pid, runId: checkpoint.runId, requesterHome: true };
   expect(await capture(request)).toBeNull();
   expect(await capture({ ...request, controllerOccurrenceId: 'earlier-controller' })).toBeNull();
   const identity = await capture({ ...request, controllerOccurrenceId: 'resuming-controller' });

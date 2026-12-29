@@ -14,7 +14,7 @@ describe('the Run Sandbox handoff', () => {
       const requestedAccounts: string[] = [];
       const accountsFor = (accountId: string): ScmRequesterConnectedAccounts => ({
         getBinding: async () => { requestedAccounts.push(accountId); return null; },
-        listAccounts: async () => [],
+        listAccounts: async () => ({ status: 'complete', accounts: [] }),
         materialize: async () => { throw new Error('unexpected account materialization'); },
       });
       const requesterAccounts = accountsFor('requester');

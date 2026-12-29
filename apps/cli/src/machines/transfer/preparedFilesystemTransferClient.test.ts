@@ -105,7 +105,11 @@ describe('headless prepared filesystem client', () => {
       if (url.pathname.endsWith('/abort')) aborts.push(url.pathname);
       const response = await nativeFetch(...args);
       if (!url.pathname.endsWith('/finalize') || response.status !== 500) return response;
-      recoveries.push(await response.clone().json());
+      const recovery = await response.clone().json();
+      if (!recovery || typeof recovery !== 'object' || !('error' in recovery) || typeof recovery.error !== 'string') {
+        throw new Error('Expected the finalization reply to include an error');
+      }
+      recoveries.push({ ...recovery, error: recovery.error });
       if (mode === 'recovery') return response;
       await response.body?.cancel();
       return Response.json(mode === 'generic' ? { error: 'Server error' }

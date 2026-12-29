@@ -97,6 +97,7 @@ export async function startRunRepositoryHome(input: Readonly<{ mode: 'plain' | '
       const mint = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
       const accountId = JSON.parse(Buffer.from(bearer.split('.')[1]!, 'base64url').toString('utf8')).sub as string;
       const { envelope } = mint;
+      if (!envelope.requestId) throw new Error('Expected a request ID for repository admission');
       const selection = envelope.v === 2 ? envelope.gitHubAppCloneSelection
         : (envelope.input as { materialization: { gitHubApp?: unknown } }).materialization.gitHubApp;
       admitted.set(envelope.requestId, { accountId, selection });

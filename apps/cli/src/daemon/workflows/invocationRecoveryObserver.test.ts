@@ -16,6 +16,7 @@ import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createProductionWorkflowConversationOwner } from './sessionStepExecutor';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import type { JsonValue } from '@happier-dev/protocol';
 import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows';
 import { ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
@@ -222,7 +223,7 @@ describe('exact Workflow recovery observation', () => {
     cause: { source: 'engine', code: '42P01', message: 'relation "missing_table" does not exist' } };
   const runSql = (input: { mode: 'read' | 'write' }) => ({ actionId: ACTION_INVOKE_ACTION_ID_V1,
     input: { action: parseQualifiedPluginActionId(DATABASE_STATEMENT_RUN_ACTION_ID_V1)!, input } });
-  it.each([
+  it.each<{ name: string; call: { actionId: string; input: Record<string, JsonValue> }; code: string; result: JsonValue; activity: string }>([
     { name: 'a SQL statement the database refused', call: runSql({ mode: 'read' }), code: 'database_engine_error',
       result: missingTable, activity: 'not_active' },
     { name: 'a push the remote refused', call: { actionId: 'scm.remote.push', input: {} }, code: 'REMOTE_REJECTED',

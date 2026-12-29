@@ -4,7 +4,7 @@ import { DaemonTerminalEnsureResponseSchema } from '@happier-dev/protocol/daemon
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { RpcHandler } from '@/api/rpc/types';
 import { registerMachineTerminalRpcHandlers } from '@/api/machine/rpcHandlers.terminal';
-import { resolveDaemonTerminalLaunch } from '@/terminal/pty/launch';
+import { resolveDaemonTerminalLaunch, type TerminalLaunchProcess } from '@/terminal/pty/launch';
 import { expect, it, vi } from 'vitest';
 
 import { LocalServicePreviewResourceV1Schema } from '@happier-dev/protocol/local/services/preview/v1';
@@ -422,7 +422,7 @@ it.skipIf(process.platform !== 'linux' && process.platform !== 'darwin').each([
         try {
             if (exitCase) {
                 const { kind, code } = exitCase;
-                const launchProcess = kind === 'direct program'
+                const launchProcess: TerminalLaunchProcess = kind === 'direct program'
                     ? { file: process.execPath, args: ['-e', `process.stdin.once('data', () => process.exit(${code}))`],
                         recordedShellCommand: true }
                     : await resolveDaemonTerminalLaunch({ kind: 'shell_command', command: kind === 'saved shell command'

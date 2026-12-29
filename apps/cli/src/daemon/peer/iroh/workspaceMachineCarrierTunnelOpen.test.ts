@@ -42,6 +42,11 @@ import { createPeerMediationLoopbackApp } from '../mediation/loopback/server';
 import { startAdmittedTransferTcpProxy } from '@/machines/transfer/admittedTransferTcpProxy.testkit';
 import { createDirectTransferServerLifecycle } from '@/machines/transfer/directTransferServerLifecycle';
 import { createBufferTransferPayloadSource, resolveTransferPayloadManifestHash } from '@/machines/transfer/transferPayloadSource';
+import type {
+  FiniteTransferMachineTunnel,
+  WorkspaceSyncMachineTunnel,
+  WorkspaceSyncMachineTunnelOpenInput,
+} from '@/workspaces/sync/workspaceSyncMachineCarrierStream';
 import { BrokerProtocolError } from '@/workspaces/sync/transport/workspaceSyncBrokerProtocol';
 import { createDirectTransferCopy, fetchDirectTransferPayloadViaCarrier } from '@/workspaces/sync/directTransferSeedClient';
 import { publishAdmittedScheduledProjectFiles, receiveScheduledProjectFiles } from '@/daemon/workflows/scheduledProjectFilesTransfer';
@@ -370,12 +375,23 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
         mintGrant: async () => { throw new Error('Scheduled copy used the ordinary grant route'); },
       });
       let carrierFailure: unknown;
+      async function observeOpenTunnel(
+        request: Extract<WorkspaceSyncMachineTunnelOpenInput, { flow: 'file_transfer' }>,
+      ): Promise<FiniteTransferMachineTunnel>;
+      async function observeOpenTunnel(
+        request: Extract<WorkspaceSyncMachineTunnelOpenInput, { flow: 'workspace_sync' }>,
+      ): Promise<WorkspaceSyncMachineTunnel>;
+      async function observeOpenTunnel(request: WorkspaceSyncMachineTunnelOpenInput) {
+        try {
+          return request.flow === 'file_transfer' ? await openTunnel(request) : await openTunnel(request);
+        } catch (error) {
+          carrierFailure = error;
+          throw error;
+        }
+      }
       const copy = createScheduledProjectWorkspaceCopy({
         homeId, accountId, machineId: receiverMachineId, installation: receiver,
-        async openTunnel(request) {
-          try { return await openTunnel(request); }
-          catch (error) { carrierFailure = error; throw error; }
-        },
+        openTunnel: observeOpenTunnel,
         runCredentials: { kind: 'requester', credentials: { token: restrictedToken, encryption: null },
           attribution: { serverId: homeId, accountId, machineId: receiverMachineId, installationId: receiver.installationId } },
         hosted: { binding, managedId, launchFacts: { actionKeySeed: encodeBase64(actionKeySeed, 'base64'),

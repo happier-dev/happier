@@ -33,6 +33,7 @@ it('hands on a Session key only when the owner metadata names that key', async (
     expect(await read({ ...own, ownerMetadata })).toEqual([null, null]);
   }
 
+  if (!('metadataLayoutVersion' in own)) throw new Error('Expected the versioned metadata layout fixture');
   const { metadataLayoutVersion: _layout, ...withoutLayout } = own;
   expect(await read(withoutLayout)).toEqual([null, null]);
 

@@ -6,6 +6,7 @@ import { createWorkflowAccountRunActionOwner, openWorkflowAcceptedSnapshotStored
   parseWorkflowStoredContentEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1,
   serializeWorkflowStoredContentEnvelopeV1, type WorkflowAccountRunActionDeps } from '@happier-dev/protocol';
 import { WorkflowActionOutputSchemasV1, WorkflowRunGetResultV1Schema, WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/automationRunCause';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
@@ -177,8 +178,8 @@ it('records a scheduled Deploy admission refusal as a failed step', async () => 
       } }],
     },
     inputs: {},
-    automationCause: { kind: 'trigger' as const, triggerKind: 'schedule' as const, triggerId: 'schedule',
-      triggerRevision: 1, occurredAt: 1, occurrenceKey: 'A'.repeat(43), evidence: { scheduledFor: 1 } },
+    automationCause: AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId: 'schedule',
+      triggerRevision: 1, occurredAt: 1, occurrenceKey: 'A'.repeat(43), evidence: { scheduledFor: 1 } }),
     executionTarget: { kind: 'detached_run' as const },
     authorization: { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'default' as const },
   };

@@ -655,10 +655,7 @@ describe('handleHomeCommand', () => {
 
   it('admits the selected artifact before starting local Personal Home bootstrap, then reconciles the adopted Home', async () => {
     const order: string[] = [];
-    const createPersonalHome = vi.fn(async (input: Readonly<{
-      channel: 'stable' | 'preview' | 'dev';
-      mode: 'user' | 'system';
-    }>) => {
+    const createPersonalHome = vi.fn<NonNullable<HomeCommandDeps['createPersonalHome']>>(async input => {
       order.push('create');
       expect(input).toEqual({ channel: 'preview', mode: 'system' });
       return {

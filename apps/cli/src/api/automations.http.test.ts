@@ -141,7 +141,7 @@ describe('Automation HTTP transport', () => {
     ['action_forbidden', 403, 'verification_purpose'],
     ['credential_scope_denied', 403, 'credential_action_admission'],
     ['invalid_token', 401, 'principal'],
-    ['present_user_required', 403],
+    ['present_user_required', 403, undefined],
   ] as const)('reports a signed Home %s refusal when running a trigger now', async (errorCode, status, authorizationRefusal) => {
     const server = Fastify();
     const token = 'execution-proof';
