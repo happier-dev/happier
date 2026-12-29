@@ -10878,11 +10878,22 @@ describe('native Agent session host adapter', () => {
         });
         const invocationServices = createUnavailablePluginServices();
         const processExit = new Promise<never>(() => undefined);
+        const sdkListeners = new Set<Parameters<PluginProtocolClientHandle<'jsonStream'>['client']['subscribe']>[0]>();
         const processHandle: PluginProtocolClientHandle<'jsonStream'> = {
             client: {
-                async write() {},
-                subscribe() {
-                    return { dispose: () => undefined };
+                async write(record) {
+                    if (!isProtocolJsonObject(record) || record.type !== 'control_request'
+                        || !isProtocolJsonObject(record.request) || record.request.subtype !== 'initialize') return;
+                    const requestId = record.request_id;
+                    if (typeof requestId !== 'string') return;
+                    await Promise.all([...sdkListeners].map(listener => listener({
+                        type: 'control_response',
+                        response: { subtype: 'success', request_id: requestId, response: { commands: [] } },
+                    })));
+                },
+                subscribe(listener) {
+                    sdkListeners.add(listener);
+                    return { dispose: () => { sdkListeners.delete(listener); } };
                 },
                 async dispose() {},
             },
