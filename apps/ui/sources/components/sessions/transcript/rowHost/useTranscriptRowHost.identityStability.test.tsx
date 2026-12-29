@@ -63,8 +63,6 @@ import { serveSessionActionHome } from '@/dev/testkit/harness/sessionActionHome'
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { getForkedTranscriptSnapshotCached } from '@/sync/domains/sessionFork/forkedTranscriptSnapshot';
 import { settingsDefaults, settingsParse } from '@/sync/domains/settings/settings';
-import { createTranscriptMeasurementReconciler } from '@/components/sessions/transcript/measurement/transcriptMeasurementReconciler';
-import { buildTranscriptRowShellSignature } from '@/components/sessions/transcript/measurement/transcriptRowShellSignature';
 import { createReducer } from '@happier-dev/session-core/reducer';
 import type { NormalizedMessage } from '@happier-dev/session-core/raw';
 import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
@@ -75,6 +73,7 @@ import { PendingMessagesTranscriptBlock } from '@/components/sessions/pending/Pe
 import { TranscriptWindowGapRow } from '@/components/sessions/transcript/viewport/window/TranscriptWindowGapRow';
 import { ExternalSessionOperationSharedCard } from '@/components/sessions/external/progress/ExternalSessionOperationSharedCard';
 import { TranscriptLiveMessagesRowShell } from './TranscriptLiveMessagesRowShell';
+import { createRendererDeps, createRendererProps } from './transcriptItemRendererTestkit';
 import { useTranscriptItemRenderer, type TranscriptItemRendererDeps } from './useTranscriptRowHost';
 
 type ExternalSessionOperationItem = Extract<ChatListItem, { kind: 'external-session-operation' }>;
@@ -122,53 +121,6 @@ function createExternalSessionOperationProgress(input: Readonly<{
     });
 }
 
-function createRendererProps(overrides?: Partial<TranscriptItemRendererDeps['props']>): TranscriptItemRendererDeps['props'] {
-    return {
-        sessionId: 's1',
-        sessionSurfaceKey: 'surface-s1',
-        sessionActive: true,
-        sessionThinking: false,
-        sessionWorking: false,
-        groupingMode: 'linear',
-        items: [],
-        maxTurnEntriesPerListItem: 1,
-        transcriptNavigationEntries: [],
-        transcriptMarkers: { newDividerAfterSeq: null, viewerScope: null, turnEnds: [] },
-        onRailHistoryDemandChange: vi.fn(),
-        eventEmphasisByMessageId: {},
-        hostWakeCountByMessageId: {},
-        committedMessagesCount: 0,
-        latestCommittedActivityKey: null,
-        isLoaded: true,
-        forkMessageMetadataById: null,
-        metadata: null,
-        interaction: {
-            canSendMessages: true,
-            canApprovePermissions: true,
-        },
-        approvalRequests: [],
-        messagePins: [],
-        onToggleMessagePin: vi.fn(),
-        onEditPendingMessage: vi.fn(),
-        onDismissExternalSessionOperation: vi.fn(),
-        onDismissPluginTranscriptActivity: vi.fn(),
-        onOpenPluginTranscriptActivityAction: vi.fn(),
-        onCheckAgainExternalSessionOperation: null,
-        onExternalSessionOperationActionResult: vi.fn(),
-        externalSessionOperationOwnerTarget: null,
-        forkCommon: { ...settingsDefaults, executionRunsEnabled: false, agentSwitchingEnabled: false, sessionForkSupportSource: null },
-        messageDisplayCommon: { ...settingsDefaults, workspacePath: null, debugInformationEnabled: false },
-        toolChromeCommon: settingsDefaults,
-        toolRouteCommon: { reducerState: createReducer() },
-        rollbackActionsByMessageId: {},
-        messagesById: {},
-        messageIdsOldestFirst: [],
-        activeThinkingMessageId: null,
-        forkedTranscriptEnabled: false,
-        ...overrides,
-    };
-}
-
 async function serveOperationHome() {
     const accountId = 'operation-account';
     const machineId = 'machine-1';
@@ -198,33 +150,6 @@ async function serveOperationHome() {
             store.setState(previous);
             await home.dispose();
         },
-    };
-}
-
-function createRendererDeps(props: TranscriptItemRendererDeps['props']): TranscriptItemRendererDeps {
-    const items: readonly never[] = [];
-    return {
-        buildRowShellSignature: (item) => buildTranscriptRowShellSignature({
-            item, activeThinkingMessageId: null, expandedToolCallsAnchorMessageIds: new Set(),
-            forkMessageMetadataById: props.forkMessageMetadataById, getMessageById: () => null,
-            getMessageRevisionById: () => 1, groupingMode: 'linear', latestCommittedActivityKey: null, resolveThinkingExpanded: () => false, resolveSuggestedRepliesAnswered: () => false,
-            sessionActive: props.sessionActive, widthBucket: 'w', fontScaleKey: 'default',
-        }),
-        expandedToolCallsAnchorMessageIds: new Set<string>(),
-        getMessageById: vi.fn(() => null),
-        getMessageRevisionById: vi.fn(() => 1),
-        handleRowLayoutMutation: vi.fn(),
-        handleRowShellMeasured: vi.fn(),
-        listData: items,
-        measurementReconciler: createTranscriptMeasurementReconciler(),
-        props,
-        resolveRunRowTrailingGapPx: vi.fn(() => null),
-        resolveThinkingExpanded: vi.fn(() => false),
-        returnFocusToTranscriptViewport: vi.fn(),
-        resolveToolCallMessagesForIds: vi.fn(() => []),
-        setThinkingExpanded: vi.fn(),
-        setToolCallsGroupExpanded: vi.fn(),
-        toolRouteCommon: props.toolRouteCommon,
     };
 }
 
@@ -1139,72 +1064,6 @@ describe('useTranscriptItemRenderer identity stability', () => {
         await home.dispose();
         },
     );
-
-    it('returns focus after successful Check Again removes its action from the surviving card', async () => {
-        const returnFocusToTranscriptViewport = vi.fn();
-        const sharedItem: ExternalSessionOperationItem = {
-            kind: 'external-session-operation' as const,
-            id: 'external-session-operation:operation-local-focus',
-            presentation: {
-                v: 1 as const,
-                operationId: 'operation-local-focus',
-                revision: 1,
-                kind: 'materialize' as const,
-                status: 'completed' as const,
-                phase: 'publishing' as const,
-            },
-            progress: null,
-            createdAt: 0,
-        };
-        const checkAgain = vi.fn(async () => true);
-        const beforeCheckAgain = createRendererProps({
-            onCheckAgainExternalSessionOperation: checkAgain,
-        });
-        const afterCheckAgain = {
-            ...beforeCheckAgain,
-            onCheckAgainExternalSessionOperation: null,
-        } as TranscriptItemRendererDeps['props'];
-        const baseDeps = {
-            ...createRendererDeps(beforeCheckAgain),
-            returnFocusToTranscriptViewport,
-        } as TranscriptItemRendererDeps;
-        const listData = [sharedItem] as const;
-        const hook = await renderHook((params: Readonly<{
-            props: TranscriptItemRendererDeps['props'];
-        }>) => useTranscriptItemRenderer({
-            ...baseDeps,
-            listData,
-            props: params.props,
-        }), {
-            initialProps: {
-                props: beforeCheckAgain,
-            },
-        });
-        const row = hook.getCurrent().renderItem({ item: sharedItem, index: 0 }) as {
-            props: { children: { props: { children: { props: Record<string, unknown> } } } };
-        };
-        const card = row.props.children.props.children;
-        const armTransition = card.props.onTranscriptOperationActionTransition as (
-            kind: 'dismiss' | 'check_again',
-        ) => void;
-
-        await act(async () => {
-            armTransition('check_again');
-            await (card.props.onCheckAgain as () => Promise<void>)();
-        });
-        await hook.rerender({
-            props: afterCheckAgain,
-        });
-        const retainedRow = hook.getCurrent().renderItem({ item: sharedItem, index: 0 }) as {
-            props: { children: { props: { children: { props: Record<string, unknown> } } } };
-        };
-        const retainedCard = retainedRow.props.children.props.children;
-
-        expect(checkAgain).toHaveBeenCalledOnce();
-        expect(retainedCard.props.onCheckAgain).toBeUndefined();
-        expect(returnFocusToTranscriptViewport).toHaveBeenCalledOnce();
-        await hook.unmount();
-    });
 
     it('disarms a check-again activation that settles without replacing the control', async () => {
         // A failed re-read leaves the Check Again control in place. The armed

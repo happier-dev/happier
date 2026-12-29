@@ -3,7 +3,7 @@ import { ShowTurnStepsContext } from '../messageActions/useCommittedMessageActio
 import { Platform } from 'react-native';
 import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
-import { readDocumentFocusReturnTarget } from '@/keyboard/focusReturn';
+import { readDocumentFocusReturnTarget, type FocusReturnTarget } from '@/keyboard/focusReturn';
 import { TranscriptOriginSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
 import type { ExternalSessionOperationSharedPresentationV1 } from '@happier-dev/protocol/sessions/external/operationV1';
 
@@ -207,15 +207,18 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
     const pendingExternalSessionOperationFocusTransitionRef = React.useRef<Readonly<{
         itemId: string;
         kind: ExternalSessionOperationFocusTransitionKind;
+        origin: FocusReturnTarget;
         sessionId: string;
     }> | null>(null);
     const armExternalSessionOperationFocusTransition = React.useCallback((
         itemId: string,
         kind: ExternalSessionOperationFocusTransitionKind,
+        origin?: FocusReturnTarget,
     ) => {
         pendingExternalSessionOperationFocusTransitionRef.current = {
             itemId,
             kind,
+            origin,
             sessionId,
         };
     }, [sessionId]);
@@ -246,7 +249,9 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
             );
         if (!cardRetired && !cardTransitioned) return;
         pendingExternalSessionOperationFocusTransitionRef.current = null;
-        if (typeof document !== 'undefined' && readDocumentFocusReturnTarget(document) !== null) return;
+        const activeTarget = typeof document === 'undefined' ? null : readDocumentFocusReturnTarget(document);
+        // A virtualized cell can still hold its retiring control when the row model commits.
+        if (activeTarget !== null && activeTarget !== transition.origin) return;
         returnFocusToTranscriptViewport();
     }, [listData, onCheckAgainExternalSessionOperation, returnFocusToTranscriptViewport, sessionId]);
     const operationMachineId =
@@ -577,8 +582,8 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                             sessionId={sessionId}
                             presentation={item.presentation}
                             onDismiss={onDismissExternalSessionOperation}
-                            onTranscriptOperationActionTransition={(kind) =>
-                                armExternalSessionOperationFocusTransition(item.id, kind)}
+                            onTranscriptOperationActionTransition={(kind, origin) =>
+                                armExternalSessionOperationFocusTransition(item.id, kind, origin)}
                             {...(onCheckAgainExternalSessionOperation
                                 ? {
                                     onCheckAgain: () =>
