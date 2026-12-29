@@ -76,7 +76,9 @@ export function resolveWorkspaceFileUploadTarget(input: Readonly<{
             details: { reason: 'upload_size_limit', maxBytes: serverRoutedMaxBytes } };
     }
     const machineMaxBytes = configuration.filesUploadMaxFileBytes;
-    if (sizeBytes > machineMaxBytes) {
+    // A guarded replacement is an editor save. Finalization still checks the
+    // current file's SHA-256 before publishing the replacement.
+    if (sizeBytes > machineMaxBytes && (typeof expectedHash !== 'string' || !/^[0-9a-f]{64}$/.test(expectedHash))) {
         return { success: false, error: 'File exceeds upload size limit', errorCode: 'request_too_large',
             details: { reason: 'upload_size_limit', maxBytes: machineMaxBytes } };
     }
