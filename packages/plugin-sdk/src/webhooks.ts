@@ -6,6 +6,7 @@ import { PluginWebhookActionInputV1DeclarationSchema as canonicalPluginWebhookAc
 import type { PluginWebhookActionInputV1, PluginWebhookActionResultV1 } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
 import type { PluginJsonSchema } from './protocol/protocolFacade.js';
 
+export { discordProviderInstallationIdV1 } from '@happier-dev/protocol/plugins/webhooks/installationIdentityV1';
 export const PluginWebhookActionInputSchema: Readonly<{
   jsonSchema: PluginJsonSchema;
   parse(value: unknown): PluginWebhookActionInputV1;

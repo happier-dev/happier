@@ -36,4 +36,4 @@ export type {
   PluginWebhookEndpointDiscordRequestInputV1,
   PluginWebhookEndpointDiscordRequestResultV1,
 } from '../webhooks.js';
-export { discordProviderInstallationIdV1 } from '@happier-dev/protocol/plugins/webhooks/installationIdentityV1';
+export { discordProviderInstallationIdV1 } from '../webhooks.js';
